@@ -5,6 +5,11 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
+fn parse_reset_credits(body: &str) -> Result<ResetCredits> {
+    let (available_count, details) = parse_reset_credit_response(body)?;
+    Ok(summarize_reset_credits(available_count, &details))
+}
+
 fn serve_once(body: &str) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -469,7 +474,7 @@ fn consume_reset_credit_sends_codex_oauth_contract() {
     assert_eq!(
         outcome,
         ConsumeOutcome {
-            code: ConsumeCode::Reset,
+            code: RedemptionCode::Reset,
             windows_reset: 2,
         }
     );
@@ -488,22 +493,22 @@ fn consume_response_preserves_known_and_unknown_codes() {
     for (body, code, windows_reset) in [
         (
             r#"{"code":"nothing_to_reset"}"#,
-            ConsumeCode::NothingToReset,
+            RedemptionCode::NothingToReset,
             0,
         ),
         (
             r#"{"code":"no_credit","windows_reset":0}"#,
-            ConsumeCode::NoCredit,
+            RedemptionCode::NoCredit,
             0,
         ),
         (
             r#"{"code":"already_redeemed","windows_reset":0}"#,
-            ConsumeCode::AlreadyRedeemed,
+            RedemptionCode::AlreadyRedeemed,
             0,
         ),
         (
             r#"{"code":"future_code","windows_reset":9}"#,
-            ConsumeCode::Unknown,
+            RedemptionCode::Unknown,
             9,
         ),
     ] {

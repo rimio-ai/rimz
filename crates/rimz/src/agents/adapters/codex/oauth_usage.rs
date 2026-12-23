@@ -12,11 +12,19 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::agents::account::file_mtime_ms;
+use crate::agents::account::{
+    ProviderCapacity, RedemptionCode, ResetCreditAction, ResetCreditOffer, ResetCreditResult,
+    file_mtime_ms,
+};
 use crate::agents::context::WindowSource;
-use crate::agents::credits::{AccountUsageFault, oauth_http_get, trusted_usage_url, url_host};
+use crate::agents::credits::{
+    AccountUsageFault, OAuthHttpErr, oauth_http_get, oauth_http_post_json, trusted_usage_url,
+    url_host,
+};
 use crate::agents::payload::non_empty_trimmed;
-use crate::agents::{AccountUsageSnapshot, HttpErrKind, RedeemEffect, ResetCredits};
+use crate::agents::{
+    AccountUsageIdentity, AccountUsageSnapshot, HttpErrKind, RedeemEffect, ResetCredits,
+};
 
 use super::account::{UsageCredits, UsageWindow, normalize_usage, parse_balance};
 
@@ -27,7 +35,7 @@ const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 const OFFICIAL_HOST: &str = "chatgpt.com";
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CodexOauthUsageErr {
+pub(in crate::agents) enum CodexOauthUsageErr {
     #[error("codex OAuth credentials not found")]
     NoCredentials,
     #[error("codex auth file contains only an API key")]
@@ -42,25 +50,27 @@ pub(crate) enum CodexOauthUsageErr {
     Http { kind: HttpErrKind, host: String },
 }
 
+impl From<OAuthHttpErr> for CodexOauthUsageErr {
+    fn from(error: OAuthHttpErr) -> Self {
+        Self::Http {
+            kind: error.kind,
+            host: error.host,
+        }
+    }
+}
+
 impl crate::agents::credits::AccountUsageReportable for CodexOauthUsageErr {
     /// Which fault this failure is: only a transient one reports off-box. Absent or API-key-only
     /// credentials and a locally refused base URL are settled states, not
     /// faults; provider 401 and 403 responses are settled auth verdicts too.
     /// Parse and other HTTP failures are.
     fn fault(&self) -> AccountUsageFault {
-        if matches!(
-            self,
-            Self::NoCredentials | Self::ApiKeyOnly | Self::UntrustedBaseUrl { .. }
-        ) || matches!(
-            self,
-            Self::Http {
-                kind: HttpErrKind::Status(401 | 403),
-                ..
+        match self {
+            Self::NoCredentials | Self::ApiKeyOnly | Self::UntrustedBaseUrl { .. } => {
+                AccountUsageFault::NoCredentials
             }
-        ) {
-            AccountUsageFault::NoCredentials
-        } else {
-            AccountUsageFault::Transient
+            Self::Http { kind, .. } if kind.is_auth_rejected() => AccountUsageFault::NoCredentials,
+            Self::Io(_) | Self::Parse(_) | Self::Http { .. } => AccountUsageFault::Transient,
         }
     }
 }
@@ -68,14 +78,14 @@ impl crate::agents::credits::AccountUsageReportable for CodexOauthUsageErr {
 type Result<T> = std::result::Result<T, CodexOauthUsageErr>;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct CodexOauthCredentials {
+struct CodexOauthCredentials {
     access_token: String,
     account_id: Option<String>,
 }
 
 impl CodexOauthCredentials {
-    pub(super) fn account_usage_identity(&self) -> crate::agents::AccountUsageIdentity {
-        crate::agents::AccountUsageIdentity {
+    fn account_usage_identity(&self) -> AccountUsageIdentity {
+        AccountUsageIdentity {
             account_key: self.account_id.clone(),
             ..Default::default()
         }
@@ -126,27 +136,17 @@ pub(super) fn probe_usage(
     let Some(home) = CodexAdapter.config_home(login_env) else {
         return crate::agents::AccountUsageProbe::NoCredentials(Default::default());
     };
-    let auth_path = home.join("auth.json");
-    let credentials_stamp = file_mtime_ms(&auth_path);
-    let (identity, result) = match configured_base_url(&home).and_then(|base_url| {
-        load_credentials_from(&auth_path).map(|credentials| (base_url, credentials))
-    }) {
-        Ok((base_url, credentials)) => (
-            crate::agents::AccountUsageIdentity {
+    let credentials_stamp = file_mtime_ms(&home.join("auth.json"));
+    let (identity, result) = match load_configured_credentials_in(&home) {
+        Ok((credentials, base_url)) => (
+            AccountUsageIdentity {
                 credentials_stamp,
                 ..credentials.account_usage_identity()
             },
-            fetch_usage_with_url(&usage_url(base_url.as_deref()), &credentials).map(
-                |mut snapshot| {
-                    snapshot.reset_credits =
-                        fetch_reset_credits(&reset_credits_url(base_url.as_deref()), &credentials)
-                            .ok();
-                    snapshot
-                },
-            ),
+            fetch_usage_with_reset_credits(base_url.as_deref(), &credentials),
         ),
         Err(err) => (
-            crate::agents::AccountUsageIdentity {
+            AccountUsageIdentity {
                 credentials_stamp,
                 ..Default::default()
             },
@@ -156,19 +156,16 @@ pub(super) fn probe_usage(
     crate::agents::credits::map_account_usage_probe(result, identity, "codex")
 }
 
-fn load_oauth_credentials(login_env: &BTreeMap<String, String>) -> Option<CodexOauthCredentials> {
-    let home = CodexAdapter.config_home(login_env)?;
-    load_credentials_from(&home.join("auth.json")).ok()
-}
-
 /// The identity `probe_usage` reports for `login_env`'s credentials, from the
 /// local `auth.json` alone: the account id it names and its mtime.
-pub(super) fn credentials_identity(
-    login_env: &BTreeMap<String, String>,
-) -> crate::agents::AccountUsageIdentity {
-    let credentials_stamp = credentials_stamp(login_env);
-    let account_key = load_oauth_credentials(login_env).and_then(|c| c.account_id);
-    crate::agents::AccountUsageIdentity {
+fn credentials_identity(login_env: &BTreeMap<String, String>) -> AccountUsageIdentity {
+    let Some(home) = CodexAdapter.config_home(login_env) else {
+        return Default::default();
+    };
+    let path = home.join("auth.json");
+    let credentials_stamp = file_mtime_ms(&path);
+    let account_key = load_credentials_from(&path).ok().and_then(|c| c.account_id);
+    AccountUsageIdentity {
         account_key,
         credentials_stamp,
         ..Default::default()
@@ -225,13 +222,76 @@ pub(super) fn read_under_identity<T>(
     (credentials_stamp(login_env) == identity.credentials_stamp).then_some((identity, reading))
 }
 
-pub(super) fn load_configured_credentials(
+pub(super) fn redeem_reset_credit(
     login_env: &BTreeMap<String, String>,
-) -> Result<(CodexOauthCredentials, Option<String>)> {
+) -> std::result::Result<ResetCreditOffer, String> {
     let home = CodexAdapter
         .config_home(login_env)
-        .ok_or(CodexOauthUsageErr::NoCredentials)?;
-    let base_url = configured_base_url(&home)?;
+        .ok_or_else(|| CodexOauthUsageErr::NoCredentials.to_string())?;
+    let (credentials, base_url) =
+        load_configured_credentials_in(&home).map_err(|error| error.to_string())?;
+    let identity = credentials.account_usage_identity();
+    let usage = fetch_usage_with_url(&usage_url(base_url.as_deref()), &credentials)
+        .map_err(|error| error.to_string())?;
+    let (credits, details) =
+        fetch_reset_credit_state(&reset_credits_url(base_url.as_deref()), &credentials)
+            .map_err(|error| error.to_string())?;
+    let capacity = usage
+        .rate_limits
+        .as_ref()
+        .map(|limits| ProviderCapacity::from_windows(limits.windows.clone()));
+    let credit_id = select_reset_credit_id(&details).map(ToOwned::to_owned);
+    Ok(ResetCreditOffer::new(
+        capacity,
+        credits,
+        usage.extra_credits,
+        CodexResetCreditAction {
+            credentials,
+            base_url,
+            credit_id,
+            identity,
+        },
+    ))
+}
+
+struct CodexResetCreditAction {
+    credentials: CodexOauthCredentials,
+    base_url: Option<String>,
+    credit_id: Option<String>,
+    identity: AccountUsageIdentity,
+}
+
+impl ResetCreditAction for CodexResetCreditAction {
+    fn consume(
+        self: Box<Self>,
+        request_id: &str,
+    ) -> std::result::Result<ResetCreditResult, String> {
+        let outcome = consume_reset_credit(
+            &self.credentials,
+            self.base_url.as_deref(),
+            request_id,
+            self.credit_id.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+        let (refreshed, refresh_error) = if outcome.code == RedemptionCode::Reset {
+            match fetch_usage_with_reset_credits(self.base_url.as_deref(), &self.credentials) {
+                Ok(snapshot) => (Some((self.identity, snapshot)), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        } else {
+            (None, None)
+        };
+        Ok(ResetCreditResult {
+            outcome: outcome.code,
+            windows_reset: outcome.windows_reset,
+            refreshed,
+            refresh_error,
+        })
+    }
+}
+
+fn load_configured_credentials_in(home: &Path) -> Result<(CodexOauthCredentials, Option<String>)> {
+    let base_url = configured_base_url(home)?;
     let credentials = load_credentials_from(&home.join("auth.json"))?;
     Ok((credentials, base_url))
 }
@@ -303,11 +363,11 @@ fn configured_base_url(home: &Path) -> Result<Option<String>> {
     }
 }
 
-pub(super) fn usage_url(chatgpt_base_url: Option<&str>) -> String {
+fn usage_url(chatgpt_base_url: Option<&str>) -> String {
     endpoint_url(chatgpt_base_url, "usage")
 }
 
-pub(super) fn reset_credits_url(chatgpt_base_url: Option<&str>) -> String {
+fn reset_credits_url(chatgpt_base_url: Option<&str>) -> String {
     endpoint_url(chatgpt_base_url, "rate-limit-reset-credits")
 }
 
@@ -328,7 +388,18 @@ fn endpoint_url(chatgpt_base_url: Option<&str>, endpoint: &str) -> String {
     }
 }
 
-pub(super) fn fetch_usage_with_url(
+fn fetch_usage_with_reset_credits(
+    base_url: Option<&str>,
+    credentials: &CodexOauthCredentials,
+) -> Result<AccountUsageSnapshot> {
+    let mut snapshot = fetch_usage_with_url(&usage_url(base_url), credentials)?;
+    snapshot.reset_credits = fetch_reset_credit_state(&reset_credits_url(base_url), credentials)
+        .ok()
+        .map(|(credits, _)| credits);
+    Ok(snapshot)
+}
+
+fn fetch_usage_with_url(
     url: &str,
     credentials: &CodexOauthCredentials,
 ) -> Result<AccountUsageSnapshot> {
@@ -343,12 +414,11 @@ pub(super) fn fetch_usage_with_url(
 
 fn http_get(url: &str, credentials: &CodexOauthCredentials) -> Result<String> {
     let headers = http_headers(credentials);
-    oauth_http_get(url, &headers, "codex: fetching OAuth account usage").map_err(|error| {
-        CodexOauthUsageErr::Http {
-            kind: error.kind,
-            host: error.host,
-        }
-    })
+    Ok(oauth_http_get(
+        url,
+        &headers,
+        "codex: fetching OAuth account usage",
+    )?)
 }
 
 fn http_headers(credentials: &CodexOauthCredentials) -> Vec<(&'static str, String)> {
@@ -385,7 +455,7 @@ struct ResetCreditWire {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ResetCreditDetail {
+struct ResetCreditDetail {
     id: Option<String>,
     expires_at: Option<Timestamp>,
 }
@@ -407,11 +477,6 @@ fn parse_reset_credit_response(body: &str) -> Result<(Option<u32>, Vec<ResetCred
     Ok((wire.available_count, details))
 }
 
-fn parse_reset_credits(body: &str) -> Result<ResetCredits> {
-    let (available_count, details) = parse_reset_credit_response(body)?;
-    Ok(summarize_reset_credits(available_count, &details))
-}
-
 fn summarize_reset_credits(
     available_count: Option<u32>,
     details: &[ResetCreditDetail],
@@ -427,7 +492,7 @@ fn summarize_reset_credits(
     )
 }
 
-pub(super) fn select_reset_credit_id(details: &[ResetCreditDetail]) -> Option<&str> {
+fn select_reset_credit_id(details: &[ResetCreditDetail]) -> Option<&str> {
     details
         .iter()
         .filter_map(|detail| detail.expires_at.map(|expiry| (expiry, detail)))
@@ -437,12 +502,7 @@ pub(super) fn select_reset_credit_id(details: &[ResetCreditDetail]) -> Option<&s
         .and_then(|detail| detail.id.as_deref())
 }
 
-fn fetch_reset_credits(url: &str, credentials: &CodexOauthCredentials) -> Result<ResetCredits> {
-    let body = http_get(url, credentials)?;
-    parse_reset_credits(&body)
-}
-
-pub(super) fn fetch_reset_credit_state(
+fn fetch_reset_credit_state(
     url: &str,
     credentials: &CodexOauthCredentials,
 ) -> Result<(ResetCredits, Vec<ResetCreditDetail>)> {
@@ -452,22 +512,28 @@ pub(super) fn fetch_reset_credit_state(
     Ok((summary, details))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum ConsumeCode {
-    Reset,
-    NothingToReset,
-    NoCredit,
-    AlreadyRedeemed,
-    #[serde(other)]
-    Unknown,
+fn deserialize_consume_code<'de, D>(
+    deserializer: D,
+) -> std::result::Result<RedemptionCode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let code = String::deserialize(deserializer)?;
+    Ok(match code.as_str() {
+        "reset" => RedemptionCode::Reset,
+        "nothing_to_reset" => RedemptionCode::NothingToReset,
+        "no_credit" => RedemptionCode::NoCredit,
+        "already_redeemed" => RedemptionCode::AlreadyRedeemed,
+        _ => RedemptionCode::Unknown,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub(super) struct ConsumeOutcome {
-    pub(super) code: ConsumeCode,
+struct ConsumeOutcome {
+    #[serde(deserialize_with = "deserialize_consume_code")]
+    code: RedemptionCode,
     #[serde(default)]
-    pub(super) windows_reset: i64,
+    windows_reset: i64,
 }
 
 #[derive(Serialize)]
@@ -477,7 +543,7 @@ struct ConsumeRequest<'a> {
     credit_id: Option<&'a str>,
 }
 
-pub(super) fn consume_reset_credit(
+fn consume_reset_credit(
     credentials: &CodexOauthCredentials,
     base_url: Option<&str>,
     redeem_request_id: &str,
@@ -485,7 +551,7 @@ pub(super) fn consume_reset_credit(
 ) -> Result<ConsumeOutcome> {
     let url = consume_url(base_url);
     let headers = http_headers(credentials);
-    let body = crate::agents::credits::oauth_http_post_json(
+    let body = oauth_http_post_json(
         &url,
         &headers,
         &ConsumeRequest {
@@ -493,11 +559,7 @@ pub(super) fn consume_reset_credit(
             credit_id,
         },
         "codex: consuming rate-limit reset credit",
-    )
-    .map_err(|error| CodexOauthUsageErr::Http {
-        kind: error.kind,
-        host: error.host,
-    })?;
+    )?;
     Ok(serde_json::from_str(&body)?)
 }
 
