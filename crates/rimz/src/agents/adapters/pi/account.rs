@@ -1,5 +1,3 @@
-//! Pi account path and active-provider discovery.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Read as _};
@@ -59,11 +57,6 @@ pub(super) fn inputs_stamp(login_env: &BTreeMap<String, String>) -> Option<u64> 
     ))
 }
 
-/// Hashes `auth.json`'s mtime and each session root's entries one level
-/// down: Pi creates a session file at its first message, which moves its
-/// directory's mtime, while an append moves only the file, which the stamp
-/// leaves out. A missing path hashes as absent, so a later login still moves
-/// the stamp.
 fn inputs_stamp_from(auth: &Path, roots: &[PathBuf]) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(INPUTS_STAMP_DOMAIN);
@@ -123,7 +116,6 @@ fn hash_modified(hasher: &mut Sha256, modified: Option<Duration>) {
     }
 }
 
-/// Newest Pi session provider, or a bounded fallback, with one usable-parent hop per candidate.
 fn resolve_provider_from(roots: &[PathBuf]) -> UsedProvider {
     let directories = roots.iter().flat_map(|root| {
         let subdirectories = std::fs::read_dir(root)
@@ -302,8 +294,6 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(&auth, "{}").unwrap();
         std::fs::write(&session, "{}\n").unwrap();
-        // Age every stamped path, so the next change lands on a distinct
-        // mtime whatever the filesystem's timestamp granularity.
         let settle = || {
             for path in [&auth, &root, &cwd]
                 .into_iter()

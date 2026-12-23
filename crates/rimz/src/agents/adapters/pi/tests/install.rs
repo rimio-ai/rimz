@@ -99,11 +99,8 @@ fn managed_extension_install_preview_and_uninstall() {
     assert!(PI_MANAGED_SOURCE.outdated_files_at(&user_path).is_empty());
 }
 
-/// The extension is TypeScript RimZ owns but never executes under `cargo`, so
-/// this is the only cross-check that the Rust hook catalog and the wire the
-/// extension actually posts agree.
 #[test]
-fn extension_source_wires_every_catalog_event() {
+fn extension_source_wires_every_catalog_event_and_omits_retired_markers() {
     for (marker, contract) in [
         (
             "_rimz_managed",
@@ -197,8 +194,6 @@ fn extension_source_wires_every_catalog_event() {
         );
     }
 
-    // Retired approaches, each replaced by the lineage markers above
-    // (`cb43773a9 refactor(pi): self-identify child session lineage`).
     for (marker, why) in [
         ("pi.events.on", "superseded by the `pi.on` registration API"),
         (
