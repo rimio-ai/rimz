@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys            rimz-7552
+ + forge › where: █                                     112
+   + new worktree     name generated · from trunk
+ ✓ main               room checkout, lane #forge
+ FORGE RUNS HERE
+   palette-seams      live · focuses it
+▶  palette-launch     2 of 3 live · starts reviewer
+   engine-dedup       1 of 3 live · starts 2 seats
+   ask-checks         live · focuses it
+   figure-checks      live · focuses it
+ OTHER WORKTREES
+   account-facts
+   accounts-flake
+   adapter-model                                           ↓
+ ⇥ starts reviewer · [palette-launch, 2 of 3 live] · new tab
+ $ rimz teams launch forge -w palette-launch  ⏎ pick  ⇥ next

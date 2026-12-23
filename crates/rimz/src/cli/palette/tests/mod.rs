@@ -4929,6 +4929,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
                     "--model".to_owned(),
                     model.to_owned(),
                 ],
+                seats: Vec::new(),
             },
             seat: None,
             query: query.to_owned(),
@@ -12916,6 +12917,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "launch".to_owned(),
                 "brainstormer".to_owned(),
             ],
+            seats: Vec::new(),
         },
         seat: None,
         query: "rimz agents launch brainstormer".to_owned(),
@@ -12947,6 +12949,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "--model".to_owned(),
                 "neon".to_owned(),
             ],
+            seats: Vec::new(),
         },
         seat: None,
         query: "rimz agents launch brainstormer --model neon".to_owned(),
@@ -12970,6 +12973,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "--effort".to_owned(),
                 "low".to_owned(),
             ],
+            seats: Vec::new(),
         },
         seat: None,
         query: "rimz agents launch brainstormer --effort low".to_owned(),
@@ -12993,6 +12997,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "--effort".to_owned(),
                 "medium".to_owned(),
             ],
+            seats: Vec::new(),
         },
         seat: None,
         query: "rimz agents launch brainstormer --effort medium".to_owned(),
@@ -13513,7 +13518,7 @@ fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_pick
                 model: String::new(),
                 tier: None,
                 effort: String::new(),
-                previewable: false,
+                matcher: super::launch::SeatMatch::Plain(0),
             },
             super::launch::TeamSeatSpec {
                 role: "agent".to_owned(),
@@ -13522,7 +13527,7 @@ fn unmanaged_worktree_classified_off_key_path_for_peer_from_trunk_and_where_pick
                 model: String::new(),
                 tier: None,
                 effort: String::new(),
-                previewable: false,
+                matcher: super::launch::SeatMatch::Plain(1),
             },
         ],
         source: None,
@@ -13839,6 +13844,7 @@ fn worktree_classification_runs_behind_previews_in_worker_queue() {
         key: PreviewKey {
             row_id: id.to_owned(),
             argv: vec!["agents".to_owned(), "launch".to_owned(), id.to_owned()],
+            seats: Vec::new(),
         },
         query: id.to_owned(),
         seat: None,
@@ -22270,6 +22276,11 @@ fn actions_load_team_seats_reads_machine_and_trusted_project_teams_only() {
             .all(|item| item.state == rimz::trust::ItemState::New)
     );
 
+    std::fs::write(
+        project.path().join(".rimz/teams/mixed_team.md"),
+        "---\ndescription: Mixed team\nlayout: 'lead/dev,dev'\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: dev\n    owns: [Build]\n---\nMixed team.\n",
+    )
+    .unwrap();
     rimz::trust::grant(project.path()).unwrap();
     assert_eq!(
         actions::load_team_seats(project.path(), "local_team"),
@@ -22277,6 +22288,11 @@ fn actions_load_team_seats_reads_machine_and_trusted_project_teams_only() {
             "lead".to_owned(),
             "checker".to_owned(),
         ]))
+    );
+    assert_eq!(
+        actions::load_team_seats(project.path(), "mixed_team"),
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec!["lead".to_owned()])),
+        "Continue must keep named roles only on a mixed team because single-seat launch addresses roles"
     );
 }
 
@@ -22293,7 +22309,7 @@ fn forge_team_spec() -> super::launch::Team {
                 model: "fable".to_owned(),
                 tier: None,
                 effort: "high".to_owned(),
-                previewable: true,
+                matcher: super::launch::SeatMatch::Role,
             },
             super::launch::TeamSeatSpec {
                 role: "scout".to_owned(),
@@ -22302,7 +22318,7 @@ fn forge_team_spec() -> super::launch::Team {
                 model: "opus".to_owned(),
                 tier: None,
                 effort: "high".to_owned(),
-                previewable: true,
+                matcher: super::launch::SeatMatch::Role,
             },
             super::launch::TeamSeatSpec {
                 role: "reviewer".to_owned(),
@@ -22311,7 +22327,7 @@ fn forge_team_spec() -> super::launch::Team {
                 model: "opus".to_owned(),
                 tier: None,
                 effort: "high".to_owned(),
-                previewable: true,
+                matcher: super::launch::SeatMatch::Role,
             },
         ],
         source: Some("~/.rimz/teams/forge.md".to_owned()),
@@ -22389,7 +22405,7 @@ fn teams_group_appears_after_profiles_filters_by_role_and_shows_live_count() {
                     model: "opus".to_owned(),
                     tier: None,
                     effort: "high".to_owned(),
-                    previewable: true,
+                    matcher: super::launch::SeatMatch::Role,
                 },
                 super::launch::TeamSeatSpec {
                     role: "checker".to_owned(),
@@ -22398,7 +22414,7 @@ fn teams_group_appears_after_profiles_filters_by_role_and_shows_live_count() {
                     model: "astra".to_owned(),
                     tier: None,
                     effort: "high".to_owned(),
-                    previewable: true,
+                    matcher: super::launch::SeatMatch::Role,
                 },
             ],
             source: Some("~/.rimz/teams/alpha.md".to_owned()),
@@ -22478,7 +22494,7 @@ fn teams_best_match_orders_profile_before_same_named_team_and_suggests_team_typo
                 model: "opus".to_owned(),
                 tier: None,
                 effort: "high".to_owned(),
-                previewable: true,
+                matcher: super::launch::SeatMatch::Role,
             }],
             source: Some("~/.rimz/teams/anvil.md".to_owned()),
         },
@@ -22611,7 +22627,7 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
     );
     let peer = trusted.team("peer").expect("built-in peer loaded");
     assert!(!peer.seats.is_empty());
-    assert!(peer.seats.iter().all(|s| !s.previewable));
+    assert!(peer.seats.iter().all(|s| !s.is_role()));
 }
 
 #[test]
@@ -22778,7 +22794,8 @@ fn team_tab_cycles_only_where_open_prompt_and_pickers_round_trip_through_set_tea
         "missing checked room checkout row:\n{where_frame}"
     );
     assert!(
-        where_frame.contains("FORGE RUNS HERE") && where_frame.contains("1 of 3 live · focuses it"),
+        where_frame.contains("FORGE RUNS HERE")
+            && where_frame.contains("1 of 3 live · starts 2 seats"),
         "missing live lane section:\n{where_frame}"
     );
     assert!(
@@ -23106,7 +23123,7 @@ fn team_preview_resolves_per_seat_accounts_warnings_states_and_prompt_stability(
                     model: String::new(),
                     tier: None,
                     effort: String::new(),
-                    previewable: false,
+                    matcher: super::launch::SeatMatch::Plain(0),
                 },
                 super::launch::TeamSeatSpec {
                     role: "agent".to_owned(),
@@ -23115,7 +23132,7 @@ fn team_preview_resolves_per_seat_accounts_warnings_states_and_prompt_stability(
                     model: String::new(),
                     tier: None,
                     effort: String::new(),
-                    previewable: false,
+                    matcher: super::launch::SeatMatch::Plain(1),
                 },
             ],
             source: None,
@@ -24861,6 +24878,7 @@ fn preview_worker_unpin_from_pin_queue_and_no_duplicate_execution() {
         key: super::new_draft::PreviewKey {
             row_id: "profile:conductor".to_owned(),
             argv: vec!["agents".into(), "launch".into(), "conductor".into()],
+            seats: Vec::new(),
         },
         query: "rimz agents launch conductor".to_owned(),
         seat: None,
@@ -25625,7 +25643,7 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
                     model: String::new(),
                     tier: None,
                     effort: String::new(),
-                    previewable: false,
+                    matcher: super::launch::SeatMatch::Plain(0),
                 },
                 super::launch::TeamSeatSpec {
                     role: "agent".to_owned(),
@@ -25634,7 +25652,7 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
                     model: String::new(),
                     tier: None,
                     effort: String::new(),
-                    previewable: false,
+                    matcher: super::launch::SeatMatch::Plain(1),
                 },
             ],
             source: None,
@@ -25711,17 +25729,17 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     assert_eq!(where_note(&state, "palette-seams").0, "live · focuses it");
     assert_eq!(
         where_note(&state, "palette-launch").0,
-        "2 of 3 live · focuses it"
+        "2 of 3 live · starts reviewer"
     );
     assert_eq!(
         where_note(&state, "leader-gone").0,
-        "2 of 3 live · focuses it"
+        "2 of 3 live · starts coder"
     );
 
     press_text(&mut state, "palette-launch");
     assert_eq!(
         where_note(&state, "palette-launch").0,
-        "2 of 3 live · focuses it"
+        "2 of 3 live · starts reviewer"
     );
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
     press_text(&mut state, "custom-branch");
@@ -25746,11 +25764,11 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     );
     assert_eq!(
         where_note(&state, "palette-launch").0,
-        "2 of 3 live · prompt to coder"
+        "starts reviewer · prompt to coder"
     );
     assert_eq!(
         where_note(&state, "leader-gone").0,
-        "2 of 3 live · coder is closed"
+        "starts coder with the prompt"
     );
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
@@ -25765,8 +25783,12 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         "live · prompt to coder"
     );
     assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "starts reviewer · prompt to coder"
+    );
+    assert_eq!(
         where_note(&state, "leader-gone").0,
-        "2 of 3 live · coder is closed"
+        "starts coder with the prompt"
     );
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
@@ -25779,7 +25801,7 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     assert_eq!(where_note(&state, "palette-seams").0, "live · focuses it");
     assert_eq!(
         where_note(&state, "palette-launch").0,
-        "2 of 3 live · focuses it"
+        "2 of 3 live · starts reviewer"
     );
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
@@ -25790,7 +25812,10 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     state.set_query("+forge --bg".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(where_note(&state, "palette-seams").0, "live");
-    assert_eq!(where_note(&state, "palette-launch").0, "2 of 3 live");
+    assert_eq!(
+        where_note(&state, "palette-launch").0,
+        "2 of 3 live · starts reviewer"
+    );
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
@@ -25802,20 +25827,28 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
         partial_l.contains("where   palette-launch  2 of 3 live")
+            && partial_l.contains("coder ★   live")
+            && partial_l.contains("scout     live")
+            && partial_l.contains("reviewer  opus · high  starts")
             && !partial_l.contains("continues it"),
-        "partial live lane form where row mismatch:\n{partial_l}"
+        "partial live lane form mismatch:\n{partial_l}"
     );
     let partial_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
     assert!(
-        partial_s.contains("⇥ 3 seats · palette-launch, 2 of 3 live · new tab"),
+        partial_s.contains("⇥ starts reviewer · palette-launch, 2 of 3 live · new tab"),
         "partial live lane 60-col strip mismatch:\n{partial_s}"
     );
 
     state.set_query("+forge -w palette-seams".to_owned());
     let full_l = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        full_l.contains("where   palette-seams  live") && !full_l.contains("continues it"),
-        "full live lane form where row mismatch:\n{full_l}"
+        full_l.contains("where   palette-seams  live")
+            && full_l.contains("coder ★   live")
+            && full_l.contains("scout     live")
+            && full_l.contains("reviewer  live")
+            && !full_l.contains("starts")
+            && !full_l.contains("continues it"),
+        "full live lane form mismatch:\n{full_l}"
     );
     let full_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
     assert!(
@@ -25823,9 +25856,42 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         "full live lane 60-col strip mismatch:\n{full_s}"
     );
 
+    state.set_query("+peer".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        where_note(&state, "peer-lane").0,
+        "1 of 2 live · starts 1 seat"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    state.set_query("+peer --bg".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        where_note(&state, "peer-lane").0,
+        "1 of 2 live · starts 1 seat"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     state.set_query("+peer 'check it'".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-    assert_eq!(where_note(&state, "peer-lane").0, "1 of 2 live");
+    assert_eq!(
+        where_note(&state, "peer-lane").0,
+        "1 of 2 live · starts 1 seat"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    state.set_query("+peer -w peer-lane".to_owned());
+    let peer_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        peer_s.contains("⇥ starts 1 seat · peer-lane, 1 of 2 live · new tab"),
+        "roleless partly live 60-col strip mismatch:\n{peer_s}"
+    );
 }
 
 #[test]
@@ -26392,9 +26458,12 @@ fn an_agentless_team_card_reads_its_lane_from_the_row_not_the_channel_label() {
         "path": "/repo/worktrees/forge-lane",
     }))
     .unwrap();
+    let empty_live = std::collections::HashSet::new();
     let lanes = [None, Some(worktree)].map(|lane| {
         row.lane = lane;
-        extract_card_cohort(None, &row, &[]).unwrap().lane
+        extract_card_cohort(None, &row, &[], &empty_live, jiff::Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .lane
     });
     assert_eq!(lanes, [None, Some("forge-lane".to_owned())]);
 }
@@ -47836,5 +47905,823 @@ fn below_min_size_closes_on_one_esc_from_any_list() {
             None,
         ),
         Some(KeyOutcome::Close)
+    );
+}
+
+#[test]
+fn team_cohort_live_count_follows_starting_and_session_over_rules() {
+    use rimz::agents::AgentStatus;
+    use rimz::ids::Lane;
+
+    let base = jiff::Timestamp::from_second(1_760_000_000).unwrap();
+    let root = PathBuf::from("/repo/main");
+    let wt_partial = PathBuf::from("/repo-worktrees/palette-launch");
+    let wt_starting_only = PathBuf::from("/repo-worktrees/starting-only");
+
+    let lane_for = |wt: &Path| -> Lane {
+        serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": wt.display().to_string(),
+        }))
+        .unwrap()
+    };
+    let make_agent = |id: &str, role: &str, wt: &Path, pane_num: Option<u32>| {
+        let mut agent = rimz::testkit::agent_state("claude", id, base);
+        agent.name = Some(role.to_owned());
+        agent.worktree_path = Some(wt.display().to_string());
+        agent.checkout = Some(wt.display().to_string());
+        agent.lane = Some(lane_for(wt));
+        agent.team = Some("forge".to_owned());
+        agent.role = Some(role.to_owned());
+        agent.pane = pane_num.map(|num| {
+            serde_json::from_value(serde_json::json!({
+                "pane_id": pane(num),
+                "session_name": "rimz-7552",
+            }))
+            .unwrap()
+        });
+        agent
+    };
+
+    let coder_live = make_agent("sess-coder", "coder", &wt_partial, Some(1));
+    let scout_starting = make_agent("launch_scout_1", "scout", &wt_partial, None);
+    let mut reviewer_paneless = make_agent("sess-rev", "reviewer", &wt_partial, None);
+    reviewer_paneless.launch_bound = true;
+    let mut failed_prov = make_agent("launch_failed_1", "reviewer", &wt_partial, None);
+    failed_prov.status = AgentStatus::Failed;
+    let mut ended_row = make_agent("sess-ended", "reviewer", &wt_partial, Some(2));
+    ended_row.ended_at = Some(base);
+    let only_starting = make_agent("launch_only_1", "coder", &wt_starting_only, None);
+
+    let mut coder_row = row(1, Some("coder"));
+    coder_row.id = "sess-coder".to_owned();
+    coder_row.worktree_path = Some(wt_partial.display().to_string());
+    coder_row.checkout = Some(wt_partial.display().to_string());
+    coder_row.lane = coder_live.lane.clone();
+    if let Some(card) = coder_row.as_agent_mut() {
+        card.team = Some("forge".to_owned());
+    }
+    let group: SidebarWorktreeGroup = serde_json::from_value(serde_json::json!({
+        "key": "channel:palette-launch",
+        "label": "palette-launch",
+        "kind": "channel",
+        "place": { "path": wt_partial, "foreign": false },
+        "team": "forge",
+        "root_lane": false,
+        "rows": [coder_row],
+        "status_counts": [],
+    }))
+    .unwrap();
+
+    let mut snap = SidebarSnapshot::build_with_agents(
+        rimz::ids::WorkspaceId::from_project_root(&root),
+        vec![
+            coder_live,
+            scout_starting,
+            reviewer_paneless,
+            failed_prov,
+            ended_row,
+            only_starting,
+        ],
+        base,
+    )
+    .with_project_root(Some(root.clone()))
+    .with_worktree_roots(
+        vec![root.clone(), wt_partial.clone(), wt_starting_only.clone()],
+        std::collections::BTreeMap::from([
+            (wt_partial.clone(), "palette-launch".to_owned()),
+            (wt_starting_only.clone(), "starting-only".to_owned()),
+        ]),
+    );
+    snap.worktree_groups = vec![group].into();
+
+    let team = forge_team_spec();
+    let at_119 = base
+        .checked_add(jiff::SignedDuration::from_secs(119))
+        .unwrap();
+    let roster_119 = room_roster_with_root_at(&snap, Some(&root), at_119);
+    let lanes_119 = super::new_draft::collect_live_team_lanes(&roster_119.cards, &team);
+    assert_eq!(lanes_119.len(), 1, "starting-only lane must stay absent");
+    assert_eq!(lanes_119[0].name, "palette-launch");
+    assert_eq!(
+        lanes_119[0].picker_note(team.leader_role(), None, false),
+        "2 of 3 live · starts reviewer"
+    );
+
+    let at_121 = base
+        .checked_add(jiff::SignedDuration::from_secs(121))
+        .unwrap();
+    let roster_121 = room_roster_with_root_at(&snap, Some(&root), at_121);
+    let lanes_121 = super::new_draft::collect_live_team_lanes(&roster_121.cards, &team);
+    assert_eq!(lanes_121.len(), 1);
+    assert_eq!(
+        lanes_121[0].picker_note(team.leader_role(), None, false),
+        "1 of 3 live · starts 2 seats"
+    );
+}
+
+#[test]
+fn team_partly_live_previews_only_starting_seats_and_fully_live_skips_preview() {
+    use crate::cli::agents_cmd::draft::{AccountLayer, PreviewAccount};
+    use rimz::harness::plan::CachedAccountStatus;
+
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    let mut team = forge_team_spec();
+    team.seats[1].model = "sonnet".to_owned();
+    team.seats[1].effort = "medium".to_owned();
+    s.teams = vec![team];
+    s.trees = Some(vec![
+        Tree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            branch: "palette-seams".to_owned(),
+        },
+        Tree {
+            name: "palette-launch".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-launch"),
+            branch: "palette-launch".to_owned(),
+        },
+    ]);
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "palette-seams", "scout"),
+            team_cohort_card(3, "forge", "palette-seams", "reviewer"),
+            team_cohort_card(4, "forge", "palette-launch", "coder"),
+            team_cohort_card(5, "forge", "palette-launch", "scout"),
+        ],
+        true,
+    );
+
+    let t0 = Instant::now();
+    state.set_query("+forge -w palette-seams".to_owned());
+    assert!(
+        state.preview_requests_needed().is_empty(),
+        "fully live team lane must send no preview requests"
+    );
+    let full_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        full_buf.contains("account —") && !full_buf.contains("^o plan"),
+        "fully live lane must show placeholder account and omit ^o plan:\n{full_buf}"
+    );
+    assert!(
+        matches!(state.request_launch(t0), RevalidationDecision::Launch(_)),
+        "fully live lane must launch immediately on Enter"
+    );
+    assert!(
+        state.open_plan_view(t0).is_none(),
+        "fully live lane must not open plan view"
+    );
+
+    state.set_query("+forge -w palette-launch".to_owned());
+    let reqs = state.preview_requests_needed();
+    let seats: Vec<Option<&str>> = reqs.iter().map(|r| r.seat.as_deref()).collect();
+    assert_eq!(
+        seats,
+        vec![Some("reviewer")],
+        "partly live lane must preview only missing seats"
+    );
+
+    let mut worker = PreviewWorker::with_runner(|req| match req.seat.as_deref() {
+        Some("coder") => PreviewOutcome::Refused("coder account logged out".to_owned()),
+        Some("scout") => PreviewOutcome::Refused("scout budget exhausted".to_owned()),
+        Some("reviewer") => {
+            let mut preview =
+                fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+            preview.account = Some(PreviewAccount {
+                login: "claude@reviewer-acct"
+                    .parse::<rimz::ids::LoginKey>()
+                    .unwrap(),
+                layer: AccountLayer::RoomPin,
+                status: CachedAccountStatus::Ready,
+                checked_at: None,
+            });
+            PreviewOutcome::resolved(preview)
+        }
+        other => PreviewOutcome::Failed {
+            reason: format!("unexpected seat {other:?}"),
+            detail: None,
+        },
+    });
+    state.sync_preview_key(Some(reqs[0].key.clone()), t0);
+    worker.schedule_batch(reqs, super::new_draft::PreviewTrigger::Immediate, t0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() {
+        worker.poll_checked_at(&mut state, t0);
+        assert!(Instant::now() < deadline, "reviewer preview timed out");
+        std::thread::yield_now();
+    }
+    let partial_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        partial_buf.contains("claude@reviewer-acct")
+            && partial_buf.contains("coder ★   live")
+            && partial_buf.contains("scout     live")
+            && partial_buf.contains("reviewer  opus · high  starts")
+            && !partial_buf.contains("REFUSED"),
+        "live-seat refusal must not appear on partly live form:\n{partial_buf}"
+    );
+    assert!(
+        matches!(state.request_launch(t0), RevalidationDecision::Launch(_)),
+        "fresh starting-seat preview must let Enter launch even when live seats would refuse"
+    );
+
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "palette-seams", "scout"),
+            team_cohort_card(3, "forge", "palette-seams", "reviewer"),
+            team_cohort_card(4, "forge", "palette-launch", "coder"),
+        ],
+        true,
+    );
+    let after_reqs = state.preview_requests_needed();
+    let after_seats: Vec<Option<&str>> = after_reqs.iter().map(|r| r.seat.as_deref()).collect();
+    assert_eq!(
+        after_seats,
+        vec![Some("scout"), Some("reviewer")],
+        "closing a seat on refresh must request previews for all newly missing seats"
+    );
+    for (width, height) in [(98, 22), (100, 30)] {
+        let form = fixtures::buffer_text(&fixtures::render_state_buffer(
+            &mut state, width, height, true,
+        ));
+        for seat in ["scout     sonnet", "reviewer  opus"] {
+            assert!(
+                form.lines()
+                    .any(|line| line.contains(seat) && line.trim_end().ends_with("  starts")),
+                "{seat:?} must stay tagged at {width}x{height}:\n{form}"
+            );
+        }
+    }
+    state.sync_preview_key(Some(after_reqs[0].key.clone()), t0);
+    worker.schedule_batch(after_reqs, super::new_draft::PreviewTrigger::Immediate, t0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() {
+        worker.poll_checked_at(&mut state, t0);
+        assert!(Instant::now() < deadline, "scout refusal preview timed out");
+        std::thread::yield_now();
+    }
+    assert!(
+        matches!(state.request_launch(t0), RevalidationDecision::Blocked),
+        "refusal on a newly missing starting seat must block Enter"
+    );
+}
+
+#[test]
+fn team_partly_live_fresh_session_note_and_lazy_closed_loader() {
+    use ratatui::backend::TestBackend;
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
+    use rimz::harness::resume::{RecordedSeatConfig, SoloFallbackReason};
+
+    let now = closed_test_now();
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![forge_team_spec()];
+    s.trees = Some(vec![
+        Tree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            branch: "palette-seams".to_owned(),
+        },
+        Tree {
+            name: "palette-launch".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-launch"),
+            branch: "palette-launch".to_owned(),
+        },
+    ]);
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-seams", "coder"),
+            team_cohort_card(2, "forge", "palette-seams", "scout"),
+            team_cohort_card(3, "forge", "palette-seams", "reviewer"),
+            team_cohort_card(4, "forge", "palette-launch", "coder"),
+            team_cohort_card(5, "forge", "palette-launch", "scout"),
+        ],
+        true,
+    );
+
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut closed_loader = ClosedLoader::new();
+    let snapshot = Some(());
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+
+    state.set_query("+forge -w palette-launch".to_owned());
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, || Ok(Vec::new())),
+    );
+    assert!(
+        !closed_loader.is_pending(),
+        "closed loader must never start before the first New frame is drawn"
+    );
+
+    state.set_query("+forge".to_owned());
+    driver.mark_dirty(true);
+    driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, || Ok(Vec::new())),
+    );
+    assert!(
+        !closed_loader.is_pending(),
+        "root team draft must not start the closed loader"
+    );
+
+    state.set_query("+forge -w palette-seams".to_owned());
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, || Ok(Vec::new())),
+    );
+    assert!(
+        !closed_loader.is_pending(),
+        "fully live team lane must not start the closed loader"
+    );
+
+    let closed_reviewer = ClosedRowBuilder::new(
+        "rev-closed-1",
+        "@reviewer",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .worktree("palette-launch")
+    .team_role("forge", "reviewer")
+    .build();
+
+    state.set_query("+forge -w palette-launch".to_owned());
+    let unloaded = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !unloaded.contains("fresh session"),
+        "note must stay hidden while closed rows are NotLoaded:\n{unloaded}"
+    );
+    let row_for_loader = closed_reviewer.clone();
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, move || Ok(vec![row_for_loader])),
+    );
+    assert!(
+        closed_loader.is_pending(),
+        "partly live New draft must start the closed loader in the background after first draw"
+    );
+    let loading = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !loading.contains("fresh session"),
+        "note must stay hidden while closed rows are Loading:\n{loading}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !closed_loader.poll(&mut state) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let loaded = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let details_blob: String = loaded
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        details_blob.contains(
+            "reviewer starts with a fresh session. To reopen its closed one: Agents, a forge card, ⇥ actions, Continue."
+        ),
+        "single reopenable missing seat note missing:\n{loaded}"
+    );
+
+    state.set_closed_state(ClosedState::Ready(vec![
+        ClosedRowBuilder::new(
+            "rev-muted",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(600)),
+        )
+        .worktree("palette-launch")
+        .team_role("forge", "reviewer")
+        .blocked(ClosedBlock::WorktreeGone)
+        .build(),
+        ClosedRowBuilder::new(
+            "rev-child",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(600)),
+        )
+        .worktree("palette-launch")
+        .team_role("forge", "reviewer")
+        .parent("@coder")
+        .build(),
+        ClosedRowBuilder::new(
+            "rev-solo",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(600)),
+        )
+        .worktree("palette-launch")
+        .team_role("forge", "reviewer")
+        .build()
+        .with_seat_config(RecordedSeatConfig::SoloFallback(
+            SoloFallbackReason::RoleNotInTeam,
+        )),
+        ClosedRowBuilder::new(
+            "rev-other-wt",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(600)),
+        )
+        .worktree("palette-seams")
+        .team_role("forge", "reviewer")
+        .build(),
+    ]));
+    let non_reopenable =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !non_reopenable.contains("fresh session"),
+        "muted, child, solo-fallback, and other-worktree closed rows must not trigger the note:\n{non_reopenable}"
+    );
+
+    let closed_scout = ClosedRowBuilder::new(
+        "scout-closed-1",
+        "@scout",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(500)),
+    )
+    .worktree("palette-launch")
+    .team_role("forge", "scout")
+    .build();
+    state.refresh(
+        vec![team_cohort_card(4, "forge", "palette-launch", "coder")],
+        true,
+    );
+    state.set_closed_state(ClosedState::Ready(vec![closed_reviewer, closed_scout]));
+    let two_seats =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let two_blob: String = two_seats
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        two_blob.contains(
+            "scout and reviewer start with fresh sessions. To reopen their closed ones: Agents, a forge card, ⇥ actions, Continue."
+        ),
+        "plural reopenable missing seats note missing:\n{two_seats}"
+    );
+}
+
+#[test]
+fn team_partly_live_plan_view_lists_only_starting_seats_and_heading() {
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![forge_team_spec()];
+    s.trees = Some(vec![
+        Tree {
+            name: "palette-launch".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-launch"),
+            branch: "palette-launch".to_owned(),
+        },
+        Tree {
+            name: "leader-gone".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/leader-gone"),
+            branch: "leader-gone".to_owned(),
+        },
+    ]);
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    state.refresh(
+        vec![
+            team_cohort_card(1, "forge", "palette-launch", "coder"),
+            team_cohort_card(2, "forge", "palette-launch", "scout"),
+            team_cohort_card(3, "forge", "leader-gone", "scout"),
+            team_cohort_card(4, "forge", "leader-gone", "reviewer"),
+        ],
+        true,
+    );
+
+    let all_plans: Vec<super::plan::ExplainPlan> =
+        serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
+            .expect("plan_view_team_explain.json must deserialize");
+    let t0 = Instant::now();
+
+    state.set_query("+forge -w palette-launch 'fix it'".to_owned());
+    let target = state
+        .open_plan_view(t0)
+        .expect("partly live lane must open plan view");
+    let argvs = target.explain_json_argvs();
+    assert_eq!(argvs.len(), 1, "must explain only missing seats: {argvs:?}");
+    assert!(
+        argvs[0].iter().any(|arg| arg == "forge.reviewer"),
+        "must explain forge.reviewer: {argvs:?}"
+    );
+    state.set_plan_loaded_team_for_test(vec![all_plans[2].clone()], t0);
+    let rev_plan = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rev_plan.contains("PLAN  forge · starts reviewer, 2 seats live")
+            && rev_plan.contains("@reviewer  forge.reviewer")
+            && rev_plan.contains("no task prompt")
+            && !rev_plan.contains("@coder")
+            && !rev_plan.contains("@scout"),
+        "partly live reviewer plan mismatch:\n{rev_plan}"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.set_query("+forge -w leader-gone 'fix it'".to_owned());
+    let leader_target = state
+        .open_plan_view(t0)
+        .expect("leader-missing lane must open plan view");
+    let leader_argvs = leader_target.explain_json_argvs();
+    assert_eq!(leader_argvs.len(), 1);
+    assert!(leader_argvs[0].iter().any(|arg| arg == "forge.coder"));
+    state.set_plan_loaded_team_for_test(vec![all_plans[0].clone()], t0);
+    let coder_plan =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        coder_plan.contains("PLAN  forge · starts coder, 2 seats live")
+            && coder_plan.contains("@coder ★  forge.coder")
+            && coder_plan.contains("task prompt 6 B")
+            && !coder_plan.contains("@scout")
+            && !coder_plan.contains("@reviewer"),
+        "partly live leader plan mismatch:\n{coder_plan}"
+    );
+}
+
+#[test]
+fn team_mixed_roles_and_plain_cells_partly_live_words_preview_and_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = rimz::config::MachineConfig::default();
+    machine.agents.profiles.0.insert(
+        "worker".to_owned(),
+        toml::from_str("agent = \"claude\"\nmodel = \"sonnet\"\neffort = \"high\"\n").unwrap(),
+    );
+    machine.agents.teams.0.insert(
+        "mixed".to_owned(),
+        toml::from_str(
+            "layout = \"coder/worker,worker\"\nleader = \"coder\"\n[[roles]]\nrole = \"coder\"\nprofile = \"worker\"\n",
+        )
+        .unwrap(),
+    );
+    machine.agents.teams.0.insert(
+        "plainfirst".to_owned(),
+        toml::from_str(
+            "layout = \"worker,coder/worker\"\nleader = \"coder\"\n[[roles]]\nrole = \"coder\"\nprofile = \"worker\"\n",
+        )
+        .unwrap(),
+    );
+    let effective = rimz::config::effective::load(&machine, dir.path()).unwrap();
+    let teams = super::launch::load_teams(
+        &machine,
+        &rimz::config::AgentSpecSources::default(),
+        Some(&effective),
+        fixtures::fixture_now(),
+    );
+    let mixed = teams
+        .iter()
+        .find(|t| t.name == "mixed")
+        .expect("mixed team loaded")
+        .clone();
+    let plainfirst = teams
+        .iter()
+        .find(|t| t.name == "plainfirst")
+        .expect("plainfirst team loaded")
+        .clone();
+    assert_eq!(
+        mixed
+            .seats
+            .iter()
+            .map(|seat| seat.role.as_str())
+            .collect::<Vec<_>>(),
+        vec!["coder", "worker", "worker"],
+        "mixed team must include role seats first, then plain agent cells"
+    );
+    assert_eq!(
+        plainfirst
+            .seats
+            .iter()
+            .map(|seat| seat.role.as_str())
+            .collect::<Vec<_>>(),
+        vec!["coder", "worker", "worker"],
+        "plainfirst team must still list role seats before plain cells"
+    );
+
+    let make_mixed_card = |pane_num: u32,
+                           team_name: &str,
+                           lane: &str,
+                           role: Option<&str>,
+                           ordinal: u32,
+                           live_roles: Vec<&str>,
+                           live_ordinals: Vec<u32>,
+                           live_count: usize| {
+        let mut card = team_cohort_card(pane_num, team_name, lane, role.unwrap_or("worker"));
+        card.id = format!("{team_name}-{lane}-{ordinal}");
+        card.role = role.map(str::to_owned);
+        card.cohort = Some(actions::CardCohort {
+            team: team_name.to_owned(),
+            lane: Some(lane.to_owned()),
+            live_roles: live_roles.into_iter().map(str::to_owned).collect(),
+            live_ordinals,
+            live_count,
+        });
+        card
+    };
+
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![mixed.clone(), plainfirst.clone()];
+    s.trees = Some(vec![
+        Tree {
+            name: "coder-only".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/coder-only"),
+            branch: "coder-only".to_owned(),
+        },
+        Tree {
+            name: "worker-only".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/worker-only"),
+            branch: "worker-only".to_owned(),
+        },
+        Tree {
+            name: "one-missing".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/one-missing"),
+            branch: "one-missing".to_owned(),
+        },
+        Tree {
+            name: "all-live".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/all-live"),
+            branch: "all-live".to_owned(),
+        },
+    ]);
+
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    let cards = vec![
+        make_mixed_card(
+            1,
+            "mixed",
+            "coder-only",
+            Some("coder"),
+            0,
+            vec!["coder"],
+            vec![],
+            1,
+        ),
+        make_mixed_card(2, "mixed", "worker-only", None, 1, vec![], vec![1], 1),
+        make_mixed_card(
+            3,
+            "mixed",
+            "one-missing",
+            Some("coder"),
+            0,
+            vec!["coder"],
+            vec![1],
+            2,
+        ),
+        make_mixed_card(
+            4,
+            "mixed",
+            "all-live",
+            Some("coder"),
+            0,
+            vec!["coder"],
+            vec![1, 2],
+            3,
+        ),
+        make_mixed_card(5, "plainfirst", "worker-only", None, 2, vec![], vec![2], 1),
+    ];
+    state.refresh(cards.clone(), true);
+
+    let t0 = Instant::now();
+    state.set_query("+mixed -w coder-only".to_owned());
+    let lanes = super::new_draft::collect_live_team_lanes(&cards, &mixed);
+    let lane_note = |name: &str| {
+        lanes
+            .iter()
+            .find(|lane| lane.name == name)
+            .unwrap_or_else(|| panic!("missing lane {name}"))
+            .picker_note(mixed.leader_role(), None, false)
+    };
+    assert_eq!(lane_note("coder-only"), "1 of 3 live · starts 2 seats");
+    assert_eq!(lane_note("worker-only"), "1 of 3 live · starts 2 seats");
+    assert_eq!(lane_note("one-missing"), "2 of 3 live · starts 1 seat");
+    assert_eq!(lane_note("all-live"), "live · focuses it");
+
+    assert!(
+        state.preview_requests_needed().is_empty(),
+        "lane missing only plain cells must send no preview requests"
+    );
+    let coder_only_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        coder_only_buf.contains("coder ★")
+            && coder_only_buf.contains("live")
+            && coder_only_buf.contains("worker")
+            && coder_only_buf.contains("starts")
+            && !coder_only_buf.contains("focuses it"),
+        "coder-only mixed form must show live coder and starting workers:\n{coder_only_buf}"
+    );
+    assert!(
+        matches!(state.request_launch(t0), RevalidationDecision::Launch(_)),
+        "Enter must work when only plain cells start"
+    );
+    assert!(
+        state.open_plan_view(t0).is_none(),
+        "lane missing only plain cells must not open plan view"
+    );
+
+    state.set_query("+mixed -w worker-only".to_owned());
+    let reqs = state.preview_requests_needed();
+    let seats: Vec<Option<&str>> = reqs.iter().map(|r| r.seat.as_deref()).collect();
+    assert_eq!(
+        seats,
+        vec![Some("coder")],
+        "worker-only lane must preview only the missing role seat"
+    );
+    let target = state
+        .open_plan_view(t0)
+        .expect("worker-only lane must open plan view for coder");
+    let argvs = target.explain_json_argvs();
+    assert_eq!(argvs.len(), 1);
+    assert!(argvs[0].iter().any(|arg| arg == "mixed.coder"));
+    let all_plans: Vec<super::plan::ExplainPlan> =
+        serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json")).unwrap();
+    state.set_plan_loaded_team_for_test(vec![all_plans[0].clone()], t0);
+    let plan_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        plan_buf.contains("PLAN  mixed · starts 2 seats, 1 seat live"),
+        "mixed partial plan heading must count plain cells too:\n{plan_buf}"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.set_query("+mixed".to_owned());
+    let fresh_target = state
+        .open_plan_view(t0)
+        .expect("fresh mixed team must open plan view for coder");
+    assert_eq!(fresh_target.explain_json_argvs().len(), 1);
+    state.set_plan_loaded_team_for_test(vec![all_plans[0].clone()], t0);
+    let fresh_plan =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        fresh_plan.contains("PLAN  mixed (3 seats)"),
+        "fresh mixed team plan heading must count plain cells too:\n{fresh_plan}"
+    );
+    let fresh_plan_narrow =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        fresh_plan_narrow.contains("PLAN  mixed · 3 seats"),
+        "narrow fresh mixed team plan heading must count plain cells too:\n{fresh_plan_narrow}"
+    );
+
+    let pf_lanes = super::new_draft::collect_live_team_lanes(&cards, &plainfirst);
+    assert_eq!(pf_lanes.len(), 1);
+    assert_eq!(
+        pf_lanes[0]
+            .seats
+            .iter()
+            .map(|seat| seat.live)
+            .collect::<Vec<_>>(),
+        vec![false, false, true],
+        "plain cell at layout ordinal 2 must match the second plain seat even when a plain cell precedes coder"
+    );
+
+    let mut machine_with_cmd = machine.clone();
+    machine_with_cmd
+        .agents
+        .commands
+        .0
+        .insert("shell".to_owned(), "sh".to_owned());
+    machine_with_cmd.agents.teams.0.insert(
+        "withcmd".to_owned(),
+        toml::from_str(
+            "layout = \"coder/worker,shell\"\nleader = \"coder\"\n[[roles]]\nrole = \"coder\"\nprofile = \"worker\"\n",
+        )
+        .unwrap(),
+    );
+    let effective_cmd = rimz::config::effective::load(&machine_with_cmd, dir.path()).unwrap();
+    let specs_cmd = super::launch::resolve_team_seat_specs(
+        "withcmd",
+        &effective_cmd.teams.0["withcmd"],
+        &effective_cmd.teams,
+        &effective_cmd.profiles,
+        &machine_with_cmd.agents.commands,
+    )
+    .expect("team with command cell resolves");
+    assert_eq!(
+        specs_cmd
+            .iter()
+            .map(|seat| (seat.role.as_str(), seat.matcher))
+            .collect::<Vec<_>>(),
+        vec![
+            ("coder", super::launch::SeatMatch::Role),
+            ("worker", super::launch::SeatMatch::Plain(1)),
+        ],
+        "command cells must never appear as palette seats"
     );
 }

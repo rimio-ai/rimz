@@ -30,7 +30,7 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::render::render_harness_refusal;
 
-use super::actions::{CardCohort, CardPlace};
+use super::actions::{CardCohort, CardPlace, SeatStatus};
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, canonicalize_pin_key, fast_flag,
     fold_model_name, launch_args_for_combination, mode_display, model_label_and_differs,
@@ -59,6 +59,7 @@ pub(super) const PREVIEW_RESOLVING_SLOW_AFTER: Duration = Duration::from_millis(
 pub(super) struct PreviewKey {
     pub(super) row_id: String,
     pub(super) argv: Vec<String>,
+    pub(super) seats: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1191,6 +1192,7 @@ impl FormSegment {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DisplayRow {
     Seats,
+    MoreSeats,
     Account,
     Also,
     Continuation,
@@ -1212,7 +1214,7 @@ impl FormRow {
             (None, Some(DisplayRow::Seats)) => "seats",
             (None, Some(DisplayRow::Account)) => "account",
             (None, Some(DisplayRow::Also)) => "also",
-            (None, Some(DisplayRow::Continuation) | None) => "",
+            (None, Some(DisplayRow::MoreSeats | DisplayRow::Continuation) | None) => "",
         }
     }
 }
@@ -1551,15 +1553,47 @@ impl ResolvedFields {
 pub(super) struct LiveTeamLane {
     pub(super) name: String,
     pub(super) branch: String,
-    pub(super) live_seats: usize,
-    pub(super) total_seats: usize,
-    pub(super) leader_live: bool,
+    pub(super) seats: Vec<SeatStatus>,
 }
 
 impl LiveTeamLane {
+    pub(super) fn total_seats(&self) -> usize {
+        self.seats.len()
+    }
+
+    pub(super) fn live_seats(&self) -> usize {
+        self.seats.iter().filter(|seat| seat.live).count()
+    }
+
+    pub(super) fn missing_seats(&self) -> usize {
+        self.total_seats().saturating_sub(self.live_seats())
+    }
+
+    pub(super) fn is_partly_live(&self) -> bool {
+        self.live_seats() > 0 && self.missing_seats() > 0
+    }
+
+    pub(super) fn seat_is_live(&self, idx: usize) -> bool {
+        self.seats.get(idx).is_some_and(|seat| seat.live)
+    }
+
+    pub(super) fn starts_label(&self) -> Option<String> {
+        if !self.is_partly_live() {
+            return None;
+        }
+        let missing: Vec<&SeatStatus> = self.seats.iter().filter(|seat| !seat.live).collect();
+        Some(match missing.as_slice() {
+            [only] if only.is_role => format!("starts {}", only.name),
+            [_] => "starts 1 seat".to_owned(),
+            many => format!("starts {} seats", many.len()),
+        })
+    }
+
     pub(super) fn count_label(&self) -> String {
-        if self.total_seats > 0 && self.live_seats < self.total_seats {
-            format!("{} of {} live", self.live_seats, self.total_seats)
+        let total = self.total_seats();
+        let live = self.live_seats();
+        if total > 0 && live < total {
+            format!("{live} of {total} live")
         } else {
             "live".to_owned()
         }
@@ -1573,13 +1607,35 @@ impl LiveTeamLane {
     ) -> String {
         let count = self.count_label();
         let has_prompt = prompt.is_some_and(|text| !text.trim().is_empty());
+        if let Some(starts) = self.starts_label() {
+            return if has_prompt {
+                let missing: Vec<&SeatStatus> =
+                    self.seats.iter().filter(|seat| !seat.live).collect();
+                match leader_role {
+                    Some(leader)
+                        if matches!(
+                            missing.as_slice(),
+                            [only] if only.is_role && only.name == leader
+                        ) =>
+                    {
+                        format!("starts {leader} with the prompt")
+                    }
+                    Some(leader) => format!("{starts} · prompt to {leader}"),
+                    None => format!("{count} · {starts}"),
+                }
+            } else {
+                format!("{count} · {starts}")
+            };
+        }
         if has_prompt {
             match leader_role {
-                Some(leader) if self.leader_live => format!("{count} · prompt to {leader}"),
+                Some(leader) if self.missing_seats() == 0 => {
+                    format!("{count} · prompt to {leader}")
+                }
                 Some(leader) => format!("{count} · {leader} is closed"),
                 None => count,
             }
-        } else if bg {
+        } else if bg || self.missing_seats() > 0 {
             count
         } else {
             format!("{count} · focuses it")
@@ -1599,6 +1655,19 @@ impl LiveTeamLane {
     pub(super) fn strip_label(&self, display_name: &str) -> String {
         format!("{display_name}, {}", self.count_label())
     }
+}
+
+pub(super) fn find_live_team_lane<'a>(
+    live_lanes: &'a [LiveTeamLane],
+    worktree: Option<&str>,
+) -> Option<&'a LiveTeamLane> {
+    let name = worktree.filter(|name| !name.is_empty())?;
+    let canonical = rimz::worktree::parse_requested_name(name)
+        .ok()
+        .map(|req| req.name);
+    live_lanes
+        .iter()
+        .find(|lane| lane.name == name || canonical.as_deref() == Some(lane.name.as_str()))
 }
 
 pub(super) fn collect_live_team_lanes(cards: &[Candidate], team: &Team) -> Vec<LiveTeamLane> {
@@ -1662,30 +1731,18 @@ pub(super) fn collect_live_team_lanes(cards: &[Candidate], team: &Team) -> Vec<L
         }
     }
 
-    let seats = team.team_seats();
-    let leader_role = team.leader_role();
-
+    let seats: Vec<_> = team
+        .seats
+        .iter()
+        .map(|seat| (seat.role.as_str(), seat.matcher))
+        .collect();
     accs.into_iter()
         .map(|mut acc| {
             acc.cohort.live_count = acc.max_live_count.max(acc.card_count);
-            let statuses = acc.cohort.seat_statuses(&seats);
-            let total_seats = statuses.len();
-            let live_seats = statuses.iter().filter(|seat| seat.live).count();
-            let leader_live = leader_role.is_some_and(|leader| {
-                statuses
-                    .iter()
-                    .find(|seat| seat.name == leader)
-                    .map_or_else(
-                        || acc.cohort.live_roles.iter().any(|role| role == leader),
-                        |seat| seat.live,
-                    )
-            });
             LiveTeamLane {
                 name: acc.name,
                 branch: acc.branch,
-                live_seats,
-                total_seats,
-                leader_live,
+                seats: acc.cohort.seat_statuses(&seats),
             }
         })
         .collect()
@@ -1811,17 +1868,22 @@ fn build_team_ready_view(
     mut footer: FooterCommand,
 ) -> NewDraftView {
     let block = validate_team_blocking(input, fields);
+    let active_live_lane = find_live_team_lane(input.live_team_lanes, fields.effective_worktree());
     let previewable_roles: Vec<&str> = team
         .seats
         .iter()
-        .filter(|seat| seat.previewable)
-        .map(|seat| seat.role.as_str())
+        .enumerate()
+        .filter(|(idx, seat)| {
+            seat.is_role() && !active_live_lane.is_some_and(|lane| lane.seat_is_live(*idx))
+        })
+        .map(|(_, seat)| seat.role.as_str())
         .collect();
     if previewable_roles.is_empty() {
         let projected = project_team_form_and_strip(
             input,
             team,
             fields,
+            active_live_lane,
             None,
             TeamAccountDisplay::Placeholder,
             None,
@@ -1872,6 +1934,10 @@ fn build_team_ready_view(
     let key = PreviewKey {
         row_id: input.selected.row_id(),
         argv: team_argv_without_prompt(draft),
+        seats: previewable_roles
+            .iter()
+            .map(|&role| role.to_owned())
+            .collect(),
     };
     let expected_seats = previewable_roles.len();
     let matched_seats: HashMap<&str, &PreviewResult> =
@@ -1926,8 +1992,15 @@ fn build_team_ready_view(
                     None,
                 )
             };
-        let projected =
-            project_team_form_and_strip(input, team, fields, seat_map, acct_disp, preview_place);
+        let projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            active_live_lane,
+            seat_map,
+            acct_disp,
+            preview_place,
+        );
         footer.enabled = false;
         return NewDraftView {
             form: projected.form,
@@ -1970,6 +2043,7 @@ fn build_team_ready_view(
             input,
             team,
             fields,
+            active_live_lane,
             None,
             TeamAccountDisplay::Placeholder,
             None,
@@ -2019,6 +2093,7 @@ fn build_team_ready_view(
             input,
             team,
             fields,
+            active_live_lane,
             (!resolved_seats.is_empty()).then_some(&resolved_seats),
             TeamAccountDisplay::CouldNotResolve,
             None,
@@ -2056,6 +2131,7 @@ fn build_team_ready_view(
             input,
             team,
             fields,
+            active_live_lane,
             Some(&resolved_seats),
             TeamAccountDisplay::Resolved(&resolved_seats),
             preview_place,
@@ -2123,6 +2199,7 @@ fn build_team_ready_view(
             input,
             team,
             fields,
+            active_live_lane,
             previous_map.as_ref(),
             acct_disp,
             preview_place,
@@ -2164,6 +2241,7 @@ fn build_team_ready_view(
         input,
         team,
         fields,
+        active_live_lane,
         None,
         TeamAccountDisplay::Placeholder,
         None,
@@ -2222,10 +2300,12 @@ fn build_blocked_team_view(
     block: DraftBlock,
 ) -> NewDraftView {
     let fields = recover_blocked_team_fields(target_token, rest_trimmed);
+    let active_live_lane = find_live_team_lane(input.live_team_lanes, fields.effective_worktree());
     let mut projected = project_team_form_and_strip(
         input,
         team,
         &fields,
+        active_live_lane,
         None,
         TeamAccountDisplay::Placeholder,
         None,
@@ -2309,6 +2389,7 @@ fn validate_team_blocking(
 fn project_team_seat_rows(
     team: &Team,
     catalog: &ModelCatalog,
+    active_live_lane: Option<&LiveTeamLane>,
     resolved_seats: Option<&HashMap<&str, &ResolutionPreview>>,
 ) -> Vec<FormRow> {
     if team.seats.is_empty() {
@@ -2326,6 +2407,7 @@ fn project_team_seat_rows(
         .map(|seat| UnicodeWidthStr::width(seat.role.as_str()) + if seat.is_leader { 2 } else { 0 })
         .max()
         .unwrap_or(0);
+    let partly_live = active_live_lane.is_some_and(LiveTeamLane::is_partly_live);
     team.seats
         .iter()
         .enumerate()
@@ -2339,83 +2421,94 @@ fn project_team_seat_rows(
                 segments.push(FormSegment::accent("★"));
             }
             segments.push(FormSegment::body(pad));
-            if let Some(preview) =
-                resolved_seats.and_then(|map| map.get(seat.role.as_str()).copied())
-            {
-                let model_label = preview
-                    .model
-                    .as_deref()
-                    .map(|m| fold_model_name(catalog, m).to_owned())
-                    .unwrap_or_default();
-                let effort = preview.effort.as_deref().filter(|e| !e.is_empty());
-                if !model_label.is_empty() {
-                    segments.push(FormSegment::body(model_label));
-                    if let Some(eff) = effort {
+            let mark = if active_live_lane.is_some_and(|lane| lane.seat_is_live(idx)) {
+                segments.push(FormSegment::muted("live"));
+                None
+            } else {
+                if seat.is_role()
+                    && let Some(preview) =
+                        resolved_seats.and_then(|map| map.get(seat.role.as_str()).copied())
+                {
+                    let model_label = preview
+                        .model
+                        .as_deref()
+                        .map(|m| fold_model_name(catalog, m).to_owned())
+                        .unwrap_or_default();
+                    let effort = preview.effort.as_deref().filter(|e| !e.is_empty());
+                    if !model_label.is_empty() {
+                        segments.push(FormSegment::body(model_label));
+                        if let Some(eff) = effort {
+                            segments.push(FormSegment::muted(" · "));
+                            segments.push(FormSegment::body(eff));
+                        }
+                    } else if let Some(eff) = effort {
+                        segments.push(FormSegment::muted("default"));
                         segments.push(FormSegment::muted(" · "));
                         segments.push(FormSegment::body(eff));
+                    } else {
+                        segments.push(FormSegment::muted("provider default"));
                     }
-                } else if let Some(eff) = effort {
-                    segments.push(FormSegment::muted("default"));
-                    segments.push(FormSegment::muted(" · "));
-                    segments.push(FormSegment::body(eff));
-                } else {
-                    segments.push(FormSegment::muted("provider default"));
-                }
-                let has_seat_warn = preview.effort_asked.is_some()
-                    || preview
-                        .mode
-                        .as_ref()
-                        .is_some_and(|m| m.effective != m.requested)
-                    || preview.warnings.iter().any(|w| {
-                        matches!(
-                            w.row(),
-                            Some(
-                                WarningRow::Model
-                                    | WarningRow::Effort
-                                    | WarningRow::Mode
-                                    | WarningRow::Fast
+                    let has_seat_warn = preview.effort_asked.is_some()
+                        || preview
+                            .mode
+                            .as_ref()
+                            .is_some_and(|m| m.effective != m.requested)
+                        || preview.warnings.iter().any(|w| {
+                            matches!(
+                                w.row(),
+                                Some(
+                                    WarningRow::Model
+                                        | WarningRow::Effort
+                                        | WarningRow::Mode
+                                        | WarningRow::Fast
+                                )
                             )
-                        )
-                    });
-                if has_seat_warn {
-                    segments.push(FormSegment::warn(" ⚠"));
-                }
-            } else {
-                let model_label = if !seat.model.is_empty() {
-                    fold_model_name(catalog, &seat.model).to_owned()
-                } else if let Some(tier) = seat.tier {
-                    format!("tier {tier}")
-                } else {
-                    String::new()
-                };
-                if !model_label.is_empty() {
-                    segments.push(FormSegment::body(model_label));
-                    if !seat.effort.is_empty() {
-                        segments.push(FormSegment::muted(" · "));
-                        segments.push(FormSegment::body(&seat.effort));
+                        });
+                    if has_seat_warn {
+                        segments.push(FormSegment::warn(" ⚠"));
                     }
-                } else if !seat.kind.is_empty() {
-                    segments.push(FormSegment::muted(&seat.kind));
                 } else {
-                    segments.push(FormSegment::muted("provider default"));
+                    let model_label = if !seat.model.is_empty() {
+                        fold_model_name(catalog, &seat.model).to_owned()
+                    } else if let Some(tier) = seat.tier {
+                        format!("tier {tier}")
+                    } else {
+                        String::new()
+                    };
+                    if !model_label.is_empty() {
+                        segments.push(FormSegment::body(model_label));
+                        if !seat.effort.is_empty() {
+                            segments.push(FormSegment::muted(" · "));
+                            segments.push(FormSegment::body(&seat.effort));
+                        }
+                    } else if !seat.kind.is_empty() {
+                        segments.push(FormSegment::muted(&seat.kind));
+                    } else {
+                        segments.push(FormSegment::muted("provider default"));
+                    }
                 }
-            }
+                partly_live.then(|| "starts".to_owned())
+            };
             FormRow {
                 field: None,
                 display: Some(if idx == 0 {
                     DisplayRow::Seats
                 } else {
-                    DisplayRow::Continuation
+                    DisplayRow::MoreSeats
                 }),
                 segments,
-                mark: None,
+                mark,
                 mark_faint: false,
             }
         })
         .collect()
 }
 
-fn project_team_account_rows(team: &Team, account: TeamAccountDisplay<'_>) -> Vec<FormRow> {
+fn project_team_account_rows(
+    team: &Team,
+    active_live_lane: Option<&LiveTeamLane>,
+    account: TeamAccountDisplay<'_>,
+) -> Vec<FormRow> {
     match account {
         TeamAccountDisplay::Placeholder => vec![FormRow {
             field: None,
@@ -2440,7 +2533,10 @@ fn project_team_account_rows(team: &Team, account: TeamAccountDisplay<'_>) -> Ve
         }],
         TeamAccountDisplay::Resolved(resolved) => {
             let mut distinct: Vec<(String, &'static str, bool)> = Vec::new();
-            for seat in team.seats.iter().filter(|s| s.previewable) {
+            for (idx, seat) in team.seats.iter().enumerate() {
+                if !seat.is_role() || active_live_lane.is_some_and(|lane| lane.seat_is_live(idx)) {
+                    continue;
+                }
                 let Some(preview) = resolved.get(seat.role.as_str()).copied() else {
                     continue;
                 };
@@ -2590,7 +2686,7 @@ fn project_team_where(
     setup: &LaunchSetup,
     team: &Team,
     fields: &TeamResolvedFields,
-    live_lanes: &[LiveTeamLane],
+    active_live_lane: Option<&LiveTeamLane>,
     worktree_classes: &HashMap<String, CachedWorktreeClass>,
     preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
@@ -2636,14 +2732,8 @@ fn project_team_where(
             )
         }
         Some(name) => {
-            let canonical = rimz::worktree::parse_requested_name(name)
-                .ok()
-                .map(|req| req.name);
-            let live = live_lanes
-                .iter()
-                .find(|lane| lane.name == name || canonical.as_deref() == Some(lane.name.as_str()));
             let resolved_class = cached_worktree_class(worktree_classes, name).or(preview_place);
-            if let Some(live) = live {
+            if let Some(live) = active_live_lane {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
                     vec![
@@ -2704,6 +2794,7 @@ fn project_team_where(
 
 fn project_team_strip(
     seat_count: usize,
+    starts_label: Option<&str>,
     where_strip: &str,
     open_text: &str,
     has_prompt: bool,
@@ -2711,10 +2802,10 @@ fn project_team_strip(
     active_field: Option<FormField>,
 ) -> String {
     let mut parts = Vec::new();
-    let seats_label = if seat_count == 1 {
-        "1 seat".to_owned()
-    } else {
-        format!("{seat_count} seats")
+    let seats_label = match starts_label {
+        Some(starts) => starts.to_owned(),
+        None if seat_count == 1 => "1 seat".to_owned(),
+        None => format!("{seat_count} seats"),
     };
     parts.push(seats_label);
 
@@ -2751,6 +2842,7 @@ fn project_team_form_and_strip(
     input: &ResolveInput<'_>,
     team: &Team,
     fields: &TeamResolvedFields,
+    active_live_lane: Option<&LiveTeamLane>,
     resolved_seats: Option<&HashMap<&str, &ResolutionPreview>>,
     account: TeamAccountDisplay<'_>,
     preview_place: Option<WorktreeClass>,
@@ -2769,7 +2861,7 @@ fn project_team_form_and_strip(
             input.setup,
             team,
             fields,
-            input.live_team_lanes,
+            active_live_lane,
             input.worktree_classes,
             preview_place,
         );
@@ -2800,8 +2892,9 @@ fn project_team_form_and_strip(
         .count()
         + usize::from(fields.existing);
 
-    let mut rows = project_team_seat_rows(team, &input.setup.catalog, resolved_seats);
-    rows.extend(project_team_account_rows(team, account));
+    let mut rows =
+        project_team_seat_rows(team, &input.setup.catalog, active_live_lane, resolved_seats);
+    rows.extend(project_team_account_rows(team, active_live_lane, account));
     rows.push(FormRow {
         field: Some(FormField::Where),
         display: None,
@@ -2833,8 +2926,10 @@ fn project_team_form_and_strip(
         });
     }
 
+    let starts_label = active_live_lane.and_then(LiveTeamLane::starts_label);
     let strip = project_team_strip(
         team.seats.len(),
+        starts_label.as_deref(),
         &where_strip,
         open_text,
         fields.prompt.as_deref().is_some_and(|p| !p.is_empty()),
@@ -3450,6 +3545,7 @@ fn build_ready_view(
     let key = PreviewKey {
         row_id: input.selected.row_id(),
         argv: argv_without_prompt(&action.args),
+        seats: Vec::new(),
     };
     let matched_result = input.preview.result.as_ref().filter(|res| res.key == key);
     let preview_outcome = matched_result.map(|res| &res.outcome);

@@ -764,6 +764,12 @@ pub(super) fn resolve_recent_efforts(
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeatMatch {
+    Role,
+    Plain(u32),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TeamSeatSpec {
     pub(super) role: String,
@@ -772,7 +778,13 @@ pub(super) struct TeamSeatSpec {
     pub(super) model: String,
     pub(super) tier: Option<ModelTier>,
     pub(super) effort: String,
-    pub(super) previewable: bool,
+    pub(super) matcher: SeatMatch,
+}
+
+impl TeamSeatSpec {
+    pub(super) fn is_role(&self) -> bool {
+        matches!(self.matcher, SeatMatch::Role)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -792,15 +804,6 @@ impl Team {
                 .find(|seat| seat.is_leader)
                 .map(|seat| seat.role.as_str())
         })
-    }
-
-    pub(super) fn team_seats(&self) -> super::actions::TeamSeats {
-        let names: Vec<String> = self.seats.iter().map(|seat| seat.role.clone()).collect();
-        if self.seats.iter().any(|seat| seat.previewable) {
-            super::actions::TeamSeats::Roles(names)
-        } else {
-            super::actions::TeamSeats::Cells(names)
-        }
     }
 }
 
@@ -861,6 +864,131 @@ pub(super) fn layout_seat_label(cell: &rimz::harness::spec::AgentCell) -> String
         .to_owned()
 }
 
+pub(super) fn resolve_team_seat_specs(
+    name: &str,
+    team: &rimz::config::Team,
+    teams_cfg: &rimz::config::TeamsConfig,
+    profiles_cfg: &rimz::config::ProfilesConfig,
+    commands: &rimz::config::CommandsConfig,
+) -> Result<Vec<TeamSeatSpec>, String> {
+    let layout = match rimz::harness::spec::resolve_team(name, teams_cfg, profiles_cfg, commands) {
+        Ok(layout) => layout,
+        Err(error) => {
+            if team.roles.is_empty() {
+                return Err(error.to_string());
+            }
+            return Ok(team
+                .roles
+                .iter()
+                .enumerate()
+                .map(|(idx, binding)| {
+                    let profile = rimz::harness::spec::resolve_role(binding, profiles_cfg).ok();
+                    let tier = binding
+                        .model
+                        .is_none()
+                        .then(|| {
+                            profiles_cfg
+                                .0
+                                .get(&binding.profile)
+                                .and_then(|p| p.model_tier.as_ref())
+                                .map(|t| t.tier)
+                        })
+                        .flatten();
+                    TeamSeatSpec {
+                        is_leader: team.leader.as_deref() == Some(binding.role.as_str())
+                            || (team.leader.is_none() && idx == 0),
+                        role: binding.role.clone(),
+                        kind: profile
+                            .as_ref()
+                            .map(|p| p.kind.to_string())
+                            .unwrap_or_default(),
+                        model: profile
+                            .as_ref()
+                            .and_then(|p| p.launch.model.clone())
+                            .or_else(|| binding.model.clone())
+                            .unwrap_or_default(),
+                        tier,
+                        effort: profile
+                            .as_ref()
+                            .and_then(|p| p.launch.effort.clone())
+                            .or_else(|| binding.effort.clone())
+                            .unwrap_or_default(),
+                        matcher: SeatMatch::Role,
+                    }
+                })
+                .collect());
+        }
+    };
+    let leader_idx = rimz::harness::spec::prompt_leader(&layout).ok();
+    let cells: Vec<&rimz::harness::spec::AgentCell> = layout.agent_cells().collect();
+    let mut seats = Vec::with_capacity(cells.len());
+    for binding in &team.roles {
+        let Some((cell_idx, cell)) = cells
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, cell)| cell.launch.role.as_deref() == Some(binding.role.as_str()))
+        else {
+            continue;
+        };
+        let tier = binding
+            .model
+            .is_none()
+            .then(|| {
+                profiles_cfg
+                    .0
+                    .get(&binding.profile)
+                    .and_then(|p| p.model_tier.as_ref())
+                    .map(|t| t.tier)
+            })
+            .flatten();
+        seats.push(TeamSeatSpec {
+            is_leader: team.leader.as_deref() == Some(binding.role.as_str())
+                || (team.leader.is_none() && leader_idx == Some(cell_idx)),
+            role: binding.role.clone(),
+            kind: cell.kind.to_string(),
+            model: cell
+                .launch
+                .model
+                .clone()
+                .or_else(|| binding.model.clone())
+                .unwrap_or_default(),
+            tier,
+            effort: cell
+                .launch
+                .effort
+                .clone()
+                .or_else(|| binding.effort.clone())
+                .unwrap_or_default(),
+            matcher: SeatMatch::Role,
+        });
+    }
+    for (cell_idx, cell) in cells.into_iter().enumerate() {
+        if cell.launch.role.is_some() {
+            continue;
+        }
+        let role = layout_seat_label(cell);
+        let tier = cell
+            .launch
+            .profile
+            .as_deref()
+            .and_then(|key| profiles_cfg.0.get(key))
+            .and_then(|profile| profile.model_tier.as_ref())
+            .map(|tier| tier.tier);
+        seats.push(TeamSeatSpec {
+            is_leader: (team.roles.is_empty() && team.leader.as_deref() == Some(role.as_str()))
+                || (team.leader.is_none() && leader_idx == Some(cell_idx)),
+            role,
+            kind: cell.kind.to_string(),
+            model: cell.launch.model.clone().unwrap_or_default(),
+            tier,
+            effort: cell.launch.effort.clone().unwrap_or_default(),
+            matcher: SeatMatch::Plain(cell_idx as u32),
+        });
+    }
+    Ok(seats)
+}
+
 fn build_team_entry(
     name: &str,
     team: &rimz::config::Team,
@@ -870,109 +998,8 @@ fn build_team_entry(
     repo_source: Option<&Path>,
     sources: &rimz::config::AgentSpecSources,
 ) -> Team {
-    let resolved = rimz::harness::spec::resolve_team(name, teams_cfg, profiles_cfg, commands).ok();
-    let leader_idx = resolved
-        .as_ref()
-        .and_then(|layout| rimz::harness::spec::prompt_leader(layout).ok());
-    let seats: Vec<TeamSeatSpec> = if team.roles.is_empty() {
-        resolved
-            .as_ref()
-            .map(|layout| {
-                layout
-                    .agent_cells()
-                    .enumerate()
-                    .map(|(idx, cell)| {
-                        let role = layout_seat_label(cell);
-                        let tier = cell
-                            .launch
-                            .profile
-                            .as_deref()
-                            .and_then(|key| profiles_cfg.0.get(key))
-                            .and_then(|profile| profile.model_tier.as_ref())
-                            .map(|tier| tier.tier);
-                        TeamSeatSpec {
-                            is_leader: team.leader.as_deref() == Some(role.as_str())
-                                || (team.leader.is_none() && leader_idx == Some(idx)),
-                            role,
-                            kind: cell.kind.to_string(),
-                            model: cell.launch.model.clone().unwrap_or_default(),
-                            tier,
-                            effort: cell.launch.effort.clone().unwrap_or_default(),
-                            previewable: false,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        let cells: Vec<&rimz::harness::spec::AgentCell> = resolved
-            .as_ref()
-            .map(|layout| layout.agent_cells().collect())
-            .unwrap_or_default();
-        let leader_role = leader_idx
-            .and_then(|pos| cells.get(pos))
-            .and_then(|cell| cell.launch.role.as_deref());
-        team.roles
-            .iter()
-            .enumerate()
-            .map(|(idx, binding)| {
-                let cell = cells
-                    .iter()
-                    .copied()
-                    .find(|cell| cell.launch.role.as_deref() == Some(binding.role.as_str()));
-                let fallback_profile = cell
-                    .is_none()
-                    .then(|| rimz::harness::spec::resolve_role(binding, profiles_cfg).ok())
-                    .flatten();
-                let kind = cell
-                    .map(|cell| cell.kind.to_string())
-                    .or_else(|| fallback_profile.as_ref().map(|p| p.kind.to_string()))
-                    .unwrap_or_default();
-                let model = cell
-                    .and_then(|cell| cell.launch.model.clone())
-                    .or_else(|| {
-                        fallback_profile
-                            .as_ref()
-                            .and_then(|p| p.launch.model.clone())
-                    })
-                    .or_else(|| binding.model.clone())
-                    .unwrap_or_default();
-                let tier = binding
-                    .model
-                    .is_none()
-                    .then(|| {
-                        profiles_cfg
-                            .0
-                            .get(&binding.profile)
-                            .and_then(|p| p.model_tier.as_ref())
-                            .map(|t| t.tier)
-                    })
-                    .flatten();
-                let effort = cell
-                    .and_then(|cell| cell.launch.effort.clone())
-                    .or_else(|| {
-                        fallback_profile
-                            .as_ref()
-                            .and_then(|p| p.launch.effort.clone())
-                    })
-                    .or_else(|| binding.effort.clone())
-                    .unwrap_or_default();
-                let is_leader = team.leader.as_deref() == Some(binding.role.as_str())
-                    || (team.leader.is_none()
-                        && (leader_role == Some(binding.role.as_str())
-                            || (leader_role.is_none() && idx == 0)));
-                TeamSeatSpec {
-                    role: binding.role.clone(),
-                    is_leader,
-                    kind,
-                    model,
-                    tier,
-                    effort,
-                    previewable: true,
-                }
-            })
-            .collect()
-    };
+    let seats =
+        resolve_team_seat_specs(name, team, teams_cfg, profiles_cfg, commands).unwrap_or_default();
     let layout = team.layout.clone().unwrap_or_else(|| {
         team.roles
             .iter()

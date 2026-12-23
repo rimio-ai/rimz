@@ -1308,11 +1308,15 @@ impl LoopDriver {
         snapshot: Option<&T>,
         start: impl FnOnce(&mut ClosedLoader, &T, &mut PaletteState) -> bool,
     ) {
-        if self.first_frame_drawn
-            && matches!(state.mode(), Mode::Cards | Mode::Commands)
-            && state.worktree_scope_query().is_none()
-            && let Some(snapshot) = snapshot
-        {
+        if !self.first_frame_drawn || !matches!(closed_loader, ClosedLoader::Idle) {
+            return;
+        }
+        let should_start = match state.mode() {
+            Mode::Cards | Mode::Commands => state.worktree_scope_query().is_none(),
+            Mode::New => state.new_draft_targets_partly_live_lane(),
+            Mode::Keys => false,
+        };
+        if should_start && let Some(snapshot) = snapshot {
             self.mark_dirty(start(closed_loader, snapshot, state));
         }
     }
@@ -1856,20 +1860,22 @@ fn run_terminal_loop(
                 preview_worker.schedule_worktrees(worktrees_needed, sync_now);
             }
         }
-        driver.start_closed_if_ready(
-            state,
-            &mut closed_loader,
-            last_snapshot.as_ref(),
-            |loader, snapshot, state| {
-                loader.ensure_started(
-                    &ctx.workspace,
-                    ctx.store.paths(),
-                    ctx.runtime(),
-                    snapshot,
-                    state,
-                )
-            },
-        );
+        if drew || state.mode() != Mode::New {
+            driver.start_closed_if_ready(
+                state,
+                &mut closed_loader,
+                last_snapshot.as_ref(),
+                |loader, snapshot, state| {
+                    loader.ensure_started(
+                        &ctx.workspace,
+                        ctx.store.paths(),
+                        ctx.runtime(),
+                        snapshot,
+                        state,
+                    )
+                },
+            );
+        }
         driver.start_catalog_if_ready(
             state,
             &mut catalog_loader,

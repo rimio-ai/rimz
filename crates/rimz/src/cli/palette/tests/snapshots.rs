@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 249);
+    assert_eq!(FIXTURES.len(), 253);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 249);
+    assert_eq!(unique.len(), 253);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 335);
+    assert_eq!(expected_pairs.len(), 344);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1143,17 +1143,62 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         let team_form_s = render_fixture_buffer(fixture("team_form"), FixtureSize::S, no_color);
         let team_where =
             render_fixture_buffer(fixture("team_where_picker"), FixtureSize::L, no_color);
+        let team_where_s =
+            render_fixture_buffer(fixture("team_where_picker"), FixtureSize::S, no_color);
+        let team_partly_l =
+            render_fixture_buffer(fixture("team_form_partly_live"), FixtureSize::L, no_color);
+        let team_partly_p = render_fixture_buffer(
+            fixture("team_form_partly_live"),
+            FixtureSize::Popup,
+            no_color,
+        );
+        let team_partly_s =
+            render_fixture_buffer(fixture("team_form_partly_live"), FixtureSize::S, no_color);
+        let team_partly_prompt = render_fixture_buffer(
+            fixture("team_form_partly_live_prompt"),
+            FixtureSize::L,
+            no_color,
+        );
+        let team_partly_prompt_p = render_fixture_buffer(
+            fixture("team_form_partly_live_prompt"),
+            FixtureSize::Popup,
+            no_color,
+        );
+        let team_mixed_l = render_fixture_buffer(
+            fixture("team_form_mixed_partly_live"),
+            FixtureSize::L,
+            no_color,
+        );
+        let team_mixed_s = render_fixture_buffer(
+            fixture("team_form_mixed_partly_live"),
+            FixtureSize::S,
+            no_color,
+        );
         let team_flag =
             render_fixture_buffer(fixture("team_per_agent_flag"), FixtureSize::S, no_color);
         let team_plan = render_fixture_buffer(fixture("plan_view_team"), FixtureSize::L, no_color);
+        let team_plan_partly = render_fixture_buffer(
+            fixture("plan_view_team_partly_live"),
+            FixtureSize::L,
+            no_color,
+        );
         if no_color {
             assert_all_reset(&team_row_l);
             assert_all_reset(&team_row_s);
             assert_all_reset(&team_form_l);
             assert_all_reset(&team_form_s);
             assert_all_reset(&team_where);
+            assert_all_reset(&team_where_s);
+            assert_all_reset(&team_partly_l);
+            assert_all_reset(&team_partly_p);
+            assert_all_reset(&team_partly_s);
+            assert_all_reset(&team_partly_prompt);
+            assert_all_reset(&team_partly_prompt_p);
+            assert_all_reset(&team_mixed_l);
+            assert_all_reset(&team_mixed_s);
             assert_all_reset(&team_flag);
             assert_all_reset(&team_plan);
+            assert_all_reset(&team_plan_partly);
         } else {
             let teams_hdr_x = find_substring_x(&team_row_l, 3, "TEAMS");
             assert!(
@@ -1203,8 +1248,95 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let cont_x = find_substring_x(&team_where, cont_y, "live · focuses it");
             assert_eq!(team_where[(cont_x, cont_y)].fg, muted);
             let partial_y = runs_hdr_y + 2;
-            let partial_x = find_substring_x(&team_where, partial_y, "2 of 3 live · focuses it");
+            let partial_x =
+                find_substring_x(&team_where, partial_y, "2 of 3 live · starts reviewer");
             assert_eq!(team_where[(partial_x, partial_y)].fg, muted);
+            let two_missing_y = runs_hdr_y + 3;
+            let two_missing_x =
+                find_substring_x(&team_where, two_missing_y, "1 of 3 live · starts 2 seats");
+            assert_eq!(team_where[(two_missing_x, two_missing_y)].fg, muted);
+            let where_s_strip_x = find_substring_x(
+                &team_where_s,
+                14,
+                "⇥ starts reviewer · [palette-launch, 2 of 3 live]",
+            );
+            assert_eq!(team_where_s[(where_s_strip_x, 14)].fg, muted);
+
+            let partly_live_y = (3..team_partly_l.area.height)
+                .find(|&row| row_text(&team_partly_l, row).contains("coder ★   live"))
+                .expect("team_form_partly_live must show live leader seat");
+            let partly_live_x = find_substring_x(&team_partly_l, partly_live_y, "live");
+            assert_eq!(team_partly_l[(partly_live_x, partly_live_y)].fg, muted);
+            let partly_starts_y = (3..team_partly_l.area.height)
+                .find(|&row| {
+                    row_text(&team_partly_l, row).contains("reviewer  opus · high  starts")
+                })
+                .expect("team_form_partly_live must tag missing seat starts");
+            let partly_starts_x = find_substring_x(&team_partly_l, partly_starts_y, "starts");
+            assert_eq!(team_partly_l[(partly_starts_x, partly_starts_y)].fg, muted);
+            let partly_note_y = (3..team_partly_l.area.height)
+                .find(|&row| {
+                    row_text(&team_partly_l, row).contains("reviewer starts with a fresh session")
+                })
+                .expect("team_form_partly_live must render fresh-session details note");
+            let partly_note_x = find_substring_x(&team_partly_l, partly_note_y, "reviewer starts");
+            assert_eq!(team_partly_l[(partly_note_x, partly_note_y)].fg, muted);
+            let partly_s_strip_x = find_substring_x(
+                &team_partly_s,
+                14,
+                "⇥ starts reviewer · palette-launch, 2 of 3 live",
+            );
+            assert_eq!(team_partly_s[(partly_s_strip_x, 14)].fg, muted);
+            let prompt_starts_y = (3..team_partly_prompt.area.height)
+                .find(|&row| {
+                    row_text(&team_partly_prompt, row).contains("reviewer  opus · high  starts")
+                })
+                .expect("team_form_partly_live_prompt must tag missing seat starts");
+            let prompt_starts_x = find_substring_x(&team_partly_prompt, prompt_starts_y, "starts");
+            assert_eq!(
+                team_partly_prompt[(prompt_starts_x, prompt_starts_y)].fg,
+                muted
+            );
+            for (label, popup_buf) in [
+                ("team_form_partly_live@98x22", &team_partly_p),
+                ("team_form_partly_live_prompt@98x22", &team_partly_prompt_p),
+            ] {
+                let starts_y = (3..popup_buf.area.height)
+                    .find(|&row| {
+                        let line = row_text(popup_buf, row);
+                        line.contains("reviewer") && line.trim_end().ends_with("  starts")
+                    })
+                    .unwrap_or_else(|| panic!("{label} must keep starts tag visible"));
+                let starts_x = find_substring_x(popup_buf, starts_y, "starts");
+                assert_eq!(popup_buf[(starts_x, starts_y)].fg, muted);
+            }
+            let mixed_live_y = (3..team_mixed_l.area.height)
+                .find(|&row| row_text(&team_mixed_l, row).contains("coder ★  live"))
+                .expect("team_form_mixed_partly_live must show live leader coder");
+            let mixed_live_x = find_substring_x(&team_mixed_l, mixed_live_y, "live");
+            assert_eq!(team_mixed_l[(mixed_live_x, mixed_live_y)].fg, muted);
+            let mixed_starts_rows: Vec<u16> = (3..team_mixed_l.area.height)
+                .filter(|&row| {
+                    let line = row_text(&team_mixed_l, row);
+                    line.contains("worker") && line.trim_end().ends_with("  starts")
+                })
+                .collect();
+            assert_eq!(
+                mixed_starts_rows.len(),
+                2,
+                "team_form_mixed_partly_live must tag both missing worker seats starts:\n{}",
+                buffer_text(&team_mixed_l)
+            );
+            for y in mixed_starts_rows {
+                let x = find_substring_x(&team_mixed_l, y, "starts");
+                assert_eq!(team_mixed_l[(x, y)].fg, muted);
+            }
+            let mixed_s_strip_x = find_substring_x(
+                &team_mixed_s,
+                14,
+                "⇥ starts 2 seats · palette-launch, 1 of 3 live",
+            );
+            assert_eq!(team_mixed_s[(mixed_s_strip_x, 14)].fg, muted);
 
             let flag_notice_x = find_substring_x(&team_flag, 14, "✗");
             assert_eq!(team_flag[(flag_notice_x, 14)].fg, alarm);
@@ -1225,6 +1357,32 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(team_plan[(tplan_star_x, tplan_star_y)].fg, accent);
             let tplan_footer_x = find_substring_x(&team_plan, 29, "$ rimz teams launch forge");
             assert_eq!(team_plan[(tplan_footer_x, 29)].fg, accent);
+
+            let pplan_hdr_x = find_substring_x(&team_plan_partly, 3, "PLAN");
+            assert!(
+                team_plan_partly[(pplan_hdr_x, 3)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(team_plan_partly[(pplan_hdr_x, 3)].fg, muted);
+            assert!(
+                row_text(&team_plan_partly, 3).contains("forge · starts reviewer, 2 seats live"),
+                "plan_view_team_partly_live heading mismatch: {}",
+                row_text(&team_plan_partly, 3)
+            );
+            let pplan_text = buffer_text(&team_plan_partly);
+            assert!(
+                pplan_text.contains("@reviewer  forge.reviewer")
+                    && !pplan_text.contains("@coder")
+                    && !pplan_text.contains("@scout"),
+                "plan_view_team_partly_live must list only starting seats:\n{pplan_text}"
+            );
+            let pplan_footer_x = find_substring_x(
+                &team_plan_partly,
+                29,
+                "$ rimz teams launch forge -w palette-launch",
+            );
+            assert_eq!(team_plan_partly[(pplan_footer_x, 29)].fg, accent);
         }
     }
 
