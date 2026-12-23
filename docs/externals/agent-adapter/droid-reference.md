@@ -166,13 +166,14 @@ The `context` object contains `last_call_compaction_tokens`, `token_limit`, `adj
 
 A `customModels[]` entry requires `model`. The [BYOK page](https://docs.factory.ai/model-independence/byok) documents `displayName`, `baseUrl`, `apiKey`, `apiKeyHelper`, `apiKeyHelperTtlMs`, `authMode`, `provider`, `maxOutputTokens`, `noImageSupport`, `extraArgs`, `extraHeaders`, and `bedrock`. The 0.218.2 bundle's settings schema also accepts optional `id`, `index`, `maxContextLimit`, `enableThinking`, `thinkingMaxTokens`, and `reasoningEffort`, none of which the BYOK page lists, and Droid writes `id` and `index` into entries it saves. The 0.239.1 schema also accepts `baseModelId` and `useInRouter` for model routing. `apiKey`, `apiKeyHelper`, `baseUrl`, `extraHeaders`, and `bedrock` can carry secrets.
 
-A session selects a custom model with a `custom:` selector, as printed under "Custom Models" in `droid exec --help`. The 0.218.2 bundle forms it as `custom:<name>-<ordinal>`:
+A session selects a custom model with a `custom:` selector, as printed under "Custom Models" in `droid exec --help`. The 0.218.2 bundle forms it as `custom:<name>-<ordinal>`, unless the entry carries a stored `id`, which overrides the generated one:
 
 - `<name>` is `displayName` (or `model` when `displayName` is absent), trimmed, with each whitespace run replaced by one `-`.
-- `<ordinal>` counts from `0` among loaded entries that share the same `<name>`. It is not the entry's position in the whole list.
-- Entries with neither `baseUrl` nor `bedrock` or with a placeholder API key such as `YOUR_API_KEY` are dropped before counting.
+- `<ordinal>` counts from `0` among loaded entries in the same file that share the same `<name>`. It is not the entry's position in the whole list.
+- Entries missing `model` or `provider`, carrying neither `baseUrl` nor a `bedrock` object, or carrying a template placeholder API key (`YOUR_API_KEY` or `YOUR_OPENAI_API_KEY`) are dropped before counting.
+- A remaining entry with a provider outside Droid's four wire protocols (`anthropic`, `openai`, `generic-chat-completion-api`, `bedrock-converse`, with case and underscores folded) rejects the whole file's list.
 
-For example, a lone entry named `DeepSeek V4 Pro` gets `custom:DeepSeek-V4-Pro-0`. The BYOK page notes that exec reasoning effort (`droid exec -r`) does not apply to custom models.
+For example, a lone entry named `DeepSeek V4 Pro` gets `custom:DeepSeek-V4-Pro-0`. In the 0.218.2 binary, within each `.factory/` folder a `settings.local.json` list replaces the `settings.json` list, and legacy `config.json` appends entries with new `model` and `id` (skipping unreadable or rejected `config.json`); across folders, project `.factory/` precedes user `~/.factory/`, dropping duplicate ids. Selector resolution checks (0.218.2 binary): (1) exact `id`; for selectors ending in `-<number>`, (2) an entry whose `id` starts with `custom:<name>-` matching `custom:<name>-<index>` (stored `index` or list position) and (3) a unique entry sharing `<name>` whose `id` starts with `custom:<name>-`; and (4) raw `model` equal to the selector body. The BYOK page notes that exec reasoning effort (`droid exec -r`) does not apply to custom models.
 
 Release 0.223.0 migrates legacy custom models into settings at startup ([release notes](https://docs.factory.ai/changelog/release-notes)). The 0.218.2 bundle reads a legacy `.factory/config.json` beside settings. Its `custom_models[]` entries use snake_case keys (`model`, `provider`, `model_display_name`, `base_url`, `api_key`, `max_context_limit`, `max_tokens`, `reasoning_effort`) and get the same selector grammar.
 
