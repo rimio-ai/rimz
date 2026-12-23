@@ -228,8 +228,6 @@ fn cache_write_retention_and_recorded_request_keep_on_resume_and_clear_on_replac
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
-    // A retry's record is the latest by time; a record appended before its trigger is not
-    // the latest by position; another query source never moves the main conversation's clock.
     std::fs::write(
         &path,
         [
@@ -355,7 +353,6 @@ fn a_request_refused_for_a_usage_limit_is_not_the_recorded_request() {
         let tool = json!([{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}]);
         assistant(secs, "claude-opus-5-5", tool, json!({}))
     };
-    // Claude's error entry and the bookkeeping it appends (real-transcripts.md).
     let refused = |secs, error: &str, status: u64| {
         let text = json!([{"type": "text", "text": "You've hit your limit"}]);
         let flags = json!({"error": error, "apiErrorStatus": status, "isApiErrorMessage": true});
@@ -396,7 +393,6 @@ fn a_request_refused_for_a_usage_limit_is_not_the_recorded_request() {
             FieldPatch::Clear,
             [at(11), FieldPatch::Clear],
         ),
-        // An overload strikes after the request read the cache, so it still counts.
         (
             "overload",
             &outright,
@@ -409,7 +405,6 @@ fn a_request_refused_for_a_usage_limit_is_not_the_recorded_request() {
         std::fs::write(&path, format!("{head}{tail}")).unwrap();
         let read = refresh(&path, None, None).unwrap();
         assert_eq!(read.context.recorded_request_at, whole, "{case} whole");
-        // A refresh can land between the request record and its error entry.
         std::fs::write(&path, head).unwrap();
         let first = refresh(&path, None, None).unwrap();
         write!(
@@ -435,9 +430,6 @@ fn a_request_refused_for_a_usage_limit_is_not_the_recorded_request() {
             "{case} split"
         );
     }
-    // Claude can append the next request's record before the answer to the one before it; the
-    // answer settles only the records stamped at or before it. An answer without a timestamp
-    // settles every record, as before.
     let mut unstamped: Value = serde_json::from_str(&answer(12)).unwrap();
     unstamped.as_object_mut().unwrap().remove("timestamp");
     for (case, text, published) in [
@@ -468,7 +460,6 @@ fn a_request_refused_for_a_usage_limit_is_not_the_recorded_request() {
         std::fs::write(&path, &text).unwrap();
         let read = refresh(&path, None, None).unwrap();
         assert_eq!(read.context.recorded_request_at, published, "{case} whole");
-        // One refresh per line carries the requests across every line boundary.
         std::fs::write(&path, "").unwrap();
         let mut last = refresh(&path, None, None).unwrap();
         let mut latest = FieldPatch::Keep;
@@ -837,7 +828,6 @@ fn local_context_refresh_stat_gates_and_discovers_session_file() {
     );
     let first = refresh(&path, None, None).unwrap();
     assert!(first.context.recorded_request_at.as_set().is_some());
-    // No new request read: no patch, so the sidecar and its `observed_at` stay put.
     assert!(
         refresh(
             &path,
@@ -848,8 +838,6 @@ fn local_context_refresh_stat_gates_and_discovers_session_file() {
     );
 }
 
-/// A read that fails while the transcript's stat holds still must not mark the stat read: the
-/// next tick rereads the request line instead of waiting for the file to change.
 #[cfg(unix)]
 #[test]
 fn a_failed_read_is_reread_on_the_next_tick() {
@@ -865,7 +853,6 @@ fn a_failed_read_is_reread_on_the_next_tick() {
     let mode = |bits| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits));
     mode(0o000).unwrap();
     if std::fs::read(&path).is_ok() {
-        // Root reads through mode 000, so this host cannot produce the read error.
         return;
     }
     let failed = refresh(&path, None, None);
@@ -885,10 +872,6 @@ fn a_failed_read_is_reread_on_the_next_tick() {
     );
 }
 
-/// The resting-turn scan runs in the stat-gated refresh, so an Esc, a turn
-/// death and a turn-ending denial land without a status line or a mod. Each
-/// marker is set only to advance a stored one, and an unchanged transcript
-/// refreshes nothing.
 #[test]
 fn local_refresh_scans_the_resting_turn() {
     let interrupted = concat!(

@@ -1,5 +1,3 @@
-//! Verified, byte-preserving edits to boolean leaves in Claude's global config.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, value::RawValue};
@@ -25,7 +23,6 @@ fn replace_leaf(text: &str, path: &[&str]) -> Option<String> {
     let members: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     if let Some(value) = members.get(*key) {
         let replacement = replace_leaf(value.get(), rest)?;
-        // RawValue borrows this exact input, so its byte span is inside text.
         let start = value.get().as_ptr() as usize - text.as_ptr() as usize;
         let mut next = text.to_owned();
         next.replace_range(start..start + value.get().len(), &replacement);

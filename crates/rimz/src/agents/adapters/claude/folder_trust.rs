@@ -1,5 +1,3 @@
-//! Claude folder trust under the room's selected login, without writes.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
