@@ -107,10 +107,9 @@ impl AuthRecord {
     }
 
     fn usage_identity(&self, scope: &str, mtime_ms: Option<u64>) -> AccountUsageIdentity {
-        let account_id = self.account_id();
         AccountUsageIdentity {
             scope: ProviderAccountScope::KindWide,
-            account_key: Some(account_key(scope, account_id.as_deref())),
+            account_key: Some(account_key(scope, self)),
             credentials_stamp: mtime_ms,
         }
     }
@@ -137,7 +136,7 @@ impl AuthRecord {
         let account_id = self.account_id();
         let is_session = self.auth_mode.is_session();
         let (plan, account_key) = if is_session {
-            (None, Some(account_key(scope, account_id.as_deref())))
+            (None, Some(account_key(scope, self)))
         } else {
             (Some("API key".to_owned()), None)
         };
@@ -190,14 +189,33 @@ fn api_key_auth_disabled(value: Option<&str>) -> bool {
     })
 }
 
-fn account_key(scope: &str, account_id: Option<&str>) -> String {
+fn account_key(scope: &str, record: &AuthRecord) -> String {
     let mut hasher = Sha256::new();
     hasher.update(ACCOUNT_KEY_DOMAIN);
     hasher.update([0]);
     hasher.update(scope.as_bytes());
     hasher.update([0]);
-    if let Some(id) = account_id {
+    if let Some(id) = record.account_id() {
         hasher.update(id.as_bytes());
+    } else {
+        hasher.update([0]);
+        for field in [
+            record.email.as_deref(),
+            record.team_name.as_deref(),
+            record.organization_name.as_deref(),
+            record.first_name.as_deref(),
+            record.last_name.as_deref(),
+            record.principal_type.as_deref(),
+            record.create_time.as_deref(),
+        ] {
+            if let Some(value) = field.and_then(non_empty) {
+                hasher.update([1]);
+                hasher.update((value.len() as u64).to_le_bytes());
+                hasher.update(value.as_bytes());
+            } else {
+                hasher.update([0]);
+            }
+        }
     }
     hex::encode(hasher.finalize())
 }
@@ -738,5 +756,72 @@ mod tests {
             panic!("session account expected");
         };
         assert_eq!(account.sub_provider.as_deref(), Some("cursor::session"));
+    }
+
+    #[test]
+    fn idless_session_logins_derive_distinct_account_keys_from_identity_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let now = "2026-07-20T00:00:00Z".parse().unwrap();
+
+        let env = BTreeMap::from([(
+            "GROK_AUTH_PATH".to_owned(),
+            path.to_string_lossy().into_owned(),
+        )]);
+        let probe_key = |body: &str| {
+            std::fs::write(&path, body).unwrap();
+            let AccountProbe::Found(account) = probe_at(Some(&path), false, None, now) else {
+                panic!("session account expected");
+            };
+            let SessionSelection::Session(identity) = select_session(&env, now) else {
+                panic!("session selection expected");
+            };
+            assert_eq!(account.account_key, identity.account_key);
+            account.account_key.expect("session account_key")
+        };
+
+        let alice = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","email":"alice@example.test"}}"#,
+        );
+        let bob = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","email":"bob@example.test"}}"#,
+        );
+        assert_ne!(
+            alice, bob,
+            "distinct id-less emails must not share account_key"
+        );
+
+        let team_a = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","team_name":"Team A"}}"#,
+        );
+        let team_b = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","team_name":"Team B"}}"#,
+        );
+        assert_ne!(
+            team_a, team_b,
+            "distinct id-less teams must not share account_key"
+        );
+
+        let created_a = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","create_time":"2026-07-10T00:00:00Z"}}"#,
+        );
+        let created_b = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","create_time":"2026-07-11T00:00:00Z"}}"#,
+        );
+        assert_ne!(
+            created_a, created_b,
+            "distinct id-less creation times must not share account_key"
+        );
+
+        let with_id_a = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","user_id":"u-1","email":"a@example.test"}}"#,
+        );
+        let with_id_b = probe_key(
+            r#"{"cursor::session":{"key":"tok","auth_mode":"oidc","user_id":"u-1","email":"b@example.test"}}"#,
+        );
+        assert_eq!(
+            with_id_a, with_id_b,
+            "same user_id keeps stable account_key across email updates"
+        );
     }
 }
