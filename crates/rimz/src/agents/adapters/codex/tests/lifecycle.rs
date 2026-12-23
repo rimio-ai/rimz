@@ -35,8 +35,6 @@ fn hook_observation_reads_the_window_from_the_latest_task_start() {
 
 #[test]
 fn observe_lifecycle_maps_each_event_to_its_signal() {
-    // Each root event payload maps to its lifecycle signal.
-    // Identity and subagent boundaries are covered separately below.
     use LifecycleSignal::*;
     let cases: &[(&str, serde_json::Value, Option<LifecycleSignal>)] = &[
         (
@@ -208,7 +206,6 @@ fn observe_lifecycle_maps_each_event_to_its_signal() {
     let expected: Vec<_> = cases.iter().map(|(_, _, signal)| signal.clone()).collect();
     assert_eq!(actual, expected);
 
-    // A SessionStart carries the session as the agent identity and no task.
     let session = hook_lifecycle(
         &CodexAdapter,
         "SessionStart",
@@ -1024,9 +1021,6 @@ fn codex_context_refreshes_are_bounded_to_turn_and_progress_events() {
     let refresh = CodexAdapter
         .local_context_refresh(crate::agents::RefreshTrigger::Hook("PostToolUse"), &ctx)
         .expect("PostToolUse reads local transcript context");
-    // The refresh carries the window and current-usage breakdown; the gauge
-    // derives the percentage (500 of 1000 = 50%) downstream rather than baking
-    // it into the sidecar.
     assert_eq!(
         refresh
             .context
@@ -1140,10 +1134,6 @@ fn codex_post_tool_use(tool_name: &str, tool_input: Value, tool_response: Option
     payload
 }
 
-/// Synthetic values in the key shapes Codex sends: both question tools (the
-/// blocking one with a plain answer and with a user note), a large shell and
-/// patch output, an MCP content array, and a response that is absent and one
-/// that is null.
 fn codex_guard_payloads() -> Vec<Value> {
     let body = "fn main() {}\n".repeat(2_000);
     let questions = json!({"questions": [{"id": "path", "header": "Migration", "question": "Pick a path?", "options": [{"label": "Blue", "description": "Safer"}]}]});
@@ -1330,9 +1320,6 @@ fn launch_identity_and_decode_hook_read_passed_login_env() {
     assert_eq!(child_obs.launch.model.as_deref(), Some("gpt-named"));
     assert_eq!(child_obs.launch.effort.as_deref(), Some("xhigh"));
 
-    // A login env carrying only CODEX_HOME (no RIMZ_CODEX_CONFIG) resolves
-    // config.toml and rollouts from that home, while bare ambient HOME stays
-    // ignored in unit tests.
     let codex_home_only = BTreeMap::from([(
         "CODEX_HOME".to_owned(),
         homes.named_env["CODEX_HOME"].clone(),

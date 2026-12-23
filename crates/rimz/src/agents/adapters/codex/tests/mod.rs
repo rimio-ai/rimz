@@ -96,8 +96,6 @@ fn host_skills_replace_cli_config_and_use_frontmatter_names() {
     "#);
 }
 
-/// Codex applies its `-c` overrides in argv order, and a table value
-/// replaces what earlier overrides set under its key.
 #[test]
 fn rimz_switched_off_takes_the_last_word_on_enabled() {
     type Argument = (&'static str, &'static str);
@@ -163,6 +161,10 @@ fn hook_ingress_ignores_internal_servers_and_normalizes_daemon_owners() {
         HookIngressDecision::Ignore(HookIngressIgnoreReason::CodexInternalAppServer)
     );
     assert_eq!(
+        hook_ingress_decision(Some(42), true, true),
+        HookIngressDecision::Ignore(HookIngressIgnoreReason::CodexInternalAppServer)
+    );
+    assert_eq!(
         hook_ingress_decision(Some(42), false, true),
         HookIngressDecision::Accept(HookIngressOwner {
             pid: Some(42),
@@ -172,6 +174,45 @@ fn hook_ingress_ignores_internal_servers_and_normalizes_daemon_owners() {
     assert_eq!(
         hook_ingress_decision(Some(42), false, false),
         HookIngressDecision::Accept(HookIngressOwner::agent(Some(42)))
+    );
+}
+
+#[test]
+fn mcp_server_args_prepends_disabled_table_before_dotted_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "[mcp_servers.unlisted]\ncommand = 'u'\n").unwrap();
+    let env = BTreeMap::from([("RIMZ_CODEX_CONFIG".to_owned(), config.display().to_string())]);
+    let mcps: Vec<crate::config::McpName> = vec!["keep".parse().unwrap()];
+    let launch = crate::agents::capabilities::McpLaunch {
+        server: None,
+        mcps: Some(&mcps),
+        granted: false,
+        login_env: &env,
+        rendered_tools: None,
+        code_mode: None,
+        served: &[],
+        always: &[],
+    };
+    let mut args = vec![
+        "-c".to_owned(),
+        "mcp_servers.custom.command=\"x\"".to_owned(),
+    ];
+    let mut artifact = None;
+    CodexAdapter
+        .mcp_server_args(&launch, (dir.path(), dir.path()), &mut args, &mut artifact)
+        .unwrap();
+    let table_idx = args
+        .iter()
+        .position(|arg| arg.starts_with("mcp_servers="))
+        .expect("disabled table override");
+    let dotted_idx = args
+        .iter()
+        .position(|arg| arg == "mcp_servers.custom.command=\"x\"")
+        .expect("prior dotted override");
+    assert!(
+        table_idx < dotted_idx,
+        "table override must precede dotted overrides: {args:?}"
     );
 }
 
@@ -337,7 +378,6 @@ fn codex_commands_and_permission_args_match_run_posture() {
         })
     );
 
-    // `codex resume <SESSION_ID> [PROMPT]` submits the prompt once the resumed session attaches.
     assert_eq!(
         CodexAdapter.spec().launch.resume_prompt_args("continue"),
         Some(vec!["--".to_owned(), "continue".to_owned()])
@@ -1108,10 +1148,6 @@ fn scoped_isolation_preserves_codex_sandbox_overrides() {
 
 #[test]
 fn codex_descriptor_declares_lazy_registration() {
-    // Codex's instances can be present before a session binds (lazy
-    // `SessionStart`, daemon-routed unstamped hooks), so it opts into cwd
-    // session binding. The idle-synthesis observation gate is separate; Claude
-    // stays out of cwd binding because it stamps every session.
     assert!(CodexAdapter.spec().capabilities.registers_lazily);
     assert!(
         !crate::agents::definition_by_kind("claude")

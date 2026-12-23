@@ -191,8 +191,7 @@ fn question_detail_normalizes_verified_codex_schema() {
 }
 
 #[test]
-fn blocking_answer_reads_the_json_string_codex_sends() {
-    // Captured from a live Codex 0.171.0 PostToolUse.
+fn blocking_answer_reads_the_json_string_codex_0_171_0_sends() {
     let payload = json!({
         "session_id": "01a206fb-604e-7f92-9ea5-d6eab4e4e012",
         "hook_event_name": "PostToolUse",

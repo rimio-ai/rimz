@@ -1,9 +1,3 @@
-//! Typed input structs for the Codex hook protocol.
-//!
-//! Structs contain only fields RimZ consumes. All use `#[serde(default)]` so
-//! sparse payloads deserialize cleanly; the adapter reads each hook through
-//! `CodexHook::parse`.
-
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -11,9 +5,6 @@ use super::ask::{REQUEST_USER_INPUT_ASYNC_TOOL, REQUEST_USER_INPUT_TOOL};
 use crate::agents::hook_types::{CompactTrigger, HookEventCommon, SessionSource};
 use crate::agents::payload::{decode_or_default, keep_read_tool_response};
 
-// ── Common ─────────────────────────────────────────────────────────────────
-
-/// Codex-specific wrapper around universal hook identity fields.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexCommon {
@@ -24,7 +15,6 @@ pub(super) struct CodexCommon {
     pub(super) turn_id: Option<String>,
 }
 
-/// Optional identity stamped on hooks that fire inside a Codex child thread.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexChildIdentity {
@@ -60,8 +50,6 @@ impl CodexThread {
     }
 }
 
-// ── Per-event input structs ────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexSessionStart {
@@ -87,8 +75,6 @@ pub(super) struct CodexToolCall {
     pub(super) tool_input: Option<Value>,
 }
 
-/// Silent lifecycle event. `tool_response` holds what [`read_tool_response`]
-/// keeps of the tool's output.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexPostToolUse {
@@ -112,10 +98,6 @@ impl CodexPostToolUse {
     }
 }
 
-/// What RimZ reads of a Codex `PostToolUse` response, the keep rule both the
-/// feed and the decode apply: both question tools whole (each response stays
-/// the JSON string its reader parses), and for every other tool only that a
-/// response is present, which the empty object keeps.
 pub(super) fn read_tool_response(tool_name: &str, _response: &Value) -> Option<Value> {
     match tool_name {
         REQUEST_USER_INPUT_TOOL | REQUEST_USER_INPUT_ASYNC_TOOL => None,
@@ -127,7 +109,6 @@ pub(super) fn read_tool_response(tool_name: &str, _response: &Value) -> Option<V
 #[serde(default)]
 pub(super) struct CodexStop {
     pub(super) stop_hook_active: Option<bool>,
-    /// Final assistant message text from the completed turn.
     pub(super) last_assistant_message: Option<String>,
 }
 
@@ -139,8 +120,6 @@ pub(super) struct CodexCompaction {
     pub(super) trigger: CompactTrigger,
 }
 
-/// One Codex hook payload, parsed once by event name: exactly one typed
-/// payload, or none for `Interrupt` and names this adapter does not type.
 pub(super) enum CodexHook {
     SessionStart(CodexSessionStart),
     UserPromptSubmit(CodexUserPromptSubmit),
@@ -210,8 +189,6 @@ impl CodexHook {
     }
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -222,8 +199,6 @@ mod tests {
 
     #[test]
     fn wire_catalog_parses_flatten_depth_enums_and_tolerates_drift() {
-        // The doubly-flattened common fields reach through `common.common`, an
-        // unknown future field is ignored, and the session-source enum maps.
         let session: CodexSessionStart = decode_or_default(&json!({
             "session_id": "s1",
             "source": "startup",
@@ -235,7 +210,6 @@ mod tests {
             SessionSource::Compact
         );
 
-        // `#[serde(default)]` makes a sparse payload deserialize cleanly.
         let sparse: CodexStop = decode_or_default(&json!({}));
         assert_eq!(sparse.last_assistant_message, None);
 
