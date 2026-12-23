@@ -19,44 +19,63 @@ pub(crate) fn iso_to_unix_secs(ts: &str) -> Option<u64> {
     let year: i64 = ts.get(0..4)?.parse().ok()?;
     let month: i64 = ts.get(5..7)?.parse().ok()?;
     let day: i64 = ts.get(8..10)?.parse().ok()?;
-    let hour: i64 = ts.get(11..13).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let min: i64 = ts.get(14..16).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let sec: i64 = ts.get(17..19).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let (hour, min, sec, tz_start) = parse_time_of_day(bytes);
     let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + min * 60 + sec
-        - timezone_offset_secs(bytes);
+        - timezone_offset_secs(&bytes[tz_start..]);
     u64::try_from(secs).ok()
 }
 
-fn timezone_offset_secs(bytes: &[u8]) -> i64 {
-    let Some(pos) = bytes
+fn parse_time_of_day(bytes: &[u8]) -> (i64, i64, i64, usize) {
+    if !matches!(bytes.get(10), Some(b'T' | b't' | b' ')) {
+        return (0, 0, 0, 10);
+    }
+    let Some(hour) = two_digits(bytes, 11) else {
+        return (0, 0, 0, 10);
+    };
+    if bytes.get(13) != Some(&b':') {
+        return (hour, 0, 0, 13);
+    }
+    let Some(min) = two_digits(bytes, 14) else {
+        return (hour, 0, 0, 13);
+    };
+    if bytes.get(16) != Some(&b':') {
+        return (hour, min, 0, 16);
+    }
+    let Some(sec) = two_digits(bytes, 17) else {
+        return (hour, min, 0, 16);
+    };
+    (hour, min, sec, 19)
+}
+
+fn timezone_offset_secs(tail: &[u8]) -> i64 {
+    let Some(idx) = tail
         .iter()
-        .skip(19)
         .position(|&b| matches!(b, b'+' | b'-' | b'Z' | b'z'))
     else {
         return 0;
     };
-    let idx = 19 + pos;
-    let sign = match bytes[idx] {
+    let sign = match tail[idx] {
         b'-' => -1,
         b'+' => 1,
         _ => return 0,
     };
-    let two = |start: usize| -> i64 {
-        match (bytes.get(start), bytes.get(start + 1)) {
-            (Some(h), Some(l)) if h.is_ascii_digit() && l.is_ascii_digit() => {
-                i64::from((h - b'0') * 10 + (l - b'0'))
-            }
-            _ => 0,
-        }
-    };
-    let hours = two(idx + 1);
-    let minute_start = if bytes.get(idx + 3) == Some(&b':') {
+    let hours = two_digits(tail, idx + 1).unwrap_or(0);
+    let minute_start = if tail.get(idx + 3) == Some(&b':') {
         idx + 4
     } else {
         idx + 3
     };
-    let minutes = two(minute_start);
+    let minutes = two_digits(tail, minute_start).unwrap_or(0);
     sign * (hours * 3_600 + minutes * 60)
+}
+
+fn two_digits(bytes: &[u8], start: usize) -> Option<i64> {
+    match (bytes.get(start), bytes.get(start + 1)) {
+        (Some(h), Some(l)) if h.is_ascii_digit() && l.is_ascii_digit() => {
+            Some(i64::from((h - b'0') * 10 + (l - b'0')))
+        }
+        _ => None,
+    }
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -152,6 +171,27 @@ mod tests {
             iso_to_unix_secs("2026-01-01").unwrap(),
             "bare date defaults to UTC midnight"
         );
+    }
+
+    #[test]
+    fn applies_timezone_offsets_when_seconds_are_omitted() {
+        let cases = [
+            ("2026-01-01T10:00+02:00", "2026-01-01T08:00:00Z"),
+            ("2026-01-01T10:00-05:00", "2026-01-01T15:00:00Z"),
+            ("2026-01-01T10:00+0200", "2026-01-01T08:00:00Z"),
+            ("2026-01-01T10:00Z", "2026-01-01T10:00:00Z"),
+            ("2026-01-01T10:00", "2026-01-01T10:00:00Z"),
+            ("2026-01-01T10+02:00", "2026-01-01T08:00:00Z"),
+            ("2026-01-01 10:00+02:00", "2026-01-01T08:00:00Z"),
+            ("2026-01-01+02:00", "2025-12-31T22:00:00Z"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                iso_to_unix_secs(input),
+                iso_to_unix_secs(expected),
+                "offset parsing without full HH:MM:SS failed for {input}"
+            );
+        }
     }
 
     #[test]
