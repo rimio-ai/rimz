@@ -2,7 +2,7 @@
 
 A process plugin is a third-party agent that joins RimZ through a bundle directory instead of compiled Rust. [`agents/adapters/plugin/`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) turns each bundle into an `AgentDefinition` from three inputs: a static manifest that becomes the `AgentSpec`, canonical JSON envelopes that the agent's own shim pushes through `rimz hooks feed`, and optional short-lived probe executables that RimZ runs for spend, account, and version.
 
-The public contract is [agent-plugins.md](../../reference/agent-plugins.md): the bundle layout, every manifest field, the envelope fields, the probe request and response shapes and their limits, and the coverage claims. Read it first. This page covers how the code handles those inputs and what a change must keep true. The registry and the capability traits the adapter implements are in [adapter.md](./adapter.md).
+The public contract is [agent-plugins.md](../../reference/agent-plugins.md): the bundle layout, every manifest field, the envelope fields, the probe request and response shapes and their limits, and coverage and doctor reporting. Read it first. This page covers how the code handles those inputs and what a change must keep true. The registry and the capability traits the adapter implements are in [adapter.md](./adapter.md).
 
 A plugin registers a kind. [Markdown definitions](../../reference/definitions.md) are a separate surface: they configure profiles and teams that use a kind, and they never register one.
 
@@ -10,7 +10,7 @@ A plugin registers a kind. [Markdown definitions](../../reference/definitions.md
 
 | File | Owns |
 | --- | --- |
-| [`mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) | `PluginAdapter`, its capability impls, and spec derivation (`build_descriptor`, `derive_turn_lifecycle`, `derive_coverage`, `derive_user_coverage`, `derive_lifecycle_hooks`) |
+| [`mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) | `PluginAdapter`, its capability impls, and spec derivation (`build_descriptor`, `derive_turn_lifecycle`) |
 | [`manifest.rs`](../../../crates/rimz/src/agents/adapters/plugin/manifest.rs) | `PluginManifest` schema, `validate`, `valid_kind`, bundle-relative path resolution |
 | [`load.rs`](../../../crates/rimz/src/agents/adapters/plugin/load.rs) | `plugins_root`, the directory scan, `LoadedPlugins`, the process cache `loaded()`, doctor diagnostics |
 | [`protocol.rs`](../../../crates/rimz/src/agents/adapters/plugin/protocol.rs) | protocol-1 `Envelope`, `CANONICAL_EVENTS`, `CanonicalEvent::normalize` |
@@ -64,7 +64,7 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.direct_account_usage` | true when an account probe is declared |
 | `capabilities.local_session_discovery` | `Unsupported` |
 | `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `transcript_origin_override`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
-| `capabilities.observations` | `crates/rimz/src/agents/definition.rs::DecoderObservations` fields default true except `live_permission_mode`, `session_end_reason`, and `request_retry` (`false`, because the plugin protocol carries none of them), with no manifest field |
+| `capabilities.observations` | `crates/rimz/src/agents/definition.rs::DecoderObservations`: `question_ask` is `emits.contains("awaiting_input") && native-ask-ui`, `native_child_lifecycle` is `subagents && emits.contains("subagent_start") && emits.contains("subagent_end")`, `live_permission_mode`/`session_end_reason`/`request_retry` are `false` (absent from protocol 1), and every other field defaults `true` |
 | `capabilities.same_pane_session` | `KeepPrimary` |
 | `launch` | `LaunchSpec::EMPTY` without a `[launch]` table. The two `launch.*` rows below hold only with one |
 | `launch.prompt` | positional after `--` |
@@ -76,19 +76,13 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 
 The installation, runtime-control, session, and transcript capability traits are empty impls, and `skills_home` returns `None`. `launch_command` and `resume_command` resolve `argv[0]` with `probes::resolve_executable`, the same rule as probes: a path that contains a separator joins the bundle directory.
 
-### Declared coverage
+### Coverage reporting
 
-`derive_coverage`, `derive_lifecycle_hooks`, and `derive_user_coverage` compute both coverage matrices from `emits`, the capability flags, the declared probes, and the derived facts on `capabilities` (`turn_lifecycle`, `observes_compaction`, `reads_live_context`, `authoritative_account_spend`, `realtime_cost_reconciliation`, `account_login_surface`). The published claims therefore follow the bundle and cannot drift from it. The reference's [coverage table](../../reference/agent-plugins.md#coverage-and-doctor) lists the condition for each concern. The code adds these details:
+Plugins are not graded against the built-in sample corpus, so `rimz coverage` appends every valid plugin after the built-ins in every grid with `?` (`GridCellState::Untested`, detail `untested: plugin adapter`). `emits`, `[capabilities]`, and `[probes]` instead drive the typed `Capabilities` fields on `AgentSpec` (`turn_lifecycle`, `native_signals`, `observes_compaction`, `reads_live_context`, `authoritative_account_spend`, `realtime_cost_reconciliation`, `account_login_surface`, `direct_account_usage`, and `observations`).
 
-- A concern is `Wired` when its condition holds and `Unsupported` otherwise, and an unsupported `turn_lifecycle` names the missing canonical events and the bundle's `agent.toml`. `idle_notification` is the one exception: it is always `Partial`, through `turn_end` and the stall window.
-- `answer`, `launch_reminders`, `background_parking`, `background_shells`, `hook_install`, `tool_stats`, and `remote_control` are always `Unsupported`. The `hook_install` reason names the bundle's setup doc.
-- `context_usage` is the one concern that a capability flag (`context-usage`) can wire without a matching event.
-- Each lifecycle-hook row is `Native` exactly when its canonical event is in `emits`. The exception is `lost`, which is always `Derived` through the `rimz exec` wrapper.
-- Among the user-capability marks, `state` and `subagents` can reach `Full`. `live`, `history`, `account`, and `ask` are `Partial` at best, because what lands depends on what the plugin sends.
+[adapter.md#support-grids](./adapter.md#support-grids) defines the grids and how built-in cells are derived.
 
-[adapter.md#declared-coverage](./adapter.md#declared-coverage) defines both matrices.
-
-`emits` constrains claims, never ingest: a valid canonical event missing from `emits` still decodes.
+`emits` constrains those derived capabilities, never ingest: a valid canonical event missing from `emits` still decodes.
 
 ## Hook ingest
 
@@ -105,7 +99,7 @@ The shim runs `rimz hooks feed --source <kind> --event <event>` with one envelop
 7. Attach context. A `context` event attaches a `ContextObservation`. `normalize_context` strips `permission_mode` and `request_retry` keys before deserializing, stamps `source` and `observed_at`, and folds top-level `model`, `total_cost_usd`, `rate_limits`, and token fields into the `AgentContext` shape where the record's own fields are absent. The observation needs a root identity, so a context envelope without a `session_id` attaches none. A `context` event carries no lifecycle signal and stops here.
 8. Observe. The `AgentLifecycleObservation` carries model, effort, usage (`context_pct` capped at 100), the transcript path, and the `turn_start` prompt as both task and prompt.
 
-`native-ask-ui` decides what an `awaiting_input` does. The event always decodes as `AwaitingUser`, but `process_frame` records it only when the spec declares `native_ask_ui`. With the flag off, the raw frame still reaches the ingress log like any other (except on the inline path above), but its apply records nothing: no waiting state, no transcript ask, and no usage from that envelope. No native prompt exists for a waiting row to route the user to. Every built-in declares the flag, so this branch runs only for a plugin. [adapter.md#two-channels](./adapter.md#two-channels) describes the ask channel the flag gates, and the ask coverage rows go `Unsupported` in the same case.
+`native-ask-ui` decides what an `awaiting_input` does. The event always decodes as `AwaitingUser`, but `process_frame` records it only when the spec declares `native_ask_ui`. With the flag off, the raw frame still reaches the ingress log like any other (except on the inline path above), but its apply records nothing: no waiting state, no transcript ask, and no usage from that envelope. No native prompt exists for a waiting row to route the user to. Every built-in declares the flag, so this branch runs only for a plugin. [adapter.md#two-channels](./adapter.md#two-channels) describes the ask channel the flag gates, and `capabilities.observations.question_ask` stays `false` in the same case.
 
 `rimz hooks feed` is the only delivery path that protocol 1 has. The envelope carries nothing specific to process execution, so the vocabulary does not depend on it.
 
@@ -152,6 +146,6 @@ The replay stops at the decode, so it does not apply the `native_ask_ui` gate th
 ## See also
 
 - [agent-plugins.md](../../reference/agent-plugins.md): the bundle, manifest, envelope, and probe contracts.
-- [adapter.md](./adapter.md): the registry, the spec, the hook path, and declared coverage.
+- [adapter.md](./adapter.md): the registry, the spec, the hook path, and support grids.
 - [instances.md](./instances.md): how a registered session binds to its pane.
 - [providers.md](./providers.md): the account and spend consumers that the probes feed.

@@ -6,7 +6,7 @@ This page maps Claude Code onto RimZ's internal types: which hook carries which 
 
 | Module | Owns |
 | --- | --- |
-| `mod.rs` | the `AgentSpec`, coverage declarations, the `CLAUDE_HOOKS` catalog, `decode_hook`, the launch settings merges, and transcript usage reads |
+| `mod.rs` | the `AgentSpec`, the `CLAUDE_HOOKS` catalog, `decode_hook`, the launch settings merges, and transcript usage reads |
 | `payloads.rs` | typed hook payloads |
 | `ask.rs` | ask questions, answers, and `rimz answer` key plans |
 | `install.rs` | the `settings.json` hook and statusline integration |

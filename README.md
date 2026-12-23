@@ -427,16 +427,13 @@ Every other agent is **experimental**: wired and tested against its documented s
 <sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply. Steering and Launch configuration rest on the action report, where ● or ◐ means RimZ implements the action and not that a live agent answered.</sub>
 <!-- END GENERATED: support-grid features -->
 
-A mark answers what you see and when; the mechanism behind it is in the reference.
+A `?` means nobody has proven that cell from a sample yet, which says nothing about whether the feature works in that agent.
 
-- **State**: the card tracks the agent's whole life. It appears at session start, follows working, waiting, and idle, and clears when the session ends.
-- **Live**: while a turn runs, the card shows context-window fill, the token breakdown behind it, and a dollar figure for the work in flight.
-- **History**: every past session reads end to end, with per-turn tokens and dollars feeding `rimz stats` and the provider dashboard.
-- **Account**: your login and plan, plus each usage window (5h/7d, monthly credits, a balance) with its fill and reset.
-- **Ask**: the agent stops to ask, the card raises Waiting, and the question's own text and options reach `rimz asks`.
-- **Subagents**: child agents nest under the parent card as they start, each with its name, task, and model.
+- **Observability**: live turn status, permission prompts and native questions raising Waiting on the card and clearing once answered, active tool counts and phases, turn errors and rate-limit pauses, and nested subagent rows.
+- **Sessions and usage**: resuming, clearing, forking, or rewinding in the same pane, readable session transcripts, live context fill and compaction, live session cost and historical tokens and dollars, and subscription plan and quota windows.
+- **Control**: steering a running pane (send, queue, interrupt), tracking live model and reasoning-effort switches, and setting model, effort, permission mode, and resume flags at launch.
 
-A ◐ names its own limit: part of the detail, or the whole of it a beat late. The [agent support](./docs/reference/agent-support.md) reference spells out every cell and the mechanism behind it, and `rimz coverage` prints the same grid on your own machine.
+The [agent support](./docs/reference/agent-support.md) reference spells out every feature, mark, and per-agent limit, and `rimz coverage` prints the same grids on your machine with the detail behind every `◐`, `✗`, and `–`.
 
 <sub><b>Latest version only.</b> RimZ tracks each agent's most recent release; older CLI versions are not supported.</sub>
 

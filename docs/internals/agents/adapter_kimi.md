@@ -201,11 +201,11 @@ Every spend consumer reads the main wire plus every `agents/<id>/wire.jsonl` in 
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the current wired, partial, and unsupported grid. The gaps below have a reason worth recording.
+`rimz coverage --wiring` prints the support grids. The gaps below have a reason worth recording.
 
 - Structured answering stays in the Kimi UI. RimZ has no SDK, server, or ACP client that can return Kimi's typed answer, so `rimz answer` is unsupported.
-- Background parking is unsupported. `Notification` reports a terminal task, but it does not prove the active-task set, and a clean `Stop` does not include it. `bg` stays unsupported until the adapter joins the durable task state and can prove the parent parked with work in flight.
-- Subagent coverage is partial. A child appears at the next recorded root hook after its spawn record lands. A resumed child stays closed, because the shared derive pass has no run discriminator. A cancellation, an upstream timeout included, settles with `subagent_outcome` `Cancelled` (`⊘` on the card) rather than `Failed`. A child's compaction shows on the parent card, and a child cancelled before `PostCompact` leaves the card compacting until the next root signal.
+- Background parking is not mapped (`bg` reads `?`). `Notification` reports a terminal task, but it does not prove the active-task set, and a clean `Stop` does not include it; parking cannot be proven until the adapter joins the durable task state and can tell the parent parked with work in flight.
+- Subagent correlation arrives on the next parent hook. A child appears at the next recorded root hook after its spawn record lands. A resumed child stays closed, because the shared derive pass has no run discriminator. A cancellation, an upstream timeout included, settles with `subagent_outcome` `Cancelled` (`⊘` on the card) rather than `Failed`. A child's compaction shows on the parent card, and a child cancelled before `PostCompact` leaves the card compacting until the next root signal.
 - The data root follows the hook frame's or the RimZ process's env, not the caller's login ([data root](#data-root)).
 - CLI compatibility is a floor, not an identity probe. Install refuses a detected version below 2.1.1 and passes an unknown one, so a colliding `kimi` executable with an unparseable version is not rejected.
 - Supervised exit codes stay generic. An ordinary prompt exits 1 for a failed, cancelled, or hook-blocked turn and for startup, auth, and option errors alike, so a nonzero exit carries no failure class RimZ could map. A `/goal` prompt passes through unchanged and exits 3 when blocked and 6 when paused, which RimZ also does not map ([prompt mode](../../externals/agent-adapter/kimi-reference.md#prompt-mode)).

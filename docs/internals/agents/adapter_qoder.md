@@ -140,7 +140,7 @@ All three are unsupported. Qoder exposes no readable login, plan, or Credits bal
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the current wired, partial, and unsupported grid. These gaps wait on upstream evidence ([live-validation gaps](../../externals/agent-adapter/qoder-reference.md#live-validation-gaps)):
+`rimz coverage --wiring` prints the support grids. These gaps wait on upstream evidence ([live-validation gaps](../../externals/agent-adapter/qoder-reference.md#live-validation-gaps)):
 
 - Every logged-in emission: turn, tool, ask, error, interruption, compaction, and subagent hooks, and their timing against the native UI.
 - Approval behaviour under a real prompt: empty-stdout neutrality, conflicting hook replies, and hook timeouts.

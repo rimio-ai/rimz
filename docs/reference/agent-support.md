@@ -14,47 +14,57 @@ RimZ tracks each agent's latest release. Where a feature needs a minimum agent v
 
 ## Check coverage on your machine
 
-`rimz coverage` prints each built-in adapter's tested support level (`Full`, `Usable`, or `not yet Usable`), per-area progress, and any missing Usable elements, followed by the capability grid with the limit behind every cell. `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook grid](#the-lifecycle-hook-surface). Built-in levels and progress come from the embedded support report, and the grids render each adapter's own coverage declarations; a test holds the [compatibility matrix](#the-compatibility-matrix) on this page to those declarations. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
+`rimz coverage` prints each built-in adapter's tested support level (`Full`, `Usable`, or `not yet Usable`), per-area progress, and any missing Usable elements, followed by the feature grid and the detail behind every `◐`, `✗`, and `–`. `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook surface](#the-lifecycle-hook-surface). All levels, progress counts, and grids come from the embedded support report, and the tables on this page are generated from the same report. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
 
-The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax, deepseek) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
+The terminal grids use the same five marks (`●`, `◐`, `✗`, `?`, `–`) as this page, with agents in adapter registry order (`claude`, `codex`, `amp`, `copilot`, `kimi`, `pi`, `opencode`, `antigravity`, `droid`, `kiro`, `qwen`, `grok`, `hermes`, `qoder`, `omp`, `muse`, `minimax`, `deepseek`) instead of tier order. Loaded [process plugins](#third-party-plugins) follow the built-ins with `?` in every cell.
 
 ## What the marks mean
 
-A mark says what you see on the card and when you see it. Two tests settle every cell: whether the whole capability arrives (complete), and whether it arrives while the agent works rather than after the turn ends (live).
+Each feature, wiring concern, and lifecycle signal has a fixed set of essentials. A mark reports how those essentials stand for that agent.
 
 | Mark | Meaning |
 | :--: | --- |
-| ● full | Complete and live. The capability reads the way it does on Claude Code. |
-| ◐ partial | A working version with a stated limit: part of the detail, or all of it late. `rimz coverage` names the limit. |
-| ✗ unsupported | The agent exposes nothing RimZ can show for this capability. |
+| `●` proven | Every essential is proven by a sample, or implemented in the action report or adapter facts where noted. |
+| `◐` partial | Some essentials are proven or implemented, and at least one other is unsupported or untested. `rimz coverage` names the gap. |
+| `✗` unsupported | Every essential is unsupported by the adapter or provider. `rimz coverage` names the reason. |
+| `?` untested | No essential is proven by a sample yet, and at least one is not ruled unsupported. |
+| `–` n/a | The provider has no upstream surface for any essential in this cell (for example, DeepSeek's prepaid wallet under Plan and quota, or Pi's extension-only permissions under `perm`). |
 
-How RimZ gets a figure does not change its mark. A value read from a wrapped statusline and one read from a transcript tail both count as full when the card shows the same complete, live result. A native hook that carries half the story counts as partial. The mechanism is the [wiring matrix](#the-wiring-matrix).
+An agent whose `rimz coverage` version reads `none` has no samples in the corpus yet. For those agents, a `?` means nobody has proven the cell from a sample yet, which says nothing about whether the feature works in that agent.
 
-## The six capabilities
+Steering and Launch configuration in the [compatibility matrix](#the-compatibility-matrix), and `answer`, `remind`, `install`, `spend`, and `remote` in the [wiring matrix](#the-wiring-matrix), rest on RimZ's action report or adapter capability facts rather than a live agent response. For those rows, `●` or `◐` means RimZ implements the action or capability.
 
-Each capability is one thing a card or command shows you. State is the base the rest depend on: attention routing, card ranking, and message delivery all read it.
+## The features
 
-| Capability | What it covers | ● full | ◐ partial | ✗ unsupported |
-| --- | --- | --- | --- | --- |
-| State | The card appears at session start, follows working, waiting, and idle, and clears when the session ends. | Every transition lands, and the card matches the pane. | The card can drift: local-store updates can lag, a cancel or failure can read as an ordinary stop, or background work can outlive a reported turn end. | No live state. The pane shows as a plain process row. |
-| Live | While a turn runs: context-window fill, the token breakdown (input, output, cache), and a dollar figure. | All three, moving during the turn. | Some of it: a fill percentage without token counts, totals without the breakdown, an estimated price instead of a billed one, or figures that update only at the turn boundary. | No numbers. The card carries state only. |
-| History | Past sessions readable end to end, with per-turn tokens and dollars feeding [`rimz stats`](./cli/stats.md), the provider dashboard, and the heatmap. | Transcripts, tokens, and dollars, complete across sessions. | Sessions read back, but dollars are estimated locally, incomplete, or missing. | No archive RimZ can read. |
-| Account | Your login, plan, and usage windows (a 5-hour and weekly pair, monthly credits, a prepaid balance) with fill and reset time. | Plan and windows, with usage counted against them. | Identity and plan with no usage, windows with no plan, or a quota the provider publishes as display-only. | No readable account surface. |
-| Ask | An agent stops and needs you: the card raises Waiting and the cockpit counts it. | The question's text and options reach [`rimz asks`](./cli/asks.md) and the card, so you can read it without opening the pane. | Only some prompts are tracked, or Waiting routes you to the pane without question detail in `rimz asks`. | A blocked agent looks like a working one. |
-| Subagents | Child agents nested under the parent card. | Children appear as they start and update as they work, with name, task, and model. | Children arrive late (often when the parent's turn ends) or without part of that detail. | Children stay invisible. The parent shows a long turn. |
+Thirteen features, grouped by what you notice in the sidebar and CLI. Live status is the base that attention routing, card ranking, and message delivery depend on.
 
-A few cells need more than the table says:
+| Group | Feature | What it gives you |
+| --- | --- | --- |
+| Observability | Live status | The card follows every turn from start to finish so attention routing, card ranking, and message delivery match the pane. |
+| Observability | Human-in-the-loop | Permission prompts and native questions raise Waiting on the card and clear once answered. |
+| Observability | Tool activity | Tool calls count on the card and show the active tool or editing phase while a turn runs. |
+| Observability | Errors and rate limits | Failed turns surface an error or turn-limit outcome, and usage limits and provider overloads pause the card so automated runs can back off or wait for refill. |
+| Observability | Subagents | Child agents nest under the parent card as they start, carry their name or task, and settle when they stop. |
+| Sessions and usage | Session continuity | The card stays attached when you resume a session, start fresh with clear, or fork or rewind in the same pane. |
+| Sessions and usage | Transcripts | Past sessions can be found and replayed as readable messages in `rimz agents history`. |
+| Sessions and usage | Context window | The card tracks context-window fill and clears compaction once a compaction finishes. |
+| Sessions and usage | Tokens and cost | Live session cost moves on the card, and historical per-model tokens and dollars feed [`rimz stats`](./cli/stats.md) and the provider dashboard. |
+| Sessions and usage | Plan and quota | Your subscription plan or billing mode and active usage windows (5-hour, weekly, or monthly) surface in the sidebar and [`rimz accounts`](./cli/accounts.md). |
+| Control | Steering | [`rimz message`](./cli/message.md) sends into an idle pane, queues behind a busy turn, and interrupts a running turn. |
+| Control | Model and reasoning effort | Live model switches and active reasoning effort update on the card as they change. |
+| Control | Launch configuration | RimZ passes your model, effort, permission mode, and resume settings at launch. |
 
-- State stays full for agents that publish no session-end event. Their card clears on the next sidebar refresh after the pane is gone, the same tick every card refreshes on.
-- A History partial splits reading from accounting. `rimz agents logs` and `rimz agents history` still replay the session, while the provider dashboard may show tokens and dollars blank or incomplete. OMP counts main-session usage but excludes task-child files.
-- Answering is separate from Ask. Every agent takes its answer in its own UI, and `rimz answer` adds an out-of-band path for Claude, Codex, Pi, and Antigravity ([what each agent accepts](./cli/asks.md#what-each-agent-accepts)).
+A few details sit outside the thirteen feature cells:
+
+- Clean session exit is tracked under `end` in the [wiring matrix](#the-wiring-matrix). Agents without a session-end event clear their card on the next sidebar refresh after the pane exits.
+- Answering is separate from Human-in-the-loop. Every agent takes its answer in its own UI, and `rimz answer` adds an out-of-band path for Claude, Codex, Pi, and Antigravity ([what each agent accepts](./cli/asks.md#what-each-agent-accepts)).
 - Claude Code children also carry a running token count and an elapsed clock. The child row shows both for any agent that reports them.
 
-Claude Code, Codex, Antigravity, and Pi history also times responses for the Models `tok/s` figure in [`rimz stats`](./cli/stats.md) and [`rimz agents attribution`](./cli/agents.md#attribution). Stats scopes timing to its selected window, and attribution scopes it to the report's agents. Antigravity times only responses that call a tool, so a response that ends a turn with plain text is left out of the rate, and a tool call that waits on the user for approval or a question may count that wait, since that case was not measured. Other adapters keep their history coverage but supply no response timing.
+Claude Code, Codex, Antigravity, and Pi history also times responses for the Models `tok/s` figure in [`rimz stats`](./cli/stats.md) and [`rimz agents attribution`](./cli/agents.md#attribution). Stats scopes timing to its selected window, and attribution scopes it to the report's agents. Antigravity times only responses that call a tool, so a response that ends a turn with plain text is left out of the rate, and a tool call that waits on the user for approval or a question may count that wait, since that case was not measured. Other adapters supply no response timing.
 
 ## The compatibility matrix
 
-One row per agent, in tier order. Run `rimz coverage` for the limit behind every ◐ and ✗.
+One row per agent, in tier order, generated from the embedded support report. Run `rimz coverage` for the detail behind every `◐`, `✗`, and `–`.
 
 <!-- BEGIN GENERATED: support-grid features -->
 ### Observability
@@ -129,11 +139,11 @@ One row per agent, in tier order. Run `rimz coverage` for the limit behind every
 <sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply. Steering and Launch configuration rest on the action report, where ● or ◐ means RimZ implements the action and not that a live agent answered.</sub>
 <!-- END GENERATED: support-grid features -->
 
-A ✗ is a declared absence with a stated reason in `rimz coverage`, so a missing surface is a known gap and not a bug.
+A `✗` marks an unsupported feature with a stated reason in `rimz coverage`, and a `–` marks a feature the provider has no surface for.
 
 ## Notes on the alpha and experimental set
 
-These are the gaps you will notice, per agent in matrix order, beyond what the matrix and `rimz coverage` state. Amp has no notes. The files `rimz hooks install` writes for each agent, and what uninstall restores, are in [what install writes](./cli/hooks-trust.md#what-install-writes). Each agent's [mapping doc](#per-agent-mappings) has the full rationale.
+These are the gaps you will notice, per agent in matrix order, beyond what the matrix and `rimz coverage` state. The files `rimz hooks install` writes for each agent, and what uninstall restores, are in [what install writes](./cli/hooks-trust.md#what-install-writes). Each agent's [mapping doc](#per-agent-mappings) has the native hook mapping and implementation notes.
 
 ### OpenCode
 
@@ -165,15 +175,24 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - That fallback needs a local telemetry file. An OTLP exporter configured in the environment sends the telemetry elsewhere, so RimZ warns `Copilot direct-launch enrichment is unavailable because an OTLP exporter is configured; set COPILOT_OTEL_FILE_EXPORTER_PATH to retain a file source` and the card keeps lifecycle alone. Point `COPILOT_OTEL_FILE_EXPORTER_PATH` at a file to keep both.
 - History adds per-model tokens and credit-metered dollars (local estimates where credits are absent) to `rimz stats` and the provider dashboard. These are not an account billing ledger.
 - Tool questions and elicitation dialogs raise Waiting. Tool questions clear when the tool completes. Elicitation waits clear on later lifecycle activity.
+- Plan mode has no approval hook, so plan approval stays in Copilot's pane and does not reach `rimz asks`. Copilot's `agent_idle` notification fires for background agents finishing a turn, not the main session.
 - Children appear with their model when they start, show their tool activity, and report their exact token total when they finish. A child's permission prompt arrives on the parent session, so the parent card waits. An approved shell command clears the wait when the child's command finishes. A denied or non-shell request clears at the parent's next hook.
 - The account shows the plan and the monthly `cr`, `cht`, and `prm` windows. There are no 5-hour or weekly windows, and IDE completions, extra credits, account dollars, and remote control are unsupported.
+- Background-task parking and named tool-call counts (live and historical) are not mapped.
 
 ### Droid
 
 - Permission and question prompts arrive as typed `Notification` hooks and reach `rimz asks`. The hook carries no request id or options, so you answer in the pane.
 - A spec-mode exit shares the tool confirmation and reads as a permission. Releases without a notification type fall back to the transcript's active `AskUser` call.
-- The locally priced session total reaches the card and live budgets. Provider dollars, historical spend, and quota are unavailable.
+- The locally priced session total reaches the card and live budgets. Provider dollars, historical spend, named tool-call counts (live and historical), and quota are unavailable.
 - After a compaction the card can read compacting, and messages queued for it wait, for up to 90 seconds, because Droid sends no compaction-finished hook.
+
+### Amp
+
+- Amp runs tools without asking for approval by default. A permission prompt raises Waiting only when a plugin `tool.call` handler or an `amp.permissions` rule triggers one, and the hook carries no tool detail.
+- `ask_user_choice` has no dedicated question event and does not raise Waiting.
+- Live context, tokens, dollars, compaction, subagents, background-task parking, and session history are unavailable.
+- Account probing checks only for `AMP_API_KEY` or `~/.local/share/amp/secrets.json` and reports no plan, identity, or quota windows.
 
 ### Kiro
 
@@ -181,17 +200,18 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Kiro's local session store still supplies the card before the first prompt, pending approvals, context, and history.
 - Cancelled and errored turns release `agents wait` while a sidebar runs. Supervised `-p` runs still wait out the deadline on both cancel and error.
 - A pending tool approval or native question raises Waiting. Answer it in Kiro's pane, since `rimz asks` and `rimz answer` do not carry it.
-- Live details show the model, effort, and session title. Context usage is a percentage only.
+- Live details show the model, effort, and session title. Context usage is a percentage only, and named tool-call counts (live and historical) are not integrated.
 
 ### Qwen
 
 - Qwen's quota is scoped to the exact provider account (region and API key), not to the CLI. A fresh supervised or loop launch reads only that account's cached Coding Plan windows: a spent window stops the launch before any pane or run record exists, and another account's window cannot stop it.
 - Interactive launches, resume, fork, wait, and auto-continue ignore the quota. See [budgets: one model, four scopes](../guide/budget.md#one-model-four-scopes).
+- A `Stop` hook parks the turn while background tasks or crons remain pending, while background shells in `Stop.background_tasks` are not mapped into the card's waits list. Named tool-call counts (live and historical) are not integrated.
 
 ### Qoder
 
 - Launches `qodercli` 1.1.72 or newer, with an initial task passed through `-i`. Upgrade with `qodercli update` if RimZ refuses an older release.
-- Permission prompts, plan approvals, and questions reach `rimz asks`. Answer them in Qoder's pane. Children nest by agent type, without child tokens or transcript replay.
+- Permission prompts, plan approvals, and questions reach `rimz asks`. Answer them in Qoder's pane. Children nest by agent type, without child tokens or transcript replay. Background task parking, background shells, and named tool-call counts (live and historical) are not mapped.
 - Live context, tokens, dollars, history, and account quota are unavailable. Qoder's local token figures are normally hidden, and Credits have no established dollar conversion.
 - A fresh worktree needs folder trust before hooks can report, and launch warns until it has it. Run `rimz trust grant --harness qoder` there before launching: answering Qoder's trust prompt in the pane saves the decision, but that launch has already lost its session-start hook, so the card stays a launch placeholder.
 - Disabled hooks refuse launch, naming the settings file and fix. Use `QODER_CONFIG_DIR` for a custom home. `--config-dir`, `QODER_CLI_HOME`, and `QODER_CONFIG_DIR_NAME` refuse, because the installed hooks would be in a different home.
@@ -203,7 +223,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - `TurnStarted` opens main-agent background turns. User turns still open through `UserPromptSubmit` alone.
 - Children appear at the next recorded root hook after their durable spawn record lands. Failed children settle as failed, and cancelled and timed-out children show as finished. Finished children stay closed on resume.
 - The main wire distinguishes child-fired turn ends from parent boundaries. A child's compaction still shows on the parent card, and cancellation can leave it compacting until the next root signal.
-- Parent live dollars, lifetime spend, and fleet spend include child wires. Parent context tokens remain main-only.
+- Parent live dollars, lifetime spend, and fleet spend include child wires. Parent context tokens remain main-only. Named tool-call counts (live and historical) are not integrated.
 
 ### Grok
 
@@ -226,7 +246,8 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Hermes asks once per hook at the first interactive launch (`Allow this hook to run? [y/N]`). Answer `y` to each RimZ hook. Until you do, `rimz doctor` lists the unconsented events, and supervised runs, loops, and message replies refuse.
 - `hermes hooks doctor` reports `script missing or not executable` for `rimz hooks feed --source hermes`, as for any hook named by a bare command. Hermes still finds `rimz` on `PATH` when the hook runs.
 - Approvals, `sudo` prompts, and clarify questions raise Waiting. Answer them in Hermes's pane. Memory-write approvals and the secret, vault, and confirmation panels raise nothing.
-- The card shows the model and the context fill of the latest model request. Cost, history, account, and launch reminders are unsupported, and `hermes-plan` launches plain Hermes.
+- Hermes has no enforced plan-approval gate (`/plan` is a prompt convention with no approval hook, and `hermes-plan` launches plain Hermes).
+- The card shows the model and the context fill of the latest model request. Cost, history, account, background-task parking, and launch reminders are unsupported.
 - Named logins are refused: a separate `HERMES_HOME` does not isolate Hermes credentials.
 
 ### OMP
@@ -245,7 +266,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Turns, model tool activity, and session exits update the card. Cancellation rests the card at Idle, and explicit user `!` shell actions do not start model activity.
 - Tool approvals raise Waiting and route you to Muse's pane. Questions and options stay there, and `rimz answer` is unsupported. Clarifying questions do not raise Waiting.
 - Native approval timing, and the empty reply's preservation of the approval UI, are not live-verified. An automatically approved call may briefly raise Waiting. The failure-stop mapping is documented-only, not captured against a real provider.
-- Live context, tokens, dollars, history, account details, and child cards are unsupported; only internal reminder children have been observed, and RimZ ignores their hooks. RimZ can send `/compact` to Muse's pane (without instructions, interrupting a running turn first); the card never shows compaction in progress because no compaction-start hook is installed, and a `SessionStart` with source `compact` would count as a finished compaction, though none has been observed.
+- Live context, tokens, dollars, history, account details, background-task parking, and child cards are unsupported; only internal reminder children have been observed, and RimZ ignores their hooks. RimZ can send `/compact` to Muse's pane (without instructions, interrupting a running turn first); the card never shows compaction in progress because no compaction-start hook is installed, and a `SessionStart` with source `compact` would count as a finished compaction, though none has been observed.
 - Plan selects Muse's read-only profile, but real tool-call enforcement is unverified.
 - Initial prompts submit after `--`, but a prompt exactly equal to a Muse subcommand, such as `resume`, can open that command instead. Resume binds the card at the first prompt. Enterprise policy can override user managed-hook settings without the installer detecting it.
 
@@ -262,7 +283,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 
 - Runs stock `dsh-tui` (and recognizes `dst` and `node <path>/dsh-tui`) on its native `dsh` backend. Non-interactive subcommands and `--backend` values other than `dsh` (`claude`, `codex`) stay plain process rows, and RimZ refuses non-`dsh` `--backend` flags in `--` launch arguments.
 - `rimz hooks install deepseek` writes RimZ's observation-only Cordis plugin to `$DSH_HOME/profiles/dsh-tui/rimz.mjs` and adds one `insert` entry to `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`, requiring `@deepseek-ai/dsh` 0.2.2-rc.5 or later when `dsh` is on `PATH`. With the plugin active, turns, tool activity, compaction, subagent child cards, approvals, plan reviews, native questions, and session end arrive live through hooks, and `rimz agents history` reads both live and exited sessions from `$DSH_HOME/sessions/` v4 logs (`session.v4.jsonl.zstd` or `session.v4.jsonl`). Sessions stored under `DSH_TUI_SESSION_ROOT` are not read.
-- With the plugin installed, `/new` and `/rewind` rebind the pane's card immediately, while detached `/fork` copies created and disposed without a turn are skipped so the source pane's card and launch identity stay untouched (resuming a fork via `--resume <id>` emits `session_start` with `forked: true`). Switching back to an earlier session still mounted in the same TUI (`/agentview` or `/resume`) keeps the card on the prior session while idle and rebinds on the returned-to session's next prompt. Concurrent background sessions in the same TUI process (`/bg` or background dispatch) share the pane's process identity, so an active or later-finishing background session can take over the card until the foreground starts its next turn.
+- With the plugin installed, `/new` and `/rewind` rebind the pane's card immediately, while detached `/fork` copies created and disposed without a turn are skipped so the source pane's card and launch identity stay untouched (resuming a fork via `--resume <id>` emits `session_start` with `forked: true`). Switching back to an earlier session still mounted in the same TUI (`/agentview` or `/resume`) keeps the card on the prior session while idle and rebinds on the returned-to session's next prompt. Concurrent background sessions in the same TUI process (`/bg` or background dispatch) share the pane's process identity, so an active or later-finishing background session can take over the card until the foreground starts its next turn. Background-task parking on a turn is not mapped.
 - Without the plugin installed, RimZ falls back to reading `$DSH_HOME/sessions/` v4 logs (`FullScan`), which trails dsh's 200 ms flush window (and leaves a crashed turn open on disk until resumed), shows an idle row until the first prompt hits disk, omits compaction and subagent child cards, keeps pending waits pane-only (outside `rimz asks`; opt-in `timed` mode clears Waiting once its pending `tool/result` lands), and resolves `rimz agents history` only while the pane is live. In fallback mode, `/new`, rewind, and session-tree branches rebind a fresh pane only on the new session's first prompt (`--resume <id>` panes stay pinned to that resumed id, and detached `/fork` stays on the source session until worked in or resumed); re-resuming an idle session whose trailing record is already `session/end-seed` or switching back to a still-mounted session leaves the card on the prior session; and a background session or two fresh panes sharing one working directory can move or swap bindings.
 - Tool approvals, `exit_plan_mode` plan reviews, and `ask_user_question` calls enter `rimz asks` and route you to DeepSeek's pane. Answer in DeepSeek's own UI, since `rimz answer` is unsupported.
 - [`rimz message`](./cli/message.md#when-a-message-lands) delivers through DeepSeek's composer keys (`Enter` for steer and command, `Tab`, `Space` 100 ms later, `Backspace` 100 ms later, then `Enter` 100 ms later for queue and boundary, `Esc` for interrupt). RimZ launches `dsh-tui` with `DSH_TUI_NO_LAUNCHPAD=1` and `DSH_TUI_WORKSPACE_TARGET=.` so fresh panes open directly in the chat composer (avoiding Launchpad's single-line paste flattening and the one-shot workspace home browser on fresh homes); hand-started panes left on Launchpad still submit single-line prompts through the same queue chord without opening the model picker, though `dsh-tui`'s Launchpad flattens newlines in multi-line pastes.
@@ -549,7 +570,7 @@ Profiles without an explicit or inherited `auto-compact` use their harness base'
 
 ## The wiring matrix
 
-The wiring matrix is the mechanism under the six capabilities: nineteen integration concerns, each naming one thing an adapter reads from or drives in its agent. Use it to find why a capability reads partial, or when [building an adapter](../contributing/agent-adapters.md).
+The wiring matrix is the mechanism under the thirteen features: seventeen integration concerns, each naming one thing an adapter reads from or drives in its agent. Use it to find why a feature reads partial, or when [building an adapter](../contributing/agent-adapters.md).
 
 <!-- BEGIN GENERATED: support-grid wiring -->
 | Agent | `turn` | `perm` | `plan` | `ask` | `answer` | `compact` | `sub` | `remind` | `bg` | `bgsh` | `end` | `usage` | `live$` | `install` | `spend` | `tools` | `remote` |
@@ -578,31 +599,29 @@ The wiring matrix is the mechanism under the six capabilities: nineteen integrat
 
 | Concern | What it drives |
 | --- | --- |
-| `turn` | Live status from session start and every turn boundary. |
+| `turn` | Live status at every turn start and end. |
 | `perm` | Permission prompts raising a waiting card. |
-| `plan` | A plan-approval gate raising a waiting card. |
+| `plan` | A plan-approval gate raising a waiting card as a plan approval. |
 | `ask` | The agent's ask-the-user tool raising a waiting card. |
-| `answer` | `rimz answer` driving the agent's native prompt. |
+| `answer` | `rimz answer` driving a native prompt of the agent. |
 | `compact` | Context compaction shown on the card. |
 | `sub` | Child agents as nested rows. |
 | `remind` | RimZ launch reminders reaching the agent's system or developer prompt. |
 | `bg` | A turn parked on background work. |
 | `bgsh` | Background shells listed in the card's waits section while they run. |
 | `end` | The card clearing when the session closes. |
-| `idle` | An idle nudge when the agent goes quiet. |
 | `usage` | Context-window fill and token counts. |
 | `live$` | The live dollar figure. |
-| `rich` | Provider extras: official model labels and account windows. |
 | `install` | `rimz hooks install` setting up the reporting hooks. |
-| `spend` | Account spend for [`rimz stats`](./cli/stats.md) and [account budget caps](./cli/budget.md). |
+| `spend` | Account-level dollar history needed for [account budget caps](./cli/budget.md); an agent marked `✗` can still show estimated dollars in [`rimz stats`](./cli/stats.md). |
 | `tools` | Named tool-call counts, live and historical. |
-| `remote` | Driving or spawning a session with no local pane. |
+| `remote` | Provider remote control for pane or background sessions. |
 
 Identical-tool loop detection needs both the tool name and its structured arguments on the hook, because a name-only match would flag legitimate repeated reads. Only Claude Code, Codex, and MiniMax Code send both. Every other agent has loop detection off.
 
 ## The lifecycle hook surface
 
-RimZ folds eleven lifecycle signals into every agent's state. The table names the native event each agent fires for each signal, and a ◐ cell is derived: RimZ reconstructs the signal from other evidence. `rimz coverage --wiring` prints the same grid with marks only (`✓` native, `!` derived, `✗` absent).
+The lifecycle grid tracks ten lifecycle signals folded into each agent's state. `rimz coverage --wiring` prints the same grid with the same five marks (`●`, `◐`, `✗`, `?`, `–`), and each agent's [mapping doc](#per-agent-mappings) lists the native hook event names behind each signal.
 
 <!-- BEGIN GENERATED: support-grid lifecycle -->
 | Agent | `registered` | `turn_started` | `turn_ended` | `tool_used` | `awaiting_input` | `subagent_started` | `subagent_stopped` | `compacting` | `compaction_ended` | `ended` |
@@ -629,7 +648,20 @@ RimZ folds eleven lifecycle signals into every agent's state. The table names th
 <sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply.</sub>
 <!-- END GENERATED: support-grid lifecycle -->
 
-`lost` means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
+| Signal | What it records |
+| --- | --- |
+| `registered` | Session registered before the first prompt. |
+| `turn_started` | A turn started running. |
+| `turn_ended` | A normal turn finished and settled the card. |
+| `tool_used` | A tool call completed and counted on the card. |
+| `awaiting_input` | A permission prompt or native question paused the agent waiting on the user. |
+| `subagent_started` | A child agent started and nested under its parent card. |
+| `subagent_stopped` | A child agent stopped and settled its status. |
+| `compacting` | Context compaction began. |
+| `compaction_ended` | Context compaction finished. |
+| `ended` | The session exited cleanly and cleared its card. |
+
+`lost` sits outside the grid: it means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
 
 Where `ended` is derived from pane liveness (Codex, Antigravity, Amp), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
 
@@ -637,7 +669,7 @@ Codex's `Interrupt` hook ends the turn with an interrupted outcome. RimZ does no
 
 ## Per-agent mappings
 
-Each agent's mapping doc carries its full coverage rationale, install target, resume and fork surface, and account probing, and links the upstream protocol reference. These are internals pages, written for contributors.
+Each agent's mapping doc carries its native hook event mappings, install target, resume and fork surface, and account probing, and links the upstream protocol reference. These are internals pages, written for contributors.
 
 | Agent | Mapping | Upstream protocol |
 | --- | --- | --- |
@@ -668,7 +700,7 @@ Two cases stay dark even for built-in agents. Remote sessions with no local pane
 
 ## Third-party plugins
 
-A process plugin connects a third-party agent through a shim that speaks RimZ's canonical event protocol. The path is under active development and not ready for outside use. What a plugin supports is declared by its bundle, not by a RimZ tier. The contract is [agent plugins](./agent-plugins.md).
+A process plugin connects a third-party agent through a shim that speaks RimZ's canonical event protocol. The path is under active development and not ready for outside use. Loaded plugins appear in `rimz coverage` with `?` in every cell; their manifest and `rimz agents check` describe what they emit and probe. The contract is [agent plugins](./agent-plugins.md).
 
 ## See also
 

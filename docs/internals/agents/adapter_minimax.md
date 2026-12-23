@@ -6,7 +6,7 @@ MiniMax Code (`minimax`, alias `mcode`) integrates through native plugin hooks a
 
 | Anchor | Owns |
 | --- | --- |
-| `crates/rimz/src/agents/adapters/minimax/mod.rs::MINIMAX_SPEC` | Identity, process names, coverage, tool classes, and launch argv. |
+| `crates/rimz/src/agents/adapters/minimax/mod.rs::MINIMAX_SPEC` | Identity, process names, capabilities, tool classes, and launch argv. |
 | `crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter` | Data-directory resolution, interactive-command recognition, the system-text channel, and hook decoding. |
 | `crates/rimz/src/agents/adapters/minimax/mod.rs::HOOKS` | The nine installed events, their timeouts, and the conformance corpus. |
 | `crates/rimz/src/agents/adapters/minimax/install.rs::MiniMaxIntegration` | Package install, preview, detection, upgrade, and removal. |
