@@ -728,10 +728,7 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         env: &BTreeMap<String, String>,
     ) -> Option<crate::agents::AgentFileMaintenance> {
         let plugin = install::launch_plugin_dir(env).ok()?;
-        Some(crate::agents::AgentFileMaintenance {
-            dir: plugin.join("agents"),
-            migrate_sibling: Some(agent_file::MIGRATE_LEGACY),
-        })
+        Some(agent_file::maintenance(&plugin))
     }
 
     fn shared_login_home_env_key(&self) -> Option<&'static str> {
