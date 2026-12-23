@@ -1,8 +1,3 @@
-//! Claude Code remote-control readiness, host argv, settings, and version gates.
-//!
-//! This module owns provider probing and setup guidance so room start, doctor,
-//! daemon views, and runtime toggles consume one neutral readiness result.
-
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -36,9 +31,6 @@ const REMOTE_SESSION_ACCESS_TOKEN: &str = "CLAUDE_CODE_SESSION_ACCESS_TOKEN";
 const ENVIRONMENT_KIND: &str = "CLAUDE_CODE_ENVIRONMENT_KIND";
 const REMOTE_ENVIRONMENT_KIND: &str = "bridge";
 
-/// Whether this process was spawned as a Claude remote-control session hook.
-/// Environment markers are the fast path; the bounded ancestry walk covers
-/// upstream versions that omit them.
 pub(super) fn spawned_by_remote_control() -> bool {
     let access_token = crate::utils::env::var_os(REMOTE_SESSION_ACCESS_TOKEN);
     let environment_kind = crate::utils::env::var_os(ENVIRONMENT_KIND);
@@ -161,9 +153,6 @@ fn pane_auto_enabled_from(
         && auth_conflict_sources(version, settings, launch_env).is_empty()
 }
 
-/// The authentication and endpoint sources Claude refuses Remote Control for
-/// at `version`. A long-lived OAuth token is refused on every version; the
-/// other rows apply only from their cutoff, so an unknown version skips them.
 fn auth_conflict_sources(
     version: Option<CliVersion>,
     settings: &ClaudeRcSettings,
@@ -275,8 +264,6 @@ enum AuthConflictSource {
 }
 
 impl Issue {
-    /// The refusal with its fixes; a command that runs `claude` names the
-    /// account home `login_env` carries, so it acts on the room's account.
     fn blocker(
         &self,
         settings_path: &Path,
@@ -292,8 +279,6 @@ impl Issue {
             ))
         };
         let settings = settings_path.display();
-        // The assignment prefix quotes only its value: a quoted whole word
-        // would run as a command name rather than set the variable.
         let claude = |args: &[&str]| {
             let command =
                 shlex::try_join(std::iter::once("claude").chain(args.iter().copied())).ok()?;
@@ -322,8 +307,6 @@ impl Issue {
             }
             Self::ConsentPending { config_path } => {
                 let path = config_path.display();
-                // RimZ replaces the file by a rename in its directory, so the
-                // directory is what must be writable, not the file.
                 let dir = config_path.parent().unwrap_or(Path::new("."));
                 let chmod = shlex::try_join(["chmod", "u+w", &dir.to_string_lossy()]).ok();
                 problem(format!(
@@ -438,7 +421,6 @@ impl Issue {
     }
 }
 
-/// Probe configured Claude readiness once and return launch argv with success.
 pub(super) fn readiness(
     enabled: bool,
     login_env: &BTreeMap<String, String>,
@@ -498,11 +480,6 @@ fn host_argv_with_login(login_env: &BTreeMap<String, String>) -> Vec<String> {
     argv
 }
 
-/// Record the one-time remote-control dialog answer so an unattended host pane
-/// starts serving instead of blocking on a prompt nobody is watching. The
-/// config toggle is the operator's intent; this carries it to Claude. Failures
-/// stay quiet here and surface as a refusal from [`readiness`], so a room never
-/// launches a host that will hang.
 pub(super) fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>) {
     if !enabled {
         return;
@@ -528,7 +505,6 @@ pub(super) fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>
     }
 }
 
-/// Build the exact workspace-scoped foreground host command.
 fn host_argv() -> Vec<String> {
     ["claude", "remote-control", "--spawn", "worktree"]
         .map(str::to_owned)
@@ -546,9 +522,6 @@ fn readiness_from(
     if settings.disable_remote_control {
         return Err(Issue::RemoteControlDisabled { settings_path });
     }
-    // The dialog blocks the host before any version or auth gate matters: an
-    // unanswered prompt holds the pane open forever. An unreadable global config
-    // stays silent here — Claude owns that file and may still recover it.
     if let Some((config_path, state)) = consent {
         match state {
             remote_consent::ConsentState::Seeded | remote_consent::ConsentState::Unreadable => {}

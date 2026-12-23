@@ -1,11 +1,3 @@
-//! Claude remote-control host liveness from the bridge pointer.
-//!
-//! `claude remote-control` records the process serving a project root in
-//! `<config>/projects/<project>/bridge-pointer.json`, carrying the pid and the
-//! kernel start token that distinguishes it from a recycled pid. Reading that
-//! pointer turns host health from "a pane with the right title still exists"
-//! into evidence about the process that actually serves the room.
-
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -36,9 +28,6 @@ fn pointer_paths_under(config_dirs: &[PathBuf], projects: &[String]) -> Vec<Path
         .collect()
 }
 
-/// Probe the host serving `project_root`. The first readable pointer decides;
-/// a pointer that names a dead process reports `Down` rather than falling
-/// through to another config root, because that pointer is the live answer.
 pub(super) fn probe(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
@@ -246,6 +235,56 @@ mod tests {
                 PathBuf::from("/config/projects/short-name/bridge-pointer.json"),
                 PathBuf::from("/config/projects/-repo-main/bridge-pointer.json"),
             ]
+        );
+    }
+
+    #[test]
+    fn first_readable_pointer_decides_without_falling_through_to_later_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let first_bucket = first.join("projects/-workspace-project");
+        let second_bucket = second.join("projects/-workspace-project");
+        std::fs::create_dir_all(&first_bucket).unwrap();
+        std::fs::create_dir_all(&second_bucket).unwrap();
+        std::fs::write(
+            second_bucket.join(POINTER_FILE),
+            r#"{"pid":42,"procStart":"live"}"#,
+        )
+        .unwrap();
+
+        let env = std::collections::BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            format!("{},{}", first.display(), second.display()),
+        )]);
+        let workspace = Path::new("/workspace/project");
+        let liveness = |pid, start: Option<&str>| {
+            if pid == 42 && start == Some("live") {
+                ProcessLiveness::Live
+            } else {
+                ProcessLiveness::Dead
+            }
+        };
+
+        assert_eq!(
+            probe_with(workspace, &env, liveness, true),
+            RuntimeControlLiveness::Up
+        );
+
+        std::fs::write(
+            first_bucket.join(POINTER_FILE),
+            r#"{"pid":99,"procStart":"dead"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            probe_with(workspace, &env, liveness, true),
+            RuntimeControlLiveness::Down
+        );
+
+        std::fs::write(first_bucket.join(POINTER_FILE), "{ broken").unwrap();
+        assert_eq!(
+            probe_with(workspace, &env, liveness, true),
+            RuntimeControlLiveness::Down
         );
     }
 }

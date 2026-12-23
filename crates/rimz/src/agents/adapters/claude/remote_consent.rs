@@ -1,12 +1,3 @@
-//! Claude global-config consent for the remote-control host.
-//!
-//! `claude remote-control` asks `Enable Remote Control? (y/n)` once per machine
-//! and records that the dialog ran as `remoteDialogSeen` in the global config.
-//! An unattended host pane blocks on that prompt with nobody to answer it, so
-//! RimZ seeds the flag when `[remote_control] claude = true` supplies the
-//! operator's intent. Seeding fills an unset value only: an explicit `false`
-//! belongs to the operator and RimZ reports it instead of overwriting it.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -19,22 +10,14 @@ const CONSENT_KEY: &str = "remoteDialogSeen";
 const GLOBAL_CONFIG_FILE: &str = ".claude.json";
 const OVERRIDE_ENV: &str = "RIMZ_CLAUDE_GLOBAL_CONFIG";
 
-/// The consent flag as the global config currently records it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ConsentState {
-    /// The dialog flag is set; the host starts without prompting.
     Seeded,
-    /// No flag yet; the host prompts and an unattended pane stalls.
     Unseeded,
-    /// An explicit non-`true` value that RimZ leaves to the operator.
     Refused,
-    /// The global config could not be read or parsed as an object.
     Unreadable,
 }
 
-/// Where Claude keeps the global config: `$CLAUDE_CONFIG_DIR/.claude.json`,
-/// falling back to `$HOME/.claude.json`. Claude reads the first entry of a
-/// comma-separated `CLAUDE_CONFIG_DIR`, so this resolves the same one.
 pub(super) fn global_config_path(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(raw) = login_env
         .get(OVERRIDE_ENV)
@@ -62,9 +45,6 @@ pub(super) fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The consent flag and the config recording it, mirroring the shape of
-/// [`super::remote_control::read_rc_settings`]. `None` when no home or
-/// `CLAUDE_CONFIG_DIR` resolves a path to read.
 pub(super) fn read_consent(
     login_env: &BTreeMap<String, String>,
 ) -> Option<(PathBuf, ConsentState)> {
@@ -73,7 +53,6 @@ pub(super) fn read_consent(
     Some((path, state))
 }
 
-/// Read the consent flag without writing anything.
 fn consent_state(path: &Path) -> ConsentState {
     match std::fs::read_to_string(path) {
         Ok(text) => consent_state_from(&text),
@@ -102,9 +81,6 @@ fn consent_state_from(text: &str) -> ConsentState {
 
 const MAX_SEED_RETRIES: usize = 3;
 
-/// Set `remoteDialogSeen` when the global config leaves it unset, and report the
-/// state the config holds afterwards. Already-seeded configs cost one read and
-/// no write, so the steady state never touches a file Claude owns.
 pub(super) fn seed(path: &Path) -> Result<ConsentState, AtomicErr> {
     seed_with(path, |_| {})
 }
@@ -336,5 +312,16 @@ mod tests {
             "{err:?}"
         );
         assert!(text.contains("\"numStartups\":4"), "{text}");
+    }
+
+    #[test]
+    fn seed_never_writes_an_already_seeded_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(".claude.json");
+        std::fs::write(&path, "{\n  \"remoteDialogSeen\": true\n}\n").expect("write");
+
+        let state =
+            seed_with(&path, |_| panic!("must not write an already-seeded config")).expect("seed");
+        assert_eq!(state, ConsentState::Seeded);
     }
 }
