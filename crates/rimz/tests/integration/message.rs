@@ -1188,6 +1188,27 @@ fn keys_after_text(lines: &[String], text: &str) -> Vec<String> {
     keys_after(lines, paste)
 }
 
+fn wait_for_interrupt_key(
+    mut child: std::process::Child,
+    trace: &Path,
+    kind: &str,
+) -> std::process::Child {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ended = child.try_wait().unwrap().is_some();
+        let lines = trace_lines(trace);
+        if lines.iter().any(|line| is_interrupt_key(kind, line)) {
+            return child;
+        }
+        if ended {
+            let output = child.wait_with_output().unwrap();
+            panic!("the interrupt ended before its key: {output:?}\n{lines:?}");
+        }
+        assert!(Instant::now() < deadline, "no interrupt key: {lines:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn interrupt_order_case(kind: &str, queued_agent_id: Option<&str>, force: bool) {
     interrupt_stop_case(
         kind,
@@ -1272,19 +1293,12 @@ fn interrupt_stop_case(
     if force {
         command.arg("--force");
     }
-    let started = Instant::now();
-    let mut child = command
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    while !trace_lines(&trace)
-        .iter()
-        .any(|line| is_interrupt_key(kind, line))
-    {
-        assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut child = wait_for_interrupt_key(child, &trace, kind);
     std::thread::sleep(Duration::from_millis(100));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -1548,16 +1562,12 @@ fn interrupt_without_signal(queued: bool) {
     } else {
         command.args(["message", "--interrupt", "@codex", "new direction"]);
     }
-    let started = Instant::now();
     let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    while !trace_lines(&trace).iter().any(|line| is_escape_key(line)) {
-        assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let child = wait_for_interrupt_key(child, &trace, "codex");
     // Hold the key a full window, so one opened before the press has elapsed by the release.
     std::thread::sleep(window);
     // Start before releasing the key so scheduling lag cannot shorten the measured window.
@@ -1722,8 +1732,7 @@ fn only_a_keyless_interrupt_compacts_first() {
         }
         seed_context_fill(&env, "sess-interrupt", 80);
         let trace = env.project_root.join("interrupt-compact.log");
-        let started = Instant::now();
-        let child = traced_rimz(&env, &trace)
+        let mut child = traced_rimz(&env, &trace)
             .env("RIMZ_TEST_PANE_LIST", &panes)
             .env("RIMZ_MESSAGE_INTERRUPT_CONFIRM_MS", "10000")
             .args([
@@ -1740,10 +1749,7 @@ fn only_a_keyless_interrupt_compacts_first() {
             .spawn()
             .unwrap();
         if !resting {
-            while !trace_lines(&trace).iter().any(|line| is_escape_key(line)) {
-                assert!(started.elapsed() < Duration::from_secs(10));
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            child = wait_for_interrupt_key(child, &trace, "claude");
             append_lifecycle(
                 &env,
                 "claude",
