@@ -10,7 +10,6 @@ use crate::agents::{
 };
 use crate::ids::AgentSessionId;
 use serde_json::{Value, json};
-use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8128,11 +8127,17 @@ fn discovery_prefers_full_transcripts_and_cache_for_fresh_pairing_only() {
     assert!(session::latest_prompt_under(dir.path(), &unknown, SESSION_ID).is_none());
     assert!(session::latest_prompt_under(dir.path(), &full, "other-conversation").is_none());
     assert_eq!(
-        session::resolve_home(Some(OsStr::new("/tmp/agy")), Some(OsStr::new("/home/user"))),
+        session::login_home(&BTreeMap::from([
+            (session::HOME_ENV.to_owned(), "/tmp/agy".to_owned()),
+            ("HOME".to_owned(), "/home/user".to_owned()),
+        ])),
         Some(Path::new("/tmp/agy").to_path_buf())
     );
     assert_eq!(
-        session::resolve_home(None, Some(OsStr::new("/home/user"))),
+        session::login_home(&BTreeMap::from([(
+            "HOME".to_owned(),
+            "/home/user".to_owned()
+        )])),
         Some(Path::new("/home/user/.gemini/antigravity-cli").to_path_buf())
     );
 }

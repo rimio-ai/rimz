@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1335,13 +1334,17 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
     }
 }
 
+pub(super) fn env_path(login_env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
+    login_env
+        .get(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The CLI home of the login whose environment is `login_env`: the standalone account's directory
 /// when set, else under that login's `HOME`.
 pub(super) fn login_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    resolve_home(
-        login_env.get(HOME_ENV).map(OsStr::new),
-        login_env.get("HOME").map(OsStr::new),
-    )
+    env_path(login_env, HOME_ENV).or_else(|| view_home(login_env))
 }
 
 /// The directory holding this login's credential file: the account's own
@@ -1351,12 +1354,7 @@ pub(super) fn credential_home(login_env: &BTreeMap<String, String>) -> Option<Pa
     account_mount(login_env)
         .map(|mount| mount.account().to_path_buf())
         .or_else(|| login_home(login_env))
-        .or_else(|| {
-            login_env
-                .get(LOGIN_HOME_ENV)
-                .filter(|home| !home.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(|| env_path(login_env, LOGIN_HOME_ENV))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1381,24 +1379,20 @@ pub(super) fn account_mount(login_env: &BTreeMap<String, String>) -> Option<Acco
     if let Some((source, target)) = mounted_view(login_env) {
         return Some(AccountMount::Directory { source, target });
     }
-    let account = login_env
-        .get(LOGIN_HOME_ENV)
-        .filter(|home| !home.is_empty())?;
     Some(AccountMount::LoginFiles {
-        account: PathBuf::from(account),
+        account: env_path(login_env, LOGIN_HOME_ENV)?,
         target: view_home(login_env)?,
     })
 }
 
 /// The path agy itself reads, whatever directory is mounted there.
 pub(super) fn view_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    resolve_home(None, login_env.get("HOME").map(OsStr::new))
+    env_path(login_env, "HOME").map(|home| home.join(".gemini/antigravity-cli"))
 }
 
 /// The account directory and the path it is mounted over, for a login with its own directory.
 pub(super) fn mounted_view(login_env: &BTreeMap<String, String>) -> Option<(PathBuf, PathBuf)> {
-    let source = login_env.get(HOME_ENV).filter(|home| !home.is_empty())?;
-    Some((PathBuf::from(source), view_home(login_env)?))
+    Some((env_path(login_env, HOME_ENV)?, view_home(login_env)?))
 }
 
 /// `payload` with a `transcriptPath` agy reported from inside a mounted account rewritten to
@@ -1420,17 +1414,6 @@ pub(super) fn payload_on_host<'a>(
     let mut rewritten = payload.clone();
     rewritten["transcriptPath"] = Value::String(host_path);
     Cow::Owned(rewritten)
-}
-
-pub(super) fn resolve_home(override_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    override_home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .map(|home| home.join(".gemini/antigravity-cli"))
-        })
 }
 
 pub(super) fn transcript_for_session_under(home: &Path, session_id: &str) -> Option<PathBuf> {
