@@ -110,12 +110,41 @@ pub(super) struct TranscriptManifest {
     pub thread_key: TranscriptThreadKey,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ProbeKind {
+    Spend,
+    Account,
+    Version,
+}
+
+impl ProbeKind {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Spend => "spend",
+            Self::Account => "account",
+            Self::Version => "version",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub(super) struct ProbeManifest {
     pub spend: Option<Vec<String>>,
     pub account: Option<Vec<String>>,
     pub version: Option<Vec<String>>,
+}
+
+impl ProbeManifest {
+    pub(super) fn declared(&self) -> impl Iterator<Item = (ProbeKind, &[String])> {
+        [
+            (ProbeKind::Spend, self.spend.as_deref()),
+            (ProbeKind::Account, self.account.as_deref()),
+            (ProbeKind::Version, self.version.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(kind, argv)| Some((kind, argv?)))
+    }
 }
 
 impl PluginManifest {
@@ -210,13 +239,9 @@ impl PluginManifest {
                 return Err("launch.compact-command must not be empty".into());
             }
         }
-        for (name, command) in [
-            ("spend", self.probes.spend.as_ref()),
-            ("account", self.probes.account.as_ref()),
-            ("version", self.probes.version.as_ref()),
-        ] {
-            if command.is_some_and(|argv| argv.is_empty() || argv[0].trim().is_empty()) {
-                return Err(format!("probes.{name} must contain an executable"));
+        for (kind, argv) in self.probes.declared() {
+            if argv.is_empty() || argv[0].trim().is_empty() {
+                return Err(format!("probes.{} must contain an executable", kind.name()));
             }
         }
         let plugin_dir = path.parent().unwrap_or_else(|| Path::new("."));
