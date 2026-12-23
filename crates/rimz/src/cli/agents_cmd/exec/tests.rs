@@ -35,6 +35,8 @@ fn a_restart_abandons_its_run_when_the_session_or_the_turn_does_not_go_on() {
     );
 }
 
+const SAMPLE_EXEC_REQUEST_UNLOAD_WAKE_18C9787075: &str = r#"{"kind":"claude","action":{"action":"resume","session_id":"sess-1","extra_args":[]},"system_prompt_file":null,"provider_account":{"state":"unbound"},"run_id":null,"worktree_path":"/tmp/wt","close_pane_on_exit":true,"exit_on_run_completion":false,"subagent":false,"no_continue":true,"unload_wake":{"frozen_at":"2026-12-20T09:00:00Z","unloaded_at":"2026-12-20T09:05:00Z","reclaimed_bytes":2048,"entered_worktree":"/tmp/wt","close_pane_on_exit":true},"identity":{"name":"otter","name_explicit":false,"launch_id":"launch_1","params":{}}}"#;
+
 #[cfg(unix)]
 pub(super) fn restart_order(second: i64, tried: bool) -> rimz::agents::state::RestartOrder {
     rimz::agents::state::RestartOrder {
@@ -47,6 +49,42 @@ pub(super) fn restart_order(second: i64, tried: bool) -> rimz::agents::state::Re
         abandons_run: None,
         unbriefed: false,
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wake_from_an_older_hold_goes_back_for_the_order_on_its_panes_marker() {
+    let mut request = rimz::harness::launch::decode_exec_envelope(
+        "claude",
+        Some(Path::new("/tmp/wt")),
+        SAMPLE_EXEC_REQUEST_UNLOAD_WAKE_18C9787075,
+    )
+    .unwrap()
+    .request()
+    .clone();
+    assert!(carries_an_older_order(
+        &request,
+        Some(&restart_order(1, false))
+    ));
+    assert!(!carries_an_older_order(
+        &request,
+        Some(&restart_order(1, true))
+    ));
+    assert!(!carries_an_older_order(&request, None));
+    request.hibernate_wake.as_mut().unwrap().restart = Some(restart_order(1, true));
+    assert!(
+        !carries_an_older_order(&request, Some(&restart_order(1, false))),
+        "the wake already carries the marker's order"
+    );
+    assert!(carries_an_older_order(
+        &request,
+        Some(&restart_order(2, false))
+    ));
+    request.hibernate_wake = None;
+    assert!(!carries_an_older_order(
+        &request,
+        Some(&restart_order(1, false))
+    ));
 }
 
 #[cfg(unix)]
