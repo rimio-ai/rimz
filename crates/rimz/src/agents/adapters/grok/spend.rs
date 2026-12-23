@@ -1,5 +1,3 @@
-//! Read-only Grok Build 2.0.x completed-turn spend parsing (`usage.json`).
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -173,14 +171,6 @@ impl ModelUsage {
     }
 }
 
-/// Parse Grok 2.0.x spend from either `$GROK_HOME/agent-host/sessions/<id>/usage.json`
-/// or a unified root transcript
-/// `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
-///
-/// `usage.json` is rewritten whole each turn, so every valid parse returns
-/// `SpendUpdate::Replace` with an anchored cursor (`anchor = Some(1)`) so the
-/// cache hands back `resume` across same-size or shorter rewrites; malformed or
-/// mid-rewrite whitespace reads stall on `resume` without wiping cached spend.
 pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
     let (usage_path, from_transcript) = match resolve_usage_input(path) {
         Some(resolved) => resolved,
@@ -243,7 +233,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         .and_then(|dir| session::read_meta(dir, &session_id))
         .and_then(|meta| origin_path(meta.primary_workspace().as_deref()));
 
-    // Subagent usage rows are already folded into the parent's `usage.json`.
     if is_subagent_session(session_dir, &session_id) {
         return SpendParse {
             origin,
@@ -336,16 +325,6 @@ pub(super) fn latest_model_id(usage: &UsageFile) -> Option<String> {
         })
 }
 
-/// Convert `usage.json`'s session totals into `AgentSessionUsage`.
-///
-/// Returns `None` for subagents (whose usage is already folded into the
-/// parent's `usage.json`). When `grok-fork` names a readable parent or
-/// `usage.session` is absent, sums non-inherited, completed, non-zero turns so
-/// fork cards show fork-own tokens alongside fork-own dollars.
-///
-/// `inputTokens` includes `cachedReadTokens` and `cacheCreationTokens`, and
-/// `outputTokens` includes `reasoningTokens`. Subtracting both preserves the
-/// exact displayed input/output/total counts without double-counting.
 pub(super) fn session_usage(
     session_dir: Option<&Path>,
     usage: &UsageFile,
@@ -399,8 +378,6 @@ pub(super) fn session_usage(
     })
 }
 
-/// Price an already-read `usage.json` for local context refresh, excluding
-/// inherited fork turns when `grok-fork` names a readable parent.
 pub(super) fn cost_from_usage(
     session_dir: &Path,
     usage: &UsageFile,
@@ -433,16 +410,6 @@ struct RootTurn {
     entries: Vec<CachedEntry>,
 }
 
-/// Pair Grok transcript user prompts with completed `usage.json` root turns by
-/// sequence plus minute-floor advancement.
-///
-/// Grok's unified `<timestamp>` tag carries minute resolution (`second = 0`),
-/// so two prompts in the same minute or a turn ending past the next minute
-/// boundary cannot be separated by the shared timestamp-interval join. Folding
-/// `usage:` child rows into their enclosing root turn and skipping rewound
-/// turns whose `endedAt` precedes the next prompt's minute floor preserves
-/// per-turn attribution across same-minute bursts, cross-minute overlaps,
-/// subagents, `/compact`, `/rewind`, and `grok-fork`.
 pub(super) fn session_turns(
     path: &Path,
     messages: &[TranscriptMessage],
@@ -716,9 +683,6 @@ fn entries_for_turn(
     {
         return Vec::new();
     }
-    // Keep native `turnId` session-free so `SidechainDedup` deduplicates copied
-    // fork rows across files; scope missing-id fallback keys to `session_id` so
-    // unrelated sessions never collide on `turn-{n}`.
     let turn_id =
         native_turn_id.unwrap_or_else(|| format!("{session_id}:turn-{}", turn.turn_number));
     let timestamp = turn
@@ -907,8 +871,6 @@ fn entry(
     let model_key = model.unwrap_or("aggregate");
     let split = tokens.token_split();
     CachedEntry {
-        // Session-free key lets `SidechainDedup` deduplicate fork-copied rows
-        // across `usage.json` files even when the parent session file is gone.
         dedup_key: Some(format!("grok:{turn_id}:{model_key}").into_boxed_str()),
         thread_id: Some(session_id.into()),
         model: model.map(Into::into),

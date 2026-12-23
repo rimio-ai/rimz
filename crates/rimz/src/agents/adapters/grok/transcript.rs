@@ -1,5 +1,3 @@
-//! Grok Build 2.0.x unified transcript JSONL parsing (`agent-transcripts`).
-
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -30,10 +28,6 @@ pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
         .collect()
 }
 
-/// Latest visible assistant reply from a unified transcript. Reads the bounded
-/// tail first and falls back to the full file only when the tail contains no
-/// assistant text (for example after large tool-use blocks); `/rewind` rewrites
-/// the transcript shorter in place, so reading current file bytes stays safe.
 pub(super) fn last_assistant_message(path: &Path) -> Option<String> {
     if let Some(tail) = read_transcript_tail(path)
         && let Some(message) = last_assistant_in(&tail)
@@ -102,9 +96,6 @@ fn strip_leading_timestamp(raw: &str) -> (Option<Timestamp>, &str) {
     (parse_user_timestamp(stamp.trim()), after.trim_start())
 }
 
-/// Parse a user-message `<timestamp>` tag: RFC 3339 / ISO-8601 first, then
-/// Grok 2.0.6's `Intl.DateTimeFormat` local form such as
-/// `Tuesday, Dec 1, 2026, 9:10 AM (UTC-6)` or `Wednesday, Dec 2, 2026, 12:00 AM (UTC)`.
 fn parse_user_timestamp(raw: &str) -> Option<Timestamp> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -151,8 +142,6 @@ fn parse_ascii_u8(raw: &str) -> Option<u8> {
 }
 
 fn parse_intl_local_datetime(raw: &str) -> Option<DateTime> {
-    // Expected comma-separated parts:
-    // `[Weekday,] <Month> <Day>, <Year>, <Time>` or `[Weekday,] <Month> <Day>, <Year> at <Time>`.
     let parts = raw
         .split(',')
         .map(str::trim)

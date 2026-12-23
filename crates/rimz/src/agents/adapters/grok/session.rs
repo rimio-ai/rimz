@@ -1,7 +1,3 @@
-//! Grok Build 2.0.x unified session sidecars, read-only `session.sqlite`
-//! context-window reads, composite stat gating, and `FullScan` local-session
-//! discovery under `$GROK_HOME/agent-host/sessions/`.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -61,8 +57,6 @@ impl SessionMeta {
     }
 }
 
-/// Read and validate `$GROK_HOME/agent-host/sessions/<id>/meta.json`,
-/// requiring its `sessionId` to match `expected_session_id`.
 pub(super) fn read_meta(session_dir: &Path, expected_session_id: &str) -> Option<SessionMeta> {
     let expected = expected_session_id.trim();
     if !paths::valid_session_id(expected) {
@@ -73,31 +67,23 @@ pub(super) fn read_meta(session_dir: &Path, expected_session_id: &str) -> Option
     (meta.session_id.as_deref() == Some(expected)).then_some(meta)
 }
 
-/// Read active model id from `grok-session-model`.
 pub(super) fn read_model(session_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(session_dir.join("grok-session-model")).ok()?;
     non_empty_trimmed(&text)
 }
 
-/// Read effective effort from `grok-session-effort` (line 2 trimmed when
-/// non-empty). Returns `None` when the file is missing or unreadable,
-/// `Some(None)` when line 2 is empty (such as `grok-4.7\n`), and
-/// `Some(Some(level))` when an effort is active.
 pub(super) fn read_effort_state(session_dir: &Path) -> Option<Option<String>> {
     let text = fs::read_to_string(session_dir.join("grok-session-effort")).ok()?;
     let effort = text.lines().nth(1).and_then(non_empty_trimmed);
     Some(effort)
 }
 
-/// Read the plain-text parent session id from `grok-fork`.
 pub(super) fn read_fork_parent(session_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(session_dir.join("grok-fork")).ok()?;
     let parent = text.trim();
     paths::valid_session_id(parent).then(|| parent.to_owned())
 }
 
-/// Whether `session_id` is marked as a subagent child by
-/// `$GROK_HOME/agent-host/grok-task-depths/<session_id>`.
 pub(super) fn is_subagent(agent_host_dir: &Path, session_id: &str) -> bool {
     let session_id = session_id.trim();
     paths::valid_session_id(session_id)
@@ -119,15 +105,6 @@ struct TurnModelParam {
     value: Option<String>,
 }
 
-/// Read the per-session context window size from `session.sqlite`'s
-/// `ItemTable` key `agentHost:turnModel` (`parameters` entry `id == "context"`).
-///
-/// Opens strictly read-only via `file:<path>?mode=ro` without `immutable=1` so
-/// live WAL frames are visible without contending with the daemon writer, and
-/// sets a zero busy timeout so WAL recovery or checkpoint locks fail fast
-/// instead of stalling a hook past Grok's 4-second timeout. Never reads
-/// `modelId` from `turnModel` because child sessions can store an effort
-/// suffix there (such as `grok-4.7-medium`).
 pub(super) fn read_context_window(session_dir: &Path) -> Option<u64> {
     let db_path = session_dir.join("session.sqlite");
     if !db_path.is_file() {
@@ -207,12 +184,6 @@ const SESSION_STAT_FILES: [&str; 6] = [
     "session.sqlite-wal",
 ];
 
-/// Composite stat gate across the optional transcript file and the session's
-/// local metadata, usage, model/effort sidecars, and SQLite DB + WAL.
-///
-/// Repeated calls over unchanged files return the exact same `TranscriptStat`
-/// so `LocalContextRefreshCtx::changed_transcript` suppresses redundant
-/// refreshes and leaves `observed_at` untouched.
 pub(super) fn combined_stat(
     transcript: Option<&Path>,
     session_dir: Option<&Path>,
@@ -249,8 +220,6 @@ pub(super) fn combined_stat(
     }
     Some(primary)
 }
-
-// ── FullScan local session discovery ─────────────────────────────────────────
 
 #[derive(Clone, PartialEq, Eq)]
 struct DiscoveryKey {

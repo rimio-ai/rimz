@@ -1,12 +1,7 @@
-//! Grok Build 2.0.7 `--tools` allowlist rendering and `--allow` permission rules.
-
 use crate::agents::{ToolNotice, ToolSet};
 use crate::config::ToolRule;
 
-/// Tool names verified accepted by Grok 2.0.7 `--tools <CSV>` without triggering its unknown-name
-/// fallback (one unknown name makes Grok warn and drop the whole allowlist).
 const ACCEPTED_TOOLS: &[&str] = &[
-    // RimZ / Claude vocabulary accepted by Grok 2.0.7 `--tools`.
     "Bash",
     "Read",
     "Edit",
@@ -23,7 +18,6 @@ const ACCEPTED_TOOLS: &[&str] = &[
     "Skill",
     "WebFetch",
     "WebSearch",
-    // Grok 2.0.7 native tool names accepted by `--tools`.
     "Shell",
     "Await",
     "StrReplace",
@@ -35,7 +29,6 @@ const ACCEPTED_TOOLS: &[&str] = &[
     "CreateGoal",
 ];
 
-/// Tool names on which Grok 2.0.7 accepts a `Tool(specifier)` `--allow` rule without aborting.
 const SPECIFIER_TOOLS: &[&str] = &[
     "Bash",
     "Shell",
@@ -49,8 +42,6 @@ const SPECIFIER_TOOLS: &[&str] = &[
     "MCPTool",
 ];
 
-/// Render a definition's `tools:` list as `--tools <CSV>`, dropping unverified names so Grok never
-/// widens the allowlist on an unknown entry. Emits no `--tools` when nothing remains.
 pub(super) fn render_definition_tools(
     tools: &ToolSet,
     extra: &[&str],
@@ -90,9 +81,6 @@ pub(super) fn render_definition_tools(
     (vec!["--tools".to_owned(), accepted.join(",")], notices)
 }
 
-/// Translate one definition `allowed-tools` rule for Grok 2.0.7 `--allow`, or `None` where Grok
-/// would reject the rule and abort launch (lowercase tool names other than `mcp__*`, or specifiers
-/// on tools Grok does not accept a specifier on).
 pub(super) fn translate(rule: &ToolRule) -> Option<String> {
     let raw = rule.to_string();
     let (name, has_specifier) = match raw.split_once('(') {
@@ -127,9 +115,6 @@ pub(super) fn apply_tool_rules(extra_args: &mut Vec<String>, rules: &[ToolRule])
     }
 }
 
-/// Append one `--allow Bash(<prefix>:*)` per shared routine RimZ prefix. On Grok 2.0.7, `:*` is
-/// word-bounded and matches both the bare verb and arguments; `Skill(...)` rules are omitted
-/// because Grok rejects specifiers on `Skill`.
 pub(super) fn apply_routine_rimz(extra_args: &mut Vec<String>) {
     for prefix in crate::agents::ROUTINE_RIMZ_PREFIXES {
         push_allow_rule(extra_args, format!("Bash({prefix}:*)"));
@@ -148,8 +133,6 @@ pub(super) fn push_allow_rule(extra_args: &mut Vec<String>, rule: String) {
     }
 }
 
-/// Merge `denied_tool` into one `--disallowed-tools <CSV>` flag, folding any
-/// existing split or `=` occurrences before `--` without duplicating entries.
 pub(super) fn disallow_native_tool(extra_args: &mut Vec<String>, denied_tool: &str) {
     const FLAG: &str = "--disallowed-tools";
 

@@ -1,16 +1,3 @@
-//! Marker-free, comment-preserving TOML `[ui.status_line]` ownership for Grok Build.
-//!
-//! Mirrors `crates/rimz/src/agents/adapters/owned_statusline.rs` on a `toml_edit::DocumentMut`
-//! without writing any RimZ marker key into Grok's `config.toml`:
-//! - Installed means `type = "command"` with Grok's exact RimZ command, or a non-disabled user mode
-//!   such as `builtin` left untouched (`CommandMode` semantics).
-//! - Owned means `type` is `"command"`, absent, or disabled and `command` contains RimZ's marker. A
-//!   leftover RimZ `command` under a non-command, non-disabled `type` stays untouched on install
-//!   and preview, but counts as an artifact and is replaced or removed on uninstall.
-//! - Any displaced `[ui.status_line]` table lives in a mode-`0600` TOML record holding only
-//!   `[ui.status_line]`, so uninstall restores a newline-terminated, LF config exactly (a missing
-//!   trailing newline is added and line endings come back LF).
-
 use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
@@ -29,14 +16,12 @@ pub(super) struct OwnedTomlStatusLine {
     pub(super) marker: &'static str,
 }
 
-/// Planned `[ui.status_line]` edit within a shared `config.toml` document.
 pub(super) struct StatusLineDocPlan {
     pub(super) changed: bool,
     pub(super) state: StateChange,
     pub(super) change: Option<StatusLineChange>,
 }
 
-/// Validated strip decision for `[ui.status_line]`, loaded before any file write.
 pub(super) enum StatusLineStrip {
     Table(TableStrip),
     CleanLeftoverCommand(Option<String>),
@@ -66,7 +51,6 @@ impl TableMode {
 }
 
 impl OwnedTomlStatusLine {
-    /// Plan `[ui.status_line]` edits in `doc` and record changes without touching disk.
     pub(super) fn plan_in_doc(
         &self,
         config_path: &Path,
@@ -141,8 +125,6 @@ impl OwnedTomlStatusLine {
             .is_some_and(|(existing, mode)| mode.is_owned() && self.owned_differs(&existing))
     }
 
-    /// Return the wrapped user command from `state_path` only when the displaced
-    /// table has `type = "command"`, a non-empty `command`, and no RimZ marker.
     pub(super) fn wrapped_command_at(&self, state_path: &Path) -> Option<String> {
         let saved = TABLE.read_record(state_path).ok()??;
         let table = saved.as_table_like();
@@ -156,7 +138,6 @@ impl OwnedTomlStatusLine {
             .map(ToOwned::to_owned)
     }
 
-    /// Inspect `doc` and validate `state_path` before mutating any file on uninstall.
     pub(super) fn prepare_strip(
         &self,
         config_path: &Path,

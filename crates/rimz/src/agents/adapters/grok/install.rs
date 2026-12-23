@@ -1,8 +1,3 @@
-//! Additive global Grok Build hook, reversible `[ui.status_line]`, and
-//! reversible `[mcp_servers.rimz]` installation, refused while Grok's managed
-//! policy keeps the hooks from running or when the installed `grok` binary is
-//! older than the 2.0.0 unified floor.
-
 mod mcp;
 mod statusline;
 mod toml_table;
@@ -358,9 +353,6 @@ fn policy_blocker_for_env(
     )
 }
 
-/// A machine-wide policy path. Test builds re-root it under
-/// `RIMZ_TEST_GROK_POLICY_ROOT` so the suite never reads the host's own
-/// policy; a shipped binary has no override for the managed-hooks pin.
 fn machine_path(path: &str) -> PathBuf {
     #[cfg(feature = "testkit")]
     if let Some(root) =
@@ -371,11 +363,6 @@ fn machine_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Why RimZ's Grok hooks will not run: a policy layer pins Grok to managed
-/// hooks only, and no system layer carries RimZ's handler. Mirrors upstream's
-/// layer read: an unreadable or unparseable layer is skipped, while a
-/// non-bool value or both spellings disagreeing engage the pin. A signed user
-/// `requirements.toml` handler and macOS MDM policy are not read.
 fn policy_blocker_at(system: &Path, user: Option<&Path>, claude: &Path) -> Option<String> {
     let toml_layers = [Some(system), user]
         .into_iter()

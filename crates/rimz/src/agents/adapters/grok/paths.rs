@@ -1,5 +1,3 @@
-//! Grok Build 2.0.x unified per-user paths and `agent-host` transcript validation.
-
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -70,8 +68,6 @@ pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<Path
     } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
         return Some(found);
     }
-    // The installer writes `~/.grok/bin/grok` whatever `GROK_HOME` says, so a named
-    // account's home has no `bin`.
     let install_home = home_from(None, login_env.get("HOME").map(std::ffi::OsStr::new));
     home(login_env)
         .into_iter()
@@ -148,8 +144,6 @@ pub(super) fn canonicalize_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// Accept only a root session's unified transcript at
-/// `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
 fn validate_transcript(
     path: &Path,
     session_id: &str,
@@ -208,8 +202,6 @@ fn matches_root_transcript_shape(path: &Path, session_id: &str) -> bool {
         && grandparent.file_name().and_then(|value| value.to_str()) == Some("agent-transcripts")
 }
 
-/// Extract `(agent_host_dir, session_id)` from a unified root transcript path
-/// `.../<agent-host>/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
 pub(super) fn agent_host_from_transcript(path: &Path) -> Option<(PathBuf, String)> {
     let session_id = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
     if !valid_session_id(session_id) || !matches_root_transcript_shape(path, session_id) {
@@ -223,7 +215,6 @@ pub(super) fn agent_host_from_transcript(path: &Path) -> Option<(PathBuf, String
     Some((projects_dir.parent()?.to_path_buf(), session_id.to_owned()))
 }
 
-/// Extract `<agent-host>` from a session directory `.../<agent-host>/sessions/<id>`.
 pub(super) fn agent_host_from_session_dir(session_dir: &Path) -> Option<PathBuf> {
     let sessions_dir = session_dir.parent()?;
     (sessions_dir.file_name().and_then(|value| value.to_str()) == Some("sessions"))
@@ -231,8 +222,6 @@ pub(super) fn agent_host_from_session_dir(session_dir: &Path) -> Option<PathBuf>
         .flatten()
 }
 
-/// Encode a workspace path into Grok's `<workspace-slug>` directory name
-/// (leading `/` stripped, path separators replaced by `-`).
 pub(super) fn workspace_slug(workspace: &Path) -> Option<String> {
     let raw = workspace.to_str()?;
     let stripped = raw.trim_start_matches(['/', '\\']);
@@ -254,8 +243,6 @@ pub(super) fn resolve_transcript(
         .or_else(|| transcript_for_session_under(&projects_root(login_env)?, session_id, None))
 }
 
-/// Find and validate `<session_id>.jsonl` directly under `projects_dir`, trying
-/// `preferred_workspace`'s slug first before scanning sibling project slugs.
 pub(super) fn transcript_for_session_under(
     projects_dir: &Path,
     session_id: &str,
@@ -349,12 +336,10 @@ mod tests {
             validate_transcript_under(&home.join("auth.json"), "session-1", &projects).is_none()
         );
 
-        // Reject lexical `..` components even when they would normalize back inside `projects`.
         let traversal = projects
             .join("workspace-project/agent-transcripts/session-1/../session-1/session-1.jsonl");
         assert!(validate_transcript_under(&traversal, "session-1", &projects).is_none());
 
-        // Reject relative paths.
         assert!(
             validate_transcript_under(
                 Path::new("workspace-project/agent-transcripts/session-1/session-1.jsonl"),
@@ -442,7 +427,6 @@ mod tests {
         std::fs::create_dir(&home_grok).unwrap();
         assert_eq!(locate_binary(&empty_path_env), None);
 
-        // A named account's home has no `bin`: the install under `$HOME/.grok` answers.
         let user_home = temp.path().join("user");
         let install_grok = user_home.join(".grok/bin/grok");
         std::fs::create_dir_all(install_grok.parent().unwrap()).unwrap();
@@ -523,13 +507,11 @@ mod tests {
         let nested_config = nested_grok.join("config.toml");
         std::fs::write(&nested_config, "").unwrap();
         symlink(&default_config, named_shared.join("config.toml")).unwrap();
-        // Relative symlink pointing to a not-yet-created file inside `HOME/.grok`.
         symlink(
             "../../home/.grok/config.toml",
             named_dangling.join("config.toml"),
         )
         .unwrap();
-        // Symlink pointing outside `HOME/.grok` puts the record beside the target.
         let external_config = external_shared.join("config.toml");
         std::fs::write(&external_config, "").unwrap();
         symlink(&external_config, named_external.join("config.toml")).unwrap();

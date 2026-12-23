@@ -1,13 +1,3 @@
-//! Grok Build 2.0.x `trusted_folders.toml` decisions and lossless grant previews.
-//!
-//! Grok checks `GROK_FOLDER_TRUST`, `$GROK_HOME/{managed_config,config}.toml`
-//! `[folder_trust].enabled`, exact `$HOME` / `/`, and `$GROK_HOME/trusted_folders.toml`.
-//! Keys are canonical paths: exact cwd outside Git, repo root inside Git, main
-//! checkout root inside a linked worktree, and the inner repo root for nested
-//! checkouts. `trusted = false` behaves like undecided because Grok asks again at
-//! startup, and grants flip it in place while preserving comments and unrelated
-//! tables.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -106,9 +96,6 @@ fn always_trusted(resolved_cwd: &Path, login_env: &BTreeMap<String, String>) -> 
 }
 
 fn folder_trust_disabled_in_config(grok_home: &Path) -> bool {
-    // Only `$GROK_HOME/config.toml` and `$GROK_HOME/managed_config.toml` gate
-    // folder trust in 2.0.7, the user file overriding the managed default;
-    // unsigned `requirements.toml` and `/etc/grok` are not consulted here.
     let user = read_folder_trust_enabled(&grok_home.join("config.toml"));
     let managed = read_folder_trust_enabled(&grok_home.join("managed_config.toml"));
     user.or(managed) == Some(false)
@@ -470,14 +457,12 @@ mod tests {
                 let mut results = Vec::new();
                 let mut expected = Vec::new();
                 for (value, expect_decided) in [
-                    // Falsy values always disable the gate, even over `enabled = true`.
                     ("0", true),
                     ("false", true),
                     ("FALSE", true),
                     ("off", true),
                     ("no", true),
                     (" false ", true),
-                    // Truthy values always enable the gate, even over `enabled = false`.
                     ("1", false),
                     ("true", false),
                     ("TRUE", false),
@@ -486,7 +471,6 @@ mod tests {
                     ("on", false),
                     ("ON", false),
                     (" true ", false),
-                    // Empty and unrecognized values defer to config.
                     ("", !config_enabled),
                     ("   ", !config_enabled),
                     ("maybe", !config_enabled),
@@ -534,7 +518,6 @@ mod tests {
             FolderTrust::Decided
         );
 
-        // The user's `config.toml` overrides the managed default in both directions.
         fs::write(
             grok_managed.join("config.toml"),
             "[folder_trust]\nenabled = true\n",
@@ -559,7 +542,6 @@ mod tests {
             FolderTrust::Decided
         );
 
-        // requirements.toml is never read.
         let grok_req = dir.path().join("grok-req");
         fs::create_dir_all(&grok_req).unwrap();
         fs::write(
@@ -597,7 +579,6 @@ mod tests {
         let trust_file = grok_home.join("trusted_folders.toml");
         let env = env_for(&grok_home, &user_home);
 
-        // Non-git: exact canonical cwd only; parent does not cover child.
         let parent = dir.path().join("non-git");
         let child = parent.join("child");
         fs::create_dir_all(&child).unwrap();
@@ -615,7 +596,6 @@ mod tests {
         let child_gap = expect_undecided(folder_trust(&child, &env));
         assert_eq!(child_gap.key, child_canon);
 
-        // Trailing slash matches (one trailing slash only); optional decided_at tolerated.
         fs::write(
             &trust_file,
             format!(
@@ -638,7 +618,6 @@ mod tests {
             FolderTrust::Undecided(_)
         ));
 
-        // Symlinked cwd matches canonical key; symlink path as key does not match.
         let link = dir.path().join("link-to-child");
         std::os::unix::fs::symlink(&child, &link).unwrap();
         fs::write(
@@ -663,7 +642,6 @@ mod tests {
         .unwrap();
         assert_eq!(folder_trust(&link, &env), FolderTrust::Decided);
 
-        // Git repo: repo root covers subdir; subdir key trusts nothing.
         let repo = init_committed_repo(&dir.path().join("repo"));
         let sub = repo.join("sub/deep");
         fs::create_dir_all(&sub).unwrap();
@@ -687,7 +665,6 @@ mod tests {
         .unwrap();
         assert_eq!(folder_trust(&sub, &env), FolderTrust::Decided);
 
-        // Linked worktree: main checkout root is the key; worktree key trusts nothing.
         let wt = dir.path().join("linked-wt");
         git(
             &repo,
@@ -708,7 +685,6 @@ mod tests {
         let wt_gap = expect_undecided(folder_trust(&wt_sub, &env));
         assert_eq!(wt_gap.key, repo);
 
-        // Nested git checkout is its own repo; outer repo trust does not cover it.
         let nested_repo = init_repo(&repo.join("inner"));
         fs::write(
             &trust_file,
@@ -732,7 +708,6 @@ mod tests {
         let trust_file = grok_home.join("trusted_folders.toml");
         let env = env_for(&grok_home, &user_home);
 
-        // Missing file writes only the folder table with no trailing slash.
         let fresh_gap = expect_undecided(folder_trust(&repo, &env));
         let fresh_preview = fresh_gap.grant.as_ref().expect("fresh preview");
         assert_eq!(fresh_preview.original, None);
@@ -747,8 +722,6 @@ mod tests {
                 .is_some_and(|secs| secs > 0)
         );
 
-        // Appending preserves header comments, unrelated tables, and trailing comments
-        // byte-for-byte.
         let original = "# top comment\n[extra]\nkeep = 1 # inline\n\n[folders.\"/other\"]\ntrusted = true\ndecided_at = 1700000000\n# trailing comment\n";
         fs::write(&trust_file, original).unwrap();
         let append_gap = expect_undecided(folder_trust(&repo, &env));
@@ -760,7 +733,6 @@ mod tests {
             append_preview.candidate
         );
 
-        // `trusted = false` reads as Undecided (never Restricted) and flips in place.
         let key_lit = toml::Value::String(repo.display().to_string());
         let revoked = format!(
             "# header\n[extra]\nflag = true\n\n[folders.{key_lit}]\n# revoked by user\ntrusted = false # keep inline\ndecided_at = 1700000000 # old stamp\n\n[folders.\"/other\"]\ntrusted = true\n"
@@ -812,7 +784,6 @@ mod tests {
         let trust_file = grok_home.join("trusted_folders.toml");
         let env = env_for(&grok_home, &user_home);
 
-        // Malformed TOML names file and error.
         fs::write(&trust_file, "[folders.\"/broken\"\ntrusted = nope\n").unwrap();
         let err = expect_undecided(folder_trust(&project, &env))
             .grant
@@ -822,7 +793,6 @@ mod tests {
             "malformed error must name file: {err}"
         );
 
-        // Unreadable (EISDIR works for every uid, root included).
         fs::remove_file(&trust_file).unwrap();
         fs::create_dir(&trust_file).unwrap();
         let err = expect_undecided(folder_trust(&project, &env))
@@ -833,7 +803,6 @@ mod tests {
             "unreadable error must name file: {err}"
         );
 
-        // Missing/relative GROK_HOME yields an error grant without reading process env.
         let missing = expect_undecided(folder_trust(&project, &BTreeMap::new()))
             .grant
             .unwrap_err();
