@@ -132,17 +132,11 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
             .filter(|v| v.is_finite() && *v >= 0.0);
         let cost = direct_cost.unwrap_or_else(|| {
             model
-                .filter(|_| {
-                    input
-                        .saturating_add(output)
-                        .saturating_add(cache_read)
-                        .saturating_add(cache_write)
-                        > 0
-                })
+                .filter(|_| !split.is_empty())
                 .and_then(|m| price_split(prices, m, split, ts_secs, &mut unknown_models))
                 .unwrap_or(0.0)
         });
-        if input == 0 && output == 0 && cache_write == 0 && cache_read == 0 && cost <= 0.0 {
+        if split.is_empty() && cost <= 0.0 {
             continue;
         }
         let mut cached = CachedEntry {

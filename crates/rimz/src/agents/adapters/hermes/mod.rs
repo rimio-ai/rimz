@@ -15,7 +15,7 @@ use crate::agents::definition::{
     NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
     RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
-use crate::agents::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
+use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::ids::AgentSessionId;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -176,14 +176,13 @@ impl HookCapability for HermesAdapter {
         _login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let mut output = decode_catalog_hook(HERMES_HOOKS, event, None);
-        let mut agent_id = optional_payload_string(payload, &["session_id"])
+        let agent_id = optional_payload_string(payload, &["session_id"])
             .filter(|id| !id.trim().is_empty())
             .map(AgentSessionId::from);
         output.set_routing(HookRouting::session(agent_id.clone()));
         let extra = &payload["extra"];
         let signal = match event {
-            "on_session_start" => SessionSource::Startup.session_start_signal(),
-            "on_session_reset" => SessionSource::Clear.session_start_signal(),
+            "on_session_start" | "on_session_reset" => LifecycleSignal::Registered,
             "pre_llm_call" => LifecycleSignal::TurnStarted { turn_id: None },
             "post_tool_call" => LifecycleSignal::ToolUsed {
                 effect: self.spec().tool_effect(payload),
@@ -293,16 +292,15 @@ impl HookCapability for HermesAdapter {
                 observation.parent_agent_id = Some(parent);
                 observation.subagent_outcome = subagent_outcome;
                 if event == "subagent_start" {
-                    observation.task = optional_payload_string(extra, &["child_goal"])
-                        .and_then(|task| sanitize_user_prompt(Some(&task)));
+                    observation.task = sanitize_user_prompt(extra["child_goal"].as_str());
                 }
                 output.attach_lifecycle(observation);
                 return Ok(output);
             }
             _ => return Ok(output),
         };
-        let mut observation = AgentLifecycleObservation::new(agent_id.take(), signal)
-            .with_worktree_from_payload(payload);
+        let mut observation =
+            AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
         if event == "pre_llm_call" {
             let prompt = optional_payload_string(extra, &["user_message"]);
             observation.task = sanitize_user_prompt(prompt.as_deref());
@@ -314,7 +312,7 @@ impl HookCapability for HermesAdapter {
 }
 impl InstallationCapability for HermesAdapter {
     fn managed_integration(&self) -> Option<&'static dyn ManagedIntegration> {
-        Some(&install::MANAGED_INTEGRATION)
+        Some(&HermesAdapter)
     }
     fn hook_trust_fix(&self) -> String {
         "launch hermes in a terminal and answer y to each RimZ hook prompt".into()
