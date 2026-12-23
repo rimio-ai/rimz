@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{AgentState, TranscriptStat, find_definition};
 use crate::ids::{AgentKind, LoginName};
 
-use super::aggregate::{DedupPayload, SidechainDedup, subagent_child_id};
+use super::aggregate::{SidechainDedup, subagent_child_id};
 use super::{CachedEntry, PriceBook, session_entries};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,17 +103,6 @@ pub struct EffortParseMemo {
 struct MemoEntry {
     stat: Option<TranscriptStat>,
     entries: Vec<CachedEntry>,
-}
-
-struct SelectedEntry<'a> {
-    entry: &'a CachedEntry,
-    subagent: Option<String>,
-}
-
-impl DedupPayload for SelectedEntry<'_> {
-    fn entry(&self) -> &CachedEntry {
-        self.entry
-    }
 }
 
 /// Fold every transcript file from every continuation of one durable seat.
@@ -246,25 +235,22 @@ fn fold_tagged_entries<'a>(
     // parent-to-child replays across all of the seat's transcript files.
     let mut deduped = SidechainDedup::default();
     for (entry, subagent) in entries {
-        deduped.insert(SelectedEntry { entry, subagent });
+        deduped.insert(entry, subagent);
     }
     let mut breakdown = SlotEffortBreakdown::default();
-    for selected in deduped.into_counted() {
-        absorb_entry(&mut breakdown.total, selected.entry);
+    for (entry, subagent) in deduped.into_counted() {
+        absorb_entry(&mut breakdown.total, entry);
         absorb_entry(
             breakdown
                 .models
-                .entry(selected.entry.model.as_deref().map(str::to_owned))
+                .entry(entry.model.as_deref().map(str::to_owned))
                 .or_default(),
-            selected.entry,
+            entry,
         );
-        if let Some(child_id) = selected.subagent {
-            absorb_entry(
-                breakdown.subagents.entry(child_id).or_default(),
-                selected.entry,
-            );
+        if let Some(child_id) = subagent {
+            absorb_entry(breakdown.subagents.entry(child_id).or_default(), entry);
         } else {
-            breakdown.own_fast |= selected.entry.fast;
+            breakdown.own_fast |= entry.fast;
         }
     }
     breakdown

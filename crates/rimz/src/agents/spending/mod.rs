@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 use super::pricing::PriceBook;
 use super::{AgentCost, AgentDefinition};
 use crate::ids::LoginKey;
-use aggregate::DedupPayload;
 #[cfg(not(test))]
 use aggregate::SidechainDedup;
 #[cfg(test)]
@@ -56,13 +55,10 @@ const SPENDING_TTL: Duration = Duration::from_secs(15);
 /// Maximum age served while another producer owns the global walk.
 const SPENDING_STALE_GRACE: Duration = Duration::from_secs(90);
 
-#[cfg(test)]
-pub(crate) use aggregate::CountedPayload;
 pub(in crate::agents) use aggregate::should_replace_usage_duplicate;
 use aggregate::{
-    CountedLocation, HeadlineContext, HistoryContext, aggregate_counted_rollups,
-    aggregate_scoped_locations, contested_session_locations, dedup_cached_entries,
-    dedup_cached_entry_locations, indexed_counted_entries, spending_files_signature,
+    CountedRows, HeadlineContext, HistoryContext, aggregate_counted_rollups,
+    aggregate_scoped_locations, spending_files_signature,
 };
 pub use aggregate::{
     DaySpend, HeadlineSpec, SpendScope, SpendTally, SpendWindow, SpendWindowMode, Spending,
@@ -369,8 +365,7 @@ struct PublishedDiscovery {
 #[derive(Clone, Debug)]
 struct SpendingMemo {
     key: SpendingMemoKey,
-    counted: Box<[CountedLocation]>,
-    contested_sessions: Box<[CountedLocation]>,
+    rows: CountedRows,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -567,7 +562,8 @@ impl SpendingWalker {
         let Some(memo) = self.memo.as_ref() else {
             return Vec::new();
         };
-        memo.counted
+        memo.rows
+            .winners
             .iter()
             .filter_map(|location| {
                 let file = files.get(location.file_index)?;
@@ -786,7 +782,6 @@ impl SpendingWalker {
         panic_after_refresh_for_test();
 
         let memo = Self::ensure_memo(&mut self.memo, req.files, &self.cache, &mut stats);
-        let counted = indexed_counted_entries(req.files, &self.cache, &memo.counted);
         let roles = session_roles::load_history(req.history, req.now_secs);
         let recorded = self
             .closed_days
@@ -795,8 +790,7 @@ impl SpendingWalker {
         let mut result = aggregate_counted_rollups(
             req.files,
             &self.cache,
-            &counted,
-            &memo.contested_sessions,
+            &memo.rows,
             req.scope,
             HeadlineContext {
                 user_inputs: req.user_inputs,
@@ -852,8 +846,7 @@ impl SpendingWalker {
             stats.dedup_passes = 1;
             SpendingMemo {
                 key,
-                counted: dedup_cached_entry_locations(files, cache).into_boxed_slice(),
-                contested_sessions: contested_session_locations(files, cache).into_boxed_slice(),
+                rows: CountedRows::new(files, cache),
             }
         })
     }
@@ -878,8 +871,7 @@ impl SpendingWalker {
         aggregate_scoped_locations(
             files,
             &self.cache,
-            &memo.counted,
-            &memo.contested_sessions,
+            &memo.rows,
             scope,
             HeadlineContext {
                 user_inputs,
@@ -1016,56 +1008,19 @@ pub fn session_entries<'a>(entries: &'a [CachedEntry], session_id: &str) -> Vec<
             .is_some_and(|thread_id| !thread_id.is_empty())
     });
     let mut deduped = SidechainDedup::default();
-    for (index, entry) in entries.iter().enumerate().filter(|entry| {
+    for (index, entry) in entries.iter().enumerate().filter(|(_, entry)| {
         entry
-            .1
             .thread_id
             .as_deref()
             .map(str::trim)
             .filter(|thread_id| !thread_id.is_empty())
             .map_or(!has_thread_ids, |thread_id| thread_id == session_id)
     }) {
-        deduped.insert(IndexedSessionEntry { index, entry });
+        deduped.insert(entry, index);
     }
     let mut counted = deduped.into_counted();
-    counted.sort_by_key(|entry| entry.index);
-    counted.into_iter().map(|entry| entry.entry).collect()
-}
-
-struct IndexedSessionEntry<'a> {
-    index: usize,
-    entry: &'a CachedEntry,
-}
-
-impl DedupPayload for IndexedSessionEntry<'_> {
-    fn entry(&self) -> &CachedEntry {
-        self.entry
-    }
-}
-
-fn aggregate_walk_publish(
-    files: &[SpendingFile],
-    cache: &SpendingDiskCache,
-    user_inputs: &[user_input::UserInputRecord],
-    now_secs: u64,
-    scope: Option<&SpendScope>,
-    spec: &HeadlineSpec,
-    history: HistoryContext<'_>,
-) -> SpendingWalkResult {
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    aggregate_counted_rollups(
-        files,
-        cache,
-        &counted,
-        &contested_session_locations(files, cache),
-        scope,
-        HeadlineContext {
-            user_inputs,
-            now_secs,
-            spec,
-        },
-        history,
-    )
+    counted.sort_by_key(|(_, index)| *index);
+    counted.into_iter().map(|(entry, _)| entry).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1081,36 +1036,6 @@ pub struct ScopedSpending {
 pub(crate) struct CachedScopedSpending {
     pub(crate) has_discovered_file: bool,
     pub(crate) scoped: ScopedSpending,
-}
-
-/// Compute the cockpit's workspace-scoped tally plus the headline epoch cutoff
-/// that resets presentation ratchets at window boundaries.
-#[cfg(test)]
-fn compute_scoped_spending(
-    files: &[SpendingFile],
-    cache: &SpendingDiskCache,
-    user_inputs: &[user_input::UserInputRecord],
-    scope: &SpendScope,
-    now_secs: u64,
-    spec: &HeadlineSpec,
-) -> ScopedSpending {
-    if scope.is_empty() {
-        return ScopedSpending::default();
-    }
-    let locations = dedup_cached_entry_locations(files, cache);
-    aggregate_scoped_locations(
-        files,
-        cache,
-        &locations,
-        &contested_session_locations(files, cache),
-        scope,
-        HeadlineContext {
-            user_inputs,
-            now_secs,
-            spec,
-        },
-    )
-    .scoped
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

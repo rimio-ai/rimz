@@ -550,18 +550,11 @@ mod tests {
         let young_bytes = std::fs::read(&young_path).unwrap();
         let fold = || {
             let index = session_roles::load_history(&paths.spending_history, now_secs);
-            super::super::aggregate_walk_publish(
-                &[],
-                &Default::default(),
-                &[],
+            super::super::tests::roll_up_history(
+                &index,
                 now_secs,
-                None,
                 &super::super::HeadlineSpec {
                     timezone: Some("UTC".into()),
-                    ..Default::default()
-                },
-                super::super::HistoryContext {
-                    roles: Some(&index),
                     ..Default::default()
                 },
             )

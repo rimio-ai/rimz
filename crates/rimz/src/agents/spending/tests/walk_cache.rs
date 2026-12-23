@@ -309,21 +309,21 @@ fn spending_walker_retains_only_winner_locations() {
     );
     let memo = walker.memo.as_ref().expect("dedup memo");
     assert_eq!(
-        memo.counted.as_ref(),
+        memo.rows.winners.as_ref(),
         &[
-            CountedLocation {
+            aggregate::CountedLocation {
                 file_index: 0,
                 entry_index: 0,
             },
-            CountedLocation {
+            aggregate::CountedLocation {
                 file_index: 0,
                 entry_index: 1,
             },
         ]
     );
     assert_eq!(
-        std::mem::size_of_val(memo.counted.as_ref()),
-        2 * std::mem::size_of::<CountedLocation>()
+        std::mem::size_of_val(memo.rows.winners.as_ref()),
+        2 * std::mem::size_of::<aggregate::CountedLocation>()
     );
 
     let warm = walk_spending!(

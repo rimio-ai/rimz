@@ -3523,9 +3523,9 @@ fn project_history_for_replay(
         for (file_is_child, entries) in &parsed_files {
             for entry in entries {
                 if *file_is_child || entry.is_sidechain {
-                    child_chain.insert(entry);
+                    child_chain.insert(entry, ());
                 } else {
-                    main_chain.insert(entry);
+                    main_chain.insert(entry, ());
                 }
             }
         }
@@ -3533,11 +3533,11 @@ fn project_history_for_replay(
         let mut raw_usd = 0.0f64;
         let mut raw_child_tokens = 0u64;
         let mut raw_child_usd = 0.0f64;
-        for entry in main_chain.into_counted() {
+        for (entry, ()) in main_chain.into_counted() {
             raw_tokens = raw_tokens.saturating_add(entry_display_tokens(entry));
             raw_usd += entry.cost_usd;
         }
-        for entry in child_chain.into_counted() {
+        for (entry, ()) in child_chain.into_counted() {
             let tokens = entry_display_tokens(entry);
             raw_tokens = raw_tokens.saturating_add(tokens);
             raw_usd += entry.cost_usd;

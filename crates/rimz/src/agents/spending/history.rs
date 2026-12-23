@@ -451,22 +451,11 @@ mod tests {
         );
         let credit = || {
             let index = session_roles::load_history(&runtime.spending_history, now);
-            super::super::aggregate_walk_publish(
-                &[],
-                &Default::default(),
-                &[],
-                now,
-                None,
-                &Default::default(),
-                super::super::HistoryContext {
-                    roles: Some(&index),
-                    ..Default::default()
-                },
-            )
-            .roles
-            .subagents
-            .get("fast")
-            .map(|tally| tally.effort.year.active_ms)
+            super::super::tests::roll_up_history(&index, now, &Default::default())
+                .roles
+                .subagents
+                .get("fast")
+                .map(|tally| tally.effort.year.active_ms)
         };
         assert_eq!(credit(), Some(123), "the fold must read migrated effort");
         let name = first[0].file_stem().unwrap().to_str().unwrap();

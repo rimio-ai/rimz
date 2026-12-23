@@ -7,7 +7,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use super::aggregate::{
-    CountedPayload, DedupPayload, SKIP_PARSE_MARGIN_SECS, SessionKey, WIDEST_SPEND_WINDOW_SECS,
+    Counted, SKIP_PARSE_MARGIN_SECS, SessionKey, WIDEST_SPEND_WINDOW_SECS,
     dedup_cached_entry_locations, file_session_key, indexed_counted_entries, session_key,
     within_widest_window,
 };
@@ -91,11 +91,11 @@ struct StoredTiming {
 }
 
 impl SpendRow {
-    fn new(row: &impl CountedPayload, home: &Path) -> Self {
-        let entry = row.entry();
+    fn new(row: Counted<'_>, home: &Path) -> Self {
+        let entry = row.entry;
         Self {
-            session: StoredSession::new(row.session_key(), home),
-            origin: row.origin().map(Path::to_path_buf),
+            session: StoredSession::new(row.session_key, home),
+            origin: row.origin.map(Path::to_path_buf),
             model: entry.model.clone(),
             ts: entry.ts_secs,
             usd: entry.cost_usd,
@@ -159,32 +159,20 @@ pub(super) struct HistoryRow {
     entry: CachedEntry,
 }
 
-impl DedupPayload for HistoryRow {
-    fn entry(&self) -> &CachedEntry {
-        &self.entry
-    }
-}
-
-impl CountedPayload for HistoryRow {
-    fn login(&self) -> &LoginKey {
-        &self.login
-    }
-
-    fn kind(&self) -> &'static str {
-        self.kind
-    }
-
-    fn origin(&self) -> Option<&Path> {
-        self.origin.as_deref()
-    }
-
-    fn session_key(&self) -> SessionKey<'_> {
-        match &self.session {
-            StoredSession::Native(thread_id) => SessionKey::Native {
-                kind: self.kind,
-                thread_id,
+impl HistoryRow {
+    pub(super) fn counted(&self) -> Counted<'_> {
+        Counted {
+            login: &self.login,
+            kind: self.kind,
+            origin: self.origin.as_deref(),
+            session_key: match &self.session {
+                StoredSession::Native(thread_id) => SessionKey::Native {
+                    kind: self.kind,
+                    thread_id,
+                },
+                StoredSession::File(path) => SessionKey::File(path),
             },
-            StoredSession::File(path) => SessionKey::File(path),
+            entry: &self.entry,
         }
     }
 }
@@ -780,14 +768,13 @@ fn grouped_days<'a>(
         .into_iter()
         .zip(locations)
     {
-        let entry = row.entry();
-        let day = entry.ts_secs / DAY_SECS;
-        let Some(account) = recordable_account(row.login(), entry.ts_secs) else {
+        let ts_secs = row.entry.ts_secs;
+        let Some(account) = recordable_account(row.login, ts_secs) else {
             continue;
         };
-        let stored = SpendRow::new(&row, &account.home);
+        let stored = SpendRow::new(row, &account.home);
         let rows = days
-            .entry((account.kind, account.identity.clone(), day))
+            .entry((account.kind, account.identity.clone(), ts_secs / DAY_SECS))
             .or_default();
         let row_key = (
             location.file_index,

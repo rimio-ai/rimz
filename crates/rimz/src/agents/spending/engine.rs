@@ -577,13 +577,16 @@ impl crate::agents::spending::WalkObserver for PublishingWalkObserver<'_> {
             .closed_days
             .load(&self.runtime.spending_history, &self.accounts)
             .ok();
-        let result = crate::agents::spending::aggregate_walk_publish(
+        let result = super::aggregate_counted_rollups(
             self.files,
             cache,
-            self.user_inputs,
-            self.now_secs,
+            &super::CountedRows::new(self.files, cache),
             self.scope,
-            self.spec,
+            super::HeadlineContext {
+                user_inputs: self.user_inputs,
+                now_secs: self.now_secs,
+                spec: self.spec,
+            },
             super::HistoryContext {
                 roles: Some(&roles),
                 spend: recorded,
