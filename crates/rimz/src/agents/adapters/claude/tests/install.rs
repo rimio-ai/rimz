@@ -124,14 +124,11 @@ fn install_preserves_user_hooks() {
     let parsed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(parsed["model"], "claude-opus-4-7");
     let pre_tool = parsed["hooks"]["PreToolUse"].as_array().unwrap();
-    // user `Bash` matcher + 1 rimz broad per-tool hook (no matcher).
     assert_eq!(pre_tool.len(), 2);
     assert!(
         pre_tool.iter().any(|e| e["matcher"] == "Bash"
             && e.get("_rimz_managed").and_then(Value::as_bool) != Some(true))
     );
-    // UserPromptSubmit is state signal, so a default install wires it. The
-    // user's own UserPromptSubmit hook is preserved alongside ours.
     let ups = parsed["hooks"]["UserPromptSubmit"].as_array().unwrap();
     assert_eq!(ups.len(), 2);
     assert!(
@@ -146,11 +143,6 @@ fn install_preserves_user_hooks() {
 
 #[test]
 fn install_reclaims_legacy_and_duplicate_entries() {
-    // Reproduces a bloated real-world file: legacy *unmarked* rimz copies
-    // (older builds wrote `--event` and no marker) stacked alongside an old
-    // separate-matcher managed entry, plus a genuine user hook. Install must
-    // reclaim every rimz-owned entry — marked or not — and leave exactly the
-    // canonical set, with the user hook untouched.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(
@@ -182,14 +174,10 @@ fn install_reclaims_legacy_and_duplicate_entries() {
     let parsed: Value = serde_json::from_slice(written.as_bytes()).unwrap();
     let managed = |entry: &Value| entry.get("_rimz_managed").and_then(Value::as_bool) == Some(true);
 
-    // Two stacked legacy copies collapse to one managed Notification hook.
     let notif = parsed["hooks"]["Notification"].as_array().unwrap();
     assert_eq!(notif.len(), 1);
     assert!(managed(&notif[0]));
 
-    // PreToolUse: the user `Bash` hook survives; the two unmarked legacy
-    // matchers and the old separate managed matcher are all reclaimed,
-    // replaced by the single broad hook.
     let pre_tool = parsed["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(pre_tool.len(), 2);
     assert!(
@@ -204,7 +192,6 @@ fn install_reclaims_legacy_and_duplicate_entries() {
             && e["_rimz_sync"] == false),
         "broad enrichment hook present"
     );
-    // Exactly the one canonical rimz entry — no stale duplicates.
     assert_eq!(pre_tool.iter().filter(|e| managed(e)).count(), 1);
 }
 
@@ -240,7 +227,6 @@ fn uninstall_removes_managed_entries_only() {
     let pre_tool = parsed["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(pre_tool.len(), 1);
     assert_eq!(pre_tool[0]["matcher"], "Bash");
-    // PermissionRequest was rimz-only — entire key removed when empty.
     assert!(parsed["hooks"].get("PermissionRequest").is_none());
 }
 
@@ -297,9 +283,6 @@ fn hooks_installed_at_accepts_command_marker_and_rejects_stale_or_user_only_conf
         "user-managed hooks with no _rimz_managed marker are not installed"
     );
 
-    // Simulate a settings.json where an external tool (e.g. Claude Code
-    // auto-migration) preserved the hook command but stripped _rimz_managed.
-    // Detection must still succeed so the consent gate does not re-fire.
     let path = dir.path().join("marker-only.json");
     let command = format!(r#"RIMZ_AGENT_PID=$PPID exec {RIMZ_HOOK_MARKER}"#);
     let mut hooks = serde_json::Map::new();

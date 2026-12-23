@@ -340,6 +340,12 @@ The release notes also record these JavaScript plugin-hook additions. These use 
 
 Complete schemas belong to the [mod event reference](https://code.claude.com/docs/en/plugins/mods/events). Sources: [2.1.288 through 2.1.295 release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21295), [2.1.333 release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21333). These entries index additions. They do not define complete plugin event schemas.
 
+Observed plugin-mod runtime behaviors (local probes on Claude Code 2.1.326 to 2.1.329 and 2.1.345 captures, not documented in the upstream reference):
+
+- **Loading and reload.** `env.CLAUDE_CODE_PLUGIN_DIRS` lists colon-separated plugin folders to load; managed settings `disableAllHooks`, `allowManagedHooksOnly`, and `allowManagedModsOnly` set to `true` block user-loaded mods (the first two also turn off user settings hooks). The module loader requires every handler passed to `on(...)` to appear inline or as a top-level `function` or `const` declaration; any other form fails the whole module load. Rewriting any file inside a loaded plugin folder prints a reload line in open sessions. At load time Claude writes `.claude-plugin/types/` beside the plugin files; on 2.1.326 it loaded cleanly from a read-only folder lacking `types/` without logging the skipped write.
+- **Usage and turn-end timing.** `$.session.usage()` returns `{context: {tokens?, window, percent?}, rateLimits: [{kind, percentUsed, resetsAt?}], cost: {usd}}`, where `resetsAt` is ISO 8601 text rather than the statusline's epoch seconds (2.1.327) and `context.percent` measures `context.window` while statusline `used_percentage` measures the auto-compact window (2.1.345). On user abort, `turn.complete` with `reason: "aborted"` fires 45 to 100 ms before `[Request interrupted by user` reaches the transcript file.
+- **Native prompt dialogs.** On 2.1.326, `ExitPlanMode` and `AskUserQuestion` bracket their dialogs in `tool.call` as a permission prompt does: rejecting resolves `next(e)` with `"user doesn't want to proceed"` and fires `turn.complete` with `reason: "answer"`, with no `session.stop`.
+
 ## Statusline JSON
 
 Claude Code runs the `statusLine` command and pipes a JSON object to its stdin; each line the command prints is a status row ([statusline](https://code.claude.com/docs/en/statusline)). How RimZ wraps the command and what it reads is [adapter_claude.md → Rich context](../../internals/agents/adapter_claude.md#rich-context).

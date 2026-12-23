@@ -204,8 +204,6 @@ fn observe_refuses_envelopes_not_to_act_on() {
     assert_eq!(bare.provider_version, None);
 }
 
-/// `$.session.usage()` as the live probe saw it beside a statusline push
-/// carrying the same figures.
 fn probe_usage() -> Value {
     json!({
         "startedAt": 1_794_967_641_885_i64,
@@ -350,8 +348,6 @@ const INTERRUPTED: &str = r#"{"type":"user","timestamp":"2026-11-18T02:08:34.490
 const DIED: &str = r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-11-18T02:08:35.000Z","message":{"content":[{"type":"text","text":"API Error: Overloaded"}]}}"#;
 const FAST_REQUEST: &str = r#"{"type":"assistant","timestamp":"2026-11-18T02:08:31.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_read_input_tokens":20000,"output_tokens":9,"speed":"fast"}}}"#;
 
-/// Scan `envelope` over the tails `reads` hands out in turn, counting the
-/// reads and pauses.
 fn scan(envelope: Value, reads: &[Option<&str>]) -> (ModReport, usize, usize) {
     let mut tails = reads.iter();
     let (mut read, mut paused) = (0, 0);
@@ -471,7 +467,6 @@ fn an_unreadable_transcript_keeps_the_readings_and_sends_no_turn_report() {
     assert!(!report.turn_report);
 }
 
-/// `turn.step`'s `result.usage` for one main-loop request.
 fn step_usage() -> Value {
     json!({"input_tokens": 3, "output_tokens": 9, "cache_read_input_tokens": 20_000,
            "cache_creation_input_tokens": 100, "model": "claude-opus-5-5"})
@@ -841,4 +836,43 @@ fn mod_report_clamps_companion_percent_without_a_window() {
     let reading = tokens.reading().expect("reading");
     assert_eq!(reading.occupancy_tokens(), Some(50_000));
     assert_eq!(reading.companion_percent(), Some(100.0));
+}
+
+#[test]
+fn every_event_except_turn_step_falls_back_to_the_tail() {
+    let tail_split = CallSplit::new(Some(3), Some(0), Some(20_000), Some(9)).unwrap();
+    let usage = json!({"context": {"tokens": 20_003, "window": 1_000_000}});
+    for event in ["session.start", "agent.spawn", "tool.call", "turn.complete"] {
+        let (report, _, _) = scan(
+            envelope(event, json!({"usage": usage})),
+            &[Some(FAST_REQUEST)],
+        );
+        assert_eq!(
+            report.context.model_id.as_deref(),
+            Some("claude-opus-5-5"),
+            "{event}"
+        );
+        assert_eq!(
+            report.context.tokens.as_ref().unwrap().reading_call(),
+            Some(tail_split),
+            "{event}"
+        );
+    }
+
+    let (step_report, _, _) = scan(
+        envelope("turn.step", json!({"usage": usage})),
+        &[Some(FAST_REQUEST)],
+    );
+    assert_eq!(step_report.context.model_id, None);
+    assert_eq!(step_report.context.tokens.unwrap().reading_call(), None);
+}
+
+#[test]
+fn turn_death_stops_the_abort_rereads() {
+    let aborted = envelope("turn.complete", json!({"reason": "aborted"}));
+    let died = format!("{PROMPT}\n{DIED}\n");
+    let (report, read, paused) = scan(aborted, &[Some(PROMPT), Some(&died), Some(PROMPT)]);
+    assert_eq!((read, paused), (2, 1));
+    assert!(report.context.turn_error.is_some());
+    assert_eq!(report.context.settle, None);
 }

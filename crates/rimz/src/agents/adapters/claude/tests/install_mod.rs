@@ -1,6 +1,3 @@
-//! The RimZ mod folder and its `env.CLAUDE_CODE_PLUGIN_DIRS` entry, installed
-//! and removed beside the settings hooks.
-
 use super::*;
 
 use std::collections::BTreeMap;
@@ -13,7 +10,6 @@ struct Fixture {
     env: BTreeMap<String, String>,
     settings: PathBuf,
     mod_dir: PathBuf,
-    /// Claude's managed settings file under the fixture's machine root.
     policy: PathBuf,
 }
 
@@ -288,10 +284,6 @@ fn named_and_ambient_homes_list_the_same_mod_folder() {
     }
 }
 
-/// Under each managed key that blocks the mod: install writes no mod and no
-/// entry and keeps the user's own folders, a policy that appears after install
-/// makes the entry the only drift and the next install removes it, uninstall
-/// still restores the original settings, and a lifted policy restores the mod.
 fn assert_policy_skips_the_mod(key: &str) {
     let fixture = fixture();
     let before = r#"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"/mine:~/also","FOO":"bar"}}"#;
