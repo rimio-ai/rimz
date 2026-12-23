@@ -1,9 +1,3 @@
-//! Droid 0.171.0 provider-native conversation normalization.
-//!
-//! Factory's private session format is a parent-linked JSONL tree. RimZ pins
-//! this reader to version 2, follows the active leaf for complete history, and
-//! reads appended assistant records physically for streaming.
-
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -227,9 +221,6 @@ pub(super) fn identity(path: &Path) -> (Option<String>, Option<String>) {
     )
 }
 
-/// Read the public session snapshot after validating its sibling version-2
-/// transcript header. The settings file is the watched/stat-gated source;
-/// callers may pass either the hook JSONL path or a prior settings sidecar path.
 pub(super) fn telemetry(
     path: &Path,
     prior_stat: Option<&TranscriptStat>,
@@ -257,9 +248,6 @@ pub(super) fn telemetry(
     Some(refresh)
 }
 
-/// Typed settings read used by the spend-parser seam after the caller has
-/// selected a session snapshot. The sibling header is optional for exact
-/// built-in pricing; custom identity still requires its validated cwd.
 pub(super) fn settings_snapshot(path: &Path) -> std::io::Result<Option<TelemetryRefresh>> {
     let Some(settings_path) = settings_path(path) else {
         return Ok(None);

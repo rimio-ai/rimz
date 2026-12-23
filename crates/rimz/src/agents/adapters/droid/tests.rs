@@ -662,10 +662,6 @@ fn neutral_malformed_pid_and_launch_surfaces_are_explicit() {
             .permission_args(PermissionMode::Plan),
         ["--use-spec"]
     );
-    // Interactive Droid 0.171.0 has no `--model`/`--reasoning-effort`; both are
-    // exec-only, so a profile that sets either must fail fast rather than launch
-    // with a silently ignored (and prompt-corrupting) flag. The registry-wide
-    // `render_preset_characterization` snapshot pins that rejection.
 }
 
 #[test]

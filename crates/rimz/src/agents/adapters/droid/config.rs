@@ -1,16 +1,3 @@
-//! Read-only projection of Factory custom-model settings.
-//!
-//! Only display/pricing identity and context capacity cross this boundary.
-//! Credentials, endpoints, provider options, and environment interpolation are
-//! intentionally absent from the typed projection and from every error path:
-//! the load filter reads their presence, and the placeholder-key check reads
-//! the key only to compare it.
-//!
-//! The catalogue mirrors Droid 0.218.2: each settings file loads and names its
-//! own entries, `settings.local.json` replaces its sibling's list, the folder's
-//! legacy `config.json` appends entries it does not already hold, and the
-//! project folder precedes the user folder with duplicate ids dropped.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -19,7 +6,6 @@ use serde_json::Value;
 
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
 
-/// Template keys Droid ships in sample configs; entries carrying one are dropped.
 const PLACEHOLDER_API_KEYS: [&str; 2] = ["YOUR_API_KEY", "YOUR_OPENAI_API_KEY"];
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -72,15 +58,12 @@ const LEGACY_SCHEMA: EntrySchema = EntrySchema {
     empty_display_name_falls_back: true,
 };
 
-/// One entry that survived Droid's load filter, before its id is assigned.
 struct LoadedModel {
     stored_id: Option<String>,
     name: String,
     model: String,
     index: Option<u64>,
     max_context_limit: Option<u64>,
-    /// Droid throws on a provider outside its four wire protocols, which
-    /// rejects the whole list the entry came from.
     provider_supported: bool,
 }
 
@@ -201,7 +184,6 @@ fn resolve_custom_model_from_cwd(
         .and_then(resolved)
 }
 
-/// One settings folder's effective catalogue, named by its `settings.json`.
 fn folder_catalog(settings: &Path) -> Option<Vec<CatalogEntry>> {
     let base = current_list(read_optional(settings)?)?;
     let local = current_list(read_optional(
@@ -209,8 +191,6 @@ fn folder_catalog(settings: &Path) -> Option<Vec<CatalogEntry>> {
     )?)?;
     let mut catalog = assign_ids(local.or(base).unwrap_or_default());
 
-    // Droid skips an unreadable or rejected legacy file rather than failing
-    // the folder.
     let legacy = read_optional::<LegacyProjection>(&settings.with_file_name("config.json"))
         .flatten()
         .and_then(|projection| projection.custom_models)
@@ -228,8 +208,6 @@ fn folder_catalog(settings: &Path) -> Option<Vec<CatalogEntry>> {
     Some(catalog)
 }
 
-/// A settings file's `customModels`, absent as `Some(None)`; `None` when Droid
-/// would reject the file.
 fn current_list(projection: Option<SettingsProjection>) -> Option<Option<Vec<LoadedModel>>> {
     match projection.and_then(|projection| projection.custom_models) {
         None => Some(None),
@@ -237,8 +215,6 @@ fn current_list(projection: Option<SettingsProjection>) -> Option<Option<Vec<Loa
     }
 }
 
-/// One file's entries after Droid's load filter, or `None` when an entry names
-/// a provider Droid rejects.
 fn load_list(entries: Vec<Value>, schema: &EntrySchema) -> Option<Vec<LoadedModel>> {
     let loaded = entries
         .into_iter()
@@ -257,8 +233,6 @@ fn supported_provider(provider: &str) -> bool {
     )
 }
 
-/// Droid's generated id: `custom:<slug>-<n>`, where `n` counts earlier entries
-/// of the same file sharing the slug. A stored id wins.
 fn assign_ids(loaded: Vec<LoadedModel>) -> Vec<CatalogEntry> {
     let mut ordinals = HashMap::<String, u64>::new();
     loaded
@@ -284,8 +258,6 @@ fn slug(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-/// The name part of a `<name>-<n>` selector body, when `n` is a canonical
-/// non-negative integer.
 fn generated_selector_name(body: &str) -> Option<&str> {
     let (name, ordinal) = body.rsplit_once('-')?;
     let canonical = ordinal
