@@ -1,5 +1,3 @@
-//! Account-scoped Codex model catalog and family alias selection.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -144,7 +142,6 @@ fn select<'a>(
             (name == target_family).then_some((version, entry))
         })
         .collect();
-    // Comparing normalized digit strings avoids an artificial integer-size limit.
     candidates.sort_by_cached_key(|(version, _)| {
         std::cmp::Reverse(
             version
