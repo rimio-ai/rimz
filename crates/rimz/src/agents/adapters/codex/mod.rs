@@ -859,16 +859,7 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             .with_server_url(optional_payload_string(payload, &["server_url"])),
         );
         decoded.set_native_answers(match &hook {
-            CodexHook::PostToolUse(parsed) => match (
-                parsed.tool_name.as_deref(),
-                parsed.tool_input.as_ref(),
-                parsed.tool_response.as_ref(),
-            ) {
-                (Some(name), Some(input), Some(response)) => {
-                    ask::answer_detail(name, input, response)
-                }
-                _ => None,
-            },
+            CodexHook::PostToolUse(parsed) => ask::answer_detail(parsed),
             CodexHook::UserPromptSubmit(parsed) => parsed
                 .prompt
                 .as_deref()
