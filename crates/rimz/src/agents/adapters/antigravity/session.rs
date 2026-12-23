@@ -1,5 +1,3 @@
-//! Validated Antigravity CLI local-session discovery and transcript projection.
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,10 +28,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
-/// The standalone account's data directory in a login's environment. RimZ reads it; agy does not.
 pub(super) const HOME_ENV: &str = "RIMZ_ANTIGRAVITY_HOME";
-/// The shared account's own directory in a login's environment, holding only
-/// its login files while history and settings live in the default directory.
 pub(super) const LOGIN_HOME_ENV: &str = "RIMZ_ANTIGRAVITY_LOGIN_HOME";
 pub(super) const BRAIN_DIR: &str = "brain";
 pub(super) const GENERATED_DIR: &str = ".system_generated";
@@ -356,8 +351,6 @@ impl DiscoveryCacheHarness {
     }
 }
 
-/// Every validated conversation directory under the CLI's `brain` store, with
-/// its preferred and fallback transcript paths resolved.
 fn enumerate_conversations(home: &Path, topology: &mut StampedPaths) -> Vec<ConversationCandidate> {
     let brain = home.join(BRAIN_DIR);
     topology.record_exact(brain.clone());
@@ -595,8 +588,6 @@ impl AntigravityDiscoverySnapshot {
         observations
     }
 
-    /// The freshest readable conversations, newest first and capped, each paired
-    /// with the stamps its selection was proved against.
     fn select_candidates(&self) -> Vec<(ConversationCandidate, StampedPaths, Option<SystemTime>)> {
         let mut selected = self
             .catalog
@@ -738,7 +729,6 @@ fn newest_assistant(lines: &str) -> (Option<String>, bool) {
     let mut has_turn_start = false;
     for record in parse_records(lines) {
         if is_turn_start(&record) {
-            // A bare `/compact` compacts the conversation without starting a new turn.
             if !matches!(
                 user_row_prompt(record.content.as_deref()),
                 Some(UserRowPrompt::CompactOnly)
@@ -860,37 +850,20 @@ fn classify_step_resolved(rows: &[StepRow], whole_file: bool, keyed_step: u64) -
     rows.iter().any(is_done_planner_row).then_some(true)
 }
 
-/// Which user rows of a transcript a lifecycle frame reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PromptRead {
-    /// The newest: an `invocationNum: 0` opener whose payload carries no `initialNumSteps`.
     Newest,
-    /// Those that opened the invocation which began with this many steps.
     OpenedBelow(u64),
-    /// Those the invocation which began with this many steps took in while it ran (a steer, an
-    /// in-turn compaction close, or a prompt queued behind a bare `/compact`).
     TakenInFrom(u64),
 }
 
-/// What a transcript read found for a frame's prompt.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PromptEvidence {
     Prompt(String),
-    /// User rows starting at `initialNumSteps` right after a `SYSTEM` / `CHECKPOINT` row that
-    /// closed a bare `/compact`: queued behind that standalone compaction, so they open a turn
-    /// rather than steering one.
     QueuedBehindCompact(String),
-    /// Step `initialNumSteps - 1` is a bare `/compact` user row: the opener starts a compaction.
     Compact,
-    /// The invocation range held a `SYSTEM` / `CHECKPOINT` row, closing an in-turn or
-    /// automatic compaction and optionally carrying prompts taken in with it (compact prefix
-    /// stripped).
-    CompactionEnded {
-        prompt: Option<String>,
-    },
-    /// The rows the read needs were read and hold no user row.
+    CompactionEnded { prompt: Option<String> },
     NoPrompt,
-    /// The transcript, or the rows the read needs, could not be read.
     Unread,
 }
 
@@ -931,12 +904,6 @@ fn read_prompt_tail_or_full(
     read_tail_or_full(path, false, classify).unwrap_or(PromptEvidence::Unread)
 }
 
-/// The newest user row after the newest answer below `bound`, the `initialNumSteps` of an
-/// `invocationNum: 0` opener. A fresh prompt and a message drained at a turn's end sit just below
-/// the bound when the opener fires, while a continuation (a background command's or a subagent's
-/// result) has the answer that parked the turn there and its result at the bound (agy 1.5.15).
-/// Only rows below the bound count, and the whole file is read when the tail does not reach back
-/// over the interval, so a frame applied late reads what one applied on time does.
 fn prompt_opened_under(home: &Path, path: &Path, session_id: &str, bound: u64) -> PromptEvidence {
     if bound == 0 {
         return PromptEvidence::Unread;
@@ -946,10 +913,6 @@ fn prompt_opened_under(home: &Path, path: &Path, session_id: &str, bound: u64) -
     })
 }
 
-/// The opener's evidence when `lines` cover its interval, from the answer, checkpoint, or
-/// `/compact` row that ends the previous execution (or the file's first row, when `lines` start
-/// there) through step `bound - 1`; `None` when they do not. A bare `/compact` at `bound - 1`
-/// classifies the opener as a compaction.
 fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<PromptEvidence> {
     let mut interval_started = from_file_start;
     let mut read_last = false;
@@ -988,14 +951,6 @@ fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<Pr
     }
 }
 
-/// Inspect the invocation range starting at `from_step`, falling back to the whole transcript
-/// when the tail does not reach the rows the classification needs. The range ends at the first of
-/// the invocation's own `PLANNER_RESPONSE`, a `SYSTEM` / `CHECKPOINT` row, or a bare `/compact`
-/// row (bracketed by its own opener and `Stop`), and rows past that end are not reported. A
-/// `CHECKPOINT` end reports an automatic compaction close carrying any stripped user prompts read
-/// before it. When the first joined user row sits at `from_step` right after a `SYSTEM` /
-/// `CHECKPOINT` closing a bare `/compact`, the read reports `QueuedBehindCompact` so the hook
-/// emits a `TurnStarted` edge instead of a state snapshot.
 fn taken_in_under(home: &Path, path: &Path, session_id: &str, from_step: u64) -> PromptEvidence {
     read_prompt_tail_or_full(home, path, session_id, |lines, whole| {
         taken_in_in(lines, from_step, whole)
@@ -1341,15 +1296,10 @@ pub(super) fn env_path(login_env: &BTreeMap<String, String>, key: &str) -> Optio
         .map(PathBuf::from)
 }
 
-/// The CLI home of the login whose environment is `login_env`: the standalone account's directory
-/// when set, else under that login's `HOME`.
 pub(super) fn login_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     env_path(login_env, HOME_ENV).or_else(|| view_home(login_env))
 }
 
-/// The directory holding this login's credential file: the account's own
-/// directory as `account_mount` resolves it, else agy's own (or `LOGIN_HOME_ENV`
-/// if `HOME` is absent).
 pub(super) fn credential_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     account_mount(login_env)
         .map(|mount| mount.account().to_path_buf())
@@ -1359,9 +1309,7 @@ pub(super) fn credential_home(login_env: &BTreeMap<String, String>) -> Option<Pa
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AccountMount {
-    /// A standalone account whose whole directory is mounted over agy's.
     Directory { source: PathBuf, target: PathBuf },
-    /// A shared account whose login files are mounted over agy's default directory.
     LoginFiles { account: PathBuf, target: PathBuf },
 }
 
@@ -1374,7 +1322,6 @@ impl AccountMount {
     }
 }
 
-/// How a named account mounts into agy's view, if `login_env` names one.
 pub(super) fn account_mount(login_env: &BTreeMap<String, String>) -> Option<AccountMount> {
     if let Some((source, target)) = mounted_view(login_env) {
         return Some(AccountMount::Directory { source, target });
@@ -1385,18 +1332,14 @@ pub(super) fn account_mount(login_env: &BTreeMap<String, String>) -> Option<Acco
     })
 }
 
-/// The path agy itself reads, whatever directory is mounted there.
 pub(super) fn view_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     env_path(login_env, "HOME").map(|home| home.join(".gemini/antigravity-cli"))
 }
 
-/// The account directory and the path it is mounted over, for a login with its own directory.
 pub(super) fn mounted_view(login_env: &BTreeMap<String, String>) -> Option<(PathBuf, PathBuf)> {
     Some((env_path(login_env, HOME_ENV)?, view_home(login_env)?))
 }
 
-/// `payload` with a `transcriptPath` agy reported from inside a mounted account rewritten to
-/// the account directory: on the host, agy's own path names the `default` account.
 pub(super) fn payload_on_host<'a>(
     payload: &'a Value,
     login_env: &BTreeMap<String, String>,
@@ -1455,9 +1398,6 @@ pub(super) fn valid_transcript_under(home: &Path, path: &Path, session_id: &str)
             .any(|basename| canonical_path == canonical_session.join(LOGS_REL_PATH).join(basename))
 }
 
-/// Background commands the validated transcript shows still running at the time of a parked
-/// `Stop`. Reads the whole file once lossily, since a long-running command's start row can
-/// sit ahead of the 64 KiB tail after tool output grows the file.
 pub(super) fn running_background_shells_under(
     home: &Path,
     path: &Path,
@@ -1549,7 +1489,6 @@ fn fold(lines: &str) -> FoldedSession {
         }
         let user_prompt = if role == TranscriptRole::User {
             match user_row_prompt(record.content.as_deref()) {
-                // A bare `/compact` is a command to agy, not a turn start.
                 Some(UserRowPrompt::CompactOnly) => continue,
                 Some(UserRowPrompt::Prompt(prompt)) => Some(prompt),
                 None => None,
@@ -1597,8 +1536,6 @@ fn fold(lines: &str) -> FoldedSession {
     folded
 }
 
-/// A `MODEL` / `GENERIC` row that moved a tool to the background (agy 1.5.14).
-/// The row keeps its `RUNNING` status after the task ends.
 fn background_task_started(record: &TranscriptRecord) -> Option<RunningTask> {
     if (record.source.as_str(), record.record_type.as_str()) != (SOURCE_MODEL, TYPE_GENERIC)
         || record.status != "RUNNING"
@@ -1626,9 +1563,6 @@ fn background_task_started(record: &TranscriptRecord) -> Option<RunningTask> {
     })
 }
 
-/// The body after `content=` on the `[Message]` header line of a `SYSTEM` / `SYSTEM_MESSAGE`
-/// row (agy 1.5.14). Anchoring to the header prevents a periodic still-running notice whose
-/// command text quotes a finish or restart phrase from matching.
 fn system_message_body(record: &TranscriptRecord) -> Option<&str> {
     if (record.source.as_str(), record.record_type.as_str()) != (SOURCE_SYSTEM, "SYSTEM_MESSAGE") {
         return None;
@@ -1643,8 +1577,6 @@ fn system_message_body(record: &TranscriptRecord) -> Option<&str> {
     Some(&message[content_pos + " content=".len()..])
 }
 
-/// The task id a `SYSTEM` / `SYSTEM_MESSAGE` row reports ended, whatever word follows it
-/// (agy 1.5.14).
 fn background_task_finished(record: &TranscriptRecord) -> Option<&str> {
     let rest = system_message_body(record)?.strip_prefix("Task id \"")?;
     rest.split_once('"').map(|(task, _)| task)
@@ -1653,8 +1585,6 @@ fn background_task_finished(record: &TranscriptRecord) -> Option<&str> {
 const SERVER_RESTART_STOPPED_TASKS: &str =
     "[Notice] All your subagents and background tasks have been stopped due to server restart";
 
-/// Whether a `SYSTEM` / `SYSTEM_MESSAGE` row reports that a server restart stopped every running
-/// background task (agy 1.5.15).
 fn background_tasks_stopped_by_restart(record: &TranscriptRecord) -> bool {
     system_message_body(record).is_some_and(|body| body.starts_with(SERVER_RESTART_STOPPED_TASKS))
 }
@@ -1703,10 +1633,6 @@ fn strip_generic_timestamp_lines(mut content: &str) -> &str {
     content
 }
 
-/// The body after `Created the following subagent:` (or `subagents:`) on an agy 1.5.x
-/// `MODEL` / `GENERIC` subagent spawn acknowledgement. Anchoring directly after leading
-/// `Created At:` / `Completed At:` lines keeps ordinary command output that echoes the phrase
-/// from matching.
 fn generic_subagent_ack_body(content: &str) -> Option<&str> {
     let rest = strip_generic_timestamp_lines(content);
     let (line, after) = rest.split_once('\n')?;
@@ -1717,10 +1643,6 @@ fn generic_subagent_ack_body(content: &str) -> Option<&str> {
     .then_some(after)
 }
 
-/// Whether a `MODEL` / `GENERIC` record is an agy 1.5.x failed-step row:
-/// `status == "ERROR"`, a nonblank top-level `error` string, and `content`
-/// anchored directly after leading `Created At:` / `Completed At:` lines with
-/// `Encountered error in step execution: `.
 fn is_generic_step_error(record: &CorrelationRecord) -> bool {
     record.status == "ERROR"
         && record
@@ -1775,8 +1697,6 @@ fn validate_result_workspaces(uris: Option<&[String]>, expected: &Path) -> Optio
         .then_some(())
 }
 
-/// What a user row in an Antigravity transcript carries once any leading `/compact` command is
-/// stripped: a bare `/compact` carries no user prompt, while `/compact <text>` carries `<text>`.
 enum UserRowPrompt {
     CompactOnly,
     Prompt(String),

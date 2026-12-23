@@ -1,15 +1,3 @@
-//! RimZ `allowed-tools`, routine RimZ command and MCP server rules, room/notes write rules, and
-//! checkout common-Git-directory and skill-folder (canonical and symlink-hop) read rules in agy's
-//! permission grammar, merged into the launch's one `--settings` document as `permissions.allow`.
-//! agy's matching was observed on agy 1.5.14, 1.5.16, 1.5.17, and 1.5.23: `command(P)` matches P
-//! word by word with any trailing arguments, a file target covers a directory's descendants on
-//! its resolved path (while an intermediate symlink hop inside a hidden folder also needs a rule
-//! written through the symlink so agy's terminal sandbox recreates the link) and expands no glob
-//! or `~`, and a rule string agy cannot read is accepted and matches nothing, so an
-//! `allowed-tools` rule with no translation is left out, never passed on. The same document
-//! carries every launch's `queuedMessages` pin and an ask launch's `agentMode` pin
-//! (`take_ask_pin`/`apply_modes`).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -22,9 +10,6 @@ use crate::config::ToolRule;
 
 use super::folder_trust::canonical;
 
-/// One rule as an agy `action(target)` string, or `None` where agy has no equivalent. A
-/// specifier holding a parenthesis is untranslated, since agy reads a target only up to its
-/// closing one.
 pub(super) fn translate(rule: &ToolRule) -> Option<String> {
     let rule = rule.to_string();
     let (name, specifier) = match rule.split_once('(') {
@@ -42,7 +27,6 @@ pub(super) fn translate(rule: &ToolRule) -> Option<String> {
                 .or_else(|| prefix.strip_suffix(" *"))
                 .unwrap_or(prefix)
                 .trim();
-            // agy reads a `regex:` target as a pattern, not a word prefix.
             (!prefix.is_empty() && !prefix.contains('*') && !prefix.starts_with("regex:"))
                 .then(|| format!("command({prefix})"))
         }
@@ -62,10 +46,6 @@ pub(super) fn translate(rule: &ToolRule) -> Option<String> {
     }
 }
 
-/// A Claude path specifier as an agy file target: `//abs` is absolute, any other path is
-/// relative to the workspace, and a trailing `/**` is the directory itself. A target that
-/// still starts with `/` once its prefix is gone (`.//x`, `///x`) is untranslated: agy
-/// would read it as absolute, or as a `//` path that matches nothing.
 fn file_target(target: &str) -> Option<String> {
     let target = target.strip_suffix("/**").unwrap_or(target);
     if target.starts_with('~') || target.contains(['*', '?', '[', '{']) {
@@ -91,8 +71,6 @@ fn file_target(target: &str) -> Option<String> {
     })
 }
 
-/// agy's `read_url` target is a hostname: a port, a scheme, a path, or a wildcard matches
-/// nothing there.
 fn is_hostname(host: &str) -> bool {
     !host.is_empty()
         && host
@@ -100,9 +78,6 @@ fn is_hostname(host: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
-/// `mcp__S__T` as `S/T`, and `mcp__S` or `mcp__S__*` as `S/*`. S is the server name agy
-/// knows: RimZ's own server, `rimz` in a rule, is the plugin's, and any other is the name
-/// the account's own config gives it.
 fn mcp_target(name: &str) -> Option<String> {
     let rest = name.strip_prefix("mcp__")?;
     let (server, tool) = rest.split_once("__").unwrap_or((rest, "*"));
@@ -157,8 +132,6 @@ pub(super) fn configure_launch_settings(
     Ok(())
 }
 
-/// Strip the ask launch's own `--settings` document, `ask_pin`, from argv so `apply_modes` can
-/// fold its empty `agentMode` into the launch's one settings document over any passthrough mode.
 fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bool {
     let Some(start) = extra_args
         .windows(ask_pin.len())
@@ -170,9 +143,6 @@ fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bool {
     true
 }
 
-/// Pin `queuedMessages` to `"queue"` in the launch's one settings document, since message
-/// delivery presses Enter to queue and Alt+M to send now, keys a `send-immediately` setting
-/// swaps. When `ask` is set, also pin `agentMode` to `""`. Both pins win over a passthrough value.
 fn apply_modes(object: &mut Map<String, Value>, ask: bool) {
     if ask {
         object.insert("agentMode".to_owned(), Value::from(""));
@@ -190,12 +160,6 @@ fn apply_tool_rules(object: &mut Map<String, Value>, rules: &[ToolRule]) -> Resu
     })
 }
 
-/// Distinct parent folders of the skills a launch resolves from `skill_home` and `skill_chain`,
-/// in deterministic path order: each skill's canonical parent plus the lexical parent of any
-/// symlink hop needed to reach it (written without canonicalizing, skipped when equal to the
-/// canonical parent). Broad-parent and secret-anchor filtering runs on every candidate in both
-/// its written and canonical forms, and an enumeration failure yields no folders rather than
-/// refusing launch.
 fn skill_read_dirs(
     login_env: &BTreeMap<String, String>,
     skill_home: Option<&Path>,
@@ -233,12 +197,6 @@ fn skill_read_dirs(
     dirs.into_iter().collect()
 }
 
-/// Lexical parent folders of the symlink hops leading to `skill`:
-/// - For a skill directly in `skill_home`, if `<skill_home>/<name>` is a symlink, the lexical
-///   parent of its target (relative targets resolved against `skill_home`, normalized lexically).
-/// - For a skill resolved from `skill_chain`, the lexical parent of `skill.path` (which host
-///   launches link `<skill_home>/<name>` to even before `skill_links::apply` runs), plus the
-///   lexical parent of `skill.path`'s own target if `skill.path` is itself a symlink.
 fn skill_hop_parents(
     skill: &crate::agents::skills::SkillDir,
     skill_home: Option<&Path>,
@@ -268,10 +226,7 @@ fn lexical_absolute(path: &Path) -> PathBuf {
 }
 
 struct ProtectedAnchors {
-    /// Drop any candidate that is or contains one of these (`anchor.starts_with(candidate)`).
     broad: Vec<PathBuf>,
-    /// Drop any candidate that is, contains, or lies inside one of these
-    /// (`anchor.starts_with(candidate) || candidate.starts_with(anchor)`).
     secret: Vec<PathBuf>,
 }
 
@@ -291,13 +246,6 @@ impl ProtectedAnchors {
     }
 }
 
-/// Anchors that guard computed skill read rules, each canonicalized through its deepest existing
-/// ancestor so a missing leaf still resolves through symlinked parents:
-/// - `broad`: login `$HOME`, `$HOME/.agents`, both the login-env and process RimZ homes, and the
-///   agents home; any candidate that is or contains one is dropped.
-/// - `secret`: `<rimz home>/accounts` for both RimZ homes, plus this login's credential home
-///   (`session::credential_home`) and default Antigravity home (`session::view_home`); any
-///   candidate that is, contains, or lies inside one is dropped.
 fn broad_parent_anchors(
     login_env: &BTreeMap<String, String>,
     skill_chain: Option<&crate::agents::skills::SkillChain>,
@@ -368,8 +316,6 @@ pub(super) fn apply_dirs(
     union_settings_array(object, "permissions", "allow", rules)
 }
 
-/// Union `command(<prefix>)` allow rules for the shared routine RimZ prefixes into the launch's
-/// one settings document.
 fn apply_routine_rimz(object: &mut Map<String, Value>) -> Result<(), String> {
     let allow = crate::agents::ROUTINE_RIMZ_PREFIXES
         .iter()
@@ -377,7 +323,6 @@ fn apply_routine_rimz(object: &mut Map<String, Value>) -> Result<(), String> {
     union_settings_array(object, "permissions", "allow", allow)
 }
 
-/// Union the allow rule for RimZ's plugin MCP server into the launch's one settings document.
 pub(super) fn allow_mcp_server(
     (cwd, artifact_dir): (&Path, &Path),
     extra_args: &mut Vec<String>,

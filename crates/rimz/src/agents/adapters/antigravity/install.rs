@@ -1,22 +1,3 @@
-//! Antigravity hook plugin and statusline installer.
-//!
-//! RimZ's hooks live in a plugin directory it owns, `~/.gemini/config/plugins/rimz/`,
-//! written as whole embedded files that agy discovers and enables by default
-//! (observed on agy 1.5.12). The hook file holds only events with a documented
-//! observer-neutral response; `PreToolUse` stays out because an empty or failed
-//! reply denies the tool (agy 1.5.14; a late reply is uncaptured). Earlier releases merged
-//! the same hook into the global `hooks.json`, which install and uninstall only
-//! strip: a hook name loaded from both files runs twice. agy rewrites
-//! `settings.json` and drops unknown `statusLine` keys, so the statusline is
-//! owned by its command and the displaced original lives in a RimZ-home record.
-//! Enablement lives in agy's `config.json`, which RimZ reads and never writes.
-//! The plugin also ships RimZ's MCP server (`mcp_config.json`), which agy names `rimz_tools`.
-//! RimZ passes its allow rule per launch in `--settings` while `allow-routine-rimz` is on, never
-//! saving permission rules in `settings.json`. Earlier releases saved `mcp(rimz_tools/*)` in
-//! `settings.json`'s `permissions.allow`, which install and uninstall strip while keeping the
-//! user's other rules and leaving a wrong-shaped `permissions` container alone; `outdated_files`
-//! reports `settings.json` while that leftover rule is still present.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -63,9 +44,6 @@ pub(super) static MANAGED_INTEGRATION: AntigravityManagedIntegration =
         paths: None,
     };
 
-/// The files the installer resolves from the process home. The plugin
-/// directory and agy's `config.json` sit beside the global hooks file, so
-/// the `RIMZ_ANTIGRAVITY_HOOKS` override moves all three.
 #[derive(Clone, Debug)]
 pub(super) struct Paths {
     pub(super) hooks: PathBuf,
@@ -94,8 +72,6 @@ impl AntigravityManagedIntegration {
         Self { paths: Some(paths) }
     }
 
-    /// The plugin and agy's `config.json` are one copy under `HOME` for every account. A standalone
-    /// account keeps its own `settings.json`, and so its own displaced statusline.
     fn paths(&self, login_env: &BTreeMap<String, String>) -> Result<Paths> {
         #[cfg(test)]
         if let Some(paths) = &self.paths {
@@ -246,7 +222,6 @@ impl ManagedIntegration for AntigravityManagedIntegration {
     }
 }
 
-/// Why agy's `config.json` at `config` keeps the RimZ plugin off, if it does.
 fn disabled_reason(config: &Path) -> Option<String> {
     super::budget::disabled_plugin_names(config)
         .contains(PLUGIN_NAME)
@@ -258,8 +233,6 @@ fn disabled_reason(config: &Path) -> Option<String> {
         })
 }
 
-/// The RimZ plugin dir the launched agy reads, resolved from the launch env by the
-/// installer's rule, refused unless it holds RimZ's manifest and agy keeps it enabled.
 pub(super) fn launch_plugin_dir(
     env: &BTreeMap<String, String>,
 ) -> std::result::Result<PathBuf, crate::agents::AgentFileRefusal> {
@@ -293,7 +266,6 @@ fn manifest_is_owned(bytes: &[u8]) -> bool {
     })
 }
 
-/// Whether `dir` holds a manifest RimZ wrote.
 fn manifest_owned(dir: &Path) -> bool {
     std::fs::read(dir.join(MANIFEST)).is_ok_and(|bytes| manifest_is_owned(&bytes))
 }
@@ -315,8 +287,6 @@ fn hooks_path_in(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     )
 }
 
-/// The login's `settings.json`: a standalone account's own, else the override or `HOME`'s, each
-/// read from the login env.
 pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some((account, _)) = super::session::mounted_view(login_env) {
         return Ok(account.join("settings.json"));
@@ -369,24 +339,15 @@ fn parse_plugin_mcp_server(bytes: &[u8], exclusive: bool) -> Option<Map<String, 
     is_rimz_entry.then_some(server)
 }
 
-/// Whether `bytes` is a RimZ-owned `mcp_config.json` with no sibling servers or extra root keys,
-/// used by manifest-less ownership checks so user servers are never overwritten or removed. Extra
-/// keys inside `tools` (including disable switches) stay owned.
 fn is_owned_plugin_mcp(bytes: &[u8]) -> bool {
     parse_plugin_mcp_server(bytes, true).is_some()
 }
 
-/// Whether `bytes` defines an enabled RimZ `mcpServers.tools` entry (`rimz mcp serve
-/// --launch-env`), tolerating extra keys and version skew behind an owned manifest.
 fn plugin_mcp_installed(bytes: &[u8]) -> bool {
     parse_plugin_mcp_server(bytes, false)
         .is_some_and(|server| !super::budget::entry_disabled(&server))
 }
 
-/// The plugin's files, the manifest last so agy never discovers a manifest whose
-/// hooks and server are not yet on disk. The server entry is the same for every
-/// session of the account: `--launch-env` takes each launch's selection from its
-/// env, and a session RimZ did not launch gets a server that exits at once.
 fn plugin_files() -> [(&'static str, Vec<u8>); 3] {
     let mut hooks = Map::new();
     hooks.insert(PLUGIN_NAME.to_owned(), Value::Object(rimz_hook()));
@@ -432,13 +393,6 @@ fn rimz_hook() -> Map<String, Value> {
     rimz
 }
 
-/// Refuses a plugin path RimZ does not own: a file, a symlink, a plugin file
-/// that is not a regular file, a manifest another author wrote, or a
-/// manifest-less directory holding anything but the files the installer writes
-/// before the manifest, its hook file holding RimZ's handlers and its server
-/// file holding only RimZ's `mcpServers.tools` entry (no sibling servers or
-/// extra root keys). An absent or empty directory, or one an install left
-/// before its manifest, is RimZ's to fill.
 fn check_plugin(dir: &Path) -> Result<()> {
     let io_err = |source| AgentErr::InstallIo {
         agent: AGENT,
@@ -504,10 +458,6 @@ fn owned_plugin_present(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok() && check_plugin(dir).is_ok()
 }
 
-/// Structural presence check for launch preflight and status: the owned plugin directory holds
-/// RimZ's manifest, a strict-JSON `hooks.json` with at least one RimZ-owned handler inside an
-/// enabled hook object for every catalog event, and an enabled RimZ `mcpServers.tools` entry in
-/// `mcp_config.json`, tolerating version skew while `outdated_files` stays byte-strict.
 fn plugin_installed(dir: &Path) -> bool {
     owned_plugin_present(dir)
         && regular_file_bytes(&dir.join(MANIFEST)).is_some_and(|bytes| manifest_is_owned(&bytes))
@@ -550,8 +500,6 @@ fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
     files
 }
 
-/// The plugin is published last: a failed record or settings pair leaves any
-/// legacy global handlers as the one hook set, never beside the plugin.
 fn install(paths: &Paths) -> Result<HookInstallReport> {
     let plugin = paths.plugin();
     check_plugin(&plugin)?;
@@ -648,9 +596,6 @@ fn preview(paths: &Paths) -> Result<HookInstallPreview> {
     })
 }
 
-/// A plugin path RimZ does not own stays; the global file's owned handlers and
-/// the owned statusline are still removed. A standalone account's uninstall leaves the plugin and
-/// the global file, which every account of this `HOME` runs on.
 fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
     let plugin = paths.plugin();
     let mut files = Vec::new();
@@ -698,8 +643,6 @@ fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
     })
 }
 
-/// What install does to `settings.json`: the bytes to write when the
-/// candidate differs from the file, and what it does to the record.
 struct Settings {
     original: Option<Vec<u8>>,
     write: Option<String>,
@@ -730,9 +673,6 @@ impl Settings {
     }
 }
 
-/// Removes the leftover saved `permissions.allow` rule for the plugin server's tools, keeping
-/// every other rule and dropping a container only that rule held. A `permissions` or `allow`
-/// value that is not a container is the user's and stays as it is.
 fn strip_allow_rule(root: &mut Map<String, Value>) -> bool {
     let rule = Value::from(super::mcp_allow_rule());
     let Some(Value::Object(permissions)) = root.get_mut("permissions") else {
@@ -761,7 +701,6 @@ fn installed_event_names() -> Vec<String> {
         .collect()
 }
 
-/// The global hooks file with RimZ's handlers removed, when it holds any.
 fn stripped_global(path: &Path) -> Result<Option<Map<String, Value>>> {
     let mut root = settings_json::read_json_object(AGENT, path)?;
     Ok(strip_owned_hooks(&mut root).then_some(root))
@@ -811,9 +750,6 @@ fn plugin_hooks_installed(path: &Path) -> bool {
         .all(|hook| event_has_owned_handler(&root, hook.config_event))
 }
 
-/// Removes RimZ-owned handlers, and each entry, event, or hook they leave
-/// empty; a container the user left empty stays. Returns whether any handler
-/// was removed.
 fn strip_owned_hooks(root: &mut Map<String, Value>) -> bool {
     let mut removed = false;
     root.retain(|_, hook| {

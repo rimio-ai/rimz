@@ -1,5 +1,3 @@
-//! Tolerant projection of Antigravity CLI's custom-statusline JSON.
-
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
@@ -10,9 +8,6 @@ use crate::agents::context::{
 use crate::agents::hook_types::ProviderRest;
 use crate::agents::payload::non_empty_trimmed;
 
-/// Fault-tolerant borrowed view of Antigravity's statusline JSON object. Borrowing
-/// the map lets any mistyped or `null` optional field drop alone at zero copy while
-/// keeping `task_count`, `tool_confirmation_pending`, `quota`, and `subagents` raw.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StatuslinePayload<'a>(&'a Map<String, Value>);
 
@@ -30,8 +25,6 @@ enum Qualifier {
     Thinking,
 }
 
-/// A selector label split from its recognized trailing qualifier (`Gemini 4 Neon (High)`).
-/// A model variant (`Orchestrator (Neon)`) is no qualifier.
 fn split_qualifier(label: &str) -> Option<(&str, Qualifier)> {
     let without_close = label.trim().strip_suffix(')')?;
     let open = without_close.rfind('(')?;
@@ -125,8 +118,6 @@ impl<'a> StatuslinePayload<'a> {
         .then_some(crate::agents::PermissionMode::Auto)
     }
 
-    /// agy reads `idle` with no background task (`task_count` absent, `null`, or `0`)
-    /// and no pending tool confirmation (`tool_confirmation_pending` absent, `null`, or `false`).
     pub(super) fn at_rest(self) -> bool {
         let no_tasks = match self.0.get("task_count") {
             None | Some(Value::Null) => true,
@@ -142,9 +133,6 @@ impl<'a> StatuslinePayload<'a> {
             && no_confirmation
     }
 
-    /// Whether the payload lists any native subagent whose status is anything
-    /// other than `completed` (an unknown status, missing status, or non-array
-    /// value counts as live).
     fn has_live_subagent(self) -> bool {
         match self.0.get("subagents") {
             None | Some(Value::Null) => false,
@@ -158,9 +146,6 @@ impl<'a> StatuslinePayload<'a> {
         }
     }
 
-    /// What this statusline payload establishes about its conversation resting:
-    /// `None` unless [`Self::at_rest`] holds; `Complete` when no native subagent
-    /// is live either, and `Foreground` while any native subagent may still run.
     pub(super) fn provider_rest(self) -> Option<ProviderRest> {
         if !self.at_rest() {
             return None;
@@ -182,8 +167,6 @@ impl<'a> StatuslinePayload<'a> {
             .and_then(|m| str_field(m, "id"))
             .filter(|id| !id.trim().is_empty())
             .map(ToOwned::to_owned);
-        // agy sends the selector label as `model.id`; its qualifier is the effort, and stands in
-        // for the display name's when that carries none.
         let id_split = model_id.as_deref().and_then(split_qualifier);
         let (label_effort, thinking_enabled) = match display_split.or(id_split).map(|(_, q)| q) {
             Some(Qualifier::Effort(level)) => (Some(level.to_owned()), None),

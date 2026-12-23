@@ -1,24 +1,3 @@
-//! Antigravity spend and response timing from each conversation's `transcript_full.jsonl`.
-//!
-//! Every model response is one `MODEL` / `PLANNER_RESPONSE` row carrying
-//! `input_tokens` (cache reads excluded), `cache_read_tokens` and `output_tokens`
-//! (thinking included). Compaction `SYSTEM` / `CHECKPOINT` rows carry tokens too
-//! but name no model, so each counts under the latest model a response row named
-//! before it (carried in the cursor across resumed parses) and is priced without
-//! timing; a checkpoint before any named response stays model-less at $0.
-//! `transcript.jsonl` repeats the same rows, so it is never a source. Rows are
-//! priced at list price by exact lookup only: a subscription's quota is
-//! work-metered, so the dollars are an estimate, and a related model's rates are
-//! never borrowed.
-//!
-//! A `MODEL` / `PLANNER_RESPONSE` row followed immediately by a `MODEL` /
-//! `GENERIC` row (any status) is timed from the whole-second gap between their
-//! `created_at` timestamps through the shared `response_timing` filter. A
-//! response followed by anything else or nothing (plain-text turn endings
-//! included) stays untimed. When a parse ends on a model row, the row is emitted
-//! untimed at once and the cursor records its byte start so the next resumed
-//! parse can re-emit it timed once a `GENERIC` follower lands.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -46,17 +25,6 @@ pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
     )
 }
 
-/// The card's live cost, spend fold, and transcript model fallback: the conversation's
-/// cumulative list-price total and token counters, folded from the bytes written since the
-/// last refresh, plus the base model and effort of the last `MODEL` / `PLANNER_RESPONSE`
-/// row carrying a non-empty model parsed in this pass. The patch sets cost and `spend_fold`
-/// and leaves current-window tokens and settle to the statusline;
-/// `AgentContextRecord::apply_local_refresh` derives `session_usage` from the stored fold.
-/// The patch declares `model_yields_to_rich`, so once a statusline push lands on the
-/// sidecar it owns the model. A transcript with no new bytes and no unpriced rows costs one
-/// stat and loads no price book, while `ctx` names this path as the prior one; a fold
-/// holding unpriced rows replays from byte zero once the price book fingerprint changes,
-/// keeping the stored model fields untouched when the file itself has no new bytes.
 pub(super) fn refresh(
     path: &Path,
     ctx: &LocalContextRefreshCtx<'_>,
@@ -93,11 +61,6 @@ pub(super) fn refresh(
         book_fingerprint.as_deref(),
     );
     fold.cursor = parsed.spend.cursor;
-    // Any non-resumed fold from byte zero (a transcript cut shorter or a reprice replay)
-    // carries the prior totals as its floor wherever the fresh totals are lower. Neither the
-    // card figure nor session token counters drop (a rate cut landing in the same rebuild, or
-    // totals carried from an earlier cut, can leave the healed total above a cold full read),
-    // and rows written afterward add to the floored totals once.
     if let Some(prior) = prior_fold.filter(|_| !resumed) {
         fold.total_usd = fold.total_usd.max(prior.total_usd);
         fold.input = fold.input.max(prior.input);
@@ -105,8 +68,6 @@ pub(super) fn refresh(
         fold.cache_write = fold.cache_write.max(prior.cache_write);
         fold.cache_read = fold.cache_read.max(prior.cache_read);
     }
-    // An unchanged-file reprice replays from byte zero only to update cost and
-    // `spend_fold`, so it leaves the stored model fields untouched.
     let (model_id, model_display_name, effort) =
         match parsed.observed_model.as_deref().filter(|_| !stat_unchanged) {
             Some(raw) => {
@@ -145,7 +106,6 @@ pub(super) fn refresh(
 struct AntigravitySpendState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_start: Option<u64>,
-    /// The latest model a response row named, which a model-less checkpoint counts under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_model: Option<String>,
 }
@@ -240,9 +200,6 @@ fn follower_end_secs(line: &str) -> Option<u64> {
 
 struct ParsedTranscript {
     spend: SpendParse,
-    /// Raw model slug of the last `MODEL` / `PLANNER_RESPONSE` row carrying a
-    /// non-empty model parsed in this pass (at or after `from`), never carried
-    /// in cursor state.
     observed_model: Option<String>,
 }
 
@@ -277,7 +234,6 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
     if next <= from {
         return ParsedTranscript::without_model(SpendParse::stalled(resume));
     }
-    // Every transcript has the same file name; the conversation is its directory.
     let Some(conversation) = path
         .ancestors()
         .nth(3)
@@ -315,8 +271,6 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
         let line = String::from_utf8_lossy(raw_line);
 
         if line_start < from {
-            // Re-seed pending only from the exact trailing model row the prior parse ended on;
-            // a rewritten prefix whose line bounds or row kind changed is ignored.
             if carried_start == Some(line_start)
                 && (line_end == from || content_end == from)
                 && let Some(row) = parse_token_row(&line)
