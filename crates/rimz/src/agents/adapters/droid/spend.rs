@@ -16,7 +16,7 @@ use crate::agents::{AgentCost, AgentSessionUsage};
 use super::{config, transcript};
 
 pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
-    let snapshot = match transcript::settings_snapshot(path, None) {
+    let snapshot = match transcript::settings_snapshot(path) {
         Ok(Some(snapshot)) => snapshot,
         read => {
             return SpendParse {

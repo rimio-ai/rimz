@@ -191,14 +191,7 @@ pub(super) fn parse_assistant_suffix(lines: &str) -> Vec<String> {
 }
 
 pub(super) fn supported_file(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
-    let mut first = String::new();
-    if BufReader::new(file).read_line(&mut first).is_err() {
-        return false;
-    }
-    supported_lines(&first)
+    session_header(path).is_some()
 }
 
 pub(super) fn last_assistant_message(path: &Path) -> Option<String> {
@@ -225,12 +218,12 @@ pub(super) fn identity(path: &Path) -> (Option<String>, Option<String>) {
         return (None, None);
     }
     let settings = settings_path(path)
-        .and_then(|path| read_settings(&path))
+        .and_then(|path| try_read_settings(&path).ok().flatten())
         .unwrap_or_default();
-    let (tail_model, tail_effort) = latest_assistant_identity(&transcript);
+    let tail = tail_projection(&transcript);
     (
-        non_empty_owned(settings.model).or(tail_model),
-        non_empty_owned(settings.reasoning_effort).or(tail_effort),
+        settings.model.or(tail.model),
+        settings.reasoning_effort.or(tail.effort),
     )
 }
 
@@ -242,7 +235,7 @@ pub(super) fn telemetry(
     prior_stat: Option<&TranscriptStat>,
 ) -> Option<TelemetryRefresh> {
     let transcript = transcript_path(path)?;
-    let mut refresh = settings_snapshot(path, None).ok().flatten()?;
+    let mut refresh = settings_snapshot(path).ok().flatten()?;
     if !refresh.transcript_header_valid {
         return None;
     }
@@ -267,10 +260,7 @@ pub(super) fn telemetry(
 /// Typed settings read used by the spend-parser seam after the caller has
 /// selected a session snapshot. The sibling header is optional for exact
 /// built-in pricing; custom identity still requires its validated cwd.
-pub(super) fn settings_snapshot(
-    path: &Path,
-    prior_stat: Option<&TranscriptStat>,
-) -> std::io::Result<Option<TelemetryRefresh>> {
+pub(super) fn settings_snapshot(path: &Path) -> std::io::Result<Option<TelemetryRefresh>> {
     let Some(settings_path) = settings_path(path) else {
         return Ok(None);
     };
@@ -283,9 +273,6 @@ pub(super) fn settings_snapshot(
     let Some(stat) = TranscriptStat::from_path(&settings_path) else {
         return Ok(None);
     };
-    if prior_stat == Some(&stat) {
-        return Ok(None);
-    }
     let Some(settings) = try_read_settings(&settings_path)? else {
         return Ok(None);
     };
@@ -319,8 +306,8 @@ pub(super) fn settings_snapshot(
         transcript_header_valid,
         stat,
         telemetry: SessionTelemetry {
-            model: non_empty_owned(settings.model),
-            reasoning_effort: non_empty_owned(settings.reasoning_effort),
+            model: settings.model,
+            reasoning_effort: settings.reasoning_effort,
             session_usage: token_usage,
             current_call,
             last_call_observed_at: None,
@@ -344,7 +331,8 @@ fn session_header(transcript: &Path) -> Option<SessionHeader> {
     {
         return None;
     }
-    let cwd = non_empty_owned(record.cwd)
+    let cwd = record
+        .cwd
         .map(PathBuf::from)
         .filter(|cwd| cwd.is_absolute());
     Some(SessionHeader { cwd })
@@ -413,11 +401,6 @@ fn tail_projection(path: &Path) -> TailProjection {
     projection
 }
 
-fn latest_assistant_identity(path: &Path) -> (Option<String>, Option<String>) {
-    let projection = tail_projection(path);
-    (projection.model, projection.effort)
-}
-
 fn normalize_record(record: &Record) -> Option<TranscriptMessage> {
     let role = visible_role(record)?;
     let visible = visible_text(record)?;
@@ -481,10 +464,6 @@ fn transcript_path(path: &Path) -> Option<PathBuf> {
         return (!stem.is_empty()).then(|| path.with_file_name(format!("{stem}.jsonl")));
     }
     Some(path.to_path_buf())
-}
-
-fn read_settings(path: &Path) -> Option<Settings> {
-    try_read_settings(path).ok().flatten()
 }
 
 fn try_read_settings(path: &Path) -> std::io::Result<Option<Settings>> {
