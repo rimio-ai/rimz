@@ -417,7 +417,7 @@ The version probe gets empty stdin. Its first non-empty stdout line, trimmed, is
 
 Under a valid manifest, each declared probe gets its own row: `<name> probe` in `AGENT`, `executable`, `not executable`, or `missing` in `STATUS`, and the probe command in `DETAIL`. A missing or non-executable probe counts as a warning.
 
-An invalid bundle under `agents.d` is skipped: `rimz start` warns, records every manifest error, and names `rimz agents register --check`, while the room still opens. The broken kind is absent and cannot launch. `rimz hooks feed --source <kind>` for it exits 0 with no output and reads nothing from stdin, so the agent's hooks keep working while you fix the manifest.
+An invalid bundle under `agents.d` is skipped: `rimz start` warns, records every manifest error, and names `rimz agents register --check`, while the room still opens. For a non-built-in kind, the broken kind is absent and cannot launch, and `rimz hooks feed --source <kind>` exits 0 with no output and reads nothing from stdin so the agent's hooks keep working while you fix the manifest. If an invalid bundle directory uses a built-in kind, alias, or launch variant, the built-in still resolves and launches as usual, and built-in kinds and aliases still handle `rimz hooks feed` as usual.
 
 ## Protocol version
 
