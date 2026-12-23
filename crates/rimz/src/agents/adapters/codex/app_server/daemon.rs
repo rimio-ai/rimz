@@ -124,7 +124,7 @@ impl std::fmt::Display for UpdaterSkew {
     }
 }
 
-pub fn readiness(
+pub(in super::super) fn readiness(
     enabled: bool,
     login_env: &BTreeMap<String, String>,
 ) -> crate::agents::runtime_control::RuntimeControlReadiness {
@@ -151,7 +151,7 @@ pub fn readiness(
 /// This is diagnostic only. A healthy but skewed daemon keeps serving until
 /// its next successful update pass or a user-scheduled provider bootstrap;
 /// RimZ does not choose the disruptive timing this warning exists to explain.
-pub fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<String> {
+pub(in super::super) fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<String> {
     let home = CodexAdapter.config_home(login_env)?;
     updater_skew_under(&home).map(|skew| skew.to_string())
 }
@@ -161,7 +161,7 @@ pub fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<String> {
 /// record or one whose process is confirmed dead is clear unless a pending
 /// restore handoff is present; an unreadable or malformed PID record fails
 /// closed as unknown without opening a socket.
-pub fn writes_history(login_env: &BTreeMap<String, String>) -> DaemonSessions {
+pub(in super::super) fn writes_history(login_env: &BTreeMap<String, String>) -> DaemonSessions {
     CodexAdapter
         .config_home(login_env)
         .map_or(DaemonSessions::Clear, |home| {
@@ -310,7 +310,7 @@ fn release_path(executable: &Path) -> &Path {
 }
 
 /// Ensure the enabled per-user daemon once the managed binary resolves.
-pub fn ensure(enabled: bool, login_env: &BTreeMap<String, String>) {
+pub(in super::super) fn ensure(enabled: bool, login_env: &BTreeMap<String, String>) {
     if !enabled {
         return;
     }
@@ -331,7 +331,10 @@ pub fn ensure(enabled: bool, login_env: &BTreeMap<String, String>) {
 /// Apply one synchronous start/stop transition, retrying once after a fully
 /// verified stale-updater recovery or, for start, after a provider teardown
 /// settle delay.
-pub fn reconcile(enabled: bool, login_env: &BTreeMap<String, String>) -> Result<(), ControlError> {
+pub(in super::super) fn reconcile(
+    enabled: bool,
+    login_env: &BTreeMap<String, String>,
+) -> Result<(), ControlError> {
     let Some(home) = CodexAdapter.config_home(login_env) else {
         return Ok(());
     };
@@ -382,7 +385,7 @@ fn failed_command_retry(enabled: bool, recovered_stale: bool) -> FailedCommandRe
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum ControlError {
+pub(in super::super) enum ControlError {
     #[error("could not {action} Codex remote control: {source}")]
     Command {
         action: &'static str,

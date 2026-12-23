@@ -67,8 +67,8 @@ use self::payloads::CodexHook;
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::parse_messages;
 use self::transcript::{
-    configured_identity, infer_turn_death_from_spent_window, payload_reasoning_effort,
-    refine_turn_death_from_frame, session_lineage, turn_death_needs_pane_confirmation,
+    configured_identity, infer_turn_death_from_spent_window, refine_turn_death_from_frame,
+    session_lineage, turn_death_needs_pane_confirmation,
 };
 use super::AskKind;
 use super::context::AgentContext;
@@ -2148,7 +2148,11 @@ fn build_codex_observation(
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
         .or(transcript.model);
-    let mut effort = payload_reasoning_effort(payload).or(transcript.effort);
+    let mut effort = optional_payload_string(
+        payload,
+        &["model_reasoning_effort", "reasoning_effort", "effort"],
+    )
+    .or(transcript.effort);
     if is_subagent && (model.is_none() || effort.is_none()) {
         let (configured_model, configured_effort) = configured_identity(login_env);
         model = model.or(configured_model);

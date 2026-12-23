@@ -30,7 +30,7 @@ const CODEX_BIN_ENV: &str = "RIMZ_CODEX_BIN";
 pub(in crate::agents::adapters::codex) const MAX_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AppServerErr {
+pub(in crate::agents::adapters::codex) enum AppServerErr {
     #[error("spawning codex app-server: {0}")]
     Spawn(#[source] std::io::Error),
     #[error("codex app-server io: {0}")]
@@ -108,7 +108,7 @@ impl ServedBy {
 /// One JSON-RPC round-trip surface. The production impl spawns `codex
 /// app-server`; tests feed canned responses so the mapping is exercised without
 /// a process.
-pub(crate) trait JsonRpcTransport {
+pub(in crate::agents::adapters::codex) trait JsonRpcTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AppServerErr>;
     fn notify_frame(&mut self, frame: &Value) -> Result<(), AppServerErr>;
 }
@@ -133,7 +133,7 @@ pub(in crate::agents::adapters::codex) fn initialize(
 /// name (which `Command` resolves against `PATH` at spawn). Shared with the
 /// broker ([`crate::agents::adapters::codex::broker`]) and the `login status`
 /// probe so all three resolve the same binary.
-pub(crate) fn codex_bin() -> PathBuf {
+pub(in crate::agents::adapters::codex) fn codex_bin() -> PathBuf {
     #[cfg(test)]
     if crate::proc::replay::is_active() {
         return PathBuf::from("codex");
@@ -148,9 +148,9 @@ fn codex_bin_from(configured: Option<OsString>) -> PathBuf {
     }
 }
 
-/// The binary [`codex_bin`] resolves, when it names an executable file. `None`
+/// The binary `codex_bin` resolves, when it names an executable file. `None`
 /// is "codex is not installed": the room opens no broker pane.
-pub(crate) fn installed_codex_bin() -> Option<PathBuf> {
+pub(in crate::agents) fn installed_codex_bin() -> Option<PathBuf> {
     installed_codex_bin_from(crate::utils::env::var_os(CODEX_BIN_ENV))
 }
 
@@ -194,7 +194,10 @@ fn spawn_frame_reader<R: BufRead + Send + 'static>(reader: R) -> Receiver<Value>
 }
 
 /// Write one newline-framed JSON-RPC frame and flush.
-pub(crate) fn write_frame(writer: &mut dyn Write, frame: &Value) -> Result<(), AppServerErr> {
+pub(in crate::agents::adapters::codex) fn write_frame(
+    writer: &mut dyn Write,
+    frame: &Value,
+) -> Result<(), AppServerErr> {
     let mut bytes =
         serde_json::to_vec(frame).map_err(|err| AppServerErr::Protocol(err.to_string()))?;
     bytes.push(b'\n');
@@ -325,7 +328,7 @@ impl Write for FramedWriter {
 /// sources: a spawned `codex` child (cold-spawn) and a [`UnixStream`] to the
 /// per-session broker ([`crate::agents::adapters::codex::broker`]). Only the
 /// child case owns a process to reap.
-pub(crate) struct FramedTransport {
+pub(in crate::agents::adapters::codex) struct FramedTransport {
     writer: FramedWriter,
     rx: Receiver<Value>,
     next_id: i64,
@@ -489,7 +492,7 @@ impl JsonRpcTransport for FramedTransport {
 
 /// WebSocket-framed JSON-RPC over the per-user Codex daemon's unix-domain
 /// control socket.
-pub(crate) struct WsTransport {
+pub(in crate::agents::adapters::codex) struct WsTransport {
     ws: WebSocket<UnixStream>,
     next_id: i64,
     deadline: Instant,

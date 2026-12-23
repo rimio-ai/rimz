@@ -503,13 +503,6 @@ pub(super) fn transcript_enrichment(
     (tokens, model_id)
 }
 
-pub(super) fn payload_reasoning_effort(payload: &Value) -> Option<String> {
-    optional_payload_string(
-        payload,
-        &["model_reasoning_effort", "reasoning_effort", "effort"],
-    )
-}
-
 pub(super) fn configured_identity(
     login_env: &BTreeMap<String, String>,
 ) -> (Option<String>, Option<String>) {
