@@ -249,7 +249,7 @@ impl PluginManifest {
             }
         }
         let plugin_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let setup_doc = resolve_path(plugin_dir, &self.setup_doc);
+        let setup_doc = plugin_dir.join(&self.setup_doc);
         if !setup_doc.is_file() {
             return Err(format!(
                 "setup-doc `{}` does not exist; add the hook wiring guide or fix the path",
@@ -273,14 +273,6 @@ pub fn valid_kind(kind: &str) -> bool {
             .as_bytes()
             .last()
             .is_some_and(u8::is_ascii_alphanumeric)
-}
-
-pub(super) fn resolve_path(plugin_dir: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        plugin_dir.join(path)
-    }
 }
 
 fn unique(label: &str, values: &[String]) -> Result<(), String> {

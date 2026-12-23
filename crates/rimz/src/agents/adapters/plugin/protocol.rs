@@ -8,7 +8,7 @@ use crate::transcript::AskQuestion;
 
 use super::manifest::PROTOCOL_VERSION;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum EnvelopeParseError {
     InvalidJson(String),
     UnsupportedProtocol {
@@ -65,7 +65,7 @@ pub(super) const CANONICAL_EVENTS: &[&str] = &[
     "context",
 ];
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(super) struct Envelope {
     pub protocol: u32,
     pub session_id: Option<String>,
@@ -87,7 +87,7 @@ pub(super) struct Envelope {
     pub event: CanonicalEvent,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "hook_event_name", rename_all = "snake_case")]
 pub(super) enum CanonicalEvent {
     SessionStart,
@@ -305,7 +305,6 @@ impl CanonicalEvent {
     }
 }
 
-#[derive(Clone, Debug)]
 pub(super) struct NormalizedCanonicalEvent {
     pub class: AgentHookClass,
     pub ask_kind: Option<AskKind>,

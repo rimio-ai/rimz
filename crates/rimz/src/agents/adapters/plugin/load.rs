@@ -1,13 +1,13 @@
 //! Machine-tier plugin discovery and one-shot registry loading.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use tracing::warn;
 
-use super::manifest::{PluginManifest, resolve_path};
+use super::manifest::PluginManifest;
 use super::probes::resolve_executable;
 use super::{PluginAdapter, build_adapter};
 use crate::agents::AgentDefinition;
@@ -15,7 +15,7 @@ use crate::agents::AgentDefinition;
 static PLUGINS: LazyLock<Mutex<HashMap<PathBuf, &'static LoadedPlugins>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PluginLoadError {
     pub path: PathBuf,
     pub kind_hint: Option<String>,
@@ -28,7 +28,6 @@ impl std::fmt::Display for PluginLoadError {
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct PluginDiagnostic {
     pub kind: String,
     pub path: PathBuf,
@@ -38,7 +37,6 @@ pub struct PluginDiagnostic {
     pub probes: Vec<ProbeDiagnostic>,
 }
 
-#[derive(Clone, Debug)]
 pub struct ProbeDiagnostic {
     pub name: &'static str,
     pub command: String,
@@ -92,7 +90,6 @@ pub fn load_from_root(root: &Path) -> LoadedPlugins {
     let mut plugin_adapters = Vec::new();
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut kinds = HashSet::new();
     for path in manifest_paths {
         let kind_hint = path
             .parent()
@@ -119,19 +116,6 @@ pub fn load_from_root(root: &Path) -> LoadedPlugins {
                 continue;
             }
         };
-        if !kinds.insert(manifest.kind.clone()) {
-            push_error(
-                &mut errors,
-                &mut diagnostics,
-                path,
-                Some(manifest.kind.clone()),
-                format!(
-                    "kind `{}` is declared by more than one plugin",
-                    manifest.kind
-                ),
-            );
-            continue;
-        }
         let plugin_dir = path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -219,7 +203,7 @@ fn valid_diagnostic(path: &Path, plugin_dir: &Path, manifest: &PluginManifest) -
         path: path.to_path_buf(),
         valid: true,
         error: None,
-        setup_doc: Some(resolve_path(plugin_dir, &manifest.setup_doc)),
+        setup_doc: Some(plugin_dir.join(&manifest.setup_doc)),
         probes,
     }
 }

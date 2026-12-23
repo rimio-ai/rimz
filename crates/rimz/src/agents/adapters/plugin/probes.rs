@@ -376,14 +376,10 @@ fn first_non_empty_line(output: Vec<u8>) -> Option<String> {
 
 pub(super) fn resolve_executable(plugin_dir: &Path, executable: &str) -> PathBuf {
     let path = Path::new(executable);
-    if path.is_absolute() || path.components().count() > 1 {
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            plugin_dir.join(path)
-        }
+    if path.components().count() > 1 {
+        plugin_dir.join(path)
     } else {
-        PathBuf::from(executable)
+        path.to_path_buf()
     }
 }
 

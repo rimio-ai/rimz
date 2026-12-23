@@ -17,14 +17,12 @@ use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 use crate::agents::lifecycle::PriorTurnIds;
 use crate::agents::{AgentStatus, LifecycleSignal, LifecycleState, TurnPhase, step};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeCheckStatus {
     Passed(String),
     Skipped(String),
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeCheckReport {
     pub name: &'static str,
     pub command: String,
@@ -33,7 +31,6 @@ pub struct ProbeCheckReport {
     pub status: ProbeCheckStatus,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayRow {
     pub line: usize,
     pub event: String,
@@ -43,7 +40,6 @@ pub struct ReplayRow {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayFinalState {
     pub agent_id: String,
     pub status: AgentStatus,
@@ -51,7 +47,6 @@ pub struct ReplayFinalState {
     pub compacting: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayCheckReport {
     pub path: PathBuf,
     pub rows: Vec<ReplayRow>,
@@ -59,7 +54,6 @@ pub struct ReplayCheckReport {
     pub rejected: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginCheckReport {
     pub kind: String,
     pub manifest_path: PathBuf,
@@ -139,7 +133,7 @@ pub fn check_from_root(
 
 fn check_probes(
     adapter: &PluginAdapter,
-    diagnostic: &super::PluginDiagnostic,
+    diagnostic: &super::load::PluginDiagnostic,
     spend_file: Option<&Path>,
 ) -> Vec<ProbeCheckReport> {
     adapter
