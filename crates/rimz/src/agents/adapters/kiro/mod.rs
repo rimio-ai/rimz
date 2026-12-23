@@ -33,7 +33,7 @@ use super::managed_source::ManagedSource;
 use super::{
     AgentLifecycleObservation, HookOutput, HookRouting, LocalContextRefresh,
     LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger, Result, SanitizedPrompt,
-    TranscriptMessage, TranscriptStat, optional_payload_string, sanitize_user_prompt,
+    TranscriptMessage, TranscriptStat, optional_payload_string,
 };
 use crate::ids::AgentSessionId;
 use serde_json::Value;
@@ -302,8 +302,8 @@ impl crate::agents::capabilities::HookCapability for KiroAdapter {
             .with_worktree_from_payload(payload);
         if event_name == "UserPromptSubmit" {
             let prompt = optional_payload_string(payload, &["prompt"]);
-            observation.task = sanitize_user_prompt(prompt.as_deref());
             observation.prompt = SanitizedPrompt::new(prompt.as_deref());
+            observation.task = observation.prompt.as_deref().map(ToOwned::to_owned);
         }
         if event_name == "Stop" {
             decoded.set_final_message(

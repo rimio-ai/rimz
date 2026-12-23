@@ -21,7 +21,7 @@ use crate::agents::local_session_cache::{
 use crate::agents::{
     AgentStatus, AgentTurnError, FieldPatch, LocalContextPatch, LocalSessionObservation,
     LocalSessionProjection, LocalSessionState, TranscriptMessage, TranscriptRole, TurnSettle,
-    TurnSettleOutcome, read_transcript_tail,
+    TurnSettleOutcome, non_empty_trimmed, read_transcript_tail,
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
@@ -301,7 +301,7 @@ impl FoldedSession {
             Payload::User {
                 content,
                 source: UserSource::User,
-            } => self.latest_prompt = normalized(content),
+            } => self.latest_prompt = content.as_deref().and_then(non_empty_trimmed),
             Payload::TurnStart { execution_id } => self.start_turn(execution_id),
             Payload::PendingInteraction {
                 interaction_type,
@@ -356,7 +356,7 @@ impl FoldedSession {
         ) {
             return;
         }
-        let Some(tool_call_id) = normalized(tool_call_id) else {
+        let Some(tool_call_id) = tool_call_id.as_deref().and_then(non_empty_trimmed) else {
             return;
         };
         let waiting = Waiting {
@@ -370,7 +370,7 @@ impl FoldedSession {
     }
 
     fn resolve_approval(&mut self, tool_call_id: Option<String>, consent_round: Option<u64>) {
-        let Some(tool_call_id) = normalized(tool_call_id) else {
+        let Some(tool_call_id) = tool_call_id.as_deref().and_then(non_empty_trimmed) else {
             return;
         };
         if self
@@ -404,7 +404,9 @@ impl FoldedSession {
         {
             return;
         }
-        let phase = if non_empty(tool_name.as_deref()) == Some("fs_write") {
+        let phase = if non_empty(tool_name.as_deref())
+            .is_some_and(|name| super::KIRO_DESCRIPTOR.tools.editing.contains(&name))
+        {
             TurnPhase::Acting
         } else {
             self.active_phase()
@@ -480,6 +482,39 @@ impl FoldedSession {
             self.waiting = None;
         }
     }
+
+    fn into_observation(
+        self,
+        session_id: impl Into<AgentSessionId>,
+        workspace: PathBuf,
+        transcript_path: PathBuf,
+        created_at: Timestamp,
+    ) -> LocalSessionObservation {
+        let usage = self.usage_summary();
+        let (status, phase) = self.turn.observation();
+        let (native_prompt_detail, waiting_since) = self.waiting.map_or((None, None), |waiting| {
+            (waiting.detail, Some(waiting.since))
+        });
+        LocalSessionObservation {
+            login: None,
+            kind: AgentKind::new_unchecked("kiro"),
+            session_id: session_id.into(),
+            workspace,
+            transcript_path,
+            created_at,
+            fresh_binding_at: Some(created_at),
+            first_event_at: self.first_event_at,
+            last_activity: self.last_activity,
+            projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
+                status,
+                phase,
+                latest_prompt: self.latest_prompt,
+                native_prompt_detail,
+                waiting_since,
+                usage,
+            })),
+        }
+    }
 }
 
 pub(super) fn workspace_bucket(workspace: &Path) -> Option<String> {
@@ -533,6 +568,9 @@ impl KiroDiscoverySnapshot {
         let scan = self.catalog.refresh(key.clone(), now, |topology| {
             let sessions_root = key.home.join("sessions");
             topology.record_exact(sessions_root.clone());
+            let canonical_root = regular_dir(&sessions_root)
+                .then(|| fs::canonicalize(&sessions_root).ok())
+                .flatten();
             let mut catalog = Vec::new();
             for workspace in &key.workspaces {
                 let Some(bucket_name) = workspace_bucket(workspace) else {
@@ -540,12 +578,9 @@ impl KiroDiscoverySnapshot {
                 };
                 let bucket = sessions_root.join(bucket_name);
                 topology.record_exact(bucket.clone());
-                if !regular_dir(&sessions_root)
-                    || !regular_dir(&bucket)
-                    || fs::canonicalize(&bucket)
-                        .ok()
-                        .and_then(|bucket| bucket.parent().map(Path::to_path_buf))
-                        != fs::canonicalize(&sessions_root).ok()
+                if !canonical_root
+                    .as_deref()
+                    .is_some_and(|root| regular_child_dir(root, &bucket))
                 {
                     continue;
                 }
@@ -660,18 +695,8 @@ pub(super) fn transcript_for_session_under(home: &Path, session_id: &str) -> Opt
         .collect::<Vec<_>>();
     buckets.sort_by_key(fs::DirEntry::file_name);
     for bucket in buckets {
-        let Ok(file_type) = bucket.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
         let bucket_path = bucket.path();
-        if fs::canonicalize(&bucket_path)
-            .ok()
-            .and_then(|bucket| bucket.parent().map(Path::to_path_buf))
-            != Some(canonical_root.clone())
-        {
+        if !regular_child_dir(&canonical_root, &bucket_path) {
             continue;
         }
         let candidate = bucket_path.join(session_id);
@@ -766,35 +791,35 @@ pub(super) fn messages(lines: &str) -> Vec<TranscriptMessage> {
             Payload::User {
                 content,
                 source: UserSource::User,
-            } => normalized(content).map(|text| TranscriptMessage {
-                role: TranscriptRole::User,
-                at: Some(at),
-                text,
-            }),
+            } => content
+                .as_deref()
+                .and_then(non_empty_trimmed)
+                .map(|text| TranscriptMessage {
+                    role: TranscriptRole::User,
+                    at: Some(at),
+                    text,
+                }),
             Payload::Assistant {
                 content,
                 operation_type,
-            } if operation_type.as_deref() == Some("Say") => {
-                normalized(content).map(|text| TranscriptMessage {
+            } if operation_type.as_deref() == Some("Say") => content
+                .as_deref()
+                .and_then(non_empty_trimmed)
+                .map(|text| TranscriptMessage {
                     role: TranscriptRole::Assistant,
                     at: Some(at),
                     text,
-                })
-            }
+                }),
             _ => None,
         })
         .collect()
 }
 
 pub(super) fn resumed_session_id(cmdline: &str) -> Option<AgentSessionId> {
-    let mut tokens = cmdline.split_whitespace().peekable();
+    let mut tokens = cmdline.split_whitespace();
     let program = tokens.next()?;
     let program = Path::new(program).file_name()?.to_str()?;
-    if program == "kiro-cli" {
-        if tokens.peek().copied() == Some("chat") {
-            tokens.next();
-        }
-    } else if program != "kiro-cli-chat" {
+    if !matches!(program, "kiro-cli" | "kiro-cli-chat") {
         return None;
     }
     while let Some(token) = tokens.next() {
@@ -813,65 +838,29 @@ pub(super) fn resumed_session_id(cmdline: &str) -> Option<AgentSessionId> {
 #[cfg(test)]
 pub(super) fn fixture_observation() -> LocalSessionObservation {
     let created_at = "2025-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
-    let folded = fold(
+    fold(
         include_str!("tests/fixtures/stock_ping/messages.jsonl"),
         created_at,
         Some("idle"),
-    );
-    let usage = folded.usage_summary();
-    let (status, phase) = folded.turn.observation();
-    let (native_prompt_detail, waiting_since) = folded.waiting.map_or((None, None), |waiting| {
-        (waiting.detail, Some(waiting.since))
-    });
-    LocalSessionObservation {
-        login: None,
-        kind: AgentKind::new_unchecked("kiro"),
-        session_id: AgentSessionId::from("sess_11111111-1111-4111-8111-111111111111"),
-        workspace: PathBuf::from("/workspace/project"),
-        transcript_path: PathBuf::from("/workspace/project/messages.jsonl"),
+    )
+    .into_observation(
+        "sess_11111111-1111-4111-8111-111111111111",
+        PathBuf::from("/workspace/project"),
+        PathBuf::from("/workspace/project/messages.jsonl"),
         created_at,
-        fresh_binding_at: Some(created_at),
-        first_event_at: folded.first_event_at,
-        last_activity: folded.last_activity,
-        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
-            status,
-            phase,
-            latest_prompt: folded.latest_prompt,
-            native_prompt_detail,
-            waiting_since,
-            usage,
-        })),
-    }
+    )
 }
 
 fn observation(session: ValidatedSession, workspace: &Path) -> Option<LocalSessionObservation> {
     let created_at = session.metadata.created_at.parse::<Timestamp>().ok()?;
     let lines = read_transcript_tail(&session.messages).unwrap_or_default();
     let folded = fold(&lines, created_at, session.metadata.status.as_deref());
-    let usage = folded.usage_summary();
-    let (status, phase) = folded.turn.observation();
-    let (native_prompt_detail, waiting_since) = folded.waiting.map_or((None, None), |waiting| {
-        (waiting.detail, Some(waiting.since))
-    });
-    Some(LocalSessionObservation {
-        login: None,
-        kind: AgentKind::new_unchecked("kiro"),
-        session_id: AgentSessionId::from(session.metadata.id),
-        workspace: workspace.to_path_buf(),
-        transcript_path: session.messages,
+    Some(folded.into_observation(
+        session.metadata.id,
+        workspace.to_path_buf(),
+        session.messages,
         created_at,
-        fresh_binding_at: Some(created_at),
-        first_event_at: folded.first_event_at,
-        last_activity: folded.last_activity,
-        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
-            status,
-            phase,
-            latest_prompt: folded.latest_prompt,
-            native_prompt_detail,
-            waiting_since,
-            usage,
-        })),
-    })
+    ))
 }
 
 fn validate_session(bucket: &Path, session: &Path, workspace: &Path) -> Option<ValidatedSession> {
@@ -887,14 +876,8 @@ fn validate_session(bucket: &Path, session: &Path, workspace: &Path) -> Option<V
 fn validate_unscoped_session(bucket: &Path, session: &Path) -> Option<ValidatedSession> {
     let id = session.file_name()?.to_str()?;
     valid_session_id(id).then_some(())?;
-    fs::symlink_metadata(session)
-        .ok()?
-        .file_type()
-        .is_dir()
-        .then_some(())?;
     let canonical_bucket = fs::canonicalize(bucket).ok()?;
-    let canonical_session = fs::canonicalize(session).ok()?;
-    (canonical_session.parent() == Some(canonical_bucket.as_path())).then_some(())?;
+    regular_child_dir(&canonical_bucket, session).then_some(())?;
     let metadata_path = session.join("session.json");
     let messages = session.join("messages.jsonl");
     (regular_file(&metadata_path) && regular_file(&messages)).then_some(())?;
@@ -916,6 +899,13 @@ fn regular_file(path: &Path) -> bool {
 
 fn regular_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+}
+
+fn regular_child_dir(canonical_parent: &Path, child: &Path) -> bool {
+    regular_dir(child)
+        && fs::canonicalize(child)
+            .ok()
+            .is_some_and(|canonical| canonical.parent() == Some(canonical_parent))
 }
 
 fn valid_session_id(id: &str) -> bool {
@@ -964,13 +954,6 @@ pub(super) fn fold_for_test(
         folded.context_pct,
         waiting_since,
     )
-}
-
-fn normalized(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
