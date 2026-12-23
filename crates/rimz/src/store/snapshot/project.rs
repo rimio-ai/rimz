@@ -622,9 +622,9 @@ impl ReducerState {
             );
             return;
         }
-        if let (Some(epoch), Some(row)) = (payload.epoch, self.map.get(&key))
-            && row.launch_id == payload.launch_id
-            && row.epoch > epoch
+        let epoch = payload.epoch.unwrap_or(0);
+        if let (Some(launch), Some(row)) = (&payload.launch_id, self.map.get(&key))
+            && (EventStamp { launch, epoch }).stale_on(row)
         {
             debug!(
                 target: "rimz::agent::binding",

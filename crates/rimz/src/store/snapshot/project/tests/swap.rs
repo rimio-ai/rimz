@@ -82,6 +82,37 @@ fn swapped(pane: Option<&str>) -> Vec<EventEnvelope> {
     events
 }
 
+fn attach(secs: i64, session: &str, epoch: Option<u32>, pane: &str) -> EventEnvelope {
+    let mut attach = EventEnvelope::agent_attached(
+        workspace(),
+        "session",
+        &AgentKind::new_unchecked("codex"),
+        AgentAttachPayload {
+            epoch,
+            login: None,
+            record: None,
+            tier: None,
+            middleware: None,
+            labels: Default::default(),
+            mode: None,
+            effective_isolation: None,
+            agent_id: AgentSessionId::from(session),
+            isolation: None,
+            launch_id: Some(AgentSessionId::from(LAUNCH)),
+            pane_id: PaneId::parse(pane).expect("pane id"),
+            pane_pid: None,
+            runtime_owner: RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                session,
+                9,
+                Some("start-9".into()),
+            ),
+        },
+    );
+    attach.timestamp = at(secs);
+    attach
+}
+
 /// What the replacement's wrapper writes, in the order
 /// `launch_and_supervise` writes it: the reservation's bind on `pane`, on a
 /// resume the attach of `session` at the new epoch, then `session`'s first
@@ -95,34 +126,7 @@ fn wrapper_writes(secs: i64, session: &str, resumed: bool, pane: &str) -> Vec<Ev
         Some(pane),
     )];
     if resumed {
-        let mut attach = EventEnvelope::agent_attached(
-            workspace(),
-            "session",
-            &AgentKind::new_unchecked("codex"),
-            AgentAttachPayload {
-                epoch: Some(1),
-                login: None,
-                record: None,
-                tier: None,
-                middleware: None,
-                labels: Default::default(),
-                mode: None,
-                effective_isolation: None,
-                agent_id: AgentSessionId::from(session),
-                isolation: None,
-                launch_id: Some(AgentSessionId::from(LAUNCH)),
-                pane_id: PaneId::parse(pane).expect("pane id"),
-                pane_pid: None,
-                runtime_owner: RuntimeOwner::new(
-                    RuntimeOwnerKind::Agent,
-                    session,
-                    9,
-                    Some("start-9".into()),
-                ),
-            },
-        );
-        attach.timestamp = at(secs + 1);
-        writes.push(attach);
+        writes.push(attach(secs + 1, session, Some(1), pane));
     }
     writes.push(hook(secs + 2, session, Some(1), "registered", Some(pane)));
     writes
@@ -192,6 +196,7 @@ fn a_resumed_swap_fences_the_old_process_off_the_shared_row() {
     let mut events = swapped_into("s1", true, "tmux:%2");
     events.push(hook(5, "s1", Some(0), "turn_started", Some("tmux:%1")));
     events.push(hook(6, "s1", Some(0), "ended", Some("tmux:%1")));
+    events.push(attach(6, "s1", None, "tmux:%1"));
 
     let agents = reduce_agent_states(&events);
 
