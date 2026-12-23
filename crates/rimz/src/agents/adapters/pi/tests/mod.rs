@@ -8,18 +8,12 @@ mod context;
 mod install;
 mod lifecycle;
 
-// Capability and coverage-table honesty is cross-checked against behavior for
-// every adapter in `agents::conformance`; this slice only pins what is
-// pi-specific behavior beyond those flags.
-
 fn decode(event: &str, payload: &Value) -> HookOutput {
     PiAdapter
         .decode_hook(event, payload, &BTreeMap::new())
         .expect("pi hook decodes")
 }
 
-/// The lifecycle observation the decode produced. Panics on enrichment-only
-/// events — use [`signal`] to assert that an event carries no observation.
 fn observe(event: &str, payload: &Value) -> AgentLifecycleObservation {
     decode(event, payload)
         .lifecycle()
@@ -35,8 +29,6 @@ fn signal(event: &str, payload: &Value) -> Option<LifecycleSignal> {
 
 #[test]
 fn pi_activity_filter_excludes_the_blocking_gate() {
-    // Completed-work events touch activity; the blocking `tool_call` gate is
-    // excluded so creating the ask never instantly un-blocks the row.
     for event in [
         "tool_execution_end",
         "agent_end",

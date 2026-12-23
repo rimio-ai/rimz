@@ -103,8 +103,6 @@ fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, Strin
             ));
             steps.push(AnswerStep::Key(NamedKey::Enter));
         } else {
-            // QuestionAnswer guarantees a non-empty answer with at most one
-            // pick on a single-select question; text was handled above.
             let [pick] = answer.picks() else {
                 unreachable!("non-empty single-select answer without text has exactly one pick");
             };

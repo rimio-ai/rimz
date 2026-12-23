@@ -1,41 +1,3 @@
-//! Pi hook adapter.
-//!
-//! Pi's integration surface is in-process TypeScript extensions, so the
-//! adapter ships one — [`extension.ts`](./extension.ts), embedded at compile
-//! time and installed whole-file under the login's `extensions/rimz.ts`. The
-//! extension forwards pi's lifecycle events to `rimz hooks feed --source pi`
-//! as fire-and-forget children, inverting the Claude/Codex child direction
-//! (pi runs RimZ, not the other way around); the wire it posts is the typed
-//! shape in [`payloads`], with the model, effort, fast reading, and context gauge
-//! (`context_pct` / `context_window` / `total_tokens`) and cumulative cost
-//! stamped on every envelope from the in-process extension — payload-first, so
-//! the sidebar's bar and dollar line stay current with the turn-end spend walk
-//! reconciling the final total. The extension also requests OpenAI priority
-//! serving for fast launches, gated by the session's current model, and registers
-//! RimZ's MCP server with the load modes this adapter computes into the launch env.
-//! Lifecycle maps per docs/internals/agents/adapter_pi.md: `session_start`
-//! registers, `before_agent_start` starts the turn with the prompt,
-//! `agent_end` captures its in-band verdict, `agent_settled` ends it once no
-//! automatic continuation remains,
-//! `tool_execution_end` is the mutating-tool heartbeat and questionnaire
-//! resolution boundary, and
-//! `session_before_compact`/`session_compact`/`session_shutdown` are the
-//! compaction and exit signals. Spend stays in [`spend`].
-//!
-//! Two wired events are asks. `tool_call`, pi's pre-tool gate, is awaited by
-//! pi; the `@juicesharp/rpiv-ask-user-question` extension draws the
-//! `ask_user_question` questionnaire in pi's pane, and RimZ records that one
-//! blocking tool as a native question and returns neutral so pi can open its
-//! UI. `ui_prompt_start` (Pi 0.84.4+) marks any other extension dialog opened
-//! inside a run as a generic question, and `ui_prompt_end` clears it by key.
-//! `tool_result`, also awaited, reads its reply for hook context (a supervised
-//! run's deadline rung, the smart-compaction reminder) for the extension to
-//! steer in.
-//! Managed extension instances also identify child Pi sessions through
-//! RimZ-owned process-lineage markers and feed lifecycle rows keyed by the
-//! child's own session id, so its model, effort, context, and usage envelopes
-//! enrich the nested row. Background tasks stay declared off.
-
 mod account;
 mod ask;
 mod payloads;
@@ -74,8 +36,6 @@ use super::{
     resolve_subagent_identity, sanitize_user_prompt,
 };
 
-/// Everything `const` about Pi, in one place. See [`AgentSpec`] for the
-/// spec-vs-trait split.
 static PI_DESCRIPTOR: AgentSpec = AgentSpec {
     tool_rules: crate::agents::skills::ToolRules::Unsupported,
     host_skills: crate::agents::skills::HostSkills::Unsupported,
@@ -87,15 +47,9 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         color: 29,
         color_rgb: (0x27, 0xa0, 0x77),
     },
-    // Pi sessions span whatever provider account the user wired, so no single
-    // brand prefix is honest — the tier renders bare.
     plan_label: PlanLabel::TitleCaseOnly,
     plan_capacities: None,
     expected_windows: &[],
-    // Pi's built-in tool set: `edit`/`write` edit files; the Unix `bash` and
-    // optional Windows `powershell` tools mutate without editing, so the
-    // reasoning phase survives them. The rpiv questionnaire extension
-    // contributes the one blocking ask tool.
     tools: ToolClassification {
         input_key: None,
         mutating: &["bash", "edit", "write", "powershell"],
@@ -118,15 +72,11 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         authoritative_account_spend: true,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,
         account_login_surface: true,
-        // The extension steers the `tool_result` reply's `context` in as a
-        // custom message, seen before the next model call.
         hook_context: Some(HookContextReply::TopLevel {
             event: "tool_result",
             key: "context",
         }),
         prompt_context: false,
-        // Pi itself runs tools unasked; the rpiv questionnaire extension owns
-        // a native blocking question UI on the same awaited `tool_call` gate.
         native_ask_ui: true,
         permission_before_auto_review: false,
         transcript_tail_context: false,
@@ -199,10 +149,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             code_mode: super::CodeModeSwitch::Supported {
                 tools: &["codemode"],
                 without_tools: &["--tools", "+codemode"],
-                // The installed extension replaces Pi's codemode with one in `only` mode.
                 env: Some(("RIMZ_PI_CODEMODE_ONLY", "1")),
-                // Settings `defaultTools`, MCP activation, and session restore can turn
-                // it on with nothing on argv; an exclusion holds against all three.
                 off_env: None,
                 off_exclude: Some((&["--exclude-tools", "-xt"], "codemode")),
             },
@@ -239,8 +186,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
     },
 };
 
-/// Everything the extension forwards to RimZ, in `pi.on(...)` registration
-/// order. Accumulation-only subscriptions such as `session_tree` stay private.
 const PI_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle( "session_start", r#"{"session_id":"sess-1"}"#).progress(),
     HookEventSpec::lifecycle( "before_agent_start", r#"{"session_id":"sess-1","prompt":"fix auth"}"#).progress(),
@@ -266,9 +211,6 @@ const PI_HOOKS: &[HookEventSpec] = &[
         .synchronous(),
 ];
 
-/// The RimZ pi extension, embedded at compile time and written whole-file on
-/// install. Carries [`super::managed_source::RIMZ_MANAGED_MARKER`] on its first
-/// line.
 const EXTENSION_SOURCE: &str = include_str!("extension.ts");
 
 const PI_MANAGED_SOURCE: ManagedSource = ManagedSource::new(
@@ -305,8 +247,6 @@ fn render_definition_tools(
     let mut mapped = Vec::new();
     let mut dropped = Vec::new();
     let mut restrictions = tools.restrictions().to_vec();
-    // Pi has no Skill tool: it lists skills in the system prompt only while `read` or `bash`
-    // is enabled, and the model loads them with that tool.
     let skills_load = tools.has("Skill") && (tools.has("Read") || tools.has("Bash"));
     for name in tools.bases() {
         if (skills_load && name == "Skill") || extra.contains(&name.as_str()) {
@@ -520,7 +460,6 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
         &["sessions"]
     }
 
-    // Not `--append-system-prompt`: it replaces the user's discovered APPEND_SYSTEM.md.
     fn append_system_text_channel(&self) -> Option<crate::agents::capabilities::SystemTextChannel> {
         Some(crate::agents::capabilities::SystemTextChannel::ExtensionEnv)
     }
@@ -543,9 +482,6 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
         ManualSkill::Frontmatter
     }
 
-    /// The installed extension registers RimZ's server from the launch env (`mcp_launch_env`),
-    /// and `mcp_server_args` keeps Pi's MCP tools in RimZ's rendered `--tools` list. Pi cannot
-    /// switch its own servers off per launch, so a list that limits them warns.
     fn takes_mcp_servers(&self) -> bool {
         true
     }
@@ -554,8 +490,6 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
         true
     }
 
-    /// `--no-mcp` connects no server, the one the extension registers included, and
-    /// `--no-extensions` (`-ne`) loads neither `rimz.ts` nor Pi's built-in MCP extension.
     fn rimz_server_switched_off<'a>(&self, extra_args: &'a [String]) -> Option<(&'a str, &'a str)> {
         extra_args
             .iter()
@@ -563,8 +497,6 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
             .map(|flag| (flag.as_str(), ""))
     }
 
-    /// An installed extension that differs from the shipped one may not read the launch env, and
-    /// nothing refreshes it at launch.
     fn launch_env_server_stale(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
         let path = PI_MANAGED_SOURCE
             .outdated_files(login_env)
@@ -631,17 +563,10 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
     }
 }
 
-/// The exposure fields of RimZ's server registration, as JSON, which the installed extension
-/// passes to `registerMcpServer` unchanged.
 const ENV_MCP_EXPOSURE: &str = "RIMZ_PI_MCP_EXPOSURE";
 
-/// The exposure Pi gives an MCP tool its registration leaves unset.
 const DEFAULT_EXPOSURE: &str = "codemode";
 
-/// The exposure Pi gives each tool RimZ serves for `served`: `direct` for an `:always` mark,
-/// `deferred` for a `:deferred` one, and for an unmarked tool the one `server_mark`, the mark
-/// on `rimz`, gives the same way, else Pi's default `codemode`, except under `code-mode off`,
-/// which excludes codemode, where it is `deferred`. A launch that serves nothing has none.
 fn tool_exposures(
     served: &[crate::mcp::launch_env::Served],
     server_mark: Option<crate::mcp::catalog::LoadMode>,
@@ -674,11 +599,6 @@ fn tool_exposures(
         .collect()
 }
 
-/// The `exposure` and `toolExposure` fields of RimZ's server registration for `served`. Pi
-/// counts the server-level `exposure` among the server's exposures whether a tool takes it or
-/// not, and turns discovery tools on and words its prompt by them, so it is the exposure most
-/// served tools take (a tie goes to `codemode`, then `direct`), left unset when it is Pi's
-/// default, and `toolExposure` names only the tools that take another.
 fn mcp_registration(
     served: &[crate::mcp::launch_env::Served],
     server_mark: Option<crate::mcp::catalog::LoadMode>,
@@ -686,7 +606,6 @@ fn mcp_registration(
 ) -> Value {
     let tools = tool_exposures(served, server_mark, code_mode);
     let takers = |exposure: &&str| tools.iter().filter(|(_, taken)| taken == exposure).count();
-    // `max_by_key` keeps the last of equal counts, so the order runs from least preferred.
     let server = ["deferred", "direct", DEFAULT_EXPOSURE]
         .into_iter()
         .max_by_key(takers)
@@ -706,13 +625,6 @@ fn mcp_registration(
     Value::Object(fields)
 }
 
-/// Adds to RimZ's rendered tools flag, the first `--tools` or `--no-tools` (a later `--tools` is
-/// the user's own), what keeps Pi's MCP machinery as with no list. An `mcp__` entry makes the
-/// list filter MCP tools too, so `mcp__*` and the resource tools name every one, leaving the
-/// list to limit Pi's own tools. A rendered `--no-tools` would switch MCP off, so it becomes a
-/// list of these alone. A plain list registers `codemode` and `tool_search` only when it names
-/// them, so it names each one Pi turns on for the served exposures: `codemode` for a
-/// `codemode` tool and `tool_search` for a `deferred` one.
 fn keep_mcp_tools(
     args: &mut Vec<String>,
     served: &[crate::mcp::launch_env::Served],
@@ -772,9 +684,6 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
         payload: &Value,
         _login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
-        // The rpiv questionnaire and in-turn extension dialogs block on native
-        // UI. Ordinary tool calls remain neutral, and headless calls cannot
-        // strand a waiting row.
         let has_ui = payload.get("has_ui").and_then(Value::as_bool) != Some(false);
         let tool_name = payload.get("tool_name").and_then(Value::as_str);
         let ask_kind = match event_name {
@@ -910,8 +819,6 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                     plan_excerpt: None,
                 })
             }
-            // Unnamed, so the closed dialog clears only its own keyed wait and
-            // never counts as a tool call.
             "ui_prompt_end" => Some(LifecycleSignal::ToolUsed {
                 effect: ToolEffect::Observed,
                 name: None,
@@ -1067,10 +974,6 @@ impl crate::agents::capabilities::SpendingCapability for PiAdapter {
             .collect()
     }
 
-    /// Pi's present non-negative `costUSD` is authoritative. Token-bearing
-    /// records without a usable direct cost fall back to the shared price book.
-    /// The resume cursor carries the session header cwd so appended usage
-    /// entries retain their workspace origin.
     fn parse_spend(
         &self,
         path: &Path,
@@ -1150,9 +1053,6 @@ fn pi_observed_context_for_event(
     super::ContextObservation::new(agent_id, context)
 }
 
-// Pi's global discovery directory under the login's home, never the
-// project-local `<project>/.pi/extensions/`, so the project trust hash is
-// untouched. `RIMZ_PI_EXTENSION` points tests and tooling elsewhere.
 fn pi_extension_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some(path) = login_env
         .get("RIMZ_PI_EXTENSION")
@@ -1170,8 +1070,6 @@ fn pi_extension_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
         })
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for PiAdapter {}
 impl crate::agents::capabilities::SessionCapability for PiAdapter {}
 

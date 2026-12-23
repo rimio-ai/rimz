@@ -1,9 +1,3 @@
-//! Pi provider-native conversation normalization.
-//!
-//! Pi persists one JSONL tree entry per message. Conversation surfaces keep
-//! visible user and assistant text in append order; tool results, thinking,
-//! tool calls, summaries, and extension records stay out of the stream.
-
 use serde::Deserialize;
 use serde_json::Value;
 

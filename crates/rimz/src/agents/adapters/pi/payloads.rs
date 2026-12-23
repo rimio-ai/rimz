@@ -1,19 +1,9 @@
-//! Typed Pi hook wire structs.
-//!
-//! One tolerant struct covers every event the RimZ extension forwards — the
-//! fields are sparse per event, so a single optional-field shape beats a set
-//! of near-empty ones. The wire is RimZ-authored ([`extension.ts`](./extension.ts)
-//! flattens pi's in-process payloads to snake_case), so drift is a RimZ bug,
-//! not an upstream one; the upstream shapes are mirrored in
-//! `docs/externals/agent-adapter/pi-reference.md`.
-
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::super::context::{CacheWriteRetention, RateLimitWindow, WindowSource, clamp_pct};
 
-/// Pi's compaction cause, added to extension events in 0.79.10.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum PiCompactionReason {
@@ -34,60 +24,29 @@ impl PiCompactionReason {
     }
 }
 
-/// The flattened payload the RimZ pi extension posts for every event.
 #[derive(Default, Deserialize)]
 pub(super) struct PiHookPayload {
-    /// Every event: stable session identity supplied by the RimZ extension.
     pub session_id: Option<String>,
     pub reason: Option<String>,
-    /// Every event after Pi reports session metadata: the `/name` title.
     pub session_name: Option<String>,
-    /// `before_agent_start`: the user's prompt.
     pub prompt: Option<String>,
-    /// `agent_end` and the following `agent_settled`: the last assistant
-    /// message's `stopReason`
-    /// (`stop` | `length` | `toolUse` | `error` | `aborted`).
     pub stop_reason: Option<String>,
-    /// `agent_end`: present when the turn died — the in-band death
-    /// certificate (no transcript forensics needed, unlike Claude).
     pub error_message: Option<String>,
-    /// `agent_end`, retained through `agent_settled`: visible text from the
-    /// last assistant message, for durable logs and supervised output.
     pub last_assistant_message: Option<String>,
-    /// Every event: the session's model id (`ctx.model.id`); `agent_end`
-    /// overrides it with the last assistant message's model when present.
     pub model: Option<String>,
-    /// Every event with a selected model whose provider is non-empty:
-    /// `ctx.model.provider` (overridden by `ev.model.provider` on `model_select`).
     pub model_provider: Option<String>,
-    /// Every envelope with a model: whether priority would be requested now.
     pub fast: Option<bool>,
-    /// Every event after the provider is known: the backing credential key.
     pub provider: Option<String>,
-    /// Every event: pi's thinking level (`off` | `minimal` | … | `max`),
-    /// the closest pi has to Claude's effort.
     pub effort: Option<String>,
-    /// Every event: the model's context window in tokens, from
-    /// `ctx.getContextUsage()`.
     pub context_window: Option<u64>,
-    /// Every event after the first turn: cumulative session cost the extension
-    /// accumulates from `usage.cost.total`; resumed branches are hydrated.
     pub total_cost_usd: Option<f64>,
-    /// Latest provider call: fresh input, excluding cache reads and cache writes.
     pub input_tokens: Option<u64>,
-    /// Latest provider call: generated output.
     pub output_tokens: Option<u64>,
-    /// Latest provider call: cache-read input.
     pub cache_read_input_tokens: Option<u64>,
-    /// Latest provider call: cache-write/cache-creation input.
     pub cache_write_input_tokens: Option<u64>,
-    /// Last active-branch write, absent on older installed extensions.
     #[serde(default, deserialize_with = "deserialize_cache_write")]
     pub last_cache_write: Option<CacheWriteRetention>,
-    /// Compaction events: manual `/compact`, threshold compaction, or overflow
-    /// recovery. Older Pi releases omit this field.
     pub compaction_reason: Option<PiCompactionReason>,
-    /// Best-effort provider windows reported by extension integrations.
     #[serde(
         default,
         alias = "rateLimits",
@@ -205,8 +164,6 @@ fn timestamp_from_value(value: &Value) -> Option<Timestamp> {
     }
 }
 
-/// Tolerant parse: non-conforming typed fields read as the empty default while
-/// independently valid rate-limit windows survive sibling drift.
 pub(super) fn parse_payload(payload: &Value) -> PiHookPayload {
     Deserialize::deserialize(payload).unwrap_or_else(|_| PiHookPayload {
         session_id: payload
@@ -222,9 +179,6 @@ pub(super) fn parse_payload(payload: &Value) -> PiHookPayload {
     })
 }
 
-/// Whether a settled verdict reports a failed turn: an explicit `error`,
-/// `aborted`, or `length` `stopReason`, or any non-empty `errorMessage` riding
-/// the last assistant message.
 pub(super) fn agent_end_errored(parsed: &PiHookPayload) -> bool {
     matches!(
         parsed.stop_reason.as_deref(),
@@ -274,8 +228,6 @@ mod tests {
         assert!(parsed.prompt.is_none());
         let priced = parse_payload(&json!({ "total_cost_usd": 0.125 }));
         assert_eq!(priced.total_cost_usd, Some(0.125));
-        // A type mismatch anywhere degrades the whole payload to default
-        // rather than erroring — enrichment, never correctness.
         let typed = parse_payload(&json!({
             "total_cost_usd": "not a number",
             "input_tokens": 10,

@@ -99,7 +99,6 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
         AgentHookClass::AwaitingUser
     );
 
-    // Pi runs ordinary tools unasked, so only the rpiv questionnaire blocks.
     assert_eq!(
         decode(
             "tool_call",
@@ -109,8 +108,6 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
         AgentHookClass::Unknown
     );
 
-    // A headless call has no pane UI to answer in and must not strand a
-    // waiting row.
     let mut headless = ask_payload();
     headless["has_ui"] = json!(false);
     assert_eq!(signal("tool_call", &headless), None);
@@ -119,7 +116,6 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
         AgentHookClass::Unknown
     );
 
-    // The matching tool end clears the wait, carrying the same native key.
     assert_eq!(
         signal(
             "tool_execution_end",
@@ -141,9 +137,6 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
 
 #[test]
 fn question_detail_carries_the_rpiv_preview_policy() {
-    // Schema normalization itself belongs to `agents::question`; pi only picks
-    // the preview policy, under which a non-empty string preview counts and an
-    // empty one does not.
     let questions = decode(
         "tool_call",
         &json!({
@@ -362,7 +355,6 @@ fn answer_drives_single_multi_and_free_text() {
         ]
     );
 
-    // Every question shape carries the free-text row after its options.
     for (multi_select, has_option_previews) in [(false, false), (true, false), (false, true)] {
         assert_eq!(
             plan(
@@ -380,7 +372,6 @@ fn answer_drives_single_multi_and_free_text() {
         );
     }
 
-    // Synthesized extension dialogs have zero options: zero Downs before paste.
     assert_eq!(
         plan(ask_question(0, false, false), &[], Some("yes")),
         vec![
@@ -389,7 +380,6 @@ fn answer_drives_single_multi_and_free_text() {
         ]
     );
 
-    // Multi-select toggles in ascending order, then walks to submit.
     assert_eq!(
         plan(ask_question(4, true, false), &[2, 0], None),
         vec![
@@ -404,7 +394,6 @@ fn answer_drives_single_multi_and_free_text() {
         ]
     );
 
-    // A multi-question ask needs one extra Enter to submit the whole form.
     let questions = [ask_question(2, false, false), ask_question(2, false, false)];
     let answers = [
         build_answer(&questions[0], &[1], None),
@@ -459,8 +448,6 @@ fn answer_actions_refuse_menu_kinds_and_combined_answers() {
     );
 }
 
-/// Pi 0.84.4 `ui_prompt_start`/`ui_prompt_end` bracket every extension dialog
-/// the RimZ extension forwards (in-turn, TUI, outside the questionnaire).
 #[test]
 fn extension_dialog_waits_until_its_own_prompt_end() {
     use crate::agents::AgentStatus;
@@ -508,7 +495,6 @@ fn extension_dialog_waits_until_its_own_prompt_end() {
     let waiting = step(Some(&running), None, PriorTurnIds::default(), &wait).next;
     assert_eq!(waiting.status, AgentStatus::Waiting);
 
-    // A parallel sibling tool finishing keeps the dialog's wait open.
     let sibling = observe(
         "tool_execution_end",
         &json!({ "session_id": "sess-1", "tool_call_id": "call-2", "tool_name": "read" }),

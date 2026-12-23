@@ -67,14 +67,12 @@ fn lifecycle_signals_map_every_wired_event() {
                 turn_id: None,
             }),
         ),
-        // An ordinary tool call is neutral; only the rpiv questionnaire blocks.
         ("tool_call", session.clone(), None),
         ("bogus", json!({}), None),
     ] {
         assert_eq!(signal(event, &payload), expected, "{event} {payload}");
     }
 
-    // A mutating tool moves the turn out of reasoning and into acting.
     let running = LifecycleState {
         status: AgentStatus::Running,
         phase: TurnPhase::Reasoning,
@@ -92,10 +90,6 @@ fn lifecycle_signals_map_every_wired_event() {
     );
 }
 
-/// Regression, `9acad2888 fix(pi): follow final settled lifecycle`. Pi reports
-/// its verdict on `agent_end` but keeps working; only `agent_settled` means the
-/// turn is over. Ending on `agent_end` cut turns short and completed supervised
-/// output early.
 #[test]
 fn settled_boundary_is_terminal_and_agent_end_is_not() {
     assert_eq!(
@@ -145,11 +139,8 @@ fn settled_boundary_is_terminal_and_agent_end_is_not() {
     }
 }
 
-/// Regression, `9acad2888 fix(pi): follow final settled lifecycle`. Pi added
-/// the compaction cause in 0.79.10; older releases omit it, and an unknown
-/// cause must stay unknown rather than guessing automatic.
 #[test]
-fn compaction_end_reports_its_cause() {
+fn compaction_end_reports_its_cause_and_keeps_unknown_absent() {
     for (reason, expected) in [
         (Some("manual"), Some(false)),
         (Some("threshold"), Some(true)),
@@ -199,7 +190,7 @@ fn compaction_failure_reports_its_cause() {
 }
 
 #[test]
-fn observation_carries_prompt_model_effort_and_usage() {
+fn observation_carries_prompt_model_effort_usage_and_rejects_skill_prompt() {
     let started = observe(
         "session_start",
         &json!({
@@ -230,9 +221,6 @@ fn observation_carries_prompt_model_effort_and_usage() {
     assert_eq!(prompt.prompt.as_deref(), Some("add a dark mode toggle"));
     assert_eq!(prompt.task.as_deref(), Some("add a dark mode toggle"));
 
-    // Regression, `e78b7fd40 fix(agents): reject skill prompts as
-    // descriptions`: a skill envelope is harness plumbing, not a user prompt,
-    // and must never surface as the card description.
     let skill = observe(
         "before_agent_start",
         &json!({
@@ -265,9 +253,6 @@ fn observation_carries_prompt_model_effort_and_usage() {
     assert_eq!(reading.occupancy_tokens(), Some(170));
 }
 
-/// Regression, `9acad2888 fix(pi): follow final settled lifecycle`. Supervised
-/// runs complete on the final message, so taking it from `agent_end` truncated
-/// the run before pi had finished.
 #[test]
 fn final_message_lands_only_on_the_settled_boundary() {
     let payload = json!({
@@ -327,9 +312,6 @@ fn subagent_lifecycle_normalizes_identity_and_quarantines_drift() {
     assert_eq!(stopped.usage.run_total_tokens, None);
     assert_eq!(stopped.usage.reading(), None);
 
-    // Regression, `985018e6d fix(pi): unify tintinweb child session rows`: a
-    // child that cannot name a distinct parent is dropped rather than
-    // materialized as an orphan or a self-parented row.
     for payload in [
         json!({
             "session_id": "parent-1",

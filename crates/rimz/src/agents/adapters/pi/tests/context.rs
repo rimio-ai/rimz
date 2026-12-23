@@ -37,8 +37,6 @@ fn cache_write_envelopes_are_tolerant_and_absence_keeps_the_observation() {
     assert_eq!(record.context.last_cache_write, Some(OneHour));
 }
 
-/// Every context assertion runs through one frozen `observed_at` so the
-/// snapshot stays stable.
 fn normalized_context(mut payload: Value) -> Option<AgentContext> {
     payload["session_id"] = json!("sess-1");
     let mut context = PiAdapter.observe_context("pi", &payload)?.context;
@@ -215,12 +213,8 @@ fn observed_context_omits_absent_and_zero_sections() {
     );
 }
 
-/// The sibling-drift case is `14bbe96c0 fix(pi): preserve rate limits across
-/// sibling drift`. A type mismatch anywhere degrades the typed parse to its
-/// default, so windows are extracted independently — otherwise one bad
-/// neighbouring field silently dropped every provider window.
 #[test]
-fn rate_limit_windows_tolerate_wire_drift() {
+fn rate_limit_windows_tolerate_wire_and_sibling_drift() {
     let context = normalized_context(json!({
         "model": "gpt-5",
         "rateLimits": [
@@ -323,7 +317,6 @@ fn router_envelope_preserves_selected_model_provider_separately_from_physical_pr
         Ok(Some("router/routed-model".to_owned()))
     );
 
-    // Switching models without reporting a selected provider clears the prior `model_provider`.
     let unknown_select = normalized_context(json!({
         "model": "gpt-5",
         "provider": "openai-codex",

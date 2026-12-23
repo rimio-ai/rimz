@@ -1,33 +1,3 @@
-//! Pi agent JSONL transcript parser.
-//!
-//! [`spending`](crate::agents::spending) consumes this parser through the
-//! adapter's `parse_spend`, fed every Pi session fleet-wide by the producer.
-//! Pi normally logs dollars directly (`usage.cost.total`), which stays
-//! authoritative even when it is zero. Token-bearing entries whose cost is
-//! absent fall back to the shared model price book.
-//!
-//! Pi session files live under `~/.pi/agent/sessions/--<cwd-with-dashes>--/`
-//! as one `<ISO-timestamp>_<uuid>.jsonl` per session (e.g.
-//! `2026-06-04T06-45-56-308Z_019e9161-….jsonl`, the uuid being the session
-//! id). Upstream overrides: `--session-dir` / `PI_CODING_AGENT_SESSION_DIR`;
-//! the `PI_AGENT_DIR` env honored here is RimZ's own comma-separated test
-//! override, not a pi variable. Home and session overrides resolve from the
-//! caller's login environment, never the process environment. Upstream
-//! shapes are mirrored in `docs/externals/agent-adapter/pi-reference.md`.
-//! Usage appears on assistant and tool-result messages and at the top
-//! level of compaction, branch-summary, and standalone usage entries.
-//! Assistant entries also carry durable tool-call counts:
-//! ```json
-//! { "type": "message",
-//!   "timestamp": "2026-01-01T10:00:00.000Z",
-//!   "message": { "role": "assistant",
-//!                "model": "gpt-5",
-//!                "usage": { "input": 100, "output": 50,
-//!                           "cacheRead": 0, "cacheWrite": 0,
-//!                           "totalTokens": 150,
-//!                           "cost": { "total": 0.042 } } } }
-//! ```
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -43,8 +13,6 @@ use crate::agents::transcript_fs::{
     deserialize_optional_f64_lossy, deserialize_optional_object_lossy,
     deserialize_optional_string_lossy, deserialize_optional_u64_lossy, try_read_transcript_lines,
 };
-
-// ── Typed structs ─────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct PiEntry {
@@ -168,8 +136,6 @@ struct PiCost {
     total: Option<f64>,
 }
 
-// ── Path discovery ────────────────────────────────────────────────────────────
-
 pub(super) fn pi_session_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
@@ -190,19 +156,6 @@ pub(super) fn pi_session_roots(login_env: &BTreeMap<String, String>) -> Vec<Path
     roots
 }
 
-// ── Parser ────────────────────────────────────────────────────────────────────
-
-/// Parse a Pi JSONL file into `CachedEntry` values, resuming from `resume` when
-/// given. The first line is a session header carrying `cwd`; the cursor stores
-/// that origin so appended usage entries keep their workspace scope without
-/// re-reading the header.
-///
-/// Counts assistant and tool-result message usage plus top-level compaction,
-/// branch-summary, and standalone usage. A present non-negative `usage.cost.total` is
-/// authoritative; otherwise token-bearing rows with a model are priced through
-/// `prices`. Any excess of `totalTokens` over the itemized parts is folded into
-/// output so sparse records still contribute their full reported total. Lines
-/// without a `"usage"` keyword are skipped before deserialization.
 pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
     let from_offset = resume.map_or(0, |cursor| cursor.offset);
     let mut state: PiSpendState = resume.map(SpendCursor::state_as).unwrap_or_default();
@@ -265,11 +218,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         let mut output = usage.output.unwrap_or(0);
         let cache_write = usage.cache_write.unwrap_or(0);
         let cache_read = usage.cache_read.unwrap_or(0);
-        // `totalTokens` is a reported grand total. Fold any excess over the
-        // itemized parts into output so it is counted (and, when Pi omits a
-        // direct cost, priced) as output — ccusage's `apply_total_token_fallback`
-        // behavior. rimz has no separate extra-total bucket, so the gap rides
-        // output rather than an unpriced side counter.
         let known_tokens = input
             .saturating_add(output)
             .saturating_add(cache_write)
@@ -285,9 +233,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         let split = TokenSplit::new(input, output).cached(cache_write, cache_read);
         let cost = match direct_cost {
             Some(cost) => cost,
-            // A model that consumed no tokens is not evidence the price book is
-            // missing an entry, so an empty turn never joins the unknown chase —
-            // and prices to zero either way.
             None => match model.map(String::as_str) {
                 Some(model) if token_total > 0 => {
                     price_split(prices, model, split, ts_secs, &mut unknown_models).unwrap_or(0.0)
@@ -308,9 +253,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
                 .map(|id| format!("pi:{}:{id}:{ts}", id.len()).into_boxed_str()),
             ..CachedEntry::new(ts_secs, cost, &split)
         };
-        // Pi's durable session shape records each call once on the assistant
-        // message as a `toolCall` content block. Hook `tool_call` events are
-        // extension traffic and do not appear as separate durable session rows.
         for name in blocks
             .unwrap_or_default()
             .iter()
@@ -332,8 +274,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         read_error: None,
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -477,8 +417,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("session.jsonl");
         let mut f = std::fs::File::create(&path).unwrap();
-        // An unsupported role/type, a tool result without usage, and empty or
-        // negative costs each disqualify a line — none reach the entry list.
         for line in [
             r#"{"type":"message","timestamp":"2026-06-02T10:00:00.000Z","message":{"role":"user","usage":{"cost":{"total":1.0}}}}"#,
             r#"{"type":"tool_call","timestamp":"2026-06-02T10:00:00.000Z","message":{"role":"assistant","usage":{"cost":{"total":1.0}}}}"#,
@@ -554,9 +492,6 @@ mod tests {
 
     #[test]
     fn total_token_gap_folds_into_output_when_output_is_nonzero() {
-        // `totalTokens` exceeds the itemized parts while output is already
-        // nonzero: the excess rides output so it is counted, and (absent a direct
-        // cost) priced as output, instead of being dropped.
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("session.jsonl");
         let mut f = std::fs::File::create(&path).unwrap();
@@ -569,7 +504,6 @@ mod tests {
         let parsed = parse(&path, None, &prices());
         assert_eq!(parsed.entries.len(), 1);
         let entry = &parsed.entries[0];
-        // missing = 200 - (100 + 20 + 30) = 50 → output = 20 + 50 = 70.
         assert_eq!((entry.input, entry.output, entry.cache_read), (100, 70, 30));
         let expected = 100.0 * 0.000001 + 70.0 * 0.000002 + 30.0 * 0.0000001;
         assert!((entry.cost_usd - expected).abs() < 1e-12);
