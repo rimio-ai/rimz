@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -26,7 +26,7 @@ pub(super) struct UsageFile {
     turns: Vec<UsageTurn>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct UsageTokens {
     input_tokens: u64,
     output_tokens: u64,
@@ -145,7 +145,7 @@ impl UsageTurn {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ModelUsage {
     input_tokens: u64,
@@ -333,21 +333,16 @@ pub(super) fn session_usage(
     if is_subagent_session(session_dir, session_id) {
         return None;
     }
-    let inherited_turn_ids = session_dir
-        .map(|dir| inherited_fork_turn_ids(dir, session_id))
+    let mut inherited_turns = session_dir
+        .map(|dir| inherited_fork_turns(dir, session_id))
         .unwrap_or_default();
-    let totals = if !inherited_turn_ids.is_empty() || usage.session.is_none() {
+    let totals = if !inherited_turns.is_empty() || usage.session.is_none() {
         let mut folded = UsageTokens::default();
         for turn in &usage.turns {
             if turn.usage_is_incomplete || is_zero_turn(turn) {
                 continue;
             }
-            if turn
-                .turn_id
-                .as_deref()
-                .and_then(non_empty_trimmed)
-                .is_some_and(|id| inherited_turn_ids.contains(&id))
-            {
+            if inherited_turns.consume(turn) {
                 continue;
             }
             folded.add(turn.tokens());
@@ -433,8 +428,8 @@ pub(super) fn session_turns(
         return crate::agents::turns::session_turns(messages, &[], session_id, session_open);
     }
 
-    let inherited_turn_ids = session_dir
-        .map(|dir| inherited_fork_turn_ids(dir, &effective_session_id))
+    let mut inherited_turns = session_dir
+        .map(|dir| inherited_fork_turns(dir, &effective_session_id))
         .unwrap_or_default();
     let fallback_ts = usage_file
         .updated_at
@@ -455,14 +450,17 @@ pub(super) fn session_turns(
             .as_deref()
             .is_some_and(|id| id.starts_with("usage:"))
         {
-            let child_entries = entries_for_turn(
-                turn,
-                &effective_session_id,
-                fallback_ts,
-                &inherited_turn_ids,
-                prices,
-                &mut unknown_models,
-            );
+            let child_entries = if inherited_turns.consume(turn) {
+                Vec::new()
+            } else {
+                entries_for_turn(
+                    turn,
+                    &effective_session_id,
+                    fallback_ts,
+                    prices,
+                    &mut unknown_models,
+                )
+            };
             pending_children.push(PendingChild {
                 turn_number: turn.turn_number,
                 ended_secs,
@@ -470,9 +468,7 @@ pub(super) fn session_turns(
             });
             continue;
         }
-        let inherited = raw_turn_id
-            .as_deref()
-            .is_some_and(|id| inherited_turn_ids.contains(id));
+        let inherited = inherited_turns.consume(turn);
         let mut root_ended = ended_secs;
         let mut root_entries = Vec::new();
         for child in pending_children.drain(..) {
@@ -486,7 +482,6 @@ pub(super) fn session_turns(
                 turn,
                 &effective_session_id,
                 fallback_ts,
-                &inherited_turn_ids,
                 prices,
                 &mut unknown_models,
             ));
@@ -614,8 +609,8 @@ fn entries_from_usage(
     prices: &PriceBook,
     unknown_models: &mut BTreeMap<String, u64>,
 ) -> Vec<CachedEntry> {
-    let inherited_turn_ids = session_dir
-        .map(|dir| inherited_fork_turn_ids(dir, session_id))
+    let mut inherited_turns = session_dir
+        .map(|dir| inherited_fork_turns(dir, session_id))
         .unwrap_or_default();
     let fallback_ts = usage_file
         .updated_at
@@ -623,40 +618,98 @@ fn entries_from_usage(
         .and_then(iso_to_unix_secs)
         .unwrap_or(0);
 
-    usage_file
-        .turns
-        .iter()
-        .flat_map(|turn| {
-            entries_for_turn(
-                turn,
-                session_id,
-                fallback_ts,
-                &inherited_turn_ids,
-                prices,
-                unknown_models,
-            )
-        })
-        .collect()
+    let mut entries = Vec::new();
+    for turn in &usage_file.turns {
+        if turn.usage_is_incomplete || is_zero_turn(turn) || inherited_turns.consume(turn) {
+            continue;
+        }
+        entries.extend(entries_for_turn(
+            turn,
+            session_id,
+            fallback_ts,
+            prices,
+            unknown_models,
+        ));
+    }
+    entries
 }
 
-fn inherited_fork_turn_ids(session_dir: &Path, session_id: &str) -> HashSet<String> {
+#[derive(PartialEq, Eq, Hash)]
+struct IdlessTurnKey {
+    turn_number: u64,
+    ended_at: Option<String>,
+    tokens: UsageTokens,
+    primary_model_id: Option<String>,
+    cost_usd_ticks: Option<i64>,
+    cost_is_partial: bool,
+    model_usage: BTreeMap<String, ModelUsage>,
+}
+
+impl IdlessTurnKey {
+    fn from_turn(turn: &UsageTurn) -> Self {
+        Self {
+            turn_number: turn.turn_number,
+            ended_at: turn.ended_at.clone(),
+            tokens: turn.tokens(),
+            primary_model_id: turn.primary_model_id.clone(),
+            cost_usd_ticks: turn.cost_usd_ticks,
+            cost_is_partial: turn.cost_is_partial,
+            model_usage: turn.model_usage.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct InheritedForkTurns {
+    turn_ids: HashSet<String>,
+    idless_turns: HashMap<IdlessTurnKey, usize>,
+}
+
+impl InheritedForkTurns {
+    fn is_empty(&self) -> bool {
+        self.turn_ids.is_empty() && self.idless_turns.is_empty()
+    }
+
+    fn consume(&mut self, turn: &UsageTurn) -> bool {
+        if let Some(id) = turn.turn_id.as_deref().and_then(non_empty_trimmed) {
+            return self.turn_ids.contains(&id);
+        }
+        let key = IdlessTurnKey::from_turn(turn);
+        match self.idless_turns.get_mut(&key) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn inherited_fork_turns(session_dir: &Path, session_id: &str) -> InheritedForkTurns {
     let Some(parent_id) = session::read_fork_parent(session_dir) else {
-        return HashSet::new();
+        return InheritedForkTurns::default();
     };
     if parent_id == session_id {
-        return HashSet::new();
+        return InheritedForkTurns::default();
     }
     let Some(parent_dir) = session_dir.parent().map(|root| root.join(&parent_id)) else {
-        return HashSet::new();
+        return InheritedForkTurns::default();
     };
     let Some(parent_usage) = read_usage(&parent_dir) else {
-        return HashSet::new();
+        return InheritedForkTurns::default();
     };
-    parent_usage
-        .turns
-        .into_iter()
-        .filter_map(|turn| turn.turn_id.as_deref().and_then(non_empty_trimmed))
-        .collect()
+    let mut inherited = InheritedForkTurns::default();
+    for turn in parent_usage.turns {
+        if let Some(id) = turn.turn_id.as_deref().and_then(non_empty_trimmed) {
+            inherited.turn_ids.insert(id);
+        } else if !turn.usage_is_incomplete && !is_zero_turn(&turn) {
+            *inherited
+                .idless_turns
+                .entry(IdlessTurnKey::from_turn(&turn))
+                .or_default() += 1;
+        }
+    }
+    inherited
 }
 
 fn is_zero_turn(turn: &UsageTurn) -> bool {
@@ -669,20 +722,10 @@ fn entries_for_turn(
     turn: &UsageTurn,
     session_id: &str,
     fallback_ts: u64,
-    inherited_turn_ids: &HashSet<String>,
     prices: &PriceBook,
     unknown_models: &mut BTreeMap<String, u64>,
 ) -> Vec<CachedEntry> {
-    if turn.usage_is_incomplete || is_zero_turn(turn) {
-        return Vec::new();
-    }
     let native_turn_id = turn.turn_id.as_deref().and_then(non_empty_trimmed);
-    if native_turn_id
-        .as_deref()
-        .is_some_and(|id| inherited_turn_ids.contains(id))
-    {
-        return Vec::new();
-    }
     let turn_id =
         native_turn_id.unwrap_or_else(|| format!("{session_id}:turn-{}", turn.turn_number));
     let timestamp = turn
