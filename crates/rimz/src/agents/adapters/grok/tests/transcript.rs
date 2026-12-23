@@ -129,7 +129,6 @@ fn last_assistant_and_parse_messages_read_rewound_transcript() {
         vec!["first answer".to_owned(), "rewound answer".to_owned()]
     );
 
-    // `/rewind` rewrites the transcript shorter at the next turn.
     let after_rewind = [
         user_line("<timestamp>2026-12-01T10:00:00Z</timestamp>\n<user_query>\none\n</user_query>"),
         assistant_line(serde_json::json!([{"type": "text", "text": "first answer"}])),
@@ -149,7 +148,6 @@ fn last_assistant_and_parse_messages_read_rewound_transcript() {
         vec!["one", "first answer", "replacement", "new branch"]
     );
 
-    // Falls back past large trailing tool-only rows outside the bounded tail.
     let padding = serde_json::json!({
         "role": "assistant",
         "message": {

@@ -1,5 +1,3 @@
-//! Direct account quota probe via `grok usage --json`.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -69,8 +67,6 @@ impl AccountUsageReportable for Error {
     }
 }
 
-/// `period`, `payAsYouGo`, and `partialFailure` are left unmapped, so any
-/// shape they take cannot reject an otherwise valid usage reading.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsagePayload {
@@ -423,7 +419,6 @@ mod tests {
         let invoked = std::fs::read_to_string(&record_file).unwrap();
         assert_eq!(invoked, format!("usage --json|{}||", home.display()));
 
-        // Token rotation on the same account preserves account_key; switching users changes it.
         write_session_auth(&home, "user-1", "SECRET-TOKEN-2");
         let AccountUsageProbe::Found {
             identity: rotated, ..
@@ -443,7 +438,6 @@ mod tests {
         };
         assert_ne!(other_user.account_key.as_deref(), Some(key_a.as_str()));
 
-        // Falls back to `$GROK_HOME/bin/grok` when `PATH` has no `grok`.
         write_mock_grok(
             &home.join("bin"),
             &format!("printf '%s' '{LIVE_2_0_6_FREE}'"),
@@ -460,7 +454,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn deadline_kills_hanging_grok_and_returns_failed() {
+    fn deadline_kills_hanging_grok_after_lower_bound_so_early_exit_cannot_pass_as_failed() {
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         let home = dir.path().join("grok-home");
@@ -476,7 +470,6 @@ mod tests {
         let outcome = probe_with_deadline(&env, deadline, now);
         let elapsed = started.elapsed();
         assert!(matches!(outcome, AccountUsageProbe::Failed(id) if id.account_key.is_some()));
-        // An early exit would also read as `Failed`: only the lower bound proves the kill.
         assert!(
             (deadline..Duration::from_secs(3)).contains(&elapsed),
             "deadline probe took {elapsed:?}"
@@ -499,7 +492,6 @@ mod tests {
             ])
         };
 
-        // Logged out (no auth.json), even with GROK_AUTH_PROVIDER_COMMAND set.
         let mut env = base_env();
         env.insert("GROK_AUTH_PROVIDER_COMMAND".to_owned(), "true".to_owned());
         let before = crate::proc::testkit::spawn_count();
@@ -509,7 +501,6 @@ mod tests {
         ));
         assert_eq!(crate::proc::testkit::spawn_count(), before);
 
-        // Env API key only.
         let mut env = base_env();
         env.insert("XAI_API_KEY".to_owned(), "xai-key".to_owned());
         let before = crate::proc::testkit::spawn_count();
@@ -519,7 +510,6 @@ mod tests {
         ));
         assert_eq!(crate::proc::testkit::spawn_count(), before);
 
-        // Stored API key only.
         std::fs::write(
             home.join("auth.json"),
             r#"{"xai::api_key":{"auth_mode":"api_key","key":"stored-key"}}"#,
@@ -532,7 +522,6 @@ mod tests {
         ));
         assert_eq!(crate::proc::testkit::spawn_count(), before);
 
-        // Malformed auth.json -> Failed without spawning.
         std::fs::write(home.join("auth.json"), "{").unwrap();
         let before = crate::proc::testkit::spawn_count();
         assert!(matches!(
@@ -541,7 +530,6 @@ mod tests {
         ));
         assert_eq!(crate::proc::testkit::spawn_count(), before);
 
-        // Unreadable auth.json (directory -> EISDIR, root-safe) -> Failed without spawning.
         std::fs::remove_file(home.join("auth.json")).unwrap();
         std::fs::create_dir(home.join("auth.json")).unwrap();
         let before = crate::proc::testkit::spawn_count();
@@ -551,7 +539,6 @@ mod tests {
         ));
         assert_eq!(crate::proc::testkit::spawn_count(), before);
 
-        // Valid session login with missing binary -> Failed without spawning.
         std::fs::remove_dir(home.join("auth.json")).unwrap();
         write_session_auth(&home, "user-1", "token");
         let missing_bin_env = BTreeMap::from([

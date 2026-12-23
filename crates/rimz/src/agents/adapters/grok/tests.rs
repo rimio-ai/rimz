@@ -231,7 +231,6 @@ fn native_hook_envelope_recognition_is_owned_by_grok() {
         }
     }
 
-    // Dual-key 2.0.6 envelopes decode cleanly under Grok without duplicate-field errors.
     let decoded = GrokAdapter
         .decode_hook("PostToolUse", &dual_key_2_0_6, &BTreeMap::new())
         .unwrap();
@@ -517,12 +516,11 @@ fn lifecycle_maps_exact_asks_and_ignores_shutdown() {
 }
 
 #[test]
-fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
+fn permission_prompt_decodes_verbatim_2_0_15_granted_mode_and_keeps_prompt_id_key() {
     use crate::agents::PermissionMode;
 
     let adapter = GrokAdapter;
 
-    // Verbatim Grok 2.0.15 auto-mode Notification payload (dual camelCase + snake_case).
     let auto_payload = json!({
         "hookEventName": "notification",
         "sessionId": "467a33ff-2616-4c7e-a2e0-d69df1408811",
@@ -555,7 +553,6 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
         }
     );
 
-    // Verbatim Grok 2.0.15 ask-mode Notification payload (dual camelCase + snake_case).
     let ask_payload = json!({
         "hookEventName": "notification",
         "sessionId": "8ebc6eee-e6fc-49f2-b086-7bf0772d63a0",
@@ -625,7 +622,6 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
         );
     }
 
-    // Missing permissionMode yields granted_mode: None while keeping the promptId key.
     assert_eq!(
         hook_signal(
             &adapter,
@@ -649,7 +645,6 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
         }
     );
 
-    // Missing promptId leaves native_key absent while still decoding granted_mode.
     assert_eq!(
         hook_signal(
             &adapter,
@@ -673,7 +668,6 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
         }
     );
 
-    // Non-permission asks keep their `promptId` key and leave `granted_mode` absent.
     for (notif_type, message, expected_kind) in [
         (
             "permission_prompt",
@@ -731,8 +725,6 @@ fn keyed_permission_ask_ignores_sibling_tools_and_closes_at_turn_boundary() {
     let sibling_call =
         "call-204fb139-5c25-4e44-9a2d-ca73b0efc4f2-1\nfc_e9f7675b-13d0-4b9d-95bf-9d4589ea3556_0";
 
-    // Auto-mode sequence: UserPromptSubmit -> classifier PostToolUseFailure ->
-    // Notification(permission_prompt) -> sibling PostToolUse (ignored) -> Stop(end_turn).
     let start = hook_signal(
         &adapter,
         "UserPromptSubmit",
@@ -788,9 +780,6 @@ fn keyed_permission_ask_ignores_sibling_tools_and_closes_at_turn_boundary() {
     let t3 = step(Some(&t2.next), None, ids, &prompt);
     assert_eq!(t3.next.status, AgentStatus::Waiting);
 
-    // Tool completions carry `toolUseId` (or no key), which does not match the
-    // ask's `promptId` key, so sibling PostToolUse / PostToolUseFailure and a
-    // clean background-parked Stop leave the keyed permission ask open.
     let sibling_post = hook_signal(
         &adapter,
         "PostToolUse",
@@ -847,7 +836,6 @@ fn keyed_permission_ask_ignores_sibling_tools_and_closes_at_turn_boundary() {
         assert!(!tr.waiting_cleared, "{label} must leave keyed ask open");
     }
 
-    // Turn boundaries close the keyed permission ask.
     let waiting = LifecycleState {
         status: AgentStatus::Waiting,
         phase: TurnPhase::Idle,
@@ -889,7 +877,6 @@ fn keyed_permission_ask_ignores_sibling_tools_and_closes_at_turn_boundary() {
         assert!(tr.waiting_cleared, "{event} must clear waiting");
     }
 
-    // Non-permission asks (DiffReview, PlanApproval, Question) also stay keyed on `promptId`.
     for (notif_type, message) in [
         ("permission_prompt", "Diff review requested"),
         ("permission_prompt", "Plan approval requested"),
@@ -1261,7 +1248,6 @@ fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchange
     )
     .unwrap();
 
-    // Open WAL writer on session.sqlite so `agentHost:turnModel` lives in WAL.
     let writer = rusqlite::Connection::open(session_dir.join("session.sqlite")).unwrap();
     writer.pragma_update(None, "journal_mode", "WAL").unwrap();
     writer
@@ -1325,8 +1311,6 @@ fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchange
             .is_some_and(|cost| cost > 0.0)
     );
 
-    // Repeating with the returned `transcript_stat` on unchanged files must return None
-    // so `observed_at` stays untouched.
     let prior_stat = first.transcript_stat.expect("stat returned");
     let mut record = crate::agents::context::record::AgentContextRecord::new(
         "grok",
@@ -1346,7 +1330,6 @@ fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchange
     );
     assert_eq!(record.context.observed_at, t1);
 
-    // Updating SQLite WAL changes the composite stat and triggers a fresh read.
     writer
         .execute(
             "UPDATE ItemTable SET value = ?1 WHERE key = 'agentHost:turnModel'",
@@ -1809,9 +1792,6 @@ fn session_only_local_refresh_preserves_window_and_monotonic_session_totals() {
         })
     );
 
-    // Hold an exclusive SQLite lock so `read_context_window` fails fast with
-    // `None`, turning the next refresh into a session-only reading whose
-    // counters advance in some fields and regress in others.
     writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
     std::fs::write(
         session_dir.join("usage.json"),
@@ -2160,7 +2140,6 @@ fn statusline_parses_full_2_0_6_capture_gauge_and_skips_session_usage() {
         "statusline push must not map session_usage (usage.json owns session totals)"
     );
 
-    // A context_window carrying only session_usage yields tokens: None.
     let session_only = json!({
         "session_id": "sess-session-only",
         "context_window": {
@@ -2364,9 +2343,6 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
     std::fs::create_dir_all(&session_dir).unwrap();
     crate::agents::PriceBook::write_fixture_cache(&pricing);
 
-    // 1. Land a Grok statusline push with live fill, provider window (256k),
-    // display name, version, and inclusive-style session_usage output_tokens (95)
-    // that must not inflate usage.json's reasoning-split output (70 + 25 thinking).
     let mut capture = grok_2_0_6_statusline_capture();
     capture["context_window"]["session_usage"]["output_tokens"] = json!(95);
     let push = GrokAdapter
@@ -2375,8 +2351,6 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
     let mut record =
         crate::agents::context::record::AgentContextRecord::new("grok", session_id, push.context);
 
-    // 2. Write local agent-host files with a different sqlite window (200k),
-    // completed-turn native cost ($0.35), and higher session totals.
     std::fs::write(
         session_dir.join("meta.json"),
         json!({
@@ -2472,8 +2446,6 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
         .expect("changed-stat local refresh");
     record.apply_local_refresh(&GROK_DESCRIPTOR, refresh, Timestamp::now());
 
-    // Live gauge, provider-reported window, display name, version, cost, and merged
-    // session totals all hold.
     let tokens = record.context.tokens.as_ref().expect("tokens");
     let fill = crate::agents::context::reading::ContextFill::from_reading(
         tokens.reading().unwrap(),
@@ -2509,8 +2481,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     std::fs::create_dir_all(&session_dir).unwrap();
     crate::agents::PriceBook::write_fixture_cache(&pricing);
 
-    // Local disk still reflects the previous completed turn on model A (`grok-4.7`)
-    // and its `grok-session-effort` sidecar (`low`).
     std::fs::write(session_dir.join("grok-session-model"), "grok-4.7\n").unwrap();
     std::fs::write(session_dir.join("grok-session-effort"), "grok-4.7\nlow\n").unwrap();
     std::fs::write(
@@ -2576,8 +2546,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
         grok_home.to_string_lossy().into_owned(),
     )]);
 
-    // 1. User switches to model B (`grok-4.6` / "Grok 4.6" / effort `high`);
-    // statusline push lands with model B and live fill.
     let push_payload = json!({
         "schema_version": 1,
         "session_id": session_id,
@@ -2598,7 +2566,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     let mut record =
         crate::agents::context::record::AgentContextRecord::new("grok", session_id, push.context);
 
-    // 2. Changed-stat local refresh runs (prior_transcript_stat was cleared by push).
     let refresh = GrokAdapter
         .local_context_refresh(
             RefreshTrigger::Hook("UserPromptSubmit"),
@@ -2621,8 +2588,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
         .expect("changed-stat local refresh");
     record.apply_local_refresh(&GROK_DESCRIPTOR, refresh, Timestamp::now());
 
-    // Push's model_id, display name, effort, and live gauge survive the local refresh,
-    // while local cost and session totals still land.
     assert_eq!(record.context.model_id.as_deref(), Some("grok-4.6"));
     assert_eq!(
         record.context.model_display_name.as_deref(),
@@ -2645,7 +2610,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     assert_eq!(session.output_tokens, Some(50));
     assert_eq!(session.thinking_tokens, Some(10));
 
-    // 3. No-push session (prior_model_display_name is None) still takes local model and effort.
     let mut no_push_record = crate::agents::context::record::AgentContextRecord::new(
         "grok",
         session_id,
@@ -2682,7 +2646,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
 
     let adapter = GrokAdapter;
 
-    // Absent backgroundTasks: not parked, no shell snapshot (distinct from empty array).
     let absent = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2698,7 +2661,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     );
     assert_eq!(absent.background_shells, None);
 
-    // Empty backgroundTasks: not parked, emits an explicit empty snapshot.
     let empty = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2723,8 +2685,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
     );
 
-    // 2.0.7 shape: pending shell with `description` and NO `command`, alongside dual-key
-    // snake_case duplicates that must not trigger a duplicate-field serde failure.
     let running_shell = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2761,7 +2721,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     assert_eq!(shells[0].command, None);
     assert_eq!(shells[0].description.as_deref(), Some("probe sleep"));
 
-    // Pending shell with explicit command, pending monitor/subagent, and terminal tasks.
     let mixed = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2793,7 +2752,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     assert_eq!(shells[0].command.as_deref(), Some("cargo test"));
     assert_eq!(shells[0].description.as_deref(), Some("tests"));
 
-    // Non-shell pending task parks with an empty shell snapshot.
     let non_shell = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2818,7 +2776,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
     );
 
-    // Completed/failed tasks alone neither park nor list shells.
     let finished = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2844,7 +2801,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
     );
 
-    // Non-empty sessionCrons parks even when backgroundTasks is absent or empty.
     let cron_only = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2866,8 +2822,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     ));
     assert_eq!(cron_only.background_shells, None);
 
-    // Wrong-shaped fields inside list entries drop individually without dropping sibling fields
-    // or the enclosing HookPayload.
     let drift = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2900,7 +2854,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     );
     assert_eq!(shells[0].description, None);
 
-    // Wrong-typed top-level arrays degrade cleanly without dropping HookPayload.
     let bad_arrays = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2922,7 +2875,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     );
     assert_eq!(bad_arrays.background_shells, None);
 
-    // Child Stop never parks and never emits background shells.
     let child_stop = hook_lifecycle(
         &adapter,
         "Stop",
@@ -2946,7 +2898,6 @@ fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
     );
     assert_eq!(child_stop.background_shells, None);
 
-    // Non-end_turn Stop (such as session shutdown) is ignored even when backgroundTasks is present.
     let shutdown_stop = hook_output(
         &adapter,
         "Stop",
@@ -3012,7 +2963,6 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
         obs
     };
 
-    // 1. UserPromptSubmit opens turn p1.
     apply_lifecycle(
         &mut state,
         &mut started_turn,
@@ -3025,7 +2975,6 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
     assert_eq!(state.status, AgentStatus::Running);
     assert_eq!(state.phase, TurnPhase::Reasoning);
 
-    // 2. Stop with one running shell 850345 (description only, no command) parks the turn.
     apply_lifecycle(
         &mut state,
         &mut started_turn,
@@ -3053,7 +3002,6 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
     );
     assert_eq!(state.background_shells[0].command, None);
 
-    // 3. Notification idle_prompt fires while the shell runs; card stays Running + Parked.
     let mut idle_out = hook_output(
         &adapter,
         "Notification",
@@ -3076,7 +3024,6 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
     assert_eq!(card_status, AgentStatus::Running);
     assert_eq!(card_phase, TurnPhase::Parked);
 
-    // 4. Notification task_complete fires when 850345 finishes: no ask, no lifecycle signal.
     let mut complete_out = hook_output(
         &adapter,
         "Notification",
@@ -3092,7 +3039,6 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
     assert!(complete_out.lifecycle().is_none());
     assert!(complete_out.take_observed_context().is_none());
 
-    // 5. Wake turn runs with no UserPromptSubmit, then Stop arrives with empty backgroundTasks.
     let final_stop = apply_lifecycle(
         &mut state,
         &mut started_turn,
@@ -3140,7 +3086,6 @@ fn launch_plan_permission_system_prompt_and_max_turns_match_grok_2_0_7() {
     );
     assert_eq!(launch.permission_args(PermissionMode::Yolo), ["--yolo"]);
 
-    // Raw user permission flags leave the settled mode unknown and suppress any default.
     for raw in [
         vec!["--permission-mode".to_owned(), "acceptEdits".to_owned()],
         vec!["--permission-mode=dontAsk".to_owned()],
@@ -3157,7 +3102,6 @@ fn launch_plan_permission_system_prompt_and_max_turns_match_grok_2_0_7() {
         assert_eq!(args, raw);
     }
 
-    // Composed system prompt renders `--system-prompt-file` and strips all three replace flags.
     assert!(launch.takes_system_prompt());
     let matcher = launch
         .preset_arg_matcher(PresetField::SystemPromptFile)
@@ -3185,7 +3129,6 @@ fn launch_plan_permission_system_prompt_and_max_turns_match_grok_2_0_7() {
     matcher.remove_occurrences(&mut args);
     assert_eq!(args, ["--model", "grok-4.7"]);
 
-    // 2.0.7 TUI drops `--max-turns` silently, so the descriptor leaves it unsupported.
     assert_eq!(launch.max_turns_args(3), None);
 }
 
@@ -3203,7 +3146,6 @@ fn definition_tools_render_only_verified_names_and_drop_unknowns() {
         .unwrap()
     };
 
-    // Mix of RimZ/Claude aliases and Grok native names passes verbatim with no notices.
     let verified = parse(&[
         "Bash",
         "Read",
@@ -3241,8 +3183,6 @@ fn definition_tools_render_only_verified_names_and_drop_unknowns() {
     );
     assert!(notices.is_empty(), "{notices:?}");
 
-    // Unknown names must be dropped (not passed to `--tools`) and restrictions noted only on kept
-    // bases.
     let mixed = parse(&["Read(src/**)", "Nope(x)", "Bash(git *)", "UpdateGoal"]);
     let (argv, notices) = render_launch_tool_args("grok", Some(&mixed), None).unwrap();
     assert_eq!(argv, ["--tools", "Read,Bash"]);
@@ -3265,7 +3205,6 @@ fn definition_tools_render_only_verified_names_and_drop_unknowns() {
         Some(vec!["Read(src/**)".to_owned(), "Bash(git *)".to_owned()])
     );
 
-    // If nothing remains (all unknown or empty), emit no `--tools` flag and report NotApplied.
     let all_unknown = parse(&["Nope", "UnknownTool"]);
     let (argv, notices) = render_launch_tool_args("grok", Some(&all_unknown), None).unwrap();
     assert!(argv.is_empty(), "{argv:?}");
@@ -3349,7 +3288,6 @@ fn allowed_tools_and_routine_grants_render_safe_allow_flags_only() {
 
     let mut mixed = accepted.clone();
     mixed.extend(rejected.clone());
-    // Include a duplicate to verify deduplication.
     mixed.push("Read(~/notes)".parse().unwrap());
 
     let dir = tempfile::tempdir().unwrap();
@@ -3421,24 +3359,20 @@ fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed
         isolation: crate::config::Isolation::Host,
     };
 
-    // Neither flag set: leaves args untouched.
     let mut args = vec!["--model".to_owned(), "grok-4".to_owned()];
     GrokAdapter.configure_launch_args(&make_request(false, false), &mut args);
     assert_eq!(args, ["--model", "grok-4"]);
 
-    // Native subagents off alone: appends `--no-subagents` once.
     let mut args = vec!["--model".to_owned(), "grok-4".to_owned()];
     GrokAdapter.configure_launch_args(&make_request(true, false), &mut args);
     assert_eq!(args, ["--model", "grok-4", "--no-subagents"]);
     GrokAdapter.configure_launch_args(&make_request(true, false), &mut args);
     assert_eq!(args, ["--model", "grok-4", "--no-subagents"]);
 
-    // Native ask off alone: appends `--disallowed-tools AskQuestion` (exact Grok spelling).
     let mut args = Vec::new();
     GrokAdapter.configure_launch_args(&make_request(false, true), &mut args);
     assert_eq!(args, ["--disallowed-tools", "AskQuestion"]);
 
-    // Both off with a `--tools` list: emits both flags beside `--tools`.
     let mut args = vec!["--tools".to_owned(), "Read,AskUserQuestion".to_owned()];
     GrokAdapter.configure_launch_args(&make_request(true, true), &mut args);
     assert_eq!(
@@ -3452,8 +3386,6 @@ fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed
         ]
     );
 
-    // Existing `--disallowed-tools` (split, equals, comma list, repeated) merges without
-    // duplicates.
     let mut args = vec![
         "--disallowed-tools".to_owned(),
         "Shell".to_owned(),
@@ -3472,7 +3404,6 @@ fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed
         ]
     );
 
-    // Already disallows `AskQuestion`: does not duplicate it.
     let mut args = vec![
         "--disallowed-tools".to_owned(),
         "Shell,AskQuestion".to_owned(),

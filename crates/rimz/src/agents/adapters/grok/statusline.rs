@@ -1,5 +1,3 @@
-//! Tolerant projection of Grok Build 2.0.x `[ui.status_line]` stdin JSON.
-
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
@@ -9,8 +7,6 @@ use crate::agents::context::reading::{
 use crate::agents::context::{AgentContext, AgentTokenUsage};
 use crate::agents::payload::non_empty_trimmed;
 
-/// Fault-tolerant borrowed view of Grok's statusline JSON object. Borrowing the
-/// map lets any mistyped or `null` optional field drop alone at zero copy.
 #[derive(Clone, Copy)]
 pub(super) struct StatuslinePayload<'a>(&'a Map<String, Value>);
 
@@ -31,8 +27,6 @@ impl<'a> StatuslinePayload<'a> {
         payload.as_object().map(Self)
     }
 
-    /// Timer runs (`refresh_interval`) reuse the last state payload; persisting
-    /// one would replay stale tokens or model over a newer local refresh.
     pub(super) fn is_refresh_interval(self) -> bool {
         str_field(self.0, "trigger").map(str::trim) == Some("refresh_interval")
     }
@@ -76,9 +70,6 @@ impl<'a> StatuslinePayload<'a> {
                 .with_optional_companion_percent(companion)
         });
 
-        // `session_usage` is intentionally not mapped here: `usage.json` is the
-        // single home for session totals because it splits reasoning tokens and
-        // excludes inherited fork turns at the same turn-boundary cadence.
         let tokens = match reading {
             Some(reading) => Some(
                 AgentTokenUsage::from_reading(reading).with_context_window(context_window_size),

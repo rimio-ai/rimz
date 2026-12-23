@@ -1,9 +1,3 @@
-//! Tolerant Grok Build hook payloads.
-//!
-//! Grok 2.0.x emits both camelCase and snake_case keys in the same JSON
-//! envelope. Keep `rename_all = "camelCase"` with no serde aliases so serde
-//! ignores the snake_case duplicates instead of rejecting duplicate fields.
-
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -15,7 +9,6 @@ pub(super) struct HookPayload {
     pub(super) session_id: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) workspace_root: Option<String>,
-    /// RFC 3339 dispatch timestamp on the hook wire.
     pub(super) timestamp: Option<String>,
     pub(super) transcript_path: Option<String>,
     pub(super) prompt_id: Option<String>,
@@ -38,11 +31,8 @@ pub(super) struct HookPayload {
     pub(super) subagent_id: Option<String>,
     pub(super) subagent_type: Option<String>,
     pub(super) description: Option<String>,
-    /// In-flight background tasks on a `Stop` payload (`None` when absent,
-    /// distinct from `Some([])` when Grok reports an empty list).
     #[serde(deserialize_with = "deserialize_background_tasks")]
     pub(super) background_tasks: Option<Vec<BackgroundTask>>,
-    /// Scheduled session crons on a `Stop` payload (doc-derived shape).
     #[serde(deserialize_with = "deserialize_session_crons")]
     pub(super) session_crons: Option<Vec<Value>>,
 }

@@ -94,7 +94,6 @@ fn token_split_subtracts_cached_read_and_cache_creation_and_prices_grok_4_7() {
     assert_eq!(row.output, 50);
     assert_eq!(row.dedup_key.as_deref(), Some("grok:turn-1:grok-4.7"));
     assert_eq!(row.thread_id.as_deref(), Some("s1"));
-    // grok-4.7 rates: input=2e-6, output=6e-6, cache_create=2.5e-6, cache_read=5e-7
     let expected = 7_000.0 * 2e-6 + 1_000.0 * 2.5e-6 + 2_000.0 * 5e-7 + 50.0 * 6e-6;
     assert!(
         (row.cost_usd - expected).abs() < 1e-12,
@@ -103,7 +102,6 @@ fn token_split_subtracts_cached_read_and_cache_creation_and_prices_grok_4_7() {
     );
     assert!(parsed.unknown_models.is_empty());
 
-    // Transcript path input resolves the sibling sessions/<id>/usage.json identically.
     let transcript_path = dir
         .path()
         .join("agent-host/projects/work/agent-transcripts/s1/s1.jsonl");
@@ -176,8 +174,6 @@ fn fork_excludes_parent_turns_and_dedup_key_is_session_free() {
         Some(0.3)
     );
 
-    // Even if the parent's usage.json is absent, both files emit the identical
-    // session-free dedup_key so SidechainDedup collapses copied turns across files.
     let parent_parsed = parse(&parent_dir.join("usage.json"), None, &prices);
     std::fs::remove_file(parent_dir.join("usage.json")).unwrap();
     let fork_without_parent = parse(&fork_dir.join("usage.json"), None, &prices);
@@ -256,7 +252,6 @@ fn subagent_compact_zero_and_incomplete_turns_are_skipped() {
         Some("grok:t1:grok-4.7")
     );
     assert!((parsed.entries[0].cost_usd - 0.1).abs() < 1e-12);
-    // costIsPartial ignores the partial native ticks and falls back to PriceBook.
     assert_eq!(
         parsed.entries[1].dedup_key.as_deref(),
         Some("grok:t-partial:grok-4.7")
@@ -264,7 +259,6 @@ fn subagent_compact_zero_and_incomplete_turns_are_skipped() {
     let expected_partial = 500.0 * 2e-6 + 10.0 * 6e-6;
     assert!((parsed.entries[1].cost_usd - expected_partial).abs() < 1e-12);
 
-    // Subagent marker in grok-task-depths skips the session with SpendUpdate::Replace.
     std::fs::create_dir_all(agent_host.join("grok-task-depths")).unwrap();
     std::fs::write(agent_host.join("grok-task-depths/s1"), "1").unwrap();
     let child = parse(&usage_path, None, &prices);
@@ -304,9 +298,6 @@ fn unknown_models_record_zero_cost_and_session_usage_avoids_double_counting() {
     assert_eq!(parsed.entries[0].cost_usd, 0.0);
     assert!(parsed.unknown_models.contains_key("grok-9-unlisted"));
 
-    // Verify AgentSessionUsage math matches live probe proportions:
-    // input=28268, cachedRead=7168, cacheCreation=0 -> uncached=21100;
-    // output=91, reasoning=54 -> output=37, thinking=54 (displayed output = 91).
     let usage = read_usage(&session_dir).unwrap();
     let su = session_usage(Some(&session_dir), &usage, "s1").unwrap();
     assert_eq!(su.input_tokens, Some(21_100));
@@ -317,7 +308,6 @@ fn unknown_models_record_zero_cost_and_session_usage_avoids_double_counting() {
     assert_eq!(su.displayed_input_tokens(), 21_100);
     assert_eq!(su.displayed_output_tokens(), 91);
 
-    // When `usage.session` is absent, `session_usage` sums completed non-zero turns.
     let mut no_session = usage;
     no_session.session = None;
     let from_turns = session_usage(Some(&session_dir), &no_session, "s1").unwrap();
@@ -494,27 +484,23 @@ fn mid_rewrite_malformed_or_whitespace_usage_preserves_cached_entries() {
     assert_eq!(initial.entries.len(), 2);
     assert!(initial.cursor.anchor.is_some());
 
-    // Mid-write truncated JSON stalls without wiping prior entries.
     std::fs::write(&usage_path, r#"{"sessionId":"s1","turns":[{"#).unwrap();
     let stalled = parse(&usage_path, Some(&initial.cursor), &prices);
     assert_eq!(stalled.update, SpendUpdate::Extend);
     assert!(stalled.entries.is_empty());
     assert_eq!(stalled.cursor, initial.cursor);
 
-    // All-whitespace mid-rewrite also stalls when resuming.
     std::fs::write(&usage_path, "   \n").unwrap();
     let ws_stalled = parse(&usage_path, Some(&initial.cursor), &prices);
     assert_eq!(ws_stalled.update, SpendUpdate::Extend);
     assert!(ws_stalled.entries.is_empty());
     assert_eq!(ws_stalled.cursor, initial.cursor);
 
-    // Cold empty file still returns empty Replace with no read error.
     let cold_empty = parse(&usage_path, None, &prices);
     assert_eq!(cold_empty.update, SpendUpdate::Replace);
     assert!(cold_empty.entries.is_empty());
     assert!(cold_empty.read_error.is_none());
 
-    // A shorter valid rewrite replaces cleanly when resuming.
     std::fs::write(&usage_path, usage_envelope("s1", vec![t1])).unwrap();
     let replaced = parse(&usage_path, Some(&initial.cursor), &prices);
     assert_eq!(replaced.update, SpendUpdate::Replace);
@@ -542,7 +528,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         text: text.to_owned(),
     };
 
-    // (a) Two prompts in the same minute (`5:25 PM (UTC-6)` -> `23:25:00Z`).
     {
         let dir = tempfile::tempdir().unwrap();
         let tpath = dir
@@ -597,7 +582,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(turns[1].outcome, TurnOutcome::Done);
     }
 
-    // (b) Cross-minute overlap: 10:00 prompt ends at 10:01:10, 10:01 prompt ends at 10:01:35.
     {
         let dir = tempfile::tempdir().unwrap();
         let tpath = dir
@@ -646,7 +630,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(turns[1].ended_at, Some(ts("2026-12-01T10:01:35Z")));
     }
 
-    // (c) Parent turn with folded `usage:<child>` row preceding its enclosing parent row.
     {
         let dir = tempfile::tempdir().unwrap();
         let tpath = dir
@@ -714,7 +697,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(turns[1].ended_at, Some(ts("2026-12-01T23:26:47Z")));
     }
 
-    // (d) `/compact` zero row + `/rewind` dropped prompt (`A_postrewind` shape).
     {
         let dir = tempfile::tempdir().unwrap();
         let tpath = dir
@@ -792,7 +774,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(turns[1].cost_usd, Some(0.4));
     }
 
-    // (e) `grok-fork` session with copied ancestor prompt + new fork prompt + open trailing prompt.
     {
         let dir = tempfile::tempdir().unwrap();
         let parent_dir = dir.path().join("agent-host/sessions/parent-f");
@@ -855,24 +836,20 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
             &prices,
         );
         assert_eq!(turns.len(), 3);
-        // Inherited ancestor turn stays zero-spend and advances turn_cursor past t1.
         assert_eq!(turns[0].fresh_input, 0);
         assert_eq!(turns[0].cost_usd, None);
         assert_eq!(turns[0].api_calls, 0);
         assert_eq!(turns[0].outcome, TurnOutcome::Done);
-        // Fork's own turn gets exact tokens and dollars.
         assert_eq!(turns[1].fresh_input, 13_946 - 2_560);
         assert_eq!(turns[1].cache_read, 2_560);
         assert_eq!(turns[1].output, 28);
         assert_eq!(turns[1].cost_usd, Some(0.3));
         assert_eq!(turns[1].outcome, TurnOutcome::Done);
-        // Open trailing unanswered prompt stays zero-spend Open.
         assert_eq!(turns[2].fresh_input, 0);
         assert_eq!(turns[2].cost_usd, None);
         assert_eq!(turns[2].outcome, TurnOutcome::Open);
     }
 
-    // (f) Missing `usage.json` and subagent sessions fall back to zero-spend transcript turns.
     {
         let dir = tempfile::tempdir().unwrap();
         let tpath = dir
@@ -893,7 +870,6 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(missing_turns[0].cost_usd, None);
         assert_eq!(missing_turns[1].outcome, TurnOutcome::Open);
 
-        // Now add `usage.json` and mark the session as a subagent: must stay zero-spend.
         let sdir = dir.path().join("agent-host/sessions/smissing");
         let depths = dir.path().join("agent-host/grok-task-depths");
         std::fs::create_dir_all(&sdir).unwrap();

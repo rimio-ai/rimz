@@ -49,7 +49,6 @@ fn sidecars_and_wal_sqlite_context_window_parse_without_contending() {
         Some("high")
     );
 
-    // Keep WAL writer connection open so tables sit in the uncheckpointed WAL.
     let _writer = write_wal_turn_model_db(
         &session_dir,
         r#"{"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"},{"id":"reasoning_effort","value":"medium"}]}"#,
@@ -57,7 +56,6 @@ fn sidecars_and_wal_sqlite_context_window_parse_without_contending() {
     assert!(session_dir.join("session.sqlite-wal").exists());
     assert_eq!(read_context_window(&session_dir), Some(256_000));
 
-    // Child `turnModel` without context parameter yields None and never leaks modelId.
     let child_dir = dir.path().join("agent-host/sessions/child-1");
     fs::create_dir_all(&child_dir).unwrap();
     let _child_writer = write_wal_turn_model_db(&child_dir, r#"{"modelId":"grok-4.7-medium"}"#);
@@ -88,14 +86,12 @@ fn combined_stat_tracks_wal_and_sidecars_and_stays_stable_when_unchanged() {
     let with_wal = combined_stat(Some(&transcript), Some(&session_dir)).unwrap();
     assert_ne!(with_wal, initial);
 
-    // `-shm` stays outside the stat gate.
     fs::write(session_dir.join("session.sqlite-shm"), b"shm").unwrap();
     assert_eq!(
         combined_stat(Some(&transcript), Some(&session_dir)).unwrap(),
         with_wal
     );
 
-    // Works even when no transcript exists yet (e.g. right after `SessionStart new`).
     assert!(combined_stat(None, Some(&session_dir)).is_some());
 }
 
@@ -159,14 +155,11 @@ fn full_scan_discovers_root_sessions_filters_subagents_and_caches_stats() {
     assert_eq!(snapshot.work.full_scans, 1);
     let parses_after_first = snapshot.work.candidate_parses;
 
-    // Second pass within backstop hits stat cache with zero rescan/reparse.
     let second = snapshot.refresh(key.clone(), t0 + Duration::from_secs(5));
     assert_eq!(second, first);
     assert_eq!(snapshot.work.full_scans, 1);
     assert_eq!(snapshot.work.candidate_parses, parses_after_first);
 
-    // Creating the missing transcript promotes `no-transcript` without waiting for the 30s
-    // backstop.
     let late_tpath = home.join(
         "agent-host/projects/workspace-project/agent-transcripts/no-transcript/no-transcript.jsonl",
     );
@@ -280,8 +273,6 @@ fn archived_sessions_do_not_displace_live_pending_sessions() {
     let home = dir.path().join(".grok");
     let workspace = PathBuf::from("/workspace/project");
 
-    // Create more archived sessions than the pending cap, with newer mtimes than
-    // the live pending session below.
     let live_id = "aaa-live-pending";
     let live_dir = home.join("agent-host/sessions").join(live_id);
     fs::create_dir_all(&live_dir).unwrap();
@@ -328,8 +319,6 @@ fn archived_sessions_do_not_displace_live_pending_sessions() {
     let live_tpath = home.join(format!(
         "agent-host/projects/workspace-project/agent-transcripts/{live_id}/{live_id}.jsonl"
     ));
-    // Pre-create the transcript directory before the initial scan so creating the
-    // file later does not change `projects/` mtime and trigger a topology rescan.
     fs::create_dir_all(live_tpath.parent().unwrap()).unwrap();
 
     let mut snapshot = GrokDiscoverySnapshot::default();
@@ -341,8 +330,6 @@ fn archived_sessions_do_not_displace_live_pending_sessions() {
     assert!(snapshot.refresh(key.clone(), t0).is_empty());
     assert_eq!(snapshot.work.full_scans, 1);
 
-    // Now write the live session's transcript before the 30s backstop expires;
-    // it must have retained a pending catalog slot and promote without a rescan.
     fs::write(
         &live_tpath,
         "{\"role\":\"user\",\"message\":{\"content\":[]}}\n",

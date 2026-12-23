@@ -1,6 +1,3 @@
-//! Grok Build 2.0.x unified hooks, launch parity, reversible statusline and MCP install,
-//! `agent-host` sessions, account identity, quota probe, and completed-turn spend.
-
 mod account;
 mod folder_trust;
 mod install;
@@ -317,8 +314,6 @@ impl crate::agents::capabilities::CoreCapability for GrokAdapter {
                 ),
             }),
             context_model: vec![
-                // Full 2.0.6 capture shape plus `effort.level` (omitted on grok-4.7)
-                // so conformance pins push model/effort separation alongside local refresh.
                 super::ContextModelFixture {
                     effort: "high",
                     producer: super::ContextModelProducer::Push {
@@ -430,10 +425,6 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
         ]
     }
 
-    // A Grok account is always standalone, so only `shared_home_entries` ever
-    // link. These are the names where a link would cross accounts (credentials,
-    // policy) or point two daemons at one socket or database, listed so the
-    // reconciler removes one made by hand.
     fn private_home_entries(&self) -> &'static [&'static str] {
         &[
             "auth.json",
@@ -445,7 +436,6 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
             "active_sessions.json",
             "managed_config.toml",
             "requirements.toml",
-            // The sidecars end in `-shm` and `-wal`, which the `.`-suffix rule misses.
             "worktrees.db",
             "worktrees.db-shm",
             "worktrees.db-wal",
@@ -781,7 +771,6 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                         .as_deref()
                         .and_then(non_empty_trimmed)
                         .or_else(|| {
-                            // A teardown `Stop` can omit `lastAssistantMessage`.
                             (canonical == "Stop")
                                 .then_some(observation.transcript_path.as_deref())
                                 .flatten()
@@ -891,8 +880,6 @@ impl crate::agents::capabilities::AccountCapability for GrokAdapter {
     }
 
     fn has_quota_surface(&self, _sub_provider: &str) -> bool {
-        // Grok's `sub_provider` is an account display label (team/org/email) on
-        // a single kind-wide quota surface rather than a backing sub-provider.
         true
     }
 }
@@ -951,9 +938,6 @@ fn refresh_resolved_context(
     let stat = ctx.changed_transcript(session::combined_stat(transcript, session_dir)?)?;
     let meta = session_dir.and_then(|dir| session::read_meta(dir, ctx.agent_id));
     let usage = session_dir.and_then(spend::read_usage);
-    // Only statusline pushes set `model_display_name` for Grok; once live,
-    // keep the push's model and effort so local files from an earlier turn
-    // never overwrite a live switch.
     let push_model_live = ctx.prior_model_display_name.is_some();
     let model_id = (!push_model_live)
         .then(|| {
@@ -1030,8 +1014,6 @@ fn turn_error_verdict(error: Option<&str>) -> Option<TurnErrorClass> {
     }
 }
 
-/// A clean turn end. Inside a child session the shared subagent correlation
-/// turns it into the child's stop under its recorded parent.
 const TURN_COMPLETED: LifecycleSignal = LifecycleSignal::TurnEnded {
     errored: false,
     parked_on_background: false,
@@ -1044,9 +1026,6 @@ fn lifecycle_signal(
     payload: &payloads::HookPayload,
 ) -> Option<LifecycleSignal> {
     let inside_child = payload.subagent_type.is_some();
-    // `promptId` correlates a root turn's report with its start, because a
-    // canceled turn's report can land after the next prompt. Child turns
-    // resolve through subagent correlation, which carries no turn identity.
     let turn_id = || (!inside_child).then(|| payload.prompt_id.clone()).flatten();
     Some(match event_name {
         "SessionStart" => LifecycleSignal::Registered,
@@ -1096,8 +1075,6 @@ fn lifecycle_signal(
             parked_on_background: false,
             turn_id: turn_id(),
         },
-        // A child cannot rest idle, so its unfinished turn resolves the child:
-        // failed when the runtime cut it off, settled when the user declined.
         "StopCancelled" if inside_child => LifecycleSignal::TurnEnded {
             errored: payload.cancelled_by.as_deref() != Some("user"),
             parked_on_background: false,
@@ -1116,8 +1093,6 @@ fn lifecycle_signal(
             failed: false,
             echo: false,
         },
-        // A child's session end follows the turn report that already resolved
-        // the child, and no child signal means "session closed".
         "SessionEnd" if inside_child => return None,
         "SessionEnd" => LifecycleSignal::Ended,
         _ => return None,
@@ -1189,8 +1164,6 @@ fn resumed_session_id(cmdline: &str) -> Option<AgentSessionId> {
     None
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for GrokAdapter {}
 
 #[cfg(test)]

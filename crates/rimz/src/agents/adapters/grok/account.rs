@@ -1,5 +1,3 @@
-//! Secret-free projection of Grok Build's local authentication store.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
@@ -137,8 +135,6 @@ impl AuthRecord {
         let account_id = self.account_id();
         let is_session = self.auth_mode.is_session();
         let (plan, account_key) = if is_session {
-            // Session plan tiers come only from `grok usage --json` so a local
-            // auth-mode label never competes with the live plan name.
             (None, Some(account_key(scope, account_id.as_deref())))
         } else {
             (Some("API key".to_owned()), None)
@@ -279,8 +275,6 @@ pub(super) fn select_session(
     }
 }
 
-/// Metadata-only stamp over the auth store path and env-level auth flags.
-/// Reads no file contents and hashes no raw secret values.
 pub(super) fn inputs_stamp(login_env: &BTreeMap<String, String>) -> Option<u64> {
     let auth = super::paths::auth_path(login_env);
     let xai_api_key_present = env_var_present(login_env, "XAI_API_KEY");
@@ -391,7 +385,6 @@ mod tests {
         let path = dir.path().join("auth.json");
         let now = "2026-07-20T00:00:00Z".parse().unwrap();
 
-        // Usable `cursor::session` beats a newer `https://auth.x.ai::<id>` session.
         std::fs::write(
             &path,
             r#"{
@@ -424,7 +417,6 @@ mod tests {
         assert_eq!(account.plan, None);
         assert_eq!(account.metered, Some(true));
 
-        // Expired `cursor::session` with refresh token remains usable and still wins.
         std::fs::write(
             &path,
             r#"{
@@ -452,7 +444,6 @@ mod tests {
         assert_eq!(account.account_id.as_deref(), Some("cursor-user"));
         assert_eq!(account.plan, None);
 
-        // Expired `cursor::session` without refresh token does not block the next candidate.
         std::fs::write(
             &path,
             r#"{
@@ -480,7 +471,6 @@ mod tests {
         assert_eq!(account.plan, None);
         assert_eq!(account.metered, Some(true));
 
-        // A `cursor::session` API-key record does not outrank a usable session login.
         std::fs::write(
             &path,
             r#"{
@@ -507,7 +497,6 @@ mod tests {
         assert_eq!(account.plan, None);
         assert_eq!(account.metered, Some(true));
 
-        // Stored API key beats environment API key.
         std::fs::write(
             &path,
             r#"{
@@ -528,7 +517,6 @@ mod tests {
         assert_eq!(account.metered, Some(false));
         assert_eq!(account.account_key, None);
 
-        // Unreadable auth path (directory -> EISDIR, root-safe) is Unavailable(ReadFailed).
         let dir_path = dir.path().join("auth-dir");
         std::fs::create_dir(&dir_path).unwrap();
         assert!(matches!(

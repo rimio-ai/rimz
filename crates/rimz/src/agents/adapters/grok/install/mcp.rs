@@ -1,15 +1,3 @@
-//! Marker-free, comment-preserving TOML `[mcp_servers.rimz]` ownership for
-//! Grok Build.
-//!
-//! Grok's unified daemon scrubs a stdio MCP child's environment down to `HOME`
-//! and `PATH`, so the installed `[mcp_servers.rimz]` entry expands
-//! `RIMZ_MCP_SERVE` and `RIMZ_MCP_CWD` explicitly with `${VAR:-}` and passes
-//! `--parent-env` so the server restores the room's environment from its
-//! per-window daemon parent. Outside RimZ, both expand empty and
-//! `rimz mcp serve --launch-env --parent-env` exits 0 at once.
-//! Any pre-existing user `[mcp_servers.rimz]` table is saved in a mode-`0600`
-//! TOML record holding only `[mcp_servers.rimz]` and restored on uninstall.
-
 use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
@@ -26,7 +14,6 @@ const MCP_ARGS: [&str; 4] = ["mcp", "serve", "--launch-env", "--parent-env"];
 const ENV_SERVE_EXPANSION: &str = "${RIMZ_MCP_SERVE:-}";
 const ENV_CWD_EXPANSION: &str = "${RIMZ_MCP_CWD:-}";
 
-/// Planned `[mcp_servers.rimz]` edit within a shared `config.toml` document.
 pub(super) struct McpDocPlan {
     pub(super) changed: bool,
     pub(super) state: StateChange,
@@ -37,7 +24,6 @@ enum McpTableMode {
     User,
 }
 
-/// Plan `[mcp_servers.rimz]` edits in `doc` and record changes without touching disk.
 pub(super) fn plan_in_doc(
     config_path: &Path,
     state_path: &Path,
@@ -117,7 +103,6 @@ pub(super) fn shipped_state_at(config_path: &Path) -> ShippedMcpState {
     }
 }
 
-/// Inspect `doc` and validate `state_path` before mutating any file on uninstall.
 pub(super) fn prepare_strip(
     config_path: &Path,
     state_path: &Path,
@@ -147,8 +132,6 @@ fn classify_table(entry: &TomlTableEntry) -> McpTableMode {
     }
 }
 
-/// Only RimZ writes `--launch-env` into a Grok server entry, so a hand-written
-/// `rimz mcp serve` table stays the user's and is displaced to the record.
 fn is_owned_table(table: &dyn TableLike) -> bool {
     if table.get("command").and_then(Item::as_str) != Some(MCP_COMMAND) {
         return false;

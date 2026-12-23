@@ -90,7 +90,6 @@ fn install_enforces_2_0_0_floor_and_keeps_hooks_disabled_file_only() {
         ("GROK_HOME".to_owned(), home.to_string_lossy().into_owned()),
     ]);
 
-    // Pre-unified 1.0.52 is refused at install_blocker, preview, and install.
     write_shim("echo 'grok 1.0.52'");
     let blocker = GrokManagedIntegration
         .install_blocker(&env)
@@ -108,10 +107,8 @@ fn install_enforces_2_0_0_floor_and_keeps_hooks_disabled_file_only() {
             .install(&env, Default::default())
             .is_err()
     );
-    // `hooks_disabled` stays strictly file-only and ignores CLI version.
     assert!(GrokManagedIntegration.hooks_disabled(&env).is_none());
 
-    // Unified 2.0.6 banner passes.
     write_shim("echo 'grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]'");
     assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
     assert!(
@@ -120,15 +117,12 @@ fn install_enforces_2_0_0_floor_and_keeps_hooks_disabled_file_only() {
             .is_ok()
     );
 
-    // Unparseable version output abstains.
     write_shim("echo 'custom dev build'");
     assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
 
-    // Missing binary abstains.
     std::fs::remove_file(&shim).unwrap();
     assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
 
-    // A named home can have no executable of its own or on PATH.
     let user_home = dir.path().join("user");
     let native_bin = user_home.join(".grok/bin");
     std::fs::create_dir_all(&native_bin).unwrap();
@@ -407,7 +401,6 @@ fn statusline_install_and_uninstall_preserve_existing_toml_byte_for_byte() {
             "{case}: no RimZ marker key in config.toml:\n{installed}"
         );
 
-        // Reinstall is idempotent and leaves config.toml bytes untouched.
         let reinstall_preview = GrokManagedIntegration
             .preview(&env, Default::default())
             .unwrap();
@@ -425,7 +418,6 @@ fn statusline_install_and_uninstall_preserve_existing_toml_byte_for_byte() {
             "{case}: reinstall is idempotent"
         );
 
-        // Uninstall restores the exact original bytes.
         GrokManagedIntegration.uninstall(&env).unwrap();
         assert!(!GrokManagedIntegration.installed(&env), "{case}");
         assert!(
@@ -516,7 +508,6 @@ fn disabled_off_none_hidden_and_untyped_tables_are_displaced_and_never_forwarded
             "{case}: disabled mode does not retain padding/refresh_interval: {sl:?}"
         );
 
-        // Reinstall keeps the displaced record intact.
         let saved_record = std::fs::read_to_string(&home.state).unwrap();
         GrokManagedIntegration
             .install(&env, Default::default())
@@ -649,7 +640,6 @@ fn user_command_statusline_wraps_retains_rendering_options_and_restores_byte_for
         );
         assert!(!sl.contains_key("extra_user_key"), "{case}");
 
-        // The record holds only `[ui.status_line]`.
         let record_val: toml::Value =
             toml::from_str(&std::fs::read_to_string(&home.state).unwrap()).unwrap();
         let root_tbl = record_val.as_table().unwrap();
@@ -801,10 +791,6 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
         );
     }
 
-    // With a displaced-command record present, switching to `builtin` while
-    // leaving RimZ's `command` key intact keeps the record across a reinstall
-    // so uninstall still restores the recorded command without changing `type`,
-    // comments, or other keys.
     let home = GrokHome::new_named();
     let env = home.env();
     std::fs::write(
@@ -940,8 +926,6 @@ fn malformed_config_and_failed_record_write_leave_all_three_files_untouched() {
         );
     }
 
-    // A directory at the record path forces EISDIR (works even under root in CI)
-    // and leaves both `hooks/rimz.json` and `config.toml` untouched.
     let home = GrokHome::new_named();
     let user_config = "[ui.status_line]\ntype = \"command\"\ncommand = \"my-line\"\n";
     std::fs::write(&home.config, user_config).unwrap();
@@ -966,8 +950,6 @@ fn installed_managed_artifacts_and_outdated_track_both_artifacts() {
     assert!(!GrokManagedIntegration.installed(&env));
     assert!(!GrokManagedIntegration.managed_artifacts_present(&env));
 
-    // Only hooks installed (no config.toml): not installed, managed artifact present,
-    // and missing `[mcp_servers.rimz]` flags config.toml as outdated.
     MANAGED_SOURCE.install(&env).unwrap();
     assert!(!GrokManagedIntegration.installed(&env));
     assert!(GrokManagedIntegration.managed_artifacts_present(&env));
@@ -976,7 +958,6 @@ fn installed_managed_artifacts_and_outdated_track_both_artifacts() {
         vec![home.config.clone()]
     );
 
-    // Strip hooks and put only an owned statusline in config.toml: still artifact present.
     MANAGED_SOURCE.uninstall(&env).unwrap();
     std::fs::write(
         &home.config,
@@ -991,7 +972,6 @@ fn installed_managed_artifacts_and_outdated_track_both_artifacts() {
         "owned statusline with drifted command is outdated"
     );
 
-    // Full install updates both; outdated clears.
     GrokManagedIntegration
         .install(&env, Default::default())
         .unwrap();
@@ -1002,7 +982,6 @@ fn installed_managed_artifacts_and_outdated_track_both_artifacts() {
             .is_empty()
     );
 
-    // Owned statusline with extra unretained key or wrong type is outdated.
     std::fs::write(
         &home.config,
         format!("[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\nextra = true\n"),
@@ -1084,7 +1063,6 @@ fn reinstall_after_the_statusline_table_is_deleted_drops_the_stale_record() {
         .unwrap();
     assert!(home.state.is_file());
 
-    // User removes `[ui.status_line]` manually.
     std::fs::write(&home.config, "model = \"grok-4.7\"\n").unwrap();
     let preview = GrokManagedIntegration
         .preview(&env, Default::default())
@@ -1118,7 +1096,6 @@ fn reinstall_after_the_statusline_table_is_deleted_drops_the_stale_record() {
         "model = \"grok-4.7\"\n"
     );
 
-    // Switching from a wrapped command to `builtin` also drops the stale record on reinstall.
     std::fs::write(
         &home.config,
         "[ui.status_line]\ntype = \"command\"\ncommand = \"user-statusline\"\n",
@@ -1279,7 +1256,6 @@ fn symlinked_config_into_default_home_shares_rimz_home_record_and_preserves_link
 fn blockers_stop_install_preview_and_outdated_while_uninstall_still_strips() {
     use std::os::unix::fs::PermissionsExt;
 
-    // Install cleanly first (with a user command wrapped).
     let home = GrokHome::new_named();
     let original = "[ui.status_line]\ntype = \"command\"\ncommand = \"my-bar\"\n";
     std::fs::write(&home.config, original).unwrap();
@@ -1288,7 +1264,6 @@ fn blockers_stop_install_preview_and_outdated_while_uninstall_still_strips() {
         .install(&env, Default::default())
         .unwrap();
 
-    // Introduce owned drift so outdated_files would normally fire.
     std::fs::write(
         &home.config,
         format!(
@@ -1301,7 +1276,6 @@ fn blockers_stop_install_preview_and_outdated_while_uninstall_still_strips() {
         vec![home.config.clone()]
     );
 
-    // Case 1: 2.0.0 CLI version floor blocks install, preview, outdated; uninstall still strips.
     let shim = home.bin_dir.join("grok");
     std::fs::write(&shim, "#!/bin/sh\necho 'grok 1.0.52'\n").unwrap();
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1326,7 +1300,6 @@ fn blockers_stop_install_preview_and_outdated_while_uninstall_still_strips() {
     assert!(!GrokManagedIntegration.managed_artifacts_present(&env));
     std::fs::remove_file(&shim).unwrap();
 
-    // Case 2: managed policy blocks install, preview, outdated; uninstall still strips.
     GrokManagedIntegration
         .install(&env, Default::default())
         .unwrap();
@@ -1415,7 +1388,6 @@ fn marker_command_under_disabled_or_missing_type_stays_owned_repairs_without_rec
             "{case}"
         );
 
-        // Reset to the disabled/missing-type owned table and verify uninstall strips it.
         std::fs::write(&home.config, &config).unwrap();
         GrokManagedIntegration.uninstall(&env).unwrap();
         assert_eq!(
@@ -1530,7 +1502,6 @@ fn install_and_uninstall_preserve_0600_config_and_create_0600_record() {
 
 #[test]
 fn uninstall_validates_config_and_record_before_touching_hooks_and_cycle_keeps_hooks_visible() {
-    // Malformed config.toml fails uninstall before mutating hooks/rimz.json.
     let home = GrokHome::new_named();
     let env = home.env();
     GrokManagedIntegration
@@ -1550,8 +1521,6 @@ fn uninstall_validates_config_and_record_before_touching_hooks_and_cycle_keeps_h
         "malformed config.toml must leave hooks/rimz.json untouched on uninstall"
     );
 
-    // Malformed displaced-table record fails uninstall before mutating hooks/rimz.json or
-    // config.toml.
     let home = GrokHome::new_named();
     let env = home.env();
     std::fs::write(
@@ -1581,7 +1550,6 @@ fn uninstall_validates_config_and_record_before_touching_hooks_and_cycle_keeps_h
         "malformed record must leave config.toml untouched on uninstall"
     );
 
-    // A config.toml symlink cycle must not hide live hooks from predicates.
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -1635,7 +1603,6 @@ fn uninstall_removes_symlinked_record_target_and_preserves_link() {
 fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_state() {
     use crate::agents::ShippedMcpState;
 
-    // 1. Existing sibling `[mcp_servers.other]` and comments survive byte-for-byte.
     let home = GrokHome::new_named();
     let original = concat!(
         "# Existing servers\n",
@@ -1664,8 +1631,6 @@ fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_st
     );
     assert!(!home.mcp_state.exists());
 
-    // Drifted owned `[mcp_servers.rimz]` (RimZ's `--launch-env` entry without its env table) is
-    // flagged as Drifted and outdated, and repaired without creating a displaced-user record.
     let drifted = format!(
         "{original}\n[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\n\
          \n[mcp_servers.rimz]\ncommand = \"rimz\"\nargs = [\"mcp\", \"serve\", \"--launch-env\"]\n"
@@ -1707,8 +1672,6 @@ fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_st
         ShippedMcpState::Missing
     );
 
-    // 2. Displaced user `[mcp_servers.rimz]` (including nested subtable and comments) is saved to
-    //    mode-0600 `rimz-mcp-server.toml`, kept across reinstall, and restored byte-for-byte.
     let home = GrokHome::new_named();
     let user_mcp = concat!(
         "# User config\n",
@@ -1773,7 +1736,6 @@ fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_st
             .is_none()
     );
 
-    // Reinstall is idempotent and preserves the displaced user record.
     GrokManagedIntegration
         .install(&env, Default::default())
         .unwrap();
@@ -1786,13 +1748,10 @@ fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_st
         installed_config
     );
 
-    // Uninstall restores the user's original `[mcp_servers.rimz]` byte-for-byte.
     GrokManagedIntegration.uninstall(&env).unwrap();
     assert!(!home.mcp_state.exists());
     assert_eq!(std::fs::read_to_string(&home.config).unwrap(), user_mcp);
 
-    // 3. A hand-written `rimz mcp serve` entry without `--launch-env` is the user's too: it is
-    //    recorded on install and restored byte-for-byte, never repaired in place or deleted.
     let home = GrokHome::new_named();
     let plain_serve = concat!(
         "[mcp_servers.rimz]\n",
@@ -1817,14 +1776,12 @@ fn outdated_files_reports_config_when_mcp_table_is_missing_beside_other_rimz_art
     let home = GrokHome::new_named();
     let env = home.env();
 
-    // Fresh home with no RimZ artifacts is not outdated.
     assert!(
         GrokManagedIntegration
             .outdated_files(&env, Default::default())
             .is_empty()
     );
 
-    // Wave-3 install (hooks + current statusline, missing `[mcp_servers.rimz]`) flags config.toml.
     MANAGED_SOURCE.install(&env).unwrap();
     std::fs::write(
         &home.config,
@@ -1854,8 +1811,6 @@ fn canonical_mcp_table_includes_parent_env_and_repairs_older_launch_env_in_place
         toml::Value::try_from(["mcp", "serve", "--launch-env", "--parent-env"]).unwrap(),
     );
 
-    // An older RimZ entry with `--launch-env` (and its env table) but without `--parent-env`
-    // reads as owned and drifted, and reinstall repairs it in place with no displaced record.
     let older = format!(
         "[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\n\n\
          [mcp_servers.rimz]\ncommand = \"rimz\"\nargs = [\"mcp\", \"serve\", \"--launch-env\"]\n\
