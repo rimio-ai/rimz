@@ -47,8 +47,8 @@ impl Restart<'_> {
         report: &mut dyn FnMut(String),
     ) -> Result<RestartOutcome> {
         self.refuse_open_swap()?;
-        let (pane, epoch) = self.order(order, report)?;
-        self.wait(order, &pane, epoch)
+        let pane = self.order(order, report)?;
+        self.wait(order, &pane)
     }
 
     fn refuse_open_swap(&self) -> Result<()> {
@@ -71,7 +71,7 @@ impl Restart<'_> {
         Ok(())
     }
 
-    fn order(&self, order: &RestartOrder, report: &mut dyn FnMut(String)) -> Result<(PaneId, u32)> {
+    fn order(&self, order: &RestartOrder, report: &mut dyn FnMut(String)) -> Result<PaneId> {
         if self.focus.takes_focus() {
             crate::mux::focus_anchor::execute_action(
                 crate::mux::backend_for(self.pane.mux()).as_ref(),
@@ -95,14 +95,14 @@ impl Restart<'_> {
             ));
         }
         settle_peer(self.store, self.agent, report);
-        Ok((self.pane.clone(), self.agent.epoch))
+        Ok(self.pane.clone())
     }
 
     fn replace_unwrapped(
         &self,
         order: &RestartOrder,
         report: &mut dyn FnMut(String),
-    ) -> Result<(PaneId, u32)> {
+    ) -> Result<PaneId> {
         let run = order
             .run
             .as_ref()
@@ -181,18 +181,15 @@ impl Restart<'_> {
             self.pane,
             report,
         );
-        Ok((pane, epoch))
+        Ok(pane)
     }
 
-    fn wait(&self, order: &RestartOrder, pane: &PaneId, epoch: u32) -> Result<RestartOutcome> {
+    fn wait(&self, order: &RestartOrder, pane: &PaneId) -> Result<RestartOutcome> {
         let runtime = self.store.runtime_paths();
         let kind = &self.agent.kind;
-        let ran_long_enough =
-            |since: jiff::Timestamp| ran_without_report(kind, since, jiff::Timestamp::now());
         let started = Instant::now();
         let mut resting: Option<Instant> = None;
         let mut waking: Option<Instant> = None;
-        let mut running: Option<jiff::Timestamp> = None;
         let mut reordered = false;
         let mut nudged = false;
         loop {
@@ -248,14 +245,18 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     );
                 }
-                if pending.stamped_at.is_some_and(ran_long_enough) {
+                if pending
+                    .stamped_at
+                    .is_some_and(|since| ran_without_report(kind, since, jiff::Timestamp::now()))
+                {
                     return Ok(RestartOutcome::Started);
                 }
             } else {
-                let rows = self.store.audit_rows()?;
-                let launch = self.agent.launch_key();
-                if crate::agents::state::agent_end(rows.iter(), kind, launch)
-                    == crate::agents::state::AgentEnd::Ended
+                if crate::agents::state::agent_end(
+                    self.store.audit_rows()?.iter(),
+                    kind,
+                    self.agent.launch_key(),
+                ) == crate::agents::state::AgentEnd::Ended
                     && !crate::harness::hibernate::wrapper_control_socket_live(runtime, pane)
                 {
                     bail!(
@@ -263,20 +264,7 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     );
                 }
-                let fresh = rows
-                    .iter()
-                    .filter(|row| row.launch_key() == launch && row.epoch > epoch)
-                    .max_by_key(|row| row.epoch);
-                match fresh {
-                    Some(row) if row.agent_id.is_provisional() => {
-                        if row.launch_bound
-                            && ran_long_enough(*running.get_or_insert_with(jiff::Timestamp::now))
-                        {
-                            return Ok(RestartOutcome::Started);
-                        }
-                    }
-                    _ => return Ok(RestartOutcome::Started),
-                }
+                return Ok(RestartOutcome::Started);
             }
             if since.elapsed() >= swap::swap_bind_wait() {
                 return Ok(RestartOutcome::Unreported { pane: pane.clone() });

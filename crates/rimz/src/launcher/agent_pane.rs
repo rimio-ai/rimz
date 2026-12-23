@@ -13,6 +13,7 @@
 //! between `find` and `focus_pane`. The sample moves no pane, and the anchor's lock
 //! forbids the I/O a re-read there would take.
 
+use crate::agents::state::{launch_holder, launch_members};
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
 use crate::mux::{MuxErr, PaneWriter};
 use crate::sidebar::produce::hosting::{Hosting, HostingErr, read_hosting};
@@ -93,24 +94,19 @@ enum WakeReadiness {
     Failed(String),
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure readiness evaluator taking observed hibernation, pending marker, and agent state"
-)]
 fn evaluate_wake_readiness(
     entries: &[crate::store::hibernate::Entry],
     pending: Option<&crate::harness::hibernate::WakePending>,
     agent: Option<&crate::agents::AgentState>,
     pane: &PaneId,
     kind: &AgentKind,
-    agent_id: &AgentSessionId,
     now: jiff::Timestamp,
     wrapper_live: impl Fn(u32, Option<&str>) -> bool,
 ) -> WakeReadiness {
     use crate::store::hibernate::Stage;
 
     for entry in entries {
-        if &entry.pane_id != pane || &entry.kind != kind || &entry.agent_id != agent_id {
+        if &entry.pane_id != pane || &entry.kind != kind {
             continue;
         }
         match entry.stage() {
@@ -130,9 +126,7 @@ fn evaluate_wake_readiness(
         .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
     let delivery_window = crate::store::message::MessageBody::Prompt.delivery_window();
     if let Some(pending) = pending {
-        if pending.stamped_at.is_some_and(|stamped_at| {
-            agent.is_some_and(|agent| agent.resumed_at.is_none() && agent.last_seen >= stamped_at)
-        }) {
+        if agent.is_some_and(|agent| pending.started(agent)) {
             return WakeReadiness::Ready;
         }
         if pending
@@ -169,6 +163,7 @@ fn wait_for_resumed_provider(
     let timeout = wake_ready_timeout();
     let started = jiff::Timestamp::now();
     let mut woke_hibernating = false;
+    let mut launch = None;
     loop {
         let _ =
             crate::hook_drain::drain_through(store, 0, None, std::time::Duration::from_millis(200));
@@ -177,17 +172,24 @@ fn wait_for_resumed_provider(
             store.runtime_paths(),
             pane,
         );
-        let agent = store
-            .audit_rows()
-            .ok()
-            .and_then(|rows| rows.find(kind.as_str(), agent_id).cloned());
+        let agent = store.audit_rows().ok().and_then(|rows| {
+            if launch.is_none() {
+                launch = rows
+                    .find(kind.as_str(), agent_id)
+                    .map(|row| row.launch_key().clone());
+            }
+            let members = launch_members(rows.iter(), kind, launch.as_ref().unwrap_or(agent_id));
+            launch_holder(&members)
+                .into_iter()
+                .max_by_key(|row| (row.ended_at.is_none(), row.last_seen))
+                .cloned()
+        });
         match evaluate_wake_readiness(
             &entries,
             pending.as_ref(),
             agent.as_ref(),
             pane,
             kind,
-            agent_id,
             jiff::Timestamp::now(),
             |pid, start| {
                 crate::proc::process_liveness(pid, start) != crate::proc::ProcessLiveness::Dead

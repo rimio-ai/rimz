@@ -63,6 +63,7 @@ fn queued_delivery(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) 
         ctx.store.runtime_paths(),
         &event.kind,
         &event.agent_id,
+        ctx.launch,
         event.at,
     );
     spawn_queue_delivery_if_checkpoint(ctx.workspace, ctx.store, event, ctx.launch);
