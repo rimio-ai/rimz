@@ -1223,13 +1223,18 @@ pub(super) fn prepare(
         "run it from a project directory, or pass `--cwd <DIR>`"
     };
     if request.empty_dir {
-        crate::agents::preflight_launch_dir(
+        match crate::agents::preflight_launch_dir(
             adapter,
             &launch.cwd,
             launch.repo_root.as_deref(),
             &login.env(&crate::agents::ambient_env()),
             crate::agents::LaunchDirMode::Displaced,
-        )?;
+        ) {
+            Err(error @ crate::agents::LaunchDirRefusal::Home { .. }) => {
+                bail!("{error}; {home_fix}")
+            }
+            verdict => verdict?,
+        }
     }
     let file_access = matches!(
         adapter.added_dirs(),
