@@ -1,5 +1,5 @@
 use super::super::local_sessions::with_codex_sessions_root;
-use super::super::transcript::with_codex_config_path;
+use super::super::transcript::{refresh_local_context_under, with_codex_config_path};
 use super::*;
 use crate::agents::SessionOrigin;
 use crate::agents::testkit::{hook_lifecycle, hook_observation, hook_output};
