@@ -57,11 +57,7 @@ use jiff::Timestamp;
 
 use self::app_server::{AppServerObservation, CodexAppServer};
 use self::app_server::{app_server_due, merge_app_server_context};
-use self::payloads::{
-    CodexChildIdentity, CodexCommon, CodexPermissionRequest, CodexPostCompact, CodexPostToolUse,
-    CodexPreCompact, CodexPreToolUse, CodexSessionStart, CodexStop, CodexSubagentStart,
-    CodexSubagentStop, CodexUserPromptSubmit,
-};
+use self::payloads::CodexHook;
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::{CodexRolloutHeader, parse_messages, read_rollout_header};
 use self::transcript::{
@@ -91,7 +87,6 @@ use super::{
     optional_payload_string, read_transcript_tail, resolve_root_identity,
     resolve_subagent_identity, sanitize_user_prompt, stop_payload_errored,
 };
-use crate::agents::payload::decode_or_default;
 
 /// Per-hook timeout written into the Codex config (seconds). Hooks append
 /// ingress and nudge the elected drainer; reply-bearing hooks wait within
@@ -2072,105 +2067,6 @@ impl crate::agents::capabilities::RuntimeControlCapability for CodexAdapter {
     }
 }
 
-/// One Codex hook payload, parsed once by event name: exactly one typed
-/// payload, or none for `Interrupt` and names this adapter does not type.
-enum CodexHook {
-    SessionStart(CodexSessionStart),
-    UserPromptSubmit(CodexUserPromptSubmit),
-    SubagentStart(CodexSubagentStart),
-    SubagentStop(CodexSubagentStop),
-    PreToolUse(CodexPreToolUse),
-    PermissionRequest(CodexPermissionRequest),
-    PostToolUse(CodexPostToolUse),
-    PreCompact(CodexPreCompact),
-    PostCompact(CodexPostCompact),
-    Stop(CodexStop),
-    Interrupt,
-    Other,
-}
-
-struct CodexChild<'a> {
-    identity: &'a CodexChildIdentity,
-    common: &'a CodexCommon,
-}
-
-impl CodexChild<'_> {
-    fn is_distinct(&self) -> bool {
-        let child = self
-            .identity
-            .agent_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let parent = self
-            .common
-            .common
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        matches!((child, parent), (Some(child), Some(parent)) if child != parent)
-    }
-}
-
-impl CodexHook {
-    fn parse(event_name: &str, payload: &Value) -> Self {
-        match event_name {
-            "SessionStart" => Self::SessionStart(decode_or_default(payload)),
-            "UserPromptSubmit" => Self::UserPromptSubmit(decode_or_default(payload)),
-            "SubagentStart" => Self::SubagentStart(decode_or_default(payload)),
-            "SubagentStop" => Self::SubagentStop(decode_or_default(payload)),
-            "PreToolUse" => Self::PreToolUse(decode_or_default(payload)),
-            "PermissionRequest" => Self::PermissionRequest(decode_or_default(payload)),
-            "PostToolUse" => Self::PostToolUse(CodexPostToolUse::decode(payload)),
-            "PreCompact" => Self::PreCompact(decode_or_default(payload)),
-            "PostCompact" => Self::PostCompact(decode_or_default(payload)),
-            "Stop" => Self::Stop(decode_or_default(payload)),
-            "Interrupt" => Self::Interrupt,
-            _ => Self::Other,
-        }
-    }
-
-    fn is_side_conversation_start(&self) -> bool {
-        matches!(
-            self,
-            Self::SessionStart(start)
-                if start.source == SessionSource::Fork
-                    && start.common.transcript_path.as_deref().is_none_or(str::is_empty)
-        )
-    }
-
-    fn child(&self) -> Option<CodexChild<'_>> {
-        let (identity, common) = match self {
-            Self::SubagentStart(p) => (&p.child, &p.common),
-            Self::SubagentStop(p) => (&p.child, &p.common),
-            Self::UserPromptSubmit(p) => (&p.child, &p.common),
-            Self::PreToolUse(p) => (&p.child, &p.common),
-            Self::PermissionRequest(p) => (&p.child, &p.common),
-            Self::PostToolUse(p) => (&p.child, &p.common),
-            Self::PreCompact(p) => (&p.child, &p.common),
-            Self::PostCompact(p) => (&p.child, &p.common),
-            Self::SessionStart(_) | Self::Stop(_) | Self::Interrupt | Self::Other => return None,
-        };
-        Some(CodexChild { identity, common })
-    }
-
-    fn distinct_child_id(&self) -> Option<&str> {
-        let child = self.child()?;
-        child
-            .is_distinct()
-            .then_some(child.identity.agent_id.as_deref())
-            .flatten()
-    }
-
-    fn hook_model(&self) -> Option<String> {
-        match self {
-            Self::SessionStart(session) => session.common.model.clone(),
-            _ => self.child()?.common.model.clone(),
-        }
-    }
-}
-
 fn map_codex_lifecycle_signal(
     spec: &AgentSpec,
     payload: &Value,
@@ -2212,7 +2108,7 @@ fn map_codex_lifecycle_signal(
             effect: spec.tool_effect(payload),
             name: tool.tool_name.clone(),
             native_key: None,
-            turn_id: tool.common.turn_id.clone(),
+            turn_id: tool.thread.common.turn_id.clone(),
         },
         CodexHook::PreToolUse(tool) => match spec.blocking_tool_kind(tool.tool_name.as_deref()) {
             Some(kind) => awaiting(kind, None),
@@ -2220,7 +2116,7 @@ fn map_codex_lifecycle_signal(
                 effect: ToolEffect::Observed,
                 name: None,
                 native_key: None,
-                turn_id: tool.common.turn_id.clone(),
+                turn_id: tool.thread.common.turn_id.clone(),
             },
         },
         CodexHook::PreCompact(_) => LifecycleSignal::Compacting,
@@ -2352,14 +2248,10 @@ fn resolve_codex_observation_identity(
     let subagent_event = matches!(
         hook,
         CodexHook::SubagentStart(_) | CodexHook::SubagentStop(_)
-    ) || child.as_ref().is_some_and(CodexChild::is_distinct);
+    ) || child.is_some_and(|child| child.is_distinct());
     if subagent_event {
-        let child_id = child
-            .as_ref()
-            .and_then(|child| child.identity.agent_id.as_deref());
-        let parent_id = child
-            .as_ref()
-            .and_then(|child| child.common.common.session_id.as_deref());
+        let child_id = child.and_then(|child| child.identity.agent_id.as_deref());
+        let parent_id = child.and_then(|child| child.common.common.session_id.as_deref());
         match resolve_subagent_identity(kind, event_name, child_id, parent_id, payload) {
             SubagentIdentity::Resolved {
                 agent_id,
@@ -2368,12 +2260,8 @@ fn resolve_codex_observation_identity(
             SubagentIdentity::Quarantined => None,
         }
     } else {
-        let typed_agent_id = child
-            .as_ref()
-            .and_then(|child| child.identity.agent_id.as_deref());
-        let typed_session_id = child
-            .as_ref()
-            .and_then(|child| child.common.common.session_id.as_deref());
+        let typed_agent_id = child.and_then(|child| child.identity.agent_id.as_deref());
+        let typed_session_id = child.and_then(|child| child.common.common.session_id.as_deref());
         let payload_agent_id = optional_payload_string(payload, &["agent_id"]);
         let payload_session_id = optional_payload_string(payload, &["session_id"]);
         match resolve_root_identity(
