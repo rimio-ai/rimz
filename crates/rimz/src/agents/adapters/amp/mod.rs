@@ -25,7 +25,7 @@ use super::lifecycle::{LifecycleSignal, ToolEffect};
 use super::managed_source::ManagedSource;
 use super::{
     AgentErr, AgentLifecycleObservation, AskKind, HookOutput, HookRouting, Result, SanitizedPrompt,
-    SessionOrigin, non_empty_trimmed, sanitize_user_prompt,
+    SessionOrigin, non_empty_trimmed,
 };
 use crate::ids::AgentSessionId;
 
@@ -267,9 +267,8 @@ impl crate::agents::capabilities::HookCapability for AmpAdapter {
         let mut observation =
             AgentLifecycleObservation::new(Some(AgentSessionId::from(session_id)), signal)
                 .with_worktree_from_payload(payload);
-        let prompt = sanitize_user_prompt(parsed.prompt.as_deref());
-        observation.task = prompt.clone();
         observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+        observation.task = observation.prompt.as_deref().map(str::to_owned);
         observation.launch.model = parsed.model;
         observation.launch.effort = parsed.effort;
         if event_name == "session_start" {

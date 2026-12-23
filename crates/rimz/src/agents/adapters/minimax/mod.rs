@@ -20,7 +20,7 @@ use crate::agents::hook_types::{
 use crate::agents::{
     ActionRecipes, AgentLifecycleObservation, AskKind, CompactContinuation, CompactGuidance,
     CompactMidTurn, CompactRecipe, HookOutput, HookRouting, LifecycleSignal, PresetArgMatcher,
-    Result, SanitizedPrompt, ToolEffect, optional_payload_string, sanitize_user_prompt,
+    Result, SanitizedPrompt, ToolEffect, optional_payload_string,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -384,8 +384,8 @@ impl HookCapability for MiniMaxAdapter {
         observation.launch.model = optional_payload_string(payload, &["model"]);
         if event_name == "UserPromptSubmit" {
             let prompt = optional_payload_string(payload, &["prompt"]);
-            observation.task = sanitize_user_prompt(prompt.as_deref());
             observation.prompt = SanitizedPrompt::new(prompt.as_deref());
+            observation.task = observation.prompt.as_deref().map(str::to_owned);
         }
         if event_name == "Stop" {
             decoded.set_final_message(optional_payload_string(

@@ -27,13 +27,7 @@ fn probe_sources(api_key_present: bool, secret_path: Option<&Path>) -> AccountPr
 
 fn pay_per_use_account(credentials_updated_at_ms: Option<u64>) -> AgentAccount {
     AgentAccount {
-        profile_fingerprint: None,
-        scope: Default::default(),
-        plan: None,
-        account_id: None,
         metered: Some(false),
-        version: None,
-        sub_provider: None,
         credentials_updated_at_ms,
         ..Default::default()
     }
@@ -45,9 +39,8 @@ fn probe_path(path: &Path) -> AccountProbe {
             let credentials_updated_at_ms = crate::agents::account::file_mtime_ms(path);
             AccountProbe::Found(pay_per_use_account(credentials_updated_at_ms))
         }
-        Ok(_) => AccountProbe::Unavailable(AccountProbeError::ReadFailed),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => AccountProbe::LoggedOut,
-        Err(_) => AccountProbe::Unavailable(AccountProbeError::ReadFailed),
+        _ => AccountProbe::Unavailable(AccountProbeError::ReadFailed),
     }
 }
 

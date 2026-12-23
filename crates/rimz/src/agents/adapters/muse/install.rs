@@ -28,7 +28,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        install_at(&home(env)?, Some(installed_cli_version()?))
+        install_at(&home(env)?, installed_cli_version().as_deref())
     }
 
     fn preview(
@@ -36,7 +36,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        preview_at(&home(env)?, Some(installed_cli_version()?))
+        preview_at(&home(env)?, installed_cli_version().as_deref())
     }
 
     fn uninstall(&self, env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
@@ -85,7 +85,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         let Ok(home) = home(env) else {
             return Vec::new();
         };
-        let (Ok(settings), Ok(expected), Ok(hooks)) = (
+        let (Ok(settings), Ok((_, expected)), Ok(hooks)) = (
             settings_json::read_json_object(AGENT, &home.join("settings.json")),
             settings_candidate(&home),
             render_hooks(),
@@ -149,8 +149,8 @@ fn version_error(found: &str) -> AgentErr {
     }
 }
 
-fn installed_cli_version() -> Result<CliVersion> {
-    let found = probe_cli_version_with("muse", |stdout, stderr| {
+fn installed_cli_version() -> Option<String> {
+    probe_cli_version_with("muse", |stdout, stderr| {
         [stdout, stderr]
             .into_iter()
             .map(str::trim)
@@ -163,21 +163,15 @@ fn installed_cli_version() -> Result<CliVersion> {
                     .unwrap_or(text)
                     .to_owned()
             })
-    });
-    let version = found
-        .as_deref()
-        .and_then(|found| found.parse::<CliVersion>().ok());
-    version
-        .filter(|version| *version >= MIN_SUPPORTED_CLI)
-        .ok_or_else(|| version_error(found.as_deref().unwrap_or("unavailable or unparseable")))
+    })
 }
 
-fn refuse_old_cli(version: Option<CliVersion>) -> Result<()> {
-    match version {
-        Some(version) if version >= MIN_SUPPORTED_CLI => Ok(()),
-        Some(version) => Err(version_error(&version.to_string())),
-        None => Err(version_error("unavailable or unparseable")),
-    }
+fn refuse_old_cli(found: Option<&str>) -> Result<()> {
+    found
+        .and_then(|found| found.parse::<CliVersion>().ok())
+        .filter(|version| *version >= MIN_SUPPORTED_CLI)
+        .map(|_| ())
+        .ok_or_else(|| version_error(found.unwrap_or("unavailable or unparseable")))
 }
 
 pub(super) fn passthrough_names() -> &'static [&'static str] {
@@ -220,11 +214,19 @@ fn owns_settings(settings: &Map<String, Value>, home: &Path) -> bool {
         .is_some_and(|path| Path::new(path) == home.join("rimz-hooks.json"))
 }
 
-fn settings_candidate(home: &Path) -> Result<Map<String, Value>> {
+fn read_settings(path: &Path) -> Result<(Option<String>, Map<String, Value>)> {
+    let original = read_optional_file(AGENT, path)?;
+    let settings = match original.as_deref() {
+        Some(text) => settings_json::parse_json_object(AGENT, path, text)?,
+        None => Map::new(),
+    };
+    Ok((original, settings))
+}
+
+fn settings_candidate(home: &Path) -> Result<(Option<String>, Map<String, Value>)> {
     let path = home.join("settings.json");
-    let exists = settings_json::read_optional_bytes(AGENT, &path)?.is_some();
-    let mut settings = settings_json::read_json_object(AGENT, &path)?;
-    if exists && settings.get("schema_version") != Some(&json!(1)) {
+    let (original, mut settings) = read_settings(&path)?;
+    if original.is_some() && settings.get("schema_version") != Some(&json!(1)) {
         return Err(AgentErr::Install {
             agent: AGENT,
             reason: format!(
@@ -256,38 +258,35 @@ fn settings_candidate(home: &Path) -> Result<Map<String, Value>> {
         "managed_hooks_env_vars".to_owned(),
         json!(passthrough_names()),
     );
-    Ok(settings)
+    Ok((original, settings))
 }
 
-pub(super) fn preview_at(home: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {
+pub(super) fn preview_at(home: &Path, version: Option<&str>) -> Result<HookInstallPreview> {
     refuse_old_cli(version)?;
-    let settings = settings_candidate(home)?;
-    let mut files = Vec::new();
-    for (path, candidate) in [
-        (home.join("rimz-hooks.json"), render_hooks()?),
-        (
-            home.join("settings.json"),
-            settings_json::render_json(AGENT, &settings)?,
-        ),
-    ] {
-        let original = read_optional_file(AGENT, &path)?;
-        files.push(HookInstallFilePreview {
-            path,
-            existed: original.is_some(),
-            original,
-            candidate,
-        });
-    }
+    let (original_settings, settings) = settings_candidate(home)?;
+    let hooks_path = home.join("rimz-hooks.json");
+    let hooks = render_hooks()?;
+    let rendered = settings_json::render_json(AGENT, &settings)?;
+    let original_hooks = read_optional_file(AGENT, &hooks_path)?;
+    let file = |path, original: Option<String>, candidate| HookInstallFilePreview {
+        existed: original.is_some(),
+        path,
+        original,
+        candidate,
+    };
     Ok(HookInstallPreview {
         agent: AGENT,
-        files,
+        files: vec![
+            file(hooks_path, original_hooks, hooks),
+            file(home.join("settings.json"), original_settings, rendered),
+        ],
         planned_events: event_names(),
         status_line_change: None,
         plugin_dir: None,
     })
 }
 
-pub(super) fn install_at(home: &Path, version: Option<CliVersion>) -> Result<HookInstallReport> {
+pub(super) fn install_at(home: &Path, version: Option<&str>) -> Result<HookInstallReport> {
     let preview = preview_at(home, version)?;
     let hooks = &preview.files[0];
     let settings = &preview.files[1];
@@ -316,8 +315,7 @@ pub(super) fn install_at(home: &Path, version: Option<CliVersion>) -> Result<Hoo
 pub(super) fn uninstall_at(home: &Path) -> Result<HookUninstallReport> {
     let path = home.join("settings.json");
     let hooks_path = home.join("rimz-hooks.json");
-    let settings_existed = settings_json::read_optional_bytes(AGENT, &path)?.is_some();
-    let mut settings = settings_json::read_json_object(AGENT, &path)?;
+    let (original, mut settings) = read_settings(&path)?;
     if owns_settings(&settings, home) {
         settings.remove("managed_hooks_path");
         settings.remove("managed_hooks_env_vars");
@@ -334,7 +332,7 @@ pub(super) fn uninstall_at(home: &Path) -> Result<HookUninstallReport> {
             },
             HookInstallFileReport {
                 path,
-                existed: settings_existed,
+                existed: original.is_some(),
             },
         ],
         removed_events: if hooks_existed {
