@@ -63,6 +63,7 @@ A test that returns early because the host lacks a capability records the skip t
 - Repeat `--name` to batch several tests through one nextest run. Do not launch parallel Cargo processes. xtask runs the matched tests and prints the selection (before the run under `--no-capture`, after it otherwise). It fails after the run if any requested name was unmatched, and before it if none matched.
 - `--list` prints each binary's id (`rimz::integration`) followed by its exact names. The binary's path comes from `cargo xtask test --list <fragment> --message-format json`, or from the `binary:` line of a `cargo xtask stress` `summary.txt`.
 - Every `cargo xtask test` run (`--list`, `--name`, a filter) builds the test binaries first. Run a cold one under `rimz shell`, never as a foreground call: a cold build on a loaded host outlasts the 10-minute tool cap.
+- `--name` builds twice, once to find the tests and once to run them, and a source edit between the two is what gets tested. Leave the tree alone until the run ends, above all when the run is to show that a test fails on unfixed code.
 - The first `cargo xtask` build in a fresh worktree outlasts the 10-minute tool cap too, whatever the subcommand (`test`, `check`, `lint`). Run it under `rimz shell`.
 - During a read-only sweep, run `rimz lsp hover` on the test function. The module path it prints, minus the crate name (`rimz::` or `integration::`), plus `::<fn>`, is the exact name.
 - A file mounted with `#[path = "..."] mod name;` runs under the mounting module's path plus `::name`, never under its file name. A sibling `#[path = "foo_tests.rs"] mod tests;` runs as `loop_cmd::list::tests`. The integration file `loop_list.rs` runs as `loop_schedule::list_tests`, so `test(loop_list::)` matches nothing.
@@ -152,9 +153,9 @@ A plan that routes a call into another module first reads three things:
 - The `layers` list at the top of `refactor-target.toml`. A call may reach a module in its own layer or an earlier one. A call into a later layer needs an admission in the calling module's `allowed-dependencies` or `upward-dependencies`.
 - Every module contract in an `AGENTS.md` that lists what the calling module reaches (``rg -n '`address` reaches' crates --glob AGENTS.md``). Atlas checks every call into a later layer, and checks the other calls only for a module whose rule carries `allowed-dependencies`.
 
-### Untracked files
+### Uncommitted files
 
-The ratchet indexes the worktree's untracked `.rs` files too, whether a module declares them or not. An untracked file that held one `pub fn`, never declared as a module, failed it on its module's budget and on the enclosing `crates/rimz/src/harness` budget alike. When you split a change into commits, hold back a later commit's new file before you commit an earlier one. Move it out of the tree, or stash it under a unique message (`git stash push -u -m <tag>`) and restore it by its SHA.
+The ratchet indexes the worktree's untracked `.rs` files too, whether a module declares them or not. An untracked file that held one `pub fn`, never declared as a module, failed it on its module's budget and on the enclosing `crates/rimz/src/harness` budget alike. When you split a change into commits, hold back a later commit's new file before you commit an earlier one. Move it out of the tree, or stash it under a unique message (`git stash push -u -m <tag>`) and restore it by its SHA. An uncommitted edit to a tracked file counts the same way: hold back a later commit's new `pub` or `pub(crate)` item too.
 
 ## Rebasing
 
