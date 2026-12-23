@@ -1,12 +1,3 @@
-//! The agy custom-agent file that carries a fresh launch's composed system prompt, launch
-//! reminder, tools, and the limit on the account's MCP servers. agy reads a plugin-shipped
-//! agent selected by `--agent <name>` once at conversation start, and a resume keeps what it
-//! read. Its `tools` key is an allowlist, and a name agy does not register stops agy before its
-//! first turn, so one mapping decides both the layout notices and the file. Its `mcpServers`
-//! items limit the account's servers only beside `inheritMcp: false`. `hidden: true` keeps the
-//! file out of `<subagents>` and agy's customization token budget while `--agent <name>` still
-//! loads it (observed on agy 1.5.21; tool and MCP rules observed on agy 1.5.13-1.5.14).
-
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -17,11 +8,8 @@ use crate::agents::{
     AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, SiblingMigrator,
 };
 
-/// The agent selection flag.
 pub(super) const AGENT_FLAG: &str = "--agent";
 
-/// The tools an agentless agy session reports, each of which agy constructs under a
-/// custom agent; a launch with no tools list gets these.
 const DEFAULT_TOOLS: [&str; 13] = [
     "ask_question",
     "define_subagent",
@@ -38,11 +26,8 @@ const DEFAULT_TOOLS: [&str; 13] = [
     "write_file",
 ];
 
-/// Registered beyond the default set, so accepted when a list names it.
 const EXTRA_TOOLS: [&str; 1] = ["generate_image"];
 
-/// Written only while the launch keeps native subagents on. `run_workflow` fans work out to
-/// subagents (agy 1.5.9), so it goes with them.
 const SUBAGENT_TOOLS: [&str; 4] = [
     "invoke_subagent",
     "define_subagent",
@@ -50,8 +35,6 @@ const SUBAGENT_TOOLS: [&str; 4] = [
     "run_workflow",
 ];
 
-/// RimZ tool names beside the agy tools each grants. `Skill` is RimZ's switch for
-/// skill callability and grants no agy tool.
 const TOOL_NAMES: &[(&str, &[&str])] = &[
     ("Read", &["read_file"]),
     ("Grep", &["read_file"]),
@@ -68,7 +51,6 @@ const TOOL_NAMES: &[(&str, &[&str])] = &[
     ("Skill", &[]),
 ];
 
-/// The agy names a tools list grants, each once, and the list's names agy cannot take.
 fn map_tools(bases: &[String]) -> (Vec<&'static str>, Vec<String>) {
     let mut names = Vec::new();
     let mut dropped = Vec::new();
@@ -96,8 +78,6 @@ fn map_tools(bases: &[String]) -> (Vec<&'static str>, Vec<String>) {
     (names, dropped)
 }
 
-/// The layout notices for a tools list: names agy cannot take, then the restrictions
-/// dropped from the names it can.
 pub(super) fn render_definition_tools(tools: &ToolSet, _extra: &[&str]) -> Vec<ToolNotice> {
     let (_, dropped) = map_tools(tools.bases());
     let restricted: Vec<String> = tools
@@ -116,7 +96,6 @@ pub(super) fn render_definition_tools(tools: &ToolSet, _extra: &[&str]) -> Vec<T
     notices
 }
 
-/// The `tools` the file grants.
 fn file_tools(
     tools: Option<&[String]>,
     native_subagents: bool,
@@ -132,13 +111,6 @@ fn file_tools(
     names
 }
 
-/// The `inheritMcp` and `mcpServers` lines: a name-only item for each of the user's servers a
-/// limiting list keeps. RimZ's own server is the rimz plugin's entry, which every session of
-/// the account loads, so the file never names it: on agy 1.5.14 `inheritMcp: false` with
-/// name-only user items still loads and calls it. An agent that lists any item and omits
-/// `inheritMcp` loses the account's servers, so the key is written whenever a line is; with no
-/// limit the file names no MCP key and agy loads every server.
-/// The list is one line of JSON flow style, the form agy 1.5.13 was observed to accept.
 fn mcp_lines(mcp: &McpLaunch<'_>) -> String {
     if !crate::config::mcps_limit(mcp.mcps) {
         return String::new();
@@ -157,8 +129,6 @@ fn mcp_lines(mcp: &McpLaunch<'_>) -> String {
     lines
 }
 
-/// The file name agy selects: `rimz-<label>-<hash>`, the hash over everything else the
-/// file holds, so equal content shares one file and any change gets its own.
 pub(super) fn plan(input: &AgentFileInput<'_>) -> Result<AgentFile, AgentFileRefusal> {
     let plugin = super::install::launch_plugin_dir(input.env)?;
     let label = input.profile.map_or_else(
@@ -220,8 +190,6 @@ const MIGRATE_LEGACY: SiblingMigrator = SiblingMigrator {
     rewrite: hide_legacy,
 };
 
-/// Fast byte-slice check on the start of a sibling file so files that already set `hidden:` in
-/// frontmatter skip a full-file read, even when the 512-byte cut splits a UTF-8 codepoint.
 fn prefix_has_hidden(prefix: &[u8]) -> bool {
     let head = prefix
         .windows(b"\n---\n".len())
@@ -231,8 +199,6 @@ fn prefix_has_hidden(prefix: &[u8]) -> bool {
         .any(|window| window == b"\nhidden:")
 }
 
-/// Backfill `hidden: true` into an unhidden RimZ agent file so agy skips it in `<subagents>`
-/// and its customization budget without changing its filename or body.
 fn hide_legacy(bytes: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(bytes).ok()?;
     if !text.starts_with("---\nname: rimz-") {
@@ -323,8 +289,6 @@ mod tests {
         }
     }
 
-    /// A launch whose native question tool is withheld grants no `ask_question`, listed or by
-    /// default; a launch that keeps it gets `ask_question` when listed or by default.
     #[test]
     fn a_denied_launch_grants_no_native_question_tool() {
         let listed = bases(&["AskUserQuestion", "Read"]);
@@ -340,9 +304,6 @@ mod tests {
         assert!(kept.contains(&"ask_question"), "{kept:?}");
     }
 
-    /// The two MCP keys for each limiting list, inside the hashed part, whether or not the
-    /// launch serves RimZ's server, which the plugin's entry carries and the file never does;
-    /// with no limit, the file is byte for byte what it was before the keys.
     #[test]
     fn mcp_lines_follow_the_server_and_the_list() {
         let home = tempfile::tempdir().unwrap();

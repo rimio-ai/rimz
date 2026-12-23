@@ -246,7 +246,6 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
         turn_id: None,
     };
     for input in ["/compact", "  /compact\n"] {
-        // Without `initialNumSteps`, `lastUserInput` decides the opener without a read.
         let opened = observe_lifecycle_with_prompt_reader(
             "PreInvocation",
             &with(
@@ -344,7 +343,6 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
         .unwrap();
     assert_eq!(ended.final_message(), Some("noted."));
 
-    // Unvalidated Stop transcript paths yield no final message.
     let other_home = tempfile::tempdir().unwrap();
     let other_env = BTreeMap::from([(
         session::HOME_ENV.to_owned(),
@@ -656,8 +654,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
             TurnErrorClass::Failed,
             "invalid request: missing parameter",
         ),
-        // A quota status form names 429, so the stop is a rate limit whatever code comes first
-        // and whatever its sentence says.
         (
             "ERROR",
             "transport error (InvalidArgument, HTTP 400): bad: RESOURCE_EXHAUSTED (code 429): Ask \
@@ -682,7 +678,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
     .into_iter()
     .chain(
         [
-            // A 5xx code in either of agy's status forms is an overload.
             (
                 "generating and executing: transport error (Unavailable, HTTP 503): backend gone",
                 TurnErrorClass::PausedOverloaded,
@@ -695,8 +690,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
                 "generating and executing: UNAVAILABLE (code 503): backend gone",
                 TurnErrorClass::PausedOverloaded,
             ),
-            // Antigravity's generic 404 (`NotFound` / `NOT_FOUND` with "Requested entity was not
-            // found.") is a transient backend overload; any other 404 stays a failure.
             (
                 "generating and executing: transport error (NotFound, HTTP 404): Requested entity \
                  was not found.: NOT_FOUND (code 404): Requested entity was not found.",
@@ -737,9 +730,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
                 "transport error (InvalidArgument, HTTP 400): Requested entity was not found.",
                 TurnErrorClass::Failed,
             ),
-            // Antigravity's transient `unknown model key <KEY>: model not found` error pauses as
-            // an overload (bare, wrapped in a 404 status form, or with trailing Error ID), while
-            // malformed/partial forms and non-404 codes stay failed.
             (
                 "generating and executing: unknown model key MODEL_PLACEHOLDER_M427: model not \
                  found",
@@ -777,7 +767,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
                 "unknown model key MODEL_PLACEHOLDER_M427: model not found for org",
                 TurnErrorClass::Failed,
             ),
-            // So is a listed status name where the template carries no code, in either spelling.
             (
                 "transport error (Unavailable): backend gone",
                 TurnErrorClass::PausedOverloaded,
@@ -794,7 +783,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
                 "transport error (DEADLINE_EXCEEDED): slow",
                 TurnErrorClass::PausedOverloaded,
             ),
-            // A code decides alone, and an unlisted bare name gives no overload.
             (
                 "transport error (Unavailable, HTTP 400): request timeout",
                 TurnErrorClass::Failed,
@@ -807,8 +795,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
                 "transport error (InvalidArgument): bad request",
                 TurnErrorClass::Failed,
             ),
-            // A `(code N)` counts only right after an upper-snake status, and only with three
-            // digits; a stray one is no code, so the stop reads as if it were absent.
             (
                 "invalid selector: field[2] (code 503) is not a valid key",
                 TurnErrorClass::Failed,
@@ -919,8 +905,6 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
         );
     }
 
-    // A failed Stop without `fullyIdle` still ends the turn errored and sets its turn error;
-    // a clean Stop without `fullyIdle` emits neither lifecycle signal nor turn error.
     let clean_no_idle = with(
         &hook_payload(),
         [
@@ -1006,7 +990,6 @@ fn quota_stops_set_a_rate_limit_marker_with_the_provider_sentence_and_refill() {
             .refill_at
             .map(|refill| refill.duration_since(marker.at).as_secs())
     };
-    // The agy 1.5.17 Stop a weekly-spent login sent on 2026-11-25, verbatim.
     let captured = json_value(include_str!("tests/fixtures/quota_stop.json"));
     let quota = Some((TurnErrorClass::PausedRateLimit, Some(SENTENCE.to_owned())));
     assert_eq!(marker_of(&captured), (Some(errored.clone()), quota.clone()));
@@ -1033,7 +1016,6 @@ fn quota_stops_set_a_rate_limit_marker_with_the_provider_sentence_and_refill() {
         (twice(" Resets in soon."), None),
         (twice(" Resets in 3d."), None),
         (twice(" Resets in ."), None),
-        // A refill past the clock's range names none.
         (twice(" Resets in 100000000h."), None),
     ] {
         let payload = with(
@@ -1050,7 +1032,6 @@ fn quota_stops_set_a_rate_limit_marker_with_the_provider_sentence_and_refill() {
         );
     }
 
-    // Any other stop is no quota stop: a string error labels its marker whole.
     for (reason, error) in [
         ("ERROR", json!("rate limit reached; retry later")),
         (
@@ -1244,7 +1225,6 @@ impl AgyHome {
     }
 }
 
-/// The global-file \`rimz\` hook earlier RimZ releases merged into hooks.json.
 fn legacy_global_rimz_hook() -> Value {
     let mut rimz = serde_json::Map::new();
     for hook in &ANTIGRAVITY_HOOKS {
@@ -1665,7 +1645,6 @@ fn a_plugin_path_rimz_does_not_own_is_refused_and_left() {
     }
 }
 
-/// Antigravity's spec, with the installer pointed at a scratch home.
 struct ScratchAgy {
     managed: &'static install::AntigravityManagedIntegration,
 }
@@ -1913,7 +1892,6 @@ fn a_failed_record_write_leaves_the_global_handlers_the_only_hook_set() {
         &home.paths.settings,
         &json!({"statusLine": {"type": "command", "command": "user-statusline"}}),
     );
-    // A directory at the record's path fails its rename with EISDIR, root included.
     std::fs::create_dir_all(&home.paths.state).unwrap();
     let before = home.snapshot();
     let managed = home.integration();
@@ -2424,8 +2402,6 @@ fn a_plugin_lacking_rimz_mcp_config_is_missing_while_skewed_entries_stay_install
         crate::agents::ShippedMcpState::Disabled { fix, .. } if fix == "agy plugin enable rimz"
     ));
 
-    // An install stopped before its manifest leaves the hook and server files, which
-    // are RimZ's to finish — for current, pre-timeout, and newer server entries.
     let home = AgyHome::new();
     let managed = home.integration();
     managed.install(&env(), Default::default()).unwrap();
@@ -2491,8 +2467,6 @@ fn a_plugin_lacking_rimz_mcp_config_is_missing_while_skewed_entries_stay_install
         assert!(!managed.managed_artifacts_present(&env()), "{skewed}");
     }
 
-    // A manifest-less dir with RimZ's hooks plus a foreign mcp_config.json (missing
-    // tools, a sibling user server, or an extra root key) stays unowned.
     let foreign_mcp_cases = [
         r#"{"mcpServers": {}}"#,
         r#"{"mcpServers":{"tools":{"command":"rimz","args":["mcp","serve","--launch-env"]},"mine":{"command":"my-server"}}}"#,
@@ -2731,7 +2705,6 @@ fn statusline_projects_model_account_and_context_usage() {
             .is_none()
     );
 
-    // Mistyped or null optional fields drop only themselves instead of the whole sample.
     let partial = AntigravityAdapter
         .observe_context(
             "antigravity",
@@ -2922,7 +2895,6 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
         ("Gemini 3.5 Flash (Low)", FLASH, Some("low"), None),
         ("Gemini 3.5 Flash (Medium)", FLASH, Some("medium"), None),
         ("Gemini 3.1 Pro (High)", PRO, Some("high"), None),
-        // These selector spellings are uncaptured; the effort levels are documented.
         ("Gemini 3.1 Pro (Extra High)", PRO, Some("xhigh"), None),
         ("Gemini 3.1 Pro (XHigh)", PRO, Some("xhigh"), None),
         ("Gemini 3.1 Pro (Max)", PRO, Some("max"), None),
@@ -2953,7 +2925,6 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
             (Some(model), Some(model), effort, thinking)
         );
     }
-    // A model variant and an id that is not a label stay as sent.
     for id in ["Orchestrator (Neon)", "  provider/model:id  "] {
         let context = AntigravityAdapter
             .observe_context(
@@ -2964,7 +2935,6 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
             .context;
         assert_eq!(context.model_id.as_deref(), Some(id));
     }
-    // With no display name or native effort, the id's qualifier carries the effort.
     for (id, model, effort, thinking) in [
         ("Gemini 3.1 Pro (High)", PRO, Some("high"), None),
         ("Claude Sonnet 4.6 (Thinking)", SONNET, None, Some(true)),
@@ -2989,7 +2959,6 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
 #[test]
 fn statusline_native_model_effort_wins_over_label_qualifier() {
     for (model, effort) in [
-        // Live 1.2.2 shape: the label qualifier and native effort agree.
         (
             json!({"id": "Gemini 3.8 Flash (Low)", "display_name": "Gemini 3.8 Flash (Low)", "effort": "low"}),
             Some("low"),
@@ -3142,8 +3111,6 @@ fn a_rest_frame_decodes_to_a_rest_report_routed_to_its_conversation() {
 
 #[test]
 fn statusline_reports_permission_pending_for_confirmation_edges() {
-    // Sanitized agy 1.5.27 capture shape with `tool_confirmation_pending: true` and `cycle_mode:
-    // "auto"`.
     let captured_pending = json!({
         "cwd": "/workspace/sample",
         "session_id": SESSION_ID,
@@ -3215,7 +3182,6 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
         PermissionMode,
     };
 
-    // Opening frame in granted Auto mode.
     let open_auto = json!({
         "conversation_id": SESSION_ID,
         "agent_state": "tool_use",
@@ -3251,7 +3217,6 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
         }
     );
 
-    // Any other or missing `cycle_mode` must never read as Auto.
     for (label, cycle_mode) in [
         ("missing", None),
         ("null", Some(serde_json::Value::Null)),
@@ -3290,7 +3255,6 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
         );
     }
 
-    // Closing frames (absent, null, false) emit keyless AskResolved without ending the turn.
     for (label, fields) in [
         ("absent", json!({"agent_state": "working"})),
         (
@@ -3315,7 +3279,6 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
         );
     }
 
-    // Missing conversation_id decodes to Unknown and emits no lifecycle signal.
     let missing_id = json!({"tool_confirmation_pending": true, "cycle_mode": "auto"});
     let unknown = hook_output(
         &AntigravityAdapter,
@@ -3688,7 +3651,6 @@ fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames(
         TurnSettleOutcome,
     };
 
-    // Sanitized agy 1.5.28 root card frame: tool_use, auto, pending, no subagents.
     let root_card = json!({
         "cwd": "/workspace/sample",
         "session_id": SESSION_ID,
@@ -3732,7 +3694,6 @@ fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames(
         }
     );
 
-    // Root card after prior subagents all finished (`completed`, case-insensitive) still opens.
     for status in ["completed", "COMPLETED"] {
         let mut after_subagent = root_card.clone();
         after_subagent["subagents"] = json!([{
@@ -3754,9 +3715,6 @@ fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames(
         assert_eq!(decoded.ask_kind(), Some(AskKind::Permission), "{status}");
     }
 
-    // Sanitized agy 1.5.28 relayed subagent open frame: idle, waiting subagent,
-    // cycle_mode auto, tool_confirmation_pending true. Must keep display-only NativeWait
-    // settle while opening no durable permission ask.
     let relay_open = json!({
         "cwd": "/workspace/sample",
         "session_id": SESSION_ID,
@@ -3797,8 +3755,6 @@ fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames(
         LifecycleSignal::AskResolved { native_key: None }
     );
 
-    // Every other non-verified shape (active subagent under tool_use, or non-tool_use state)
-    // keeps NativeWait settle but opens no durable permission ask.
     for (label, payload) in [
         (
             "root card while subagent running",
@@ -3945,9 +3901,6 @@ fn antigravity_permission_answer_offer_presses_one_without_enter_and_leaves_othe
 
 #[test]
 fn only_a_native_childs_first_invocation_reports_a_subagent_opener() {
-    // Shapes from the 1.5.17 captures (live case-b, capture-timing): a child's first
-    // PreInvocation carries no steps and an empty lastUserInput; a top-level opener carries its
-    // prompt.
     let invocation = |event: &str, invocation: u64, steps: Option<u64>, input: Option<&str>| {
         let mut payload = json!({
             "conversationId": SESSION_ID,
@@ -4473,7 +4426,6 @@ mod spend_rows {
     fn a_base_name_priced_only_by_a_related_key_gets_no_dollars() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_transcript(dir.path(), SESSION_ID);
-        // The raw slug `gemini-4-neon-high` answers `gemini-4` by fuzzy match only.
         let parsed = parse(
             &path,
             r#"{"gemini-4":{"input_cost_per_token":1e-6,"output_cost_per_token":2e-6}}"#,
@@ -4595,8 +4547,6 @@ mod spend_rows {
             write_transcript_named(&home, SESSION_ID, basename, &rows.join("\n"))
         }
 
-        /// One refresh with the sidecar state the previous one left, as the hook,
-        /// tick, and watch callers pass it.
         fn refresh(
             &mut self,
             trigger: crate::agents::RefreshTrigger<'_>,
@@ -4659,7 +4609,6 @@ mod spend_rows {
         let mut live = LiveCost::new();
         let first = token_row(1, "gemini-4-neon-high", 100, 0, 10);
         let path = live.write(std::slice::from_ref(&first));
-        // No turn has ended: the first priced record already reads in USD.
         let refresh = live.refresh(RefreshTrigger::Tick).expect("priced");
         assert_eq!(
             refresh.context,
@@ -4782,8 +4731,6 @@ mod spend_rows {
         use crate::agents::{FieldPatch, RefreshTrigger};
 
         let mut live = LiveCost::new();
-        // Point at a missing sqlite cache and use an unpriced model slug so the model
-        // patch is exercised independently of price-book lookup.
         live.pricing = live.dir.path().join("missing-pricing.sqlite");
 
         let user0 = json!({
@@ -4817,8 +4764,6 @@ mod spend_rows {
             "first read from byte 0 patches model and effort from the fresh response"
         );
 
-        // A GENERIC follower re-emits step 1 timed from the carried pending_start,
-        // without parsing any fresh response row.
         rows.push(
             json!({
                 "step_index": 2, "source": "MODEL", "type": "GENERIC",
@@ -4838,7 +4783,6 @@ mod spend_rows {
             "re-emitting a pending timing row keeps model fields untouched"
         );
 
-        // Growth by a USER_INPUT row alone keeps all model fields.
         rows.push(
             json!({
                 "step_index": 3, "source": "USER_EXPLICIT", "type": "USER_INPUT",
@@ -4858,7 +4802,6 @@ mod spend_rows {
             "non-response growth keeps model fields untouched"
         );
 
-        // A CHECKPOINT borrows carried last_model for spend but is not a response row.
         rows.push(
             json!({
                 "step_index": 4, "source": "SYSTEM", "type": "CHECKPOINT",
@@ -4881,8 +4824,6 @@ mod spend_rows {
             "checkpoint borrowing carried last_model keeps model fields untouched"
         );
 
-        // An unsuffixed response model clears effort, and a trailing empty-model row
-        // in the same pass does not overwrite it.
         rows.push(token_row(5, "gemini-4-neon-xhigh", 100, 0, 10));
         rows.push(token_row(6, "gemini-pro-orchestrator-neon", 100, 0, 10));
         rows.push(token_row(7, "   ", 100, 0, 10));
@@ -5001,7 +4942,6 @@ mod spend_rows {
         };
         assert_eq!(fold.cursor.offset, std::fs::metadata(&path).unwrap().len());
 
-        // Appended below the old end of the file, then past it: each row is priced once.
         let below = token_row(5, "gemini-4-neon-high", 10, 0, 1);
         live.write(&[rows[0].clone(), below.clone()]);
         assert!(std::fs::metadata(&path).unwrap().len() < old_len);
@@ -5030,7 +4970,6 @@ mod spend_rows {
             (fold.input, fold.cache_read, fold.output)
         };
         let mut live = LiveCost::new();
-        // No price for this model, so the fold counts tokens at $0.
         let rows = [
             token_row(1, "unpriced-model", 100, 0, 10),
             token_row(3, "unpriced-model", 50, 100, 5),
@@ -5105,7 +5044,6 @@ mod spend_rows {
         let before = live.refresh(RefreshTrigger::Tick).expect("counted");
         assert_eq!(cost_of(&before), None);
 
-        // Table learns the model with no new transcript bytes.
         crate::agents::pricing::testkit::seed_cache_at(&live.pricing, NEON);
         let healed = live
             .refresh(RefreshTrigger::Tick)
@@ -5121,7 +5059,6 @@ mod spend_rows {
         assert_eq!(live.refresh(RefreshTrigger::Tick), None);
         assert_eq!(crate::agents::pricing::testkit::book_loads(), loads);
 
-        // Absent table (embedded-snapshot fallback, fingerprint None) -> first seeded table.
         let mut fallback = LiveCost::new();
         std::fs::remove_file(&fallback.pricing).unwrap();
         crate::agents::pricing::testkit::reset_cached_book();
@@ -5184,8 +5121,6 @@ mod spend_rows {
             assert_eq!(refresh, None);
         }
 
-        // A rebuilt table that still misses the model replays once to store the new
-        // fingerprint, then returns None on subsequent unchanged refreshes.
         crate::agents::pricing::testkit::seed_cache_at(&live.pricing, other);
         let replayed =
             tick_at(&mut live, &mut record, t2).expect("new book fingerprint replays once");
@@ -5214,10 +5149,6 @@ mod spend_rows {
         let first = live.refresh(RefreshTrigger::Tick).expect("counted");
         assert_eq!(cost_of(&first), None);
 
-        // Reseed with the model while replacing the transcript with a directory:
-        // metadata() succeeds while reads fail deterministically with EISDIR even
-        // as uid 0. The refresh must return None so the stored unpriced fold stays
-        // intact for the next readable tick.
         crate::agents::pricing::testkit::seed_cache_at(&live.pricing, NEON);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
@@ -5542,8 +5473,6 @@ mod spend_rows {
                     resumed.cursor, cold.cursor,
                     "cursor mismatch at split {split} (newline={trailing_newline})"
                 );
-                // Cut between the <100-token model row (index 6) and its follower (index 7)
-                // must not re-emit step 6 because it still has no timing.
                 if split == 7 {
                     assert!(
                         resumed
@@ -5554,8 +5483,6 @@ mod spend_rows {
                         "untimed row must not re-emit at split {split} (newline={trailing_newline})"
                     );
                 }
-                // Cut between step 1 (index 1) and its DONE follower (index 2) re-emits step 1
-                // timed.
                 if split == 2 {
                     assert_eq!(
                         resumed.entries.first().and_then(|entry| entry.timing),
@@ -5603,8 +5530,6 @@ mod spend_rows {
             panic!("first fold stored: {:?}", first.spend_fold);
         };
 
-        // Follower lands: a resumed parse emits the timed copy, and the live fold keeps the same
-        // total.
         let follower1 = generic_row(2, "DONE", AT_15);
         live.write(&[row1.clone(), follower1.clone()]);
         let resumed = AntigravityAdapter.parse_spend(
@@ -5625,7 +5550,6 @@ mod spend_rows {
         };
         assert_eq!((fold2.input, fold2.output), (100, 200));
 
-        // Second trailing model row lands, then its follower and a third model row arrive together.
         let row3 = timed_model_row(3, AT_20, 150);
         live.write(&[row1.clone(), follower1.clone(), row3.clone()]);
         let with_row3 = live.refresh(RefreshTrigger::Watch).expect("row3 priced");
@@ -5662,19 +5586,16 @@ mod spend_rows {
         );
         let cursor = first.cursor;
 
-        // Truncated shorter than pending_start (empty and short).
         for truncated in ["", "{\"short\":1}\n"] {
             std::fs::write(&path, truncated).unwrap();
             let parsed = AntigravityAdapter.parse_spend(&path, Some(&cursor), &book);
             assert!(parsed.entries.is_empty(), "truncated {truncated:?}");
         }
 
-        // Truncated between pending_start and cursor.offset.
         std::fs::write(&path, &prefix[..prefix.len() - 20]).unwrap();
         let mid_truncated = AntigravityAdapter.parse_spend(&path, Some(&cursor), &book);
         assert!(mid_truncated.entries.is_empty());
 
-        // Rewritten longer than cursor.offset where pending_start is now a non-model row.
         let mut rewritten = format!("{}\n", user_record(0, AT_09, "prompt"));
         let pad_len = (cursor.offset as usize).saturating_sub(rewritten.len());
         let non_model = user_record(1, AT_10, &"x".repeat(pad_len));
@@ -5692,7 +5613,6 @@ mod spend_rows {
             "rewritten non-model prefix must not produce timing"
         );
 
-        // Corrupted cursor whose pending_start is past the file end and past offset.
         let valid_body = format!(
             "{}\n{}\n",
             timed_model_row(1, AT_10, 250),
@@ -5842,8 +5762,6 @@ fn final_assistant_survives_bare_compact_but_clears_on_compact_with_message() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcript.jsonl");
     let fixture = include_str!("tests/fixtures/compaction/parked-transcript.jsonl");
-    // Rows 0 to 5: user prompt, run_command, background task, "STARTED", bare `/compact`,
-    // and the compaction `CHECKPOINT`.
     let through_compact: String = fixture
         .lines()
         .take(6)
@@ -5856,7 +5774,6 @@ fn final_assistant_survives_bare_compact_but_clears_on_compact_with_message() {
         "a bare /compact row must not clear the parked turn's reply"
     );
 
-    // `/compact <message>` starts a new turn and clears the previous answer.
     let with_compact_prompt = format!(
         "{through_compact}{}\n",
         user_record(
@@ -5868,15 +5785,12 @@ fn final_assistant_survives_bare_compact_but_clears_on_compact_with_message() {
     std::fs::write(&path, with_compact_prompt).unwrap();
     assert_eq!(session::last_assistant_message(&path), None);
 
-    // Full fixture (after the background task wakes and the model replies "SLEPT").
     std::fs::write(&path, fixture).unwrap();
     assert_eq!(
         session::last_assistant_message(&path).as_deref(),
         Some("SLEPT")
     );
 
-    // Mid-turn `/compact <message>` + `CHECKPOINT` followed by the turn's parked reply
-    // keeps that reply in both `last_assistant_message` and `messages` (used on rest ends).
     let steered_bg = include_str!("tests/fixtures/compaction/steered-bg-continue-transcript.jsonl");
     let through_parked: String = steered_bg
         .lines()
@@ -5900,7 +5814,6 @@ fn final_assistant_survives_bare_compact_but_clears_on_compact_with_message() {
 #[test]
 fn final_assistant_does_not_reuse_an_answer_after_error() {
     let dir = tempfile::tempdir().unwrap();
-    // Terminal error source/type are uncaptured; assume MODEL/PLANNER_RESPONSE.
     let error = record(
         3,
         "MODEL",
@@ -5923,7 +5836,6 @@ fn final_assistant_does_not_reuse_an_answer_after_error() {
 #[test]
 fn planner_error_projects_failed_and_idle() {
     let dir = tempfile::tempdir().unwrap();
-    // Terminal error source/type are uncaptured; assume MODEL/PLANNER_RESPONSE.
     let error = record(
         3,
         "MODEL",
@@ -6027,9 +5939,6 @@ fn a_pending_tool_call_reads_running_and_its_native_prompt_reads_waiting() {
     );
 }
 
-/// agy 1.5.14 (c7 capture): a `run_command` that becomes a background task leaves a
-/// `MODEL` / `GENERIC` row `RUNNING` and a no-tool planner `DONE`; the task's end appends
-/// `SYSTEM` / `SYSTEM_MESSAGE` rows and a woken planner row, with no `USER_INPUT`.
 #[test]
 fn a_running_background_task_parks_the_turn_until_its_completion_wakes_the_planner() {
     let dir = tempfile::tempdir().unwrap();
@@ -6259,7 +6168,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         })
     };
 
-    // Sequence from live probe 0c100c27: two background commands start, turn parks.
     let mut rows = vec![
         user_record(0, "2026-11-24T15:06:12Z", "start two background tasks"),
         planner_record(
@@ -6303,7 +6211,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "parked Stop snapshots both running commands with id, command, and row created_at"
     );
 
-    // Later turn ("Reply only OK") ends parked while earlier turn's commands still run.
     rows.extend([
         user_record(6, "2026-11-24T15:08:43Z", "Reply only OK"),
         planner_record(7, "2026-11-24T15:08:43Z", None),
@@ -6317,7 +6224,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "a later turn's parked Stop keeps commands started in an earlier turn"
     );
 
-    // Kill task-4 through manage_task PostToolUse:observed.
     let kill_payload = json!({
         "conversationId": conv,
         "workspacePaths": ["/workspace/project"],
@@ -6337,7 +6243,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "manage_task kill reports Finished for its TaskId"
     );
 
-    // After the cancel row lands, a parked Stop lists only task-2.
     rows.push(finish_row(
         11,
         "2026-11-24T15:09:13Z",
@@ -6357,8 +6262,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         })
     );
 
-    // Quoted start/finish/restart text in DONE tool output and still-running SYSTEM_MESSAGE
-    // (including a command quoting finish or restart text) are ignored; task-2 stays listed.
     let quoted = format!(
         "Tool is running as a background task with task id: {conv}/task-99\n\
          Task Description: echo fake\n\
@@ -6405,7 +6308,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "quoted start/finish/restart text in DONE output and still-running notices are not task rows"
     );
 
-    // Start row more than 64 KiB above the transcript's end is still listed (whole-file read).
     let mut padded = rows.clone();
     let filler = "x".repeat(8_000);
     for idx in 0..10 {
@@ -6439,7 +6341,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "start rows beyond 64 KiB stay listed via whole-file read"
     );
 
-    // Finish through run_command PostToolUse:mutating (clean and errored).
     let finish_hook = json!({
         "conversationId": conv,
         "workspacePaths": ["/workspace/project"],
@@ -6470,8 +6371,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "an errored run_command still finished"
     );
 
-    // Missed finish repaired by fullyIdle: true Stop, from the payload alone (even while transcript
-    // still lists task-2 or points at a missing file).
     assert_eq!(
         decode("Stop", &stop_payload(&padded_path, true)),
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() }),
@@ -6483,7 +6382,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "fullyIdle: true does not depend on reading the transcript"
     );
 
-    // Stop parked on a native subagent alone lists nothing.
     let subagent_only = vec![
         user_record(0, AT_09, "spawn a child"),
         planner_record(
@@ -6502,7 +6400,6 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
         "a Stop parked on a native subagent alone lists no background shell"
     );
 
-    // Real server-restart notice clears running tasks on parked Stop too.
     rows.push(
         record(
             14,
@@ -6542,7 +6439,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
             .cloned()
     };
 
-    // Missing transcript, path outside path guard, and symlink all report nothing on parked Stop.
     let outside = dir.path().join("outside/transcript_full.jsonl");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     let start_line = record(
@@ -6590,8 +6486,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         assert_eq!(obs.background_shells, None, "{label} reports nothing");
     }
 
-    // Named-account mount remap + missing Task Description + unparseable created_at fallback +
-    // failed Stop with fullyIdle: false still snapshots running commands.
     let no_desc_bad_time = record(
         3,
         "MODEL",
@@ -6658,8 +6552,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         shells[1].started_at
     );
 
-    // A >64 KiB transcript containing invalid UTF-8 bytes in an unrelated row still snapshots
-    // running commands via a single lossy whole-file read.
     let mut lossy_bytes = format!("{start_line}\n").into_bytes();
     let filler = "x".repeat(8_000);
     for idx in 0..10 {
@@ -6704,7 +6596,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         "lossy whole-file read tolerates invalid UTF-8 bytes in a >64 KiB transcript"
     );
 
-    // Failed Stop with fullyIdle: true still emits empty Snapshot.
     let failed_idle = decode(
         "Stop",
         &json!({
@@ -6721,7 +6612,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
     );
 
-    // Failed Stop omitting `fullyIdle` still snapshots running commands from the transcript.
     let failed_no_idle = decode(
         "Stop",
         &json!({
@@ -6754,7 +6644,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         "failed Stop without fullyIdle must snapshot running commands from the transcript"
     );
 
-    // Bare `/compact` Stop reports nothing regardless of fullyIdle.
     for fully_idle in [Some(true), Some(false), None] {
         let mut payload = json!({
             "conversationId": SESSION_ID,
@@ -6777,9 +6666,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         );
     }
 
-    // A post-compaction continuation's Stop still carries `lastUserInput: "/compact"` but ends
-    // as an ordinary turn (`NO_TOOL_CALL`), so it carries the background shell snapshot for both
-    // `fullyIdle: false` (transcript read) and `fullyIdle: true` (empty repair snapshot).
     let continuation_parked = decode(
         "Stop",
         &json!({
@@ -6838,8 +6724,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         "post-compaction continuation Stop with fullyIdle: true carries an empty snapshot"
     );
 
-    // PostToolUse negative cases: missing stepIdx, non-kill manage_task, missing/blank/failed
-    // TaskId, and unrelated tools all report nothing.
     for (label, event, payload) in [
         (
             "run_command without stepIdx",
@@ -6881,7 +6765,6 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
         assert_eq!(obs.background_shells, None, "{label}");
     }
 
-    // Queued PostToolUse keeps stepIdx and manage_task args intact across queue round-trip.
     for (event, payload, expected_id) in [
         (
             "PostToolUse:mutating",
@@ -6934,8 +6817,6 @@ fn bare_compact_user_row_leaves_transcript_fold_state_and_activity_unchanged() {
     };
     let checkpoint = record(5, "SYSTEM", "CHECKPOINT", "DONE", AT_12, "summary").to_string();
 
-    // At rest: bare /compact (wrapped or unwrapped) + checkpoint leaves status, prompt, and
-    // activity identical.
     let rested = vec![
         user_record(0, AT_09, "start"),
         planner_record(1, AT_10, None),
@@ -6965,8 +6846,6 @@ fn bare_compact_user_row_leaves_transcript_fold_state_and_activity_unchanged() {
         );
     }
 
-    // Parked turn (live capture): lines 0..4 vs lines 0..6 (with /compact + CHECKPOINT) keep
-    // status, phase, latest prompt, and last_activity unchanged instead of flipping to Reasoning.
     let captured: Vec<String> = include_str!("tests/fixtures/compaction/parked-transcript.jsonl")
         .lines()
         .map(ToOwned::to_owned)
@@ -6990,7 +6869,6 @@ fn bare_compact_user_row_leaves_transcript_fold_state_and_activity_unchanged() {
         "bare /compact on a parked turn must not advance last_activity"
     );
 
-    // `/compact <message>` opens a user turn with the `/compact ` prefix stripped.
     let mut with_instruction = rested;
     with_instruction.push(user_record(2, AT_12, "/compact focus on tests"));
     let instructed = fold_lines(&with_instruction);
@@ -7636,7 +7514,6 @@ fn unrelated_generic_rows_neither_void_subagents_nor_count_acks_as_background_ta
     assert_eq!(spawned[0].child_agent_id.as_str(), FLAT_CHILD);
     assert!(!spawned[0].finished);
 
-    // Echoed header text inside `Command output:` must not be mistaken for an ack row.
     let spoofed = format!(
         "{fixture}\n{}",
         json!({
@@ -7655,7 +7532,6 @@ fn unrelated_generic_rows_neither_void_subagents_nor_count_acks_as_background_ta
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), FLAT_CHILD);
 
-    // Subagent GENERIC acks are not counted as running background tasks.
     let shells = session::running_background_shells_under(
         dir.path(),
         &parent,
@@ -7744,7 +7620,6 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
             .join("\n")
     };
 
-    // Pending flat call with no GENERIC ack yet.
     let pending = one
         .lines()
         .filter(|line| !line.contains("Created the following subagent:"))
@@ -7752,20 +7627,17 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
         .join("\n");
     assert_rejected("pending flat call", &pending, FLAT_CHILD);
 
-    // Non-DONE GENERIC ack.
     let running_ack = rewrite_generic_ack(one, &|ack| {
         ack["status"] = json!("RUNNING");
     });
     assert_rejected("non-DONE ack", &running_ack, FLAT_CHILD);
 
-    // Extra ack with no pending call.
     let extra_ack_line = one
         .lines()
         .find(|line| line.contains("Created the following subagent:"))
         .unwrap();
     assert_rejected("extra ack", &format!("{one}\n{extra_ack_line}"), FLAT_CHILD);
 
-    // Extra JSON object inside a single flat ack.
     let extra_obj = rewrite_generic_ack(one, &|ack| {
         let content = ack["content"].as_str().unwrap();
         ack["content"] = json!(format!(
@@ -7774,18 +7646,15 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
     });
     assert_rejected("extra JSON object in ack", &extra_obj, FLAT_CHILD);
 
-    // Malformed JSON object (missing logAbsoluteUri).
     let malformed = rewrite_generic_ack(one, &|ack| {
         let content = ack["content"].as_str().unwrap();
         ack["content"] = json!(content.replacen("\"logAbsoluteUri\"", "\"missingLogUri\"", 1));
     });
     assert_rejected("malformed ack", &malformed, FLAT_CHILD);
 
-    // Duplicate child id across two flat acks.
     let duplicate = two.replace(CHILD_B, CHILD_A);
     assert_rejected("duplicate child id", &duplicate, CHILD_A);
 
-    // Unsafe / mismatched log URI and remote / relative workspace.
     let escaped_log = one.replace(
         &format!("brain/{FLAT_CHILD}/.system_generated/logs/transcript.jsonl"),
         &format!("brain/{CHILD_A}/.system_generated/logs/transcript.jsonl"),
@@ -7805,7 +7674,6 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
     );
     assert_rejected("relative workspace", &relative_ws, FLAT_CHILD);
 
-    // Torn trailing suffix.
     let torn_parent = write_subagent_fixture(dir.path(), SESSION_ID, one);
     {
         use std::io::Write as _;
@@ -7830,7 +7698,6 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
         spawned_subagents_with_home(dir.path(), &torn_parent, SESSION_ID, &workspace).is_empty()
     );
 
-    // >64 KiB tail overflow separating call from ack.
     let mut overflow = one.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
     overflow.insert(
         2,
@@ -7880,8 +7747,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         );
     }
 
-    // Live case-a-retry capture: failed `TypeName: "self"` call (MODEL/GENERIC/ERROR),
-    // followed by a retried call that spawns cleanly.
     let retry_fixture = include_str!("tests/fixtures/subagent_flat_retry_after_error.jsonl");
     let parent = write_subagent_fixture(dir.path(), SESSION_ID, retry_fixture);
     let correlated = correlate_subagent_with_home(
@@ -7909,7 +7774,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
     assert_eq!(spawned[0].role.as_deref(), Some("worker"));
     assert!(!spawned[0].finished);
 
-    // Two flat calls in one PLANNER_RESPONSE: first fails (step 2), second spawns (step 3).
     let two = include_str!("tests/fixtures/subagent_flat_two_children.jsonl");
     let mut two_records = two
         .lines()
@@ -7939,8 +7803,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         Some("Subagent B Shell Runner")
     );
 
-    // An unrelated failing tool (run_command ERROR at step 2) in the same PLANNER_RESPONSE
-    // must not consume a sibling invoke_subagent at step 3.
     let sibling_tool_error = [
         json!({
             "step_index": 1,
@@ -7983,8 +7845,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
     assert_eq!(sibling_spawned.len(), 1);
     assert_eq!(sibling_spawned[0].child_agent_id.as_str(), RETRY_CHILD);
 
-    // Negative controls: each must still void the record because the first invoke_subagent
-    // has no matching failure or acknowledgement row on disk.
     let assert_rejected = |label: &str, fixture: &str| {
         let parent = write_subagent_fixture(dir.path(), SESSION_ID, fixture);
         assert!(
@@ -8005,7 +7865,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         );
     };
 
-    // 1. Missing error row (call 1 truly pending on disk).
     let missing_error = retry_fixture
         .lines()
         .filter(|line| !line.contains("\"status\":\"ERROR\""))
@@ -8013,7 +7872,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         .join("\n");
     assert_rejected("missing answer row for first call", &missing_error);
 
-    // 2. Command output echoing the exact failure phrase in a DONE GENERIC row.
     let echoed_in_command_output = retry_fixture
         .lines()
         .map(|line| {
@@ -8037,7 +7895,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         &echoed_in_command_output,
     );
 
-    // 3. Another tool's ERROR row at a different step_index while invoke_subagent is pending.
     let wrong_step_error = retry_fixture
         .lines()
         .map(|line| {
@@ -8051,7 +7908,6 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         .join("\n");
     assert_rejected("ERROR row at unrelated step_index", &wrong_step_error);
 
-    // 4. ERROR row missing the structured `error` field or unanchored content.
     let missing_error_field = retry_fixture
         .lines()
         .map(|line| {
@@ -8303,9 +8159,6 @@ fn first_invocation_recovers_only_the_latest_completed_visible_prompt() {
 }
 #[test]
 fn post_invocation_reports_each_prompt_taken_in_mid_turn_once() {
-    // Step indexes and invocation fields from the 1.5.14 capture: one steer taken in by
-    // invocation 2 (begun with 8 steps), one by invocation 5 (begun with 15), and the
-    // continuation opener once the background command finished.
     let dir = tempfile::tempdir().unwrap();
     let mut lines = vec![
         user_record(0, AT_09, "run three commands"),
@@ -8371,8 +8224,6 @@ fn post_invocation_reports_each_prompt_taken_in_mid_turn_once() {
         "a continuation takes no prompt in"
     );
 
-    // Live run 1, case 3: two steers into one invocation, one row each, both reported in the
-    // order agy took them in.
     let two_steers = vec![
         user_record(0, AT_09, "sleep"),
         planner_record(32, AT_10, None),
@@ -8420,9 +8271,6 @@ fn post_invocation_reports_each_prompt_taken_in_mid_turn_once() {
         Some("Also include APPLE.\n\nAlso include BERRY.".to_owned()),
         "a row that is no answer between two steers ends nothing"
     );
-    // A prompt steered into a post-compaction continuation (`lastUserInput: "/compact"`) is
-    // reported once, and the read stops at a `CHECKPOINT` row so a late pre-compaction
-    // report never picks up a post-compaction prompt.
     let continuation_steer = [
         user_record(0, AT_09, "run background"),
         planner_record(1, AT_09, None),
@@ -8534,8 +8382,6 @@ fn post_invocation_behind_bare_compact_opens_turn_while_other_rows_stay_snapshot
     let tool_row =
         |step: u64| record(step, "MODEL", "GENERIC", "DONE", AT_10, "tool output").to_string();
 
-    // Tail starting exactly at from_step (622): the 70 KiB CHECKPOINT at 621 exceeds the
-    // 64 KiB tail budget so the tail drops step 621 and starts at step 622.
     let big_checkpoint_lines = vec![
         planner_record(619, AT_09, None),
         user_record(620, AT_10, "<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
@@ -8568,8 +8414,6 @@ fn post_invocation_behind_bare_compact_opens_turn_while_other_rows_stay_snapshot
         tail.text.lines().next()
     );
 
-    // Tail starting at from_step - 1 (621): size step 621 so steps 621..=623 fit inside the
-    // 64 KiB tail while step 620 (/compact) is cut off before the tail start.
     let edge_tail_suffix = [
         user_record(
             622,
@@ -8813,9 +8657,6 @@ fn post_invocation_behind_bare_compact_opens_turn_while_other_rows_stay_snapshot
     assert_eq!(actual, expected);
 }
 
-/// The invocation-0 openers and transcripts of the agy 1.5.15 capture: a first prompt (bound 1),
-/// a message drained at a turn's end (bound 5), a background command's result after a steer
-/// taken in at step 3 (bound 8), and a native subagent's result waking the parent (bound 4).
 #[test]
 fn an_opener_reports_only_the_prompt_that_opened_its_invocation() {
     let dir = tempfile::tempdir().unwrap();
@@ -8869,7 +8710,6 @@ fn an_opener_reports_only_the_prompt_that_opened_its_invocation() {
             assert!(!started.is_state_snapshot());
         }
     }
-    // An execution that ended with no answer row leaves its prompt below the next opener's.
     let unanswered = [
         user_record(0, AT_09, "an interrupted prompt"),
         user_record(1, AT_10, "the next prompt"),
@@ -8897,7 +8737,6 @@ fn an_opener_reports_only_the_prompt_that_opened_its_invocation() {
         Some(Some("the next prompt".to_owned()))
     );
 
-    // Rows that are no answer, more than the 64 KiB tail holds.
     let filler = |steps: std::ops::Range<u64>| {
         steps
             .map(|step| {
@@ -8930,8 +8769,6 @@ fn an_opener_reports_only_the_prompt_that_opened_its_invocation() {
         Some(Some("a fresh prompt".to_owned())),
         "the tail starts inside the interval, after its prompt"
     );
-    // A `/compact` sent while the turn was parked writes a user row and a checkpoint, and no
-    // answer (the decoding rule for `/compact`); no agy capture covers a wake after one.
     let compacted = [
         user_record(0, AT_09, "run it in the background"),
         planner_record(1, AT_09, None),
@@ -8997,7 +8834,6 @@ fn an_opener_that_cannot_read_its_evidence_still_starts_the_turn() {
         [("transcriptPath", json!(dir.path().join("missing.jsonl")))],
     );
     assert_eq!(decode(&missing), started(None));
-    // A native child's first opener: bound 0, and agy has not created its transcript yet.
     let child = opener("subagent-child", 0);
     let child_id = child["conversationId"].as_str().unwrap();
     let child_path = dir
@@ -9115,7 +8951,6 @@ fn parked_turn_compaction_capture_decodes_every_hook_by_its_opener_and_stop_reas
         expected,
         "at-hook transcript snapshots"
     );
-    // Applying the openers late against the final transcript produces the exact same signals.
     let late = decode_sequence(true);
     let late_signals: Vec<_> = late.iter().map(|(signal, _, _)| signal.clone()).collect();
     let expected_signals: Vec<_> = expected
@@ -9148,7 +8983,6 @@ fn queued_midturn_compact_opener_decodes_to_compacting() {
     let obs = fields.lifecycle.expect("queued /compact opens compaction");
     assert_eq!(obs.signal, LifecycleSignal::Compacting);
     assert!(obs.prompt.is_none());
-    // Transcript evidence classifies the opener even without `lastUserInput`.
     let mut without_last = payload.clone();
     without_last
         .as_object_mut()
@@ -9207,8 +9041,6 @@ fn opener_with_unread_evidence_or_missing_bound_falls_back_to_last_user_input() 
         Some((LifecycleSignal::TurnStarted { turn_id: None }, None)),
         "Unread non-compact opener falls back to TurnStarted"
     );
-    // A CHECKPOINT row starts an opener interval on its own, even when the 64 KiB tail
-    // starts after the earlier /compact row.
     let big_checkpoint = format!(
         "{}\n{}\n{}\n",
         user_record(0, AT_09, "initial"),
@@ -9712,7 +9544,6 @@ fn allowed_tools_merge_into_the_one_settings_document() {
     let (_, value, _) = artifact.expect("a file source becomes a private artifact");
     assert_eq!(value["permissions"]["deny"], json!(["command(rm)"]));
 
-    // Parse or top-level shape errors report the plain reason without a step hint.
     std::fs::write(root.path().join("list.json"), "[1]").unwrap();
     std::fs::write(root.path().join("bad-bom.json"), "\u{feff}{oops").unwrap();
     for (source, reason) in [
@@ -9730,7 +9561,6 @@ fn allowed_tools_merge_into_the_one_settings_document() {
             "{error}"
         );
     }
-    // Key-shape failures inside the allowed-tools step keep the step's fix hint.
     for bad in [
         r#"{"permissions":false}"#,
         r#"{"permissions":{"allow":false}}"#,
@@ -9837,9 +9667,10 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
         .to_string();
         assert!(error.contains("profile.json"), "{error}");
         assert!(error.contains(key), "{error}");
-        // The room write rules merge into the same key with the switch off, so the error
-        // must not offer the switch as a cure.
-        assert!(!error.contains("allow-routine-rimz"), "{error}");
+        assert!(
+            !error.contains("allow-routine-rimz"),
+            "room write rules merge into permissions.allow with allow-routine-rimz off: {error}"
+        );
     }
 
     let empty_env = BTreeMap::new();
@@ -10131,7 +9962,6 @@ mod usage_probe {
             r#"{"status":"ERROR","error":"Authentication failed or timed out","num_turns":0}"#;
         let offline = r#"{"status":"ERROR","error":"/usage failed: retrieving quota summary"}"#;
         let credits = r#"{"status":"SUCCESS","command":{"name":"credits","data":{}}}"#;
-        // agy 1.5.14 under GEMINI_API_KEY with modelProvider "gemini", verbatim.
         let api_key = r#"{"conversation_id":"","status":"ERROR","response":"","error":"/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage for the key's usage","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}"#;
         let signed_out = r#"{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}"#;
         let expired = r#"{"status":"ERROR","error":"Authentication expired. Please log back in."}"#;
@@ -10439,8 +10269,6 @@ mod usage_probe {
             .collect();
         assert_eq!(removed, ["RIMZ_MCP_CWD", "RIMZ_MCP_SERVE"]);
     }
-    /// A child left in the caller's session takes agy's sign-in prompt from the caller's
-    /// terminal, not from stdin, and waits out the deadline.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_child_leads_its_own_session() {
@@ -10526,8 +10354,6 @@ mod usage_probe {
             "a second home and an expired read each spawn once"
         );
 
-        // Changing credential state replaces the cached entry, so returning to an earlier state
-        // within 60 s probes fresh rather than reusing the superseded reading.
         let revisit = Some(PathBuf::from("/home/revisit/.gemini/antigravity-cli"));
         assert_eq!(
             read(&revisit, 0, Duration::from_secs(70), failed),
@@ -10578,8 +10404,6 @@ mod usage_probe {
             Read::ApiKey
         );
 
-        // A slower earlier caller finishing after a newer caller on the same key must not
-        // overwrite the newer cached verdict.
         let same_key = Some(PathBuf::from("/same"));
         let (old_entered_tx, old_entered_rx) = std::sync::mpsc::channel();
         let (old_release_tx, old_release_rx) = std::sync::mpsc::channel();
@@ -10686,8 +10510,6 @@ mod usage_probe {
             {"id": "gemini-month", "window": "monthly", "remaining_fraction": 0.5, "reset_time": FIVE_HOUR_RESET}
         ]);
         assert_eq!(fold(unknown), Quota::Invalid);
-        // An authoritative bucket that has just reset reads inactive (0%, no reset); the read stays
-        // valid.
         let just_reset = json!([
             {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": OBSERVED_AT}
         ]);
@@ -10868,7 +10690,6 @@ fn a_shared_login_resolves_history_hooks_and_settings_to_the_default_directory()
     );
     assert_eq!(discovered.len(), default_discovered.len());
 
-    // Folder trust reads and writes default's settings.json, never the account directory.
     let Some(crate::agents::FolderTrust::Undecided(gap)) =
         AntigravityAdapter.folder_trust(&workspace, Some(&workspace), &env)
     else {
@@ -10879,7 +10700,6 @@ fn a_shared_login_resolves_history_hooks_and_settings_to_the_default_directory()
     assert!(default_dir.join("settings.json").is_file());
     assert!(!account_dir.join("settings.json").exists());
 
-    // Account directory stays clean of any RimZ hook or statusline writes.
     assert!(
         std::fs::read_dir(&account_dir).unwrap().next().is_none(),
         "shared account dir must not receive RimZ writes"
@@ -10897,7 +10717,6 @@ fn an_empty_credential_file_is_not_a_credential_and_shared_probe_reads_own_login
     std::fs::create_dir_all(&account_dir).unwrap();
     std::fs::create_dir_all(&other_dir).unwrap();
 
-    // Empty or symlinked token files never count as credentials (standalone or shared).
     std::fs::write(account_dir.join("antigravity-oauth-token"), "").unwrap();
     assert!(!usage::holds_credential(&account_dir));
     let sym_dir = dir.path().join("accounts/sym");
@@ -10923,7 +10742,6 @@ fn an_empty_credential_file_is_not_a_credential_and_shared_probe_reads_own_login
         usage::Read::LoggedOut
     );
 
-    // Shared account's own credential file names its login, distinct from default's.
     std::fs::write(
         default_dir.join("antigravity-oauth-token"),
         r#"{"id_token_email":"default@example.com"}"#,
@@ -10950,7 +10768,6 @@ fn an_empty_credential_file_is_not_a_credential_and_shared_probe_reads_own_login
         session::credential_home(&default_env),
         Some(default_dir.clone())
     );
-    // When both keys appear in an env, credential_home agrees with account_mount.
     let mut both_env = work_env.clone();
     both_env.insert(
         session::HOME_ENV.to_owned(),
@@ -11000,7 +10817,6 @@ fn a_shared_logins_usage_read_mounts_only_its_login_files_over_agys() {
             .collect()
     };
 
-    // Neither side has installation_id: only the token file is bound, never the directory.
     let args = binds(&account_dir, &default_dir);
     let expected_token_src = account_dir
         .join("antigravity-oauth-token")
@@ -11026,12 +10842,10 @@ fn a_shared_logins_usage_read_mounts_only_its_login_files_over_agys() {
         ]
     );
 
-    // Only account has installation_id: still only token bound.
     std::fs::write(account_dir.join("installation_id"), "work-id").unwrap();
     let args = binds(&account_dir, &default_dir);
     assert_eq!(args[8], "--", "{args:?}");
 
-    // Both sides have installation_id: both files bound, never the directory.
     std::fs::write(default_dir.join("installation_id"), "default-id").unwrap();
     let args = binds(&account_dir, &default_dir);
     let expected_id_src = account_dir.join("installation_id").display().to_string();
@@ -11055,7 +10869,6 @@ fn a_shared_logins_usage_read_mounts_only_its_login_files_over_agys() {
         ]
     );
 
-    // An optional installation_id that is a symlink is not bound (bwrap refuses symlink targets).
     let real_id = dir.path().join("real-id");
     std::fs::write(&real_id, "real-id").unwrap();
     std::fs::remove_file(default_dir.join("installation_id")).unwrap();
@@ -11074,9 +10887,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake_agy = bin.join("agy");
-        // Fake agy: if FAKE_AGY_FORCE_LOGIN=1, always reports logged in (simulating keyring /
-        // GEMINI_API_KEY); otherwise reports logged in iff $HOME/.gemini/antigravity-cli/
-        // antigravity-oauth-token is non-empty, else reports authentication error.
         let body = "#!/bin/sh\n\
             cat >/dev/null\n\
             if [ \"${FAKE_AGY_FORCE_LOGIN:-0}\" = \"1\" ]; then\n\
@@ -11125,7 +10935,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     let default_token = default_dir.join("antigravity-oauth-token");
     std::fs::create_dir_all(&default_dir).unwrap();
 
-    // 1. Empty token + agy reports a login (keyring/API key) => foreign_login refuses.
     let foreign_dir = dir.path().join("accounts/foreign");
     std::fs::create_dir_all(&foreign_dir).unwrap();
     std::fs::write(foreign_dir.join("antigravity-oauth-token"), "").unwrap();
@@ -11150,8 +10959,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         std::env::remove_var("FAKE_AGY_FORCE_LOGIN");
     }
 
-    // 2. Empty token + agy reports logged out => foreign_login allows, probe reads LoggedOut, and
-    //    default token remains absent.
     let empty_dir = dir.path().join("accounts/empty");
     std::fs::create_dir_all(&empty_dir).unwrap();
     std::fs::write(empty_dir.join("antigravity-oauth-token"), "").unwrap();
@@ -11166,8 +10973,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         "probing a logged-out shared account must not create default token"
     );
 
-    // 3. Missing account token (e.g. switched via config set) + missing default token => reads as
-    //    LoggedOut / NoCredentials, never Unavailable ("login unknown").
     let missing_dir_1 = dir.path().join("accounts/missing1");
     std::fs::create_dir_all(&missing_dir_1).unwrap();
     let missing_env_1 = shared_login(&user_home, &missing_dir_1);
@@ -11181,10 +10986,7 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     ));
     assert!(!default_token.exists());
 
-    // 4. Real-bwrap probe cases when bubblewrap is usable on this host.
     if crate::sandbox::preflight(crate::config::Isolation::Scoped).is_ok() {
-        // 4a. Missing default token + token-holding account => Found (not LoggedOut), and
-        //     default token left behind is 0600 owner-writable, never 0444.
         let signed_dir = dir.path().join("accounts/signed");
         std::fs::create_dir_all(&signed_dir).unwrap();
         std::fs::write(
@@ -11208,8 +11010,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
             "default token must be 0600 owner-writable, never bwrap's 0444"
         );
 
-        // 4b. Signed-in default + missing account token => LoggedOut (not Unavailable/Found),
-        //     default token untouched, account placeholder created empty at 0600.
         std::fs::write(
             &default_token,
             r#"{"id_token_email":"default@example.com"}"#,
@@ -11237,8 +11037,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         assert_eq!(acct_meta.permissions().mode() & 0o777, 0o600);
     }
 
-    // 4c. Absent account directory + signed-in default => probe answers Unavailable / Failed
-    //     and never creates the account directory (keeping `home missing` in `accounts list`).
     std::fs::write(
         &default_token,
         r#"{"id_token_email":"default@example.com"}"#,
@@ -11264,8 +11062,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         r#"{"id_token_email":"default@example.com"}"#
     );
 
-    // 4d. Absent account directory + absent default token => probe answers Unavailable and
-    //     creates neither directory nor placeholder.
     std::fs::remove_file(&default_token).unwrap();
     let absent_account_2 = dir.path().join("accounts/gone2");
     let absent_env_2 = shared_login(&user_home, &absent_account_2);
@@ -11276,8 +11072,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     assert!(!absent_account_2.exists());
     assert!(!default_token.exists());
 
-    // 5. Symlinked default token destination => probe fails cleanly and foreign_login refuses;
-    //    removing and restoring that target symlink invalidates the 60 s cache on the same account.
     let sym_target = dir.path().join("elsewhere-token");
     std::fs::write(&sym_target, "{}").unwrap();
     let _ = std::fs::remove_file(&default_token);
@@ -11305,8 +11099,6 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     assert!(AntigravityAdapter.foreign_login(&sym_env).is_some());
     std::fs::remove_file(&default_token).unwrap();
 
-    // 6. Token creation, modification, and removal invalidate the 60 s cache, while an empty 0600
-    //    placeholder shares the missing-token key for a single-spawn cache hit.
     let cache_home = dir.path().join("cache-home");
     let cache_dir = cache_home.join(".gemini/antigravity-cli");
     let cache_token = cache_dir.join("antigravity-oauth-token");
@@ -11438,6 +11230,65 @@ fn a_named_accounts_uninstall_leaves_the_plugin_every_account_runs_on() {
     assert!(home.plugin.join("plugin.json").exists());
     managed.uninstall(&env()).unwrap();
     assert!(!home.plugin.exists());
+}
+
+#[test]
+fn a_named_accounts_uninstall_leaves_global_hooks_and_strips_account_settings() {
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+    write_json(
+        &home.paths.hooks,
+        &json!({"mine": {"Stop": []}, "rimz": legacy_global_rimz_hook()}),
+    );
+    let global_hooks_before = std::fs::read(&home.paths.hooks).unwrap();
+
+    let account = home._dir.path().join("accounts/work");
+    std::fs::create_dir_all(&account).unwrap();
+    let account_settings = account.join("settings.json");
+    let account_state = account.join("rimz-statusline.json");
+    let original_statusline = json!({"type": "command", "command": "acct-statusline"});
+    write_json(
+        &account_settings,
+        &json!({
+            "statusLine": rimz_statusline(json!({"stack_with_default": false})),
+            "permissions": {"allow": ["mcp(rimz_tools/*)", "command(keep)"]}
+        }),
+    );
+    write_json(&account_state, &json!({"statusLine": original_statusline}));
+
+    let account_managed = install::AntigravityManagedIntegration::at(install::Paths {
+        hooks: home.paths.hooks.clone(),
+        settings: account_settings.clone(),
+        state: account_state.clone(),
+    });
+    let named = mounted_login(Path::new("/home/me"), &account);
+    let report = account_managed.uninstall(&named).unwrap();
+    assert!(
+        report.removed_events.is_empty(),
+        "account-only uninstall must not strip shared global or plugin hooks: {report:?}"
+    );
+    assert_eq!(
+        std::fs::read(&home.paths.hooks).unwrap(),
+        global_hooks_before,
+        "account-only uninstall must leave shared global hooks.json untouched"
+    );
+    assert!(
+        home.plugin.join("plugin.json").exists(),
+        "account-only uninstall must leave the shared plugin untouched"
+    );
+    assert_eq!(
+        read_json(&account_settings),
+        json!({
+            "statusLine": original_statusline,
+            "permissions": {"allow": ["command(keep)"]}
+        }),
+        "account-only uninstall must restore displaced statusLine before removing state and strip leftover mcp rule"
+    );
+    assert!(
+        !account_state.exists(),
+        "account-only uninstall must remove the account statusLine state file"
+    );
 }
 
 #[test]
@@ -11698,9 +11549,6 @@ mod folder_trust {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    /// A primary checkout with a subdirectory, a linked worktree and a pull-request worktree of
-    /// it (`.git` metadata written by hand, as `git worktree add` and RimZ leave it), an
-    /// empty-dir agent directory, and an agy home.
     struct Fixture {
         _dir: tempfile::TempDir,
         root: PathBuf,
@@ -11782,7 +11630,6 @@ mod folder_trust {
             }
         }
 
-        /// The launch settings document after `configure_launch_settings`, from `args`.
         fn bridge(&self, cwd: &Path, args: &[&str]) -> Value {
             let mut args = args.iter().map(|arg| (*arg).to_owned()).collect();
             let mut artifact = None;
@@ -11974,9 +11821,6 @@ mod folder_trust {
         );
     }
 
-    /// agy trusts only an exact `trustedWorkspaces` entry (agy 1.5.16), so a launch RimZ judges
-    /// trusted by inheritance carries the saved list and its own directory in the one settings
-    /// document, and every other launch bridges nothing beyond `queuedMessages`.
     #[test]
     fn launch_bridges_inherited_trust_into_the_one_settings_document() {
         let f = Fixture::new();
@@ -12063,8 +11907,6 @@ mod folder_trust {
         );
     }
 
-    /// Which spelling of a symlinked directory agy compares is unobserved, so an entry for only
-    /// one spelling still bridges both.
     #[test]
     fn a_symlinked_launch_bridges_both_spellings() {
         let f = Fixture::new();
@@ -12092,8 +11934,6 @@ mod folder_trust {
         );
     }
 
-    /// Folder trust reads nothing from the RimZ marker, so a worktree whose marker cannot be read
-    /// keys on, inherits from, and bridges the trust of its primary checkout.
     #[test]
     fn an_unreadable_marker_inherits_from_the_primary_checkout() {
         let f = Fixture::new();
@@ -12112,10 +11952,6 @@ mod folder_trust {
         );
     }
 
-    /// Saved `permissions.allow` rules bridge into the launch's one settings document
-    /// unconditionally, dropping non-string entries, keeping any profile rules first without
-    /// duplicates, reading a named account's own file, and skipping silently on a missing or
-    /// malformed file without modifying the saved settings on disk.
     #[test]
     fn saved_allow_rules_bridge_into_the_one_settings_document() {
         let mut f = Fixture::new();
@@ -12138,8 +11974,6 @@ mod folder_trust {
         .to_string();
         f.write_settings(&saved_text);
 
-        // The exact-trusted repo, and a folder no entry covers, carry saved allow rules without
-        // bridging trust.
         for cwd in [&repo, &agent] {
             assert_eq!(
                 f.bridge(cwd, &[]),
@@ -12150,8 +11984,6 @@ mod folder_trust {
             );
         }
 
-        // Inherited worktrees, a pull request's included, carry both trustedWorkspaces and
-        // permissions.allow in one document.
         for tree in [&wt, &pr] {
             assert_eq!(
                 f.bridge(tree, &[]),
@@ -12163,7 +11995,6 @@ mod folder_trust {
             );
         }
 
-        // Existing profile settings keep their own allow rules first, deduplicate, and keep deny.
         let profile = r#"{"queuedMessages":"queue","permissions":{"allow":["command(cargo test)","read_file(docs)"],"deny":["command(rm)"]}}"#;
         assert_eq!(
             f.bridge(&repo, &["--settings", profile]),
@@ -12181,7 +12012,6 @@ mod folder_trust {
             "bridge must never modify the saved settings file"
         );
 
-        // A wrong-shaped saved file skips the bridge without failing compile.
         for bad in [
             "[",
             r#"{"permissions":"x"}"#,
@@ -12197,7 +12027,6 @@ mod folder_trust {
             );
         }
 
-        // A named account reads saved allow rules from its own account directory.
         let account = f.path("accounts/work");
         std::fs::create_dir_all(&account).unwrap();
         std::fs::write(
@@ -12217,11 +12046,45 @@ mod folder_trust {
             })
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_trusted_workspace_entries_cover_nothing() {
+        let f = Fixture::new();
+        let repo = f.repo();
+        let wt = f.path("worktrees/wt");
+        let process_cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let mut relative_to_repo = PathBuf::new();
+        for component in process_cwd.components() {
+            if matches!(component, std::path::Component::Normal(_)) {
+                relative_to_repo.push("..");
+            }
+        }
+        for component in repo.components() {
+            if let std::path::Component::Normal(part) = component {
+                relative_to_repo.push(part);
+            }
+        }
+        assert!(relative_to_repo.is_relative());
+        assert_eq!(relative_to_repo.canonicalize().unwrap(), repo);
+
+        f.trust(&[relative_to_repo, PathBuf::from(".")]);
+        for cwd in [&repo, &wt] {
+            assert!(
+                matches!(f.decide(cwd, Some(&repo)), FolderTrust::Undecided(_)),
+                "relative trustedWorkspaces entry must not resolve against RimZ cwd: {}",
+                cwd.display()
+            );
+            assert_eq!(
+                f.bridge(cwd, &[]),
+                json!({"queuedMessages": "queue"}),
+                "relative trustedWorkspaces entry must not bridge trust: {}",
+                cwd.display()
+            );
+        }
+    }
 }
 
-/// Room-root and notes-folder write rules resolve symlinks, fall back to the path as written when
-/// a root does not exist, apply identically at every isolation level, and union cleanly into the
-/// launch's one settings document (inline or private file artifact).
 #[cfg(unix)]
 #[test]
 fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
@@ -12301,7 +12164,6 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
         .collect();
     assert_eq!(actual_by_isolation, expected_by_isolation);
 
-    // A file-backed --settings source merges room rules into a private artifact.
     std::fs::write(
         root.join("profile.json"),
         r#"{"permissions":{"deny":["command(rm)"]}}"#,
@@ -12389,7 +12251,6 @@ fn apply_dirs_unions_canonical_rules_into_inline_and_file_settings() {
         })]
     );
 
-    // File-backed `--settings` merges read rules into the private artifact.
     std::fs::write(
         root.join("profile.json"),
         r#"{"permissions":{"deny":["command(rm)"]}}"#,
@@ -12424,8 +12285,132 @@ fn apply_dirs_unions_canonical_rules_into_inline_and_file_settings() {
     );
 }
 
-/// `configure_launch_settings` adds one canonical `read_file` rule for the checkout's common
-/// Git directory at every isolation level and never adds a `write_file` rule on it.
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_merges_allow_rules_and_error_hints_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let settings_file = home.join(".gemini/antigravity-cli/settings.json");
+    let skill_home = home.join(".gemini/config/skills");
+    let pack_skills = root.join("pack/skills");
+    let demo_skill = pack_skills.join("demo");
+    let repo = root.join("repo");
+    let primary_git = repo.join(".git");
+    let admin = primary_git.join("worktrees/wt");
+    let worktree = root.join("wt");
+    let notes_dir = root.join("notes");
+    let state_root = root.join("state");
+    let runtime_root = root.join("runtime");
+    let shared_root = root.join("shared");
+
+    std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&skill_home).unwrap();
+    std::fs::create_dir_all(&demo_skill).unwrap();
+    std::fs::write(demo_skill.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    std::os::unix::fs::symlink(&demo_skill, skill_home.join("demo")).unwrap();
+    std::fs::create_dir_all(primary_git.join("objects")).unwrap();
+    std::fs::create_dir_all(primary_git.join("refs")).unwrap();
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&runtime_root).unwrap();
+    std::fs::create_dir_all(&shared_root).unwrap();
+    std::fs::write(primary_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(admin.join("HEAD"), "ref: refs/heads/wt\n").unwrap();
+    std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        &settings_file,
+        json!({
+            "trustedWorkspaces": [repo],
+            "permissions": {"allow": ["command(saved-rule)"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut login_env = BTreeMap::new();
+    login_env.insert("HOME".to_owned(), home.display().to_string());
+    let allowed_tools: Vec<crate::config::ToolRule> = ["Bash(git status)"]
+        .iter()
+        .map(|r| r.parse().unwrap())
+        .collect();
+    let routine_dirs = [root.join("tmp"), shared_root.clone()];
+    let notes_dirs = [notes_dir.as_path()];
+    let permission_roots = [
+        state_root.clone(),
+        runtime_root.clone(),
+        shared_root.clone(),
+    ];
+    let chain = crate::agents::skills::SkillChain::from_home(&home);
+
+    let mut args = vec![
+        "--settings".to_owned(),
+        r#"{"agentMode":"auto","queuedMessages":"send-immediately","permissions":{"allow":["command(profile-first)"]}}"#.to_owned(),
+        "--settings".to_owned(),
+        r#"{"agentMode":""}"#.to_owned(),
+    ];
+    let mut artifact = None;
+    let mut request = LaunchSettingsRequest::empty(&login_env);
+    request.allowed_tools = &allowed_tools;
+    request.routine_rimz_dirs = Some(&routine_dirs);
+    request.notes_dirs = &notes_dirs;
+    request.permission_roots = Some(&permission_roots);
+    request.skill_home = Some(&skill_home);
+    request.skill_chain = Some(&chain);
+    AntigravityAdapter
+        .configure_launch_settings(&request, (&worktree, &root), &mut args, &mut artifact)
+        .unwrap();
+    assert!(artifact.is_none());
+    assert_eq!(args.len(), 2, "{args:?}");
+    let doc: Value = serde_json::from_str(&args[1]).unwrap();
+    assert_eq!(doc["agentMode"], json!(""));
+    assert_eq!(doc["queuedMessages"], json!("queue"));
+    assert_eq!(doc["trustedWorkspaces"], json!([repo, worktree]));
+
+    let mut expected_allow = vec![
+        "command(profile-first)".to_owned(),
+        "command(git status)".to_owned(),
+    ];
+    for prefix in crate::agents::ROUTINE_RIMZ_PREFIXES {
+        expected_allow.push(format!("command({prefix})"));
+    }
+    expected_allow.extend([
+        "command(saved-rule)".to_owned(),
+        format!("write_file({})", notes_dir.display()),
+        format!("write_file({})", state_root.display()),
+        format!("write_file({})", runtime_root.display()),
+        format!("write_file({})", shared_root.display()),
+        format!("read_file({})", primary_git.display()),
+        format!("read_file({})", pack_skills.display()),
+    ]);
+    assert_eq!(
+        doc["permissions"]["allow"],
+        json!(expected_allow),
+        "configure_launch_settings must preserve exact merge order across all settings stages"
+    );
+
+    let mut malformed_args = vec![
+        "--settings".to_owned(),
+        r#"{"permissions":false}"#.to_owned(),
+    ];
+    let err = AntigravityAdapter
+        .configure_launch_settings(&request, (&worktree, &root), &mut malformed_args, &mut None)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "invalid launch settings at --settings: permissions must be an object; correct that key, or remove the definition's allowed-tools list",
+        "apply_tool_rules must run first so malformed permissions keeps the allowed-tools fix hint"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_adds_git_common_dir_read_rule_at_every_isolation() {
@@ -12489,10 +12474,6 @@ fn configure_launch_settings_adds_git_common_dir_read_rule_at_every_isolation() 
     assert_eq!(actual_by_isolation, expected_by_isolation);
 }
 
-/// `configure_launch_settings` adds one canonical `read_file` rule per distinct skill parent
-/// folder at every isolation level (never `write_file`), emits none when `permission_roots` is
-/// `None`, drops broad parents (any folder that is or contains `$HOME`, the RimZ home, or the
-/// agents home), and skips project skills.
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
@@ -12517,8 +12498,6 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
     std::fs::create_dir_all(&agents_home).unwrap();
     std::fs::create_dir_all(checkout.join(".agents/skills")).unwrap();
 
-    // Two foreign skills plus a `_shared` sibling under `~/.agents/skills`, linked from
-    // `skill_home`.
     write_skill(&foreign.join("commit"));
     write_skill(&foreign.join("rebase"));
     std::fs::create_dir_all(foreign.join("_shared")).unwrap();
@@ -12532,7 +12511,6 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
     )
     .unwrap();
 
-    // Broad-parent traps: skills linked directly under `$HOME`, the RimZ home, or the agents home.
     write_skill(&home.join("home-skill"));
     write_skill(&rimz_home.join("rimz-root-skill"));
     write_skill(&agents_home.join("agents-root-skill"));
@@ -12548,12 +12526,10 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
     )
     .unwrap();
 
-    // Chain library skills (one also linked as a RimZ-owned symlink in `skill_home`).
     write_skill(&library.join("rimz-lsp"));
     write_skill(&library.join("rimz-teams"));
     std::os::unix::fs::symlink(library.join("rimz-lsp"), skill_home.join("rimz-lsp")).unwrap();
 
-    // Project skill linking outside the checkout stays out of scope (`None` project tier).
     write_skill(&external_project_skills.join("proj-ext"));
     std::os::unix::fs::symlink(
         external_project_skills.join("proj-ext"),
@@ -12611,7 +12587,6 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
         .collect();
     assert_eq!(actual_by_isolation, expected_by_isolation);
 
-    // Preflight compile (`permission_roots: None`) emits no skill rules.
     let mut preflight_args = Vec::new();
     let mut preflight_artifact = None;
     agy_settings(
@@ -12630,9 +12605,6 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
     assert_eq!(preflight_doc, json!({"queuedMessages": "queue"}));
 }
 
-/// Skill-folder read rules skip enumeration errors without refusing launch, handle missing roots,
-/// drop canonical ancestors of a symlinked RimZ home, deduplicate against bridged saved rules,
-/// and cover a symlinked skill root itself.
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_parents() {
@@ -12661,7 +12633,6 @@ fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_pa
         ]
     };
 
-    // Missing provider root and missing library yield no skill rules and no error.
     let missing_home = home.join(".gemini/config/skills");
     let missing_chain = SkillChain::from_home(&rimz_link);
     let mut args = Vec::new();
@@ -12678,8 +12649,6 @@ fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_pa
         json!({"queuedMessages": "queue", "permissions": {"allow": write_rules()}})
     );
 
-    // Enumeration failure (`ELOOP` on `SKILL.md`) skips every skill rule without failing launch,
-    // dropping valid skills in other folders as well.
     let control_agents = root.join("control-agents");
     let control_library = control_agents.join("skills");
     std::fs::create_dir_all(control_library.join("valid")).unwrap();
@@ -12725,9 +12694,6 @@ fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_pa
         json!({"queuedMessages": "queue", "permissions": {"allow": write_rules()}})
     );
 
-    // Symlinked `~/.rimz -> dotfiles/rimz`: a skill under `dotfiles/` has parent `dotfiles`, an
-    // ancestor of canonical `~/.rimz`, so it is dropped; a symlinked skill root pointing at
-    // `~/.agents/skills` still grants `~/.agents/skills`, deduplicated against saved settings.
     let stray = dotfiles.join("stray");
     std::fs::create_dir_all(&stray).unwrap();
     std::fs::write(stray.join("SKILL.md"), "---\ndescription: Stray.\n---\n").unwrap();
@@ -12758,7 +12724,6 @@ fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_pa
         json!({"queuedMessages": "queue", "permissions": {"allow": expected_without_saved}})
     );
 
-    // A saved `permissions.allow` rule with the same canonical target deduplicates cleanly.
     std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
     std::fs::write(
         home.join(".gemini/antigravity-cli/settings.json"),
@@ -12787,9 +12752,6 @@ fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_pa
     );
 }
 
-/// A skill reached through an intermediate symlink hop receives both its canonical parent rule
-/// and the as-written lexical parent rule (never canonicalized), while a non-hop relative link
-/// emits only the single canonical folder rule.
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
@@ -12841,7 +12803,6 @@ fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
         ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
     ]);
 
-    // Case 1: pack-style hop through `<root>/packs/entry -> <root>/real-pack`.
     let skill_home_1 = home.join("case1/.gemini/config/skills");
     let real_pack = root.join("real-pack");
     let packs_entry = root.join("packs/entry");
@@ -12851,19 +12812,16 @@ fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
     std::os::unix::fs::symlink(&real_pack, &packs_entry).unwrap();
     std::os::unix::fs::symlink(packs_entry.join("skills/s"), skill_home_1.join("s")).unwrap();
 
-    // Case 2: relative link through symlinked `$HOME/.agents -> <root>/dotfiles/agents`.
     let skill_home_2 = home.join(".gemini/config/skills");
     let real_agents = root.join("dotfiles/agents");
     std::fs::create_dir_all(&skill_home_2).unwrap();
     write_skill(&real_agents.join("skills/rel"));
     std::os::unix::fs::symlink(&real_agents, home.join(".agents")).unwrap();
     std::os::unix::fs::symlink("../../../.agents/skills/rel", skill_home_2.join("rel")).unwrap();
-    // Plus a non-hop relative link whose lexical and canonical parents match.
     let plain_skills = home.join("plain-skills");
     write_skill(&plain_skills.join("plain"));
     std::os::unix::fs::symlink("../../../plain-skills/plain", skill_home_2.join("plain")).unwrap();
 
-    // Case 3: real installed pack via SkillChain (before and after host link exists).
     let agents_home = root.join("agents");
     let chain_pack = root.join("chain-pack");
     std::fs::create_dir_all(&agents_home).unwrap();
@@ -12937,9 +12895,6 @@ fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
     assert_eq!(actual, expected);
 }
 
-/// Secret anchors (`<rimz_home>/accounts`, including through a symlink or hop path, and the
-/// login's credential home) and broad anchors (`$HOME/.agents` included, canonicalized through
-/// their deepest existing ancestor) are never granted.
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot_agents() {
@@ -12975,8 +12930,6 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
             .collect::<Vec<_>>()
     };
 
-    // Setup A: real accounts dir, `$HOME/.agents`, default credential home, hop into accounts,
-    // hop written inside accounts pointing out to safe folder, plus a positive control skill.
     let home = root.join("home");
     let rimz_home = root.join("rimz");
     let skill_home = home.join(".gemini/config/skills");
@@ -13017,7 +12970,6 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
     write_skill(&default_cred_home.join("s-cred"));
     write_skill(&home.join(".gemini/s-gemini-root"));
 
-    // Setup B: symlinked `accounts -> vault/accounts`.
     let rimz_sym = root.join("rimz-sym");
     let vault = root.join("vault");
     let vault_accounts = vault.join("accounts");
@@ -13040,7 +12992,6 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
     std::fs::create_dir_all(&case_sym_parent).unwrap();
     std::os::unix::fs::symlink(vault.join("s-vault-parent"), case_sym_parent.join("s")).unwrap();
 
-    // Setup C: symlinked `$HOME` whose `.agents` anchor resolves through its existing ancestor.
     let real_home_c = root.join("real-home-c");
     let link_home_c = root.join("link-home-c");
     write_skill(&real_home_c.join(".agents/s-c"));
@@ -13054,8 +13005,6 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
     )
     .unwrap();
 
-    // Setup D: custom standalone (`RIMZ_ANTIGRAVITY_HOME`) and shared
-    // (`RIMZ_ANTIGRAVITY_LOGIN_HOME`) credential homes outside `accounts/`.
     let custom_standalone = root.join("custom-standalone");
     write_skill(&custom_standalone.join("s-standalone"));
     write_skill(&custom_standalone.join("nested/s-nested"));
@@ -13174,8 +13123,6 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
     assert_eq!(actual, expected);
 }
 
-/// Process `rimz_home()` and its `accounts/` stay protected even when `login_env` overrides
-/// `RIMZ_HOME` (as trusted `[[agents]] env` can).
 #[cfg(unix)]
 #[test]
 fn configure_launch_settings_skill_read_rules_protect_process_rimz_home_under_login_env_override() {

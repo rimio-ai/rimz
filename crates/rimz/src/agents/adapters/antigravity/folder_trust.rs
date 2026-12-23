@@ -1,13 +1,3 @@
-//! agy's workspace trust under the room's selected login, and the launch bridge that carries
-//! saved login settings into the launch's one `--settings` document. agy skips its trust prompt
-//! only for a folder its `settings.json` `trustedWorkspaces` names exactly: an entry for a
-//! parent, or for the primary checkout of a linked worktree, still prompts (agy 1.5.16). RimZ
-//! also judges a folder below a trusted entry, and a linked worktree whose primary checkout is
-//! trusted, as trusted, and passes such a launch directory to agy as session-only trust in the
-//! launch's one `--settings` document, never in the saved file. A pull-request worktree is a
-//! linked worktree like any other. The same read also unions the login's saved
-//! `permissions.allow` rules into that document so any session allow list RimZ emits keeps them.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +9,6 @@ use crate::worktree::LinkedWorktree;
 
 const TRUSTED: &str = "trustedWorkspaces";
 
-/// The login's saved settings, read as agy reads them.
 struct Saved {
     original: Option<String>,
     entries: Vec<String>,
@@ -33,8 +22,6 @@ enum Cover {
     Untrusted,
 }
 
-/// The grant key is the primary checkout for a linked worktree, and otherwise the repository
-/// root the caller names, else `cwd`.
 pub(super) fn folder_trust(
     cwd: &Path,
     repo_root: Option<&Path>,
@@ -63,11 +50,6 @@ pub(super) fn folder_trust(
     FolderTrust::Undecided(FolderTrustGap { path, key, grant })
 }
 
-/// Carry saved login settings into the launch's one settings document: union the saved
-/// `trustedWorkspaces` and `cwd` when `cwd` is trusted only by inheritance, and union the saved
-/// `permissions.allow` rules unconditionally so a session allow list keeps them. A settings file
-/// agy cannot read leaves the object alone, so agy asks itself and folder-trust preflight reports
-/// the repair.
 pub(super) fn apply_bridge(
     login_env: &BTreeMap<String, String>,
     cwd: &Path,
@@ -151,13 +133,9 @@ fn read(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, Saved), (PathB
 fn cover(cwd: &Path, linked: Option<&LinkedWorktree>, entries: &[String]) -> Cover {
     let resolved = canonical(cwd);
     let named = |dir: &Path| entries.iter().any(|entry| Path::new(entry) == dir);
-    // Which spelling of the directory agy compares is unobserved, so agy trusts the launch
-    // itself only when both spellings are saved, and otherwise takes both from the bridge.
     if named(cwd) && named(&resolved) {
         return Cover::Exact;
     }
-    // agy saves absolute paths; a blank entry would prefix every directory, and a relative one
-    // would resolve against RimZ's own cwd.
     let trusted: Vec<PathBuf> = entries
         .iter()
         .map(Path::new)

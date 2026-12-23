@@ -1,11 +1,3 @@
-//! The `agy -p /usage --output-format json` read behind both account probes.
-//!
-//! One print-mode run answers the login and the quota at once and spends no model
-//! turn. A logged-out agy waits 60 s for a sign-in and opens a browser unless its
-//! environment carries an SSH session variable and its stdin answers the code
-//! prompt, so every run carries both and a deadline that kills its process group.
-//! A read is reused for 60 s while its home, mount, and token inputs match.
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt as _;
@@ -24,18 +16,13 @@ use crate::agents::{AccountUsageProbe, AccountUsageSnapshot};
 use crate::proc::{KillScope, pump_child};
 
 const ARGS: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
-/// Offline took 7.3 s and a logged-in read at most 2.8 s on agy 1.5.12.
 const DEADLINE: Duration = Duration::from_secs(10);
 const REUSE: Duration = Duration::from_secs(60);
-/// Any of agy's SSH session variables selects its URL-and-code sign-in, which
-/// opens no browser; the newline on stdin then answers the code prompt.
 const SSH_SESSION_VAR: &str = "SSH_CONNECTION";
 pub(super) const SSH_SESSION_VALUE: &str = "127.0.0.1 0 127.0.0.1 0";
 const CREDENTIAL_FILE: &str = "antigravity-oauth-token";
 const FIVE_HOURS_MINS: u32 = 300;
 const WEEK_MINS: u32 = 7 * 24 * 60;
-/// `/usage` error sentences that prove the login is signed out (captured on agy 1.5.12/1.5.14;
-/// 1.3.3 reference).
 const SIGNED_OUT_ERRORS: [&str; 2] = [
     "authentication failed or timed out",
     "authentication expired. please log back in.",
@@ -55,8 +42,6 @@ enum TokenStamp {
 enum MountState {
     Default,
     Directory(bool),
-    /// Account dir exists plus default target token (`Ok(true)` non-empty, `Ok(false)` absent or
-    /// empty placeholder, `Err(())` symlink or non-regular).
     Shared(bool, Result<bool, ()>),
 }
 
@@ -66,27 +51,20 @@ static READS: Reads<ReadKey, ReadState> = Mutex::new(BTreeMap::new());
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Read {
     Usage(Quota),
-    /// Signed in by `GEMINI_API_KEY`, which has no quota for `/usage` to read.
     ApiKey,
     LoggedOut,
-    /// A named account's read found a login with no credential file in its directory: agy
-    /// took it from the OS keyring or the environment, so it is not this account's.
     ForeignLogin,
     Failed(AccountProbeError),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Quota {
-    /// The envelope carried no bucket at all: no quota surface.
     Absent,
     Windows(AgentRateLimits),
-    /// Buckets that fail validation or name no known window.
     Invalid,
 }
 
 impl Read {
-    /// The login the read found, named by the credential file under
-    /// `credential_home` where agy keeps one (keyring installs keep none).
     pub(super) fn account(&self, credential_home: Option<&Path>) -> AccountProbe {
         match self {
             Self::Usage(_) => {
@@ -128,9 +106,6 @@ impl Read {
     }
 }
 
-/// The read for `provider_home`, run with the login's `HOME` when it has one, inside a mount of
-/// the account's login files (shared) or whole directory (standalone) for a named login. While
-/// account-usage fetches are offline, agy is never started.
 pub(super) fn read(provider_home: Option<PathBuf>, login_env: &BTreeMap<String, String>) -> Read {
     if crate::agents::credits::oauth_usage_offline() {
         return Read::Failed(AccountProbeError::SourceUnavailable);
@@ -206,7 +181,6 @@ fn token_stamp(home: &Path, follow_symlinks: bool) -> TokenStamp {
     }
 }
 
-/// `read`, unless it found a login while `account` holds no credential file of its own.
 pub(super) fn own_login(read: Read, account: &Path) -> Read {
     match read {
         Read::Usage(_) | Read::ApiKey if !holds_credential(account) => Read::ForeignLogin,
@@ -215,7 +189,6 @@ pub(super) fn own_login(read: Read, account: &Path) -> Read {
 }
 
 impl Read {
-    /// Why a named account holding no credential file may not launch on this read.
     pub(super) fn launch_refusal(&self) -> Option<&'static str> {
         match self {
             Self::LoggedOut => None,
@@ -269,7 +242,6 @@ pub(super) fn read_with<K: Ord, S: PartialEq>(
     read
 }
 
-/// The credential file's `id_token_email` and its mtime, when the token names one.
 fn credential_email(provider_home: &Path) -> Option<(String, Option<u64>)> {
     #[derive(Deserialize)]
     struct Credential {
@@ -319,9 +291,6 @@ fn run_command(mut command: Command, deadline: Duration) -> Read {
     classify(output.status.code(), &output.stdout, observed_at)
 }
 
-/// The read's child. agy starts the rimz plugin's MCP server for this print run too, so the
-/// child drops the selection of any launch the read runs inside. It leads a session of its own:
-/// in the caller's, agy reads its sign-in prompt from the caller's terminal, not from stdin.
 pub(super) fn command(binary: PathBuf, login_home: Option<&str>) -> Command {
     let mut command = base_command(binary, login_home);
     command.args(ARGS);
@@ -329,7 +298,6 @@ pub(super) fn command(binary: PathBuf, login_home: Option<&str>) -> Command {
     command
 }
 
-/// `command`, run with the account's directory mounted where agy reads its own.
 pub(super) fn mounted_command(
     source: &Path,
     target: &Path,
@@ -343,19 +311,6 @@ pub(super) fn mounted_command(
     )
 }
 
-/// Build the probe command for a shared mounted-login account without letting
-/// bubblewrap create a `0444` default token or fail on a missing account token.
-///
-/// An absent or non-directory `account` refuses with `SourceUnavailable` before
-/// creating either placeholder, so no probe creates a missing account directory
-/// or hides `home missing`. When `account` exists, `target_token` is absent,
-/// and `account` holds no non-empty token, agy runs unmounted and writes
-/// nothing, while keyring and `GEMINI_API_KEY` logins are still caught by
-/// `own_login`. Otherwise each missing token endpoint (and a missing `target`
-/// directory when `account` holds a token) is created as an empty `0600`
-/// regular file through `provider_file::create_empty_if_absent` (matching the
-/// placeholder reconcile leaves) before bubblewrap binds the account's login
-/// files over `target`.
 pub(super) fn prepare_login_probe_command(
     account: &Path,
     target: &Path,
@@ -394,7 +349,6 @@ fn bwrap_command(
     let mut command = base_command(PathBuf::from("bwrap"), login_home);
     command
         .process_group(0)
-        // Off the pane's terminal: agy would read its sign-in prompt there, not from stdin.
         .args(["--dev-bind", "/", "/", "--die-with-parent", "--new-session"]);
     for (source, target) in binds {
         command.arg("--bind").args([source, target]);
@@ -427,8 +381,6 @@ struct Envelope {
     command: Option<CommandResult>,
 }
 
-/// The quota data stays a `Value` so that a bucket that fails its shape reads
-/// as an invalid quota, never as an unreadable login.
 #[derive(Deserialize)]
 struct CommandResult {
     name: String,
@@ -442,8 +394,6 @@ struct UsageData {
     groups: Vec<BucketGroup>,
 }
 
-/// Buckets stay `Value`s until their id selects them, so a bucket outside
-/// the Gemini quota cannot fail the read whatever its shape.
 #[derive(Deserialize)]
 struct BucketGroup {
     #[serde(default)]
@@ -464,7 +414,6 @@ pub(super) fn classify(code: Option<i32>, stdout: &[u8], observed_at: Timestamp)
         && envelope.status == "ERROR"
     {
         let error = envelope.error.as_deref().unwrap_or_default();
-        // agy 1.5.14 refuses `/usage` this way when `GEMINI_API_KEY` selects the session.
         if error.contains("not available with a Gemini API key") {
             return Read::ApiKey;
         }
@@ -527,8 +476,6 @@ fn fold(data: Option<Value>, observed_at: Timestamp) -> Quota {
         .map_or(Quota::Invalid, Quota::Windows)
 }
 
-/// The Gemini quota windows in a status line's `quota` map, keyed by bucket id.
-/// A map with no valid Gemini bucket, or a `quota` that is no map, is no reading.
 pub(super) fn statusline_windows(quota: &Value, observed_at: Timestamp) -> Option<AgentRateLimits> {
     let Value::Object(quota) = quota else {
         return None;
@@ -539,8 +486,6 @@ pub(super) fn statusline_windows(quota: &Value, observed_at: Timestamp) -> Optio
     rate_limits(gemini, observed_at, WindowSource::BestEffort)
 }
 
-/// The period a Gemini bucket id names (`gemini-5h`, `gemini-weekly`). Every
-/// other bucket, the "Claude and GPT models" `3p-` ones included, is ignored.
 fn gemini_period(id: &str) -> Option<Period> {
     match id.trim().strip_prefix("gemini-")? {
         "5h" => Some(Period::FiveHours),
@@ -549,8 +494,6 @@ fn gemini_period(id: &str) -> Option<Period> {
     }
 }
 
-/// The strictest bucket per period: least remaining, then the later reset.
-/// A selected bucket of the wrong shape invalidates the whole reading.
 fn rate_limits<'a>(
     buckets: impl Iterator<Item = (Period, &'a Value)>,
     observed_at: Timestamp,
@@ -574,10 +517,6 @@ fn rate_limits<'a>(
             .reset_time
             .as_deref()
             .and_then(|value| value.parse::<Timestamp>().ok())?;
-        // A bucket whose reset has arrived carries no active countdown; an
-        // authoritative `/usage` read where every enabled fraction-bearing
-        // bucket of the period just reset means the period is inactive (0%, no
-        // reset), while the statusline keeps unknown usage.
         if reset <= observed_at {
             period_buckets.just_reset = true;
             continue;

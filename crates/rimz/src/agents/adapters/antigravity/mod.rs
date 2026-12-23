@@ -1,14 +1,3 @@
-//! Antigravity CLI launch, hook, statusline, local-session, transcript, and account adapter.
-//! The plugin install, the kept `statusLine` keys, and the `agy -p /usage` envelope were
-//! observed on agy 1.5.12; the launch agent file (`agent_file`) on agy 1.5.13.
-//!
-//! RimZ installs only hooks with documented observer-neutral output. The
-//! policy-changing `PreToolUse` decision channel stays untouched; disjoint
-//! `PostToolUse` matchers recover tool phase after execution instead. The
-//! one additive reply, a supervised child's deadline warning or the
-//! smart-compaction reminder, is injected on `PreInvocation` as a system
-//! message step.
-
 mod agent_file;
 mod budget;
 mod folder_trust;
@@ -19,8 +8,6 @@ mod session;
 mod spend;
 mod statusline;
 mod usage;
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for AntigravityAdapter {}
 
 #[cfg(test)]
@@ -64,8 +51,6 @@ const RIMZ_STATUS_LINE_MARKER: &str = "rimz statusline feed --source antigravity
 const STATUS_LINE_COMMAND: &str =
     "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source antigravity";
 const COMPACT_COMMAND: &str = "/compact";
-/// agy names a plugin's server `<plugin>_<server>`: the rimz plugin's `tools` entry
-/// (`install::plugin_files`).
 const MCP_SERVER_NAME: &str = "rimz_tools";
 const ADD_DIR_FLAG: &str = "--add-dir";
 const SANDBOX_FLAG: &str = "--sandbox";
@@ -80,10 +65,6 @@ const MOUNTED_LOGIN_FILES: [MountedLoginFile; 2] = [
         required: false,
     },
 ];
-/// The settings document an ask launch passes: an empty `agentMode` starts agy in its Default
-/// mode, which asks before a write or a command, and wins over `--mode` in either order without
-/// being saved (agy 1.5.14). With no mode flag agy 1.5.7 and later start in Auto instead.
-/// `configure_launch_settings` folds it into the launch's one `--settings`.
 const ASK_SETTINGS: [&str; 2] = ["--settings", r#"{"agentMode":""}"#];
 const PERMISSION_OFFER: DecisionOffer<PermissionDecision> = DecisionOffer {
     decision: PermissionDecision::Allow,
@@ -257,9 +238,6 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,
         account_login_surface: true,
-        // The `PreInvocation` reply injects a deadline warning or the
-        // smart-compaction reminder as a system message the next model call
-        // reads; `PostToolUse` replies carry no context.
         hook_context: Some(HookContextReply::InjectedSystemMessage {
             event: "PreInvocation",
         }),
@@ -372,13 +350,6 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
     },
 };
 
-/// The Gemini models agy runs, each launched by base id with `--effort`, never by an
-/// effort-suffixed id: agy knows no short name, and refuses a suffixed id beside a differing
-/// `--effort`. Each defaults to `high`, the highest level every model takes, and sets no
-/// kind-wide default, so an uncataloged or suffixed id launches as written. Neon, hydrogen, and
-/// helium (agy 1.6.1) take low to xhigh; carbon, argon, and flash low to high (agy 1.5.13).
-/// The Orchestrator ids take no effort and no short name: agy 1.5.14 runs Gemini 4 Neon
-/// instead when `--effort` comes with one, so a launch of one never carries it.
 const MODELS: &[crate::agents::definition::DefinitionModel] = &[
     gemini("helium", "gemini-helium", "xhigh", ModelTier::Junior),
     gemini("hydrogen", "gemini-4-hydrogen", "xhigh", ModelTier::Junior),
@@ -432,7 +403,6 @@ impl crate::agents::capabilities::CoreCapability for AntigravityAdapter {
             .iter()
             .map(|entry| super::hook_types::classification_sample(&entry.hook))
             .collect();
-        // A bare `/compact` brackets its compaction on the same two events (probe link 5, P1).
         for (event, payload) in [
             (
                 "PreInvocation",
@@ -696,7 +666,6 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         Some(SystemTextChannel::AgentFile)
     }
 
-    /// A catalog short name launches its base id; agy has no catalog to read.
     fn resolve_model_alias(
         &self,
         request: ModelAliasRequest<'_>,
@@ -747,15 +716,10 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         &[session::HOME_ENV]
     }
 
-    /// agy reads no variable or flag that moves its data directory (1.5.16), so a named
-    /// account mounts over it with `HOME` left as the user's: login files for a shared
-    /// account, or the whole account directory for a standalone one.
     fn mounted_home_target(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         session::view_home(env)
     }
 
-    /// `--add-dir` opens a workspace: agy loads its `AGENTS.md`, `.agents/rules`, and
-    /// `.agents/skills` and runs its `.agents/hooks.json`, with no trust prompt (agy 1.5.14).
     fn added_dirs(&self) -> AddedDirs {
         AddedDirs::Workspace
     }
@@ -798,20 +762,14 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         permissions::configure_launch_settings(request, paths, extra_args, artifact)
     }
 
-    /// `--sandbox` confines agy's terminal commands to the workspace and added dirs, with no
-    /// network (agy 1.5.14).
     fn has_native_sandbox(&self) -> bool {
         true
     }
 
-    /// The skip flag runs commands outside the sandbox even beside `--sandbox` (agy 1.5.14).
     fn native_sandbox_overridden(&self, argv: &[String]) -> bool {
         argv.iter().any(|arg| arg == SKIP_PERMISSIONS_FLAG)
     }
 
-    /// The list rides the agent file (`agent_file`) and the server the rimz plugin's
-    /// `mcp_config.json` (`install`), while `mcp_server_args` merges the per-launch allow rule
-    /// into `--settings` when the launch serves RimZ's tools with `allow-routine-rimz` on.
     fn takes_mcp_servers(&self) -> bool {
         true
     }
@@ -840,9 +798,6 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         MCP_SERVER_NAME
     }
 
-    /// The global root agy's own built-in skills name. agy also reads
-    /// `~/.gemini/antigravity-cli/skills` (above this root on a duplicate name), `~/.gemini/skills`
-    /// (below it, agy 1.5.14), and a plugin's `skills/`, which the scoped view leaves native.
     fn skills_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         session::env_path(env, "HOME").map(|home| home.join(".gemini/config/skills"))
     }
@@ -904,8 +859,6 @@ impl crate::agents::capabilities::TranscriptCapability for AntigravityAdapter {
 }
 
 impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
-    /// No fixed lifetime: the cache is dynamic, missing as early as 3 minutes and holding past
-    /// 45, so no ping or idle compaction can be timed against it.
     fn prompt_cache_ttl(
         &self,
         _sign_in: Option<crate::agents::context::SignIn>,
@@ -934,7 +887,6 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
         _trigger: super::RefreshTrigger<'_>,
         ctx: &super::LocalContextRefreshCtx<'_>,
     ) -> Option<super::LocalContextRefresh> {
-        // A hook may name `transcript.jsonl`, which repeats the rows spend reads.
         let is_source = |path: &Path| {
             path.file_name()
                 .is_some_and(|name| name == session::FULL_TRANSCRIPT)
@@ -1014,18 +966,13 @@ impl crate::agents::capabilities::SpendingCapability for AntigravityAdapter {
     }
 }
 
-/// The `permissions.allow` rule for every tool of the plugin's server.
 fn mcp_allow_rule() -> String {
     format!("mcp({MCP_SERVER_NAME}/*)")
 }
 
-/// The effort levels agy appends to a model slug (`gemini-4-neon-high`).
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-/// `--effort` preset values: `LaunchSpec::lower_max_effort` lowers `max` before preset matching.
 const PRESET_EFFORT_LEVELS: &[&str] = EFFORT_LEVELS.split_at(4).0;
 
-/// A model slug split into its base id and the effort agy appends to it. Hook `modelName`
-/// and transcript `model` carry the suffixed form; RimZ keeps only the base id.
 fn split_model_effort(model: &str) -> (&str, Option<&'static str>) {
     EFFORT_LEVELS
         .iter()
@@ -1045,11 +992,6 @@ struct DecodedLifecycleFields {
     opens_native_subagent: bool,
 }
 
-/// The marker for a string `Stop.error`. A stop naming a spent quota is a rate limit,
-/// whatever code comes first, labelled with the provider's sentence so the card shows the quota
-/// rather than the transport prefix. Any other stop is classified by agy's status form
-/// ([`status_verdict`]) over the whole message. The marker carries the refill a quota stop
-/// names, so the quota stop confirms no model refusal.
 fn antigravity_turn_error(
     message: &str,
     quota: Option<&payloads::QuotaStop>,
@@ -1073,8 +1015,6 @@ fn antigravity_turn_error(
     })
 }
 
-/// The gRPC status names agy prints for a transient server error, in the camel case of its
-/// `transport error (<status>)` templates and the upper snake case of `<STATUS> (code <code>)`.
 const OVERLOAD_STATUSES: [&str; 6] = [
     "Unavailable",
     "Internal",
@@ -1084,21 +1024,8 @@ const OVERLOAD_STATUSES: [&str; 6] = [
     "DEADLINE_EXCEEDED",
 ];
 
-/// The generic 404 body Google's backend returns on a transient Antigravity failure, naming no
-/// missing entity. Paired with `NotFound` / `NOT_FOUND` and code 404 in agy's status form, it
-/// classifies as a server overload so auto-continue retries it.
 const GENERIC_NOT_FOUND_MESSAGE: &str = "Requested entity was not found.";
 
-/// agy's verdict from the status form its stop templates print. A code
-/// (`transport error (<status>, HTTP <code>)`, `transport error (HTTP <code>)`, or
-/// `<STATUS> (code <code>)`, the last only right after an upper-snake status) decides alone: 429
-/// is a rate limit, a 5xx or a transient 404 (`NotFound` / `NOT_FOUND` followed by
-/// `: Requested entity was not found.` or `unknown model key <KEY>: model not found`) is an
-/// overload, and any other code is a failure. A code that is not three digits, or a
-/// `(code <code>)` after anything but such a status, is no code. Without a code, an
-/// `OVERLOAD_STATUSES` name as the whole `transport error (<status>)`, or agy's transient
-/// `unknown model key <KEY>: model not found` wording, is an overload. Any other text gives no
-/// verdict.
 fn status_verdict(error: &str) -> Option<TurnErrorClass> {
     const TRANSPORT: &str = "transport error (";
     const GRPC_CODE: &str = " (code ";
@@ -1210,10 +1137,6 @@ fn decode_event_facts(event_name: &str, payload: &Value) -> Option<EventFacts> {
             }
             Some(facts)
         }
-        // A user row between the invocation's first step and its answer was taken in while it
-        // ran: a mid-turn steer (state snapshot), an in-turn compaction close, or a prompt queued
-        // behind a bare `/compact` (`TurnStarted` edge). Later invocations begin past it, so each
-        // prompt is reported once.
         "PostInvocation" => {
             let invocation = payloads::parse::<payloads::InvocationPayload>(payload)?;
             let prompt_read = invocation.initial_num_steps.map(PromptRead::TakenInFrom);
@@ -1258,9 +1181,6 @@ fn decode_event_facts(event_name: &str, payload: &Value) -> Option<EventFacts> {
             let stop = payloads::parse::<payloads::StopPayload>(payload)?;
             let failed = stop.failed();
             let mut facts = EventFacts::default();
-            // A bare `/compact` closes only on `TERMINAL_CUSTOM_HOOK`, whether or not it carries
-            // `fullyIdle`. Every other `Stop` follows the turn rule, even while `lastUserInput`
-            // still names `/compact` on a post-compaction continuation.
             facts.signal = if stop.closes_compaction() {
                 Some(LifecycleSignal::CompactionEnded {
                     auto: Some(false),
@@ -1347,18 +1267,11 @@ fn decode_lifecycle_fields(
     let mut snapshot = matches!(facts.prompt_read, Some(PromptRead::TakenInFrom(_)));
     let (signal, prompt) = match evidence {
         PromptEvidence::Prompt(prompt) => (signal, Some(prompt)),
-        // Prompts queued behind a standalone bare `/compact` run on an invocation whose opener
-        // saw the `CHECKPOINT` at `initialNumSteps - 1` and reported nothing; this
-        // `PostInvocation` carries them as a real `TurnStarted` edge rather than a snapshot.
         PromptEvidence::QueuedBehindCompact(prompt) => {
             snapshot = false;
             (signal, Some(prompt))
         }
         PromptEvidence::Compact => (LifecycleSignal::Compacting, None),
-        // A steered `/compact` (or `/compact <message>`) compacts inside an open turn without
-        // firing a compact `PreInvocation` or `Stop`: its `PostInvocation` carries the
-        // `CHECKPOINT` close as a full lifecycle edge (not a state snapshot) plus any
-        // continuation prompt carried on the same `/compact <message>` line.
         PromptEvidence::CompactionEnded { prompt } => {
             snapshot = false;
             (
@@ -1379,8 +1292,6 @@ fn decode_lifecycle_fields(
                 };
             (signal, None)
         }
-        // A steer report with no steer, and an opener no prompt opened (a continuation),
-        // report nothing.
         PromptEvidence::Unread | PromptEvidence::NoPrompt => {
             fields.agent_id = Some(agent_id);
             return fields;
@@ -1406,8 +1317,6 @@ fn decode_lifecycle_fields(
     fields
 }
 
-/// The catalog event whose `PostToolUse` matcher names `tool`. Each matcher is an anchored
-/// alternation of names, and a name ending in `.*` matches by prefix.
 #[cfg(test)]
 fn post_tool_event(tool: &str) -> Option<&'static str> {
     ANTIGRAVITY_HOOKS

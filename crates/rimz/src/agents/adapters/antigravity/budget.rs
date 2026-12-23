@@ -1,10 +1,3 @@
-//! Antigravity's per-turn non-rule customization token budget (`agy` 1.5.21).
-//!
-//! `agy` caps non-rule customizations (enabled plugins, skills, workflows, non-hidden custom
-//! agents, and MCP tools) at 20,000 estimated tokens (`bytes.len().div_ceil(3)`). When the
-//! combined load exceeds 20,000 tokens, `agy` truncates items largest-first and records dropped
-//! MCP tools in `disabledTools` (`tool <name> is not enabled for server <server>`).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -15,7 +8,6 @@ use crate::agents::{CustomizationBudget, jsonc};
 const LIMIT_TOKENS: usize = 20_000;
 const WARN_TOKENS: usize = 16_000;
 
-/// Roots `agy` scans for non-rule customizations.
 pub(super) struct Roots<'a> {
     pub config: &'a Path,
     pub app_data: Option<&'a Path>,
@@ -283,10 +275,6 @@ fn mcp_tools_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            // `agy` drops `_meta["antigravity/alwaysLoad"]` when writing `<tool>.json` to its
-            // disk cache, and profile `:always` marks apply per launch rather than on disk, so
-            // static estimation counts a tool eager only when `mcp_config.json` sets
-            // `tools.<tool>.eager: true`.
             let eager = cfg.tool_eager.get(tool_name).copied().unwrap_or(false);
             let params_len = if eager {
                 tool.get("parameters")
@@ -296,7 +284,6 @@ fn mcp_tools_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
             } else {
                 0
             };
-            // Matches `agy` formatting `"<name>\n<description>\n<compact_params_json>"`.
             let byte_len = tool_name.len() + 1 + description.len() + 1 + params_len;
             total = total.saturating_add(estimate_tokens(byte_len));
         }
@@ -479,7 +466,6 @@ mod tests {
         )
         .unwrap();
 
-        // Hidden RimZ agent costs 0; unhidden legacy RimZ agent is counted and flagged.
         std::fs::write(
             config.join("plugins/rimz/agents/rimz-hidden-111111111111.md"),
             "---\nname: rimz-hidden-111111111111\ndescription: \"Written by RimZ\"\nhidden: true\n---\nBody.\n",
@@ -492,8 +478,6 @@ mod tests {
         )
         .unwrap();
 
-        // `app_data/skills` overrides `config/skills` on duplicate `shared`; manual skill is
-        // skipped.
         std::fs::create_dir_all(app_data.join("skills/shared")).unwrap();
         let winner_skill = app_data.join("skills/shared/SKILL.md");
         std::fs::write(
@@ -517,7 +501,6 @@ mod tests {
         )
         .unwrap();
 
-        // Enabled vs disabled workflows.
         std::fs::create_dir_all(config.join("workflows")).unwrap();
         std::fs::write(
             config.join("workflows/ship.md"),
@@ -530,8 +513,6 @@ mod tests {
         )
         .unwrap();
 
-        // Cached MCP schemas: tools stay lazy unless `mcp_config.json` sets
-        // `tools.<tool>.eager: true`.
         std::fs::write(
             config.join("mcp_config.json"),
             json!({

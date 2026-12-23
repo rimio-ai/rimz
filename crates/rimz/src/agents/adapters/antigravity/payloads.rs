@@ -1,5 +1,3 @@
-//! Typed projections of Antigravity's command-hook payloads.
-
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -17,7 +15,6 @@ pub(super) struct CommonPayload {
     pub transcript_path: Option<String>,
     #[serde(rename = "modelName")]
     pub model_name: Option<String>,
-    /// The user input that started the execution; releases before 1.5.13 may omit it.
     #[serde(rename = "lastUserInput")]
     pub last_user_input: Option<String>,
 }
@@ -29,7 +26,6 @@ impl CommonPayload {
             .or(self.conversation_id_camel.as_deref())
     }
 
-    /// Whether the execution runs a bare `/compact`: `/compact <message>` is a prompt.
     pub(super) fn runs_compact_command(&self) -> bool {
         self.last_user_input.as_deref().map(str::trim) == Some(super::COMPACT_COMMAND)
     }
@@ -42,16 +38,11 @@ pub(super) struct InvocationPayload {
     pub common: CommonPayload,
     #[serde(rename = "invocationNum")]
     pub invocation_num: Option<u64>,
-    /// The transcript's step count when the invocation began; a row at or past it and before
-    /// the invocation's answer arrived during the invocation.
     #[serde(rename = "initialNumSteps")]
     pub initial_num_steps: Option<u64>,
 }
 
 impl InvocationPayload {
-    /// Whether this opens a native subagent's first turn. On 1.5.17 a child's first invocation
-    /// starts on an empty transcript with an empty `lastUserInput`, while a top-level
-    /// conversation's carries its prompt row and that prompt. The payload names no parent.
     pub(super) fn opens_native_subagent(&self) -> bool {
         self.invocation_num == Some(0)
             && self.initial_num_steps == Some(0)
@@ -69,11 +60,8 @@ pub(super) struct PostToolPayload {
     #[serde(flatten)]
     pub common: CommonPayload,
     pub error: Option<Value>,
-    /// The transcript step index of the completed tool call; paired with `conversationId` it
-    /// forms a `run_command` background task's id (`<conversationId>/task-<stepIdx>`).
     #[serde(rename = "stepIdx")]
     pub step_idx: Option<u64>,
-    /// The completed tool call; releases that omit it keep unnamed tool progress.
     #[serde(rename = "toolCall")]
     pub tool_call: Option<ToolCall>,
 }
@@ -97,9 +85,6 @@ impl PostToolPayload {
         value_is_error(self.error.as_ref())
     }
 
-    /// The background task id this tool completion ended, if any: `run_command` finishes its
-    /// own step id on clean or failed exit, and a successful `manage_task` with `Action: "kill"`
-    /// ends its `TaskId`.
     pub(super) fn finished_task_id(&self, conversation_id: &str) -> Option<String> {
         match self.tool_name().as_deref()? {
             "run_command" => self
@@ -133,9 +118,6 @@ pub(super) struct StopPayload {
     pub fully_idle: Option<bool>,
 }
 
-/// The `terminationReason` values that end a turn failed, compared without case: 1.5.14 sends
-/// the uppercase enum names, and `max_steps_exceeded` is the 1.3.3 limit. Every other reason,
-/// `USER_CANCELED` included, is a clean end.
 const FAILED_REASONS: [&str; 5] = [
     "ERROR",
     "MAX_INVOCATIONS",
@@ -146,9 +128,6 @@ const FAILED_REASONS: [&str; 5] = [
 
 const SUCCEEDED_REASONS: [&str; 2] = ["NO_TOOL_CALL", "model_stop"];
 
-/// The `terminationReason` agy sends when a bare `/compact` finishes. Every other `Stop`
-/// reason ends an ordinary turn, even while `lastUserInput` still names `/compact` on a
-/// post-compaction continuation.
 const COMPACTION_STOP_REASON: &str = "TERMINAL_CUSTOM_HOOK";
 
 impl StopPayload {
@@ -197,10 +176,6 @@ impl StopPayload {
             .any(|succeeded| succeeded.eq_ignore_ascii_case(reason))
     }
 
-    /// The spent quota a failed stop names: a string `error` holding one of
-    /// `QUOTA_STATUSES` whole, as agy 1.5.17 sends for a spent quota. The label is
-    /// the provider's sentence once, without the transport prefix or its `Resets in` clause,
-    /// and the refill is that clause's Go duration.
     pub(super) fn quota_stop(&self) -> Option<QuotaStop> {
         let Some(Value::String(error)) = self.error.as_ref() else {
             return None;
@@ -231,27 +206,18 @@ impl StopPayload {
     }
 }
 
-/// A stop that names a spent quota, which both `QUOTA_STATUSES` forms code as 429.
 pub(super) struct QuotaStop {
-    /// The provider's sentence naming the quota.
     pub(super) label: Option<String>,
-    /// Whole seconds, rounded up, from the stop to the refill it names; absent when it names
-    /// none that parses.
     pub(super) refill_in_secs: Option<u64>,
 }
 
-/// The two gRPC status forms agy puts before a quota message, each matched whole so a status
-/// and a code from different parts of the text never combine.
 const QUOTA_STATUSES: [&str; 2] = [
     "(ResourceExhausted, HTTP 429)",
     "RESOURCE_EXHAUSTED (code 429)",
 ];
 
-/// The clause agy appends to a quota message, followed by the refill as a Go duration.
 const REFILL_CLAUSE: &str = "Resets in ";
 
-/// Whole seconds, rounded up, in a Go `time.Duration` string (`1h26m55s`, `1.5s`, `500ms`),
-/// or `None` for a negative duration or text jiff's duration parser refuses.
 fn go_duration_secs(text: &str) -> Option<u64> {
     let duration: jiff::SignedDuration = text.parse().ok()?;
     if duration.is_negative() {
