@@ -5,6 +5,7 @@
 
 mod mcp;
 mod statusline;
+mod toml_table;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,8 +26,8 @@ use super::super::install_report::report_files;
 use super::{
     GROK_HOOKS, RIMZ_HOOK_COMMAND, RIMZ_HOOK_MARKER, RIMZ_STATUS_LINE_MARKER, STATUS_LINE_COMMAND,
 };
-use mcp::OwnedTomlMcpServer;
-use statusline::{OwnedTomlStatusLine, StateChange};
+use statusline::OwnedTomlStatusLine;
+use toml_table::StateChange;
 
 const AGENT: &str = "grok";
 
@@ -45,8 +46,6 @@ const STATUS_LINE: OwnedTomlStatusLine = OwnedTomlStatusLine {
     command: STATUS_LINE_COMMAND,
     marker: RIMZ_STATUS_LINE_MARKER,
 };
-
-const MCP_SERVER: OwnedTomlMcpServer = OwnedTomlMcpServer;
 
 pub(super) static MANAGED_SOURCE: ManagedSource =
     ManagedSource::json(&SPEC, super::paths::hooks_path);
@@ -87,9 +86,9 @@ struct ConfigPlan {
 
 fn plan_config(paths: &Paths) -> Result<ConfigPlan> {
     let original_text = read_optional_file(AGENT, &paths.config)?;
-    let mut doc = statusline::parse_doc(&paths.config, original_text.as_deref().unwrap_or(""))?;
+    let mut doc = toml_table::parse_doc(&paths.config, original_text.as_deref().unwrap_or(""))?;
     let sl = STATUS_LINE.plan_in_doc(&paths.config, &paths.state, &mut doc)?;
-    let mcp = MCP_SERVER.plan_in_doc(&paths.config, &paths.mcp_state, &mut doc)?;
+    let mcp = mcp::plan_in_doc(&paths.config, &paths.mcp_state, &mut doc)?;
     let write = (sl.changed || mcp.changed).then(|| doc.to_string());
     Ok(ConfigPlan {
         original_text,
@@ -125,8 +124,8 @@ impl ManagedIntegration for GrokManagedIntegration {
         let config = plan_config(&paths)?;
         let state_existed = paths.state.exists();
         let mcp_state_existed = paths.mcp_state.exists();
-        statusline::apply_state(&paths.state, &config.statusline_state)?;
-        statusline::apply_state(&paths.mcp_state, &config.mcp_state)?;
+        config.statusline_state.apply(&paths.state)?;
+        config.mcp_state.apply(&paths.mcp_state)?;
         settings_json::commit_pair(
             AGENT,
             PendingWrite::optional(&paths.config, config.write.as_deref()),
@@ -171,14 +170,12 @@ impl ManagedIntegration for GrokManagedIntegration {
                 .unwrap_or_default(),
             original: config.original_text,
         });
-        preview.files.extend(statusline::state_preview(
-            &paths.state,
-            &config.statusline_state,
-        )?);
-        preview.files.extend(statusline::state_preview(
-            &paths.mcp_state,
-            &config.mcp_state,
-        )?);
+        preview
+            .files
+            .extend(config.statusline_state.preview(&paths.state)?);
+        preview
+            .files
+            .extend(config.mcp_state.preview(&paths.mcp_state)?);
         preview.status_line_change = config.statusline_change;
         Ok(preview)
     }
@@ -187,11 +184,11 @@ impl ManagedIntegration for GrokManagedIntegration {
         let paths = resolve_paths(env)?;
         let config_changed = if let Some(original_text) = read_optional_file(AGENT, &paths.config)?
         {
-            let mut doc = statusline::parse_doc(&paths.config, &original_text)?;
+            let mut doc = toml_table::parse_doc(&paths.config, &original_text)?;
             let sl_strip = STATUS_LINE.prepare_strip(&paths.config, &paths.state, &doc)?;
-            let mcp_strip = MCP_SERVER.prepare_strip(&paths.config, &paths.mcp_state, &doc)?;
+            let mcp_strip = mcp::prepare_strip(&paths.config, &paths.mcp_state, &doc)?;
             let changed = STATUS_LINE.apply_strip(&mut doc, sl_strip)
-                | MCP_SERVER.apply_strip(&mut doc, mcp_strip);
+                | mcp::TABLE.apply_strip(&mut doc, mcp_strip);
             if changed {
                 provider_file::write_bytes(&paths.config, doc.to_string().as_bytes())?;
             }
@@ -199,18 +196,8 @@ impl ManagedIntegration for GrokManagedIntegration {
         } else {
             false
         };
-        let state_removed = if paths.state.exists() {
-            statusline::remove_state(&paths.state)?;
-            true
-        } else {
-            false
-        };
-        let mcp_state_removed = if paths.mcp_state.exists() {
-            statusline::remove_state(&paths.mcp_state)?;
-            true
-        } else {
-            false
-        };
+        let state_removed = toml_table::remove_state_if_present(&paths.state)?;
+        let mcp_state_removed = toml_table::remove_state_if_present(&paths.mcp_state)?;
         let hooks_existed = paths.hooks.exists();
         let hooks_report = MANAGED_SOURCE.uninstall_from(&paths.hooks)?;
         let mut files = Vec::new();
@@ -242,15 +229,14 @@ impl ManagedIntegration for GrokManagedIntegration {
         };
         MANAGED_SOURCE.installed_at(&hooks)
             && STATUS_LINE.installed_or_satisfied_at(&config)
-            && MCP_SERVER.installed_at(&config)
+            && mcp::installed_at(&config)
     }
 
     fn managed_artifacts_present(&self, env: &BTreeMap<String, String>) -> bool {
         let hooks_present = super::paths::hooks_path(env)
             .is_ok_and(|hooks| MANAGED_SOURCE.managed_artifacts_at(&hooks));
-        let config_present = super::paths::config_path(env).is_ok_and(|config| {
-            STATUS_LINE.artifact_at(&config) || MCP_SERVER.artifact_at(&config)
-        });
+        let config_present = super::paths::config_path(env)
+            .is_ok_and(|config| STATUS_LINE.artifact_at(&config) || mcp::artifact_at(&config));
         hooks_present || config_present
     }
 
@@ -267,9 +253,9 @@ impl ManagedIntegration for GrokManagedIntegration {
             .unwrap_or_default();
         if let Ok(config) = super::paths::config_path(env)
             && (STATUS_LINE.outdated_at(&config)
-                || MCP_SERVER.outdated_at(&config)
+                || mcp::outdated_at(&config)
                 || (self.managed_artifacts_present(env)
-                    && MCP_SERVER.shipped_state_at(&config) == ShippedMcpState::Missing))
+                    && mcp::shipped_state_at(&config) == ShippedMcpState::Missing))
         {
             files.push(config);
         }
@@ -278,7 +264,7 @@ impl ManagedIntegration for GrokManagedIntegration {
 
     fn shipped_mcp_server(&self, env: &BTreeMap<String, String>) -> Option<ShippedMcpServer> {
         let config = super::paths::config_path(env).ok()?;
-        let state = MCP_SERVER.shipped_state_at(&config);
+        let state = mcp::shipped_state_at(&config);
         Some(ShippedMcpServer {
             name: crate::mcp::catalog::SERVER_NAME,
             config,
