@@ -572,9 +572,6 @@ fn start_time(pid: u32) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// The record current Codex writes for `pid`: on Linux its native identity
-/// confirms the process from `/proc`, so a socket assertion spawns no `ps`
-/// under the 2 s `PID_PROBE_TIMEOUT` while a loaded host runs the stand-in.
 fn native_record(pid: u32) -> String {
     let mut record = serde_json::json!({"pid": pid, "processStartTime": start_time(pid)});
     if cfg!(target_os = "linux") {
@@ -605,14 +602,12 @@ fn an_app_server_runs_under_a_home_only_while_its_recorded_process_lives() {
     let started = start_time(pid);
     write_app_record(home, &record(&started));
     assert!(app_server_runs_under(home), "live process, true start time");
-    // The updater's record alone names no writer.
     let other = tempfile::tempdir().expect("tempdir");
     let state_dir = other.path().join("app-server-daemon");
     std::fs::create_dir_all(&state_dir).expect("mkdir");
     std::fs::write(state_dir.join("app-server-updater.pid"), record(&started)).expect("write");
     assert!(!app_server_runs_under(other.path()), "updater record only");
 
-    // Unreaped, the killed process keeps its pid and start time as a zombie.
     process.kill().expect("kill");
     let deadline = Instant::now() + Duration::from_secs(5);
     while app_server_runs_under(home) {
@@ -623,8 +618,6 @@ fn an_app_server_runs_under_a_home_only_while_its_recorded_process_lives() {
     assert!(!app_server_runs_under(home), "dead pid");
 }
 
-/// A stand-in daemon on the control socket under `home`: it completes the
-/// handshake and answers `thread/loaded/list` with the current `reply`.
 struct StandInDaemon {
     reply: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
     connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -724,8 +717,6 @@ fn a_live_daemon_answers_with_the_threads_its_own_socket_lists() {
     daemon.answer(json!({}));
     assert_eq!(sessions_under(home), DaemonSessions::Unknown, "wire drift");
 
-    // Another account's daemon, reachable through the socket override, never
-    // answers for this home.
     let other = tempfile::tempdir().expect("tempdir");
     let elsewhere = StandInDaemon::serve(other.path(), json!({"data": ["thread-c"]}));
     let override_path = control_socket(other.path()).display().to_string();
@@ -741,7 +732,6 @@ fn a_live_daemon_answers_with_the_threads_its_own_socket_lists() {
     );
     assert_eq!(elsewhere.connections(), 0);
 
-    // Without a confirmed process no socket is opened, whatever it would say.
     let asked = daemon.connections();
     write_app_record(home, &record("Thu Jan  1 00:00:00 1970"));
     assert_eq!(sessions_under(home), DaemonSessions::Clear, "start time");
@@ -784,8 +774,6 @@ fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
         );
     }
 
-    // A directory at the PID record path fails std::fs::read with EISDIR
-    // (not NotFound) for every uid, root included.
     std::fs::remove_file(&path).expect("remove");
     std::fs::create_dir(&path).expect("mkdir at pid record");
     assert!(!app_server_runs_under(home), "unreadable");
@@ -795,8 +783,6 @@ fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
         "unreadable"
     );
 
-    // Once a readable record replaces the unreadable path, or the record is
-    // removed, sessions_under recovers without opening the socket.
     std::fs::remove_dir(&path).expect("rmdir");
     write_app_record(home, r#"{"pid":4294967295,"processStartTime":"dead"}"#);
     assert!(!app_server_runs_under(home), "readable dead record");

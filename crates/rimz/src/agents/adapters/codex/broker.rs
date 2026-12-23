@@ -1,47 +1,3 @@
-//! Per-session Codex app-server broker — a warm, held `codex app-server`.
-//!
-//! Codex enrichment ([`super::app_server`]) otherwise cold-spawns a fresh
-//! `codex app-server` per datapoint and pays the full JSON-RPC handshake each
-//! time. This broker holds one long-lived child, handshakes it once, and serves
-//! it over a per-session unix socket so each refresh skips the handshake. It runs
-//! as a visible pane in the `rimzd` daemon tab (`rimz codex app-server serve`).
-//!
-//! Scope: **local read-only enrichment**, not the account-linking remote-control
-//! feature ([`crate::remote_control`]). It links no account and only forwards the
-//! read-only methods the client speaks, so it runs whenever `codex` is on PATH —
-//! no opt-in — and degrades to nothing when it isn't.
-//!
-//! Lifecycle and ownership (the risk [`docs/internals/performance.md`] flags):
-//! - **Startup**: spawn + handshake. If `codex` is absent or won't handshake, exit cleanly (return
-//!   `Ok`) — the pane closes and enrichment cold-spawns.
-//! - **Serving**: a fixed `BROKER_WORKERS` scoped worker pool drains a bounded `BROKER_QUEUE_CAP`
-//!   channel, dropping overflow connections cleanly, and enforces per-frame wall-clock deadlines
-//!   (`CLIENT_IO_TIMEOUT`) and `MAX_FRAME_BYTES` line limits. Only allowlisted read-only methods
-//!   are forwarded (unlisted methods return `-32601` without `rimzServedBy`; all notifications are
-//!   dropped). One mutex serializes child access, so each client request is an atomic round-trip —
-//!   no id demux across in-flight requests is needed (enrichment is single-flight per the refresh
-//!   throttle). Every request, `initialize` included, first re-resolves the login and respawns the
-//!   child when its home or credentials moved; a resolver error keeps the child. A client
-//!   `initialize` is then answered from the cached result while the child is live, and respawns it
-//!   first otherwise.
-//! - **Identity**: every child-produced response frame (result or JSON-RPC error) carries a
-//!   top-level `rimzServedBy` member naming the canonical Codex home and auth stamp of the child
-//!   that produced it, read under the same lock hold as the round-trip. Broker-originated refusals
-//!   and transport errors omit it so clients fall through. The broker reports and the client
-//!   decides: a client accepts a response only when that identity is the one it expects, and an
-//!   older broker, which never adds the member, is therefore not accepted.
-//! - **Child death**: a round-trip that hits EOF/IO respawns the child once and retries; a wedged
-//!   child times out and is stopped immediately so the next request respawns cleanly while the
-//!   timed-out client falls back. The child reads JSON-RPC on stdin, so when this process dies its
-//!   stdin pipe closes and the child exits — no orphan.
-//! - **Build handoff**: the caller's stop callback sets `stopping` before dropping the listener and
-//!   worker channel so active and queued clients exit promptly; an in-flight request finishes
-//!   before the broker kills and reaps its app-server and removes its socket.
-//! - **Socket**: bound on a per-session path derived from the workspace id
-//!   ([`crate::disk::paths::RuntimePaths::codex_app_server_socket_path`]); a stale file is unlinked
-//!   first, and a [`SocketGuard`] removes it on a graceful exit. A leftover socket is harmless —
-//!   the next broker unlinks it on bind.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsFd;
@@ -61,28 +17,16 @@ use super::app_server::{
 use super::oauth_usage;
 use crate::sock::SocketGuard;
 
-/// Wall-clock for the startup (and respawn) handshake — generous like the client
-/// cold-spawn budget, since it spawns a process and waits for `initialize`.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(6);
 
-/// Per-request budget for one forwarded round-trip. A read-only method answers
-/// in well under this; exceeding it means a wedged child — the child is stopped
-/// so the next request respawns and the timed-out client falls back rather than
-/// the broker hanging under its lock.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const BROKER_WORKERS: usize = 4;
 const BROKER_QUEUE_CAP: usize = 16;
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CLIENT_READ_SLICE: Duration = Duration::from_millis(200);
 
-/// ANSI clear-screen + cursor-home. Dependency-free escapes, the same idiom the
-/// `mux::zellij` layout code uses.
 const CLEAR_SCREEN: &str = "\x1b[2J\x1b[H";
 
-/// The broker pane's status banner: a screen-clear followed by the daemon's
-/// identity and ready state. Pure so it is unit-testable without a socket or a
-/// terminal; the success path writes it once so the pane reads as a live daemon
-/// rather than a black screen.
 fn render_banner(session: Option<&str>, socket_path: &Path) -> String {
     let session_line = session.map_or_else(String::new, |session| format!("session: {session}\n"));
     format!(
@@ -91,9 +35,6 @@ fn render_banner(session: Option<&str>, socket_path: &Path) -> String {
     )
 }
 
-/// The held `codex app-server` transport and the cached `initialize` result so
-/// client handshakes need no round-trip. The auth stamp tracks the credential
-/// file the child read at spawn so an account switch respawns it before serving.
 struct ChildIo {
     program: PathBuf,
     login_key: crate::ids::LoginKey,
@@ -105,7 +46,6 @@ struct ChildIo {
 }
 
 impl ChildIo {
-    /// Kill the dead child and replace this with a freshly handshaked one.
     fn respawn(
         &mut self,
         key: crate::ids::LoginKey,
@@ -118,17 +58,11 @@ impl ChildIo {
         Ok(())
     }
 
-    /// The identity this child's responses carry; `None` when its home cannot be
-    /// canonicalized, which a client reads as unconfirmed.
     fn served_by(&self) -> Option<ServedBy> {
         ServedBy::of(&self.login_env, self.auth_stamp)
     }
 }
 
-/// Spawn `codex app-server`, complete the `initialize`/`initialized` handshake,
-/// and cache the result. The child's stdin/stdout are the JSON-RPC channel;
-/// stderr is nulled (the fresh-stdio invariant — the pane shows this broker's own
-/// `tracing`, not the child's diagnostics).
 fn spawn_and_handshake(
     program: &Path,
     login_key: crate::ids::LoginKey,
@@ -148,15 +82,12 @@ fn spawn_and_handshake(
     })
 }
 
-/// The outcome one client request produced and the child that produced it.
 #[derive(Debug)]
 struct Served {
     outcome: Result<Value, (i64, String)>,
     served_by: Option<ServedBy>,
 }
 
-/// Lock the shared child, recovering from a poisoned mutex (a panicked worker
-/// thread must not wedge the whole broker — the child state is still valid).
 fn lock(shared: &Mutex<ChildIo>) -> std::sync::MutexGuard<'_, ChildIo> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -172,16 +103,6 @@ fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
 }
 
-/// Serve one allowlisted client request against the warm child. Every request
-/// re-resolves the login first and respawns the child when its home or
-/// credentials moved; a resolver error keeps the current child, which the
-/// reported identity then names truthfully. `initialize` is answered from the
-/// cache while the child is live (the amortization — clients skip the
-/// handshake); with the child gone it respawns first, so a dead broker reports
-/// the spawn error instead of a stale handshake. Anything else is a locked
-/// round-trip; an EOF/IO failure respawns the child once and retries, a timeout
-/// stops the wedged child so the next request respawns, and child JSON-RPC
-/// errors preserve their code/message with the serving identity.
 fn serve_request(
     shared: &Mutex<ChildIo>,
     stopping: &AtomicBool,
@@ -248,9 +169,6 @@ fn serve_request(
     }
 }
 
-/// Read one newline-terminated frame within a per-frame wall-clock deadline and
-/// `MAX_FRAME_BYTES`, checking `stopping` and the deadline on every chunk so
-/// slow-trickle clients cannot extend the timeout past `io_timeout`.
 fn read_client_line(
     reader: &mut BufReader<UnixStream>,
     stopping: &AtomicBool,
@@ -297,12 +215,6 @@ fn read_client_line(
     }
 }
 
-/// Handle one client connection: a newline-framed JSON-RPC stream bounded by
-/// `io_timeout` per frame and `MAX_FRAME_BYTES` per line. Allowlisted requests
-/// (carrying an `id`) get a forwarded response; unlisted methods receive
-/// `-32601` without `rimzServedBy`; notifications (`initialized` or anything
-/// else without an `id`) are dropped without touching the child. Returns when
-/// the client disconnects, times out, or exceeds the frame cap.
 fn handle_client(
     stream: UnixStream,
     shared: &Mutex<ChildIo>,
@@ -330,7 +242,6 @@ fn handle_client(
         let Ok(request) = serde_json::from_slice::<Value>(&buf) else {
             continue;
         };
-        // Swallow `initialized` and drop all other notifications without touching the child.
         let Some(id) = request.get("id").cloned() else {
             continue;
         };
@@ -362,9 +273,6 @@ fn handle_client(
     }
 }
 
-/// Run the broker: bring up the warm child, bind the per-session socket, and
-/// serve clients until the pane closes or `should_stop` fires. Returns `Ok(())` when
-/// `codex` is unavailable so the pane closes and enrichment cold-spawns instead.
 pub(in crate::agents) fn serve(
     session: Option<&str>,
     socket_path: &Path,
@@ -389,8 +297,6 @@ pub(in crate::agents) fn serve(
         }
     };
 
-    // Unlink any stale socket (a previous broker that didn't clean up), then bind
-    // and lock it down to the owner.
     crate::sock::validate_socket_path(socket_path).map_err(std::io::Error::other)?;
     if socket_path.exists() {
         let _ = std::fs::remove_file(socket_path);
@@ -401,8 +307,6 @@ pub(in crate::agents) fn serve(
     let _guard = SocketGuard::new(socket_path.to_path_buf());
     tracing::info!(socket = %socket_path.display(), "codex app-server broker ready");
 
-    // Paint the pane so it reads as a live daemon, not a black screen. Best-effort
-    // presentation: a write failure must never interrupt serving.
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(render_banner(session, socket_path).as_bytes());
     let _ = stdout.flush();
@@ -445,8 +349,6 @@ fn serve_listener(
         while !should_stop() {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    // BSD-derived systems hand the accepted socket the listener's
-                    // non-blocking flag, and `handle_client` reads blocking.
                     if let Err(error) = stream.set_nonblocking(false) {
                         tracing::warn!(%error, "broker client socket setup failed");
                         continue;

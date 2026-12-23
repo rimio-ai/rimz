@@ -72,12 +72,10 @@ impl CannedTransport {
         })
     }
 
-    /// The broker answers `method` without naming the expected child.
     fn unconfirmed(self, method: &'static str) -> Self {
         self.faulting(method, || AppServerErr::Unconfirmed)
     }
 
-    /// Record every request and notification as `<label>:<call>` in `trace`.
     fn traced(mut self, label: &'static str, trace: &Trace) -> Self {
         self.trace = Some((label, Rc::clone(trace)));
         self
@@ -752,8 +750,6 @@ fn catalog_exhausted_budget_opens_nothing() {
 #[test]
 fn catalog_budget_exhausted_by_an_attempt_prevents_the_next_open() {
     let mut opened = 0;
-    // The budget leaves room for the first open to start under load; sleeping
-    // through the budget it was handed spends the deadline exactly.
     let result = catalog_from_attempts(
         attempts_for(Some(Path::new("broker")), None),
         Instant::now() + Duration::from_secs(1),
@@ -853,8 +849,6 @@ fn app_server_merge_preserves_optional_identity_and_clears_authoritative_fields(
     assert_eq!(merged.rich_observed_at, None);
 }
 
-/// Apply the pure app-server merge under the record lock, the way
-/// `rimz agents refresh-context` does.
 fn write_app_server_context(runtime: &RuntimePaths, session_id: &str, context: AgentContext) {
     let observed_at = context.observed_at;
     crate::store::agent_context::update_record(
@@ -1022,8 +1016,6 @@ fn plan_of(observation: &AppServerObservation) -> Option<&str> {
         .and_then(|account| account.plan.as_deref())
 }
 
-/// Observe through `attempts`, with `make` building each attempt's canned
-/// transport; returns the result, the attempts opened, and every call served.
 fn observe_ladder_with(
     attempts: Vec<ConnectAttempt>,
     session_id: Option<&str>,
@@ -1211,7 +1203,6 @@ fn transport_and_protocol_failures_fall_through_the_ladder() {
         }
     }
 
-    // Protocol errors on authoritative rate limits still fall through the ladder.
     let protocol_fault: FaultFn = || AppServerErr::Protocol("bad wire".into());
     let (result, calls) =
         observe_ladder(
@@ -1228,36 +1219,34 @@ fn transport_and_protocol_failures_fall_through_the_ladder() {
     assert!(calls_of("broker", &calls).ends_with(&["account/rateLimits/read".to_owned()]));
     assert!(calls_of("spawn", &calls).is_empty());
 
-    // Protocol errors (wire/schema drift) on optional model or thread reads degrade
-    // only that optional field while keeping the warm attempt's rate limits, account,
-    // and agent version without falling through.
     for (method, bad_body) in [
         ("model/list", json!({"data": "not-an-array"})),
         ("thread/read", json!("not-an-object")),
         ("thread/list", json!({"data": "not-an-array"})),
     ] {
-        let (result, calls) = observe_ladder(all_attempts(), Some("sess-1"), |attempt, trace| {
-            match attempt {
-                ConnectAttempt::Broker(_) => {
-                    let mut transport = served("broker", "pro", trace)
-                        .with(
-                            "thread/read",
-                            json!({"thread": {"id": "sess-1", "name": "Warm title"}}),
-                        )
-                        .with(method, bad_body.clone());
-                    if method == "thread/read" {
-                        // Also keep thread/list empty so session_name degrades to None.
-                        transport = transport.with("thread/list", json!({"data": []}));
-                    } else if method == "thread/list" {
-                        // Empty thread/read forces thread_summary to query thread/list.
-                        transport = transport.with("thread/read", json!({}));
+        let (result, calls) =
+            observe_ladder(
+                all_attempts(),
+                Some("sess-1"),
+                |attempt, trace| match attempt {
+                    ConnectAttempt::Broker(_) => {
+                        let mut transport = served("broker", "pro", trace)
+                            .with(
+                                "thread/read",
+                                json!({"thread": {"id": "sess-1", "name": "Warm title"}}),
+                            )
+                            .with(method, bad_body.clone());
+                        if method == "thread/read" {
+                            transport = transport.with("thread/list", json!({"data": []}));
+                        } else if method == "thread/list" {
+                            transport = transport.with("thread/read", json!({}));
+                        }
+                        transport
                     }
-                    transport
-                }
-                ConnectAttempt::DaemonWs(_) => served("daemon", "wrong-daemon", trace),
-                ConnectAttempt::Spawn => served("spawn", "wrong-spawn", trace),
-            }
-        });
+                    ConnectAttempt::DaemonWs(_) => served("daemon", "wrong-daemon", trace),
+                    ConnectAttempt::Spawn => served("spawn", "wrong-spawn", trace),
+                },
+            );
         let obs = result.expect("optional protocol drift should stay on warm attempt");
         assert_eq!(plan_of(&obs), Some("pro"), "{method}");
         assert!(obs.context.rate_limits.is_some(), "{method}");
@@ -1331,8 +1320,6 @@ fn unqueried_rate_limits_preserve_prior_windows_and_plan_while_updating_metadata
         Some("pro")
     );
 
-    // Keyring ChatGPT login (no auth.json -> expect_rate_limits = false) meets a
-    // draining child returning -32600 on account/rateLimits/read.
     let draining = || AppServerErr::JsonRpc {
         code: -32600,
         message: "draining".into(),
@@ -1382,8 +1369,6 @@ fn unqueried_rate_limits_preserve_prior_windows_and_plan_while_updating_metadata
     assert_eq!(record.context.session_name.as_deref(), Some("Fresh title"));
     assert_eq!(record.context.agent_version.as_deref(), Some("0.163.0"));
 
-    // Contrast: a genuine Ok empty RateLimitsResponse (account_usage is Some)
-    // clears rate_limits and account.
     let mut cleared = observe_canned(
         CannedTransport::new().with("account/rateLimits/read", json!({})),
         None,

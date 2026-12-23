@@ -1,8 +1,3 @@
-//! Typed Codex app-server response models and projection helpers.
-//!
-//! JSON compatibility and tolerant response parsing stay here, while `app_server.rs` owns the
-//! request sequence and context merge policy.
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,8 +8,6 @@ use crate::agents::adapters::codex::account::{
 use crate::agents::{AccountUsageSnapshot, RedeemEffect, ResetCredits, non_empty_trimmed};
 
 use super::transport::AppServerErr;
-
-// --- wire models (tolerant: camelCase, defaulted, unknown fields ignored) ---
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,9 +27,6 @@ struct RateLimitSnapshot {
     primary: Option<RawWindow>,
     #[serde(default)]
     secondary: Option<RawWindow>,
-    /// The account's plan tier (`plus`, `pro`, `team`, …), reported alongside
-    /// the windows. Account-scoped, so the provider dashboard reads it from the
-    /// freshest session and uses it to label the block + mark it metered.
     #[serde(default)]
     plan_type: Option<String>,
     #[serde(default)]
@@ -117,7 +107,6 @@ pub(super) struct ReasoningEffort {
     pub(super) reasoning_effort: String,
 }
 
-/// A model from `model/list` matched to the session's model hint.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct MatchedModel {
     pub(super) id: String,
@@ -157,12 +146,6 @@ pub(super) struct ThreadSummary {
     pub(super) name: Option<String>,
 }
 
-/// Extract the loaded thread ids from a `thread/loaded/list` result, trusting only
-/// recognized shapes. The current response carries ids under `data` with an
-/// optional `nextCursor`; older Codex builds used `threadIds`-style fields or a
-/// bare array. A response carrying none of these is **untrusted** — return an
-/// error so the daemon-liveness caller keeps every session rather than reaping
-/// against a shape it could not read.
 pub(super) fn parse_loaded_threads(
     result: &Value,
 ) -> Result<(Vec<String>, Option<String>), AppServerErr> {
@@ -190,10 +173,6 @@ fn next_cursor(result: &Value) -> Result<Option<String>, AppServerErr> {
     }
 }
 
-/// Map a recognized id array to its ids. An empty array is a trusted "zero
-/// loaded" — every daemon session is reapable against it. Any unreadable or
-/// empty entry fails closed so a partial shape drift never silently omits live
-/// threads and causes the caller to reap active daemon sessions.
 fn ids_from_array(array: &[Value]) -> Result<Vec<String>, AppServerErr> {
     array
         .iter()
@@ -207,8 +186,6 @@ fn ids_from_array(array: &[Value]) -> Result<Vec<String>, AppServerErr> {
         .collect()
 }
 
-/// One loaded-thread entry: a bare string id, or an object carrying it under a
-/// known key. `None` for an empty or shapeless entry.
 fn extract_thread_id(value: &Value) -> Option<String> {
     if let Some(id) = value.as_str() {
         return (!id.is_empty()).then(|| id.to_owned());
@@ -235,13 +212,6 @@ pub(super) fn thread_summary_from_raw(thread: RawThreadSummary) -> Option<Thread
     (preview.is_some() || name.is_some()).then_some(ThreadSummary { preview, name })
 }
 
-/// Map Codex's positional rate-limit windows onto the provider-agnostic shape.
-/// Each window carries its own `windowDurationMins`, so they need no bucketing —
-/// the dashboard labels and ages each by its length. Codex reports a 5-hour
-/// (`primary`) and a 7-day (`secondary`) window; carrying the raw duration means a
-/// server-side change in count or length (e.g. a transient single ~30-day window)
-/// maps without special-casing. The wire order is preserved here and sorted
-/// short→long downstream by the producer.
 pub(super) fn collect_usage(parsed: RateLimitsResponse) -> AccountUsageSnapshot {
     let extra_credits = parsed
         .credits
@@ -306,9 +276,6 @@ fn collect_reset_credits(parsed: &RateLimitsResponse) -> Option<ResetCredits> {
     ))
 }
 
-/// Extract the Codex version from the server's `userAgent`. The first token is
-/// `"<clientName>/<version>"`; the version is what we surface. `None` when the
-/// shape is unexpected.
 pub(super) fn codex_version_from_user_agent(user_agent: &str) -> Option<String> {
     user_agent
         .split_whitespace()
