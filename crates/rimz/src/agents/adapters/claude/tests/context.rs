@@ -84,10 +84,6 @@ fn transcript_tail_stops_at_one_mib_without_a_reading() {
 
 #[test]
 fn transcript_tail_drives_context_window_and_tokens() {
-    // Claude reports token usage only in the transcript JSONL; the Stop hook
-    // reads its tail for the gauge numerator. A bare model id carries no `[1m]`
-    // marker, so the adapter asserts no window — the fold applies the 200k
-    // definition default (100k of 200k = 50%).
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("bare.jsonl");
     std::fs::write(
@@ -114,10 +110,6 @@ fn transcript_tail_drives_context_window_and_tokens() {
     assert_eq!(call.raw_cache_write(), Some(0));
     assert_eq!(call.raw_output(), Some(500));
 
-    // The 1M beta is signalled by a `[1m]` marker that rides only the hook
-    // payload's model field — the transcript writes the bare id. The adapter
-    // asserts the 1M window from the payload-resolved model (100k of 1M = 10%,
-    // where the bare-id 200k default would over-read it as 50%).
     let extended = dir.path().join("extended.jsonl");
     std::fs::write(
             &extended,
@@ -178,10 +170,6 @@ fn price_book_resolves_native_context_capacity_without_overriding_marker() {
 
 #[test]
 fn stop_hook_reads_turn_error_from_the_transcript_path() {
-    // End-to-end over the real file path: the statusline payload names the
-    // transcript, the adapter reads its bounded tail, and the verified
-    // incident shape (flagged assistant entry + turn_duration, no Stop)
-    // yields the marker. A missing path or file yields None, never an error.
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("session.jsonl");
     std::fs::write(
@@ -238,9 +226,6 @@ fn stop_hook_reads_turn_error_from_the_transcript_path() {
 
 #[test]
 fn statusline_push_keeps_a_model_limit_turn_paused() {
-    // Every statusline push re-derives the marker from the tail, so the tail
-    // must read Claude's structured `error` as `StopFailure` does or it
-    // overwrites the hook's pause with a failure.
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("session.jsonl");
     std::fs::write(
@@ -355,8 +340,6 @@ fn stop_failure_hook_maps_to_turn_error_marker() {
     assert_eq!(marker("rate_limit").class, TurnErrorClass::PausedRateLimit);
     assert_eq!(marker("overloaded").class, TurnErrorClass::PausedOverloaded);
 
-    // Claude tags spend caps `rate_limit` too, and a model-scoped cap names no
-    // pause phrase: the shared classifier files both as the tail does.
     let rate_limited = |text: &str| {
         hook_output(
             &ClaudeAdapter,
@@ -564,9 +547,6 @@ fn server_error_turn_death_pauses_whatever_the_label_says() {
 fn transcript_usage_absent_reports_zero_or_unknown() {
     let dir = tempfile::tempdir().unwrap();
 
-    // A brand-new session has a transcript with no assistant usage yet: it
-    // reports an explicit zero numerator (Some(0)), not None, so the fold draws
-    // an empty (0%) gauge for a just-launched idle agent instead of hiding it.
     let fresh = dir.path().join("fresh.jsonl");
     std::fs::write(
         &fresh,
@@ -580,11 +560,8 @@ fn transcript_usage_absent_reports_zero_or_unknown() {
     );
     assert_eq!(obs.usage.reading_tokens(), Some(0));
     assert_eq!(obs.usage.context_window, None);
-    // The zero is a gauge baseline for the total only. Claiming four confident
-    // zeroes for the split would be asserting a fact no record carries.
     assert_eq!(obs.usage.reading_call(), None);
 
-    // No readable transcript means unknown (None), not a false 0%.
     let obs = hook_lifecycle(
         &ClaudeAdapter,
         "SessionStart",
@@ -593,8 +570,6 @@ fn transcript_usage_absent_reports_zero_or_unknown() {
     assert_eq!(obs.usage.reading(), None);
     assert_eq!(obs.usage.context_window, None);
 
-    // Transcript reads are keyed by the agent's own session identity: a path
-    // with no session id stays unknown even when the file carries usage.
     let usage = dir.path().join("usage.jsonl");
     std::fs::write(
         &usage,
@@ -629,7 +604,6 @@ fn compact_boundary_supplies_the_post_compaction_total() {
         .usage
     };
 
-    // The usage record before the boundary was measured before the compaction.
     let compacted = usage_of(&[USAGE, BOUNDARY]);
     assert_eq!(compacted.reading_tokens(), Some(5_717));
     assert_eq!(compacted.reading_call(), None);
@@ -652,9 +626,6 @@ fn compact_boundary_supplies_the_post_compaction_total() {
 
 #[test]
 fn subagent_usage_comes_from_the_child_transcript_not_the_parents() {
-    // A SubagentStop payload names both transcripts. Reading the parent's would
-    // stamp the parent's model and token total onto the child's row, which is
-    // how a cheap Haiku child inherits its Opus parent's figures.
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent.jsonl");
     std::fs::write(
@@ -681,8 +652,6 @@ fn subagent_usage_comes_from_the_child_transcript_not_the_parents() {
             "agent_transcript_path": child.to_str().unwrap(),
         }),
     );
-    // The child transcript's call spans one request, so a child carries the
-    // call split and no cumulative run total.
     assert_eq!(obs.usage.run_total_tokens, None);
     let call = obs.usage.reading_call().unwrap();
     assert_eq!(call.raw_fresh_input(), Some(10));
@@ -693,7 +662,6 @@ fn subagent_usage_comes_from_the_child_transcript_not_the_parents() {
 
 #[test]
 fn subagent_without_its_own_transcript_reports_unknown_usage() {
-    // No child transcript means unknown, never the parent's figures borrowed.
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent-only.jsonl");
     std::fs::write(
@@ -718,10 +686,6 @@ fn subagent_without_its_own_transcript_reports_unknown_usage() {
 
 #[test]
 fn transcript_tail_splits_a_cache_heavy_turn() {
-    // The steady state of a warm session: almost all context is cache reads,
-    // and `input_tokens` is a couple of fresh tokens. Reporting only the sum
-    // makes a 250k-token card look like a runaway agent; the split shows the
-    // window is cache reuse, which is the figure a human acts on.
     let dir = tempfile::tempdir().unwrap();
     let warm = dir.path().join("warm.jsonl");
     std::fs::write(

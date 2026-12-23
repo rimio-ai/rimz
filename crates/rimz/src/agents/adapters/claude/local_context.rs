@@ -1,7 +1,3 @@
-//! Resumable Claude transcript fold for session-cumulative usage, cache-write retention, and
-//! the main conversation's latest recorded request, plus the resting-turn scan that lands an
-//! interruption, a turn death or a turn-ending denial with no status line or mod to trigger it.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -105,8 +101,6 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
             ..LocalContextPatch::default()
         },
         transcript_path: Some(path.to_string_lossy().into_owned()),
-        // A failed read leaves the stat unread and the stored fold intact,
-        // so the next tick retries.
         transcript_stat: read_ok.then_some(stat),
         spend_fold: if read_ok {
             FieldPatch::Set(fold)
@@ -117,8 +111,6 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     })
 }
 
-/// A value the suffix read saw replaces the stored one; a restarted read that saw none
-/// clears it, since it described a transcript that is gone; otherwise the stored one stands.
 fn restartable_patch<T>(seen: Option<T>, restarted: bool) -> FieldPatch<T> {
     match seen {
         Some(value) => FieldPatch::Set(value),
