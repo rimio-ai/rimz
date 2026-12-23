@@ -3061,7 +3061,15 @@ fn rest_in_hold(
     };
     let mut unrecorded = None;
     if request.attach_on_start && !wake {
-        unrecorded = attach_and_record_hibernating(&paths, &runtime, &own_pane, &request);
+        match attach_and_record_hibernating(&paths, &runtime, &own_pane, &mut request) {
+            Ok(entry) => unrecorded = entry,
+            Err(error) => {
+                let _ = writeln!(crate::cli::render::err(), "rimz: {error:#}");
+                drop(control_sock);
+                close_own_pane(globals, &request.session_name);
+                return Ok(());
+            }
+        }
     }
 
     // Register signal and resize pipes before reading size and entering the
@@ -3270,16 +3278,8 @@ fn attach_and_record_hibernating(
     paths: &rimz::StatePaths,
     runtime: &rimz::RuntimePaths,
     own_pane: &rimz::ids::PaneId,
-    request: &rimz::harness::launch::HibernateHoldRequest,
-) -> Option<rimz::store::hibernate::Entry> {
-    if let Some(run) = request
-        .restart
-        .as_ref()
-        .and_then(|order| order.run.as_ref())
-        && let Err(error) = rimz::harness::run::hand_over(paths, run, Some(own_pane.clone()))
-    {
-        tracing::warn!(%run, %error, "could not hold the sleeping agent's run open");
-    }
+    request: &mut rimz::harness::launch::HibernateHoldRequest,
+) -> Result<Option<rimz::store::hibernate::Entry>> {
     let unrecorded = record_hibernating_entry(paths, own_pane, request);
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
@@ -3294,7 +3294,7 @@ fn attach_and_record_hibernating(
             rimz::pane::RuntimeOwnerKind::Agent,
             request.agent_id.as_str(),
         );
-        if let Err(error) = store.attach_agent_pane(
+        match store.attach_agent_pane(
             &request.kind,
             &request.agent_id,
             request.launch_id.as_ref(),
@@ -3309,11 +3309,28 @@ fn attach_and_record_hibernating(
                 ..rimz::agents::LaunchParams::default()
             }),
         ) {
-            tracing::debug!(%error, "could not attach wrapper ownership on hibernation hold start");
+            Ok(()) => {
+                if let Some(run) = request
+                    .restart
+                    .as_ref()
+                    .and_then(|order| order.run.as_ref())
+                    && let Err(error) =
+                        rimz::harness::run::hand_over(paths, run, Some(own_pane.clone()))
+                {
+                    tracing::warn!(%run, %error, "could not hold the sleeping agent's run open");
+                }
+            }
+            Err(error @ rimz::store::StoreErr::AgentLaunchIdentity(_)) => {
+                withdraw_pane_entry(paths, &request.kind, &request.agent_id, own_pane);
+                return Err(error.into());
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not attach wrapper ownership on hibernation hold start");
+            }
         }
     }
     rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
-    unrecorded
+    Ok(unrecorded)
 }
 
 #[cfg(unix)]

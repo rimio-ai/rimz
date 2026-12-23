@@ -142,6 +142,8 @@ impl AgentLaunchIdentity {
     }
 }
 
+const SWAP_NEVER_BOUND: &str = "this restart or molt was cancelled or failed before its replacement bound; the agent stays in its old session; do not retry this command";
+
 /// How long a swap's coordinator waits for its replacement to bind before it
 /// aborts the swap. The wrapper binds before its provider starts: about 50 ms
 /// on host and 70 ms under scoped isolation in a sandbox room, so this leaves
@@ -1058,14 +1060,13 @@ impl Store {
         self.commit(|txn| {
             if identity.launch.epoch.is_some_and(|epoch| epoch > 0) {
                 let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
-                let message = "this restart or molt was cancelled or failed before its replacement bound; the agent stays in its old session; do not retry this command";
                 if agents.iter().any(|agent| {
                     agent.kind == identity.kind
                         && agent.agent_id == identity.agent_id
                         && agent.agent_id.is_provisional()
                         && agent.session_over()
                 }) {
-                    return Err(StoreErr::AgentLaunchIdentity(message.into()));
+                    return Err(StoreErr::AgentLaunchIdentity(SWAP_NEVER_BOUND.into()));
                 }
             }
             txn.append(&self.agent_launch_event(
@@ -1107,6 +1108,19 @@ impl Store {
     ) -> Result<()> {
         self.commit(|txn| {
             let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            if let Some((launch_id, epoch)) = launch_id
+                .zip(launch.and_then(|launch| launch.epoch))
+                .filter(|(_, epoch)| *epoch > 0)
+                && !crate::agents::state::epoch_stood(agents.iter(), launch_id, epoch)
+                && agents.iter().any(|row| {
+                    row.launch_key() == launch_id
+                        && row.epoch == epoch
+                        && row.agent_id.is_provisional()
+                        && row.session_over()
+                })
+            {
+                return Err(StoreErr::AgentLaunchIdentity(SWAP_NEVER_BOUND.into()));
+            }
             let pane = PaneRef {
                 pane_pid: Some(std::process::id()),
                 ..PaneRef::from_id(pane_id.clone())

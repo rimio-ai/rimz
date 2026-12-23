@@ -6,7 +6,7 @@
 
 use super::support::*;
 use crate::common::git::{git_missing, init_repo};
-use crate::common::path_with_front;
+use crate::common::{path_with_front, write_path_shim};
 use rimz::agents::AgentStatus;
 use rimz::store::hibernate::Stage;
 
@@ -1406,16 +1406,17 @@ fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
     );
 }
 
-#[test]
-fn an_agent_with_no_wrapper_restarts_into_a_pane_that_keeps_it_when_refused() {
-    require_tmux!();
-    let (seats, session, server, _client) = restart_room();
-    let control = PaneId::from_parts(MuxName::Tmux, server.display(&session, "#{pane_id}"));
+fn start_by_hand(
+    seats: &crate::backend::restart_room::RestartRoom,
+    server: &TmuxServer,
+    session: &str,
+) -> (PaneId, String) {
+    let control = PaneId::from_parts(MuxName::Tmux, server.display(session, "#{pane_id}"));
     let old = server
         .backend
         .split_pane(SplitPaneOptions {
             target: SplitTarget::SessionPane {
-                session_name: session.clone(),
+                session_name: session.to_owned(),
                 pane_id: control,
             },
             cwd: Some(seats.env.project_root.display().to_string()),
@@ -1438,7 +1439,61 @@ fn an_agent_with_no_wrapper_restarts_into_a_pane_that_keeps_it_when_refused() {
                     .is_some_and(|pane| pane.pane_id == old)
         })
         .remove(0);
-    let conversation = agent.agent_id.to_string();
+    (old, agent.agent_id.to_string())
+}
+
+#[test]
+fn a_replacement_that_starts_after_its_restart_gave_up_closes_and_starts_nothing() {
+    require_tmux!();
+    let (seats, session, server, _client) = restart_room();
+    let (old, conversation) = start_by_hand(&seats, &server, &session);
+    let panes = || server.stdout(&["list-panes", "-s", "-t", &session, "-F", "#{pane_id}"]);
+    let before = panes();
+    let open = seats.env.home_root.join("open-late-pane");
+    let late = seats.env.home_root.join("late-bin");
+    write_path_shim(
+        &late,
+        "rimz",
+        &format!(
+            "case \"$*\" in *--hibernate-hold*) while [ ! -f '{}' ]; do sleep 0.1; done;; esac\nexec '{}' \"$@\"",
+            open.display(),
+            seats.env.rimz_bin().display()
+        ),
+    );
+    let failed = seats
+        .env
+        .rimz()
+        .env("PATH", path_with_front(&seats.agent_bin))
+        .env("RIMZ_BIN", late.join("rimz"))
+        .env("RIMZ_TEST_SWAP_BIND_WAIT_MS", "300")
+        .args(["--mux", "tmux", "agents", "restart", &old.to_string()])
+        .bounded_output_within(Duration::from_secs(90))
+        .unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
+    let words = crate::backend::restart_room::words(&failed);
+    assert!(
+        words.contains("is still running in its old session"),
+        "{words}"
+    );
+    assert_eq!(panes().lines().count(), before.lines().count() + 1);
+
+    std::fs::write(&open, "").unwrap();
+    seats.wait_for_seats("the late pane to close", |_| panes() == before);
+    assert_eq!(seats.asleep(), []);
+    assert_eq!(seats.starts(&conversation), 1);
+    let live: Vec<_> = seats
+        .live_seats()
+        .into_iter()
+        .map(|seat| (seat.agent_id.to_string(), seat.pane.unwrap().pane_id))
+        .collect();
+    assert_eq!(live, [(conversation, old)]);
+}
+
+#[test]
+fn an_agent_with_no_wrapper_restarts_into_a_pane_that_keeps_it_when_refused() {
+    require_tmux!();
+    let (seats, session, server, _client) = restart_room();
+    let (old, conversation) = start_by_hand(&seats, &server, &session);
     let restart = |pane: &PaneId| {
         seats
             .env
