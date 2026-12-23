@@ -37,6 +37,6 @@ Which Claude and Codex plans carry a 5h limit is recorded in [Claude plans](../.
 The capacity tables never create windows. Each adapter marks a missing 5h window itself:
 
 - `crates/rimz/src/agents/adapters/claude/oauth_usage.rs::collect_rate_limits` adds a 300-minute window when `five_hour` is absent or null and `seven_day` parses to a window. See the [Claude response-shape caveat](./adapter_claude.md#account-and-balance).
-- `crates/rimz/src/agents/adapters/codex/account.rs::normalize_usage` adds one when an unscoped authoritative window with a duration exists and no unscoped 300-minute window does.
+- `crates/rimz/src/agents/adapters/codex/account.rs::normalize_usage` adds one when a window with a duration exists and no 300-minute window does.
 
 Both synthesized windows carry `lifted: true`, an authoritative source, and no usage percentage. The JSON and the text tables print the adapter's windows as stored on the panel, with no inference of their own. `crates/rimz/src/cli/accounts/report_tests.rs::a_plan_without_a_five_hour_limit_reports_the_lifted_window` pins the JSON shape.
