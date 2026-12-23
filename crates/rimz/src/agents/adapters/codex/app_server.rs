@@ -51,8 +51,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agents::context::{AgentAccount, AgentContext, AgentRateLimits};
-use crate::agents::{ExtraCredits, ResetCredits};
+use crate::agents::context::{AgentAccount, AgentContext};
 
 pub mod daemon;
 #[cfg(test)]
@@ -69,16 +68,15 @@ pub(super) use transport::{
 };
 use wire::{
     MatchedModel, ModelListResponse, RateLimitsResponse, ThreadListResponse, ThreadReadResponse,
-    ThreadSummary, codex_version_from_user_agent, collect_reset_credits, collect_usage,
-    into_context, parse_loaded_threads, thread_matches_session, thread_summary_from_raw,
+    ThreadSummary, codex_version_from_user_agent, collect_usage, parse_loaded_threads,
+    thread_matches_session, thread_summary_from_raw,
 };
 
 /// Total wall-clock budget for one refresh (spawn + handshake + reads). The
 /// caller is a detached background helper with no user waiting, so this is
 /// generous enough for `model/list` to fetch its catalog, but bounded so a
 /// wedged app-server is killed rather than lingering.
-const APP_SERVER_DEADLINE_SECS: u64 = 6;
-const APP_SERVER_DEADLINE: Duration = Duration::from_secs(APP_SERVER_DEADLINE_SECS);
+const APP_SERVER_DEADLINE: Duration = Duration::from_secs(6);
 
 /// Skip an app-server refresh when its owned fields were written recently, so
 /// two close turn boundaries (a quick `UserPromptSubmit` then `Stop`) do not
@@ -136,8 +134,7 @@ pub fn merge_app_server_context(
 /// Default budget for warm unix-socket probes. A stale broker or daemon socket
 /// costs little before the cold-spawn fallback takes over; the sidebar's daemon
 /// ghost reap pays this only from the cache refresher, behind its own TTL.
-const DAEMON_PROBE_DEADLINE_SECS: u64 = 2;
-const DAEMON_PROBE_DEADLINE: Duration = Duration::from_secs(DAEMON_PROBE_DEADLINE_SECS);
+const DAEMON_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Override for the daemon control socket. A path re-uses that daemon directly;
 /// an empty value forces the cold-spawn path (tests, opt-out).
@@ -153,9 +150,7 @@ pub(crate) struct CodexAppServer<T: JsonRpcTransport> {
 
 pub(crate) struct AppServerObservation {
     pub(crate) context: AgentContext,
-    pub(crate) extra_credits: Option<ExtraCredits>,
-    pub(crate) reset_credits: Option<ResetCredits>,
-    rate_limits_read: bool,
+    account_usage: Option<crate::AccountUsageSnapshot>,
 }
 
 impl AppServerObservation {
@@ -163,13 +158,13 @@ impl AppServerObservation {
     /// `account/rateLimits/read` was not authoritatively read (e.g. a keyring
     /// login meeting a draining child's `-32600`), so merging this observation
     /// updates model, thread, and version fields without wiping prior windows
-    /// or plan. Leaves `rate_limits_read == false` so [`Self::account_usage`]
+    /// or plan. Leaves `account_usage` as `None` so [`Self::account_usage`]
     /// still withholds stale realtime usage.
     pub(super) fn preserve_prior_rate_limits(
         &mut self,
         prior: Option<&crate::agents::context::record::AgentContextRecord>,
     ) {
-        if self.rate_limits_read {
+        if self.account_usage.is_some() {
             return;
         }
         let Some(prior) = prior else {
@@ -182,26 +177,9 @@ impl AppServerObservation {
     }
 
     pub(super) fn account_usage(&self) -> Option<crate::AccountUsageSnapshot> {
-        self.rate_limits_read.then(|| crate::AccountUsageSnapshot {
-            plan: self
-                .context
-                .account
-                .as_ref()
-                .and_then(|account| account.plan.clone()),
-            rate_limits: self.context.rate_limits.clone(),
-            extra_credits: self.extra_credits.clone(),
-            reset_credits: self.reset_credits.clone(),
-            balance: None,
-        })
+        self.account_usage.clone()
     }
 }
-
-type RateLimitRead = (
-    Option<AgentRateLimits>,
-    Option<AgentAccount>,
-    Option<ExtraCredits>,
-    Option<ResetCredits>,
-);
 
 /// One way [`CodexAppServer::observe_login`] tries to reach an app-server, in
 /// preference order.
@@ -276,7 +254,6 @@ fn catalog_from_attempts<T: JsonRpcTransport>(
 fn observe_from_attempts<T: JsonRpcTransport>(
     attempts: Vec<ConnectAttempt>,
     open: impl FnMut(&ConnectAttempt, Duration) -> Result<T, AppServerErr>,
-    source: &str,
     session_id: Option<&str>,
     model_hint: Option<&str>,
     observed_at: Timestamp,
@@ -286,15 +263,7 @@ fn observe_from_attempts<T: JsonRpcTransport>(
         attempts,
         |attempt| Some(attempt_budget(attempt)),
         open,
-        |client| {
-            client.observe(
-                source,
-                session_id,
-                model_hint,
-                observed_at,
-                expect_rate_limits,
-            )
-        },
+        |client| client.observe(session_id, model_hint, observed_at, expect_rate_limits),
     )
 }
 
@@ -368,7 +337,6 @@ impl CodexAppServer<Transport> {
     pub(crate) fn observe_login(
         broker_socket: Option<&Path>,
         login_env: &BTreeMap<String, String>,
-        source: &str,
         session_id: Option<&str>,
         model_hint: Option<&str>,
         observed_at: Timestamp,
@@ -378,7 +346,6 @@ impl CodexAppServer<Transport> {
         observe_from_attempts(
             connect_attempts(broker_socket, login_env),
             |attempt, budget| Transport::open(attempt, &bin, login_env, expected.as_ref(), budget),
-            source,
             session_id,
             model_hint,
             observed_at,
@@ -521,32 +488,20 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         Ok(())
     }
 
-    /// Read the account's rate-limit windows, plan tier, and credit summaries
-    /// in one call. The windows ride [`AgentRateLimits`]; the plan tier (when
-    /// present) marks a metered subscription account on [`AgentAccount`]. An
-    /// API-key account returns neither, so the account is left `None` and the
-    /// dashboard infers the unmetered "infinite" bar.
-    fn rate_limits(&mut self) -> Result<RateLimitRead, AppServerErr> {
+    fn rate_limits(
+        &mut self,
+        observed_at: Timestamp,
+    ) -> Result<crate::AccountUsageSnapshot, AppServerErr> {
         let result = self
             .transport
             .request("account/rateLimits/read", Value::Null)?;
         let parsed: RateLimitsResponse = serde_json::from_value(result)
             .map_err(|err| AppServerErr::Protocol(err.to_string()))?;
-        let reset_credits = collect_reset_credits(&parsed);
-        let usage = collect_usage(parsed);
-        let account =
-            (usage.plan.is_some() || usage.rate_limits.is_some()).then_some(AgentAccount {
-                profile_fingerprint: None,
-                metered: Some(true),
-                plan: usage.plan,
-                ..Default::default()
-            });
-        Ok((
-            usage.rate_limits,
-            account,
-            usage.extra_credits,
-            reset_credits,
-        ))
+        let mut usage = collect_usage(parsed);
+        usage.rate_limits = usage
+            .rate_limits
+            .map(|limits| limits.stamped_at(observed_at));
+        Ok(usage)
     }
 
     /// Match the session's model `hint` (a raw model id from the lifecycle
@@ -677,23 +632,20 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
     /// failures abort the attempt so the ladder retries. `account/rateLimits/read`
     /// is also strict on protocol errors and aborts on JSON-RPC errors when
     /// `expect_rate_limits` (active OAuth `auth.json`) is true; otherwise a
-    /// JSON-RPC error leaves `rate_limits_read == false` so the caller preserves
+    /// JSON-RPC error leaves `account_usage` as `None` so the caller preserves
     /// prior windows/plan and still gets model, thread, and version. Optional
     /// model and thread reads tolerate both JSON-RPC and protocol errors via
     /// [`best_effort`]. Assumes [`Self::handshake`] already ran.
     pub(crate) fn observe(
         &mut self,
-        source: &str,
         session_id: Option<&str>,
         model_hint: Option<&str>,
         observed_at: Timestamp,
         expect_rate_limits: bool,
     ) -> Result<AppServerObservation, AppServerErr> {
-        let (rate_limits_read, (rate_limits, account, extra_credits, reset_credits)) = match self
-            .rate_limits()
-        {
-            Ok(read) => (true, read),
-            Err(AppServerErr::JsonRpc { .. }) if !expect_rate_limits => (false, Default::default()),
+        let account_usage = match self.rate_limits(observed_at) {
+            Ok(usage) => Some(usage),
+            Err(AppServerErr::JsonRpc { .. }) if !expect_rate_limits => None,
             Err(err) => return Err(err),
         };
         let model = match model_hint {
@@ -708,20 +660,36 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             .user_agent
             .as_deref()
             .and_then(codex_version_from_user_agent);
-        let context = into_context(
-            source,
+        let (rate_limits, account) = match &account_usage {
+            Some(usage) => (
+                usage.rate_limits.clone(),
+                (usage.plan.is_some() || usage.rate_limits.is_some()).then(|| AgentAccount {
+                    profile_fingerprint: None,
+                    metered: Some(true),
+                    plan: usage.plan.clone(),
+                    ..Default::default()
+                }),
+            ),
+            None => (None, None),
+        };
+        let (session_name, session_preview) =
+            thread.map_or((None, None), |thread| (thread.name, thread.preview));
+        let (model_id, model_display_name) = model.map_or((None, None), |model| {
+            (Some(model.id), Some(model.display_name))
+        });
+        let context = AgentContext {
+            session_name,
+            session_preview,
+            model_id,
+            model_display_name,
+            agent_version,
             rate_limits,
             account,
-            model,
-            thread,
-            agent_version,
-            observed_at,
-        );
+            ..AgentContext::new("codex", observed_at)
+        };
         Ok(AppServerObservation {
             context,
-            extra_credits,
-            reset_credits,
-            rate_limits_read,
+            account_usage,
         })
     }
 

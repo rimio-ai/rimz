@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::*;
 use crate::agents::{
-    AgentCost, AgentTokenUsage, LocalContextRefresh, LocalSpendFold, RateLimitWindow,
-    TranscriptStat,
+    AgentCost, AgentRateLimits, AgentTokenUsage, ExtraCredits, LocalContextRefresh, LocalSpendFold,
+    RateLimitWindow, ResetCredits, TranscriptStat,
 };
 use crate::{RuntimePaths, WorkspaceId};
 
@@ -123,9 +123,7 @@ fn observe_canned(
 ) -> AppServerObservation {
     let mut client = CodexAppServer::new(transport);
     client.handshake().unwrap();
-    client
-        .observe("codex", session, model, ts(), false)
-        .unwrap()
+    client.observe(session, model, ts(), false).unwrap()
 }
 
 fn observe_rate_limits(result: Value) -> AppServerObservation {
@@ -193,7 +191,7 @@ fn handshake_initializes_then_acknowledges_before_reads() {
     let mut client = CodexAppServer::new(transport);
     client.handshake().unwrap();
     let _ = client
-        .observe("codex", None, Some("gpt-5.5-codex"), ts(), false)
+        .observe(None, Some("gpt-5.5-codex"), ts(), false)
         .unwrap()
         .context;
 
@@ -300,7 +298,10 @@ fn rate_limits_response_maps_credits_balance_at_root_or_inside_rate_limits() {
         ),
     ] {
         assert_eq!(
-            observe_rate_limits(result).extra_credits,
+            observe_rate_limits(result)
+                .account_usage()
+                .unwrap()
+                .extra_credits,
             Some(expected),
             "{label}"
         );
@@ -308,6 +309,8 @@ fn rate_limits_response_maps_credits_balance_at_root_or_inside_rate_limits() {
 
     assert_eq!(
         observe_rate_limits(json!({ "rateLimits": {}, "credits": { "balance": "not money" } }))
+            .account_usage()
+            .unwrap()
             .extra_credits,
         None
     );
@@ -316,7 +319,7 @@ fn rate_limits_response_maps_credits_balance_at_root_or_inside_rate_limits() {
         "rateLimits": { "primary": { "usedPercent": 42, "windowDurationMins": 300 } },
         "credits": { "balance": true }
     }));
-    assert_eq!(observation.extra_credits, None);
+    assert_eq!(observation.account_usage().unwrap().extra_credits, None);
     assert_eq!(
         observation
             .context
@@ -361,7 +364,10 @@ fn rate_limits_response_maps_credit_state_fields() {
         ),
     ] {
         assert_eq!(
-            observe_rate_limits(result).extra_credits,
+            observe_rate_limits(result)
+                .account_usage()
+                .unwrap()
+                .extra_credits,
             Some(expected),
             "{label}"
         );
@@ -381,6 +387,8 @@ fn rate_limits_response_maps_reset_credit_summary() {
             ]
         }
     }))
+    .account_usage()
+    .unwrap()
     .reset_credits;
     assert_eq!(
         credits,
@@ -401,6 +409,8 @@ fn rate_limits_response_maps_reset_credit_summary() {
             "rateLimits": {},
             "rateLimitResetCredits": { "availableCount": 0, "credits": null }
         }))
+        .account_usage()
+        .unwrap()
         .reset_credits,
         Some(ResetCredits {
             count: 0,
@@ -433,7 +443,7 @@ fn context_enrichment_reads_model_thread_version_and_survives_partial_failures()
     ));
     client.handshake().unwrap();
     let ctx = client
-        .observe("codex", Some("sess-1"), None, ts(), false)
+        .observe(Some("sess-1"), None, ts(), false)
         .unwrap()
         .context;
     assert_eq!(ctx.session_preview.as_deref(), Some("Create a TUI"));
@@ -1024,7 +1034,6 @@ fn observe_ladder_with(
     let result = observe_from_attempts(
         attempts,
         |attempt, _| Ok(make(attempt, &trace)),
-        "codex",
         session_id,
         Some("gpt-5.5-codex"),
         ts(),
@@ -1140,7 +1149,6 @@ fn an_unreachable_broker_falls_through_like_before() {
                 Ok(CannedTransport::new())
             }
         },
-        "codex",
         None,
         None,
         ts(),
@@ -1374,7 +1382,7 @@ fn unqueried_rate_limits_preserve_prior_windows_and_plan_while_updating_metadata
     assert_eq!(record.context.session_name.as_deref(), Some("Fresh title"));
     assert_eq!(record.context.agent_version.as_deref(), Some("0.163.0"));
 
-    // Contrast: a genuine Ok empty RateLimitsResponse (rate_limits_read == true)
+    // Contrast: a genuine Ok empty RateLimitsResponse (account_usage is Some)
     // clears rate_limits and account.
     let mut cleared = observe_canned(
         CannedTransport::new().with("account/rateLimits/read", json!({})),

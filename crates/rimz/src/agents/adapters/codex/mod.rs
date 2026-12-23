@@ -2200,7 +2200,6 @@ fn refresh_app_server_enrichment(
         CodexAppServer::observe_login(
             broker_socket,
             login_env,
-            "codex",
             session_id,
             model_hint,
             Timestamp::now(),
