@@ -7,7 +7,6 @@
 //! segments older than 366 days under the shared maintenance lock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::context::RateLimitWindowKey;
 use crate::agents::{PlanCapacitySource, ProviderAccountScope, ProviderLogin, RateLimitWindow};
 use crate::config::AccountCapacityOverrides;
-use crate::disk::atomic::{self, AtomicErr};
+use crate::disk::atomic::AtomicErr;
 use crate::disk::paths::SpendingHistoryPaths;
 use crate::ids::AgentKind;
 use crate::utils::path::normalize_path_lexical;
@@ -612,15 +611,9 @@ fn latest_snapshot(
     at: Timestamp,
 ) -> Result<Option<QuotaSnapshot>, AtomicErr> {
     let day = at.to_zoned_datetime(TimeZone::UTC).date();
-    let mut days = Vec::with_capacity(2);
-    if let Ok(yesterday) = day.yesterday() {
-        days.push(yesterday);
-    }
-    days.push(day);
     let mut latest: Option<QuotaSnapshot> = None;
-    for date in days {
-        let path = paths.quota(date);
-        for record in read_segment_checked(&path)? {
+    for date in day.yesterday().into_iter().chain(std::iter::once(day)) {
+        for record in read_segment_checked(&paths.quota(date))? {
             if let QuotaRecordBody::Snapshot(snapshot) = record.body
                 && snapshot.identity == *identity
                 && latest.as_ref().is_none_or(|prev| snapshot.at >= prev.at)
@@ -643,82 +636,27 @@ fn read_segment_checked(path: &Path) -> Result<Vec<QuotaRecord>, AtomicErr> {
             });
         }
     };
-    Ok(decode_lines(&bytes))
-}
-
-fn decode_lines(bytes: &[u8]) -> Vec<QuotaRecord> {
-    bytes
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_slice::<QuotaRecord>(line).ok())
-        .filter(|record| record.v == VERSION)
-        .collect()
+    let mut records: Vec<QuotaRecord> = super::segments::decode(&bytes);
+    records.retain(|record| record.v == VERSION);
+    Ok(records)
 }
 
 fn append_record(paths: &SpendingHistoryPaths, record: &QuotaRecord) -> Result<(), AtomicErr> {
-    let date = record.at().to_zoned_datetime(TimeZone::UTC).date();
-    let path = paths.quota(date);
-    let mut bytes = Vec::new();
-    if unfinished_tail(&path) {
-        bytes.push(b'\n');
-    }
-    serde_json::to_writer(&mut bytes, record)?;
-    bytes.push(b'\n');
-    super::history::append(paths, &path, &bytes)
-}
-
-fn unfinished_tail(path: &Path) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
-        return false;
-    };
-    if len == 0 || file.seek(SeekFrom::End(-1)).is_err() {
-        return false;
-    }
-    let mut last = [0u8; 1];
-    file.read_exact(&mut last).is_ok() && last[0] != b'\n'
+    let path = paths.quota(record.at().to_zoned_datetime(TimeZone::UTC).date());
+    super::segments::append(paths, &path, record)
 }
 
 /// Remove whole daily quota segments older than 366 days under the shared
 /// maintenance lock and a compatible format mark.
 pub(super) fn maintain(hold: &super::history::Maintenance, now_secs: u64) -> Result<(), AtomicErr> {
-    let directory = hold.paths.quota_dir();
-    let Some(now) = i64::try_from(now_secs)
-        .ok()
-        .and_then(|second| Timestamp::from_second(second).ok())
+    let Some(cutoff) =
+        super::closed_days::utc_day(now_secs.saturating_sub(super::session_effort::RETAIN_SECS))
     else {
         return Ok(());
     };
-    let today = now.to_zoned_datetime(TimeZone::UTC).date();
-    let cutoff = now_secs.saturating_sub(super::session_effort::RETAIN_SECS);
-    let mut removed = false;
-    for path in super::history::segments(&directory)? {
-        let Some(date) = super::history::segment_date(&path) else {
-            continue;
-        };
-        if date > today {
-            continue;
-        }
-        let Ok(start) = date.at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC) else {
-            continue;
-        };
-        let Ok(end) = u64::try_from(start.timestamp().as_second() + 86_400) else {
-            continue;
-        };
-        if end <= cutoff {
-            match std::fs::remove_file(&path) {
-                Ok(()) => removed = true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(AtomicErr::Io { path, source });
-                }
-            }
-        }
-    }
-    if removed {
-        atomic::sync_dir(&directory)?;
-    }
-    Ok(())
+    let directory = hold.paths.quota_dir();
+    let expired = super::segments::daily(&directory, now_secs)?
+        .into_iter()
+        .filter_map(|(path, date)| (date < cutoff).then_some(path));
+    super::segments::remove(&directory, expired)
 }

@@ -2,6 +2,7 @@ crates/rimz/src/agents/spending/quota
 crates/rimz/src/agents/spending/quota.rs
 crates/rimz/src/agents/spending/rebuild.rs
 crates/rimz/src/agents/spending/refresh.rs
+crates/rimz/src/agents/spending/segments.rs
 crates/rimz/src/agents/spending/service
 crates/rimz/src/agents/spending/service.rs
 crates/rimz/src/agents/spending/session_effort.rs
