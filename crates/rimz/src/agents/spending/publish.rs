@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
 
 use super::aggregate::{DaySpend, SpendTally, SpendWindow, Spending};
-use super::cache::peek_cache_version;
+use super::cache::{keeps_newer_cache, replace_swept_cache};
 use super::{SPENDING_TTL, ScopedSpending, SpendingWalkResult, local_day_index};
+use crate::disk::atomic;
 
 /// Gates the aggregate meaning in provider-spending.json, independent of the
 /// raw per-file cache version. An older stamp reads as stale, so the producer
@@ -180,30 +180,13 @@ pub fn write_provider_spending_cache(path: &Path, cache: &ProviderSpendingCache)
         version: PROVIDER_SPENDING_VERSION,
         ..cache.clone()
     };
-    if let Some(on_disk) = peek_cache_version(path)
-        && on_disk > cache.version
-    {
-        debug!(
-            path = %path.display(),
-            on_disk,
-            ours = cache.version,
-            "skip provider spending cache downgrade"
-        );
-        return true;
-    }
-    let _ =
-        crate::disk::atomic::sweep_stale_temp_siblings(path, std::time::Duration::from_secs(3_600));
-    match crate::disk::atomic::write_temp_then_rename_cache(path, &cache) {
-        Ok(()) => true,
-        Err(err) => {
-            warn!(
-                path = %path.display(),
-                error = %err,
-                "provider spending cache write failed"
-            );
-            false
-        }
-    }
+    keeps_newer_cache(
+        path,
+        cache.version,
+        "skip provider spending cache downgrade",
+    ) || replace_swept_cache(path, "provider spending cache write failed", || {
+        atomic::write_temp_then_rename_cache(path, &cache)
+    })
 }
 
 /// Read the provider-spending cache written by [`write_provider_spending_cache`].
@@ -211,7 +194,7 @@ pub fn write_provider_spending_cache(path: &Path, cache: &ProviderSpendingCache)
 /// always get a usable value; a pre-stamp file deserializes with its spending
 /// values intact.
 pub fn read_provider_spending_cache(path: &Path) -> ProviderSpendingCache {
-    crate::disk::atomic::read_json_cache(path)
+    atomic::read_json_cache(path)
 }
 
 pub(crate) fn cached_provider_spending(path: &Path) -> Arc<ProviderSpendingCache> {
@@ -292,22 +275,17 @@ pub fn write_workspace_spending_cache(path: &Path, cache: &WorkspaceSpendingCach
         version: WORKSPACE_SPENDING_VERSION,
         ..cache.clone()
     };
-    if let Some(on_disk) = peek_cache_version(path)
-        && on_disk > cache.version
-    {
-        debug!(
-            path = %path.display(),
-            on_disk,
-            ours = cache.version,
-            "skip workspace spending cache downgrade"
-        );
-        return;
+    if !keeps_newer_cache(
+        path,
+        cache.version,
+        "skip workspace spending cache downgrade",
+    ) {
+        let _ = atomic::write_temp_then_rename_cache(path, &cache);
     }
-    let _ = crate::disk::atomic::write_temp_then_rename_cache(path, &cache);
 }
 
 pub fn read_workspace_spending_cache(path: &Path) -> WorkspaceSpendingCache {
-    crate::disk::atomic::read_json_cache(path)
+    atomic::read_json_cache(path)
 }
 
 pub(super) fn cached_workspace_spending(path: &Path) -> Arc<WorkspaceSpendingCache> {

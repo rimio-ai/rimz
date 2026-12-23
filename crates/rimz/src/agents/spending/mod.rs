@@ -567,7 +567,7 @@ impl SpendingWalker {
             .iter()
             .filter_map(|location| {
                 let file = files.get(location.file_index)?;
-                let cached = self.cache.files.get(file.path.to_string_lossy().as_ref())?;
+                let cached = self.cache.file(&file.path)?;
                 let entry = cached.entries.get(location.entry_index)?;
                 Some((file.path.as_path(), entry))
             })
@@ -1000,20 +1000,13 @@ pub fn session_token_totals(
 /// replay once while preserving transcript order.
 pub fn session_entries<'a>(entries: &'a [CachedEntry], session_id: &str) -> Vec<&'a CachedEntry> {
     let session_id = session_id.trim();
-    let has_thread_ids = entries.iter().any(|entry| {
-        entry
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|thread_id| !thread_id.is_empty())
-    });
+    let has_thread_ids = entries
+        .iter()
+        .any(|entry| entry.native_thread_id().is_some());
     let mut deduped = SidechainDedup::default();
     for (index, entry) in entries.iter().enumerate().filter(|(_, entry)| {
         entry
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|thread_id| !thread_id.is_empty())
+            .native_thread_id()
             .map_or(!has_thread_ids, |thread_id| thread_id == session_id)
     }) {
         deduped.insert(entry, index);
