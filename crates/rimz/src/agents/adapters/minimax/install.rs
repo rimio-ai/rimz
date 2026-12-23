@@ -1,5 +1,3 @@
-//! Whole-directory native MiniMax plugin, published with the manifest last.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +14,6 @@ const AGENT: &str = "minimax";
 const COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source minimax";
 const MANIFEST: &str = ".minimax-plugin/plugin.json";
 
-// Embedded one-pixel PNG; the native manifest requires a real raster icon.
 const ICON: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\xfc\xff\x1f\0\x03\x03\x02\0\xef\xa2\xa7\x5b\0\0\0\0IEND\xae\x42\x60\x82";
 
 pub(super) static INTEGRATION: MiniMaxIntegration = MiniMaxIntegration;
@@ -187,7 +184,7 @@ impl ManagedIntegration for MiniMaxIntegration {
                 path: file,
                 existed: original.is_some(),
                 original,
-                // Only the two JSON files have textual diffs; the manifest names the icon.
+                // skip(1) drops the PNG icon, leaving only serde_json UTF-8 bytes.
                 candidate: String::from_utf8(candidate).expect("serialized JSON is UTF-8"),
             });
         }
