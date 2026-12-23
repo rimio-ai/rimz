@@ -402,10 +402,6 @@ impl crate::agents::capabilities::TranscriptCapability for DroidAdapter {
         transcript::parse_messages(lines)
     }
 
-    fn stream_assistant_messages(&self, new_lines: &str) -> Vec<String> {
-        transcript::parse_assistant_suffix(new_lines)
-    }
-
     fn transcript_position(
         &self,
         path: &Path,
