@@ -28,11 +28,11 @@
 mod account;
 mod app_server;
 mod ask;
-pub(in crate::agents) mod broker;
+mod broker;
 mod install;
 mod local_sessions;
 mod model_alias;
-pub(in crate::agents) mod oauth_usage;
+mod oauth_usage;
 mod payloads;
 mod process;
 mod project_trust;
@@ -41,10 +41,13 @@ mod session_index;
 mod spend;
 mod transcript;
 
+pub(in crate::agents) use app_server::installed_codex_bin;
 #[cfg(test)]
 pub(in crate::agents) use app_server::max_observe_duration;
+pub(in crate::agents) use broker::serve as serve_broker;
 #[cfg(any(test, feature = "testkit"))]
 pub(in crate::agents) use install::trust_hook_config_for_test;
+pub(in crate::agents) use oauth_usage::{CodexOauthUsageErr, fetch_usage_with_token};
 
 pub(crate) use crate::agents::capabilities::*;
 

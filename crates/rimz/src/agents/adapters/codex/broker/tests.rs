@@ -449,10 +449,10 @@ fn initialize_reports_a_failed_respawn_instead_of_cached_success() {
 
 #[test]
 fn render_banner_clears_screen_then_shows_session_socket_and_status() {
-    let with_session = render_banner(&BrokerInfo {
-        session: Some("query-engine"),
-        socket_path: Path::new("/run/user/1000/rimz/ws/codex-app-server.sock"),
-    });
+    let with_session = render_banner(
+        Some("query-engine"),
+        Path::new("/run/user/1000/rimz/ws/codex-app-server.sock"),
+    );
     assert!(
         with_session.starts_with("\x1b[2J\x1b[H"),
         "{with_session:?}"
@@ -464,10 +464,7 @@ fn render_banner_clears_screen_then_shows_session_socket_and_status() {
     );
     assert!(with_session.contains("ready"), "{with_session:?}");
 
-    let no_session = render_banner(&BrokerInfo {
-        session: None,
-        socket_path: Path::new("/run/x/codex-app-server.sock"),
-    });
+    let no_session = render_banner(None, Path::new("/run/x/codex-app-server.sock"));
     assert!(!no_session.contains("session:"), "{no_session:?}");
     assert!(
         no_session.contains("codex-app-server.sock"),

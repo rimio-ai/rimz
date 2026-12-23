@@ -45,6 +45,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +56,7 @@ use serde_json::{Value, json};
 
 use super::app_server::{
     AppServerErr, FramedTransport, JsonRpcTransport, MAX_FRAME_BYTES, ServedBy, codex_bin,
-    initialize, installed_codex_bin, write_frame,
+    initialize, write_frame,
 };
 use super::oauth_usage;
 use crate::sock::SocketGuard;
@@ -78,27 +79,15 @@ const CLIENT_READ_SLICE: Duration = Duration::from_millis(200);
 /// `mux::zellij` layout code uses.
 const CLEAR_SCREEN: &str = "\x1b[2J\x1b[H";
 
-/// Display context for the broker pane's status banner. Presentation only — never
-/// consulted on the serving path, so a render that fails or lies cannot affect
-/// enrichment.
-pub(in crate::agents) struct BrokerInfo<'a> {
-    /// Session name shown in the banner; the session line is omitted when `None`.
-    pub(in crate::agents) session: Option<&'a str>,
-    /// The per-session broker socket the pane binds and serves on.
-    pub(in crate::agents) socket_path: &'a Path,
-}
-
 /// The broker pane's status banner: a screen-clear followed by the daemon's
 /// identity and ready state. Pure so it is unit-testable without a socket or a
 /// terminal; the success path writes it once so the pane reads as a live daemon
 /// rather than a black screen.
-fn render_banner(info: &BrokerInfo<'_>) -> String {
-    let session_line = info
-        .session
-        .map_or_else(String::new, |session| format!("session: {session}\n"));
+fn render_banner(session: Option<&str>, socket_path: &Path) -> String {
+    let session_line = session.map_or_else(String::new, |session| format!("session: {session}\n"));
     format!(
         "{CLEAR_SCREEN}rimz · codex app-server broker\n{session_line}socket : {}\nstatus : ready · serving Codex enrichment\n",
-        info.socket_path.display(),
+        socket_path.display(),
     )
 }
 
@@ -147,7 +136,6 @@ fn spawn_and_handshake(
 ) -> Result<ChildIo, AppServerErr> {
     let mut transport = FramedTransport::spawn(program, HANDSHAKE_DEADLINE, login_env)?;
     let auth_stamp = oauth_usage::credentials_stamp(login_env);
-    transport.set_deadline(HANDSHAKE_DEADLINE);
     let init_result = initialize(&mut transport, None)?;
     Ok(ChildIo {
         program: program.to_owned(),
@@ -374,22 +362,17 @@ fn handle_client(
     }
 }
 
-/// The binary [`serve`] hosts, when codex is installed.
-pub(in crate::agents) fn installed_bin() -> Option<PathBuf> {
-    installed_codex_bin()
-}
-
 /// Run the broker: bring up the warm child, bind the per-session socket, and
 /// serve clients until the pane closes or `should_stop` fires. Returns `Ok(())` when
 /// `codex` is unavailable so the pane closes and enrichment cold-spawns instead.
 pub(in crate::agents) fn serve(
-    info: BrokerInfo<'_>,
+    session: Option<&str>,
+    socket_path: &Path,
     resolve_login: impl Fn() -> Result<crate::agents::ProviderLogin, crate::agents::RoomLoginErr>
     + Send
     + Sync,
     should_stop: impl FnMut() -> bool,
 ) -> std::io::Result<()> {
-    let socket_path = info.socket_path;
     let login = resolve_login().map_err(std::io::Error::other)?;
     let child = match spawn_and_handshake(
         &codex_bin(),
@@ -414,18 +397,14 @@ pub(in crate::agents) fn serve(
     }
     let listener = UnixListener::bind(socket_path)?;
     listener.set_nonblocking(true)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
-    }
+    let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
     let _guard = SocketGuard::new(socket_path.to_path_buf());
     tracing::info!(socket = %socket_path.display(), "codex app-server broker ready");
 
     // Paint the pane so it reads as a live daemon, not a black screen. Best-effort
     // presentation: a write failure must never interrupt serving.
     let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(render_banner(&info).as_bytes());
+    let _ = stdout.write_all(render_banner(session, socket_path).as_bytes());
     let _ = stdout.flush();
     drop(stdout);
 
