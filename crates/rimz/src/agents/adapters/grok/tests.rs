@@ -3547,6 +3547,73 @@ fn child_stops_report_native_child_outcome() {
 }
 
 #[test]
+fn subagent_id_without_subagent_type_isolates_child_session_end_and_stops() {
+    use crate::agents::SubagentOutcome;
+
+    let adapter = GrokAdapter;
+
+    assert!(
+        hook_observation(
+            &adapter,
+            "SessionEnd",
+            &json!({"sessionId":"s1","subagentId":"c1","reason":"shutdown"}),
+        )
+        .is_none(),
+        "child SessionEnd with subagentId alone must not end the session"
+    );
+
+    let cancelled = hook_lifecycle(
+        &adapter,
+        "StopCancelled",
+        &json!({"sessionId":"s1","subagentId":"c1","cancelledBy":"user"}),
+    );
+    assert_eq!(
+        cancelled.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        }
+    );
+    assert_eq!(cancelled.subagent_outcome, Some(SubagentOutcome::Cancelled));
+
+    let stopped = hook_output(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "subagentId": "c1",
+            "reason": "end_turn",
+            "lastAssistantMessage": "child answer",
+            "backgroundTasks": [],
+        }),
+    );
+    let stopped_obs = stopped.lifecycle().unwrap();
+    assert_eq!(
+        stopped_obs.subagent_outcome,
+        Some(SubagentOutcome::Succeeded)
+    );
+    assert!(stopped_obs.background_shells.is_none());
+    assert_eq!(stopped.final_message(), None);
+
+    let failed = hook_output(
+        &adapter,
+        "StopFailure",
+        &json!({
+            "sessionId": "s1",
+            "subagentId": "c1",
+            "error": "server_error",
+            "lastAssistantMessage": "child partial",
+        }),
+    );
+    assert_eq!(
+        failed.lifecycle().unwrap().subagent_outcome,
+        Some(SubagentOutcome::Failed)
+    );
+    assert_eq!(failed.final_message(), None);
+}
+
+#[test]
 fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_granted_mode() {
     use crate::agents::{LivePermissionMode, PermissionMode};
 

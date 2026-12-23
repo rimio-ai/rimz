@@ -629,9 +629,9 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         );
         let root_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
         let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);
-        let is_child = parsed.subagent_type.is_some()
-            || child_id.is_some()
-            || matches!(canonical.as_str(), "SubagentStart" | "SubagentStop");
+        let inside_child = parsed.subagent_type.is_some() || child_id.is_some();
+        let is_child =
+            inside_child || matches!(canonical.as_str(), "SubagentStart" | "SubagentStop");
         let settle = (canonical == "Notification"
             && parsed.notification_type.as_deref() == Some("idle_prompt")
             && parsed.subagent_type.is_none())
@@ -662,7 +662,9 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             }
             decoded.set_observed_context(observation);
         }
-        let Some(signal) = lifecycle_signal(self.spec(), &canonical, &parsed, live_mode) else {
+        let Some(signal) =
+            lifecycle_signal(self.spec(), &canonical, &parsed, live_mode, inside_child)
+        else {
             return Ok(decoded);
         };
         let is_subagent = canonical == "SubagentStart";
@@ -681,15 +683,9 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         }
         observation.subagent_outcome = match canonical.as_str() {
             "SubagentStop" => Some(crate::agents::SubagentOutcome::Succeeded),
-            "Stop" if parsed.subagent_type.is_some() => {
-                Some(crate::agents::SubagentOutcome::Succeeded)
-            }
-            "StopFailure" if parsed.subagent_type.is_some() => {
-                Some(crate::agents::SubagentOutcome::Failed)
-            }
-            "StopCancelled" if parsed.subagent_type.is_some() => {
-                Some(crate::agents::SubagentOutcome::Cancelled)
-            }
+            "Stop" if inside_child => Some(crate::agents::SubagentOutcome::Succeeded),
+            "StopFailure" if inside_child => Some(crate::agents::SubagentOutcome::Failed),
+            "StopCancelled" if inside_child => Some(crate::agents::SubagentOutcome::Cancelled),
             _ => None,
         };
         if canonical == "SessionEnd" && !is_child {
@@ -698,7 +694,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 .as_deref()
                 .and_then(payloads::decode_end_reason);
         }
-        if canonical == "Stop" && parsed.subagent_type.is_none() {
+        if canonical == "Stop" && !inside_child {
             observation.background_shells = grok_background_shells(&parsed, Timestamp::now());
         }
         observation.worktree_path = worktree_path;
@@ -751,8 +747,8 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 .flatten();
             observation.description = meta.as_ref().and_then(session::SessionMeta::title);
         }
-        let root_turn_end = matches!(canonical.as_str(), "Stop" | "StopFailure" | "StopCancelled")
-            && parsed.subagent_type.is_none();
+        let root_turn_end =
+            matches!(canonical.as_str(), "Stop" | "StopFailure" | "StopCancelled") && !inside_child;
         decoded.set_final_message(
             root_turn_end
                 .then(|| {
@@ -1015,8 +1011,8 @@ fn lifecycle_signal(
     event_name: &str,
     payload: &payloads::HookPayload,
     live_mode: Option<crate::agents::LivePermissionMode>,
+    inside_child: bool,
 ) -> Option<LifecycleSignal> {
-    let inside_child = payload.subagent_type.is_some();
     let turn_id = || (!inside_child).then(|| payload.prompt_id.clone()).flatten();
     Some(match event_name {
         "SessionStart" => LifecycleSignal::Registered,
