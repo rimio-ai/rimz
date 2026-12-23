@@ -1,5 +1,3 @@
-//! Account-shared ledger publication, compatibility, migration, and maintenance.
-
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 

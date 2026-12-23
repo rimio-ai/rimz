@@ -1,5 +1,3 @@
-//! Window aggregation, scoped tallies, and cross-file deduplication for spending walks.
-
 use std::borrow::Borrow;
 use std::collections::{
     BTreeMap,
@@ -59,9 +57,6 @@ fn add_chart_cost(
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpendWindow {
     pub usd: f64,
-    /// The `◇` total: `input` (cache-write folded in) + `output`. A maintained
-    /// field (not derived on read) so the many `.tokens` read sites need no
-    /// change.
     pub tokens: u64,
     #[serde(default)]
     pub input: u64,
@@ -75,13 +70,10 @@ pub struct SpendWindow {
     pub cache_write: u64,
     #[serde(default)]
     pub cache_read: u64,
-    /// Total named tool calls observed in this window.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tool_calls: u64,
-    /// Named tool call counts in this window.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, u64>,
-    /// Distinct sessions (threads) with activity in this window.
     #[serde(default)]
     pub sessions: u32,
 }
@@ -96,14 +88,10 @@ pub(super) fn tokens_per_sec(timed_ms: u64, timed_output: u64) -> Option<u64> {
 }
 
 impl SpendWindow {
-    /// Rounded output tokens per second across the window's timed responses.
     pub fn tokens_per_sec(&self) -> Option<u64> {
         tokens_per_sec(self.timed_ms, self.timed_output)
     }
 
-    /// Fold one priced entry's spend and token split into the window. `input`
-    /// includes cache-write at the window level, so `tokens` stays
-    /// `input + output` for the `◇` total; cache-read rides its own field.
     fn add(&mut self, entry: &CachedEntry) {
         self.usd += entry.cost_usd;
         self.tokens += entry.input + entry.cache_write + entry.output;
@@ -142,9 +130,6 @@ impl SpendWindow {
         self.sessions += other.sessions;
     }
 
-    /// The token total `rimz stats` prints: `tokens` (the sidebar's `◇`, input
-    /// with cache-write plus output) plus cache-read (`◌`). The two surfaces print
-    /// different totals for one window, so a doc quoting one names its surface.
     pub fn display_tokens(&self) -> u64 {
         self.tokens.saturating_add(self.cache_read)
     }
@@ -154,45 +139,28 @@ impl SpendWindow {
     }
 }
 
-/// Retention and parsing bound, independent of the 364-local-day year window.
-/// Entries at or beyond this age never contribute to totals, sessions, or pricing.
 pub(crate) const WIDEST_SPEND_WINDOW_SECS: u64 = 365 * 86_400;
 
-/// Margin for the mtime-based cold-parse skip, covering filesystem timestamp
-/// skew and transcript rows written just before the widest window.
 pub(crate) const SKIP_PARSE_MARGIN_SECS: u64 = 2 * 86_400;
 
-/// Raw rows newer than this stay verbatim; older rows fold into
-/// day/model/thread rollups so the shared cache stays bounded by recent
-/// activity instead of lifetime history. Eight days keeps the seven-local-day
-/// window raw with a margin.
 pub(crate) const RAW_RETAIN_SECS: u64 = 8 * 86_400;
 
-/// The headline spend window shown in the cockpit and provider dashboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpendWindowMode {
-    /// Trailing 24 hours, matching RimZ's original "today" row behaviour.
     #[serde(rename = "24h")]
     Trailing24h,
-    /// The local calendar day, using the global `timezone` when set.
     Today,
-    /// The current activity burst since the last five-hour idle gap. For
-    /// account-global tallies, a user prompt to any agent kind opens one shared
-    /// burst for every provider; a workspace tally applies the same all-kind
-    /// rule within its scope. Priced automation keeps an open burst alive.
     #[default]
     Session,
 }
 
-/// Resolved headline spend-window settings threaded into aggregation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadlineSpec {
     pub mode: SpendWindowMode,
     pub timezone: Option<String>,
 }
 
-/// Inclusive local-midnight starts for the nested spend and effort windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowStarts {
     pub day: u64,
@@ -202,8 +170,6 @@ pub struct WindowStarts {
 }
 
 impl WindowStarts {
-    /// Start today and its last 7, 30, and 364 local days in the history zone.
-    /// Unrepresentable calendar starts fall back to trailing elapsed-day cutoffs.
     pub fn new(now_secs: u64, timezone: &str) -> Self {
         let now = i64::try_from(now_secs)
             .ok()
@@ -230,37 +196,22 @@ impl WindowStarts {
 
 pub(crate) const SESSION_GAP_SECS: u64 = 5 * 3_600;
 
-/// Stable sentinel for a session headline with no user-opened burst.
 pub(crate) const NO_BURST_CUTOFF: u64 = u64::MAX;
 
-/// Spend and token tally over the configured headline window and the last
-/// 1, 7, 30, and 364 local calendar days, including today. The store
-/// windows nest, with `year` the widest, while the headline is independent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpendTally {
-    /// Configured headline window (`[sidebar] spend_window`): the current
-    /// session by default, trailing 24 hours, or the local calendar day.
     #[serde(rename = "today")]
     pub headline: SpendWindow,
-    /// Local calendar day in the published history timezone.
     #[serde(default)]
     pub day: SpendWindow,
-    /// Today and the six preceding local calendar days in the history zone.
     pub week: SpendWindow,
-    /// Today and the 29 preceding local calendar days in the history zone.
     pub month: SpendWindow,
-    /// Today and the 363 preceding local days, matching 52 seven-day chart blocks.
-    /// `#[serde(default)]` keeps an older `provider-spending.json` (which carried
-    /// an `all_time` field and no `year`) readable: the stale field is ignored and
-    /// `year` defaults to zero until the producer rewrites the cache next tick.
     #[serde(default)]
     pub year: SpendWindow,
 }
 
 impl SpendTally {
-    /// True when nothing has been recorded in the last 364 local calendar days.
-    /// `year` subsumes the other store windows, independently of the headline.
     pub fn is_zero(&self) -> bool {
         self.year.usd == 0.0
             && self.year.tokens == 0
@@ -269,11 +220,6 @@ impl SpendTally {
     }
 }
 
-/// The result of a spending pass: the fleet-wide total plus a per-provider
-/// breakdown keyed by agent kind (`"claude"`, `"codex"`, `"pi"`). The fleet
-/// store reads [`Spending::total`]; each provider dashboard panel reads its own
-/// entry from [`Spending::by_provider`]. The cockpit uses a separate
-/// workspace-scoped tally.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spending {
     pub total: SpendTally,
@@ -285,8 +231,6 @@ pub struct Spending {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DaySpend {
     pub usd: f64,
-    /// `input` (cache-write folded in) + `output` + `cache_read`, matching
-    /// `rimz stats`'s cache-inclusive `◇` token total.
     pub tokens: u64,
 }
 
@@ -303,9 +247,6 @@ pub(super) struct HistoryContext<'a> {
     pub(super) spend: Option<&'a super::closed_days::SpendIndex>,
 }
 
-// These collections only establish session uniqueness. Hashing avoids
-// repeatedly ordering transcript paths while the final public maps retain
-// their deterministic `BTreeMap` representation.
 struct KeyedWindows<'a, K>(BTreeMap<K, (SpendWindow, FastHashSet<SessionKey<'a>>)>);
 
 impl<'a, K: Ord> KeyedWindows<'a, K> {
@@ -561,11 +502,6 @@ pub(super) fn aggregate_counted_rollups(
     }
 }
 
-/// A file without an origin is in no scope, so its rows stay out of the
-/// scope's figures, yet a live card in scope may run on its session (an
-/// Antigravity transcript names no folder). Its spend from before the day
-/// cutoff becomes that session's live baseline, and its spend from before the
-/// headline cutoff its headline baseline, so the card adds only each window's.
 fn aggregate_scoped_rollups(
     table: &[Option<IndexedFile<'_>>],
     rows: &CountedRows,
@@ -715,13 +651,6 @@ impl CountedCutoffs {
     }
 }
 
-/// Session counts prefer a row's trimmed, non-empty native thread id, then the
-/// adapter's path-derived native session id, then transcript file grouping.
-/// Claude subagent files name their parent's native session.
-/// Each thread is single-provider; we track its youngest entry and bump every
-/// window that youngest reading still falls within. Counted from the raw
-/// cached entries (not the deduped set) since a thread that ran is a thread,
-/// regardless of which file a duplicated turn was kept in.
 fn add_spending_sessions<'a>(
     spending: &mut Spending,
     table: &[Option<IndexedFile<'a>>],
@@ -793,8 +722,6 @@ fn add_spending_sessions<'a>(
     }
 }
 
-/// An originless session's spend from before each cutoff a live card's cost
-/// is counted above.
 #[derive(Default)]
 struct OriginlessBaseline {
     youngest_secs: u64,
@@ -802,12 +729,6 @@ struct OriginlessBaseline {
     headline: f64,
 }
 
-/// Each recent originless session's spend from before `day_cutoff_secs` and
-/// before `headline_cutoff_secs`. Deduplicates per session through
-/// `SidechainDedup` so a resumed parser's re-emitted copy (such as
-/// Antigravity's timed follow-up) counts once, while keyless rows stay counted
-/// once each. A session whose youngest row is past the raw retain window is
-/// left out, as the scoped baselines leave theirs.
 fn originless_session_spend<'a>(
     files: impl Iterator<Item = &'a IndexedFile<'a>>,
     day_cutoff_secs: u64,
@@ -884,9 +805,6 @@ fn add_scoped_sessions<'a>(
     }
 }
 
-/// The roots that define one cockpit scope: the project root plus grouped
-/// worktree roots. Roots are lexical absolute paths; unreadable or relative
-/// origins do not enter the scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpendScope {
     roots: Vec<PathBuf>,
@@ -897,12 +815,6 @@ impl SpendScope {
         Self::for_workspace(project_root, worktree_roots, None)
     }
 
-    /// The cockpit scope for a room: its project root, the live `git worktree
-    /// list` checkout roots, and — the durable part — the repo's worktree-home
-    /// directory (the resolved `[agents.worktree] dir` template, e.g.
-    /// `…/<repo>-worktrees`). The home is a path prefix, so a session recorded
-    /// under a worktree that has since been removed still scopes in, where the
-    /// live worktree list alone would drop it the moment cleanup ran.
     pub fn for_workspace(
         project_root: Option<&Path>,
         worktree_roots: &[PathBuf],
@@ -937,9 +849,6 @@ impl SpendScope {
         if !origin.is_absolute() {
             return false;
         }
-        // Parser and trusted-override origins are normalized when cached. Keep
-        // a defensive slow path for a hand-edited or older cache without
-        // allocating a fresh `PathBuf` for every entry in the common case.
         let normalized;
         let origin = if origin
             .components()
@@ -1057,9 +966,6 @@ pub(crate) fn should_replace_duplicate(candidate: &CachedEntry, existing: &Cache
     )
 }
 
-/// Prefer the more complete form of one provider request. Kept independent of
-/// [`CachedEntry`] so incremental consumers can apply the same replacement
-/// policy without materializing a historical spending row.
 pub(crate) fn should_replace_usage_duplicate(
     candidate_tokens: u64,
     candidate_has_speed: bool,
@@ -1114,8 +1020,6 @@ pub(super) struct Counted<'a> {
     pub(super) entry: &'a CachedEntry,
 }
 
-/// Exact position of a cached row in the file table keyed by the walker's
-/// cache generation and spending-file signature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CountedLocation {
     pub(crate) file_index: usize,
@@ -1303,7 +1207,6 @@ fn trailing_window_cutoff(now_secs: u64, span_secs: u64) -> u64 {
         .map_or(0, |cutoff| cutoff.saturating_add(1))
 }
 
-/// Epoch second of local midnight in the configured or system timezone.
 pub fn local_day_start_secs(now_secs: u64, tz: Option<&str>) -> Option<u64> {
     let now = Timestamp::from_second(i64::try_from(now_secs).ok()?).ok()?;
     let zone = crate::config::resolve_time_zone(tz);
@@ -1311,7 +1214,6 @@ pub fn local_day_start_secs(now_secs: u64, tz: Option<&str>) -> Option<u64> {
     u64::try_from(start.as_second()).ok()
 }
 
-/// Epoch second of 00:00 UTC on the current month's first day.
 pub fn utc_month_start_secs(now_secs: u64) -> Option<u64> {
     let now = Timestamp::from_second(i64::try_from(now_secs).ok()?).ok()?;
     let utc = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
@@ -1323,7 +1225,6 @@ pub fn utc_month_start_secs(now_secs: u64) -> Option<u64> {
     u64::try_from(start.timestamp().as_second()).ok()
 }
 
-/// Local civil date expressed as days since 1970-01-01, for published history.
 pub fn local_day_index(now_secs: u64, tz: Option<&str>) -> Option<i64> {
     let now = Timestamp::from_second(i64::try_from(now_secs).ok()?).ok()?;
     let local = now.to_zoned_datetime(crate::config::resolve_time_zone(tz));
@@ -1432,9 +1333,6 @@ pub(crate) fn within_widest_window(ts_secs: u64, now_secs: u64) -> bool {
     now_secs.saturating_sub(ts_secs) < WIDEST_SPEND_WINDOW_SECS
 }
 
-/// A file last modified before the widest spend window (plus a clock-skew
-/// margin) holds no in-window entries, so cold-parsing or retaining it is pure
-/// waste.
 pub(crate) fn cold_parse_out_of_window(mtime_secs: u64, now_secs: u64) -> bool {
     mtime_secs.saturating_add(WIDEST_SPEND_WINDOW_SECS + SKIP_PARSE_MARGIN_SECS) < now_secs
 }
@@ -1443,9 +1341,6 @@ pub(crate) fn within_raw_retain_window(ts_secs: u64, now_secs: u64) -> bool {
     now_secs.saturating_sub(ts_secs) < RAW_RETAIN_SECS
 }
 
-/// The session a priced entry belongs to: its trimmed, non-empty thread id,
-/// else the per-file key, which prefers the adapter's path-derived native id
-/// over its declared [`ThreadKey`] grouping.
 pub(super) fn session_key<'a>(
     kind: &'static str,
     file_key: SessionKey<'a>,

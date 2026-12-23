@@ -1,5 +1,3 @@
-//! Newest-wins account-day spend records, independent of transcript and cursor retention.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -543,9 +541,6 @@ impl ClosedDays {
         if days.is_empty() {
             return Ok(report);
         }
-        // No row is stamped later than its file's mtime plus the skip margin, so a file
-        // written before the earliest target day cannot hold one. Cursor rows cannot
-        // select files: compaction drops a copy's rows once they lose dedup.
         let floor = days
             .first()
             .and_then(|day| day_start(*day))

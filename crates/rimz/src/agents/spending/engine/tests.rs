@@ -217,9 +217,8 @@ fn empty_fleet_publication_includes_effort_and_maintains_old_segments() {
     );
 }
 
-/// An authoritative walker over a fixture whose one discovered account has no
-/// transcripts and one recorded $2 closed day.
-fn closed_day_fixture() -> (tempfile::TempDir, RuntimePaths, SpendingWalker, u64) {
+fn one_recorded_two_dollar_day_without_transcripts()
+-> (tempfile::TempDir, RuntimePaths, SpendingWalker, u64) {
     use crate::agents::ProviderLogin;
     use crate::ids::AgentKind;
     let (dir, runtime, now_secs) = effort_fixture();
@@ -260,7 +259,7 @@ fn closed_day_fixture() -> (tempfile::TempDir, RuntimePaths, SpendingWalker, u64
 
 #[test]
 fn empty_fleet_and_checkpoint_publications_include_closed_days() {
-    let (_dir, runtime, mut walker, now_secs) = closed_day_fixture();
+    let (_dir, runtime, mut walker, now_secs) = one_recorded_two_dollar_day_without_transcripts();
     let request = service_request(&runtime, None, &HeadlineSpec::default());
     let context = super::RequestContext::new(&runtime, &request);
     let result = super::walk_fleet_spending_files(
@@ -295,7 +294,7 @@ fn empty_fleet_and_checkpoint_publications_include_closed_days() {
 
 #[test]
 fn authoritative_empty_fleet_replaces_a_nonzero_prior_publication() {
-    let (_dir, runtime, mut walker, now_secs) = closed_day_fixture();
+    let (_dir, runtime, mut walker, now_secs) = one_recorded_two_dollar_day_without_transcripts();
     let provider_path = runtime.shared_provider_spending_path();
     let mut prior = ProviderSpendingCache {
         refreshed_at_ms: 1,
@@ -2007,10 +2006,15 @@ fn fresh_walker_behind_the_publication_never_lowers_published_spend() {
         ),
     )
     .expect("transcript");
-    // Inside the persist interval: the cursor file stays behind this publication.
     walk_fleet_spending(&mut warm, &runtime, None, &spec, true);
     let published = published_total_year_usd(&runtime);
     assert_eq!(published, 7.75);
+    let cursor = read_spending_cache(&runtime.shared_spending_cursor_path());
+    assert_eq!(
+        cursor.file(&growing).unwrap().entries.len(),
+        1,
+        "the cursor on disk must trail the publication"
+    );
 
     let request = service_request(&runtime, None, &spec);
     let mut seen = Vec::new();
@@ -2029,8 +2033,6 @@ fn fresh_walker_behind_the_publication_never_lowers_published_spend() {
     assert_eq!(published_total_year_usd(&runtime), 7.75);
 }
 
-/// A checkpoint over one `claude@default` file at $1 and one `codex@default`
-/// file at $10, scoped to `project`.
 fn checkpoint_one_claude_ten_codex(runtime: &RuntimePaths, project: &std::path::Path) {
     let now_secs = unix_secs_now();
     let claude = project.join("claude.jsonl");
@@ -2091,8 +2093,6 @@ fn checkpoint_missing_a_published_login_is_withheld_though_the_total_grew() {
     withheld_checkpoint_leaves_both_publications_untouched("pi");
 }
 
-/// Publishes `kind` alone at $5, then checkpoints an $11 partial that holds
-/// claude at $1 and codex at $10.
 fn withheld_checkpoint_leaves_both_publications_untouched(kind: &str) {
     let (_dir, runtime, project) = checkpoint_fixture();
     let provider_path = runtime.shared_provider_spending_path();
@@ -2121,7 +2121,6 @@ fn withheld_checkpoint_leaves_both_publications_untouched(kind: &str) {
 fn checkpoint_at_or_above_every_published_figure_replaces_the_publication() {
     let (_dir, runtime, project) = checkpoint_fixture();
     let provider_path = runtime.shared_provider_spending_path();
-    // Equal for claude, and codex is absent from the publication.
     write_provider_spending_cache(&provider_path, &claude_only_publication(1.0));
 
     checkpoint_one_claude_ten_codex(&runtime, &project);

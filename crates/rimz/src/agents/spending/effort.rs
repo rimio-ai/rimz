@@ -1,6 +1,3 @@
-//! Lifetime effort folded across every session-spend transcript for one
-//! logical agent slot.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -117,7 +114,6 @@ struct MemoEntry {
     entries: Vec<CachedEntry>,
 }
 
-/// Fold every transcript file from every continuation of one durable seat.
 pub fn slot_effort(sessions: &[EffortSessionRef<'_>], prices: &PriceBook) -> SlotEffort {
     slot_effort_with_memo(sessions, prices, &mut EffortParseMemo::default())
 }
@@ -137,9 +133,6 @@ pub fn slot_effort_with_memo(
     slot_effort_breakdown_with_memo(sessions, prices, memo).total
 }
 
-/// Fold every transcript file from every continuation of one durable seat, resolving each
-/// session's home through an explicit login environment instead of ambient process state or
-/// machine accounts config.
 #[cfg(test)]
 pub(in crate::agents) fn slot_effort_breakdown_with_env(
     sessions: &[EffortSessionRef<'_>],
@@ -161,7 +154,6 @@ fn slot_effort_breakdown_with_memo(
         if find_definition(session.kind).is_none() {
             continue;
         }
-        // A session whose account is no longer declared has no home to read.
         login_envs
             .entry((session.kind, session.login.cloned().unwrap_or_default()))
             .or_insert_with(|| {
@@ -243,8 +235,6 @@ impl EffortParseMemo {
 fn fold_tagged_entries<'a>(
     entries: impl IntoIterator<Item = (&'a CachedEntry, Option<String>)>,
 ) -> SlotEffortBreakdown {
-    // Per-file session selection is already counted; this pass deduplicates
-    // parent-to-child replays across all of the seat's transcript files.
     let mut deduped = SidechainDedup::default();
     for (entry, subagent) in entries {
         deduped.insert(entry, subagent);

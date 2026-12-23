@@ -1,7 +1,3 @@
-//! Fleet spending engine: shared `SPENDING_TTL`-gated transcript-history
-//! walk feeding the enrichment spine's global `value_tally`, per-workspace
-//! `workspace_value_tally`, and per-provider dashboard folds.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +18,6 @@ use super::{
 const SPENDING_WAIT_STEP: Duration = Duration::from_millis(20);
 const SPENDING_WAIT_STEPS: u32 = 15;
 
-/// Rebuild saved spend days directly under this namespace's producer lock.
 pub fn rebuild_spending_history(
     runtime: &RuntimePaths,
     headline: &HeadlineSpec,
@@ -60,30 +55,6 @@ pub fn rebuild_spending_history(
     rebuild.report
 }
 
-/// Walk every provider's transcript history into a fleet-wide and per-provider
-/// [`Spending`](crate::agents::spending::Spending), publishing the stamped
-/// result to the persistent shared `provider-spending.json` — the cache consumer
-/// tabs read instead of walking, and the producer's own global gate: a walk
-/// from today in its published history zone and younger than
-/// [`SPENDING_TTL`](crate::agents::spending::SPENDING_TTL) serves
-/// the published provider totals without a global transcript walk or price-book
-/// load.
-///
-/// The stale walk is single-flighted across every workspace for this user. The
-/// elected producer reads the persistent shared `spending.json` cache, refreshes
-/// only files whose mtime changed, writes it back if anything was updated, and
-/// loads the shared price book (a TTL-gated remote refresh) so Codex's token
-/// counts become dollars. When only this room's workspace tally is missing or
-/// stale, the producer joins the same spending-lock election and derives a
-/// scope-only tally from the shared `spending.json` entry cache, publishing only
-/// when it wins. A timeout fallback grace-serves the last published provider
-/// totals while they are bounded-stale, then computes a seeded local result for
-/// its own frame and leaves the shared files to the elected producer.
-///
-/// Every registered adapter is discovered fleet-wide
-/// ([`spending_sources`](crate::agents::AgentDefinition::spending_sources)) so each
-/// counts on the same footing, and the dashboard panel and fleet store read
-/// one provider's spend the same way regardless of which project it ran in.
 pub(super) fn serve_request(
     walker: &mut SpendingWalker,
     runtime: &RuntimePaths,
@@ -94,10 +65,6 @@ pub(super) fn serve_request(
     compute_fleet_spending(walker, &context, false, progress)
 }
 
-/// The one-shot answer with no owner: the current-version provider
-/// publication at any age, as held stats uses on a refresh error, with the request's
-/// matching workspace sidecar, the sole surviving sidecar, or an empty tally.
-/// `None` means nothing usable was ever published and the caller must walk.
 pub(super) fn current_publication(
     runtime: &RuntimePaths,
     request: &SpendingServiceRequest,
@@ -123,9 +90,6 @@ pub(super) fn serve_direct(
     serve_one_shot(runtime, request, &mut |_| {})
 }
 
-/// The sole current-version sidecar after a scope miss; twin of
-/// `sidebar::refresh::sole_published_workspace_cache`. The producer prunes old
-/// sidecars, so exactly one survivor is the room's last publication.
 fn sole_published_workspace_cache(runtime: &RuntimePaths) -> Option<WorkspaceSpendingCache> {
     let mut published = runtime.workspace_spending_files().into_iter();
     let candidate = published.next()?;
@@ -136,9 +100,6 @@ fn sole_published_workspace_cache(runtime: &RuntimePaths) -> Option<WorkspaceSpe
     cache.is_current_version().then_some(cache)
 }
 
-/// Run one account-global spending refresh directly in this process. The CLI
-/// uses this path to retain per-file progress without traversing the framed
-/// warm-owner transport.
 #[doc(hidden)]
 pub fn refresh_global_spending_direct(
     runtime: &RuntimePaths,
@@ -158,9 +119,6 @@ fn serve_one_shot(
     compute_fleet_spending(&mut SpendingWalker::new(), &context, true, progress)
 }
 
-/// Serve a fully fresh durable result without waiting for the warm walker. The
-/// service calls this before its try-lock so concurrent workspace requests do
-/// not queue behind an unrelated cold walk.
 pub(super) fn fresh_publication(
     runtime: &RuntimePaths,
     request: &SpendingServiceRequest,
@@ -367,8 +325,6 @@ fn walk_fleet_spending_files(
         total_files: files.len(),
     });
     if files.is_empty() && !walker.spending_discovery_is_authoritative() {
-        // A non-authoritative empty scan retains prior publications; an
-        // authoritative empty index publishes recorded days without live rows.
         let published = read_provider_spending_cache(&runtime.shared_provider_spending_path());
         if !published.spending.total.is_zero() {
             walker.clear_published_discovery();
@@ -384,10 +340,6 @@ fn walk_fleet_spending_files(
 
     let stamp_before = files.is_empty().then(unix_now_ms);
     let cache_path = runtime.shared_spending_cursor_path();
-    // The price book exists only to price the walk, so its load (and TTL-gated
-    // remote refresh, including the unknown-model chase) rides the stale arm
-    // with it. A local fallback reads the shared pricing cache without writing;
-    // only the producer refreshes it while holding the spending lock.
     let prices = if files.is_empty() {
         Default::default()
     } else if publish {
@@ -426,8 +378,6 @@ fn walk_fleet_spending_files(
     let refreshed_at_ms = stamp_before.unwrap_or_else(unix_now_ms);
     let caches = context.caches(result, refreshed_at_ms);
     if publish {
-        // Stamp the empty result too: an agentless machine must not re-run
-        // the (empty) discovery readdirs every tick.
         if context.publish(&caches) {
             walker.remember_published_discovery(refreshed_at_ms, files);
         } else {
@@ -509,10 +459,6 @@ impl WalkObserver for PublishingWalkObserver<'_> {
     }
 }
 
-/// Whether publishing `partial` would lower any published fleet, provider, or
-/// login figure. `year` is the widest window, so a row the partial has not
-/// reached yet lowers it. Only a finished walk may lower a published figure: a
-/// fresh walker resumes from a cursor file that can trail the publication.
 fn lowers_published_year(published: &Spending, partial: &Spending) -> bool {
     fn lowers<K: Ord>(
         published: &BTreeMap<K, SpendTally>,
