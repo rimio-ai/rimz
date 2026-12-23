@@ -57,14 +57,15 @@ use jiff::Timestamp;
 
 use self::app_server::{AppServerObservation, CodexAppServer};
 use self::app_server::{app_server_due, merge_app_server_context};
+use self::local_sessions::find_session_transcript;
 use self::payloads::CodexHook;
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::{CodexRolloutHeader, parse_messages, read_rollout_header};
 use self::transcript::{
     CodexReading, RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_identity,
-    find_session_transcript, infer_turn_death_from_spent_window, payload_reasoning_effort,
-    refine_turn_death_from_frame, refresh_transcript_context, scan_transcript_tail,
-    session_lineage, turn_death_needs_pane_confirmation,
+    infer_turn_death_from_spent_window, payload_reasoning_effort, refine_turn_death_from_frame,
+    refresh_transcript_context, scan_transcript_tail, session_lineage,
+    turn_death_needs_pane_confirmation,
 };
 use super::AskKind;
 use super::context::AgentContext;
