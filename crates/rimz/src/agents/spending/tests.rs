@@ -569,12 +569,8 @@ fn session_entries_dedup_exact_keys_and_sidechain_replays_in_file_order() {
     );
 }
 
-/// A file that cannot be read makes no progress: the resume offset holds and no
-/// entries appear. An adapter that also carries cross-line state keeps it, so
-/// the next pass resumes its fold instead of restarting it from a default at an
-/// offset already past the lines that produced it.
 #[test]
-fn an_unreadable_transcript_makes_no_progress() {
+fn an_unreadable_transcript_keeps_resume_offset_and_cross_line_state() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("gone.jsonl");
     let resume = SpendCursor::with_state(512, &serde_json::json!({"cwd": "/work"}));
@@ -592,14 +588,13 @@ fn an_unreadable_transcript_makes_no_progress() {
         );
     }
 
-    // Grok folds no cross-line state, so an absent state is its to report; the
-    // rest must carry it forward.
-    for kind in ["claude", "codex", "pi", "copilot", "kimi"] {
+    let adapters_with_cross_line_state = ["claude", "codex", "pi", "copilot", "kimi"];
+    for kind in adapters_with_cross_line_state {
         let adapter = crate::agents::definition_by_kind(kind).unwrap();
         let parsed = adapter.parse_spend(&missing, Some(&resume), &PriceBook::default());
         assert!(
             parsed.cursor.state().is_some(),
-            "{kind} dropped its resume state on an unreadable file"
+            "{kind} dropped its cross-line resume state on an unreadable file"
         );
     }
 }

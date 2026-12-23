@@ -1,6 +1,3 @@
-//! Cache refresh, parse scheduling, chunk deduplication, and unknown-model healing for spending
-//! walks.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{
@@ -64,8 +61,6 @@ pub(crate) fn refresh_spending_cache(
     stats: &mut WalkStats,
     callbacks: &mut RefreshCallbacks<'_>,
 ) {
-    // First pass: refresh stale cache entries — pure hit, suffix parse, or
-    // cold parse, decided from one stat per file.
     let total_files = files.len();
     let mut finished_files = 0;
     let mut jobs = Vec::new();
@@ -429,9 +424,6 @@ pub(crate) enum SplitPrice {
     NotPriceable,
 }
 
-/// Resolve one model/split pair without imposing a consumer's missing-price
-/// policy. Historical spending keeps unpriced tokens at zero dollars, while
-/// exact display figures hide until the same lookup resolves.
 pub(in crate::agents) fn lookup_split_price(
     prices: &PriceBook,
     model: &str,
@@ -445,9 +437,6 @@ pub(in crate::agents) fn lookup_split_price(
     })
 }
 
-/// Record a priceable model lookup miss at `ts_secs`, keeping the youngest
-/// timestamp so the chase stops once every occurrence ages out of the widest
-/// spend window.
 pub(crate) fn record_unknown_model(
     unknowns: &mut BTreeMap<String, u64>,
     model: &str,
@@ -463,15 +452,6 @@ pub(crate) fn record_unknown_model(
         .or_insert(ts_secs);
 }
 
-/// Price one token split for `model`, folding the unknown-model policy every
-/// adapter shares.
-///
-/// An unpriced but plausible model name records into `unknowns` and costs zero,
-/// so the entry still carries its token counts while the unknown-model chase
-/// refreshes pricing for the next producer pass. `None` says `model` is not a
-/// model name at all (empty, or a `<…>` placeholder), leaving the caller its
-/// own policy: `?` to drop the entry, `.unwrap_or(0.0)` to keep its tokens at
-/// zero cost.
 pub(in crate::agents) fn price_split(
     prices: &PriceBook,
     model: &str,
@@ -489,8 +469,6 @@ pub(in crate::agents) fn price_split(
     }
 }
 
-/// Unknown models recorded by files still discovered in this spending pass.
-/// Deleted or moved transcripts do not keep a never-resolving name alive.
 pub fn recorded_unknown_models(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
@@ -849,6 +827,34 @@ mod tests {
                 (4, 30, Some("shared"), Some("req-1"), None),
                 (5, 2, None, None, None),
             ]
+        );
+    }
+
+    #[test]
+    fn recorded_unknown_models_ignores_undiscovered_cached_files() {
+        let now = 1_750_000_000;
+        let present_path = PathBuf::from("/tmp/present.jsonl");
+        let absent_path = PathBuf::from("/tmp/absent.jsonl");
+        let mut cache = SpendingDiskCache::default();
+        for (path, model) in [
+            (&present_path, "present-unknown"),
+            (&absent_path, "absent-unknown"),
+        ] {
+            let mut cached_entry = cached(stat(100, 0, 10));
+            cached_entry.unknown_models.insert(model.to_owned(), now);
+            cache
+                .files
+                .insert(path.to_string_lossy().into_owned(), cached_entry);
+        }
+        let discovered = [SpendingFile {
+            adapter: crate::agents::registry::BUILTINS[0],
+            login: LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
+            path: present_path,
+        }];
+        assert_eq!(
+            recorded_unknown_models(&discovered, &cache, now),
+            BTreeSet::from(["present-unknown".to_owned()]),
+            "deleted or moved transcripts must not keep unknown models chasing"
         );
     }
 }

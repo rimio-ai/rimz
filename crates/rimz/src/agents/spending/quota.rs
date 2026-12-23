@@ -1,11 +1,3 @@
-//! Durable, account-shared quota snapshot and redeem ledger.
-//!
-//! Records live under `accounts/.history/quota/<YYYY-MM-DD>.jsonl`, keyed by
-//! cross-home credential identity (`provider`, credential `home`, optional
-//! sub-provider `scope`) with no home-local login name. Appends are single
-//! data-synced JSONL lines without a lock; maintenance removes whole daily
-//! segments older than 366 days under the shared maintenance lock.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -23,18 +15,12 @@ use crate::utils::path::normalize_path_lexical;
 #[cfg(test)]
 mod tests;
 
-/// Schema version stamped on every quota ledger line.
 const VERSION: u32 = 1;
 
-/// Minimum elapsed time after the latest snapshot before an unchanged reading
-/// writes an hourly anchor.
 const ANCHOR_INTERVAL: SignedDuration = SignedDuration::from_hours(1);
 
-/// Tolerance for started-window reset drift; jitter within this bound does not
-/// trigger a new snapshot.
 const RESET_TOLERANCE: SignedDuration = SignedDuration::from_secs(60);
 
-/// Cross-home identity of one metered credential in the quota ledger.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct QuotaIdentity {
     pub provider: AgentKind,
@@ -43,7 +29,6 @@ pub struct QuotaIdentity {
     pub scope: Option<String>,
 }
 
-/// Resolve a login's credential home, matching `rimz accounts --json`'s `home`.
 pub fn credential_home(
     login: &ProviderLogin,
     ambient: &BTreeMap<String, String>,
@@ -54,11 +39,6 @@ pub fn credential_home(
         .or_else(|| login.home_dir(ambient))
 }
 
-/// Map a login and usage scope to its cross-home ledger identity.
-///
-/// The credential home is canonicalized with a lexical fallback when the
-/// directory is absent, then written relative to the canonical `accounts/`
-/// root when under it, else absolute.
 pub fn identity_for_login(
     login: &ProviderLogin,
     scope: &ProviderAccountScope,
@@ -114,7 +94,6 @@ fn canonicalize_or_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Effective weekly capacity stamped on a snapshot record (no expiry date).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaSnapshotCapacity {
     pub units: u32,
@@ -122,7 +101,6 @@ pub struct QuotaSnapshotCapacity {
     pub source: PlanCapacitySource,
 }
 
-/// One authoritative provider reading stored in the quota ledger.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaSnapshot {
     pub at: Timestamp,
@@ -135,7 +113,6 @@ pub struct QuotaSnapshot {
     pub windows: Vec<RateLimitWindow>,
 }
 
-/// Whether a redemption attempt was manual or automatic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemTrigger {
@@ -143,8 +120,6 @@ pub enum RedeemTrigger {
     Auto,
 }
 
-/// One post-reset unscoped window entry on a redeem record, matching the
-/// `AssistWindowReset` wire spelling.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaWindowReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,7 +128,6 @@ pub struct QuotaWindowReset {
     pub resets_at: Option<Timestamp>,
 }
 
-/// One reset-credit redemption attempt stored in the quota ledger.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaRedeem {
     pub at: Timestamp,
@@ -178,7 +152,6 @@ pub struct QuotaRedeem {
 }
 
 impl QuotaRedeem {
-    /// Cross-home identity of the redeemed login (redeems are always kind-wide).
     fn identity(&self) -> QuotaIdentity {
         QuotaIdentity {
             provider: self.provider.clone(),
@@ -187,13 +160,11 @@ impl QuotaRedeem {
         }
     }
 
-    /// Whether this redemption attempt reset one or more windows.
     fn reset_windows(&self) -> bool {
         self.outcome.as_deref() == Some("reset") || (self.outcome.is_none() && self.windows_reset)
     }
 }
 
-/// One line in `accounts/.history/quota/<YYYY-MM-DD>.jsonl`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaRecord {
     pub v: u32,
@@ -224,7 +195,6 @@ impl QuotaRecord {
     }
 }
 
-/// Kind of transition derived from consecutive quota ledger readings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaEventKind {
@@ -232,7 +202,6 @@ pub enum QuotaEventKind {
     Refill,
 }
 
-/// Attributed cause of a derived quota event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaEventCause {
@@ -241,7 +210,6 @@ pub enum QuotaEventCause {
     External,
 }
 
-/// One reset or refill derived from quota ledger snapshots and redeems.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaEvent {
     pub kind: QuotaEventKind,
@@ -258,8 +226,6 @@ pub struct QuotaEvent {
     pub percentage: Option<u8>,
 }
 
-/// Read all valid v1 quota ledger records whose `at` falls within `[since, until]`
-/// inclusive, ordered oldest first.
 pub fn read_records(
     paths: &SpendingHistoryPaths,
     since: Timestamp,
@@ -296,8 +262,6 @@ struct KnownReading {
     started: bool,
 }
 
-/// Derive quota reset and refill events from snapshots and redeems, ordered
-/// oldest first.
 pub fn derive_events(records: &[QuotaRecord]) -> Vec<QuotaEvent> {
     let mut by_id: BTreeMap<QuotaIdentity, (Vec<&QuotaSnapshot>, Vec<&QuotaRedeem>)> =
         BTreeMap::new();
@@ -464,7 +428,6 @@ fn derive_transition(
     })
 }
 
-/// Inputs for recording one authoritative window reading.
 pub struct SnapshotInput<'a> {
     pub identity: QuotaIdentity,
     pub account_id: Option<String>,
@@ -474,10 +437,6 @@ pub struct SnapshotInput<'a> {
     pub time_zone: &'a TimeZone,
 }
 
-/// Append one authoritative snapshot when the identity has no prior snapshot
-/// in today's or yesterday's UTC segment, the latest snapshot is at least an
-/// hour older, or the windows differ in any tracked field. Returns `Ok(true)`
-/// when a line was written.
 #[must_use = "durability barrier; check the result"]
 pub fn record_snapshot(
     paths: &SpendingHistoryPaths,
@@ -531,7 +490,6 @@ pub fn record_snapshot(
     Ok(true)
 }
 
-/// Append one reset-credit redemption attempt to the UTC day segment of `redeem.at`.
 #[must_use = "durability barrier; check the result"]
 pub fn record_redeem(paths: &SpendingHistoryPaths, redeem: QuotaRedeem) -> Result<(), AtomicErr> {
     let record = QuotaRecord {
@@ -541,7 +499,6 @@ pub fn record_redeem(paths: &SpendingHistoryPaths, redeem: QuotaRedeem) -> Resul
     append_record(paths, &record)
 }
 
-/// Whether `window`'s clock has begun at `clock` (neither lifted, unknown, nor ready).
 fn window_is_started(window: &RateLimitWindow, clock: Timestamp) -> bool {
     if window.lifted || window.used_percentage.is_none() {
         return false;
@@ -634,8 +591,6 @@ fn append_record(paths: &SpendingHistoryPaths, record: &QuotaRecord) -> Result<(
     super::segments::append(paths, &path, record)
 }
 
-/// Remove whole daily quota segments older than 366 days under the shared
-/// maintenance lock and a compatible format mark.
 pub(super) fn maintain(hold: &super::history::Maintenance, now_secs: u64) -> Result<(), AtomicErr> {
     let Some(cutoff) =
         super::closed_days::utc_day(now_secs.saturating_sub(super::session_effort::RETAIN_SECS))

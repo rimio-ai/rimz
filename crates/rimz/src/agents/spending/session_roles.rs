@@ -1,5 +1,3 @@
-//! Durable, account-shared session provenance for spending attribution.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -1,13 +1,3 @@
-//! Elected user-scoped service for the warm spending cursor.
-//!
-//! A long-lived sidebar cache refresher or held stats process may win the namespace-scoped lifetime
-//! lock and host the service and walker threads. Durable spending publications remain
-//! authoritative; this socket only coordinates access to one in-memory [`super::SpendingWalker`].
-//!
-//! The service thread admits connections and answers fresh publications; one lifetime walker thread
-//! fulfils stale requests. A claim held through the reply write rejects busy work immediately,
-//! independent of receiver readiness.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -35,9 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECTION_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 const WRITE_BUFFER_BYTES: usize = 64 * 1024;
-/// Persistent-cache and provider-discovery identity for one warm walker.
-/// Different state homes or source declarations never share a service even
-/// when they use the same runtime root.
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 struct SpendingServiceNamespace(String);
@@ -52,7 +40,6 @@ impl SpendingServiceNamespace {
                     .spending_sources(&env)
                     .into_iter()
                     .map(|source| source.fingerprint())
-                    // A login without history still changes the namespace.
                     .chain(std::iter::once(Vec::new()))
                     .map(move |source| (key.clone(), source))
             })
@@ -96,9 +83,6 @@ fn hash_namespace_part(hasher: &mut Sha256, value: &[u8]) {
     hasher.update(value);
 }
 
-/// Validated inputs for one account-global refresh and optional workspace
-/// publication. Output paths and scope hashes are deliberately absent: the
-/// owner derives both from the typed workspace id and normalized roots.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpendingServiceRequest {
     protocol_version: u32,
@@ -265,9 +249,6 @@ enum SpendingServiceFrame {
     Error(SpendingServiceFailure),
 }
 
-/// Serde's tagged-enum content layer does not preserve JSON's numeric-map-key
-/// coercion. Keep the durable cache shape untouched by carrying the final typed
-/// aggregate as one nested JSON string on this private wire.
 mod spending_caches_json {
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
@@ -331,9 +312,6 @@ pub enum SpendingServiceClientError {
 
 type Result<T> = std::result::Result<T, SpendingServiceClientError>;
 
-/// Whether this caller can own the warm walker. Without an owner, one-shot
-/// callers serve any current-version publication regardless of age, walking
-/// only when none exists and never taking the lifetime lock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpendingServiceStartup {
     HostEligible,
@@ -462,8 +440,6 @@ fn connect_or_start(
     );
     match crate::disk::single_flight::coordinate::<()>(&owner_lock, CONNECT_WAIT_STEP, 0, || None) {
         crate::disk::single_flight::Coordination::Produce(owner) => {
-            // The lifetime-lock winner alone may distinguish a stale socket
-            // from a live listener and unlink it.
             match std::fs::remove_file(&socket) {
                 Ok(()) => {
                     tracing::debug!(socket = %socket.display(), "removed stale spending service socket")
@@ -546,8 +522,6 @@ fn serve(
         if let Err(error) = admit_connection(stream, &runtime, &namespace, &sender, &busy) {
             tracing::debug!(error = %error, "spending service connection failed");
         }
-        // An owner without its walker gives up the socket and the lock, so the next client elects a
-        // working one.
         if walker.is_finished() {
             tracing::debug!("spending service walker exited; releasing ownership");
             return;
@@ -626,7 +600,6 @@ fn admit_connection(
                     request,
                     _claim: WalkerClaim(Arc::clone(busy)),
                 };
-                // One claimed job fits in the single slot, independent of receiver readiness.
                 let Err(error) = sender.send(admitted) else {
                     return Ok(());
                 };

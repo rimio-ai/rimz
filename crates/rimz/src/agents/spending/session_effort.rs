@@ -1,5 +1,3 @@
-//! Durable, account-shared active-time releases and conversation counts.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -99,15 +97,12 @@ pub(crate) fn record(paths: &RuntimePaths, record: &SessionEffortRecord) -> Resu
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date();
     let path = paths.shared_session_effort(date);
-    // Separate a torn prior tail without reading the segment on the hook path.
     let mut bytes = vec![b'\n'];
     serde_json::to_writer(&mut bytes, record)?;
     bytes.push(b'\n');
     super::history::append(&paths.spending_history, &path, &bytes)
 }
 
-/// Decode intact records, ignoring unknown fields and malformed lines.
-/// Missing or unreadable segments contribute no records.
 pub fn read_segment(path: &Path) -> Vec<SessionEffortRecord> {
     std::fs::read(path)
         .map(|bytes| segments::decode(&bytes))

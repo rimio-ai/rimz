@@ -1,10 +1,3 @@
-//! Machine-global user prompt ledger for spend-session boundaries.
-//!
-//! Lifecycle hooks append one record when a human prompt starts a turn. Spend
-//! aggregation reads the current and rotated files so only user input opens or
-//! bridges the five-hour session window; every priced entry inside that window
-//! still contributes to the tally.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,8 +15,6 @@ const MAX_BYTES: u64 = 1_048_576;
 pub struct UserInputRecord {
     pub at: Timestamp,
     pub kind: AgentKind,
-    /// The agent's worktree/project root at prompt time, normalized lexical
-    /// absolute — matched against [`super::SpendScope`] for the cockpit tally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<PathBuf>,
 }

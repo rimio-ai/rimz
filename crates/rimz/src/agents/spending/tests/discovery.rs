@@ -121,8 +121,6 @@ fn pool_bases_count_shared_history_once_and_a_standalone_home_apart() {
         ("claude@solo".to_owned(), solo_file),
     ];
     assert_eq!(walk(&[("CLAUDE_CONFIG_DIR", &native)]), expected);
-    // From a pane on an account, the export names that account's home and
-    // `default` is still the provider's own.
     std::fs::rename(&native, dir.path().join(".claude")).unwrap();
     std::fs::remove_file(work.join("projects")).unwrap();
     std::os::unix::fs::symlink(dir.path().join(".claude/projects"), work.join("projects")).unwrap();
@@ -137,7 +135,7 @@ fn pool_bases_count_shared_history_once_and_a_standalone_home_apart() {
         assert_eq!(
             walk(&[("HOME", dir.path()), ("CLAUDE_CONFIG_DIR", pane_home)]),
             expected,
-            "{}",
+            "pane on {} exports its own home while default stays the provider's own",
             pane_home.display()
         );
     }

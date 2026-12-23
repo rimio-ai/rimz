@@ -63,7 +63,6 @@ fn identity_relativizes_under_accounts_keeps_external_absolute_and_falls_back_le
         }
     );
 
-    // Absent directory under accounts/ still relativizes cleanly via lexical fallback.
     let absent_named = accounts_root.join("codex/./missing/../spare");
     let login_absent = ProviderLogin::named(
         AgentKind::new_unchecked("codex"),
@@ -78,10 +77,12 @@ fn identity_relativizes_under_accounts_keeps_external_absolute_and_falls_back_le
         &paths,
     )
     .unwrap();
-    assert_eq!(id.home, PathBuf::from("codex/spare"));
+    assert_eq!(
+        id.home,
+        PathBuf::from("codex/spare"),
+        "absent directory under accounts/ must relativize via lexical fallback"
+    );
 
-    // External home outside accounts/ stays absolute, and sub-provider scope formats as
-    // provider/variant.
     let external = dir.path().join("outside/pi-home");
     std::fs::create_dir_all(&external).unwrap();
     let login_external = ProviderLogin::named(
@@ -97,8 +98,16 @@ fn identity_relativizes_under_accounts_keeps_external_absolute_and_falls_back_le
         &paths,
     )
     .unwrap();
-    assert_eq!(id.home, std::fs::canonicalize(&external).unwrap());
-    assert_eq!(id.scope.as_deref(), Some("anthropic/oauth"));
+    assert_eq!(
+        id.home,
+        std::fs::canonicalize(&external).unwrap(),
+        "external home outside accounts/ must stay absolute"
+    );
+    assert_eq!(
+        id.scope.as_deref(),
+        Some("anthropic/oauth"),
+        "sub-provider scope must format as provider/variant"
+    );
 }
 
 #[test]
@@ -132,110 +141,126 @@ fn snapshot_writer_enforces_anchor_differences_order_and_torn_tail_recovery() {
         .unwrap()
     };
 
-    // First reading writes.
-    assert!(write(
-        t0,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(20), Some(reset), t0)],
-    ));
-    // Identical reading inside the hour (with newer observed_at, changed plan/account_id,
-    // and reset drift within 60 s) writes nothing.
+    assert!(
+        write(
+            t0,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(20), Some(reset), t0)],
+        ),
+        "first reading must write"
+    );
     let t1 = t0 + SignedDuration::from_mins(15);
-    assert!(!write(
-        t1,
-        Some("max_5x"),
-        Some("acct-2"),
-        vec![auth_window(
-            300,
-            Some(20),
-            Some(reset + SignedDuration::from_secs(60)),
+    assert!(
+        !write(
             t1,
-        )],
-    ));
-    // Older reading is skipped.
+            Some("max_5x"),
+            Some("acct-2"),
+            vec![auth_window(
+                300,
+                Some(20),
+                Some(reset + SignedDuration::from_secs(60)),
+                t1,
+            )],
+        ),
+        "identical reading inside the hour with plan/account_id change and <=60s reset drift must not write"
+    );
     let older = t0 - SignedDuration::from_mins(5);
-    assert!(!write(
-        older,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(99), Some(reset), older)],
-    ));
-    // Same reading an hour later writes an hourly anchor.
+    assert!(
+        !write(
+            older,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(99), Some(reset), older)],
+        ),
+        "older reading must be skipped"
+    );
     let t2 = t0 + SignedDuration::from_hours(1);
-    assert!(write(
-        t2,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(20), Some(reset), t2)],
-    ));
+    assert!(
+        write(
+            t2,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(20), Some(reset), t2)],
+        ),
+        "unchanged reading an hour later must write an hourly anchor"
+    );
 
-    // Each tracked difference writes:
-    // 1. used_percentage change
     let t3 = t2 + SignedDuration::from_mins(1);
-    assert!(write(
-        t3,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(21), Some(reset), t3)],
-    ));
-    // 2. started window reset drift > 60 s
+    assert!(
+        write(
+            t3,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(21), Some(reset), t3)],
+        ),
+        "used_percentage change must write"
+    );
     let t4 = t3 + SignedDuration::from_mins(1);
     let moved_reset = reset + SignedDuration::from_secs(61);
-    assert!(write(
-        t4,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(21), Some(moved_reset), t4)],
-    ));
-    // 3. amount used / limit
+    assert!(
+        write(
+            t4,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(21), Some(moved_reset), t4)],
+        ),
+        "started window reset drift > 60s must write"
+    );
     let t5 = t4 + SignedDuration::from_mins(1);
     let mut with_amount = auth_window(300, Some(21), Some(moved_reset), t5);
     with_amount.amount = Some(WindowAmount {
         used: 5,
         limit: 100,
     });
-    assert!(write(
-        t5,
-        Some("pro"),
-        Some("acct-1"),
-        vec![with_amount.clone()]
-    ));
+    assert!(
+        write(t5, Some("pro"), Some("acct-1"), vec![with_amount.clone()]),
+        "amount used change must write"
+    );
     let t5b = t5 + SignedDuration::from_mins(1);
     let mut changed_limit = auth_window(300, Some(21), Some(moved_reset), t5b);
     changed_limit.amount = Some(WindowAmount {
         used: 5,
         limit: 200,
     });
-    assert!(write(
-        t5b,
-        Some("pro"),
-        Some("acct-1"),
-        vec![changed_limit.clone()]
-    ));
-    // 4. lifted flag
+    assert!(
+        write(
+            t5b,
+            Some("pro"),
+            Some("acct-1"),
+            vec![changed_limit.clone()]
+        ),
+        "amount limit change must write"
+    );
     let t6 = t5b + SignedDuration::from_mins(1);
     let mut lifted = changed_limit;
     lifted.observed_at = Some(t6);
     lifted.lifted = true;
-    assert!(write(t6, Some("pro"), Some("acct-1"), vec![lifted.clone()]));
-    // 5. set of window keys
+    assert!(
+        write(t6, Some("pro"), Some("acct-1"), vec![lifted.clone()]),
+        "lifted flag change must write"
+    );
     let t7 = t6 + SignedDuration::from_mins(1);
     let mut scoped = auth_window(300, Some(10), Some(moved_reset), t7);
     scoped.scope = Some(RateLimitWindowScope {
         id: "sonnet".to_owned(),
         label: "Sonnet".to_owned(),
     });
-    assert!(write(t7, Some("pro"), Some("acct-1"), vec![lifted, scoped]));
-    // 6. started <-> not-started transition, and not-started sliding reset is no difference
+    assert!(
+        write(t7, Some("pro"), Some("acct-1"), vec![lifted, scoped]),
+        "window key set change must write"
+    );
     let t8 = t7 + SignedDuration::from_mins(1);
     let ready_reset_1 = t8 + SignedDuration::from_hours(5);
-    assert!(write(
-        t8,
-        Some("pro"),
-        Some("acct-1"),
-        vec![auth_window(300, Some(0), Some(ready_reset_1), t8)],
-    ));
+    assert!(
+        write(
+            t8,
+            Some("pro"),
+            Some("acct-1"),
+            vec![auth_window(300, Some(0), Some(ready_reset_1), t8)],
+        ),
+        "window key set shrinking must write"
+    );
     let t9 = t8 + SignedDuration::from_mins(10);
     let ready_reset_2 = t9 + SignedDuration::from_hours(5);
     assert!(
@@ -259,7 +284,6 @@ fn snapshot_writer_enforces_anchor_differences_order_and_torn_tail_recovery() {
         "not-started to started transition must trigger a snapshot even at 0% used"
     );
 
-    // Torn tail without newline is separated cleanly on the next append.
     let seg_path = paths.quota("2026-06-01".parse().unwrap());
     let mut raw = std::fs::read(&seg_path).unwrap();
     raw.extend_from_slice(b"{\"v\":1,\"kind\":\"snapshot\",\"broken\":");
@@ -272,8 +296,31 @@ fn snapshot_writer_enforces_anchor_differences_order_and_torn_tail_recovery() {
         vec![auth_window(300, Some(50), Some(started_reset), t11)],
     ));
     let decoded = read_segment_checked(&seg_path).unwrap();
-    assert_eq!(decoded.len(), 11);
+    assert_eq!(
+        decoded.len(),
+        11,
+        "append after torn tail without newline must stay decodable"
+    );
     assert_eq!(decoded.last().unwrap().at(), t11);
+}
+
+#[test]
+fn window_reset_keeps_the_assist_log_spelling() {
+    for (duration_mins, resets_at) in [(None, None), (Some(300), Some(ts("2026-06-01T10:00:00Z")))]
+    {
+        assert_eq!(
+            serde_json::to_value(QuotaWindowReset {
+                duration_mins,
+                resets_at,
+            })
+            .unwrap(),
+            serde_json::to_value(crate::harness::assist_log::AssistWindowReset {
+                duration_mins,
+                resets_at,
+            })
+            .unwrap()
+        );
+    }
 }
 
 #[test]
@@ -385,7 +432,6 @@ fn read_records_spans_days_filters_range_skips_corrupt_and_sorts_oldest_first() 
     let t3 = ts("2026-06-02T01:00:00Z");
     let t4 = ts("2026-06-03T05:00:00Z");
 
-    // Deliberately write out of order inside 2026-06-01 plus corrupt, unknown-key, and v2 lines.
     let seg1 = paths.quota("2026-06-01".parse().unwrap());
     std::fs::create_dir_all(seg1.parent().unwrap()).unwrap();
     let r2 = serde_json::to_string(&snapshot_record(
@@ -464,7 +510,11 @@ fn read_records_spans_days_filters_range_skips_corrupt_and_sorts_oldest_first() 
 
     let records = read_records(&paths, t1, t3).unwrap();
     let stamps: Vec<Timestamp> = records.iter().map(QuotaRecord::at).collect();
-    assert_eq!(stamps, vec![t1, t2, t3]);
+    assert_eq!(
+        stamps,
+        vec![t1, t2, t3],
+        "must sort out-of-order rows, keep unknown keys, and skip corrupt or v2 lines"
+    );
     assert!(read_records(&paths, t4, t1).unwrap().is_empty());
 }
 
@@ -477,7 +527,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
     };
     let t = |iso: &str| ts(iso);
 
-    // 1. Natural reset (reset passed before `at`, wide unpolled gap carried in after/at).
     let prev_at = t("2026-06-01T10:00:00Z");
     let prev_reset = t("2026-06-01T14:00:00Z");
     let curr_at = t("2026-06-02T09:00:00Z");
@@ -508,10 +557,10 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             request_id: None,
             early: false,
             percentage: None,
-        }]
+        }],
+        "natural reset must carry unpolled gap in after/at"
     );
 
-    // 2. Early external reset (reset still ahead at `at`, no redeem).
     let early_at = t("2026-06-01T12:00:00Z");
     let early_next = t("2026-06-01T17:00:00Z");
     let early = derive_events(&[
@@ -540,10 +589,10 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             request_id: None,
             early: true,
             percentage: None,
-        }]
+        }],
+        "reset while prior reset is still ahead with no redeem must be early external"
     );
 
-    // 3. Started -> ready transition is a reset (early when prior reset was ahead at `at`).
     let became_ready = derive_events(&[
         snapshot_record(
             &id,
@@ -558,12 +607,15 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             vec![auth_window(300, Some(0), None, early_at)],
         ),
     ]);
-    assert_eq!(became_ready.len(), 1);
+    assert_eq!(
+        became_ready.len(),
+        1,
+        "started -> ready transition must emit a reset"
+    );
     assert_eq!(became_ready[0].kind, QuotaEventKind::Reset);
     assert!(became_ready[0].early);
     assert_eq!(became_ready[0].cause, QuotaEventCause::External);
 
-    // 4. Redeem-bracketed reset with request_id (and does not also emit unbracketed fallback).
     let redeem_at = t("2026-06-01T11:30:00Z");
     let bracketed = derive_events(&[
         snapshot_record(
@@ -612,11 +664,10 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             request_id: Some("req-1".to_owned()),
             early: true,
             percentage: None,
-        }]
+        }],
+        "redeem-bracketed reset must carry request_id and suppress unbracketed fallback"
     );
 
-    // 5. Refill at exactly 2 points (and Claude keeps-schedule redeem-bracketed refill) vs 1 point
-    //    drop (none).
     let week_reset = t("2026-06-05T10:00:00Z");
     let t_a = t("2026-06-01T10:00:00Z");
     let t_b = t("2026-06-01T11:00:00Z");
@@ -629,7 +680,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             Some("a1"),
             vec![auth_window(10_080, Some(50), Some(week_reset), t_a)],
         ),
-        // 1-point drop: no event
         snapshot_record(
             &id,
             t_b,
@@ -641,7 +691,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
                 t_b,
             )],
         ),
-        // 2-point drop within 60s reset tolerance: external refill of 2
         snapshot_record(
             &id,
             t_c,
@@ -653,7 +702,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
                 t_c,
             )],
         ),
-        // Redeem-bracketed keeps-schedule refill of 47
         redeem_record(
             &id,
             t("2026-06-01T12:30:00Z"),
@@ -694,10 +742,10 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
                 early: false,
                 percentage: Some(47),
             },
-        ]
+        ],
+        "1-point drop emits no refill; 2-point drop within 60s tolerance emits external refill; keeps-schedule redeem emits refill"
     );
 
-    // 6. No event from an unstarted prior.
     let unstarted = derive_events(&[
         snapshot_record(
             &id,
@@ -738,7 +786,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         "unstarted prior must not emit events: {unstarted:?}"
     );
 
-    // 7. Carried reading across unknown, absent, and lifted snapshots.
     let mut lifted_win = auth_window(300, Some(0), Some(prev_reset), t_b);
     lifted_win.lifted = true;
     let carried = derive_events(&[
@@ -763,12 +810,15 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             vec![auth_window(300, Some(5), Some(next_reset), curr_at)],
         ),
     ]);
-    assert_eq!(carried.len(), 1);
+    assert_eq!(
+        carried.len(),
+        1,
+        "prior reading must carry across unknown, absent, and lifted snapshots"
+    );
     assert_eq!(carried[0].after, prev_at);
     assert_eq!(carried[0].at, curr_at);
     assert_eq!(carried[0].cause, QuotaEventCause::Natural);
 
-    // 8. Break across a change between two known account_ids (and no break when one side is None).
     let broken = derive_events(&[
         snapshot_record(
             &id,
@@ -801,10 +851,12 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             vec![auth_window(300, Some(5), Some(early_next), early_at)],
         ),
     ]);
-    assert_eq!(one_unknown_id.len(), 1);
+    assert_eq!(
+        one_unknown_id.len(),
+        1,
+        "missing account_id on one side must not break derivation"
+    );
 
-    // An account_id change on a skipped (unknown) snapshot still breaks derivation
-    // even when the following known reading omits account_id.
     let refill_at = t("2026-06-01T11:00:00Z");
     let hidden_switch = derive_events(&[
         snapshot_record(
@@ -836,8 +888,6 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         "account_id change behind a skipped snapshot must break derivation: {hidden_switch:?}"
     );
 
-    // Duplicate same-duration unscoped windows pick last-wins (matching windows_differ and
-    // window_of_span).
     let twin_prev = vec![auth_window(300, Some(80), Some(prev_reset), prev_at)];
     let twin_curr = vec![
         auth_window(300, Some(90), Some(prev_reset), refill_at),
@@ -860,11 +910,10 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
             request_id: None,
             early: false,
             percentage: Some(70),
-        }]
+        }],
+        "duplicate same-duration unscoped windows must pick last-wins"
     );
 
-    // 9. Unbracketed redeem that reset windows emits one reset per window_resets entry; non-reset
-    //    emits none.
     let unbracketed = derive_events(&[
         redeem_record(
             &id,
@@ -920,7 +969,8 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
                 early: false,
                 percentage: None,
             },
-        ]
+        ],
+        "unbracketed reset redeem must emit one reset per window_resets entry and non-reset must emit none"
     );
 }
 

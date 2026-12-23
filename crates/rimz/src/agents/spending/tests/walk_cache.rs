@@ -429,8 +429,10 @@ fn file_change_cache_paths_parse_suffix_or_reparse_cold() {
         &PriceBook::default(),
         NOW_SECS,
     );
-    // Only a nanosecond-aware stat gate re-parses; the merge keeps msg-r and adds msg-s.
-    assert!((rewritten.total.headline.usd - 4.0).abs() < 1e-9);
+    assert!(
+        (rewritten.total.headline.usd - 4.0).abs() < 1e-9,
+        "nanosecond-aware stat gate must re-parse and merge msg-r with msg-s"
+    );
 }
 
 #[test]
@@ -1185,20 +1187,26 @@ fn grok_mid_rewrite_malformed_usage_preserves_cached_spend() {
     let initial = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
     assert!((initial.total.headline.usd - 0.5).abs() < 1e-12);
 
-    // Shorter truncated rewrite must preserve cached $0.50 rather than wiping it.
     std::fs::write(&usage, r#"{"sessionId":"s1","turns":[{"#).unwrap();
     let truncated = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
-    assert!((truncated.total.headline.usd - 0.5).abs() < 1e-12);
+    assert!(
+        (truncated.total.headline.usd - 0.5).abs() < 1e-12,
+        "shorter truncated rewrite must preserve cached $0.50"
+    );
 
-    // Shorter whitespace rewrite also preserves cached $0.50.
     std::fs::write(&usage, " \n").unwrap();
     let whitespace = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
-    assert!((whitespace.total.headline.usd - 0.5).abs() < 1e-12);
+    assert!(
+        (whitespace.total.headline.usd - 0.5).abs() < 1e-12,
+        "shorter whitespace rewrite must preserve cached $0.50"
+    );
 
-    // Valid shorter rewrite replaces cleanly with $0.20.
     std::fs::write(&usage, one_turn.to_string()).unwrap();
     let replaced = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
-    assert!((replaced.total.headline.usd - 0.2).abs() < 1e-12);
+    assert!(
+        (replaced.total.headline.usd - 0.2).abs() < 1e-12,
+        "valid shorter rewrite must replace cleanly with $0.20"
+    );
 }
 
 #[test]

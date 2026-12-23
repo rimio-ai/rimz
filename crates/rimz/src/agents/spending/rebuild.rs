@@ -1,5 +1,3 @@
-//! Requested and pending spend-history rebuild outcomes.
-
 use std::path::PathBuf;
 
 use jiff::civil::Date;
@@ -12,14 +10,12 @@ use crate::ids::LoginKey;
 
 use super::history::{self, HistoryErr, Maintenance};
 
-/// Saved days selected by a history rebuild.
 #[derive(Clone, Copy, Debug)]
 pub enum RebuildScope {
     Pending,
     All,
 }
 
-/// One appended replacement account-day.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RebuiltDay {
     pub login: LoginKey,
@@ -29,14 +25,12 @@ pub struct RebuiltDay {
     pub after_usd: f64,
 }
 
-/// An account-day retained without replacement.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KeptDay {
     pub login: LoginKey,
     pub day: Date,
 }
 
-/// Effects of one rebuild, across every discovered history account.
 #[derive(Clone, Debug, Default)]
 pub struct RebuildReport {
     pub days: Vec<Date>,
@@ -47,7 +41,6 @@ pub struct RebuildReport {
     pub deferred_days: Vec<KeptDay>,
 }
 
-/// Why a requested rebuild could not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum RebuildErr {
     #[error("transcript discovery was incomplete; saved spend history was not rebuilt")]

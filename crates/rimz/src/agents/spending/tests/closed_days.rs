@@ -616,9 +616,11 @@ fn codex_helpers_leave_no_spend_or_model_rows_after_a_cold_or_old_cache_walk() {
             let cache_path = a.runtime.shared_spending_cursor_path();
             let mut cache = read_spending_cache(&cache_path);
             cache.version = SPENDING_CACHE_VERSION - 1;
-            // The cache writer refuses an in-place version downgrade.
             std::fs::remove_file(&cache_path).unwrap();
-            assert!(write_spending_cache(&cache_path, &cache));
+            assert!(
+                write_spending_cache(&cache_path, &cache),
+                "removing the newer cache lets the downgraded version write (writer refuses in-place downgrade)"
+            );
         }
         let result = a.walk(seconds("2026-06-30T15:01:00Z"), true);
         assert_eq!(

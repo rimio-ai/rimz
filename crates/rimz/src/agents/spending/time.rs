@@ -1,5 +1,3 @@
-//! UTC timestamp and civil-date helpers shared by spending parsers and rollups.
-
 pub(in crate::agents) fn iso_to_unix_ms(ts: &str) -> Option<u64> {
     let timestamp: jiff::Timestamp = ts.parse().ok()?;
     u64::try_from(timestamp.as_millisecond()).ok()
@@ -9,17 +7,10 @@ pub fn unix_secs_now() -> u64 {
     crate::utils::time::unix_now_ms() / 1_000
 }
 
-/// Format a Unix timestamp in seconds as a UTC date: `"YYYY-MM-DD"`.
 pub fn utc_date(secs: u64) -> String {
     civil_date_from_epoch_days((secs / 86_400) as i64)
 }
 
-/// Parse an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS…`, e.g. a JSONL
-/// `timestamp`) to Unix seconds. Reads fixed offsets; the time-of-day is optional
-/// (a bare `YYYY-MM-DD` parses to midnight). An explicit `±HH:MM` UTC offset is
-/// applied (`UTC = local − offset`); a `Z` or absent zone is treated as UTC.
-/// Returns `None` when the date prefix is malformed — the same guard the parsers
-/// applied to the old date slice.
 pub(crate) fn iso_to_unix_secs(ts: &str) -> Option<u64> {
     let bytes = ts.as_bytes();
     if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
@@ -36,10 +27,6 @@ pub(crate) fn iso_to_unix_secs(ts: &str) -> Option<u64> {
     u64::try_from(secs).ok()
 }
 
-/// Seconds to subtract from a civil timestamp to reach UTC, read from a trailing
-/// `±HH:MM` / `±HHMM` designator. `Z`, `z`, or no zone yields `0`. Scans past the
-/// date/time and any fractional seconds for the first sign, so the `-` in the
-/// date never matches.
 fn timezone_offset_secs(bytes: &[u8]) -> i64 {
     let Some(pos) = bytes
         .iter()
@@ -52,7 +39,7 @@ fn timezone_offset_secs(bytes: &[u8]) -> i64 {
     let sign = match bytes[idx] {
         b'-' => -1,
         b'+' => 1,
-        _ => return 0, // Z / z
+        _ => return 0,
     };
     let two = |start: usize| -> i64 {
         match (bytes.get(start), bytes.get(start + 1)) {
@@ -135,23 +122,53 @@ mod tests {
     #[test]
     fn applies_explicit_timezone_offsets_and_defaults_to_utc() {
         let utc = iso_to_unix_secs("2026-01-01T10:00:00.000Z").unwrap();
-        // `+02:00` is two hours ahead of UTC, so the same wall clock is earlier
-        // in UTC by two hours.
-        assert_eq!(iso_to_unix_secs("2026-01-01T12:00:00+02:00").unwrap(), utc);
-        // `-05:00` is five hours behind UTC.
-        assert_eq!(iso_to_unix_secs("2026-01-01T05:00:00-05:00").unwrap(), utc);
-        // Compact offset without a colon.
-        assert_eq!(iso_to_unix_secs("2026-01-01T12:00:00+0200").unwrap(), utc);
-        // Fractional seconds ahead of the offset.
+        assert_eq!(
+            iso_to_unix_secs("2026-01-01T12:00:00+02:00").unwrap(),
+            utc,
+            "+02:00 is two hours ahead of UTC"
+        );
+        assert_eq!(
+            iso_to_unix_secs("2026-01-01T05:00:00-05:00").unwrap(),
+            utc,
+            "-05:00 is five hours behind UTC"
+        );
+        assert_eq!(
+            iso_to_unix_secs("2026-01-01T12:00:00+0200").unwrap(),
+            utc,
+            "compact offset without a colon"
+        );
         assert_eq!(
             iso_to_unix_secs("2026-01-01T12:00:00.500+02:00").unwrap(),
-            utc
+            utc,
+            "fractional seconds ahead of the offset"
         );
-        // A `Z`, a missing zone, and a bare date all read as UTC.
-        assert_eq!(iso_to_unix_secs("2026-01-01T10:00:00").unwrap(), utc);
+        assert_eq!(
+            iso_to_unix_secs("2026-01-01T10:00:00").unwrap(),
+            utc,
+            "missing zone defaults to UTC"
+        );
         assert_eq!(
             iso_to_unix_secs("2026-01-01T00:00:00Z").unwrap(),
-            iso_to_unix_secs("2026-01-01").unwrap()
+            iso_to_unix_secs("2026-01-01").unwrap(),
+            "bare date defaults to UTC midnight"
         );
+    }
+
+    #[test]
+    fn iso_to_unix_secs_rejects_malformed_date_prefixes() {
+        for malformed in [
+            "2026/01/01T10:00:00Z",
+            "2026-01/01T10:00:00Z",
+            "2026-01",
+            "abcd-01-01T10:00:00Z",
+            "2026-xx-01T10:00:00Z",
+            "2026-01-xxT10:00:00Z",
+        ] {
+            assert_eq!(
+                iso_to_unix_secs(malformed),
+                None,
+                "malformed date prefix must return None: {malformed}"
+            );
+        }
     }
 }
