@@ -382,7 +382,6 @@ fn rc_settings_from_reads_flags_conflicts_and_ignores_empties() {
     assert!(parsed.disable_remote_control);
     assert!(parsed.remote_control_at_startup);
 
-    // An apiKeyHelper or an env auth token (either key) is an auth conflict.
     assert!(settings(json!({ "apiKeyHelper": "op read key" })).api_key_helper);
     assert!(settings(json!({ "env": { "ANTHROPIC_API_KEY": "sk-ant" } })).env_auth_conflict);
     assert!(settings(json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "token" } })).env_auth_conflict);
@@ -397,7 +396,6 @@ fn rc_settings_from_reads_flags_conflicts_and_ignores_empties() {
             .env_endpoint_conflict
     );
 
-    // Falsey, empty, and empty-env values read as the default (nothing set).
     assert_eq!(
         settings(json!({
             "disableRemoteControl": false,
@@ -589,8 +587,6 @@ fn host_argv_preserves_login_and_host_identity() {
 
 #[test]
 fn an_unrecorded_dialog_blocks_before_any_version_or_auth_gate() {
-    // An unanswered prompt holds the pane open, so it outranks every gate
-    // that only degrades the host.
     let blocked = readiness_from(
         None,
         settings_path(),
@@ -632,8 +628,6 @@ fn an_explicit_refusal_is_reported_rather_than_overridden() {
 
 #[test]
 fn an_unreadable_global_config_leaves_the_host_launchable() {
-    // Claude owns that file and may still recover it; refusing the room
-    // over a file RimZ cannot parse would be worse than letting it try.
     assert!(
         readiness_from(
             v(215),
