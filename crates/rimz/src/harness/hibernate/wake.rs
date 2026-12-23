@@ -752,7 +752,7 @@ pub fn record_hold_wake(
     if decided {
         clear_pane_closing(paths, &entry.pane_id);
     }
-    if decided || recorded.is_some() {
+    if recorded.is_some() {
         let _ = crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id);
     }
     if pending.is_some() {
@@ -774,6 +774,22 @@ pub fn record_hold_wake(
             error: entry.wake_error.as_deref(),
         },
     );
+}
+
+pub fn take_over_rest(
+    paths: &crate::StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    pane: &PaneId,
+) {
+    let _guard = own_rest_lock(paths);
+    let replaced = crate::store::hibernate::read(paths)
+        .into_iter()
+        .find(|entry| entry.kind == *kind && entry.agent_id == *agent_id && entry.pane_id != *pane);
+    if let Some(replaced) = replaced {
+        mark_pane_closing(paths, &replaced.pane_id);
+        let _ = crate::store::hibernate::withdraw(paths, kind, agent_id);
+    }
 }
 
 fn record_wake(

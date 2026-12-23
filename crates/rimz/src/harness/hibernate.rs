@@ -28,8 +28,8 @@ pub(crate) use wake::ensure_loaded_pane;
 pub(super) use wake::reconcile_keeping_hibernating_at;
 pub use wake::{
     ClosingWithdrawal, PaneWithdrawal, ReconcileReport, WakeCause, Woken, reconcile_at,
-    record_hold_wake, record_rest, wake_pane, wake_pane_at, wake_request, withdraw_dead_entries_at,
-    withdraw_pane_for_close,
+    record_hold_wake, record_rest, take_over_rest, wake_pane, wake_pane_at, wake_request,
+    withdraw_dead_entries_at, withdraw_pane_for_close,
 };
 
 #[cfg(all(test, target_os = "linux"))]

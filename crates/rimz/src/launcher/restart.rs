@@ -19,6 +19,7 @@ use crate::{ResolvedWorkspace, Store};
 use super::swap;
 
 const OLD_HOLD_WAKES_WITHIN: Duration = Duration::from_secs(3);
+const UNPROVED_START_SETTLES: Duration = Duration::from_secs(1);
 const AWAIT_POLL: Duration = Duration::from_millis(50);
 
 pub struct Restart<'a> {
@@ -177,8 +178,8 @@ impl Restart<'_> {
             .store
             .audit_rows()?
             .iter()
-            .find(|row| row.launch_key() == self.agent.launch_key() && row.epoch == epoch)
-            .and_then(|row| row.pane.as_ref())
+            .filter(|row| row.launch_key() == self.agent.launch_key() && row.epoch >= epoch)
+            .find_map(|row| row.pane.as_ref())
             .map(|pane| pane.pane_id.clone())
             .context("the replacement pane is not recorded")?;
         settle_peer(self.store, self.agent, report);
@@ -199,7 +200,7 @@ impl Restart<'_> {
         let started = Instant::now();
         let mut resting: Option<Instant> = None;
         let mut waking: Option<Instant> = None;
-        let mut nudged = false;
+        let mut unproved: Option<Instant> = None;
         let mut given_again = false;
         let mut give_again = || -> Result<bool> {
             Ok(!std::mem::replace(&mut given_again, true)
@@ -212,6 +213,7 @@ impl Restart<'_> {
                 .find(|entry| entry.pane_id == *pane && entry.kind == *kind);
             if let Some(entry) = entry {
                 waking = None;
+                unproved = Some(Instant::now());
                 let ours = entry
                     .restart
                     .as_ref()
@@ -231,8 +233,8 @@ impl Restart<'_> {
                     }
                     (Stage::Hibernating, Some(_)) => {
                         let since = *resting.get_or_insert_with(Instant::now);
-                        if !nudged && since.elapsed() >= OLD_HOLD_WAKES_WITHIN {
-                            nudged = true;
+                        if since.elapsed() >= OLD_HOLD_WAKES_WITHIN {
+                            resting = None;
                             let _ = wake_pane(self.store, pane, WakeCause::Restart)?;
                         }
                     }
@@ -250,6 +252,7 @@ impl Restart<'_> {
             }
             let since = *waking.get_or_insert_with(Instant::now);
             if let Some(pending) = pending {
+                unproved = pending.stamped_at.is_none().then(Instant::now);
                 if pending.wrapper_pid.is_some_and(|pid| {
                     crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
                         == crate::proc::ProcessLiveness::Dead
@@ -288,7 +291,9 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     );
                 }
-                return Ok(Some(RestartOutcome::Started));
+                if unproved.is_none_or(|at| at.elapsed() >= UNPROVED_START_SETTLES) {
+                    return Ok(Some(RestartOutcome::Started));
+                }
             }
             if since.elapsed() >= swap::swap_bind_wait() {
                 return Ok(Some(RestartOutcome::Unreported { pane: pane.clone() }));
