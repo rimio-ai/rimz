@@ -15,7 +15,8 @@
 //! A read answers four questions. [`HostingRead::agent_hosting`] takes an agent, a kind and
 //! its launch key, and answers the session holding it, the row `address::launch_row` picks,
 //! with that row's pane. [`HostingRead::session_hosting`] takes one exact session, so a
-//! session a swap replaced still answers its own pane while it is listed.
+//! session a swap replaced still answers its own pane while it is listed, unless its
+//! launch's holder stands in that pane.
 //! [`HostingRead::agent_hosting_of_session`] takes the session a caller holds (a sidebar
 //! card's key) and answers the agent that caller acts on: that session while no swap replaced
 //! it, else its launch's holder. [`HostingRead::pane_owner`] takes a pane a close names and
@@ -531,7 +532,8 @@ fn absent_session_as_empty(
 }
 
 /// Fold `frame` over the runtime-visible rows of `snapshot`, whose rows are the audit
-/// rows: an ended or dead row never competes for a listed pane.
+/// rows: an ended or dead row never competes for a listed pane, nor does a replaced
+/// session for the pane its launch's holder stands in.
 fn fold(
     mux: MuxName,
     notices: Vec<String>,
@@ -545,10 +547,24 @@ fn fold(
     // The holder pick orders live rows by their rest certificates, as the address
     // resolver's snapshot does.
     crate::store::agent_context::attach_rest_certificates(runtime, audit.iter_mut());
-    snapshot.agents = audit
+    let holders = crate::agents::state::LaunchHolders::new(&audit);
+    let visible: Vec<&AgentState> = audit
         .iter()
         .filter(|agent| agent_is_runtime_visible(agent))
-        .cloned()
+        .collect();
+    let pane_of = |agent: &AgentState| agent.pane.as_ref().map(|pane| pane.pane_id.clone());
+    let in_holders_pane = |agent: &AgentState| {
+        holders.replaced(agent)
+            && visible.iter().any(|holder| {
+                !holders.replaced(holder)
+                    && holder.launch_key() == agent.launch_key()
+                    && pane_of(holder) == pane_of(agent)
+            })
+    };
+    snapshot.agents = visible
+        .iter()
+        .filter(|agent| !in_holders_pane(agent))
+        .map(|agent| (*agent).clone())
         .collect::<Vec<_>>()
         .into();
     let snapshot = super::fold_resolution_frame(
