@@ -1,33 +1,3 @@
-//! Claude Code JSONL spending parser.
-//!
-//! JSONL shape (one entry per API response logged by Claude Code):
-//! ```json
-//! { "timestamp": "2026-01-01T10:00:00.000Z",
-//!   "requestId": "req-abc",
-//!   "isSidechain": false,
-//!   "message": { "id": "msg-xyz",
-//!                "model": "claude-sonnet-4-6",
-//!                "usage": { "input_tokens": 1200, "output_tokens": 80,
-//!                           "cache_creation_input_tokens": 0,
-//!                           "cache_read_input_tokens": 800 } } }
-//! ```
-//!
-//! **Cost source.** Current Claude transcripts log no `costUSD` field, so spend
-//! is reconstructed from the `message.usage` token counts priced through the
-//! per-model [`PriceBook`](crate::agents::pricing::PriceBook) — the same path
-//! Codex takes.
-//! When an older transcript still carries a positive `costUSD`, that authoritative
-//! figure is used verbatim and the table is not consulted.
-//!
-//! Fast pre-filter: only usage lines and top-level user lines (the response
-//! timing starts) are deserialized; other lines are skipped, as are lines where
-//! certain schema paths carry `null` (rejected by the upstream TypeScript/Zod
-//! schema).
-//! Entries are returned raw. Batch consumers apply the shared
-//! `SidechainDedup` policy in the fleet walk, seat fold, or per-session
-//! selector; live folds retain a contiguous-duplicate window. An incremental
-//! suffix parse only rereads the content anchor before its resume point.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -43,16 +13,6 @@ use crate::agents::spending::{
 
 use crate::agents::transcript_fs::{bytes_contains, try_read_anchored_transcript};
 
-// ── Typed structs ─────────────────────────────────────────────────────────────
-
-/// Full typed Claude usage entry.  Fields match the Claude Code JSONL schema
-/// (`camelCase`; `costUSD` is an explicit serde rename).
-///
-/// Fields marked `reject_null` fail the whole entry on an explicit `null`, the
-/// upstream TypeScript/Zod schema rejecting them as non-nullable (the same set
-/// as ccusage's `has_unsupported_null_field`). The check binds to the schema
-/// path, so a same-named nullable field nested elsewhere, such as
-/// `message.usage.iterations[].model`, never drops the entry.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ClaudeEntry {
@@ -80,7 +40,6 @@ pub(super) struct ClaudeEntry {
 
 #[derive(Default, Deserialize)]
 pub(super) struct ClaudeMessage {
-    /// Anthropic message ID (`msg-…`).  The dedup key alongside `requestId`.
     #[serde(default, deserialize_with = "reject_null")]
     pub(super) id: Option<String>,
     #[serde(default, deserialize_with = "reject_null")]
@@ -112,9 +71,6 @@ where
         .collect())
 }
 
-/// `message.usage`, rejecting the schema's non-nullable usage fields there only:
-/// `ClaudeUsage` itself stays lenient because iterations flatten it. The usage
-/// object is a handful of counts, so buffering it costs little.
 fn deserialize_message_usage<'de, D>(deserializer: D) -> Result<ClaudeUsage, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -134,11 +90,6 @@ where
     ClaudeUsage::deserialize(usage).map_err(serde::de::Error::custom)
 }
 
-/// Token counts shared between top-level `message.usage` and flattened
-/// `iterations` entries. Top-level `message.usage` rejects explicit `:null` on
-/// `NON_NULLABLE` fields through [`deserialize_message_usage`], while this
-/// struct keeps counts lenient (`lenient_opt_u64`) for flattened iterations and
-/// non-integer drift.
 #[derive(Default, Deserialize)]
 pub(super) struct ClaudeUsage {
     #[serde(default, deserialize_with = "lenient_opt_u64")]
@@ -151,8 +102,6 @@ pub(super) struct ClaudeUsage {
     cache_read_input_tokens: Option<u64>,
     pub(super) speed: Option<String>,
     cache_creation: Option<CacheCreation>,
-    /// Separately billed nested calls such as Claude's advisor model. The
-    /// top-level usage remains attributable to the main model.
     #[serde(default)]
     pub(super) iterations: Vec<ClaudeUsageIteration>,
 }
@@ -174,8 +123,6 @@ struct CacheCreation {
     ephemeral_1h_input_tokens: Option<u64>,
 }
 
-/// Deserialize a present field, failing on an explicit `null`; pair it with
-/// `#[serde(default)]` so an absent field stays `None`.
 fn reject_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -186,10 +133,6 @@ where
         .ok_or_else(|| serde::de::Error::custom("unsupported null field"))
 }
 
-/// Deserialize a token count leniently: a mistyped value (float, string, `null`,
-/// or negative) becomes `None` rather than failing the whole record, so one odd
-/// field never drops an otherwise-valid usage entry. Mirrors ccusage's lenient
-/// JSONL deserializers (`Value::as_u64` coercion).
 fn lenient_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -198,13 +141,6 @@ where
     Ok(value.as_ref().and_then(serde_json::Value::as_u64))
 }
 
-// ── Path helpers ──────────────────────────────────────────────────────────────
-
-/// Discover Claude config roots that have a `projects/` child.
-///
-/// Non-empty `CLAUDE_CONFIG_DIR` entries (comma-separated) are the only roots,
-/// even if none has `projects/`. When it yields no entries, use
-/// `$XDG_CONFIG_HOME/claude` (else `~/.config/claude`) and `~/.claude`.
 pub(super) fn claude_config_dirs_from(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     claude_config_roots(login_env)
         .into_iter()
@@ -212,8 +148,6 @@ pub(super) fn claude_config_dirs_from(login_env: &BTreeMap<String, String>) -> V
         .collect()
 }
 
-/// Config roots without filesystem filtering, for the process-local discovery
-/// index to retain across a transiently unavailable provider home.
 pub(super) fn claude_config_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let roots = env_config_roots(login_env);
     if roots.is_empty() {
@@ -263,10 +197,6 @@ fn env_config_dir(raw: &str, login_env: &BTreeMap<String, String>) -> Option<Pat
     })
 }
 
-// ── Validation helpers ────────────────────────────────────────────────────────
-
-/// Return `false` for entries that would be rejected by the upstream schema:
-/// empty strings for IDs/model, or a `version` that is not a semver prefix.
 fn is_valid_claude_entry(entry: &ClaudeEntry) -> bool {
     entry.version.as_deref().is_none_or(is_semver_prefix)
         && [
@@ -280,7 +210,6 @@ fn is_valid_claude_entry(entry: &ClaudeEntry) -> bool {
         .all(|value| !value.is_empty())
 }
 
-/// Return `true` when `value` begins with a semver major.minor.patch prefix.
 fn is_semver_prefix(value: &str) -> bool {
     let mut segments = value.splitn(3, '.');
     let is_digits =
@@ -292,8 +221,6 @@ fn is_semver_prefix(value: &str) -> bool {
             .and_then(|segment| segment.as_bytes().first())
             .is_some_and(u8::is_ascii_digit)
 }
-
-// ── Parser ────────────────────────────────────────────────────────────────────
 
 pub(super) fn priced_entry(line: &[u8]) -> Option<ClaudeEntry> {
     const USAGE_MARKER: &[u8] = br#""usage":{"#;
@@ -335,10 +262,6 @@ pub(super) fn cursor_pricing_fingerprint(
         .map(|BorrowedStr(fp)| fp)
 }
 
-/// The main conversation's requests, carried across suffix parses: the newest request record
-/// no answer has reached yet, and the latest before it. Claude records a request before
-/// refusing it for a usage limit, so a limit-class error entry takes the pending record back,
-/// even when the error lands in a later parse than its record.
 #[derive(Default, Serialize, Deserialize)]
 struct MainRequests {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,8 +275,6 @@ impl MainRequests {
         self.ran.is_none() && self.pending.is_none()
     }
 
-    /// The latest request by timestamp, since a record can be appended before the input that
-    /// triggered it.
     fn latest(&self) -> Option<jiff::Timestamp> {
         self.ran.max(self.pending)
     }
@@ -367,9 +288,6 @@ impl MainRequests {
         self.ran = self.ran.max(self.pending.take());
     }
 
-    /// An answer settles the pending record only when it is stamped at or after it: Claude
-    /// can append the next request's record before the answer to the one before it. An answer
-    /// without a readable stamp settles it.
     fn answer(&mut self, at: Option<&str>) {
         let answered_at = at.and_then(|at| at.parse::<jiff::Timestamp>().ok());
         if answered_at.is_none_or(|answered_at| self.pending <= Some(answered_at)) {
@@ -393,10 +311,6 @@ struct ClaudeInput {
     is_sidechain: Option<bool>,
 }
 
-/// What a suffix parse saw of the main conversation's cache: the latest write tier and, when
-/// the parse moved it, the latest request the provider recorded (`api-request` from
-/// `repl_main_thread`) that a usage limit did not refuse; `Some(None)` once a refusal took
-/// back the only record.
 #[derive(Default)]
 pub(super) struct MainCacheTail {
     pub(super) last_cache_write: Option<CacheWriteRetention>,
@@ -412,7 +326,6 @@ struct ClaudeApiRequest {
     query_source: Option<String>,
 }
 
-/// The stamp of a main-conversation request record, or `None` for any other line.
 fn main_request_at(line: &[u8]) -> Option<jiff::Timestamp> {
     if !bytes_contains(line, br#""api-request""#) {
         return None;
@@ -423,7 +336,6 @@ fn main_request_at(line: &[u8]) -> Option<jiff::Timestamp> {
         .flatten()
 }
 
-/// The class of a main-conversation API-error entry, or `None` for any other line.
 fn main_api_error_class(line: &[u8]) -> Option<TurnErrorClass> {
     if !bytes_contains(line, br#""isApiErrorMessage":true"#) {
         return None;
@@ -574,10 +486,6 @@ pub(super) fn parse(
         }
         entries.push(main_entry);
 
-        // Advisor calls are additional billable requests nested under the main
-        // response's usage. They carry their own model and tokens but no
-        // `costUSD`, so price them independently and give each a stable child
-        // key under the parent response for cross-file replay deduplication.
         for (index, iteration) in usage
             .iterations
             .iter()
@@ -652,8 +560,6 @@ struct UsageEntryMeta {
     is_sidechain: bool,
 }
 
-/// Price one usage object into a raw `CachedEntry`, or `None` when the entry
-/// is skipped (all-zero tokens, or an unpriceable model without a logged cost).
 fn usage_entry(
     usage: &ClaudeUsage,
     model: Option<&str>,
@@ -667,13 +573,6 @@ fn usage_entry(
         return None;
     }
 
-    // Cost source: a positive logged `costUSD` is authoritative (older
-    // transcripts carried it); otherwise reconstruct spend from the token
-    // usage through the model table, since current transcripts omit it. An
-    // entry that has usage but no known model price still contributes tokens
-    // and sessions with zero dollars while the unknown-model chase refreshes
-    // pricing for the next producer pass; a name that is no model at all drops
-    // the entry outright.
     let cost_usd = match logged_cost {
         Some(cost) if cost > 0.0 => cost,
         _ => price_split(prices, model?, split, meta.ts_secs, unknown_models)?,
@@ -689,8 +588,6 @@ fn usage_entry(
     })
 }
 
-/// Normalize Claude's per-request usage into the pricing split shared by spend
-/// aggregation and exact child-transcript pricing.
 pub(super) fn request_split(usage: &ClaudeUsage) -> TokenSplit {
     let (cache_5m, cache_1h) = usage
         .cache_creation
@@ -702,9 +599,6 @@ pub(super) fn request_split(usage: &ClaudeUsage) -> TokenSplit {
             )
         })
         .unwrap_or((usage.cache_creation_input_tokens.unwrap_or(0), 0));
-    // Claude reports the four token components separately, and prices the two
-    // cache-creation tiers at different rates; `input_tokens` is already the
-    // fresh (uncached) slice. The stored entry carries the tiers summed.
     TokenSplit {
         input: usage.input_tokens.unwrap_or(0),
         output: usage.output_tokens.unwrap_or(0),
@@ -714,8 +608,6 @@ pub(super) fn request_split(usage: &ClaudeUsage) -> TokenSplit {
         fast: usage.speed.as_deref() == Some("fast"),
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests;

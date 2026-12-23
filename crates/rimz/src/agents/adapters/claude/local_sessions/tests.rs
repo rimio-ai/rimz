@@ -182,14 +182,12 @@ fn conversation_presence_follows_the_workspace_the_resume_would_open() {
     write_session(&project, id.as_str(), &[r#"{"type":"user"}"#]);
     assert!(conversation_present_under(&config_dirs, &id, workspace));
 
-    // The same id under another workspace is not this workspace's session.
     assert!(!conversation_present_under(
         &config_dirs,
         &id,
         Path::new("/repo/other")
     ));
 
-    // An unwritten session carries an id and an empty file.
     let unwritten = AgentSessionId::from("11111111-1111-4111-8111-111111111111");
     write_session(&project, unwritten.as_str(), &[]);
     assert!(!conversation_present_under(

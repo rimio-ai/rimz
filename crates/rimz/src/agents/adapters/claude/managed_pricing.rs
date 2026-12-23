@@ -1,5 +1,3 @@
-//! Claude enterprise contracted-rate settings.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Deref;
@@ -484,8 +482,6 @@ mod tests {
         let fragment = dir.path().join("managed-settings.d").join("10-extra.json");
         fs::create_dir(fragment.parent().unwrap()).unwrap();
         let valid = override_json(16);
-        // Invalid UTF-8 fails `fs::read_to_string` even as root while keeping
-        // the file's `(mtime, len)` stamp reproducible once valid bytes land.
         fs::write(&fragment, vec![0xff; valid.len()]).unwrap();
         let mtime = fs::metadata(&fragment).unwrap().modified().unwrap();
         let failed_stamp = file_stamp(&fragment);

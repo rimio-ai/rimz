@@ -1,5 +1,3 @@
-//! Claude's machine-local session store mapped into provider-neutral observations.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -102,7 +100,6 @@ struct DiscoveryWork {
 
 thread_local! {
     static DISCOVERY: RefCell<ClaudeDiscoverySnapshot> = RefCell::new(ClaudeDiscoverySnapshot::default());
-    // Account entries expire after one discovery backstop without use.
     static PANE_DISCOVERY: RefCell<HashMap<PaneDiscoveryKey, (Instant, ClaudePaneDiscovery)>> =
         RefCell::new(HashMap::new());
 }
@@ -110,13 +107,11 @@ thread_local! {
 #[derive(Default)]
 struct ClaudePaneDiscovery {
     catalog: IncrementalCatalog<Vec<(PathBuf, Timestamp)>, CatalogEntry>,
-    // Learned heads survive demand changes until a fresh listing removes them.
     candidates: StableValueCache<CatalogEntry, PaneCandidate>,
 }
 
 #[derive(Clone)]
 enum PaneCandidate {
-    /// No readable head yet, with the file's modification time when checked.
     Pending(Option<SystemTime>),
     Rejected,
     Found(Box<LocalSessionObservation>),
@@ -130,8 +125,6 @@ impl PaneCandidate {
         }
     }
 
-    /// A pending head last written before `since` cannot start a session
-    /// inside the window, so it waits for the next listing.
     fn pending_since(&self, since: Timestamp) -> bool {
         match self {
             Self::Pending(modified) => modified.is_none_or(|modified| {
@@ -252,9 +245,6 @@ impl ClaudePaneDiscovery {
                 });
                 entries
             });
-            // Creation is immutable. Learn it once for history, then stat only
-            // the selected window; a pending head is rechecked each pass while
-            // written inside its window, and otherwise when the listing reruns.
             let due = |entry: &CatalogEntry| match self.candidates.get(entry) {
                 None => true,
                 Some(PaneCandidate::Pending(_)) if refresh => true,
@@ -527,16 +517,6 @@ fn discover_under(config_dir: &Path, workspace: &Path) -> Vec<LocalSessionObserv
     ClaudeDiscoverySnapshot::default().refresh(key, Instant::now())
 }
 
-/// Resolve the one file `claude --resume <session_id>` opens from `cwd`, and
-/// report whether it holds a conversation.
-///
-/// Claude keys its store by config dir, then by the flattened workspace path,
-/// then by session id, so this resolves the same location the provider's own
-/// resume resolves — an id recorded against another workspace reads absent
-/// here exactly as it would there. `None` means no config root exists as a
-/// directory, so the caller keeps its recorded-transcript fallback rather
-/// than declaring a live session gone. If roots exist but none has `projects/`,
-/// this reports `Some(false)`.
 pub(super) fn conversation_present(
     session_id: &AgentSessionId,
     cwd: &Path,

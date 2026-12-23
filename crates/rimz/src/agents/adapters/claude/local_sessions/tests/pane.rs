@@ -50,7 +50,6 @@ fn session(root: &Path, id: &str, created: &str, activity: &str) -> PathBuf {
     project.join(format!("{id}.jsonl"))
 }
 
-/// An empty session file last written in 2024, before every test window.
 fn abandoned(path: &Path) {
     fs::write(path, "").unwrap();
     fs::File::options()
@@ -371,8 +370,6 @@ fn pane_window_rebinds_cold_and_sees_new_and_completed_files_on_next_pass() {
             .last_activity,
         "2025-01-04T00:00:00Z".parse::<Timestamp>().unwrap()
     );
-    // A head arriving in a file last written before the window waits for the
-    // backstop's listing.
     let late = "44444444-4444-4444-8444-444444444444";
     let stale = pending.with_file_name(format!("{late}.jsonl"));
     abandoned(&stale);
