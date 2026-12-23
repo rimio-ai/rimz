@@ -77,7 +77,7 @@ A reason that ends the server leaves the broker dormant, and the next agent quer
 | `crates/rimz/src/cli/agents_cmd/resume.rs::resume_selected` | Each resumed tab's cwd |
 | `crates/rimz/src/cli/agents_cmd/resume.rs::resume_lane` | Each distinct target cwd |
 | `crates/rimz/src/launcher/supervised.rs::prepare`, under `prepare_supervised` (`-p` runs) and `prepare_run_layout` (run-bearing layouts) | The launch's cwd, after provider preflights, skipped for a subagent |
-| `crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved` (`rimz agents restart`, and `rimz teams restart` per member) | The agent's recorded worktree, else the room's worktree root, before the swap is reserved |
+| `crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved` (`rimz agents restart`, and `rimz teams restart` per member) | The agent's recorded worktree, else the room's worktree root, before the provider is stopped |
 | `crates/rimz/src/launcher/molt.rs::launch_replacement` (`rimz agents molt`, MCP `self_molt`) | The caller's recorded worktree, else the room's worktree root, before the swap is reserved |
 | `crates/rimz/src/cli/agents_cmd/fork.rs::run_fork` | The source's recorded directory, before the launch is reserved |
 | `crates/rimz/src/launcher/child_resume.rs::prepare_child_resume`, under `reopen_resolved` (`rimz agents resume @child`) and `resume_resolved` (a parent's message to an ended child) | The child's recorded worktree, else the room's worktree root |

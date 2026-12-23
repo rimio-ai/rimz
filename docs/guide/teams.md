@@ -125,7 +125,7 @@ Four verbs drive a live cohort. Each uses your current channel, or the only live
 
 ```sh
 rimz teams focus forge     # jump to the member that needs attention
-rimz teams restart forge   # relaunch every member in declared order, resuming its session
+rimz teams restart forge   # restart every member in its own pane, in declared order, resuming its session
 rimz teams stop forge      # close every member, and their subagents
 rimz teams wait forge      # block until the board reaches Done, then print its Result
 ```

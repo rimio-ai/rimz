@@ -69,7 +69,7 @@ Every `crates/rimz/src/mux/tab_name.rs::TabNameIntent` except `Claim` is a proje
 
 The tmux pane listing replaces commas in window names with `_` and trims edge whitespace, so a window whose name has a comma or edge whitespace never matches its raw `#{window_name}`: such a tab gets no projected glyph, and its user-chosen name is never rewritten.
 
-The status suffix is chrome rebuilt from projected agent state, never identity: every name comparison (comparing tab and window names on birth and resume, and view lookup by name) strips built-in and configured suffixes through `crates/rimz/src/theme/glyphs.rs::strip_status_glyph_suffix` first. A restart that replaces a founder pane enters follow mode, and the survivor label normally keeps the same profile label.
+The status suffix is chrome rebuilt from projected agent state, never identity: every name comparison (comparing tab and window names on birth and resume, and view lookup by name) strips built-in and configured suffixes through `crates/rimz/src/theme/glyphs.rs::strip_status_glyph_suffix` first. A molt, or a restart of an agent with no live wrapper, that replaces a founder pane enters follow mode, and the survivor label normally keeps the same profile label.
 
 tmux keeps the ownership record in window options, so it travels with the window. Zellij keeps it in the room-runtime cache owned by [`tab_owner.rs`](../../crates/rimz/src/mux/zellij/tab_owner.rs), keyed by stable tab id, and session birth clears that file because tab and pane ids restart when a session is resurrected ([upstream](../externals/mux-adapter/zellij-reference.md#types)). Layout resume tabs wait for materialization before reading their live panes, and `crates/rimz/src/mux/zellij/backend.rs::ZellijBackend::record_layout_tab_owners` records owners once for every live tab matching a planned resume or background-view label regardless of pending-recovery confirmation, even when a namesake group is short. A presence plugin that publishes no `stable_tab_id` reads every Zellij tab as user-owned until `rimz reload` upgrades it.
 
@@ -326,7 +326,7 @@ Accepted gap: on 0.44.x a spawn can take focus for a moment; RimZ restores the s
 
 `crates/rimz/src/mux/zellij/backend.rs::confirm_tab_action` polls a tab-position probe up to `crates/rimz/src/mux/zellij.rs::FOCUS_RESTORE_ATTEMPTS` times, and `crates/rimz/src/mux/zellij/backend.rs::execute_focus_restoration` runs all configured retry attempts through `crates/rimz/src/mux/focus_anchor.rs::execute_action_with` unless superseded rather than stopping on the first `Ok` or treating a client sample that has not moved as acknowledgement, because a freshly materialized tab's screen worker can reject an immediate return action.
 
-On Zellij 0.45+, a focus-taking directional split without `--tab-id` or `--near-current-pane` prefers the last-active client over `ZELLIJ_PANE_ID`, so a focus-taking split of a named session pane (`rimz agents resume '#lane'`, `rimz agents restart`) spawns with `--no-focus` against the exact `ZELLIJ_PANE_ID` anchor and then jumps to the printed pane id; a missing id or a failed jump costs the focus, never the placement. On 0.44.x, which has no `--no-focus`, the same split passes `--tab-id` and lands beside the client's focused pane in the anchor's tab.
+On Zellij 0.45+, a focus-taking directional split without `--tab-id` or `--near-current-pane` prefers the last-active client over `ZELLIJ_PANE_ID`, so a focus-taking split of a named session pane (`rimz agents resume '#lane'`, or a `rimz agents restart` that opens a replacement pane) spawns with `--no-focus` against the exact `ZELLIJ_PANE_ID` anchor and then jumps to the printed pane id; a missing id or a failed jump costs the focus, never the placement. On 0.44.x, which has no `--no-focus`, the same split passes `--tab-id` and lands beside the client's focused pane in the anchor's tab.
 
 ### Zellij backend caveats
 
@@ -448,7 +448,7 @@ A stack's `@rimz_stack` id is its founding pane's raw id, opaque and never reass
 
 A directional neighbour is placed by rewriting the window layout, and `crates/rimz/src/mux/tmux/backend.rs::TmuxBackend::apply_stack_beside` compares and applies in one tmux invocation, only while the post-split layout still equals the one it read, because legacy `select-layout` binds panes by pane-list order ([layout strings](../externals/mux-adapter/tmux-reference.md#layout-strings)).
 
-Kept differences: when a member is added while another member has focus, tmux keeps the focused member open and Zellij opens the newcomer; keeping focus on Zellij would need presence-plugin coordination. Restart and lane resume use `Rejoin`, which stays in the stack on tmux and opens beside it on Zellij.
+Kept differences: when a member is added while another member has focus, tmux keeps the focused member open and Zellij opens the newcomer; keeping focus on Zellij would need presence-plugin coordination. A replacement pane (a molt, or a restart of an agent with no live wrapper) and lane resume use `Rejoin`, which stays in the stack on tmux and opens beside it on Zellij.
 
 Switching a live room's `[tmux] pane_border_status` from `inherit` or `off` to `top` or `bottom` can take the only row of an already collapsed member on tmux before 3.8; new stacks are born into windows that already carry the border policy.
 
