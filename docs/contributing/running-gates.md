@@ -243,7 +243,7 @@ All of these run as `cargo xtask perf --bench hotpath -- <bench>`, before hand-o
 | The Kimi, Grok, or Droid adapter's `local_context_refresh` of a changed session, or a parser it calls (for Grok, `crates/rimz/src/agents/adapters/grok/spend.rs::read_usage`) | `kimi_changed_session_refresh`, `grok_changed_session_refresh`, `droid_changed_session_refresh` |
 | The hook drainer (`crates/rimz/src/hook_drain.rs`) or the apply worker (`hooks apply` in `crates/rimz/src/hook_drain/apply.rs`) | `drainer_latency`, plus two benches an unfiltered run skips because they are ignored by default: `cargo xtask perf --bench hotpath -- drainer_backlog --ignored`, and `apply_scale`, which times a release testkit CLI built first with `cargo build -p rimz --release --features testkit --bins --locked` and then runs as `RIMZ_XTASK_TIMEOUT=90m cargo xtask perf --bench hotpath -- apply_scale --ignored` ([Scale yardstick](../internals/performance.md#scale-yardstick)) |
 
-The benches are `#[divan::bench]` functions in `crates/rimz/benches/hotpath.rs`. The walk benches pass `scope: None` and never reach the room spend slice. The warm fixtures build the walker memo during setup, which is why the memo build is timed on the cold benches.
+The benches are `#[divan::bench]` functions in `crates/rimz/benches/hotpath.rs`. The walk benches pass `scope: None` and never reach the room spend slice. They also parse no transcript line, because their fixture transcripts are empty and match the cached stat, or are absent, so only a bench in the table that calls an adapter's `spend.rs` parser times a change to it. The warm fixtures build the walker memo during setup, which is why the memo build is timed on the cold benches.
 
 ### Reading a difference
 
