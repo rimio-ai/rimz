@@ -445,43 +445,21 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
             .or(ctx.prior_transcript_path)
             .map(Path::new)?;
         let refresh = transcript::telemetry(source, ctx.prior_transcript_stat)?;
-        let raw_model = refresh.telemetry.model.as_deref().map(str::trim);
-        let resolved = raw_model
-            .filter(|model| model.starts_with("custom:"))
-            .and_then(|model| {
-                let user_settings = droid_settings_path(ctx.login_env).ok()?;
-                config::resolve_custom_model_from_cwd(
-                    model,
-                    refresh.session_cwd.as_deref()?,
-                    &user_settings,
-                )
-            });
-        let model_id = match raw_model {
-            Some(model) if !model.starts_with("custom:") && !model.is_empty() => {
-                Some(model.to_owned())
-            }
-            _ => resolved.as_ref().map(|model| model.model_id.clone()),
-        };
-        let model_display_name = resolved
-            .as_ref()
-            .map(|model| model.display_name.clone())
-            .or_else(|| {
-                raw_model
-                    .and_then(super::model_display::strip_factory_custom_selector)
-                    .map(str::to_owned)
-            });
+        let resolved = config::resolve_model(
+            refresh.telemetry.model.as_deref(),
+            refresh.session_cwd.as_deref(),
+            ctx.login_env,
+        );
         let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
-        let context_window_size = resolved
-            .as_ref()
-            .and_then(|model| model.max_context_limit)
-            .or_else(|| {
-                model_id
-                    .as_deref()
-                    .and_then(|model| prices.exact_price(model))
-                    .and_then(|price| price.max_input_tokens)
-            });
+        let context_window_size = resolved.max_context_limit.or_else(|| {
+            resolved
+                .model_id
+                .as_deref()
+                .and_then(|model| prices.exact_price(model))
+                .and_then(|price| price.max_input_tokens)
+        });
         let cost = spend::live_cost(
-            model_id.as_deref(),
+            resolved.model_id.as_deref(),
             refresh.telemetry.session_usage.as_ref(),
             &prices,
         );
@@ -510,8 +488,10 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
         };
         Some(LocalContextRefresh {
             context: LocalContextPatch {
-                model_id: model_id.map_or(FieldPatch::Clear, FieldPatch::Set),
-                model_display_name: model_display_name.map_or(FieldPatch::Clear, FieldPatch::Set),
+                model_id: resolved.model_id.map_or(FieldPatch::Clear, FieldPatch::Set),
+                model_display_name: resolved
+                    .display_name
+                    .map_or(FieldPatch::Clear, FieldPatch::Set),
                 effort: refresh
                     .telemetry
                     .reasoning_effort

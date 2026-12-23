@@ -11,23 +11,21 @@
 //! legacy `config.json` appends entries it does not already hold, and the
 //! project folder precedes the user folder with duplicate ids dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-#[cfg(test)]
-use super::transcript;
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
 
 /// Template keys Droid ships in sample configs; entries carrying one are dropped.
 const PLACEHOLDER_API_KEYS: [&str; 2] = ["YOUR_API_KEY", "YOUR_OPENAI_API_KEY"];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ResolvedCustomModel {
-    pub display_name: String,
-    pub model_id: String,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ResolvedModel {
+    pub model_id: Option<String>,
+    pub display_name: Option<String>,
     pub max_context_limit: Option<u64>,
 }
 
@@ -152,30 +150,38 @@ impl Loadable for LegacyCustomModel {
     }
 }
 
-/// Resolve one raw Factory custom selector through the current settings
-/// hierarchy. Any unreadable or malformed present settings file makes the
-/// result unknown; enrichment abstains rather than borrowing identity from a
-/// catalogue Droid itself would not have loaded.
-#[cfg(test)]
-pub(super) fn resolve_custom_model(
-    selector: &str,
-    session_path: &Path,
-    user_settings: &Path,
-) -> Option<ResolvedCustomModel> {
-    let selector = non_empty(selector)?;
-    if !selector.starts_with("custom:") {
-        return None;
+pub(super) fn resolve_model(
+    raw: Option<&str>,
+    session_cwd: Option<&Path>,
+    login_env: &BTreeMap<String, String>,
+) -> ResolvedModel {
+    let Some(raw) = raw.and_then(non_empty) else {
+        return ResolvedModel::default();
+    };
+    if !raw.starts_with("custom:") {
+        return ResolvedModel {
+            model_id: Some(raw.to_owned()),
+            ..ResolvedModel::default()
+        };
     }
-    let cwd = transcript::session_cwd(session_path)?;
-    resolve_custom_model_from_cwd(selector, &cwd, user_settings)
+    if let Some(cwd) = session_cwd
+        && let Ok(user_settings) = super::droid_settings_path(login_env)
+        && let Some(resolved) = resolve_custom_model_from_cwd(raw, cwd, &user_settings)
+    {
+        return resolved;
+    }
+    ResolvedModel {
+        display_name: crate::agents::model_display::strip_factory_custom_selector(raw)
+            .map(str::to_owned),
+        ..ResolvedModel::default()
+    }
 }
 
-pub(super) fn resolve_custom_model_from_cwd(
+fn resolve_custom_model_from_cwd(
     selector: &str,
     cwd: &Path,
     user_settings: &Path,
-) -> Option<ResolvedCustomModel> {
-    let selector = non_empty(selector)?;
+) -> Option<ResolvedModel> {
     let raw_model = selector.strip_prefix("custom:")?;
     if !cwd.is_absolute() {
         return None;
@@ -318,11 +324,11 @@ fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Option<Option<T
     crate::agents::jsonc::from_slice(&bytes).ok().map(Some)
 }
 
-fn resolved(entry: &CatalogEntry) -> Option<ResolvedCustomModel> {
-    let model_id = non_empty(&entry.model)?.to_owned();
-    Some(ResolvedCustomModel {
-        display_name: non_empty(&entry.name).unwrap_or(&model_id).to_owned(),
-        model_id,
+fn resolved(entry: &CatalogEntry) -> Option<ResolvedModel> {
+    let model_id = non_empty(&entry.model)?;
+    Some(ResolvedModel {
+        display_name: Some(non_empty(&entry.name).unwrap_or(model_id).to_owned()),
+        model_id: Some(model_id.to_owned()),
         max_context_limit: entry.max_context_limit.filter(|limit| *limit > 0),
     })
 }
@@ -364,17 +370,27 @@ fn is_placeholder_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool
 mod tests {
     use super::*;
 
-    fn session(root: &Path, cwd: &Path) -> std::path::PathBuf {
-        let path = root.join("session.jsonl");
-        std::fs::write(
-            &path,
-            format!(
-                "{{\"type\":\"session_start\",\"version\":2,\"cwd\":{}}}\n",
-                serde_json::to_string(&cwd.to_string_lossy()).unwrap()
-            ),
-        )
-        .unwrap();
-        path
+    struct Resolved {
+        model_id: String,
+        display_name: String,
+        max_context_limit: Option<u64>,
+    }
+
+    fn resolve_in(selector: &str, cwd: &Path, user_settings: &Path) -> ResolvedModel {
+        let env = BTreeMap::from([(
+            "RIMZ_DROID_SETTINGS".to_owned(),
+            user_settings.to_string_lossy().into_owned(),
+        )]);
+        resolve_model(Some(selector), Some(cwd), &env)
+    }
+
+    fn resolve_custom_model(selector: &str, cwd: &Path, user_settings: &Path) -> Option<Resolved> {
+        let resolved = resolve_in(selector, cwd, user_settings);
+        Some(Resolved {
+            model_id: resolved.model_id?,
+            display_name: resolved.display_name?,
+            max_context_limit: resolved.max_context_limit,
+        })
     }
 
     fn write(path: &Path, body: &str) {
@@ -387,7 +403,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[{"id":"custom:deepseek","displayName":"User DeepSeek","model":"old-model","provider":"openai","baseUrl":"https://user.invalid","apiKey":"secret-user"}]}"#,
@@ -399,11 +414,11 @@ mod tests {
             }"#,
         );
 
-        let resolved = resolve_custom_model("custom:deepseek", &transcript, &user).unwrap();
+        let resolved = resolve_custom_model("custom:deepseek", &cwd, &user).unwrap();
         assert_eq!(resolved.display_name, "DeepSeek V4 Pro");
         assert_eq!(resolved.model_id, "deepseek-v4-pro");
         assert_eq!(resolved.max_context_limit, Some(200_000));
-        let debug = format!("{resolved:?}");
+        let debug = format!("{:?}", resolve_in("custom:deepseek", &cwd, &user));
         assert!(!debug.contains("secret"));
         assert!(!debug.contains("baseUrl"));
     }
@@ -413,7 +428,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[
@@ -426,26 +440,26 @@ mod tests {
             ]}"#,
         );
 
-        let resolved = resolve_custom_model("custom:DeepSeek-V4-1", &transcript, &user).unwrap();
+        let resolved = resolve_custom_model("custom:DeepSeek-V4-1", &cwd, &user).unwrap();
         assert_eq!(resolved.model_id, "deepseek-v4-pro");
         assert_eq!(resolved.display_name, "DeepSeek V4");
         assert_eq!(resolved.max_context_limit, Some(128_000));
         assert_eq!(
-            resolve_custom_model("custom:bare-model-0", &transcript, &user)
+            resolve_custom_model("custom:bare-model-0", &cwd, &user)
                 .unwrap()
                 .display_name,
             "bare-model"
         );
         assert_eq!(
-            resolve_custom_model("custom:pinned", &transcript, &user)
+            resolve_custom_model("custom:pinned", &cwd, &user)
                 .unwrap()
                 .model_id,
             "pinned"
         );
-        assert!(resolve_custom_model("custom:Draft-0", &transcript, &user).is_none());
-        assert!(resolve_custom_model("custom:No-Endpoint-0", &transcript, &user).is_none());
+        assert!(resolve_custom_model("custom:Draft-0", &cwd, &user).is_none());
+        assert!(resolve_custom_model("custom:No-Endpoint-0", &cwd, &user).is_none());
         assert_eq!(
-            resolve_custom_model("custom:other", &transcript, &user)
+            resolve_custom_model("custom:other", &cwd, &user)
                 .unwrap()
                 .display_name,
             "Other",
@@ -458,7 +472,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[
@@ -467,19 +480,19 @@ mod tests {
             ]}"#,
         );
         assert_eq!(
-            resolve_custom_model("custom:Solo-1", &transcript, &user)
+            resolve_custom_model("custom:Solo-1", &cwd, &user)
                 .unwrap()
                 .model_id,
             "solo",
             "a pre-ordinal selector carries the entry's position"
         );
         assert_eq!(
-            resolve_custom_model("custom:Solo-7", &transcript, &user)
+            resolve_custom_model("custom:Solo-7", &cwd, &user)
                 .unwrap()
                 .model_id,
             "solo"
         );
-        assert!(resolve_custom_model("custom:Missing-0", &transcript, &user).is_none());
+        assert!(resolve_custom_model("custom:Missing-0", &cwd, &user).is_none());
     }
 
     #[test]
@@ -487,7 +500,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[{"displayName":"Same","model":"user","provider":"openai","baseUrl":"https://u.invalid"},{"displayName":"User Only","model":"user-only","provider":"openai","baseUrl":"https://u.invalid"}]}"#,
@@ -497,13 +509,13 @@ mod tests {
             r#"{"customModels":[{"displayName":"Same","model":"project","provider":"openai","baseUrl":"https://p.invalid"}]}"#,
         );
         assert_eq!(
-            resolve_custom_model("custom:Same-0", &transcript, &user)
+            resolve_custom_model("custom:Same-0", &cwd, &user)
                 .unwrap()
                 .model_id,
             "project"
         );
         assert_eq!(
-            resolve_custom_model("custom:User-Only-0", &transcript, &user)
+            resolve_custom_model("custom:User-Only-0", &cwd, &user)
                 .unwrap()
                 .model_id,
             "user-only"
@@ -514,7 +526,7 @@ mod tests {
             r#"{"customModels":[{"displayName":"Local","model":"local","provider":"openai","baseUrl":"https://l.invalid"}]}"#,
         );
         assert_eq!(
-            resolve_custom_model("custom:Same-0", &transcript, &user)
+            resolve_custom_model("custom:Same-0", &cwd, &user)
                 .unwrap()
                 .model_id,
             "user",
@@ -526,12 +538,12 @@ mod tests {
             r#"{"customModels":[{"displayName":"Typo","model":"typo","provider":"open-ai","baseUrl":"https://t.invalid"}]}"#,
         );
         assert!(
-            resolve_custom_model("custom:Same-0", &transcript, &user).is_none(),
+            resolve_custom_model("custom:Same-0", &cwd, &user).is_none(),
             "Droid rejects a settings file naming an unsupported provider"
         );
 
         write(&cwd.join(".factory/settings.local.json"), "{ malformed");
-        assert!(resolve_custom_model("custom:Same-0", &transcript, &user).is_none());
+        assert!(resolve_custom_model("custom:Same-0", &cwd, &user).is_none());
     }
 
     #[test]
@@ -539,7 +551,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user.with_file_name("config.json"),
             r#"{"custom_models":[
@@ -547,7 +558,7 @@ mod tests {
               {"model_display_name":"Shadowed","model":"current","provider":"openai","base_url":"https://l.invalid"}
             ]}"#,
         );
-        let resolved = resolve_custom_model("custom:Legacy-Model-0", &transcript, &user).unwrap();
+        let resolved = resolve_custom_model("custom:Legacy-Model-0", &cwd, &user).unwrap();
         assert_eq!(resolved.model_id, "legacy-model");
         assert_eq!(resolved.max_context_limit, Some(64_000));
 
@@ -556,13 +567,13 @@ mod tests {
             r#"{"customModels":[{"displayName":"Current","model":"current","provider":"openai","baseUrl":"https://c.invalid"}]}"#,
         );
         assert_eq!(
-            resolve_custom_model("custom:Legacy-Model-0", &transcript, &user)
+            resolve_custom_model("custom:Legacy-Model-0", &cwd, &user)
                 .unwrap()
                 .model_id,
             "legacy-model"
         );
         assert!(
-            resolve_custom_model("custom:Shadowed-0", &transcript, &user).is_none(),
+            resolve_custom_model("custom:Shadowed-0", &cwd, &user).is_none(),
             "a legacy entry whose model the current catalogue holds is dropped"
         );
 
@@ -573,9 +584,9 @@ mod tests {
               {"model_display_name":"Typo","model":"typo","provider":"gemini","base_url":"https://l.invalid"}
             ]}"#,
         );
-        assert!(resolve_custom_model("custom:Legacy-Model-0", &transcript, &user).is_none());
+        assert!(resolve_custom_model("custom:Legacy-Model-0", &cwd, &user).is_none());
         assert_eq!(
-            resolve_custom_model("custom:Current-0", &transcript, &user)
+            resolve_custom_model("custom:Current-0", &cwd, &user)
                 .unwrap()
                 .model_id,
             "current",
@@ -588,12 +599,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[{"displayName":"Draft","model":"draft","provider":"openai","baseUrl":"https://d.invalid","apiKey":"YOUR_OPENAI_API_KEY"}]}"#,
         );
-        assert!(resolve_custom_model("custom:Draft-0", &transcript, &user).is_none());
+        assert!(resolve_custom_model("custom:Draft-0", &cwd, &user).is_none());
     }
 
     #[test]
@@ -601,14 +611,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user,
             r#"{"customModels":[{"displayName":"Current","model":"current","provider":"openai","baseUrl":"https://c.invalid"}]}"#,
         );
         write(&user.with_file_name("config.json"), "{ malformed");
 
-        let resolved = resolve_custom_model("custom:Current-0", &transcript, &user).unwrap();
+        let resolved = resolve_custom_model("custom:Current-0", &cwd, &user).unwrap();
         assert_eq!(resolved.model_id, "current");
     }
 
@@ -617,14 +626,39 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         let user = root.path().join("user/settings.json");
-        let transcript = session(root.path(), &cwd);
         write(
             &user.with_file_name("config.json"),
             r#"{"custom_models":[{"model_display_name":"","model":"legacy-model","provider":"openai","base_url":"https://l.invalid"}]}"#,
         );
 
-        let resolved = resolve_custom_model("custom:legacy-model-0", &transcript, &user).unwrap();
+        let resolved = resolve_custom_model("custom:legacy-model-0", &cwd, &user).unwrap();
         assert_eq!(resolved.model_id, "legacy-model");
         assert_eq!(resolved.display_name, "legacy-model");
+    }
+
+    #[test]
+    fn resolve_model_handles_plain_blank_and_unresolved_custom_selectors() {
+        let empty = BTreeMap::new();
+        assert_eq!(resolve_model(None, None, &empty), ResolvedModel::default());
+        assert_eq!(
+            resolve_model(Some("   "), None, &empty),
+            ResolvedModel::default()
+        );
+        assert_eq!(
+            resolve_model(Some(" gpt-5 "), None, &empty),
+            ResolvedModel {
+                model_id: Some("gpt-5".to_owned()),
+                display_name: None,
+                max_context_limit: None,
+            }
+        );
+        assert_eq!(
+            resolve_model(Some("custom:DeepSeek-V4-0"), None, &empty),
+            ResolvedModel {
+                model_id: None,
+                display_name: Some("DeepSeek-V4".to_owned()),
+                max_context_limit: None,
+            }
+        );
     }
 }

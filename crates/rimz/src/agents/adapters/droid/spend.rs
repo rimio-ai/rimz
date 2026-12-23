@@ -13,7 +13,7 @@ use crate::agents::pricing::{PriceBook, TokenSplit};
 use crate::agents::spending::{CachedEntry, SpendCursor, SpendParse, SpendUpdate};
 use crate::agents::{AgentCost, AgentSessionUsage};
 
-use super::{config, droid_settings_path, transcript};
+use super::{config, transcript};
 
 pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
     let snapshot = match transcript::settings_snapshot(path, None) {
@@ -25,27 +25,14 @@ pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
             };
         }
     };
-    let Some(selector) = snapshot.telemetry.model.as_deref().map(str::trim) else {
+    let Some(canonical) = config::resolve_model(
+        snapshot.telemetry.model.as_deref(),
+        snapshot.session_cwd.as_deref(),
+        &crate::agents::ambient_env(),
+    )
+    .model_id
+    else {
         return SpendParse::default();
-    };
-    if selector.is_empty() {
-        return SpendParse::default();
-    }
-    let canonical = if selector.starts_with("custom:") {
-        let Some(user_settings) = droid_settings_path(&crate::agents::ambient_env()).ok() else {
-            return SpendParse::default();
-        };
-        let Some(session_cwd) = snapshot.session_cwd.as_deref() else {
-            return SpendParse::default();
-        };
-        let Some(resolved) =
-            config::resolve_custom_model_from_cwd(selector, session_cwd, &user_settings)
-        else {
-            return SpendParse::default();
-        };
-        resolved.model_id
-    } else {
-        selector.to_owned()
     };
     let Some(usage) = snapshot.telemetry.session_usage else {
         return SpendParse::default();
