@@ -444,6 +444,13 @@ fn reconcile_homes(
             other_live_agents,
         );
     }
+    if !adapter.mounted_login_files().is_empty() {
+        return Ok(ShareReport::empty(
+            homes.account.clone(),
+            named_home,
+            default_home,
+        ));
+    }
 
     let included = adapter.shared_home_entries();
     let mut names: Vec<String> = included.iter().map(|entry| entry.name.to_owned()).collect();
