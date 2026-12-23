@@ -420,6 +420,10 @@ fn attach_agent_pane_records_process_owned_placement() {
             .to_string()
     };
     assert_eq!(row_key(), "codex@personal");
+    let same_epoch = LaunchParams {
+        epoch: Some(2),
+        ..LaunchParams::default()
+    };
     store
         .attach_agent_pane(
             &kind,
@@ -431,7 +435,7 @@ fn attach_agent_pane_records_process_owned_placement() {
             owner.clone(),
             None,
             None,
-            None,
+            Some(&same_epoch),
         )
         .expect("attach under the default account");
     assert_eq!(row_key(), "codex@default");
@@ -441,12 +445,12 @@ fn attach_agent_pane_records_process_owned_placement() {
         (
             Some(LaunchParams {
                 mode: Some(Auto),
-                ..Default::default()
+                ..same_epoch.clone()
             }),
             Some(Auto),
         ),
         (None, Some(Auto)),
-        (Some(LaunchParams::default()), Some(Auto)),
+        (Some(same_epoch), Some(Auto)),
     ] {
         store
             .attach_agent_pane(
