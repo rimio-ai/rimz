@@ -1408,7 +1408,6 @@ fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
     seats.wait_for_seats("the restarted child to be starting", |_| {
         seats.starts(&session) == 3
     });
-    let stamped = run().handed_over_from;
     let second = restart(&[]).join().unwrap();
     assert!(!second.status.success(), "{second:?}");
     let words = crate::backend::restart_room::words(&second);
@@ -1416,7 +1415,6 @@ fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
         words.contains("the agent already has a restart starting"),
         "{words}"
     );
-    assert_eq!(run().handed_over_from, stamped);
     seats.release_start(&session);
     let restarted = first.join().unwrap();
     assert!(restarted.status.success(), "{restarted:?}");

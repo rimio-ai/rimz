@@ -301,6 +301,65 @@ fn a_replacement_that_attached_keeps_the_replaced_hold_from_waking() {
 
 #[cfg(unix)]
 #[test]
+fn a_replaced_pane_never_settles_the_run_its_replacement_carries_on() {
+    let room = RestingRoom::new();
+    let (paths, runtime) = (room.store.paths(), room.store.runtime_paths());
+    let old = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    let new = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    let mut record = RunRecord::new(
+        paths.workspace_id.clone(),
+        room.source.kind.clone(),
+        PermissionMode::Auto,
+        "work".into(),
+        room.workspace.project_root.clone(),
+    );
+    record.status = RunStatus::Running;
+    record.pane_id = Some(old.clone());
+    record.handed_over_from = Some(old.clone());
+    rimz::harness::run::create(paths, &record).unwrap();
+    let context = RunExecContext {
+        run_id: record.run_id.clone(),
+        store: room.store.clone(),
+        session_name: "room".to_owned(),
+        workspace: room.workspace.clone(),
+    };
+    let globals = GlobalFlags {
+        mux: None,
+        zellij: false,
+        tmux: false,
+        root: Some(room.workspace.project_root.clone()),
+        color: crate::cli::ColorWhen::Never,
+    };
+    let old_wrapper_exits = |when: &str| {
+        settle_exited_run(&context, &globals, Duration::ZERO, Some(&old), None, || {
+            panic!("{when}: the replaced wrapper reported the run")
+        });
+        let run = rimz::harness::run::load(paths, &record.run_id).unwrap();
+        assert_eq!(run.status, RunStatus::Running, "{when}");
+        run
+    };
+    let mut hold = room.hold(None);
+    let order = |tried| rimz::agents::state::RestartOrder {
+        run: Some(record.run_id.clone()),
+        ..restart_order(1, tried)
+    };
+    hold.restart = Some(order(false));
+    attach_and_record_hibernating(paths, runtime, &new, &mut hold).unwrap();
+    old_wrapper_exits("after the replacement attached");
+    rimz::harness::run::record_pane(paths, &record.run_id, new.clone()).unwrap();
+    let bound = old_wrapper_exits("after the replacement bound");
+    assert!(!bound.superseded_in(&new), "the replacement owns the run");
+    hold.restart = Some(order(true));
+    attach_and_record_hibernating(paths, runtime, &new, &mut hold).unwrap();
+    let refused = old_wrapper_exits("after the replacement was refused");
+    assert!(
+        refused.superseded_in(&new),
+        "a late end of the refused provider leaves the run to the sleeping agent"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_fresh_wake_that_cannot_be_written_releases_its_reservation() {
     let room = RestingRoom::new();
     let runtime = rimz::RuntimePaths::under(

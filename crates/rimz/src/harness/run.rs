@@ -1324,7 +1324,7 @@ pub fn fail_limit_park(
 /// the stamp with `None`. A terminal run is never stamped, but is cleared, so a
 /// follow-up turn in the pane a failed restart left keeps owning it. Returns
 /// whether the run is nonterminal and now carries `from`.
-pub fn hand_over(paths: &StatePaths, run_id: &RunId, from: Option<PaneId>) -> Result<bool> {
+pub(crate) fn hand_over(paths: &StatePaths, run_id: &RunId, from: Option<PaneId>) -> Result<bool> {
     update_record(paths, run_id, |record, _| {
         if from.is_some() && record.status.is_terminal() {
             return Ok(RecordMutation::Keep(false));
@@ -1337,6 +1337,24 @@ pub fn hand_over(paths: &StatePaths, run_id: &RunId, from: Option<PaneId>) -> Re
         Ok(RecordMutation::Write(stamped))
     })
     .map(|(_, stamped)| stamped)
+}
+
+pub fn hold_open(paths: &StatePaths, run_id: &RunId, pane: &PaneId) -> Result<()> {
+    update_record(paths, run_id, |record, _| {
+        let elsewhere = record
+            .handed_over_from
+            .as_ref()
+            .is_some_and(|from| record.pane_id.as_ref().unwrap_or(from) != pane);
+        if record.status.is_terminal()
+            || elsewhere
+            || record.handed_over_from.as_ref() == Some(pane)
+        {
+            return Ok(RecordMutation::Keep(()));
+        }
+        record.handed_over_from = Some(pane.clone());
+        Ok(RecordMutation::Write(()))
+    })
+    .map(|_| ())
 }
 
 /// Claim this run's one silent-child notice. A settled or already-noticed run writes nothing.

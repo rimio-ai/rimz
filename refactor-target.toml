@@ -263,7 +263,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1622
+surface-budget = 1623
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -872,7 +872,7 @@ allowed-dependencies = [
     # A newly terminal run withdraws its messages in the room the workspace record names.
     "workspace::record",
 ]
-surface-budget = 79
+surface-budget = 80
 
 [[module]]
 path = "crates/rimz/src/harness/run/report.rs"
