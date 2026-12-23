@@ -30,11 +30,10 @@ use self::payloads::{
     parse_subagent, parse_tool_use, parse_user_prompt_submit,
 };
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    TurnLifecycleReadiness,
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -142,9 +141,6 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: QWEN_COVERAGE,
-    user_coverage: QWEN_USER_COVERAGE,
-    lifecycle_hooks: QWEN_LIFECYCLE_HOOKS,
     default_context_window: None,
     // Qwen routes across multiple provider protocols, each with its own model
     // catalog. Preserve the model selected in Qwen settings unless a RimZ
@@ -195,123 +191,6 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const QWEN_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop/StopFailure",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "PermissionRequest",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "PermissionRequest + PreToolUse:exit_plan_mode",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "PermissionRequest + PreToolUse:ask_user_question",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "native dialog answering not wired; answer in the pane",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreCompact/PostCompact/SessionStart:compact",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "SubagentStart/SubagentStop",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "--append-system-prompt",
-    },
-    background_parking: ConcernCoverage::Wired {
-        via: "Stop.background_tasks/crons",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "Stop.background_tasks carries shells, but they are not mapped yet",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Wired {
-        via: "Notification audit hook",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "transcript tail/statusline",
-    },
-    realtime_cost: ConcernCoverage::Partial {
-        via: "statusline model metrics and priced transcript tokens",
-        gap: "multi-provider billing; sidechain branch pruning is not reconstructed; off-book models cost $0",
-    },
-    rich_context: ConcernCoverage::Wired { via: "statusline" },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.qwen/settings.json",
-    },
-    account_spend: ConcernCoverage::Partial {
-        via: "effective provider credentials/Alibaba quota/transcripts",
-        gap: "multi-provider billing; sidechain branch pruning is not reconstructed; Alibaba quota is experimental and display-only; other subscription metering is unknown",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "ACP/daemon mode is outside the pane-first adapter",
-    },
-};
-
-const QWEN_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card tracks the session from start through every turn to close",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "context fill, token counts, and a priced dollar figure mid-turn",
-        limit: "off-book models price at zero and multi-provider billing stays unmodeled",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "past sessions read end to end, with per-turn tokens and dollars",
-        limit: "multi-provider billing is unmodeled and pruned sidechain branches stay uncounted",
-    },
-    account: CapabilityLevel::Partial {
-        shows: "provider identity and Alibaba Coding Plan usage windows",
-        limit: "the quota is experimental and display-only, and other providers report nothing",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permission prompts, plan approvals, and questions all reach rimz asks",
-    },
-    subagents: CapabilityLevel::Full {
-        note: "children nest live under the parent card with name, task, and tokens",
-    },
-};
-
-const QWEN_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "PermissionRequest",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "SubagentStart",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "SubagentStop",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "PostCompact",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

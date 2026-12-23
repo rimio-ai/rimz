@@ -32,12 +32,11 @@ use super::context::reading::{
 };
 use super::context::{AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
-    CoverageAnnotations, DecoderObservations, FastSwitch, HookCoverage, HookInstallSupport,
-    LaunchPermissionArgs, LaunchSpec, LifecycleAnnotations, LocalSessionDiscovery,
+    AgentSpec, Brand, Capabilities, CodeModeSwitch, DecoderObservations, FastSwitch,
+    HookInstallSupport, LaunchPermissionArgs, LaunchSpec, LocalSessionDiscovery,
     NativeLifecycleSignals, PlanLabel, PresetMatchers, PromptStyle, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    ToolClassification, TurnLifecycleReadiness,
 };
 use super::observation::{AgentUsageSummary, payload_context_pct, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
@@ -444,9 +443,6 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             background_scripts: true,
         },
     };
-    let coverage = derive_coverage(manifest, hook_reason, &capabilities);
-    let user_coverage = derive_user_coverage(manifest, turn_lifecycle, account_login_surface);
-    let lifecycle_hooks = derive_lifecycle_hooks(manifest);
     let launch = manifest
         .launch
         .as_ref()
@@ -511,9 +507,6 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             blocking: &[],
         },
         capabilities,
-        coverage,
-        user_coverage,
-        lifecycle_hooks,
         default_context_window: None,
         default_model: None,
         process_names: leak_strings(&manifest.process_names),
@@ -563,211 +556,6 @@ fn derive_turn_lifecycle(manifest: &PluginManifest, plugin_dir: &Path) -> TurnLi
                 manifest_path.display()
             )),
         }
-    }
-}
-
-fn derive_coverage(
-    manifest: &PluginManifest,
-    hook_reason: &'static str,
-    capabilities: &Capabilities,
-) -> CoverageAnnotations {
-    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    let turn_lifecycle = match capabilities.turn_lifecycle {
-        TurnLifecycleReadiness::Ready => ConcernCoverage::Wired {
-            via: "canonical session_start/turn_start/turn_end",
-        },
-        TurnLifecycleReadiness::Unavailable { reason } => ConcernCoverage::Unsupported { reason },
-    };
-    let asks = capabilities.observations.question_ask;
-    let subagents = capabilities.observations.native_child_lifecycle;
-    CoverageAnnotations {
-        turn_lifecycle,
-        permission: coverage(
-            asks,
-            "canonical awaiting_input",
-            "canonical awaiting_input with native-ask-ui not declared",
-        ),
-        plan_approval: coverage(
-            asks,
-            "canonical awaiting_input",
-            "canonical awaiting_input with native-ask-ui not declared",
-        ),
-        user_question: coverage(
-            asks,
-            "canonical awaiting_input",
-            "canonical awaiting_input with native-ask-ui not declared",
-        ),
-        answer: ConcernCoverage::Unsupported {
-            reason: "plugin prompts are answered in the agent's own UI",
-        },
-        compaction: coverage(
-            capabilities.observes_compaction,
-            "canonical compaction_start/compaction_end",
-            "canonical compaction pair not declared",
-        ),
-        subagents: coverage(
-            subagents,
-            "canonical subagent_start/subagent_end",
-            "canonical subagent pair and capability not declared",
-        ),
-        launch_reminders: ConcernCoverage::Unsupported {
-            reason: "canonical wire declares no system-text channel",
-        },
-        background_parking: ConcernCoverage::Unsupported {
-            reason: "canonical protocol has no background-parking signal",
-        },
-        background_shells: ConcernCoverage::Unsupported {
-            reason: "canonical protocol has no background-shell report",
-        },
-        session_end: coverage(
-            has("session_end"),
-            "canonical session_end",
-            "canonical session_end not declared",
-        ),
-        idle_notification: ConcernCoverage::Partial {
-            via: "turn_end + stall window",
-            gap: "canonical protocol has no idle notification",
-        },
-        context_usage: coverage(
-            capabilities.reads_live_context,
-            "canonical context/gauge fields",
-            "context usage not declared",
-        ),
-        realtime_cost: coverage(
-            capabilities.realtime_cost_reconciliation != RealtimeCostReconciliation::None,
-            "canonical context total_cost_usd",
-            "context event not declared",
-        ),
-        rich_context: coverage(
-            has("context"),
-            "canonical context event",
-            "context event not declared",
-        ),
-        hook_install: ConcernCoverage::Unsupported {
-            reason: hook_reason,
-        },
-        account_spend: coverage(
-            capabilities.authoritative_account_spend,
-            "plugin spend probe",
-            "spend probe not declared",
-        ),
-        tool_stats: ConcernCoverage::Unsupported {
-            reason: "plugin manifest has no tool-statistics contract",
-        },
-        remote_control: ConcernCoverage::Unsupported {
-            reason: "plugin remote control is not supported",
-        },
-    }
-}
-
-/// The six user-facing marks for a plugin, derived from the same manifest the
-/// concern grid reads. A plugin owns its own payload detail, so the capabilities
-/// whose completeness depends on what it chooses to send stay partial by
-/// construction; the bundle's own docs are the authority on what it publishes.
-fn derive_user_coverage(
-    manifest: &PluginManifest,
-    turn_lifecycle: TurnLifecycleReadiness,
-    account_login_surface: bool,
-) -> UserCoverage {
-    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    UserCoverage {
-        state: match turn_lifecycle {
-            TurnLifecycleReadiness::Ready => CapabilityLevel::Full {
-                note: "the plugin reports session start and every turn boundary",
-            },
-            TurnLifecycleReadiness::Unavailable { reason } => {
-                CapabilityLevel::Unsupported { reason }
-            }
-        },
-        live: if has("context") {
-            CapabilityLevel::Partial {
-                shows: "the context, token, and dollar figures the plugin publishes",
-                limit: "how much detail lands depends on what the plugin sends",
-            }
-        } else {
-            CapabilityLevel::Unsupported {
-                reason: "the plugin declares no context event",
-            }
-        },
-        history: if manifest.probes.spend.is_some() {
-            CapabilityLevel::Partial {
-                shows: "past sessions with the tokens and dollars its spend probe reports",
-                limit: "history reaches back only as far as the plugin's own records",
-            }
-        } else {
-            CapabilityLevel::Unsupported {
-                reason: "the plugin declares no spend probe",
-            }
-        },
-        account: if account_login_surface {
-            CapabilityLevel::Partial {
-                shows: "the identity and plan its account probe reports",
-                limit: "usage windows depend on what the plugin sends",
-            }
-        } else {
-            CapabilityLevel::Unsupported {
-                reason: "the plugin declares no account probe",
-            }
-        },
-        ask: if has("awaiting_input") && manifest.capabilities.native_ask_ui {
-            CapabilityLevel::Partial {
-                shows: "a blocked agent raises Waiting and routes you to its pane",
-                limit: "the prompt stays in the agent's own UI, rimz asks stays empty",
-            }
-        } else {
-            CapabilityLevel::Unsupported {
-                reason: "the plugin declares no awaiting-input event",
-            }
-        },
-        subagents: if manifest.capabilities.subagents
-            && has("subagent_start")
-            && has("subagent_end")
-        {
-            CapabilityLevel::Full {
-                note: "children nest under the parent card as the plugin starts and stops them",
-            }
-        } else {
-            CapabilityLevel::Unsupported {
-                reason: "the plugin declares no subagent lifecycle",
-            }
-        },
-    }
-}
-
-fn derive_lifecycle_hooks(manifest: &PluginManifest) -> LifecycleAnnotations {
-    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    let native = |event: &'static str| {
-        if has(event) {
-            HookCoverage::Native { event }
-        } else {
-            HookCoverage::Absent {
-                reason: "canonical event not declared",
-            }
-        }
-    };
-    LifecycleAnnotations {
-        registered: native("session_start"),
-        turn_started: native("turn_start"),
-        turn_ended: native("turn_end"),
-        tool_used: native("tool_use"),
-        awaiting_input: native("awaiting_input"),
-        subagent_started: native("subagent_start"),
-        subagent_stopped: native("subagent_end"),
-        compacting: native("compaction_start"),
-        compaction_ended: native("compaction_end"),
-        ended: native("session_end"),
-        lost: HookCoverage::Derived {
-            via: "rimz exec wrapper",
-            gap: "canonical hooks do not report mux-session death",
-        },
-    }
-}
-
-fn coverage(wired: bool, via: &'static str, reason: &'static str) -> ConcernCoverage {
-    if wired {
-        ConcernCoverage::Wired { via }
-    } else {
-        ConcernCoverage::Unsupported { reason }
     }
 }
 

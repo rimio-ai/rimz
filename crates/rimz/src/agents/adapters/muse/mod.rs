@@ -12,11 +12,10 @@ use serde_json::Value;
 
 use crate::agents::capabilities::*;
 use crate::agents::definition::{
-    Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, SamePaneSessionPolicy, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness,
 };
 use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::agents::payload::decode_or_default;
@@ -98,9 +97,6 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: MUSE_COVERAGE,
-    user_coverage: MUSE_USER_COVERAGE,
-    lifecycle_hooks: MUSE_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["muse-bin-<version>"],
@@ -145,121 +141,6 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: crate::agents::CompactContinuation::SeparatePrompt,
             mid_turn: crate::agents::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const MUSE_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop/StopFailure; Interrupt cancels",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "PermissionRequest (documented shape; native timing unverified)",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "no mapped plan-approval event",
-    },
-    user_question: ConcernCoverage::Unsupported {
-        reason: "clarifying questions have no captured hook",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "answer in the native Muse pane",
-    },
-    compaction: ConcernCoverage::Unsupported {
-        reason: "compaction hooks remain uncaptured",
-    },
-    subagents: ConcernCoverage::Unsupported {
-        reason: "only internal reminder children have been captured",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no additive system-text launch channel is implemented",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking signal is mapped",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Unsupported {
-        reason: "delayed Notification is not installed",
-    },
-    context_usage: ConcernCoverage::Unsupported {
-        reason: "no captured nonzero usage or context-window source",
-    },
-    realtime_cost: ConcernCoverage::Unsupported {
-        reason: "no captured dollar usage or model price",
-    },
-    rich_context: ConcernCoverage::Unsupported {
-        reason: "native session-store schema is unpublished",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "managed_hooks_path and managed_hooks_env_vars in settings.json",
-    },
-    account_spend: ConcernCoverage::Unsupported {
-        reason: "native session-store schema and real usage are unverified",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no native remote-control surface is mapped",
-    },
-};
-
-const MUSE_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card follows turns, tool calls, approvals, and session endings",
-    },
-    live: CapabilityLevel::Unsupported {
-        reason: "no verified live context gauge or dollar usage source",
-    },
-    history: CapabilityLevel::Unsupported {
-        reason: "saved sessions use an unpublished format without verified usage",
-    },
-    account: CapabilityLevel::Unsupported {
-        reason: "no readable login, plan, or balance source is integrated",
-    },
-    ask: CapabilityLevel::Partial {
-        shows: "tool approvals raise Waiting and route to Muse's pane",
-        limit: "answer in Muse's UI; clarifying questions do not raise Waiting",
-    },
-    subagents: CapabilityLevel::Unsupported {
-        reason: "only internal reminder children have been observed so far",
-    },
-};
-
-const MUSE_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "PermissionRequest",
-    },
-    subagent_started: HookCoverage::Absent {
-        reason: "model-spawned children remain uncaptured",
-    },
-    subagent_stopped: HookCoverage::Absent {
-        reason: "model-spawned children remain uncaptured",
-    },
-    compacting: HookCoverage::Absent {
-        reason: "compaction hooks remain uncaptured",
-    },
-    compaction_ended: HookCoverage::Absent {
-        reason: "compaction hooks remain uncaptured",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

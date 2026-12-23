@@ -51,18 +51,12 @@ fn serve_once(
 }
 
 #[test]
-fn adapter_declares_direct_and_unmetered_usage_and_partial_user_account_coverage() {
+fn adapter_declares_direct_unmetered_usage_and_account_facts() {
     let spec = DeepSeekAdapter.spec();
     assert!(spec.capabilities.direct_account_usage);
     assert!(DeepSeekAdapter.reads_unmetered_usage());
-    assert!(matches!(
-        spec.coverage.account_spend,
-        crate::agents::ConcernCoverage::Partial { .. }
-    ));
-    assert!(matches!(
-        spec.user_coverage.account,
-        crate::agents::CapabilityLevel::Partial { .. }
-    ));
+    assert!(!spec.capabilities.authoritative_account_spend);
+    assert!(spec.capabilities.account_login_surface);
 }
 
 #[test]

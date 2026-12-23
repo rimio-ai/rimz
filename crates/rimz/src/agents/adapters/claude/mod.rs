@@ -55,11 +55,10 @@ use super::context::reading::{
     OccupancyMeasure,
 };
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -201,9 +200,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: true,
         },
     },
-    coverage: CLAUDE_COVERAGE,
-    user_coverage: CLAUDE_USER_COVERAGE,
-    lifecycle_hooks: CLAUDE_LIFECYCLE_HOOKS,
     default_context_window: Some(200_000),
     default_model: None,
     process_names: &["claude", "claude/versions/<version>"],
@@ -304,118 +300,6 @@ fn system_prompt_snapshot_args(version: Option<CliVersion>) -> Vec<String> {
         Vec::new()
     }
 }
-
-const CLAUDE_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "PermissionRequest",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "PreToolUse:ExitPlanMode",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "PreToolUse:AskUserQuestion",
-    },
-    answer: ConcernCoverage::Wired {
-        via: "pane-native AskUserQuestion controls",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreCompact/PostCompact/SessionStart:compact",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "SubagentStart/SubagentStop + interrupt-derived close",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "--append-system-prompt",
-    },
-    background_parking: ConcernCoverage::Wired {
-        via: "Stop.background_tasks/session_crons",
-    },
-    background_shells: ConcernCoverage::Wired {
-        via: "PostToolUse Bash backgroundTaskId + Stop.background_tasks[type=shell] + task-notification prompt; scripts via PreToolUse/PostToolUse REPL + Stop.background_tasks[type=code]",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Wired {
-        via: "Notification audit hook",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "transcript tail",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "statusline cost",
-    },
-    rich_context: ConcernCoverage::Wired { via: "statusline" },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.claude/settings.json",
-    },
-    account_spend: ConcernCoverage::Wired {
-        via: "OAuth usage/transcripts",
-    },
-    tool_stats: ConcernCoverage::Wired {
-        via: "hook tool names + transcript tool_use blocks",
-    },
-    remote_control: ConcernCoverage::Wired {
-        via: "pane/background",
-    },
-};
-
-const CLAUDE_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card opens at session start, follows every turn, and clears when Claude exits",
-    },
-    live: CapabilityLevel::Full {
-        note: "Claude's statusline keeps context fill, the token split, and the dollar current mid-turn",
-    },
-    history: CapabilityLevel::Full {
-        note: "every past session reads end to end, each turn priced for stats and the dashboard",
-    },
-    account: CapabilityLevel::Full {
-        note: "login, plan, and the 5h and 7d windows with their fill, reset, and extra credits",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permissions, plans, and questions raise Waiting and reach rimz asks with their options",
-    },
-    subagents: CapabilityLevel::Full {
-        note: "Task children nest under the parent as they start, with task, model, and tokens",
-    },
-};
-
-const CLAUDE_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "PermissionRequest",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "SubagentStart",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "SubagentStop",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "PostCompact",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
-    },
-};
 
 /// Per-hook timeout written into the Claude config (seconds). Hooks append
 /// ingress and nudge the elected drainer; reply-bearing hooks wait within

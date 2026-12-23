@@ -115,10 +115,9 @@ pub use credits::{
     ResetGrant, WalletBalance,
 };
 pub use definition::{
-    AgentDefinition, AgentSpec, CapabilityLevel, CardValue, ConcernCoverage, HookCoverage,
-    IntegrationConcern, LocalSessionDiscovery, PermissionMode, PlanCapacitySource,
-    ProviderPanelValue, SamePaneSessionPolicy, SubAgentValue, Toggle, UserCapability, ValueClass,
-    ValueState, Variant, resolve_plan_capacity, value_state_for_kind,
+    AgentDefinition, AgentSpec, CardValue, LocalSessionDiscovery, PermissionMode,
+    PlanCapacitySource, ProviderPanelValue, SamePaneSessionPolicy, SubAgentValue, Toggle,
+    ValueClass, ValueState, Variant, resolve_plan_capacity, value_state_for_kind,
 };
 use definition::{
     AutoApproveSupport, CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec,

@@ -11,11 +11,9 @@ use crate::agents::context::reading::{
     OccupancyMeasure,
 };
 use crate::agents::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use crate::agents::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use crate::ids::AgentSessionId;
@@ -97,132 +95,6 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
-        },
-    },
-    coverage: CoverageAnnotations {
-        turn_lifecycle: ConcernCoverage::Wired {
-            via: "on_session_start/pre_llm_call/on_session_end",
-        },
-        permission: ConcernCoverage::Partial {
-            via: "on_human_input_request approval/sudo brackets",
-            gap: "memory, secret, vault, and confirmation panels have no bracket",
-        },
-        plan_approval: ConcernCoverage::Unsupported {
-            reason: "no enforced plan-approval gate",
-        },
-        user_question: ConcernCoverage::Partial {
-            via: "on_human_input_request clarify brackets",
-            gap: "other native panels have no bracket",
-        },
-        answer: ConcernCoverage::Unsupported {
-            reason: "answer native prompts in Hermes's pane",
-        },
-        compaction: ConcernCoverage::Unsupported {
-            reason: "no committed compaction bracket; rotating compression changes session identity silently",
-        },
-        subagents: ConcernCoverage::Partial {
-            via: "subagent_start/subagent_stop child session IDs",
-            gap: "stops arrive during result processing, not at the child's last token",
-        },
-        launch_reminders: ConcernCoverage::Unsupported {
-            reason: "HERMES_EPHEMERAL_SYSTEM_PROMPT replaces the user's personality and system text",
-        },
-        background_parking: ConcernCoverage::Unsupported {
-            reason: "no background parking signal",
-        },
-        background_shells: ConcernCoverage::Unsupported {
-            reason: "background shells are not mapped",
-        },
-        session_end: ConcernCoverage::Partial {
-            via: "rimz exec wrapper",
-            gap: "on_session_finalize cannot distinguish exit from /new",
-        },
-        idle_notification: ConcernCoverage::Partial {
-            via: "on_session_end",
-            gap: "no idle notification hook",
-        },
-        context_usage: ConcernCoverage::Wired {
-            via: "post_api_request usage split / prompt_tokens and context_length",
-        },
-        realtime_cost: ConcernCoverage::Unsupported {
-            reason: "tokens do not establish billed dollars",
-        },
-        rich_context: ConcernCoverage::Partial {
-            via: "post_api_request model and context gauge",
-            gap: "no transcript, effort, or cost enrichment",
-        },
-        hook_install: ConcernCoverage::Wired {
-            via: "$HERMES_HOME/config.yaml shell hooks",
-        },
-        account_spend: ConcernCoverage::Unsupported {
-            reason: "no validated read-only history or billing query",
-        },
-        tool_stats: ConcernCoverage::Unsupported {
-            reason: "tool statistics are not integrated for this adapter",
-        },
-        remote_control: ConcernCoverage::Unsupported {
-            reason: "no validated classic-CLI remote control",
-        },
-    },
-    user_coverage: UserCoverage {
-        state: CapabilityLevel::Full {
-            note: "the card follows each turn and completed tool call",
-        },
-        live: CapabilityLevel::Partial {
-            shows: "the model and last request's context fill",
-            limit: "no dollar figure or transcript enrichment",
-        },
-        history: CapabilityLevel::Unsupported {
-            reason: "Hermes's session database has no validated read-only history query",
-        },
-        account: CapabilityLevel::Unsupported {
-            reason: "no validated account or billing source",
-        },
-        ask: CapabilityLevel::Partial {
-            shows: "approvals, sudo, and clarify questions raise Waiting and route to the pane",
-            limit: "other panels are invisible; answer in Hermes's own UI",
-        },
-        subagents: CapabilityLevel::Partial {
-            shows: "child sessions open and close on the card",
-            limit: "completion arrives when Hermes processes the child's result",
-        },
-    },
-    lifecycle_hooks: LifecycleAnnotations {
-        registered: HookCoverage::Native {
-            event: "on_session_start",
-        },
-        turn_started: HookCoverage::Native {
-            event: "pre_llm_call",
-        },
-        turn_ended: HookCoverage::Native {
-            event: "on_session_end",
-        },
-        tool_used: HookCoverage::Native {
-            event: "post_tool_call",
-        },
-        awaiting_input: HookCoverage::Derived {
-            via: "on_human_input_request",
-            gap: "memory, secret, vault, and confirmation panels emit no bracket",
-        },
-        subagent_started: HookCoverage::Native {
-            event: "subagent_start",
-        },
-        subagent_stopped: HookCoverage::Native {
-            event: "subagent_stop",
-        },
-        compacting: HookCoverage::Absent {
-            reason: "no committed compaction bracket",
-        },
-        compaction_ended: HookCoverage::Absent {
-            reason: "no committed compaction bracket",
-        },
-        ended: HookCoverage::Derived {
-            via: "rimz exec wrapper",
-            gap: "finalize also fires on /new; no unambiguous native exit",
-        },
-        lost: HookCoverage::Derived {
-            via: "rimz exec wrapper",
-            gap: "native hooks do not report mux-session death",
         },
     },
     default_context_window: None,

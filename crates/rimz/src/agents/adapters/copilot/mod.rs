@@ -33,11 +33,10 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -143,9 +142,6 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: COPILOT_COVERAGE,
-    user_coverage: COPILOT_USER_COVERAGE,
-    lifecycle_hooks: COPILOT_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["copilot", "node"],
@@ -195,132 +191,6 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const COPILOT_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "sessionStart/userPromptSubmitted/agentStop",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "permissionRequest",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "plan mode has no approval hook",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "preToolUse(ask_user) + notification(elicitation_dialog)",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "no native answer protocol; answer in the pane",
-    },
-    compaction: ConcernCoverage::Partial {
-        via: "preCompact + next lifecycle signal",
-        gap: "no native post-compact hook",
-    },
-    subagents: ConcernCoverage::Partial {
-        via: "child hooks joined to parent subagent.started agentId and subagent.completed",
-        gap: "child permission requests arrive on the parent session",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no additive system-text launch channel is implemented",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no parked-on-background signal",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired { via: "sessionEnd" },
-    idle_notification: ConcernCoverage::Partial {
-        via: "agentStop + stall window",
-        gap: "notification(agent_idle) covers background agents only",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "statusline window/fill/occupied/current and cumulative token scopes",
-    },
-    realtime_cost: ConcernCoverage::Partial {
-        via: "statusline ai_used credits, else token scopes priced by the local book",
-        gap: "without credits, totals are estimated at the currently-resolved model",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "command statusline payload with metadata-only OTel fallback",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "$COPILOT_HOME/hooks/rimz.json + reversible settings.json statusline",
-    },
-    account_spend: ConcernCoverage::Partial {
-        via: "finalized session.shutdown credits, else tokens priced by the local book",
-        gap: "no authoritative account dollar ledger",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "remote-control preflight is not wired",
-    },
-};
-
-const COPILOT_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card tracks every turn from session start to session end",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "context fill, current-call composition, session tokens, and a dollar figure",
-        limit: "without metered AI credits, dollars are estimated at the resolved model",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "per-session tokens and dollars in rimz stats",
-        limit: "dollars come from session credits rather than an account billing ledger",
-    },
-    account: CapabilityLevel::Partial {
-        shows: "plan plus named monthly credit and chat windows",
-        limit: "no 5h or 7d windows, and account dollars stay unavailable",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permission requests and agent questions reach rimz asks with their options",
-    },
-    subagents: CapabilityLevel::Partial {
-        shows: "children appear with their model, track tools, and finish with exact tokens",
-        limit: "a child's permission request waits on the parent card instead",
-    },
-};
-
-const COPILOT_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "sessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "userPromptSubmitted",
-    },
-    turn_ended: HookCoverage::Native { event: "agentStop" },
-    tool_used: HookCoverage::Native {
-        event: "postToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "permissionRequest",
-    },
-    subagent_started: HookCoverage::Derived {
-        via: "child userPromptSubmitted joined to parent subagent.started agentId",
-        gap: "child permission requests arrive on the parent session",
-    },
-    subagent_stopped: HookCoverage::Derived {
-        via: "child agentStop plus parent subagent.completed token reconciliation",
-        gap: "child permission requests arrive on the parent session",
-    },
-    compacting: HookCoverage::Native {
-        event: "preCompact",
-    },
-    compaction_ended: HookCoverage::Derived {
-        via: "next lifecycle signal + display-window expiry",
-        gap: "no native post-compact hook",
-    },
-    ended: HookCoverage::Native {
-        event: "sessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

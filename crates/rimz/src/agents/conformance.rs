@@ -3,15 +3,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::capabilities::ManualSkill;
+use super::definition::RealtimeCostReconciliation;
 use super::lifecycle::{
     LifecycleSignal, LifecycleSignalKind, LifecycleState, PriorTurnIds, TurnPhase, step,
 };
 use super::registry::BUILTINS;
 use super::{
-    AdapterConformance, AgentDefinition, AgentHookClass, CapabilityLevel, ClassificationSample,
-    ClassifiedHook, ConcernCoverage, ContextModelFixture, ContextModelProducer, DerivedAskFixture,
-    HookCoverage, IntegrationConcern, LaunchPreset, LocalSessionDiscovery, PermissionMode,
-    PresetArgMatcher, PresetField, PriceBook, SpendFixture, SpendFixtureBody, UserCapability,
+    AdapterConformance, AgentDefinition, AgentHookClass, ClassificationSample, ClassifiedHook,
+    ContextModelFixture, ContextModelProducer, DerivedAskFixture, LaunchPreset,
+    LocalSessionDiscovery, PermissionMode, PresetArgMatcher, PresetField, PriceBook, SpendFixture,
+    SpendFixtureBody,
 };
 use crate::agents::AgentStatus;
 use crate::agents::AskKind;
@@ -121,20 +122,30 @@ fn shipped_mcp_servers_agree_with_launch_env_capability_and_round_trip() {
 }
 
 #[test]
-fn unsupported_account_spend_exposes_no_spending_sources() {
-    let env = std::collections::BTreeMap::from([("HOME".into(), "/fixture/home".into())]);
-    for adapter in BUILTINS {
-        if matches!(
-            adapter.spec().coverage.account_spend,
-            ConcernCoverage::Unsupported { .. }
-        ) {
-            assert!(
-                adapter.spending_sources(&env).is_empty(),
-                "{}: unsupported account spend exposes spending sources",
-                adapter.spec().kind
-            );
-        }
-    }
+fn builtins_without_spending_sources_match_named_list() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let opencode_dir = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&opencode_dir).expect("opencode data dir");
+    fs::write(opencode_dir.join("opencode.db"), b"").expect("opencode db fixture");
+    let env = std::collections::BTreeMap::from([
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        (
+            "XDG_DATA_HOME".into(),
+            home.path()
+                .join(".local/share")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    ]);
+    let actual: Vec<&str> = BUILTINS
+        .iter()
+        .filter(|adapter| adapter.spending_sources(&env).is_empty())
+        .map(|adapter| adapter.spec().kind)
+        .collect();
+    assert_eq!(
+        actual,
+        ["amp", "droid", "kiro", "hermes", "qoder", "muse", "minimax"]
+    );
 }
 
 #[test]
@@ -1476,10 +1487,7 @@ fn turn_start_control_blocks_never_become_prompts() {
     for adapter in BUILTINS.iter().copied().chain(loaded.definitions) {
         let kind = adapter.spec().kind;
         let conformance = adapter.conformance();
-        if !matches!(
-            adapter.spec().lifecycle_hooks.turn_started,
-            HookCoverage::Native { .. }
-        ) {
+        if !adapter.spec().capabilities.native_signals.turn_started {
             assert!(
                 !conformance.classification.iter().any(|sample| {
                     sample_produces_signal(adapter, sample, LifecycleSignalKind::TurnStarted)
@@ -1578,21 +1586,6 @@ fn capability_honesty() {
         let conformance = adapter.conformance();
         let samples = &conformance.classification;
         let ask_kinds = producible_ask_kinds(samples);
-        let has_blocking = samples
-            .iter()
-            .any(|sample| sample.expected.class == AgentHookClass::AwaitingUser);
-
-        assert_eq!(
-            has_blocking,
-            [
-                IntegrationConcern::Permission,
-                IntegrationConcern::PlanApproval,
-                IntegrationConcern::UserQuestion,
-            ]
-            .into_iter()
-            .any(|concern| adapter.spec().coverage.get(concern).is_wired()),
-            "{kind} blocking classification must match ask coverage"
-        );
 
         if !capabilities.native_ask_ui {
             assert!(
@@ -1620,188 +1613,53 @@ fn capability_honesty() {
 }
 
 #[test]
-fn coverage_is_complete_and_honest() {
+fn capabilities_match_conformance_corpus() {
     for adapter in BUILTINS {
-        let definition = adapter.spec();
-        let kind = definition.kind;
         let conformance = adapter.conformance();
-        let native_events = conformance.native_event_names();
-
-        for concern in IntegrationConcern::ALL {
-            let coverage = definition.coverage.get(concern);
-            assert!(
-                !coverage.detail().trim().is_empty(),
-                "{kind} {concern:?} coverage must explain its wire, derivation gap, or unsupported reason"
-            );
-            if let ConcernCoverage::Partial { via, .. } = coverage {
-                assert!(
-                    !via.trim().is_empty(),
-                    "{kind} {concern:?} partial coverage must name the derivation that reconstructs it"
-                );
-            }
-            assert_coverage_honest(adapter, &conformance, &native_events, concern, coverage);
-        }
+        assert_capabilities_honest(adapter, &conformance, true);
     }
 }
 
 #[test]
-fn user_capabilities_are_complete_and_grounded() {
+fn native_lifecycle_signals_match_conformance_corpus() {
     for adapter in BUILTINS {
-        let spec = adapter.spec();
-        let kind = spec.kind;
-        let coverage = spec.coverage;
-
-        for (capability, level) in spec.user_coverage.iter() {
-            let label = capability.short_label();
-            assert!(
-                !level.detail().trim().is_empty(),
-                "{kind} {label} must say what the user gets, what it still lacks, or why it is empty"
-            );
-            if let CapabilityLevel::Partial { shows, .. } = level {
-                assert!(
-                    !shows.trim().is_empty(),
-                    "{kind} {label} partial must name what does land, not only what is missing"
-                );
-            }
-        }
-
-        let backing: [(UserCapability, &[ConcernCoverage]); 5] = [
-            (UserCapability::State, &[coverage.turn_lifecycle]),
-            (
-                UserCapability::Live,
-                &[coverage.context_usage, coverage.realtime_cost],
-            ),
-            (UserCapability::History, &[coverage.account_spend]),
-            (
-                UserCapability::Ask,
-                &[
-                    coverage.permission,
-                    coverage.plan_approval,
-                    coverage.user_question,
-                ],
-            ),
-            (UserCapability::Subagents, &[coverage.subagents]),
-        ];
-
-        for (capability, concerns) in backing {
-            let level = spec.user_coverage.get(capability);
-            let label = capability.short_label();
-            if level.is_full() {
-                let grounded = if matches!(capability, UserCapability::Ask) {
-                    concerns.iter().any(|concern| concern.is_wired())
-                } else {
-                    concerns.iter().all(|concern| concern.is_wired())
-                };
-                assert!(
-                    grounded,
-                    "{kind} claims full {label} without wired mechanism behind it"
-                );
-            }
-            if level.is_unsupported() {
-                assert!(
-                    concerns
-                        .iter()
-                        .all(|concern| matches!(concern, ConcernCoverage::Unsupported { .. })),
-                    "{kind} claims unsupported {label} while mechanism behind it still reports"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn lifecycle_hooks_are_complete_and_honest() {
-    for adapter in BUILTINS {
-        let definition = adapter.spec();
-        let kind = definition.kind;
         let conformance = adapter.conformance();
-        let native_events = conformance.native_event_names();
-
-        for signal_kind in LifecycleSignalKind::ALL {
-            let coverage = definition.lifecycle_hooks.get(signal_kind);
-            assert!(
-                !coverage.detail().trim().is_empty(),
-                "{kind} {signal_kind:?} hook coverage must name its native event, derivation gap, or absent reason"
-            );
-            if let HookCoverage::Derived { via, .. } = coverage {
-                assert!(
-                    !via.trim().is_empty(),
-                    "{kind} {signal_kind:?} derived hook coverage must name the derivation that reconstructs it"
-                );
-            }
-            assert_lifecycle_hook_honest(
-                adapter,
-                &conformance.classification,
-                &native_events,
-                signal_kind,
-                coverage,
-            );
-        }
-
-        assert_hook_matches_concern(
-            adapter,
-            LifecycleSignalKind::Ended,
-            IntegrationConcern::SessionEnd,
-        );
-        assert_hook_matches_concern(
-            adapter,
-            LifecycleSignalKind::SubagentStarted,
-            IntegrationConcern::Subagents,
-        );
-        assert_hook_matches_concern(
-            adapter,
-            LifecycleSignalKind::SubagentStopped,
-            IntegrationConcern::Subagents,
-        );
-        assert_compaction_hooks_match_concern(adapter);
+        assert_native_signals_honest(adapter, &conformance.classification);
     }
 }
 
 #[test]
 fn session_end_policy_follows_native_catalog_event() {
     for adapter in BUILTINS {
-        let definition = adapter.spec();
+        let kind = adapter.spec().kind;
         let conformance = adapter.conformance();
-        let samples = &conformance.classification;
-        let ends = |sample: &ClassificationSample| {
-            adapter
+        let mut outcomes_by_event: BTreeMap<&'static str, Vec<bool>> = BTreeMap::new();
+        for sample in &conformance.classification {
+            let decoded = adapter
                 .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
-                .expect("catalog payload decodes")
-                .ends_session()
-        };
-        match definition.lifecycle_hooks.ended {
-            HookCoverage::Native { event } => {
-                let ended: Vec<_> = samples
-                    .iter()
-                    .filter(|sample| sample.event_name == event)
-                    .map(ends)
-                    .collect();
+                .expect("catalog payload decodes");
+            let ended_signal = decoded
+                .lifecycle()
+                .is_some_and(|obs| matches!(obs.signal, LifecycleSignal::Ended));
+            assert_eq!(
+                decoded.ends_session(),
+                ended_signal,
+                "{kind} sample {}: ends_session policy must match LifecycleSignal::Ended",
+                sample.event_name
+            );
+            outcomes_by_event
+                .entry(sample.event_name)
+                .or_default()
+                .push(decoded.ends_session());
+        }
+        for (event, ended) in outcomes_by_event {
+            if ended.contains(&true) {
                 assert!(
-                    !ended.is_empty() && !ended.contains(&false),
-                    "{} must end on every {event} sample: {ended:?}",
-                    definition.kind
+                    !ended.contains(&false),
+                    "{kind} must end on every {event} sample: {ended:?}"
                 );
             }
-            HookCoverage::Derived { .. } | HookCoverage::Absent { .. } => assert!(
-                !samples.iter().any(ends),
-                "{} derived/absent end must stay false",
-                definition.kind
-            ),
         }
-    }
-}
-
-#[test]
-fn realtime_cost_matches_coverage() {
-    for adapter in BUILTINS {
-        let kind = adapter.spec().kind;
-        let coverage = coverage_for(adapter, IntegrationConcern::RealtimeCost);
-        let conformance = adapter.conformance();
-        assert_eq!(
-            !matches!(coverage, ConcernCoverage::Unsupported { .. }),
-            realtime_cost_from_fixture(adapter, &conformance),
-            "{kind} RealtimeCost coverage must match session_cost_usd fixture output"
-        );
     }
 }
 
@@ -1905,39 +1763,8 @@ setup-doc = "README.md"
     let adapter = loaded.definitions[0];
     assert_fallback_deliver(adapter);
     let conformance = adapter.conformance();
-    let native_events = conformance.native_event_names();
-
-    for concern in IntegrationConcern::ALL {
-        let coverage = coverage_for(adapter, concern);
-        assert_coverage_honest(adapter, &conformance, &native_events, concern, coverage);
-    }
-
-    for signal_kind in LifecycleSignalKind::ALL {
-        let coverage = hook_coverage_for(adapter, signal_kind);
-        assert_lifecycle_hook_honest(
-            adapter,
-            &conformance.classification,
-            &native_events,
-            signal_kind,
-            coverage,
-        );
-    }
-    assert_hook_matches_concern(
-        adapter,
-        LifecycleSignalKind::Ended,
-        IntegrationConcern::SessionEnd,
-    );
-    assert_hook_matches_concern(
-        adapter,
-        LifecycleSignalKind::SubagentStarted,
-        IntegrationConcern::Subagents,
-    );
-    assert_hook_matches_concern(
-        adapter,
-        LifecycleSignalKind::SubagentStopped,
-        IntegrationConcern::Subagents,
-    );
-    assert_compaction_hooks_match_concern(adapter);
+    assert_capabilities_honest(adapter, &conformance, false);
+    assert_native_signals_honest(adapter, &conformance.classification);
 }
 
 fn producible_ask_kinds(samples: &[ClassificationSample]) -> Vec<AskKind> {
@@ -1952,192 +1779,97 @@ fn producible_ask_kinds(samples: &[ClassificationSample]) -> Vec<AskKind> {
     kinds
 }
 
-fn assert_coverage_honest(
+fn assert_capabilities_honest(
     adapter: &AgentDefinition,
     conformance: &AdapterConformance,
-    native_events: &[&str],
-    concern: IntegrationConcern,
-    coverage: ConcernCoverage,
+    check_builtin_observations: bool,
 ) {
-    let definition = adapter.spec();
-    let kind = definition.kind;
+    let spec = adapter.spec();
+    let kind = spec.kind;
+    let caps = &spec.capabilities;
     let samples = &conformance.classification;
-    let wired = coverage.is_wired();
-    match concern {
-        IntegrationConcern::TurnLifecycle => assert_eq!(
-            wired,
-            observes_turn_lifecycle(adapter, samples),
-            "{kind} TurnLifecycle coverage must match observed lifecycle samples"
-        ),
-        IntegrationConcern::Permission => assert_eq!(
-            wired,
-            has_ask_kind(samples, AskKind::Permission),
-            "{kind} Permission coverage must match classified permission ask samples"
-        ),
-        IntegrationConcern::PlanApproval => assert_eq!(
-            wired,
+
+    assert_eq!(
+        caps.turn_lifecycle.is_ready(),
+        observes_turn_lifecycle(adapter, samples),
+        "{kind} turn_lifecycle readiness must match observed lifecycle samples"
+    );
+    assert_eq!(
+        caps.observes_compaction,
+        observes_compaction(adapter, samples),
+        "{kind} observes_compaction must match observed compaction lifecycle samples"
+    );
+    assert_eq!(
+        caps.realtime_cost_reconciliation != RealtimeCostReconciliation::None,
+        realtime_cost_from_fixture(adapter, conformance),
+        "{kind} realtime_cost_reconciliation must match session_cost_usd fixture output"
+    );
+    if observes_subagent_lifecycle(adapter, samples) {
+        assert!(
+            caps.observations.native_child_lifecycle,
+            "{kind} emits subagent lifecycle samples without observations.native_child_lifecycle"
+        );
+    }
+    if check_builtin_observations {
+        assert_eq!(
+            caps.observations.plan_approval_ask,
             has_ask_kind(samples, AskKind::PlanApproval)
-                || has_blocking_tool_kind(definition, AskKind::PlanApproval)
+                || has_blocking_tool_kind(spec, AskKind::PlanApproval)
                 || derived_ask_kind(adapter, conformance.derived_ask.as_ref())
                     == Some(AskKind::PlanApproval),
-            "{kind} PlanApproval coverage must match blocking plan ask/tool classification"
-        ),
-        IntegrationConcern::UserQuestion => assert_eq!(
-            wired,
-            has_ask_kind(samples, AskKind::Question)
-                || has_blocking_tool_kind(definition, AskKind::Question),
-            "{kind} UserQuestion coverage must match blocking question ask/tool classification"
-        ),
-        IntegrationConcern::Answer => assert_eq!(
-            wired,
-            adapter.answer_actions().supports_any(),
-            "{kind} Answer coverage must match adapter answer_actions"
-        ),
-        IntegrationConcern::Compaction => {
-            let opener = hook_coverage_for(adapter, LifecycleSignalKind::Compacting);
-            let closer = hook_coverage_for(adapter, LifecycleSignalKind::CompactionEnded);
-            let expected = match (opener, closer) {
-                (HookCoverage::Native { .. }, HookCoverage::Native { .. }) => "wired",
-                (HookCoverage::Absent { .. }, HookCoverage::Absent { .. }) => "unsupported",
-                _ => "partial",
-            };
-            let actual = match coverage {
-                ConcernCoverage::Wired { .. } => "wired",
-                ConcernCoverage::Partial { .. } => "partial",
-                ConcernCoverage::Unsupported { .. } => "unsupported",
-            };
-            assert_eq!(
-                actual, expected,
-                "{kind} Compaction coverage must match its opener/closer hook coverage"
-            );
-            assert_eq!(
-                !matches!(coverage, ConcernCoverage::Unsupported { .. }),
-                observes_compaction(adapter, samples),
-                "{kind} Compaction coverage must match observed compaction lifecycle samples"
-            );
-        }
-        IntegrationConcern::Subagents => {
-            let observes_natively = [
-                LifecycleSignalKind::SubagentStarted,
-                LifecycleSignalKind::SubagentStopped,
-            ]
-            .into_iter()
-            .any(|signal| {
-                matches!(
-                    hook_coverage_for(adapter, signal),
-                    HookCoverage::Native { .. }
-                )
-            });
-            assert_eq!(
-                observes_natively,
-                observes_subagent_lifecycle(adapter, samples),
-                "{kind} Subagents coverage must match observed subagent lifecycle samples"
-            );
-        }
-        IntegrationConcern::LaunchReminders => {
-            assert!(
-                !matches!(coverage, ConcernCoverage::Partial { .. }),
-                "{kind} LaunchReminders coverage cannot be partial"
-            );
-            assert_eq!(
-                wired,
-                adapter.append_system_text_channel().is_some(),
-                "{kind} LaunchReminders coverage must match append_system_text_channel"
-            );
-        }
-        IntegrationConcern::BackgroundParking => {}
-        IntegrationConcern::BackgroundShells => assert_eq!(
-            wired,
+            "{kind} observations.plan_approval_ask must match blocking plan ask/tool classification"
+        );
+        assert_eq!(
+            caps.observations.background_shells,
             reports_background_shells(adapter, samples),
-            "{kind} BackgroundShells coverage must match background-shell reports in its corpus"
-        ),
-        IntegrationConcern::SessionEnd => assert_eq!(
-            wired,
-            samples
-                .iter()
-                .filter(|sample| native_events.contains(&sample.event_name))
-                .any(|sample| {
-                    adapter
-                        .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
-                        .expect("native event decodes")
-                        .ends_session()
-                }),
-            "{kind} SessionEnd coverage must match a native session-ending event"
-        ),
-        IntegrationConcern::IdleNotification => {
-            if wired {
-                assert!(
-                    native_event_classifies(adapter, samples, native_events, "Notification"),
-                    "{kind} wired IdleNotification coverage requires a native Notification event"
-                );
-            }
+            "{kind} observations.background_shells must match background-shell reports in its corpus"
+        );
+        let observes_question = has_ask_kind(samples, AskKind::Question)
+            || has_blocking_tool_kind(spec, AskKind::Question);
+        if observes_question {
+            assert!(
+                caps.observations.question_ask,
+                "{kind} classifies blocking question ask/tool without observations.question_ask"
+            );
         }
-        IntegrationConcern::RichContext | IntegrationConcern::HookInstall => {}
-        IntegrationConcern::RemoteControl => assert_eq!(
-            wired,
-            definition.capabilities.remote_control.pane_sessions
-                || definition.capabilities.remote_control.background_sessions,
-            "{kind} RemoteControl coverage must match remote-control capabilities"
-        ),
-        IntegrationConcern::ContextUsage => {}
-        IntegrationConcern::RealtimeCost => assert_eq!(
-            !matches!(coverage, ConcernCoverage::Unsupported { .. }),
-            realtime_cost_from_fixture(adapter, conformance),
-            "{kind} RealtimeCost coverage must match session_cost_usd fixture output"
-        ),
-        IntegrationConcern::AccountSpend | IntegrationConcern::ToolStats => {}
+        if caps.native_signals.awaiting_input {
+            assert_eq!(
+                caps.observations.question_ask, observes_question,
+                "{kind} observations.question_ask must match blocking question ask/tool classification"
+            );
+        }
     }
 }
 
-fn coverage_for(adapter: &AgentDefinition, concern: IntegrationConcern) -> ConcernCoverage {
-    adapter.spec().coverage.get(concern)
-}
-
-fn hook_coverage_for(adapter: &AgentDefinition, signal_kind: LifecycleSignalKind) -> HookCoverage {
-    adapter.spec().lifecycle_hooks.get(signal_kind)
-}
-
-fn assert_lifecycle_hook_honest(
-    adapter: &AgentDefinition,
-    samples: &[ClassificationSample],
-    native_events: &[&str],
-    signal_kind: LifecycleSignalKind,
-    coverage: HookCoverage,
-) {
+fn assert_native_signals_honest(adapter: &AgentDefinition, samples: &[ClassificationSample]) {
     let kind = adapter.spec().kind;
-    match coverage {
-        HookCoverage::Native { event } => {
-            assert!(
-                native_events.contains(&event),
-                "{kind} {signal_kind:?} native event {event} must be declared"
-            );
-            assert!(
-                samples.iter().any(|sample| {
-                    sample.event_name == event
-                        && sample_produces_signal(adapter, sample, signal_kind)
-                }),
-                "{kind} {signal_kind:?} native event {event} must produce the declared lifecycle signal in the corpus"
-            );
-        }
-        HookCoverage::Derived { via, .. } => {
-            for sample in samples
+    let signals = adapter.spec().capabilities.native_signals;
+    for (declared, signal_kind) in [
+        (signals.turn_started, LifecycleSignalKind::TurnStarted),
+        (signals.turn_ended, LifecycleSignalKind::TurnEnded),
+        (signals.tool_used, LifecycleSignalKind::ToolUsed),
+    ] {
+        assert_eq!(
+            declared,
+            samples
                 .iter()
-                .filter(|sample| sample_produces_signal(adapter, sample, signal_kind))
-            {
-                assert!(
-                    via.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .any(|word| word == sample.event_name),
-                    "{kind} {signal_kind:?} is derived but corpus event {} produces it without being named in `via`",
-                    sample.event_name
-                );
-            }
-        }
-        HookCoverage::Absent { .. } => {
+                .any(|sample| sample_produces_signal(adapter, sample, signal_kind)),
+            "{kind} native_signals.{signal_kind:?} must match corpus signal output"
+        );
+    }
+    for (declared, signal_kind) in [
+        (
+            signals.compaction_ended,
+            LifecycleSignalKind::CompactionEnded,
+        ),
+        (signals.awaiting_input, LifecycleSignalKind::AwaitingInput),
+    ] {
+        if declared {
             assert!(
-                !samples
+                samples
                     .iter()
                     .any(|sample| sample_produces_signal(adapter, sample, signal_kind)),
-                "{kind} {signal_kind:?} is declared absent but a corpus sample produces it"
+                "{kind} native_signals.{signal_kind:?} must produce a matching corpus sample"
             );
         }
     }
@@ -2161,71 +1893,6 @@ fn sample_produces_signal(
         .expect("corpus payload decodes")
         .lifecycle()
         .is_some_and(|observation| observation.signal.kind() == signal_kind)
-}
-
-fn assert_hook_matches_concern(
-    adapter: &AgentDefinition,
-    signal_kind: LifecycleSignalKind,
-    concern: IntegrationConcern,
-) {
-    let kind = adapter.spec().kind;
-    let hook = hook_coverage_for(adapter, signal_kind);
-    let concern_coverage = coverage_for(adapter, concern);
-    let matches = if matches!(
-        concern,
-        IntegrationConcern::Compaction | IntegrationConcern::Subagents
-    ) {
-        matches!(
-            (hook, concern_coverage),
-            (
-                HookCoverage::Native { .. }
-                    | HookCoverage::Derived { .. }
-                    | HookCoverage::Absent { .. },
-                ConcernCoverage::Partial { .. }
-            ) | (HookCoverage::Native { .. }, ConcernCoverage::Wired { .. })
-                | (
-                    HookCoverage::Absent { .. },
-                    ConcernCoverage::Unsupported { .. }
-                )
-        )
-    } else {
-        matches!(
-            (hook, concern_coverage),
-            (HookCoverage::Native { .. }, ConcernCoverage::Wired { .. })
-                | (
-                    HookCoverage::Derived { .. },
-                    ConcernCoverage::Partial { .. }
-                )
-                | (
-                    HookCoverage::Absent { .. },
-                    ConcernCoverage::Unsupported { .. }
-                )
-        )
-    };
-    assert!(
-        matches,
-        "{kind} {signal_kind:?} hook coverage must agree with {concern:?} concern coverage"
-    );
-}
-
-fn assert_compaction_hooks_match_concern(adapter: &AgentDefinition) {
-    let opening = hook_coverage_for(adapter, LifecycleSignalKind::Compacting);
-    let closing = hook_coverage_for(adapter, LifecycleSignalKind::CompactionEnded);
-    let concern = coverage_for(adapter, IntegrationConcern::Compaction);
-    let matches = match (opening, closing) {
-        (HookCoverage::Native { .. }, HookCoverage::Native { .. }) => {
-            matches!(concern, ConcernCoverage::Wired { .. })
-        }
-        (HookCoverage::Absent { .. }, HookCoverage::Absent { .. }) => {
-            matches!(concern, ConcernCoverage::Unsupported { .. })
-        }
-        _ => matches!(concern, ConcernCoverage::Partial { .. }),
-    };
-    assert!(
-        matches,
-        "{} compaction hook pair must agree with Compaction concern coverage",
-        adapter.spec().kind
-    );
 }
 
 const CONTEXT_EFFORT_KINDS: &[&str] = &[
@@ -2532,23 +2199,6 @@ fn observes_subagent_lifecycle(
                         )
                 })
     })
-}
-
-fn native_event_classifies(
-    adapter: &AgentDefinition,
-    samples: &[ClassificationSample],
-    native_events: &[&str],
-    event_name: &str,
-) -> bool {
-    native_events.contains(&event_name)
-        && samples.iter().any(|sample| {
-            sample.event_name == event_name
-                && adapter
-                    .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
-                    .expect("corpus payload decodes")
-                    .class()
-                    == AgentHookClass::Lifecycle
-        })
 }
 
 #[test]
@@ -3361,192 +3011,6 @@ fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
 }
 
 #[test]
-fn transitional_lifecycle_facts_agree_with_legacy_annotations() {
-    use super::definition::TurnLifecycleReadiness;
-
-    let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
-    let extra_root = tempfile::TempDir::new().expect("plugin root");
-    for (dir_name, manifest) in [
-        (
-            "minimalbot",
-            "protocol = 1\nkind = \"minimalbot\"\ndisplay-name = \"Minimal Bot\"\nprocess-names = [\"minimalbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n",
-        ),
-        (
-            "fullbot",
-            "protocol = 1\nkind = \"fullbot\"\ndisplay-name = \"Full Bot\"\nprocess-names = [\"fullbot\"]\nemits = [\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"subagent_start\", \"subagent_end\", \"compaction_start\", \"compaction_end\", \"session_end\", \"context\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\nnative-ask-ui = true\n",
-        ),
-        (
-            "partialbot",
-            "protocol = 1\nkind = \"partialbot\"\ndisplay-name = \"Partial Bot\"\nprocess-names = [\"partialbot\"]\nemits = [\"session_start\", \"turn_start\", \"compaction_end\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\n",
-        ),
-    ] {
-        let plugin_dir = extra_root.path().join(dir_name);
-        fs::create_dir(&plugin_dir).expect("plugin dir");
-        fs::write(plugin_dir.join("README.md"), "hook setup").expect("setup doc");
-        fs::write(plugin_dir.join("agent.toml"), manifest).expect("manifest");
-    }
-    let loaded = super::plugins::load_from_root(extra_root.path());
-    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    adapters.extend(loaded.definitions.iter().copied());
-
-    for adapter in adapters {
-        let spec = adapter.spec();
-        let kind = spec.kind;
-        let caps = &spec.capabilities;
-
-        match (caps.turn_lifecycle, spec.coverage.turn_lifecycle) {
-            (TurnLifecycleReadiness::Ready, ConcernCoverage::Wired { .. }) => {}
-            (
-                TurnLifecycleReadiness::Unavailable {
-                    reason: fact_reason,
-                },
-                ConcernCoverage::Unsupported {
-                    reason: annotation_reason,
-                },
-            ) => assert_eq!(
-                fact_reason, annotation_reason,
-                "{kind}: turn_lifecycle reason"
-            ),
-            (fact, annotation) => panic!(
-                "{kind}: turn_lifecycle fact {fact:?} disagrees with coverage {annotation:?}"
-            ),
-        }
-
-        assert_eq!(
-            caps.native_signals.turn_started,
-            spec.lifecycle_hooks.turn_started.is_native(),
-            "{kind}: turn_started"
-        );
-        assert_eq!(
-            caps.native_signals.turn_ended,
-            spec.lifecycle_hooks.turn_ended.is_native(),
-            "{kind}: turn_ended"
-        );
-        assert_eq!(
-            caps.native_signals.tool_used,
-            spec.lifecycle_hooks.tool_used.is_native(),
-            "{kind}: tool_used"
-        );
-        assert_eq!(
-            caps.native_signals.awaiting_input,
-            spec.lifecycle_hooks.awaiting_input.is_native(),
-            "{kind}: awaiting_input"
-        );
-        assert_eq!(
-            caps.native_signals.compaction_ended,
-            spec.lifecycle_hooks.compaction_ended.is_native(),
-            "{kind}: compaction_ended"
-        );
-
-        assert_eq!(
-            caps.observes_compaction,
-            !matches!(
-                spec.coverage.compaction,
-                ConcernCoverage::Unsupported { .. }
-            ),
-            "{kind}: observes_compaction"
-        );
-        assert_eq!(
-            caps.reads_live_context,
-            !matches!(
-                spec.coverage.context_usage,
-                ConcernCoverage::Unsupported { .. }
-            ),
-            "{kind}: reads_live_context"
-        );
-        assert_eq!(
-            adapter.answer_actions().supports_any(),
-            !matches!(spec.coverage.answer, ConcernCoverage::Unsupported { .. }),
-            "{kind}: answer_actions.supports_any"
-        );
-    }
-}
-
-#[test]
-fn transitional_account_facts_agree_with_legacy_annotations() {
-    use super::definition::{HookInstallSupport, RealtimeCostReconciliation};
-
-    let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
-    let extra_root = tempfile::TempDir::new().expect("plugin root");
-    for (dir_name, manifest, files) in [
-        (
-            "minimalbot",
-            "protocol = 1\nkind = \"minimalbot\"\ndisplay-name = \"Minimal Bot\"\nprocess-names = [\"minimalbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n",
-            &[][..],
-        ),
-        (
-            "fullbot",
-            "protocol = 1\nkind = \"fullbot\"\ndisplay-name = \"Full Bot\"\nprocess-names = [\"fullbot\"]\nemits = [\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"subagent_start\", \"subagent_end\", \"compaction_start\", \"compaction_end\", \"session_end\", \"context\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\nnative-ask-ui = true\n",
-            &[][..],
-        ),
-        (
-            "probebot",
-            "protocol = 1\nkind = \"probebot\"\ndisplay-name = \"Probe Bot\"\nprocess-names = [\"probebot\"]\nemits = [\"session_start\", \"context\"]\nsetup-doc = \"README.md\"\n\n[probes]\nspend = [\"./spend\"]\naccount = [\"./account\"]\n",
-            &["spend", "account"][..],
-        ),
-    ] {
-        let plugin_dir = extra_root.path().join(dir_name);
-        fs::create_dir(&plugin_dir).expect("plugin dir");
-        fs::write(plugin_dir.join("README.md"), "hook setup").expect("setup doc");
-        for file in files {
-            fs::write(plugin_dir.join(file), "").expect("probe stub");
-        }
-        fs::write(plugin_dir.join("agent.toml"), manifest).expect("manifest");
-    }
-    let loaded = super::plugins::load_from_root(extra_root.path());
-    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    adapters.extend(loaded.definitions.iter().copied());
-
-    for adapter in adapters {
-        let spec = adapter.spec();
-        let kind = spec.kind;
-        let caps = &spec.capabilities;
-
-        match (caps.hook_install, spec.coverage.hook_install) {
-            (HookInstallSupport::Managed, ConcernCoverage::Wired { .. }) => {}
-            (
-                HookInstallSupport::SelfManaged {
-                    reason: fact_reason,
-                },
-                ConcernCoverage::Unsupported {
-                    reason: annotation_reason,
-                },
-            ) => assert_eq!(
-                fact_reason, annotation_reason,
-                "{kind}: hook_install reason"
-            ),
-            (fact, annotation) => {
-                panic!("{kind}: hook_install fact {fact:?} disagrees with coverage {annotation:?}")
-            }
-        }
-
-        assert_eq!(
-            caps.authoritative_account_spend,
-            spec.coverage.account_spend.is_wired(),
-            "{kind}: authoritative_account_spend"
-        );
-
-        match (
-            caps.realtime_cost_reconciliation,
-            spec.coverage.realtime_cost,
-        ) {
-            (RealtimeCostReconciliation::None, ConcernCoverage::Unsupported { .. })
-            | (RealtimeCostReconciliation::Replace, ConcernCoverage::Partial { .. })
-            | (RealtimeCostReconciliation::Supplement, ConcernCoverage::Wired { .. }) => {}
-            (fact, annotation) => panic!(
-                "{kind}: realtime_cost_reconciliation fact {fact:?} disagrees with coverage {annotation:?}"
-            ),
-        }
-
-        assert_eq!(
-            caps.account_login_surface,
-            !spec.user_coverage.account.is_unsupported(),
-            "{kind}: account_login_surface"
-        );
-    }
-}
-
-#[test]
 fn managed_hook_install_matches_managed_integration() {
     let (_fixture_root, adapters) = registry_with_fixture_plugin();
     for adapter in adapters {
@@ -3558,4 +3022,239 @@ fn managed_hook_install_matches_managed_integration() {
             spec.kind
         );
     }
+}
+
+#[test]
+fn native_hook_signals_characterization() {
+    let mut lines = Vec::new();
+    for adapter in BUILTINS {
+        let kind = adapter.spec().kind;
+        let mut by_event: Vec<(&str, Vec<String>)> = Vec::new();
+        for sample in adapter.conformance().classification {
+            let decoded = adapter
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
+                .unwrap_or_else(|err| panic!("{kind}.{} decode: {err}", sample.event_name));
+            let label = match decoded.lifecycle().map(|obs| &obs.signal) {
+                Some(LifecycleSignal::AwaitingInput { kind, .. }) => {
+                    format!("awaiting_input({})", kind.short_label())
+                }
+                Some(signal) => signal.tag().to_owned(),
+                None => match decoded.ask_kind() {
+                    Some(ask) => format!("awaiting_user({})", ask.short_label()),
+                    None => continue,
+                },
+            };
+            let labels = match by_event
+                .iter_mut()
+                .find(|(event, _)| *event == sample.event_name)
+            {
+                Some((_, labels)) => labels,
+                None => {
+                    by_event.push((sample.event_name, Vec::new()));
+                    &mut by_event.last_mut().expect("just pushed").1
+                }
+            };
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        for (event, labels) in by_event {
+            lines.push(format!("{kind}.{event}: {}", labels.join(", ")));
+        }
+    }
+    insta::assert_snapshot!(lines.join("\n"), @"
+    claude.SessionStart: registered
+    claude.SessionEnd: ended
+    claude.UserPromptSubmit: turn_started
+    claude.Stop: turn_ended
+    claude.StopFailure: turn_ended
+    claude.PermissionRequest: awaiting_input(permission)
+    claude.PreToolUse: tool_used, awaiting_input(plan approval), awaiting_input(question)
+    claude.PostToolUse: tool_used
+    claude.SubagentStart: subagent_started
+    claude.SubagentStop: subagent_stopped
+    claude.PreCompact: compacting
+    claude.PostCompact: compaction_ended
+    codex.SessionStart: registered
+    codex.UserPromptSubmit: turn_started
+    codex.SubagentStart: subagent_started
+    codex.SubagentStop: subagent_stopped
+    codex.Stop: turn_ended
+    codex.Interrupt: turn_interrupted
+    codex.PermissionRequest: awaiting_input(permission)
+    codex.PreToolUse: tool_used, awaiting_input(question)
+    codex.PostToolUse: tool_used
+    codex.PreCompact: compacting
+    codex.PostCompact: compaction_ended
+    amp.session_start: registered
+    amp.agent_start: turn_started
+    amp.tool_result: tool_used
+    amp.agent_end: turn_ended
+    amp.permission_ask: awaiting_input(permission)
+    copilot.sessionStart: registered
+    copilot.userPromptSubmitted: turn_started
+    copilot.preToolUse: awaiting_input(question), tool_used
+    copilot.notification: awaiting_input(question)
+    copilot.postToolUse: tool_used
+    copilot.postToolUseFailure: tool_used
+    copilot.permissionRequest: awaiting_input(permission)
+    copilot.agentStop: turn_ended
+    copilot.preCompact: compacting
+    copilot.sessionEnd: ended
+    kimi.SessionStart: registered
+    kimi.UserPromptSubmit: turn_started
+    kimi.TurnStarted: turn_started
+    kimi.PreToolUse: awaiting_input(question)
+    kimi.PostToolUse: tool_used
+    kimi.PostToolUseFailure: tool_used
+    kimi.PermissionRequest: awaiting_input(permission), awaiting_input(plan approval)
+    kimi.PermissionResult: ask_resolved
+    kimi.Stop: turn_ended
+    kimi.StopFailure: turn_ended
+    kimi.Interrupt: turn_ended
+    kimi.SessionEnd: ended
+    kimi.PreCompact: compacting
+    kimi.PostCompact: compaction_ended
+    pi.session_start: registered
+    pi.before_agent_start: turn_started
+    pi.agent_settled: turn_ended
+    pi.tool_execution_end: tool_used
+    pi.ui_prompt_start: awaiting_input(question)
+    pi.ui_prompt_end: tool_used
+    pi.session_before_compact: compacting
+    pi.session_compact: compaction_ended
+    pi.session_compact_failed: compaction_ended
+    pi.session_shutdown: ended
+    pi.subagent_started: subagent_started
+    pi.subagent_stopped: subagent_stopped
+    pi.tool_call: awaiting_input(question)
+    opencode.session_created: registered
+    opencode.chat_message: turn_started
+    opencode.session_idle: turn_ended, awaiting_input(plan approval)
+    opencode.session_error: turn_ended
+    opencode.tool_after: tool_used
+    opencode.session_compacting: compacting
+    opencode.session_compacted: compaction_ended
+    opencode.SubagentStart: subagent_started
+    opencode.SubagentStop: subagent_stopped
+    opencode.permission_ask: awaiting_input(permission)
+    opencode.question_ask: awaiting_input(question)
+    opencode.permission_replied: ask_resolved
+    opencode.question_replied: ask_resolved
+    opencode.question_rejected: ask_resolved
+    opencode.session_ended: ended
+    antigravity.PreInvocation: turn_started, compacting
+    antigravity.PostToolUse:edit: tool_used
+    antigravity.PostToolUse:mutating: tool_used
+    antigravity.PostToolUse:observed: tool_used
+    antigravity.Stop: turn_ended, compaction_ended
+    antigravity.RimzProviderPermissionAsk: awaiting_input(permission), ask_resolved
+    droid.SessionStart: registered, compaction_ended
+    droid.UserPromptSubmit: turn_started
+    droid.PostToolUse: tool_used
+    droid.Notification: awaiting_input(permission), awaiting_input(question), turn_interrupted
+    droid.Stop: turn_ended
+    droid.PreCompact: compacting
+    droid.SessionEnd: ended
+    kiro.SessionStart: registered
+    kiro.UserPromptSubmit: turn_started
+    kiro.PostToolUse: tool_used
+    kiro.Stop: turn_ended
+    kiro.SessionEnd: ended
+    qwen.SessionStart: registered
+    qwen.SessionEnd: ended
+    qwen.UserPromptSubmit: turn_started
+    qwen.Stop: turn_ended
+    qwen.StopFailure: turn_ended
+    qwen.PreToolUse: awaiting_input(question), awaiting_input(plan approval)
+    qwen.PermissionRequest: awaiting_input(permission), awaiting_input(question), awaiting_input(plan approval)
+    qwen.PostToolUse: tool_used
+    qwen.PostToolUseFailure: tool_used
+    qwen.SubagentStart: subagent_started
+    qwen.SubagentStop: subagent_stopped
+    qwen.PreCompact: compacting
+    qwen.PostCompact: compaction_ended
+    grok.SessionStart: registered
+    grok.UserPromptSubmit: turn_started
+    grok.PostToolUse: tool_used
+    grok.PostToolUseFailure: tool_used
+    grok.Notification: awaiting_input(permission)
+    grok.StopFailure: turn_ended
+    grok.StopCancelled: turn_interrupted
+    grok.Stop: turn_ended
+    grok.SubagentStart: subagent_started
+    grok.SubagentStop: turn_ended
+    grok.PreCompact: compacting
+    grok.PostCompact: compaction_ended
+    grok.SessionEnd: ended
+    grok.notification: awaiting_input(plan approval), awaiting_input(diff review), awaiting_input(question)
+    grok.postToolUse: tool_used
+    grok.session_start: registered
+    hermes.on_session_start: registered
+    hermes.on_session_reset: registered
+    hermes.pre_llm_call: turn_started
+    hermes.post_tool_call: tool_used
+    hermes.on_session_end: turn_ended
+    hermes.on_human_input_request: awaiting_input(permission)
+    hermes.on_human_input_resolved: ask_resolved
+    hermes.subagent_start: subagent_started
+    hermes.subagent_stop: subagent_stopped
+    qoder.SessionStart: registered
+    qoder.SessionEnd: ended
+    qoder.UserPromptSubmit: turn_started
+    qoder.Stop: turn_ended
+    qoder.StopFailure: turn_ended
+    qoder.QueryEnd: turn_interrupted
+    qoder.PostToolUse: tool_used
+    qoder.PostToolUseFailure: tool_used
+    qoder.SubagentStart: subagent_started
+    qoder.SubagentStop: subagent_stopped
+    qoder.PreCompact: compacting
+    qoder.PostCompact: compaction_ended
+    qoder.PermissionRequest: awaiting_input(permission), awaiting_input(question), awaiting_input(plan approval)
+    omp.session_start: registered
+    omp.before_agent_start: turn_started
+    omp.agent_end: turn_ended
+    omp.tool_call: awaiting_input(question)
+    omp.tool_execution_end: tool_used
+    omp.tool_approval_requested: awaiting_input(permission)
+    omp.tool_approval_resolved: tool_used
+    omp.session_before_compact: compacting
+    omp.session_compact: compaction_ended
+    omp.auto_compaction_end: compaction_ended
+    omp.session_shutdown: ended
+    muse.SessionStart: registered
+    muse.UserPromptSubmit: turn_started
+    muse.PreToolUse: tool_used
+    muse.PermissionRequest: awaiting_input(permission)
+    muse.PostToolUse: tool_used
+    muse.PostToolUseFailure: tool_used
+    muse.Stop: turn_ended
+    muse.StopFailure: turn_ended
+    muse.Interrupt: turn_interrupted
+    muse.SessionEnd: ended
+    minimax.SessionStart: registered
+    minimax.SessionEnd: ended
+    minimax.UserPromptSubmit: turn_started
+    minimax.PreToolUse: tool_used
+    minimax.PermissionRequest: awaiting_input(permission)
+    minimax.PostToolUse: tool_used
+    minimax.Stop: turn_ended
+    minimax.PreCompact: compacting
+    minimax.PostCompact: compaction_ended
+    deepseek.session_start: registered
+    deepseek.turn_start: turn_started
+    deepseek.tool_start: tool_used
+    deepseek.tool_end: tool_used
+    deepseek.approval_request: awaiting_input(permission)
+    deepseek.approval_resolved: ask_resolved
+    deepseek.user_questions_request: awaiting_input(question), awaiting_input(plan approval), awaiting_input(permission)
+    deepseek.user_questions_resolved: ask_resolved
+    deepseek.compaction_start: compacting
+    deepseek.compaction_end: compaction_ended
+    deepseek.subagent_start: subagent_started
+    deepseek.subagent_end: subagent_stopped
+    deepseek.turn_end: turn_ended
+    deepseek.session_end: ended
+    ");
 }

@@ -128,9 +128,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: DEEPSEEK_COVERAGE,
-    user_coverage: DEEPSEEK_USER_COVERAGE,
-    lifecycle_hooks: DEEPSEEK_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     thread_key: ThreadKey::PerFile,
@@ -207,128 +204,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             continuation: CompactContinuation::SeparatePrompt,
             mid_turn: CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "session_start/turn_start/turn_end via Cordis plugin",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "approval_request and approval-intent user_questions_request",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "plan-review user_questions_request",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "user_questions_request",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "native prompt choreography is not mapped; answer in DeepSeek's pane",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "compaction_start/compaction_end and bare /compact",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "subagent_start/subagent_end",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no launch reminder channel wired yet",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking signal",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired {
-        via: "session_end (agent/disposed and root-unloading plugin dispose) with pane liveness backstop",
-    },
-    idle_notification: ConcernCoverage::Partial {
-        via: "turn_end",
-        gap: "no native idle notification event",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "dsh session.v4.jsonl[.zstd] assistant/message.usage and request/context.contextWindow",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "dsh session.v4.jsonl[.zstd] token usage (main and child logs) priced through the shared price book",
-    },
-    rich_context: ConcernCoverage::Partial {
-        via: "agent_version from plugin hooks plus model, effort, context window, and live spend from session.v4.jsonl[.zstd]",
-        gap: "session title is not read",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "$DSH_HOME/profiles/dsh-tui/rimz.mjs via cordis.patch.yml",
-    },
-    account_spend: ConcernCoverage::Partial {
-        via: "dsh session.v4.jsonl[.zstd] token usage under $DSH_HOME/sessions priced through the shared price book at peak USD list rates, plus platform sign-in grant probe ($DSH_HOME/.credentials.yaml) and wallet balance query (platform.deepseek.com)",
-        gap: "API-key balances (api.deepseek.com/user/balance) are not queried; peak list-rate USD is not the wallet charge (off-peak is half price and CNY wallets use separate CNY rates); no plan tier or quota windows",
-    },
-    tool_stats: ConcernCoverage::Partial {
-        via: "tool_end tool_name on live turns",
-        gap: "historical session logs are not scanned for tool counts",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no stock-TUI remote-control surface",
-    },
-};
-
-const DEEPSEEK_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card follows turns, tool activity, compaction, and session end live through the DeepSeek plugin",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "model, effort, engine version, context fill, tokens, and list-rate USD spend",
-        limit: "fill clears after compaction; peak list-rate USD is not the wallet charge",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "live and exited sessions with per-turn tokens and list-rate USD spend",
-        limit: "peak list-rate USD API spend, not off-peak or CNY wallet charges",
-    },
-    account: CapabilityLevel::Partial {
-        shows: "DeepSeek platform sign-in status from $DSH_HOME/.credentials.yaml and prepaid normal/bonus wallet balances in their native currency",
-        limit: "API-key balances are not queried; DeepSeek grants expose no email, plan tier, or subscription quota windows",
-    },
-    ask: CapabilityLevel::Partial {
-        shows: "tool approvals, plan reviews, and questions enter rimz asks and route to the pane",
-        limit: "answer in DeepSeek's own UI; RimZ does not submit replies on its behalf",
-    },
-    subagents: CapabilityLevel::Full {
-        note: "child subagent sessions open and close on the card through subagent_start and subagent_end",
-    },
-};
-
-const DEEPSEEK_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "session_start",
-    },
-    turn_started: HookCoverage::Native {
-        event: "turn_start",
-    },
-    turn_ended: HookCoverage::Native { event: "turn_end" },
-    tool_used: HookCoverage::Native { event: "tool_end" },
-    awaiting_input: HookCoverage::Native {
-        event: "approval_request",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "subagent_start",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "subagent_end",
-    },
-    compacting: HookCoverage::Native {
-        event: "compaction_start",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "compaction_end",
-    },
-    ended: HookCoverage::Native {
-        event: "session_end",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

@@ -16,11 +16,9 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -105,9 +103,6 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: AMP_COVERAGE,
-    user_coverage: AMP_USER_COVERAGE,
-    lifecycle_hooks: AMP_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["amp", "node"],
@@ -148,127 +143,6 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
         ..super::LaunchSpec::EMPTY
     },
     actions: super::ActionRecipes::EMPTY,
-};
-
-const AMP_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "agent_start/agent_end",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "thread-state awaiting-approval",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "no native event",
-    },
-    user_question: ConcernCoverage::Unsupported {
-        reason: "Amp's ask_user_choice question waits are not observable",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "no external resolver",
-    },
-    compaction: ConcernCoverage::Unsupported {
-        reason: "automatic compaction has no event",
-    },
-    subagents: ConcernCoverage::Unsupported {
-        reason: "interactive events expose no durable child identity",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no additive system-text launch channel is implemented",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking signal",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Partial {
-        via: "pane liveness + rollup reaper",
-        gap: "no session-end event",
-    },
-    idle_notification: ConcernCoverage::Partial {
-        via: "turn-end + awaiting-approval + stall window",
-        gap: "no notification event",
-    },
-    context_usage: ConcernCoverage::Unsupported {
-        reason: "Amp no longer writes a local thread cache",
-    },
-    realtime_cost: ConcernCoverage::Unsupported {
-        reason: "Amp no longer writes a local thread cache",
-    },
-    rich_context: ConcernCoverage::Unsupported {
-        reason: "no out-of-band context transport",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.config/amp/plugins/rimz.ts",
-    },
-    account_spend: ConcernCoverage::Unsupported {
-        reason: "Amp no longer writes a local thread cache",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "readiness is not detectable",
-    },
-};
-
-const AMP_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card follows every turn and clears when the pane goes away",
-    },
-    live: CapabilityLevel::Unsupported {
-        reason: "Amp keeps no local token or cost record",
-    },
-    history: CapabilityLevel::Unsupported {
-        reason: "Amp keeps no local record of past thread spend",
-    },
-    account: CapabilityLevel::Partial {
-        shows: "whether an Amp login is present on this machine",
-        limit: "no identity, plan, credits, or usage window",
-    },
-    ask: CapabilityLevel::Partial {
-        shows: "a thread waiting on tool approval raises Waiting",
-        limit: "Amp's default asks no approvals and ask_user_choice questions go unseen",
-    },
-    subagents: CapabilityLevel::Unsupported {
-        reason: "Amp's events expose no durable child identity",
-    },
-};
-
-const AMP_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "session_start",
-    },
-    turn_started: HookCoverage::Native {
-        event: "agent_start",
-    },
-    turn_ended: HookCoverage::Native { event: "agent_end" },
-    tool_used: HookCoverage::Native {
-        event: "tool_result",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "permission_ask",
-    },
-    subagent_started: HookCoverage::Absent {
-        reason: "no interactive subagent event",
-    },
-    subagent_stopped: HookCoverage::Absent {
-        reason: "no interactive subagent event",
-    },
-    compacting: HookCoverage::Absent {
-        reason: "automatic compaction has no event",
-    },
-    compaction_ended: HookCoverage::Absent {
-        reason: "automatic compaction has no event",
-    },
-    ended: HookCoverage::Derived {
-        via: "pane liveness + rollup reaper",
-        gap: "no session-end event",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
-    },
 };
 
 const AMP_HOOKS: &[HookEventSpec] = &[

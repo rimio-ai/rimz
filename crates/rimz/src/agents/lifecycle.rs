@@ -55,22 +55,12 @@ macro_rules! lifecycle_signal_kinds {
         }
 
         impl LifecycleSignalKind {
-            pub const ALL: [Self; lifecycle_signal_kinds!(@count $($variant),+)] = [
-                $(Self::$variant),+
-            ];
-
             pub const fn short_label(self) -> &'static str {
                 match self {
                     $(Self::$variant => $label),+
                 }
             }
         }
-    };
-    (@count $($variant:ident),+ $(,)?) => {
-        <[()]>::len(&[$(lifecycle_signal_kinds!(@unit $variant)),+])
-    };
-    (@unit $variant:ident) => {
-        ()
     };
 }
 

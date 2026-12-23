@@ -5,7 +5,6 @@ use std::ffi::OsStr;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use crate::agents::definition::{ConcernCoverage, IntegrationConcern};
 use crate::agents::{
     AgentErr, AgentHookClass, LocalSessionObservation, LocalSessionProjection, LocalSessionState,
     TranscriptPosition, TranscriptRole,
@@ -357,10 +356,7 @@ fn native_hooks_decode_session_turn_tool_and_stop() {
     let agent = crate::agents::find_definition("kiro").expect("Kiro definition");
     let definition = agent.spec();
     assert!(definition.has_wired_hook_install());
-    assert!(matches!(
-        definition.coverage.get(IntegrationConcern::TurnLifecycle),
-        ConcernCoverage::Wired { .. }
-    ));
+    assert!(definition.capabilities.turn_lifecycle.is_ready());
 
     let session = json!({ "session_id": "sess_redacted", "cwd": "/workspace/project" });
     let cases = [

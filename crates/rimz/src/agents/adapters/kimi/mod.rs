@@ -24,11 +24,9 @@ use super::context::reading::{
     ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy, OccupancyMeasure,
 };
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -150,9 +148,6 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: KIMI_COVERAGE,
-    user_coverage: KIMI_USER_COVERAGE,
-    lifecycle_hooks: KIMI_LIFECYCLE_HOOKS,
     default_context_window: Some(262_144),
     default_model: None,
     process_names: &["kimi", "kimi-code"],
@@ -202,129 +197,6 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const KIMI_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/TurnStarted/Stop",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "PermissionRequest hook",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "PermissionRequest ExitPlanMode",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "PreToolUse AskUserQuestion",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "native Kimi UI owns answers",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreCompact/PostCompact",
-    },
-    subagents: ConcernCoverage::Partial {
-        via: "durable subagent records at root hooks",
-        gap: "starts arrive at the next root hook; resumed children stay closed",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no additive system-text launch channel is implemented",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "background parking is not mapped",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Partial {
-        via: "turn boundaries + ask path + stall window",
-        gap: "no idle notification hook",
-    },
-    context_usage: ConcernCoverage::Partial {
-        via: "derived from Wire usage.record token totals",
-        gap: "kimi-code omits the exact context ratio from the durable log",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "priced Wire usage.record (model present)",
-    },
-    rich_context: ConcernCoverage::Unsupported {
-        reason: "no push transport; bounded Wire tail only",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.kimi-code/config.toml [[hooks]]",
-    },
-    account_spend: ConcernCoverage::Partial {
-        via: "managed OAuth quota plus priced agent-record tokens",
-        gap: "effective provider attribution and non-USD balance currency need shared model support",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no remote-control surface",
-    },
-};
-
-const KIMI_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card tracks the session from start through every turn to close",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "token totals and live session dollars, including every child's spend",
-        limit: "kimi-code omits the exact context ratio, so the fill gauge is derived",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "past sessions read end to end, with per-turn tokens and dollars",
-        limit: "provider attribution and non-USD balances stay unresolved",
-    },
-    account: CapabilityLevel::Full {
-        note: "managed OAuth identity, plan, and every quota window with fill and reset",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permission prompts, plan approvals, and questions all reach rimz asks",
-    },
-    subagents: CapabilityLevel::Partial {
-        shows: "children nest under the parent card with their own lifecycle",
-        limit: "children appear at the next hook; finished children stay closed on resume",
-    },
-};
-
-const KIMI_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "PermissionRequest",
-    },
-    subagent_started: HookCoverage::Derived {
-        via: "durable subagent.spawned records",
-        gap: "next root hook opens new children; resumed children stay closed",
-    },
-    subagent_stopped: HookCoverage::Derived {
-        via: "durable subagent terminal records",
-        gap: "next root hook closes children; cancelled children show as finished",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "PostCompact",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

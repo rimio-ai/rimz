@@ -13,7 +13,7 @@ use super::{
     presets::epoch,
 };
 use crate::agents::definition::RealtimeCostReconciliation;
-use crate::agents::{ConcernCoverage, IntegrationConcern, find_definition, known_kinds};
+use crate::agents::{find_definition, known_kinds};
 use crate::config::ThemeStyle;
 use crate::ids::AgentKind;
 use crate::utils::suggest::nearest_name;
@@ -461,32 +461,36 @@ fn kind(token: &Token, line: usize) -> Result<AgentKind, ScenarioError> {
         .ok_or_else(|| unknown(line, token, "kind", known_kinds()))
 }
 
+#[derive(Clone, Copy)]
+enum Reachability {
+    ContextUsage,
+    RealtimeCost,
+    Answer,
+    Subagents,
+    UserQuestion,
+    SetModel,
+}
+
 fn reachable(
     line: usize,
     column: usize,
     label: &str,
     kind: &AgentKind,
-    concern: IntegrationConcern,
+    target: Reachability,
 ) -> Result<(), ScenarioError> {
-    let unsupported = find_definition(kind.as_str()).is_some_and(|definition| match concern {
-        IntegrationConcern::ContextUsage => !definition.spec().capabilities.reads_live_context,
-        IntegrationConcern::RealtimeCost => {
+    let unsupported = find_definition(kind.as_str()).is_some_and(|definition| match target {
+        Reachability::ContextUsage => !definition.spec().capabilities.reads_live_context,
+        Reachability::RealtimeCost => {
             definition.spec().capabilities.realtime_cost_reconciliation
                 == RealtimeCostReconciliation::None
         }
-        IntegrationConcern::Answer => !definition.answer_actions().supports_any(),
-        IntegrationConcern::Subagents => !definition
+        Reachability::Answer => !definition.answer_actions().supports_any(),
+        Reachability::Subagents => !definition
             .spec()
             .capabilities
             .observes_native_child_lifecycle(),
-        IntegrationConcern::UserQuestion => !definition.spec().capabilities.observes_question_ask(),
-        IntegrationConcern::RichContext => {
-            !definition.spec().capabilities.allows_scenario_set_model()
-        }
-        concern => matches!(
-            definition.concern_coverage(concern),
-            ConcernCoverage::Unsupported { .. }
-        ),
+        Reachability::UserQuestion => !definition.spec().capabilities.observes_question_ask(),
+        Reachability::SetModel => !definition.spec().capabilities.allows_scenario_set_model(),
     });
     if unsupported {
         return Err(ScenarioError::new(
@@ -512,7 +516,7 @@ fn verb(
         "idle" => Verb::Idle,
         "runs" => Verb::Runs(statement.quoted("task")?),
         "spawns" => {
-            reachable(line, column, "spawns", kind, IntegrationConcern::Subagents)?;
+            reachable(line, column, "spawns", kind, Reachability::Subagents)?;
             let handle = fresh_handle(statement.take("@child")?, line, room)?;
             let kind = self::kind(statement.take("child kind")?, line)?;
             let task = statement.optional_quote("task")?;
@@ -534,11 +538,11 @@ fn verb(
             }
         }
         "asks" => {
-            reachable(line, column, "asks", kind, IntegrationConcern::UserQuestion)?;
+            reachable(line, column, "asks", kind, Reachability::UserQuestion)?;
             Verb::Asks(statement.quoted("question")?)
         }
         "answered" => {
-            reachable(line, column, "answered", kind, IntegrationConcern::Answer)?;
+            reachable(line, column, "answered", kind, Reachability::Answer)?;
             Verb::Answered
         }
         "done" => Verb::Done(statement.optional_quote("summary")?),
@@ -565,10 +569,10 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
     let field = statement.take("field")?;
     let column = field.column;
     let field = field.text.clone();
-    let concern = match field.as_str() {
-        "context" | "tokens" | "call" => IntegrationConcern::ContextUsage,
-        "cost" => IntegrationConcern::RealtimeCost,
-        "model" => IntegrationConcern::RichContext,
+    let target = match field.as_str() {
+        "context" | "tokens" | "call" => Reachability::ContextUsage,
+        "cost" => Reachability::RealtimeCost,
+        "model" => Reachability::SetModel,
         _ => {
             return Err(unknown_at(
                 line,
@@ -579,7 +583,7 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
             ));
         }
     };
-    reachable(line, column, &field, kind, concern)?;
+    reachable(line, column, &field, kind, target)?;
     let value = statement.take("value")?;
     let error = |fix| ScenarioError::new(line, value.column, fix);
     Ok(match field.as_str() {

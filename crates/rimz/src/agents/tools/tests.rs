@@ -620,10 +620,7 @@ fn every_kind_that_renders_the_native_question_tool_has_question_coverage() {
             continue;
         }
         assert!(
-            !matches!(
-                definition.concern_coverage(crate::agents::IntegrationConcern::UserQuestion),
-                crate::agents::ConcernCoverage::Unsupported { .. }
-            ),
+            definition.spec().capabilities.observations.question_ask,
             "{kind} renders AskUserQuestion but RimZ cannot see its questions"
         );
     }

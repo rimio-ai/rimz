@@ -28,11 +28,10 @@ use self::payloads::{
 #[cfg(test)]
 use super::AgentHookClass;
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal};
@@ -124,9 +123,6 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: DROID_COVERAGE,
-    user_coverage: DROID_USER_COVERAGE,
-    lifecycle_hooks: DROID_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["droid"],
@@ -174,128 +170,6 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const DROID_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "Notification:permission_prompt",
-    },
-    plan_approval: ConcernCoverage::Partial {
-        via: "Notification:permission_prompt",
-        gap: "the spec-mode exit shares the tool confirmation and reads as a permission",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "Notification:elicitation_dialog",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "Notification carries no request id or options; answer in the Droid pane",
-    },
-    compaction: ConcernCoverage::Partial {
-        via: "PreCompact opens; the next lifecycle signal closes the bracket",
-        gap: "in-place compaction fires no completion hook; the head lifts on the next signal or after 90 s",
-    },
-    subagents: ConcernCoverage::Unsupported {
-        reason: "SubagentStop carries no child identity",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "--append-system-prompt",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Partial {
-        via: "Notification:idle_prompt after a user interrupt",
-        gap: "no idle-timeout Notification nudge",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "v2 session settings lastCallTokenUsage/tokenUsage plus exact configured/model capacity",
-    },
-    realtime_cost: ConcernCoverage::Partial {
-        via: "v2 session tokenUsage priced through an exact canonical model id",
-        gap: "local USD is estimated rather than authoritative provider billing",
-    },
-    rich_context: ConcernCoverage::Partial {
-        via: "v2 session settings plus typed custom-model configuration and current-call usage",
-        gap: "no authoritative USD, account, or quota metadata",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.factory/settings.json",
-    },
-    account_spend: ConcernCoverage::Unsupported {
-        reason: "no machine-readable auth or usage surface",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no remote-control surface",
-    },
-};
-
-const DROID_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card follows the session from start through every turn to close",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "context fill against the exact model capacity, tokens, and dollars",
-        limit: "the dollar figure is RimZ's estimate rather than provider billing",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "past sessions read end to end from Droid's own session store",
-        limit: "no account spend, so Droid stays out of the rimz stats dollars",
-    },
-    account: CapabilityLevel::Unsupported {
-        reason: "Droid publishes no readable login, plan, or quota",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permission and question prompts reach rimz asks; answer in Droid's pane",
-    },
-    subagents: CapabilityLevel::Unsupported {
-        reason: "Droid's subagent signal carries no child identity to nest",
-    },
-};
-
-const DROID_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "Notification",
-    },
-    subagent_started: HookCoverage::Absent {
-        reason: "no child identity",
-    },
-    subagent_stopped: HookCoverage::Absent {
-        reason: "no child identity",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Derived {
-        via: "SessionStart:compact after /handoff; else next lifecycle signal in step + display-window expiry",
-        gap: "in-place compaction fires no end event",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

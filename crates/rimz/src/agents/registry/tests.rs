@@ -1,6 +1,6 @@
 use super::*;
+use crate::agents::AgentStatus;
 use crate::agents::DeliverRecipes;
-use crate::agents::{AgentStatus, ConcernCoverage, IntegrationConcern};
 use crate::ids::AgentKind;
 use crate::pane::keys::{KeyStep, NamedKey};
 
@@ -204,9 +204,6 @@ fn pi_with_deliver(deliver: Option<DeliverRecipes>) -> AgentDefinition {
             blocking: base.tools.blocking,
         },
         capabilities: base.capabilities,
-        coverage: base.coverage,
-        user_coverage: base.user_coverage,
-        lifecycle_hooks: base.lifecycle_hooks,
         default_context_window: base.default_context_window,
         default_model: base.default_model,
         process_names: base.process_names,
@@ -705,11 +702,8 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
             continue;
         }
         assert!(
-            matches!(
-                adapter.spec().coverage.get(IntegrationConcern::Compaction),
-                ConcernCoverage::Unsupported { .. }
-            ),
-            "missing compact command for {} (`--smart-compact` types a slash command into the composer; add a compact recipe or declare Compaction unsupported)",
+            !adapter.spec().capabilities.observes_compaction,
+            "missing compact command for {} (`--smart-compact` types a slash command into the composer; add a compact recipe or declare observes_compaction false)",
             adapter.spec().kind
         );
     }
