@@ -1,72 +1,6 @@
 use super::*;
 use rimz::launcher::relaunch::relaunch_action;
 
-#[test]
-fn restarting_peer_fails_only_its_open_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let workspace_id = rimz::WorkspaceId::from_project_root(dir.path());
-    let store = rimz::Store::open(
-        rimz::StatePaths::under(workspace_id.clone(), &dir.path().join("state")).unwrap(),
-        rimz::RuntimePaths::under(workspace_id, &dir.path().join("runtime")).unwrap(),
-    )
-    .unwrap();
-    let mut peer = rimz::testkit::agent_state("claude", "peer", jiff::Timestamp::now());
-    peer.launch_id = Some("peer-launch".into());
-    peer.launched_by = Some(rimz::agents::LaunchedBy {
-        kind: peer.kind.clone(),
-        agent_id: "launcher".into(),
-    });
-    let adapter = rimz::agents::find_definition("claude").unwrap();
-    let record = rimz::harness::run::create_peer_prompt(
-        store.paths(),
-        &peer,
-        None,
-        adapter,
-        "task",
-        dir.path(),
-        rimz::store::run::ReportTo::Launcher,
-    )
-    .unwrap()
-    .unwrap();
-    rimz::harness::run::record_lifecycle(
-        store.paths(),
-        &record.run_id,
-        "claude",
-        &rimz::agents::AgentLifecycleObservation::new(
-            Some(peer.agent_id.clone()),
-            rimz::agents::LifecycleSignal::TurnStarted { turn_id: None },
-        ),
-        None,
-        || None,
-    )
-    .unwrap();
-    // The seat's team run stays open for the session that holds it next.
-    let mut team = rimz::store::run::RunRecord::new(
-        store.paths().workspace_id.clone(),
-        peer.kind.clone(),
-        PermissionMode::Auto,
-        "ship the feature".to_owned(),
-        dir.path().to_path_buf(),
-    );
-    team.team = Some(rimz::store::run::TeamRun {
-        launch_id: "peer-launch".into(),
-        instance: "forge#x".parse().unwrap(),
-    });
-    rimz::harness::run::create(store.paths(), &team).unwrap();
-    settle_peer_before_restart(&store, &peer).unwrap();
-    let failed = rimz::harness::run::load(store.paths(), &record.run_id).unwrap();
-    assert_eq!(failed.status, rimz::store::run::RunStatus::Failed);
-    assert_eq!(failed.failure_tail.as_deref(), Some("peer restarted"));
-    assert!(
-        failed.report_message_id.is_none(),
-        "failed turn remains eligible for the fleet reporter"
-    );
-    settle_peer_before_restart(&store, &peer).unwrap();
-    let mut runs = rimz::harness::run::list(store.paths()).unwrap();
-    runs.sort_by_key(|run| run.team.is_some());
-    assert_eq!(runs, vec![failed, team]);
-}
-
 fn child_run(child: &AgentState) -> rimz::store::run::RunRecord {
     let mut run = rimz::store::run::RunRecord::new(
         rimz::ids::WorkspaceId::from_project_root(Path::new("/tmp")),
@@ -372,16 +306,4 @@ fn restart_account_move_hint_appears_only_when_the_restart_can_move_accounts() {
         rimz::harness::resume::account_move_hint(&standalone_login, false, &config).is_some(),
         "fresh launch on standalone account can move to another declared account"
     );
-}
-
-#[test]
-fn restart_only_hands_over_an_open_run_when_the_turn_can_continue() {
-    let child = AgentState::stub("claude", "child", rimz::agents::AgentStatus::Success);
-    let mut run = child_run(&child);
-    assert_eq!(open_run_fate(Some(&run), true, false), (Some(&run), None));
-    assert_eq!(open_run_fate(Some(&run), false, false), (None, Some(&run)));
-    assert_eq!(open_run_fate(Some(&run), true, true), (None, Some(&run)));
-    assert_eq!(open_run_fate(None, true, false), (None, None));
-    run.status = rimz::store::run::RunStatus::Completed;
-    assert_eq!(open_run_fate(Some(&run), true, false), (None, None));
 }

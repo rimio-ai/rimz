@@ -54,6 +54,7 @@ fn hibernating_entry(
         since: at,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         reclaimed_bytes,
         stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
@@ -1120,6 +1121,7 @@ fn project_hibernation_marks_stopping_as_transition_and_hibernating_settled() {
                 reclaimed_bytes: 4096,
                 wake_error: None,
                 wake_retry: None,
+                restart: None,
                 stage,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
@@ -4017,6 +4019,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let active_marker = WakePending {
         kind: agent_active.kind.clone(),
@@ -4027,6 +4030,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let stale_path = wake_pending_path(runtime, &pane_stale);
     let active_path = wake_pending_path(runtime, &pane_active);
@@ -4111,6 +4115,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let stale_replaced_marker = WakePending {
         kind: replacement_occupant.kind.clone(),
@@ -4121,6 +4126,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let active_path = wake_pending_path(runtime, &pane_active);
     let replaced_path = wake_pending_path(runtime, &pane_replaced);
@@ -4196,6 +4202,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let rebound_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
@@ -4206,6 +4213,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let resumed_path = wake_pending_path(runtime, &pane_resumed);
     let rebound_path = wake_pending_path(runtime, &pane_rebound);
@@ -4288,6 +4296,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
         automatic: false,
+        restart: None,
     };
     let fresh_race_marker = WakePending {
         requested_at: now,

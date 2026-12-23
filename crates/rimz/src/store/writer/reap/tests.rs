@@ -1226,6 +1226,72 @@ fn a_derived_end_carries_the_launch_and_epoch_observed_on_its_row() {
     assert_eq!(end.observation.launch.epoch, Some(2));
 }
 
+#[test]
+fn a_row_ends_once_a_fresh_session_registers_in_its_pane_at_a_later_epoch() {
+    let ends = |epoch: u32, pane: &str, session: Option<&str>| {
+        let (_dir, store, workspace_id) = store();
+        for (reservation, session, epoch, pane) in [
+            ("launch_a", Some("old"), 0, "%3"),
+            ("launch_b", session, epoch, pane),
+        ] {
+            let pane = PaneId::from_parts(MuxName::Tmux, pane);
+            let launch = LaunchParams {
+                epoch: Some(epoch),
+                ..LaunchParams::default()
+            };
+            let reserved = EventEnvelope::agent_launched(
+                workspace_id.clone(),
+                "rimz-test",
+                &AgentKind::new_unchecked("claude"),
+                crate::store::event::AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: reservation.into(),
+                    launch_id: Some("launch_a".into()),
+                    agent_name: "coder".to_owned(),
+                    agent_name_explicit: false,
+                    launch: launch.clone(),
+                    state: crate::store::event::AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(pane.clone()),
+                    runtime_owner: None,
+                    worktree_path: None,
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            );
+            event_log::append(&store.paths().events_log, &reserved).expect("append reservation");
+            let Some(session) = session else { continue };
+            let mut observation = AgentLifecycleObservation::new(
+                Some(AgentSessionId::from(session)),
+                LifecycleSignal::Registered,
+            );
+            observation.launch_id = Some("launch_a".into());
+            observation.launch = launch;
+            observation.pane_id = Some(pane);
+            let registered = EventEnvelope::agent_lifecycle(
+                workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &observation,
+            );
+            event_log::append(&store.paths().events_log, &registered).expect("append lifecycle");
+        }
+        store.reap_dead_sessions().expect("reap dead sessions");
+        store
+            .audit_rows()
+            .expect("audit rows")
+            .iter()
+            .filter(|row| row.ended_at.is_some())
+            .map(|row| row.agent_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ends(1, "%3", Some("fresh")), ["old"]);
+    assert_eq!(ends(1, "%4", Some("fresh")), [] as [String; 0]);
+    assert_eq!(ends(1, "%3", None), [] as [String; 0]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn retire_worktree_sessions_preserves_foreign_namespace_agent() {

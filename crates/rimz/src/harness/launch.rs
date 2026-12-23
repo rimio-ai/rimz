@@ -846,6 +846,10 @@ pub struct HibernateWakeContext {
     pub close_pane_on_exit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_retry: Option<crate::agents::state::WakeRetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<crate::agents::state::RestartOrder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::ids::AgentSessionId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
 }
@@ -877,6 +881,8 @@ struct WireHibernateHoldRequest {
     wake_error: Option<String>,
     #[serde(default)]
     wake_retry: Option<crate::agents::state::WakeRetry>,
+    #[serde(default)]
+    restart: Option<crate::agents::state::RestartOrder>,
     #[serde(default)]
     since: Option<jiff::Timestamp>,
     #[serde(default)]
@@ -916,6 +922,8 @@ pub struct HibernateHoldRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_retry: Option<crate::agents::state::WakeRetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<crate::agents::state::RestartOrder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<jiff::Timestamp>,
     #[serde(default)]
     pub reclaimed_bytes: u64,
@@ -939,6 +947,7 @@ impl From<WireHibernateHoldRequest> for HibernateHoldRequest {
             attach_on_start: wire.attach_on_start,
             wake_error: wire.wake_error,
             wake_retry: wire.wake_retry,
+            restart: wire.restart,
             since: wire.since.or(wire.unloaded_at).or(wire.frozen_at),
             reclaimed_bytes: wire.reclaimed_bytes,
         }

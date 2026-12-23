@@ -7,23 +7,50 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::agents::AgentState;
-use crate::harness::launch::ExecAction;
+use crate::agents::state::RestartOrder;
+use crate::harness::launch::{ExecAction, ExecRequest};
+use crate::ids::LoginName;
+use crate::store::writer::{AgentLaunchBatch, AgentLaunchScope, LaunchLogin};
+use crate::{ResolvedWorkspace, Store};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RelaunchOptions {}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelaunchOptions {
+    account: Option<LoginName>,
+    continue_session: bool,
+    no_continue: bool,
+    unbriefed: bool,
+}
+
+impl From<Option<&RestartOrder>> for RelaunchOptions {
+    fn from(order: Option<&RestartOrder>) -> Self {
+        Self {
+            account: order.and_then(|order| order.account.clone()),
+            continue_session: order.is_some_and(|order| order.continue_session),
+            no_continue: order.is_none_or(|order| order.no_continue),
+            unbriefed: order.is_some_and(|order| order.unbriefed),
+        }
+    }
+}
+
+pub struct FreshRelaunch {
+    pub reason: &'static str,
+    pub batch: AgentLaunchBatch,
+}
 
 pub struct BuiltRelaunch {
-    pub request: crate::harness::launch::ExecRequest,
+    pub request: ExecRequest,
     pub cwd: PathBuf,
     pub warning: Option<String>,
+    pub fresh: Option<FreshRelaunch>,
 }
 
 pub fn build_relaunch(
-    project_root: &Path,
+    workspace: &ResolvedWorkspace,
+    store: &Store,
     agent: &AgentState,
     peers: &[AgentState],
     machine_config: &crate::config::MachineConfig,
-    _options: &RelaunchOptions,
+    options: &RelaunchOptions,
 ) -> Result<BuiltRelaunch> {
     let cwd = agent
         .worktree_path
@@ -35,22 +62,58 @@ pub fn build_relaunch(
         bail!("saved working directory {} does not exist", cwd.display());
     }
     let (posture, warning) =
-        super::swap::restart_posture(agent, peers, project_root, machine_config)
+        super::swap::restart_posture(agent, peers, &workspace.project_root, machine_config)
             .context("replaying agent launch posture for relaunch")?;
-    let (action, fresh_reason) = relaunch_plan(agent, &cwd)?;
-    if let Some(reason) = fresh_reason {
-        bail!("cannot resume {} session: {reason}", agent.kind);
-    }
-    let login =
-        crate::harness::resume::relaunch_login(agent, None, true, &machine_config.accounts)?;
-    let login = login.stamp();
-    let mut request = super::swap::relaunch_request(agent, &posture, action, login, None);
-    request.continue_session = false;
-    request.no_continue = true;
+    let (mut action, fresh_reason) = relaunch_plan(agent, &cwd)?;
+    let login = crate::harness::resume::relaunch_login(
+        agent,
+        options.account.as_ref(),
+        fresh_reason.is_none(),
+        &machine_config.accounts,
+    )?;
+    let fresh = match fresh_reason {
+        Some(reason) => {
+            posture
+                .launch
+                .validate_fresh_agent_file_lists(&agent.kind)?;
+            let mut request = super::swap::fresh_launch_request(
+                agent,
+                super::swap::restart_cell(agent, &posture),
+                posture.launch.mode,
+            )?;
+            request.login = LaunchLogin::Pinned(login.name().clone());
+            if !options.unbriefed {
+                request.prompt =
+                    super::swap::swap_briefing(store, agent, peers, &workspace.project_root, None)?;
+            }
+            action = ExecAction::Launch {
+                prompt: request.prompt.clone(),
+                extra_args: Vec::new(),
+            };
+            let scope = AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: cwd.clone(),
+                branch: None,
+                description: None,
+            };
+            let batch = super::swap::reserve_swap(store, agent, &request, scope, "restart")?;
+            Some(FreshRelaunch { reason, batch })
+        }
+        None => None,
+    };
+    let identity = fresh
+        .as_ref()
+        .map(|fresh| fresh.batch.single_identity())
+        .transpose()?;
+    let mut request =
+        super::swap::relaunch_request(agent, &posture, action, login.stamp(), identity);
+    request.continue_session = options.continue_session && fresh.is_none();
+    request.no_continue = options.no_continue;
     Ok(BuiltRelaunch {
         request,
         cwd,
         warning,
+        fresh,
     })
 }
 
@@ -165,36 +228,57 @@ mod tests {
     }
 
     #[test]
-    fn build_relaunch_resumes_the_row_and_refuses_a_missing_directory_or_conversation() {
+    fn build_relaunch_resumes_the_row_and_refuses_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
+        let workspace = crate::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+        let store = Store::open(
+            crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+                .unwrap(),
+            crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+                .unwrap(),
+        )
+        .unwrap();
         let transcript = dir.path().join("sess.jsonl");
         std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
         let mut agent =
             crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
         agent.transcript_path = Some(transcript.display().to_string());
         agent.worktree_path = Some(dir.path().display().to_string());
-        let build = |agent: &AgentState| {
+        let build = |agent: &AgentState, order: Option<&RestartOrder>| {
             build_relaunch(
-                dir.path(),
+                &workspace,
+                &store,
                 agent,
                 &[],
                 &crate::config::MachineConfig::default(),
-                &RelaunchOptions::default(),
+                &RelaunchOptions::from(order),
             )
         };
 
-        let built = build(&agent).unwrap();
+        let built = build(&agent, None).unwrap();
         assert_eq!(built.cwd, dir.path());
+        assert!(built.fresh.is_none());
         assert!(built.request.no_continue);
         assert!(matches!(
             built.request.action,
             ExecAction::Resume { session_id, .. } if session_id == "sess-1"
         ));
 
-        std::fs::remove_file(&transcript).unwrap();
-        let refusal = |agent: &AgentState| format!("{:#}", build(agent).err().unwrap());
-        assert!(refusal(&agent).contains("no recorded conversation"));
+        let order = RestartOrder {
+            ordered_at: jiff::Timestamp::UNIX_EPOCH,
+            tried: false,
+            account: None,
+            continue_session: true,
+            no_continue: false,
+            run: None,
+            abandons_run: None,
+            unbriefed: false,
+        };
+        let built = build(&agent, Some(&order)).unwrap();
+        assert!(built.request.continue_session && !built.request.no_continue);
+
         agent.worktree_path = Some(dir.path().join("gone").display().to_string());
-        assert!(refusal(&agent).contains("does not exist"));
+        let refusal = format!("{:#}", build(&agent, None).err().unwrap());
+        assert!(refusal.contains("does not exist"));
     }
 }

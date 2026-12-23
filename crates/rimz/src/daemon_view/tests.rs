@@ -353,6 +353,7 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
             since: jiff::Timestamp::UNIX_EPOCH,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,

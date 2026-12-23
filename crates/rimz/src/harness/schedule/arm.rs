@@ -267,10 +267,10 @@ pub fn retire_session(
 }
 
 /// Release what belonged to a session a swap replaced, leaving its agent's
-/// waits armed: withdraw its hibernation and its pane's idle stop, and,
-/// when `conversation_over` (a fresh restart or molt), retire the
-/// conversation's raised attention. A resumed restart continues the
-/// conversation, so its raised attention stays.
+/// waits armed: withdraw its pane's idle stop, and, when
+/// `conversation_over` (a fresh restart or molt), retire the conversation's
+/// raised attention. A resumed restart continues the conversation, so its
+/// raised attention stays.
 pub fn release_replaced_session(
     project_root: &Path,
     kind: &crate::ids::AgentKind,
@@ -281,7 +281,7 @@ pub fn release_replaced_session(
         .map_err(|err| err.to_string())?;
     let runtime = crate::disk::paths::RuntimePaths::for_project_root(project_root)
         .map_err(|err| err.to_string())?;
-    release_replaced_session_in(&paths, &runtime, kind, session, conversation_over)
+    release_session(&paths, &runtime, kind, session, conversation_over)
 }
 
 fn release_replaced_session_in(

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::StatePaths;
-use crate::agents::state::WakeRetry;
+use crate::agents::state::{RestartOrder, WakeRetry};
 use crate::disk::parse_cache::ParseCache;
 use crate::disk::{atomic, lock};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
@@ -36,6 +36,7 @@ pub struct Entry {
     pub reclaimed_bytes: u64,
     pub wake_error: Option<String>,
     pub wake_retry: Option<WakeRetry>,
+    pub restart: Option<RestartOrder>,
     pub stage: Stage,
     pub wrapper_pid: Option<u32>,
     pub wrapper_start: Option<String>,
@@ -62,6 +63,8 @@ struct WireCurrentEntry {
     wake_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_retry: Option<WakeRetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart: Option<RestartOrder>,
     stage: Stage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unloaded_at: Option<Timestamp>,
@@ -84,6 +87,7 @@ impl From<Entry> for WireCurrentEntry {
             reclaimed_bytes: entry.reclaimed_bytes,
             wake_error: entry.wake_error,
             wake_retry: entry.wake_retry,
+            restart: entry.restart,
             stage: entry.stage,
             unloaded_at,
             wrapper_pid: entry.wrapper_pid,
@@ -102,6 +106,7 @@ impl From<WireCurrentEntry> for Entry {
             reclaimed_bytes: wire.reclaimed_bytes,
             wake_error: wire.wake_error,
             wake_retry: wire.wake_retry,
+            restart: wire.restart,
             stage: wire.stage,
             wrapper_pid: wire.wrapper_pid,
             wrapper_start: wire.wrapper_start,
@@ -384,6 +389,7 @@ mod tests {
             since: Timestamp::UNIX_EPOCH,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             reclaimed_bytes: 200,
             stage: Stage::Hibernating,
             wrapper_pid: Some(4321),
@@ -614,6 +620,7 @@ mod tests {
                     reclaimed_bytes: 0,
                     wake_error: None,
                     wake_retry: None,
+                    restart: None,
                     stage: Stage::Stopping,
                     wrapper_pid: Some(4321),
                     wrapper_start: Some("98765".to_owned()),
@@ -626,6 +633,7 @@ mod tests {
                     reclaimed_bytes: 4096,
                     wake_error: Some("auth expired".to_owned()),
                     wake_retry: None,
+                    restart: None,
                     stage: Stage::Hibernating,
                     wrapper_pid: Some(4322),
                     wrapper_start: Some("98766".to_owned()),
@@ -652,6 +660,7 @@ mod tests {
                 reclaimed_bytes: 0,
                 wake_error: None,
                 wake_retry: None,
+                restart: None,
                 stage: Stage::Stopping,
                 wrapper_pid: Some(4321),
                 wrapper_start: Some("98765".to_owned()),
@@ -668,6 +677,7 @@ mod tests {
                 reclaimed_bytes: 4096,
                 wake_error: Some("auth expired".to_owned()),
                 wake_retry: None,
+                restart: None,
                 stage: Stage::Hibernating,
                 wrapper_pid: Some(4322),
                 wrapper_start: Some("98766".to_owned()),

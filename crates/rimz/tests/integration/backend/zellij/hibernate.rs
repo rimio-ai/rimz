@@ -482,6 +482,74 @@ fn focus_and_a_waiting_message_retry_a_refused_wake_until_the_provider_starts() 
     assert_eq!(recoveries().len(), 2);
     assert_eq!(received().matches(token).count(), 1, "{}", received());
     assert_eq!(entry(), None);
+
+    let restart = || {
+        std::fs::remove_file(&ready).unwrap_or_default();
+        rimz()
+            .args(["agents", "restart", &agent_pane.to_string()])
+            .bounded_output()
+            .unwrap()
+    };
+    std::fs::write(&refuse, format!("{REFUSAL}\n")).unwrap();
+    let output = restart();
+    assert!(!output.status.success(), "{output:?}");
+    let words = crate::backend::restart_room::words(&output);
+    assert!(
+        words.contains(REFUSAL) && words.contains(&format!("is asleep in its pane {agent_pane}")),
+        "{words}"
+    );
+    assert_eq!(entry().map(|entry| entry.pane_id), Some(agent_pane.clone()));
+    std::fs::remove_file(&refuse).unwrap();
+    let output = restart();
+    assert!(output.status.success(), "{output:?}");
+    wait_for_pid(&ready);
+    assert_eq!(entry(), None);
+    let panes: Vec<_> = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .filter(|agent| !agent.session_over())
+        .map(|agent| (agent.agent_id, agent.pane.map(|pane| pane.pane_id)))
+        .collect();
+    assert_eq!(panes, [(agent_id, Some(agent_pane))]);
+}
+
+#[test]
+fn a_team_restart_keeps_the_layout_and_a_refused_seat_sleeps_in_its_pane() {
+    require_zellij!();
+    let seats = crate::backend::restart_room::RestartRoom::new();
+    let env = &seats.env;
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let room = LiveZellijSession::from_namespace(ZellijNamespace::new(), &session);
+    let path = path_with_front(&seats.agent_bin);
+    let rimz = || {
+        let mut command = env.rimz_in_zellij(room.namespace());
+        command.env("PATH", &path).args(["--mux", "zellij"]);
+        command
+    };
+    rimz()
+        .args(["start", "--no-attach"])
+        .assert_success_within_timeout("start the room");
+    let _client = AttachedClient::attach_with_lineage(&room, "0123456789abcdef", 200, 50);
+    wait_for_human_client_count(room.backend(), &session, 1);
+    seats.a_team_restart_keeps_the_layout(&rimz, &|seat| {
+        let listed = expect_list_panes(room.path(), &session);
+        let mut panes: Vec<_> = listed
+            .panes
+            .iter()
+            .filter(|pane| !pane.is_plugin)
+            .map(|pane| (pane.tab_id, pane.id, format!("{:?}", pane.geometry())))
+            .collect();
+        let tab = panes
+            .iter()
+            .find(|(_, id, _)| seat.raw() == format!("terminal_{id}"))
+            .unwrap()
+            .0;
+        panes.retain(|pane| pane.0 == tab);
+        panes.sort();
+        format!("{panes:?}")
+    });
 }
 
 /// The listing learns a Zellij pane's root pid only from the plugin's cache, which publishes it

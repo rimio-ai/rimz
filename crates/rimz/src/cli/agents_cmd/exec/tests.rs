@@ -12,6 +12,29 @@ fn design_lane() -> rimz::ids::Lane {
         .expect("lane decodes")
 }
 
+#[test]
+fn a_restart_abandons_its_run_when_the_session_or_the_turn_does_not_go_on() {
+    let order = |abandons: Option<&str>| rimz::agents::state::RestartOrder {
+        ordered_at: jiff::Timestamp::UNIX_EPOCH,
+        tried: true,
+        account: None,
+        continue_session: false,
+        no_continue: false,
+        run: None,
+        abandons_run: abandons.map(str::to_owned),
+        unbriefed: false,
+    };
+    assert_eq!(abandoned_run(&order(None), None), None);
+    assert_eq!(
+        abandoned_run(&order(Some("stopped")), None).as_deref(),
+        Some("stopped")
+    );
+    assert_eq!(
+        abandoned_run(&order(Some("stopped")), Some("no recorded conversation")).as_deref(),
+        Some("restarted fresh (no recorded conversation); its session did not resume")
+    );
+}
+
 /// A restart that asked for a continue gets one, and so does a team leader resumed
 /// while its board has no open stage, unless the stage re-wake stands in for it, the restart
 /// passed `--no-continue`, or the configured text is blank; any other resume gets none.

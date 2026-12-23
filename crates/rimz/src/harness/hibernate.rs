@@ -20,6 +20,7 @@ pub use execute::{
     HibernateOutcome, HibernateTarget, claim_hibernate_assist, hibernate_agent,
     publish_hibernating_if_stopping, run_batch,
 };
+pub(crate) use execute::{order_restart, stop_wait_timeout};
 pub use release_frozen::{
     ReleaseFrozenErr, ReleaseReport, release_frozen, release_frozen_if_legacy,
 };
@@ -828,6 +829,40 @@ fn wake_retry_gap(refusals: u32) -> std::time::Duration {
     doubling_backoff(refusals, WAKE_RETRY_MAX)
 }
 
+pub(crate) fn hold_request(
+    workspace_id: WorkspaceId,
+    session_name: &str,
+    project_root: &Path,
+    agent: &AgentState,
+    cwd: PathBuf,
+) -> super::launch::HibernateHoldRequest {
+    super::launch::HibernateHoldRequest {
+        workspace_id,
+        session_name: session_name.to_owned(),
+        project_root: project_root.to_path_buf(),
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        launch_id: Some(agent.launch_key().clone()),
+        name: agent.name.clone(),
+        handle: crate::agents::pane_title::card_handle(
+            agent.role.as_deref(),
+            agent.name.as_deref(),
+            agent.name_explicit,
+            agent.profile.as_deref(),
+        ),
+        epoch: (agent.epoch > 0).then_some(agent.epoch),
+        cwd: Some(cwd),
+        entered_worktree: None,
+        close_pane_on_exit: true,
+        attach_on_start: true,
+        wake_error: None,
+        wake_retry: None,
+        restart: None,
+        since: None,
+        reclaimed_bytes: 0,
+    }
+}
+
 pub fn refuse_wake(
     request: &mut super::launch::HibernateHoldRequest,
     error: String,
@@ -1075,6 +1110,8 @@ pub(crate) struct WakePending {
     pub(crate) wrapper_start: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) automatic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) restart: Option<crate::agents::state::RestartOrder>,
 }
 
 fn wake_pending_dir(runtime: &crate::RuntimePaths) -> PathBuf {
@@ -1088,6 +1125,7 @@ fn wake_pending_path(runtime: &crate::RuntimePaths, pane: &PaneId) -> PathBuf {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn record_wake_pending(
     runtime: &crate::RuntimePaths,
     pane: &PaneId,
@@ -1096,6 +1134,7 @@ pub fn record_wake_pending(
     wrapper_pid: Option<u32>,
     wrapper_start: Option<String>,
     automatic: bool,
+    restart: Option<crate::agents::state::RestartOrder>,
 ) {
     let pending = WakePending {
         kind: kind.clone(),
@@ -1106,6 +1145,7 @@ pub fn record_wake_pending(
         wrapper_pid,
         wrapper_start,
         automatic,
+        restart,
     };
     let path = wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
@@ -1134,6 +1174,7 @@ pub fn stamp_wake_resumed(
         wrapper_pid: Some(pid),
         wrapper_start: crate::proc::process_start_token(pid),
         automatic: false,
+        restart: None,
     };
     let path = wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
@@ -1218,8 +1259,13 @@ pub fn clear_wake_pending_for_agent(
     }
 }
 
-pub fn wake_is_automatic(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
-    read_wake_pending(runtime, pane).is_some_and(|pending| pending.automatic)
+pub fn requested_wake(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+) -> (bool, Option<crate::agents::state::RestartOrder>) {
+    read_wake_pending(runtime, pane).map_or((false, None), |pending| {
+        (pending.automatic, pending.restart)
+    })
 }
 
 pub fn wake_proved(
@@ -1429,7 +1475,7 @@ pub fn bind_wrapper_control_socket(
 }
 
 #[cfg(unix)]
-pub(super) fn wrapper_control_socket_live(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
+pub(crate) fn wrapper_control_socket_live(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
     let path = runtime.wrapper_control_socket_path(pane);
     if !path.exists() {
         return false;
@@ -1440,7 +1486,7 @@ pub(super) fn wrapper_control_socket_live(runtime: &crate::RuntimePaths, pane: &
 }
 
 #[cfg(not(unix))]
-pub(super) fn wrapper_control_socket_live(_runtime: &crate::RuntimePaths, _pane: &PaneId) -> bool {
+pub(crate) fn wrapper_control_socket_live(_runtime: &crate::RuntimePaths, _pane: &PaneId) -> bool {
     false
 }
 
@@ -1519,6 +1565,10 @@ pub enum HibernateErr {
     Schedule(#[from] crate::config::HibernateScheduleErr),
     #[error("wrapper did not finish stopping before the timeout; hibernation is still in progress")]
     StopTimeout,
+    #[error(
+        "the agent already has a restart starting; wait until it registers or fails, then retry"
+    )]
+    RestartPending,
     #[error("reading hibernation batch request {path}: {source}")]
     RequestRead {
         path: PathBuf,

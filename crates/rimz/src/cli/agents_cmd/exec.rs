@@ -236,10 +236,11 @@ fn launch_and_supervise(
         warn(err.to_string());
     }
     let kind = envelope.request().kind.clone();
-    let fresh_launch = matches!(
-        envelope.request().action,
-        rimz::harness::launch::ExecAction::Launch { .. }
-    );
+    let fresh_launch = envelope.request().hibernate_wake.is_none()
+        && matches!(
+            envelope.request().action,
+            rimz::harness::launch::ExecAction::Launch { .. }
+        );
     let relaunch_cap = machine_config.agents.startup_relaunches;
     let relaunch_wait = if fresh_launch {
         machine_config.agents.startup_relaunch_wait()?
@@ -550,6 +551,11 @@ fn launch_and_supervise(
                 jiff::Timestamp::now(),
             );
         }
+    } else if request.hibernate_wake.is_some()
+        && let Some(pane) = rimz::mux::ambient_pane_id()
+        && let Ok(store) = invocation.store()
+    {
+        rimz::harness::hibernate::clear_wake_pending(store.runtime_paths(), &pane);
     }
     // Settled before the provider starts, after the stamp revived the card: a continue handed to
     // the provider on its command line is in flight before the provider can submit it.
@@ -2517,6 +2523,14 @@ fn record_resume_continue(
         tracing::debug!("resume: the card was prompted since its resume; no continue");
         return Ok(false);
     }
+    if store.list_pending_messages()?.iter().any(|message| {
+        message.sender == rimz::store::message::MessageSender::System
+            && message.text == text
+            && agent.card_ref().matches(message.card_ref())
+    }) {
+        tracing::debug!("resume: an earlier try's continue is still queued");
+        return Ok(false);
+    }
     if leader
         && store.list_messages()?.iter().any(|message| {
             !message.team_return.is_empty() && agent.card_ref().matches(message.card_ref())
@@ -3058,7 +3072,13 @@ fn rest_in_hold(
         .context("registering hold SIGWINCH handler")?;
     rimz::child_process::CleanupSignalMask::unblock()?;
     if wake {
-        let automatic = rimz::harness::hibernate::wake_is_automatic(&runtime, &own_pane);
+        let (automatic, restart) = rimz::harness::hibernate::requested_wake(&runtime, &own_pane);
+        if let Some(order) = restart {
+            request.restart = Some(rimz::agents::state::RestartOrder {
+                tried: true,
+                ..order
+            });
+        }
         let Err(error) =
             exec_woken_agent(&request, &runtime, &mut control_sock, automatic, globals);
         unrecorded = record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
@@ -3198,8 +3218,9 @@ fn record_failed_wake(
         refusal::bounded(&format!("{error:#}")),
         jiff::Timestamp::now(),
     );
+    let unrecorded = record_hibernating_entry(paths, own_pane, request);
     rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
-    record_hibernating_entry(paths, own_pane, request)
+    unrecorded
 }
 
 #[cfg(unix)]
@@ -3217,6 +3238,7 @@ fn record_hibernating_entry(
         since: request.since.unwrap_or_else(jiff::Timestamp::now),
         wake_error: request.wake_error.clone(),
         wake_retry: request.wake_retry,
+        restart: request.restart.clone(),
         reclaimed_bytes: request.reclaimed_bytes,
         stage: rimz::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(pid),
@@ -3234,6 +3256,15 @@ fn attach_and_record_hibernating(
     own_pane: &rimz::ids::PaneId,
     request: &rimz::harness::launch::HibernateHoldRequest,
 ) -> Option<rimz::store::hibernate::Entry> {
+    if let Some(run) = request
+        .restart
+        .as_ref()
+        .and_then(|order| order.run.as_ref())
+        && let Err(error) = rimz::harness::run::hand_over(paths, run, Some(own_pane.clone()))
+    {
+        tracing::warn!(%run, %error, "could not hold the sleeping agent's run open");
+    }
+    let unrecorded = record_hibernating_entry(paths, own_pane, request);
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
             .audit_rows()
@@ -3266,7 +3297,7 @@ fn attach_and_record_hibernating(
         }
     }
     rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
-    record_hibernating_entry(paths, own_pane, request)
+    unrecorded
 }
 
 #[cfg(unix)]
@@ -3282,7 +3313,8 @@ fn exec_woken_agent(
     let workspace =
         WorkspaceResolver::resolve_participant(&request.project_root, globals.root.clone())
             .context("resolving workspace for wake resume")?;
-    let audit = require_existing_store(&workspace)?
+    let store = require_existing_store(&workspace)?;
+    let audit = store
         .runtime_projection(rimz::RuntimeScope::Audit)
         .context("reading agent state for wake resume")?;
     let agent = find_agent(&audit.agents, request.kind.as_str(), &request.agent_id)
@@ -3291,16 +3323,54 @@ fn exec_woken_agent(
         bail!("hibernating agent session has already ended");
     }
     let built = rimz::launcher::relaunch::build_relaunch(
-        &workspace.project_root,
+        &workspace,
+        &store,
         agent,
         &audit.agents,
         &crate::cli::machine_config(),
-        &rimz::launcher::relaunch::RelaunchOptions::default(),
+        &rimz::launcher::relaunch::RelaunchOptions::from(request.restart.as_ref()),
     )?;
     if let Some(warning) = built.warning {
         let _ = writeln!(crate::cli::render::err(), "{warning}");
     }
     let mut exec_request = built.request;
+    if let Some(fresh) = &built.fresh {
+        let _ = writeln!(
+            crate::cli::render::err(),
+            "rimz: {} starts a fresh session: {}",
+            request.handle.as_deref().unwrap_or(request.kind.as_str()),
+            fresh.reason
+        );
+        if let Err(error) = rimz::harness::schedule::arm::release_replaced_session(
+            &workspace.project_root,
+            &agent.kind,
+            &agent.agent_id,
+            true,
+        ) {
+            tracing::warn!(%error, "could not retire the replaced conversation's attention");
+        }
+    }
+    if let Some(order) = &request.restart
+        && let Some(run) = take_restarted_run(
+            &workspace,
+            &store,
+            order,
+            built.fresh.as_ref().map(|fresh| fresh.reason),
+        )
+    {
+        exec_request = rimz::launcher::swap::with_run(exec_request, &run);
+    }
+    let session = built.fresh.as_ref().and_then(|_| {
+        if agent.agent_id.is_provisional() {
+            exec_request
+                .identity
+                .row_key
+                .as_deref()
+                .map(AgentSessionId::from)
+        } else {
+            Some(agent.agent_id.clone())
+        }
+    });
     exec_request.worktree_path = if agent.checkout.is_some() {
         Some(built.cwd.clone())
     } else {
@@ -3313,6 +3383,8 @@ fn exec_woken_agent(
         entered_worktree: request.entered_worktree.clone(),
         close_pane_on_exit: request.close_pane_on_exit,
         wake_retry: request.wake_retry,
+        restart: request.restart.clone(),
+        session,
         automatic,
     });
     let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
@@ -3324,7 +3396,72 @@ fn exec_woken_agent(
         .current_dir(&built.cwd)
         .exec();
     control_sock.cancel_handoff();
+    if let Some(fresh) = &built.fresh
+        && let Ok(identity) = fresh.batch.single_identity()
+        && let Err(error) = store.abort_agent_swap(identity, fresh.batch.scope())
+    {
+        tracing::debug!(%error, "could not release the fresh session's reservation");
+    }
     Err(error).with_context(|| format!("re-execing resumed {}", request.kind))
+}
+
+#[cfg(unix)]
+fn take_restarted_run(
+    workspace: &rimz::ResolvedWorkspace,
+    store: &rimz::Store,
+    order: &rimz::agents::state::RestartOrder,
+    fresh_reason: Option<&str>,
+) -> Option<rimz::store::run::RunRecord> {
+    let run = rimz::harness::run::load(store.paths(), order.run.as_ref()?)
+        .inspect_err(|error| tracing::warn!(%error, "could not read the restarted agent's run"))
+        .ok()
+        .filter(|run| !run.status.is_terminal())?;
+    let Some(failure) = abandoned_run(order, fresh_reason) else {
+        return Some(run);
+    };
+    fail_sleeping_run(workspace, store, &run.run_id, &failure);
+    None
+}
+
+#[cfg(unix)]
+fn abandoned_run(
+    order: &rimz::agents::state::RestartOrder,
+    fresh_reason: Option<&str>,
+) -> Option<String> {
+    fresh_reason
+        .map(|reason| format!("restarted fresh ({reason}); its session did not resume"))
+        .or_else(|| order.abandons_run.clone())
+}
+
+#[cfg(unix)]
+fn fail_sleeping_run(
+    workspace: &rimz::ResolvedWorkspace,
+    store: &rimz::Store,
+    run: &rimz::RunId,
+    failure: &str,
+) {
+    match rimz::harness::run::fail_if_nonterminal(
+        store.paths(),
+        store.runtime_paths(),
+        run,
+        failure,
+    ) {
+        Ok(Some(record)) => {
+            rimz::store::run::wake_run(store.runtime_paths(), &record);
+            if let Err(error) =
+                super::subagent_report::report_settled_child(workspace, store, &record)
+            {
+                tracing::warn!(%run, %error, "could not report the failed run to its parent");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = writeln!(
+                crate::cli::render::err(),
+                "warning: the child's open run was not failed: {error:#}"
+            );
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -3384,6 +3521,18 @@ fn settle_closed_hibernate_hold(
     if superseded {
         return;
     }
+    if let Some(run) = request
+        .restart
+        .as_ref()
+        .and_then(|order| order.run.as_ref())
+    {
+        fail_sleeping_run(
+            &workspace,
+            &store,
+            run,
+            "its pane closed while the agent was asleep after a refused restart",
+        );
+    }
     let identity = rimz::harness::launch::ExecIdentity {
         launch_id: request.launch_id.as_ref().map(ToString::to_string),
         name: request.name.clone(),
@@ -3429,7 +3578,8 @@ fn woken_hold_request(
     invocation: &ExecInvocationContext<'_>,
 ) -> Option<rimz::harness::launch::HibernateHoldRequest> {
     let ctx = request.hibernate_wake.as_ref()?;
-    let (kind, agent_id) = exec_attach_target(request)?;
+    let (kind, agent_id) = exec_attach_target(request)
+        .or_else(|| Some((request.kind.clone(), ctx.session.clone()?)))?;
     let identity = &request.identity;
     Some(rimz::harness::launch::HibernateHoldRequest {
         workspace_id: invocation.workspace.workspace_id.clone(),
@@ -3447,6 +3597,7 @@ fn woken_hold_request(
         attach_on_start: true,
         wake_error: None,
         wake_retry: ctx.wake_retry,
+        restart: ctx.restart.clone(),
         since: Some(ctx.since),
         reclaimed_bytes: ctx.reclaimed_bytes,
     })
@@ -3464,10 +3615,15 @@ fn hold_after_refused_resume(
     let store = invocation.store().ok()?;
     let _ = rimz::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT);
     let audit = store.runtime_projection(rimz::RuntimeScope::Audit).ok()?;
-    if !resume_failed(
-        find_agent(&audit.agents, hold.kind.as_str(), &hold.agent_id),
-        jiff::Timestamp::now(),
-    ) {
+    let refused = if exec_attach_target(request).is_some() {
+        resume_failed(
+            find_agent(&audit.agents, hold.kind.as_str(), &hold.agent_id),
+            jiff::Timestamp::now(),
+        )
+    } else {
+        launch_card_provisional(invocation, &exec_launch_identity(request).ok()??).unwrap_or(true)
+    };
+    if !refused {
         return None;
     }
     let tail = capture_own_failure_tail(&hold.session_name, globals).map(|(_, tail)| tail);

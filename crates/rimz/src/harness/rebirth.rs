@@ -341,33 +341,18 @@ impl RebirthPlan {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| tab_cwd.to_path_buf());
             let request = crate::harness::launch::HibernateHoldRequest {
-                workspace_id: self.paths.workspace_id.clone(),
-                session_name: session_name.to_owned(),
-                project_root: self.project_root.clone(),
-                kind: agent.kind.clone(),
-                agent_id: agent.agent_id.clone(),
-                launch_id: Some(
-                    agent
-                        .launch_id
-                        .clone()
-                        .unwrap_or_else(|| agent.agent_id.clone()),
-                ),
-                name: agent.name.clone(),
-                handle: crate::agents::pane_title::card_handle(
-                    agent.role.as_deref(),
-                    agent.name.as_deref(),
-                    agent.name_explicit,
-                    agent.profile.as_deref(),
-                ),
-                epoch: (agent.epoch > 0).then_some(agent.epoch),
-                cwd: Some(cwd),
-                entered_worktree: None,
-                close_pane_on_exit: true,
-                attach_on_start: true,
                 wake_error: entry.wake_error.clone(),
                 wake_retry: entry.wake_retry,
+                restart: entry.restart.clone(),
                 since: Some(entry.since),
                 reclaimed_bytes: entry.reclaimed_bytes,
+                ..crate::harness::hibernate::hold_request(
+                    self.paths.workspace_id.clone(),
+                    session_name,
+                    &self.project_root,
+                    agent,
+                    cwd,
+                )
             };
             Some(
                 crate::harness::launch::hibernate_hold_argv(&rimz_bin, &self.runtime, &request)

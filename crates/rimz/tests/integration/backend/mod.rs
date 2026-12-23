@@ -5,6 +5,7 @@
 mod card_commands;
 mod command;
 mod popup_mouse;
+mod restart_room;
 mod shared_view;
 mod single_backend_room;
 mod tab_commands;

@@ -3278,6 +3278,7 @@ fn hibernation_entry_fences_provider_end_and_owner_restamp_observations() {
                 reclaimed_bytes: 0,
                 wake_error: None,
                 wake_retry: None,
+                restart: None,
                 stage,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,

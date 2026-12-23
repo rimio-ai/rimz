@@ -394,7 +394,7 @@ impl AgentContext {
         }
     }
 
-    pub fn latest_unstopped_rest(&self) -> Option<Timestamp> {
+    pub(super) fn latest_unstopped_rest(&self) -> Option<Timestamp> {
         let settled = self
             .settle
             .filter(|settle| {

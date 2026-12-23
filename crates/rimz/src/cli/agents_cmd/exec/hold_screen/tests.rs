@@ -540,6 +540,7 @@ fn optional_details_and_error_sanitization_are_handled_cleanly() {
         attach_on_start: false,
         wake_error: Some("\x1b[31mline one\x1b[0m\nline two\x07".to_owned()),
         wake_retry: None,
+        restart: None,
         since: None,
         reclaimed_bytes: 0,
     };

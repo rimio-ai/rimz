@@ -87,6 +87,7 @@ fn hold_session(state: &crate::StatePaths, session: &str) {
             since: jiff::Timestamp::now(),
             wake_error: None,
             wake_retry: None,
+            restart: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,

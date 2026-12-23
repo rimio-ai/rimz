@@ -968,6 +968,7 @@ fn run_loop(
                 attach_on_start: false,
                 wake_error: None,
                 wake_retry: None,
+                restart: None,
                 since: Some(hibernated_at),
                 reclaimed_bytes,
             };
@@ -2102,6 +2103,7 @@ fn build_hold_log_entry(
             reclaimed_bytes: 0,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(std::process::id()),
             wrapper_start: None,
@@ -2110,6 +2112,10 @@ fn build_hold_log_entry(
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the hold loop's borrowed state, with the wake's cause and input"
+)]
 fn finish_hold_wake(
     paths: &rimz::StatePaths,
     runtime: &rimz::RuntimePaths,
@@ -2117,19 +2123,14 @@ fn finish_hold_wake(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     last_entry: Option<&rimz::store::hibernate::Entry>,
+    cause: rimz::harness::hibernate::WakeCause,
     input_bytes: Option<usize>,
 ) -> HoldExit {
     use rimz::harness::hibernate::WakeCause;
 
     let entry = build_hold_log_entry(last_entry, pane, kind, agent_id);
-    let by_key = input_bytes.is_some();
-    let cause = if by_key {
-        WakeCause::Key
-    } else {
-        WakeCause::MissingRecord
-    };
     rimz::harness::hibernate::record_hold_wake(paths, runtime, &entry, cause, input_bytes);
-    if by_key {
+    if matches!(cause, WakeCause::Key | WakeCause::Restart) {
         rimz::harness::hibernate::clear_pane_closing(paths, pane);
         let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
     }
@@ -2156,8 +2157,13 @@ pub(super) fn hold_loop_with(
     on_tick: &mut dyn FnMut(bool, Option<&rimz::store::hibernate::Entry>),
 ) -> Result<HoldExit> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use rimz::harness::hibernate::WakeCause;
     use std::os::fd::AsFd as _;
 
+    let restarts = |entry: &rimz::store::hibernate::Entry| {
+        entry.stage() == rimz::store::hibernate::Stage::Hibernating
+            && entry.restart.as_ref().is_some_and(|order| !order.tried)
+    };
     let _tty_guard = tty.map(RawTtyGuard::enter).transpose()?;
     let mut last_entry =
         rimz::store::hibernate::read_with_legacy(paths).and_then(|(entries, _)| {
@@ -2165,6 +2171,18 @@ pub(super) fn hold_loop_with(
                 &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
             })
         });
+    if last_entry.as_ref().is_some_and(restarts) {
+        return Ok(finish_hold_wake(
+            paths,
+            runtime,
+            pane,
+            kind,
+            agent_id,
+            last_entry.as_ref(),
+            WakeCause::Restart,
+            None,
+        ));
+    }
     let mut classifier = super::hold_input::HoldInputClassifier::new();
     let mut next_poll = Instant::now() + poll_interval;
 
@@ -2250,6 +2268,7 @@ pub(super) fn hold_loop_with(
                     kind,
                     agent_id,
                     last_entry.as_ref(),
+                    WakeCause::Key,
                     Some(input_bytes),
                 ));
             }
@@ -2265,6 +2284,7 @@ pub(super) fn hold_loop_with(
                 kind,
                 agent_id,
                 last_entry.as_ref(),
+                WakeCause::Key,
                 Some(input_bytes),
             ));
         }
@@ -2316,6 +2336,7 @@ pub(super) fn hold_loop_with(
                 kind,
                 agent_id,
                 last_entry.as_ref(),
+                WakeCause::MissingRecord,
                 None,
             ));
         };
@@ -2327,6 +2348,18 @@ pub(super) fn hold_loop_with(
         {
             last_entry = Some(entry);
             *unrecorded = None;
+            if last_entry.as_ref().is_some_and(restarts) {
+                return Ok(finish_hold_wake(
+                    paths,
+                    runtime,
+                    pane,
+                    kind,
+                    agent_id,
+                    last_entry.as_ref(),
+                    WakeCause::Restart,
+                    None,
+                ));
+            }
             on_tick(resized, last_entry.as_ref());
             continue;
         }
@@ -2354,6 +2387,7 @@ pub(super) fn hold_loop_with(
             kind,
             agent_id,
             last_entry.as_ref(),
+            WakeCause::MissingRecord,
             None,
         ));
     }

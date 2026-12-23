@@ -134,6 +134,80 @@ pub fn resumed_pane(document: &kdl::KdlDocument) -> Option<(&kdl::KdlNode, Vec<S
     None
 }
 
+/// Runs the hold a restart opened as its replacement pane, which the traced mux only logs, until
+/// its order writes the request it relaunches the agent with. `command` is `rimz` in that room.
+#[cfg(unix)]
+pub fn replacement_exec_request(
+    env: &Env,
+    mut command: std::process::Command,
+    trace_log: &Path,
+) -> rimz::harness::launch::ExecRequest {
+    let trace = std::fs::read_to_string(trace_log).expect("read the mux trace");
+    let pane = trace
+        .lines()
+        .rfind(|line| line.contains("--hibernate-hold"))
+        .unwrap_or_else(|| panic!("no replacement pane: {trace}"));
+    let argv: Vec<_> = pane.split('\t').collect();
+    let hold = argv
+        .iter()
+        .position(|arg| *arg == "--hibernate-hold")
+        .unwrap();
+    let requests = || -> std::collections::BTreeSet<PathBuf> {
+        std::fs::read_dir(env.runtime_paths().prompt_dir())
+            .expect("list the prompt directory")
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("exec.") && name.ends_with(".json")
+            })
+            .collect()
+    };
+    let before = requests();
+    let mut stderr = tempfile::tempfile().unwrap();
+    let mut wrapper = command
+        .args(["agents", "exec"])
+        .args(&argv[hold - 1..=hold + 1])
+        .arg("--root")
+        .arg(&env.project_root)
+        .env("ZELLIJ_PANE_ID", "9999")
+        .env(
+            "RIMZ_TEST_AGENT_ENV_DUMP",
+            env.home_root.join("replacement-env.dump"),
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr.try_clone().unwrap())
+        .spawn()
+        .expect("run the replacement's hold");
+    let deadline = std::time::Instant::now() + super::COMMAND_TIMEOUT;
+    let written = loop {
+        if let Some(path) = requests().difference(&before).next() {
+            break Some(path.clone());
+        }
+        if wrapper.try_wait().unwrap().is_some() || std::time::Instant::now() >= deadline {
+            break requests().difference(&before).next().cloned();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let _ = wrapper.kill();
+    let _ = wrapper.wait();
+    let written = written.unwrap_or_else(|| {
+        use std::io::{Read as _, Seek as _};
+        let mut text = String::new();
+        stderr.rewind().unwrap();
+        stderr.read_to_string(&mut text).unwrap();
+        panic!("the replacement's hold relaunched nothing: {text}");
+    });
+    let payload = std::fs::read_to_string(written).unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    rimz::harness::launch::decode_exec_request(
+        argv[hold - 1],
+        wire["worktree_path"].as_str().map(Path::new),
+        &payload,
+    )
+    .expect("the relaunched exec request")
+}
+
 fn archive_extracted_bin(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let debug_dir = exe.parent()?.parent()?;

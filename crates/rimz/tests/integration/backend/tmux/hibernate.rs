@@ -1,6 +1,6 @@
 //! End-to-end tmux tests for manual hibernation, hook fencing, wake,
-//! close/stop/swap while stopping or hibernating, a lazy kind's raw-send readiness, failed resume
-//! recovery, refusals, and memory budget.
+//! close/stop/restart while stopping or hibernating, a lazy kind's raw-send readiness, failed
+//! resume recovery, refusals, and memory budget.
 
 #![allow(clippy::print_stdout)]
 
@@ -71,6 +71,55 @@ impl HibernateFixture {
                     && entry.wrapper_pid == Some(self.wrapper_pid)
             })?
             .wake_error
+    }
+
+    fn restart(&self) -> std::process::Output {
+        self.rimz()
+            .args(["--mux", "tmux", "agents", "restart", &self.handle])
+            .bounded_output()
+            .expect("agents restart")
+    }
+
+    fn assert_restarted_in_place(&self, starts: usize) {
+        self.env.drain_hooks();
+        assert_eq!(start_count(&self.starts_log), starts);
+        assert_eq!(
+            rimz::proc::process_liveness(provider_pid(&self.provider_pid_file), None),
+            rimz::proc::ProcessLiveness::Live
+        );
+        assert!(rimz::store::hibernate::read(self.env.store().paths()).is_empty());
+        let rows = self
+            .env
+            .store()
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents;
+        let live: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.session_over())
+            .map(|row| {
+                (
+                    row.agent_id.as_str(),
+                    row.pane.as_ref().map(|pane| pane.pane_id.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            live,
+            [(self.session_id.as_str(), Some(self.agent_pane.clone()))]
+        );
+        let panes = self.server.stdout(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &self.workspace.session_name,
+            "-F",
+            "#{pane_id}",
+        ]);
+        assert_eq!(
+            panes.lines().collect::<Vec<_>>(),
+            [self.control_pane.raw(), self.agent_pane.raw()]
+        );
     }
 
     fn refusals(&self) -> u32 {
@@ -180,6 +229,7 @@ struct ShimOptions {
     start_provisional: bool,
     own_binary: bool,
     retried: bool,
+    restarts_itself: bool,
 }
 
 const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
@@ -333,6 +383,15 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     } else {
         String::new()
     };
+    let self_restart_cmd = if opts.restarts_itself {
+        format!(
+            "if ! {resumed}; then \"{}\" --mux tmux agents restart @otter >\"{}\" 2>&1; fi\n",
+            rimz_bin.display(),
+            env.home_root.join("self-restart.log").display(),
+        )
+    } else {
+        String::new()
+    };
     let main_loop = if opts.read_inbox {
         format!(
             "while IFS= read -r line; do\n\
@@ -384,6 +443,7 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
          {start_hook_cmd}\
          {complete_turn_cmd}\
          printf ready > \"{}\"\n\
+         {self_restart_cmd}\
          {main_loop}",
         starts_log.display(),
         refuse_file.display(),
@@ -982,7 +1042,7 @@ fn stop_pane_close_and_restart_while_hibernating_start_no_provider() {
         "closing hibernating pane must not start a provider"
     );
 
-    // 3. `rimz agents restart` while hibernating replaces the pane without resuming the old one.
+    // 3. `rimz agents restart` while hibernating starts one provider, in the same pane.
     let Some(fx3) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
@@ -1000,7 +1060,7 @@ fn stop_pane_close_and_restart_while_hibernating_start_no_provider() {
     while start_count(&fx3.starts_log) <= before3 {
         assert!(
             Instant::now() < deadline,
-            "replacement provider never started after restart"
+            "provider never started after restart"
         );
         thread::sleep(Duration::from_millis(25));
     }
@@ -1010,10 +1070,397 @@ fn stop_pane_close_and_restart_while_hibernating_start_no_provider() {
     assert_eq!(
         new_starts.len(),
         1,
-        "restart while hibernating must start only the replacement provider, not resume the hibernating one: {new_starts:?}"
+        "restart while hibernating must start one provider: {new_starts:?}"
     );
-    let store3 = fx3.env.store();
-    assert!(rimz::store::hibernate::read(store3.paths()).is_empty());
+    fx3.assert_restarted_in_place(before3 + 1);
+}
+
+#[test]
+fn a_restart_keeps_its_pane_and_a_refused_one_leaves_the_agent_asleep_in_it() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        fire_end_hook_on_term: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+    let first = provider_pid(&fx.provider_pid_file);
+    let restarted = fx.restart();
+    assert!(restarted.status.success(), "{restarted:?}");
+    let receipt = String::from_utf8_lossy(&restarted.stdout).into_owned();
+    assert_eq!(
+        receipt.trim(),
+        format!(
+            "restarted @otter#hibernate-lane (resumed session {})",
+            fx.session_id
+        )
+    );
+    fx.assert_restarted_in_place(2);
+    assert_ne!(provider_pid(&fx.provider_pid_file), first);
+
+    let message = fx.queue_message();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+    for attempt in 1..=2 {
+        let refused = fx.restart();
+        assert!(!refused.status.success(), "{refused:?}");
+        let words = String::from_utf8_lossy(&refused.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            words.contains(&format!("Claude refused: \"{REFUSAL}\""))
+                && words.contains(&format!(
+                    "@otter#hibernate-lane is asleep in its pane {}",
+                    fx.agent_pane
+                ))
+                && words.contains("RimZ tries again in"),
+            "{words}"
+        );
+        assert_eq!(start_count(&fx.starts_log), 2 + attempt);
+        assert_eq!(fx.refusals() as usize, attempt);
+        assert!(fx.wake_error().is_some(), "asleep under its own wrapper");
+        wait_until("the words on the pane", || fx.screen().contains(REFUSAL));
+        assert!(
+            store
+                .list_pending_messages()
+                .unwrap()
+                .iter()
+                .any(|pending| pending.message_id == message)
+        );
+    }
+    fx.assert_stays_asleep("a refused restart");
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    let recovered = fx.restart();
+    assert!(recovered.status.success(), "{recovered:?}");
+    fx.assert_restarted_in_place(5);
+
+    let log = std::fs::read_to_string(store.paths().audit_path("hibernate.log.jsonl")).unwrap();
+    let wakes: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|record: &serde_json::Value| record["event"] == "wake")
+        .collect();
+    assert_eq!(wakes.len(), 4, "{log}");
+    assert!(
+        wakes.iter().all(|wake| wake["trigger"] == "restart"),
+        "{log}"
+    );
+}
+
+#[test]
+fn an_agent_whose_conversation_is_gone_comes_back_fresh_in_its_pane() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        fire_end_hook_on_term: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    std::fs::remove_file(fx.env.home_root.join("hibernate-transcript.jsonl")).unwrap();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+    let refused = fx.restart();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(fx.refusals(), 1);
+    assert!(fx.wake_error().is_some(), "asleep under its own wrapper");
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    fx.key_wakes_for_good();
+    fx.assert_restarted_in_place(3);
+    let restarted = fx.restart();
+    assert!(restarted.status.success(), "{restarted:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&restarted.stdout).trim(),
+        "restarted @otter#hibernate-lane fresh — no recorded conversation"
+    );
+    fx.assert_restarted_in_place(4);
+    assert!(
+        fx.screen()
+            .contains("otter starts a fresh session: no recorded conversation"),
+        "{}",
+        fx.screen()
+    );
+    let starts = std::fs::read_to_string(&fx.starts_log).unwrap();
+    assert!(
+        starts
+            .lines()
+            .skip(1)
+            .all(|args| !args.contains("--resume")),
+        "{starts}"
+    );
+}
+
+#[test]
+fn an_agent_that_restarts_itself_comes_back_in_its_pane() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        fire_end_hook_on_term: true,
+        restarts_itself: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    wait_until("the restarted provider", || {
+        start_count(&fx.starts_log) == 2
+            && rimz::store::hibernate::read(fx.env.store().paths()).is_empty()
+    });
+    thread::sleep(Duration::from_millis(500));
+    fx.assert_restarted_in_place(2);
+}
+
+#[test]
+fn a_kind_that_reports_no_start_is_restarted_after_ten_seconds_running() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        kind: Some("codex"),
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let asked = Instant::now();
+    let restarted = fx.restart();
+    assert!(restarted.status.success(), "{restarted:?}");
+    assert!(asked.elapsed() >= Duration::from_secs(10));
+    assert_eq!(
+        String::from_utf8_lossy(&restarted.stdout).trim(),
+        format!(
+            "restarted @otter#hibernate-lane (resumed session {})",
+            fx.session_id
+        )
+    );
+    fx.assert_restarted_in_place(2);
+}
+
+#[test]
+fn a_restart_whose_provider_never_reports_says_so_and_succeeds() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    std::fs::write(&fx.skip_start_hook_file, "1").unwrap();
+    let restarted = fx
+        .rimz()
+        .env("RIMZ_TEST_SWAP_BIND_WAIT_MS", "3000")
+        .args(["--mux", "tmux", "agents", "restart", &fx.handle])
+        .bounded_output()
+        .unwrap();
+    assert!(restarted.status.success(), "{restarted:?}");
+    let receipt = String::from_utf8_lossy(&restarted.stdout).into_owned();
+    assert!(
+        receipt.contains(&format!(
+            "it is running but has not reported yet, so look at its pane {}",
+            fx.agent_pane
+        )),
+        "{receipt}"
+    );
+    fx.assert_restarted_in_place(2);
+}
+
+fn restart_room() -> (
+    crate::backend::restart_room::RestartRoom,
+    String,
+    TmuxServer,
+    AttachedTmuxClient,
+) {
+    let seats = crate::backend::restart_room::RestartRoom::new();
+    let session = seats
+        .env
+        .resolve_workspace(&seats.env.project_root)
+        .session_name;
+    let server = TmuxServer::in_runtime_root(&seats.env.runtime_root);
+    seats
+        .env
+        .rimz()
+        .env("PATH", path_with_front(&seats.agent_bin))
+        .args(["--mux", "tmux", "start", "--no-attach"])
+        .assert_success_within_timeout("start the room");
+    let client = AttachedTmuxClient::attach(&server.socket, &session, 200, 50);
+    (seats, session, server, client)
+}
+
+#[test]
+fn a_team_restart_keeps_the_layout_and_a_refused_seat_sleeps_in_its_pane() {
+    require_tmux!();
+    let (seats, _session, server, _client) = restart_room();
+    let rimz = || {
+        let mut command = seats.env.rimz();
+        command
+            .env("PATH", path_with_front(&seats.agent_bin))
+            .args(["--mux", "tmux"]);
+        command
+    };
+    seats.a_team_restart_keeps_the_layout(&rimz, &|seat| {
+        server.stdout(&[
+            "list-panes",
+            "-t",
+            seat.raw(),
+            "-F",
+            "#{pane_id} #{pane_left},#{pane_top} #{pane_width}x#{pane_height}",
+        ])
+    });
+}
+
+#[test]
+fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
+    require_tmux!();
+    let (seats, _session, _server, _client) = restart_room();
+    let rimz = || {
+        let mut command = seats.env.rimz();
+        command
+            .env("PATH", path_with_front(&seats.agent_bin))
+            .args(["--mux", "tmux"]);
+        command
+    };
+    rimz()
+        .args(["agents", "worker", "--new-tab"])
+        .assert_success_within_timeout("launch the parent");
+    let parent = seats
+        .wait_for_seats("the parent's turn", |seats| {
+            seats.len() == 1 && seats[0].status == AgentStatus::Success
+        })
+        .remove(0);
+    seats.keep_turns_open();
+    rimz()
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", parent.launch_id.as_ref().unwrap().as_str())
+        .env("RIMZ_AGENT_NAME", parent.name.as_deref().unwrap())
+        .args(["subagents", "helper", "hold the turn open"])
+        .assert_success_within_timeout("launch the child");
+    let child = || {
+        seats
+            .live_seats()
+            .into_iter()
+            .find(|seat| seat.agent_id != parent.agent_id)
+            .unwrap()
+    };
+    seats.wait_for_seats("the child's open turn", |seats| {
+        seats.len() == 2
+            && seats
+                .iter()
+                .any(|seat| seat.agent_id != parent.agent_id && seat.status == AgentStatus::Running)
+    });
+    let first = child();
+    let pane = first.pane.clone().unwrap().pane_id;
+    let session = first.agent_id.to_string();
+    let run = || {
+        let mut runs = rimz::harness::run::list(seats.env.store().paths()).unwrap();
+        assert_eq!(runs.len(), 1);
+        runs.remove(0)
+    };
+    let restart = |args: &[&str]| {
+        rimz()
+            .args(["agents", "restart", &pane.to_string()])
+            .args(args)
+            .bounded_output_within(Duration::from_secs(90))
+            .unwrap()
+    };
+
+    seats.refuse(&session);
+    let refused = restart(&[]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(seats.asleep(), [(session.clone(), pane.clone())]);
+    thread::sleep(Duration::from_secs(5));
+    assert!(!run().status.is_terminal(), "{:?}", run());
+
+    seats.accept(&session);
+    let restarted = restart(&[]);
+    assert!(restarted.status.success(), "{restarted:?}");
+    assert_eq!(seats.asleep(), []);
+    assert_eq!(child().pane.unwrap().pane_id, pane);
+    thread::sleep(Duration::from_secs(5));
+    assert!(!run().status.is_terminal(), "{:?}", run());
+    assert_eq!(seats.starts(&session), 3);
+
+    let abandoned = restart(&["--no-continue"]);
+    assert!(abandoned.status.success(), "{abandoned:?}");
+    let settled = run();
+    assert_eq!(settled.status, rimz::store::run::RunStatus::Failed);
+    assert!(
+        settled
+            .failure_tail
+            .as_deref()
+            .is_some_and(|failure| failure.contains("its interrupted turn was abandoned")),
+        "{settled:?}"
+    );
+}
+
+#[test]
+fn an_agent_with_no_wrapper_restarts_into_a_pane_that_keeps_it_when_refused() {
+    require_tmux!();
+    let (seats, session, server, _client) = restart_room();
+    let control = PaneId::from_parts(MuxName::Tmux, server.display(&session, "#{pane_id}"));
+    let old = server
+        .backend
+        .split_pane(SplitPaneOptions {
+            target: SplitTarget::SessionPane {
+                session_name: session.clone(),
+                pane_id: control,
+            },
+            cwd: Some(seats.env.project_root.display().to_string()),
+            command: Some(vec![seats.agent_bin.join("claude").display().to_string()]),
+            title: Some("claude".into()),
+            close_on_exit: true,
+            env: Default::default(),
+            placement: SplitPlacement::Rejoin(rimz::mux::SplitDirection::Right),
+            focus: false,
+        })
+        .unwrap()
+        .unwrap();
+    let agent = seats
+        .wait_for_seats("the hand-started agent's turn", |seats| {
+            seats.len() == 1
+                && seats[0].status == AgentStatus::Success
+                && seats[0]
+                    .pane
+                    .as_ref()
+                    .is_some_and(|pane| pane.pane_id == old)
+        })
+        .remove(0);
+    let conversation = agent.agent_id.to_string();
+    let restart = |pane: &PaneId| {
+        seats
+            .env
+            .rimz()
+            .env("PATH", path_with_front(&seats.agent_bin))
+            .args(["--mux", "tmux", "agents", "restart", &pane.to_string()])
+            .bounded_output_within(Duration::from_secs(90))
+            .unwrap()
+    };
+    let panes = || server.stdout(&["list-panes", "-s", "-t", &session, "-F", "#{pane_id}"]);
+    let count = panes().lines().count();
+
+    seats.refuse(&conversation);
+    let refused = restart(&old);
+    assert!(!refused.status.success(), "{refused:?}");
+    let asleep = seats.asleep();
+    assert_eq!(asleep.len(), 1, "{refused:?}");
+    let (rested, pane) = asleep[0].clone();
+    assert_eq!(rested, conversation);
+    assert_ne!(pane, old);
+    let words = crate::backend::restart_room::words(&refused);
+    assert!(
+        words.contains(&format!("is asleep in its pane {pane}")),
+        "{words}"
+    );
+    assert!(!panes().lines().any(|open| open == old.raw()));
+    assert_eq!(panes().lines().count(), count);
+    seats.wait_for_an_end(&conversation);
+    assert_eq!(seats.live_seats().len(), 1, "the old process's end is late");
+
+    seats.accept(&conversation);
+    let restarted = restart(&pane);
+    assert!(restarted.status.success(), "{restarted:?}");
+    assert_eq!(seats.asleep(), []);
+    let live: Vec<_> = seats
+        .live_seats()
+        .into_iter()
+        .map(|seat| (seat.agent_id.to_string(), seat.pane.unwrap().pane_id))
+        .collect();
+    assert_eq!(live, [(conversation, pane)]);
+    assert_eq!(panes().lines().count(), count);
 }
 
 #[test]
@@ -1234,10 +1681,9 @@ fn a_wake_that_fails_before_the_provider_starts_returns_to_rest_in_its_pane() {
         );
     };
 
-    let transcript = fx.env.home_root.join("hibernate-transcript.jsonl");
-    let saved = std::fs::read(&transcript).unwrap();
-    std::fs::remove_file(&transcript).unwrap();
-    refused("a failed build", "no recorded conversation");
+    let moved = fx.env.home_root.join("moved-worktree");
+    std::fs::rename(&fx.worktree, &moved).unwrap();
+    refused("a failed build", "does not exist");
     if cfg!(target_os = "linux") {
         thread::sleep(Duration::from_secs(5));
         let budget_kib = crate::common::WRAPPER_BUDGET_MIB * 1024;
@@ -1248,7 +1694,7 @@ fn a_wake_that_fails_before_the_provider_starts_returns_to_rest_in_its_pane() {
         )
         .assert_within(budget_kib);
     }
-    std::fs::write(&transcript, saved).unwrap();
+    std::fs::rename(&moved, &fx.worktree).unwrap();
 
     let shim = fx.agent_bin.join("claude");
     let script = std::fs::read(&shim).unwrap();
@@ -1798,6 +2244,7 @@ fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
         Some(fx.wrapper_pid),
         rimz::proc::process_start_token(fx.wrapper_pid),
         false,
+        None,
     );
 
     // Simulate a mux crash: kill the tmux server and wait for the old wrapper to exit.
@@ -2049,7 +2496,7 @@ fn hibernate_timeout_during_slow_drain_keeps_fence_and_finishes_hibernating() {
 }
 
 #[test]
-fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
+fn stop_and_restart_while_stopping_leave_no_entry_and_restart_keeps_the_pane() {
     for verb in ["stop", "restart"] {
         let Some(fx) = spawn_hibernate_fixture(ShimOptions {
             complete_turn: true,
@@ -2101,7 +2548,7 @@ fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
             }
             assert!(
                 Instant::now() < deadline,
-                "{verb}: an entry still stands for the closed wrapper, or the stop never ended \
+                "{verb}: an entry still stands, or the stop never ended \
                  the row: {entries:?}"
             );
             thread::sleep(Duration::from_millis(50));
@@ -2119,12 +2566,9 @@ fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
         assert_eq!(
             start_count(&fx.starts_log),
             before + 1,
-            "restart while stopping must start only the replacement"
+            "restart while stopping must start one provider"
         );
-        assert!(
-            row().ended_at.is_none(),
-            "the closed wrapper must not end the replacement's session"
-        );
+        fx.assert_restarted_in_place(before + 1);
         let prompt = format!(
             "{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{}\",\"prompt\":\"next\",\"cwd\":\"{}\"}}",
             fx.session_id,
@@ -2135,7 +2579,9 @@ fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let mut child = feed.spawn().expect("spawn the replacement's prompt hook");
+        let mut child = feed
+            .spawn()
+            .expect("spawn the restarted provider's prompt hook");
         use std::io::Write as _;
         child
             .stdin
@@ -2148,7 +2594,7 @@ fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
         while row().status != AgentStatus::Running {
             assert!(
                 Instant::now() < deadline,
-                "the replacement's prompt hook never folded: {:?}",
+                "the restarted provider's prompt hook never folded: {:?}",
                 row().status
             );
             thread::sleep(Duration::from_millis(50));
@@ -2381,7 +2827,7 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
     };
     let store = fx.env.store();
 
-    // Disarm skip-start-hook so the restarted replacement registers and completes a turn.
+    // Disarm skip-start-hook so the restarted agent registers and completes a turn.
     std::fs::remove_file(&fx.skip_start_hook_file).unwrap();
     fx.rimz()
         .args(["--mux", "tmux", "agents", "restart", &fx.handle])
@@ -2390,15 +2836,15 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         fx.env.drain_hooks();
-        let old_dead =
-            rimz::proc::process_liveness(fx.wrapper_pid, None) == rimz::proc::ProcessLiveness::Dead;
+        let in_place =
+            rimz::proc::process_liveness(fx.wrapper_pid, None) == rimz::proc::ProcessLiveness::Live;
         let ready = store.snapshot_cached().unwrap().agents.iter().any(|a| {
             a.agent_id.as_str() == fx.session_id
                 && a.epoch == 1
                 && a.turn_ended_at.is_some()
                 && matches!(a.status, AgentStatus::Idle | AgentStatus::Success)
         });
-        if old_dead && ready {
+        if in_place && ready {
             break;
         }
         if Instant::now() >= deadline {
@@ -2423,7 +2869,7 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
                 })
                 .collect();
             panic!(
-                "restarted replacement never settled; old_dead={old_dead}, audit={:?}\nstarts_log:\n{starts}\npanes:\n{}",
+                "restarted agent never settled; in_place={in_place}, audit={:?}\nstarts_log:\n{starts}\npanes:\n{}",
                 store.audit_rows().unwrap(),
                 captures.join("\n"),
             );
@@ -2431,15 +2877,26 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
         thread::sleep(Duration::from_millis(25));
     }
 
-    assert!(
+    assert_eq!(
         store
-            .audit_rows()
+            .snapshot_cached()
             .unwrap()
+            .agents
             .iter()
-            .any(|a| a.agent_id.as_str() == "launch_hibernate_1" && a.ended_at.is_some()),
-        "initial provisional launch must survive as an ended provisional row"
+            .filter_map(|a| a.pane.as_ref())
+            .map(|pane| pane.pane_id.clone())
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&fx.agent_pane),
+        "the fresh session takes the pane of the one it replaced"
     );
 
+    rimz::mux::focus_anchor::execute_action(
+        &fx.server.backend,
+        store.runtime_paths(),
+        &fx.workspace.session_name,
+        fx.control_pane.clone(),
+    )
+    .unwrap();
     fx.rimz()
         .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .assert_success_within_timeout("hibernate after provisional restart");

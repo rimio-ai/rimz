@@ -151,7 +151,7 @@ pub const SWAP_BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(3
 /// How long an unstood swap reservation counts as starting: the routine's
 /// longest wait (placement plus [`SWAP_BIND_WAIT`]) with margin. Past it the
 /// coordinator is gone, and the next swap fails the reservation.
-const SWAP_RESERVATION_OPEN: std::time::Duration =
+pub(crate) const SWAP_RESERVATION_OPEN: std::time::Duration =
     crate::agents::AgentState::LAUNCH_RESERVATION_OPEN;
 
 /// What [`Store::abort_agent_swap`] found under the workspace lock.

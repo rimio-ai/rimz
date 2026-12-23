@@ -1975,15 +1975,13 @@ fn poll_for<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Result<
     }
 }
 
-/// The pane and pid a stand-in wrote to `ready`, other than `except`.
-fn ready_pane(ready: &Path, except: Option<&PaneId>) -> Result<(PaneId, u32), String> {
+/// The pane and pid a stand-in wrote to `ready`.
+fn ready_pane(ready: &Path) -> Result<(PaneId, u32), String> {
     let mut seen = Vec::new();
     for entry in std::fs::read_dir(ready).unwrap().map(Result::unwrap) {
         let pane = PaneId::from_parts(MuxName::Tmux, entry.file_name().to_string_lossy());
         let pid = std::fs::read_to_string(entry.path()).unwrap();
-        if Some(&pane) != except
-            && let Ok(pid) = pid.parse()
-        {
+        if let Ok(pid) = pid.parse() {
             return Ok((pane, pid));
         }
         seen.push(format!("{pane}={pid:?}"));
@@ -2041,7 +2039,7 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
     let (old_pane, old_pid) = poll_for(
         "the first stand-in did not start",
         Duration::from_secs(15),
-        || ready_pane(&ready, None),
+        || ready_pane(&ready),
     );
     let agent = poll_for(
         "the agent did not register with a failed first turn",
@@ -2116,37 +2114,37 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
         "the default restart must resume the session: stdout: {receipt}\nstderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let (new_pane, _) = poll_for(
+    poll_for(
         "the resumed stand-in did not start",
         Duration::from_secs(15),
-        || ready_pane(&ready, Some(&old_pane)),
+        || match ready_pane(&ready)? {
+            (pane, pid) if pane == old_pane && pid != old_pid => Ok(()),
+            seen => Err(format!("{seen:?}")),
+        },
     );
     let launches = std::fs::read_to_string(dir.join("launches")).expect("stand-in launches");
     assert_eq!(
         launches.lines().collect::<Vec<_>>(),
         [
             format!("{} --resume=- --model=-", old_pane.raw()),
-            format!("{} --resume={RESUMABLE_SESSION} --model=-", new_pane.raw()),
+            format!("{} --resume={RESUMABLE_SESSION} --model=-", old_pane.raw()),
         ],
-        "the wrapper in the new pane must resume the original session, and a \
+        "the wrapper must resume the original session, and a \
          definition that names no model launches and relaunches with none"
     );
-    poll_for(
-        "the old wrapper did not exit",
-        Duration::from_secs(15),
-        || match rimz::proc::process_liveness(old_wrapper, None) {
-            rimz::proc::ProcessLiveness::Dead => Ok(()),
-            _ => Err(format!("{old_wrapper} {:?}", rimz::proc::argv(old_wrapper))),
-        },
+    assert_eq!(
+        rimz::proc::process_liveness(old_wrapper, None),
+        rimz::proc::ProcessLiveness::Live,
+        "the wrapper must outlive the restart"
     );
     assert_eq!(
         rimz::proc::process_liveness(old_pid, None),
         rimz::proc::ProcessLiveness::Dead,
-        "the old stand-in outlived its pane: {old_pid}"
+        "the old stand-in outlived the restart: {old_pid}"
     );
 
     let holder = poll_for(
-        "the launch did not settle on one holder at the new epoch",
+        "the launch did not settle on one holder at its own epoch",
         Duration::from_secs(15),
         || {
             let rows = env.store().audit_rows().expect("audit rows");
@@ -2158,7 +2156,7 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
             match standing.as_slice() {
                 [holder]
                     if holder.agent_id.as_str() == RESUMABLE_SESSION
-                        && holder.epoch == 1
+                        && holder.epoch == 0
                         && holder.ended_at.is_none()
                         && holder.name.as_deref() == Some(handle.as_str()) =>
                 {
@@ -2170,18 +2168,15 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
     );
     assert_eq!(
         holder.pane.as_ref().map(|pane| &pane.pane_id),
-        Some(&new_pane)
+        Some(&old_pane)
     );
-    // A resume keeps the session id, so the old session is the holder's own
-    // row moved off epoch 0, and the reservation is absorbed into it: any
-    // other row of the launch is a second holder or a survivor of the swap.
     let rows = env.store().audit_rows().expect("audit rows");
     assert_eq!(
         rows.iter()
             .filter(|row| row.launch_key() == &launch)
             .count(),
         1,
-        "the old session and the reservation must fold into the holder: {}",
+        "a restart in place adds no row to the launch: {}",
         launch_rows_summary(&rows, launch.as_str())
     );
     let cards = env
@@ -2193,11 +2188,11 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
         .filter(|agent| agent.name.as_deref() == Some(handle.as_str()))
         .map(|agent| (agent.agent_id.to_string(), agent.epoch))
         .collect::<Vec<_>>();
-    assert_eq!(cards, [(RESUMABLE_SESSION.to_owned(), 1)], "one card");
+    assert_eq!(cards, [(RESUMABLE_SESSION.to_owned(), 0)], "one card");
     let waits = crate::common::wait::wait_instances(&env);
     assert_eq!(waits.0.len(), 1, "the self wait is still armed: {waits:?}");
 
-    let received = dir.join(format!("stdin-{}", new_pane.raw()));
+    let received = dir.join(format!("stdin-{}", old_pane.raw()));
     poll_for(
         "the parked message did not reach the resumed session",
         Duration::from_secs(30),
@@ -2211,13 +2206,6 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
                     .collect::<Vec<_>>())
             )),
         },
-    );
-    let old_received = std::fs::read_to_string(dir.join(format!("stdin-{}", old_pane.raw())));
-    assert!(
-        old_received
-            .as_deref()
-            .map_or(true, |text| !text.contains(note)),
-        "the old session must not receive the parked message: {old_received:?}"
     );
 }
 

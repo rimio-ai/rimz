@@ -106,7 +106,7 @@ pub fn owes_answer(paths: &StatePaths, launch_id: &AgentSessionId) -> Result<boo
     Ok(load(paths, launch_id)?.is_some_and(|record| record.owes_answer()))
 }
 
-pub(crate) fn call_path(paths: &StatePaths, launch_id: &AgentSessionId) -> PathBuf {
+pub(super) fn call_path(paths: &StatePaths, launch_id: &AgentSessionId) -> PathBuf {
     paths.calls_dir.join(format!("{launch_id}.json"))
 }
 
