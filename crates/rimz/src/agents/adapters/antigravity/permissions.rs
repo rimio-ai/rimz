@@ -15,9 +15,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::agents::capabilities::LaunchSettingsRequest;
 use crate::agents::launch_settings::{merge_settings, union_settings_array};
 use crate::agents::skills::{LaunchSettingsArtifact, LaunchSettingsErr};
 use crate::config::ToolRule;
+
+use super::folder_trust::canonical;
 
 /// One rule as an agy `action(target)` string, or `None` where agy has no equivalent. A
 /// specifier holding a parenthesis is untranslated, since agy reads a target only up to its
@@ -114,9 +117,49 @@ fn mcp_target(name: &str) -> Option<String> {
     (tool == "*" || !tool.contains('*')).then(|| format!("{server}/{tool}"))
 }
 
+pub(super) fn configure_launch_settings(
+    request: &LaunchSettingsRequest<'_>,
+    (cwd, artifact_dir): (&Path, &Path),
+    extra_args: &mut Vec<String>,
+    artifact: &mut Option<LaunchSettingsArtifact>,
+) -> Result<(), LaunchSettingsErr> {
+    let ask = take_ask_pin(&super::ASK_SETTINGS, extra_args);
+    *artifact = merge_settings(
+        cwd,
+        artifact_dir,
+        extra_args,
+        artifact.as_ref(),
+        false,
+        |object| {
+            apply_modes(object, ask);
+            apply_tool_rules(object, request.allowed_tools)?;
+            if request.routine_rimz_dirs.is_some() {
+                apply_routine_rimz(object)?;
+            }
+            super::folder_trust::apply_bridge(request.login_env, cwd, object)?;
+            apply_dirs(
+                object,
+                "write_file",
+                request.notes_dirs.iter().map(|dir| canonical(dir)),
+            )?;
+            if let Some(roots) = request.permission_roots {
+                apply_dirs(object, "write_file", roots.iter().map(|dir| canonical(dir)))?;
+                if let Some(common_dir) = crate::worktree::common_git_dir(cwd) {
+                    apply_dirs(object, "read_file", [canonical(&common_dir)])?;
+                }
+                let skill_dirs =
+                    skill_read_dirs(request.login_env, request.skill_home, request.skill_chain);
+                apply_dirs(object, "read_file", skill_dirs)?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// Strip the ask launch's own `--settings` document, `ask_pin`, from argv so `apply_modes` can
 /// fold its empty `agentMode` into the launch's one settings document over any passthrough mode.
-pub(super) fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bool {
+fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bool {
     let Some(start) = extra_args
         .windows(ask_pin.len())
         .position(|args| args.iter().map(String::as_str).eq(ask_pin.iter().copied()))
@@ -130,17 +173,14 @@ pub(super) fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bo
 /// Pin `queuedMessages` to `"queue"` in the launch's one settings document, since message
 /// delivery presses Enter to queue and Alt+M to send now, keys a `send-immediately` setting
 /// swaps. When `ask` is set, also pin `agentMode` to `""`. Both pins win over a passthrough value.
-pub(super) fn apply_modes(object: &mut Map<String, Value>, ask: bool) {
+fn apply_modes(object: &mut Map<String, Value>, ask: bool) {
     if ask {
         object.insert("agentMode".to_owned(), Value::from(""));
     }
     object.insert("queuedMessages".to_owned(), Value::from("queue"));
 }
 
-pub(super) fn apply_tool_rules(
-    object: &mut Map<String, Value>,
-    rules: &[ToolRule],
-) -> Result<(), String> {
+fn apply_tool_rules(object: &mut Map<String, Value>, rules: &[ToolRule]) -> Result<(), String> {
     let allow: Vec<String> = rules.iter().filter_map(translate).collect();
     if allow.is_empty() {
         return Ok(());
@@ -150,43 +190,13 @@ pub(super) fn apply_tool_rules(
     })
 }
 
-/// Union `write_file(<resolved path>)` allow rules into the launch's one settings document.
-/// agy matches file permission rules on the resolved path (observed on agy 1.5.16), so each
-/// path is canonicalized, falling back to the path as written when it does not exist yet.
-pub(super) fn apply_write_dirs<'a>(
-    object: &mut Map<String, Value>,
-    dirs: impl IntoIterator<Item = &'a Path>,
-) -> Result<(), String> {
-    apply_file_dirs(object, "write_file", dirs, true)
-}
-
-/// Union `read_file(<resolved path>)` allow rules into the launch's one settings document.
-/// agy matches file permission rules on the resolved path (observed on agy 1.5.16), so each
-/// path is canonicalized, falling back to the path as written when it does not exist yet.
-pub(super) fn apply_read_dirs<'a>(
-    object: &mut Map<String, Value>,
-    dirs: impl IntoIterator<Item = &'a Path>,
-) -> Result<(), String> {
-    apply_file_dirs(object, "read_file", dirs, true)
-}
-
-/// Union `read_file(<path>)` allow rules into the launch's one settings document, keeping each
-/// path as written without canonicalizing. Used for skill read rules, which mix canonical parents
-/// with symlink-hop paths that agy's terminal sandbox must see in their written spelling.
-pub(super) fn apply_read_dirs_as_written<'a>(
-    object: &mut Map<String, Value>,
-    dirs: impl IntoIterator<Item = &'a Path>,
-) -> Result<(), String> {
-    apply_file_dirs(object, "read_file", dirs, false)
-}
-
 /// Distinct parent folders of the skills a launch resolves from `skill_home` and `skill_chain`,
 /// in deterministic path order: each skill's canonical parent plus the lexical parent of any
 /// symlink hop needed to reach it (written without canonicalizing, skipped when equal to the
 /// canonical parent). Broad-parent and secret-anchor filtering runs on every candidate in both
 /// its written and canonical forms, and an enumeration failure yields no folders rather than
 /// refusing launch.
-pub(super) fn skill_read_dirs(
+fn skill_read_dirs(
     login_env: &BTreeMap<String, String>,
     skill_home: Option<&Path>,
     skill_chain: Option<&crate::agents::skills::SkillChain>,
@@ -343,22 +353,14 @@ fn resolve_anchor(path: &Path) -> PathBuf {
     }
 }
 
-fn apply_file_dirs<'a>(
+pub(super) fn apply_dirs(
     object: &mut Map<String, Value>,
     action: &str,
-    dirs: impl IntoIterator<Item = &'a Path>,
-    canonicalize: bool,
+    dirs: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> Result<(), String> {
     let rules: Vec<String> = dirs
         .into_iter()
-        .map(|dir| {
-            let path = if canonicalize {
-                dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
-            } else {
-                dir.to_path_buf()
-            };
-            format!("{action}({})", path.display())
-        })
+        .map(|dir| format!("{action}({})", dir.as_ref().display()))
         .collect();
     if rules.is_empty() {
         return Ok(());
@@ -368,7 +370,7 @@ fn apply_file_dirs<'a>(
 
 /// Union `command(<prefix>)` allow rules for the shared routine RimZ prefixes into the launch's
 /// one settings document.
-pub(super) fn apply_routine_rimz(object: &mut Map<String, Value>) -> Result<(), String> {
+fn apply_routine_rimz(object: &mut Map<String, Value>) -> Result<(), String> {
     let allow = crate::agents::ROUTINE_RIMZ_PREFIXES
         .iter()
         .map(|prefix| format!("command({prefix})"));

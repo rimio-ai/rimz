@@ -189,6 +189,6 @@ fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, S
     Ok(FolderTrustPreview::new(original, candidate))
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.into())
 }
