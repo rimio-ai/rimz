@@ -171,6 +171,10 @@ fn files_modified_flag_precedes_static_tool_fallback() {
             json!({ "session_id": "T-abc123", "tool_name": "apply_patch" }),
             ToolEffect::Editing,
         ),
+        (
+            json!({ "session_id": "T-abc123", "tool_name": "read" }),
+            ToolEffect::Mutating,
+        ),
     ] {
         let observed = hook_lifecycle(&AmpAdapter, "tool_result", &payload);
         assert_eq!(

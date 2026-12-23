@@ -1,9 +1,3 @@
-//! Amp plugin adapter.
-//!
-//! Amp has no command-hook or statusline protocol. RimZ installs a small
-//! observation-only TypeScript plugin that forwards the active thread's native
-//! lifecycle events without entering Amp's tool-decision path.
-
 mod account;
 mod payloads;
 
@@ -116,8 +110,6 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
         fixed_args: &[],
         prompt: super::PromptStyle::FlagWithSuffix {
             flag: "-x",
-            // Amp refuses to continue an archived thread, and execute mode
-            // archives by default, so supervised threads stay unarchived.
             suffix: &["--plugin-ready-timeout", "30", "--no-archive-after-execute"],
         },
         resume: Some(super::SessionCommand {
@@ -133,7 +125,6 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
             model: Some(super::StaticPresetMatcher::Flag(&["--mode"])),
             effort: None,
             system_prompt_file: None,
-            // A fresh thread without `--fast` is standard, so off has nothing to force.
             fast: super::FastSwitch::Args {
                 on: &["--fast"],
                 off: &[],
@@ -188,7 +179,6 @@ impl crate::agents::capabilities::CoreCapability for AmpAdapter {
     fn conformance(&self) -> super::AdapterConformance {
         super::AdapterConformance {
             classification: super::hook_types::catalog_classification_corpus(AMP_HOOKS),
-            // A custom agent definition reports its model and its declared effort.
             context_model: vec![super::ContextModelFixture {
                 effort: "xhigh",
                 producer: super::ContextModelProducer::Hook {
@@ -355,8 +345,6 @@ fn amp_config_home(
         .map(|home| home.join("amp"))
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for AmpAdapter {}
 impl crate::agents::capabilities::SessionCapability for AmpAdapter {}
 impl crate::agents::capabilities::TranscriptCapability for AmpAdapter {}

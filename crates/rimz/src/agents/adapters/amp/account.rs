@@ -1,5 +1,3 @@
-//! Secret-safe Amp account presence probe.
-
 use std::path::{Path, PathBuf};
 
 use crate::agents::account::{AccountProbe, AccountProbeError};
