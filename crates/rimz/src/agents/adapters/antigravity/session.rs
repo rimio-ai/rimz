@@ -24,8 +24,10 @@ use crate::agents::local_session_cache::{
 use crate::agents::session::PaneSessionDemand;
 use crate::agents::{
     AgentStatus, BackgroundShell, LocalSessionObservation, LocalSessionProjection,
-    LocalSessionState, SpawnedSubagent, TranscriptMessage, TranscriptRole, non_empty_trimmed,
-    read_transcript_tail, read_transcript_tail_with_status, sanitize_user_prompt,
+    LocalSessionState, SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput,
+    SubagentIdentity, SubagentSpawnInput, TranscriptMessage, TranscriptRole, non_empty_trimmed,
+    read_transcript_tail, read_transcript_tail_with_status, resolve_subagent_identity,
+    sanitize_user_prompt,
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
@@ -83,13 +85,6 @@ struct ToolCall {
 struct ToolCallArgs {
     #[serde(default, deserialize_with = "deserialize_questions")]
     questions: Vec<ToolQuestion>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CorrelatedSubagent {
-    pub type_name: String,
-    pub role: String,
-    pub prompt: String,
 }
 
 #[derive(Deserialize)]
@@ -1121,130 +1116,86 @@ fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<Pro
 }
 
 pub(super) fn correlate_subagent(
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
-    child_id: &str,
-    child_workspace: &Path,
-    login_env: &BTreeMap<String, String>,
-) -> Option<CorrelatedSubagent> {
-    let home = login_home(login_env)?;
-    let view = view_home(login_env).unwrap_or_else(|| home.clone());
-    correlate_subagent_in(
-        &home,
-        &view,
-        parent_transcript,
-        parent_id,
-        parent_workspace,
-        child_id,
-        child_workspace,
-    )
+    input: SubagentCorrelationInput<'_>,
+) -> Option<SubagentCorrelation> {
+    let (child_id, parent_id) = match resolve_subagent_identity(
+        super::ANTIGRAVITY_DESCRIPTOR.kind,
+        "transcript_correlation",
+        Some(input.child_agent_id.as_str()),
+        Some(input.parent_agent_id.as_str()),
+        &Value::Null,
+    ) {
+        SubagentIdentity::Resolved {
+            agent_id,
+            parent_agent_id,
+        } => (agent_id, parent_agent_id),
+        SubagentIdentity::Quarantined => return None,
+    };
+    valid_conversation_id(child_id.as_str()).then_some(())?;
+    let child_workspace = fs::canonicalize(input.child_workspace?).ok()?;
+    let mut matched = validated_subagents(
+        parent_id.as_str(),
+        input.parent_transcript_path,
+        input.parent_workspace?,
+        input.login_env,
+    )?
+    .into_iter()
+    .filter(|pair| {
+        pair.result.conversation_id.trim() == child_id.as_str()
+            && pair.expected_workspace == child_workspace
+    });
+    let pair = matched.next()?;
+    matched.next().is_none().then_some(())?;
+    let role = non_empty_trimmed(&pair.spec.role);
+    let prompt = sanitize_user_prompt(Some(pair.spec.prompt.trim()));
+    Some(SubagentCorrelation {
+        agent_name: non_empty_trimmed(&pair.spec.type_name),
+        role: role.clone(),
+        task: role.or_else(|| prompt.clone()),
+        prompt,
+        model: None,
+    })
 }
 
-pub(super) fn spawned_subagents(
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
-    login_env: &BTreeMap<String, String>,
-) -> Vec<SpawnedSubagent> {
-    let Some(home) = login_home(login_env) else {
+pub(super) fn spawned_subagents(input: SubagentSpawnInput<'_>) -> Vec<SpawnedSubagent> {
+    let Some(parent_workspace) = input.parent_workspace else {
         return Vec::new();
     };
-    let view = view_home(login_env).unwrap_or_else(|| home.clone());
-    spawned_subagents_in(&home, &view, parent_transcript, parent_id, parent_workspace)
-}
-
-#[cfg(test)]
-pub(super) fn correlate_subagent_under(
-    home: &Path,
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
-    child_id: &str,
-    child_workspace: &Path,
-) -> Option<CorrelatedSubagent> {
-    correlate_subagent_in(
-        home,
-        home,
-        parent_transcript,
-        parent_id,
+    validated_subagents(
+        input.parent_agent_id.as_str(),
+        input.parent_transcript_path,
         parent_workspace,
-        child_id,
-        child_workspace,
+        input.login_env,
     )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|pair| SpawnedSubagent {
+        child_agent_id: AgentSessionId::from(pair.result.conversation_id.trim()),
+        agent_name: non_empty_trimmed(&pair.spec.type_name),
+        role: non_empty_trimmed(&pair.spec.role),
+        prompt: sanitize_user_prompt(Some(&pair.spec.prompt)),
+        model: None,
+        usage: Default::default(),
+        finished: pair.finished,
+        interrupted: false,
+    })
+    .collect()
 }
 
-/// `view` is where the agent saw `home`: its transcript names child logs under that path.
-fn correlate_subagent_in(
-    home: &Path,
-    view: &Path,
-    parent_transcript: &Path,
+fn validated_subagents(
     parent_id: &str,
+    parent_transcript: Option<&Path>,
     parent_workspace: &Path,
-    child_id: &str,
-    child_workspace: &Path,
-) -> Option<CorrelatedSubagent> {
-    valid_conversation_id(child_id).then_some(())?;
-    let child_workspace = fs::canonicalize(child_workspace).ok()?;
-    let mut matched =
-        validated_subagents_in(home, view, parent_transcript, parent_id, parent_workspace)?
-            .into_iter()
-            .filter(|pair| {
-                pair.result.conversation_id.trim() == child_id
-                    && pair.expected_workspace == child_workspace
-            })
-            .map(|pair| CorrelatedSubagent {
-                type_name: pair.spec.type_name.trim().to_owned(),
-                role: pair.spec.role.trim().to_owned(),
-                prompt: pair.spec.prompt.trim().to_owned(),
-            });
-    let first = matched.next()?;
-    matched.next().is_none().then_some(first)
-}
-
-#[cfg(test)]
-pub(super) fn spawned_subagents_under(
-    home: &Path,
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
-) -> Vec<SpawnedSubagent> {
-    spawned_subagents_in(home, home, parent_transcript, parent_id, parent_workspace)
-}
-
-fn spawned_subagents_in(
-    home: &Path,
-    view: &Path,
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
-) -> Vec<SpawnedSubagent> {
-    validated_subagents_in(home, view, parent_transcript, parent_id, parent_workspace)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|pair| SpawnedSubagent {
-            child_agent_id: AgentSessionId::from(pair.result.conversation_id.trim()),
-            agent_name: non_empty_trimmed(&pair.spec.type_name),
-            role: non_empty_trimmed(&pair.spec.role),
-            prompt: sanitize_user_prompt(Some(&pair.spec.prompt)),
-            model: None,
-            usage: Default::default(),
-            finished: pair.finished,
-            interrupted: false,
-        })
-        .collect()
-}
-
-fn validated_subagents_in(
-    home: &Path,
-    view: &Path,
-    parent_transcript: &Path,
-    parent_id: &str,
-    parent_workspace: &Path,
+    login_env: &BTreeMap<String, String>,
 ) -> Option<Vec<ValidatedSubagent>> {
-    valid_transcript_under(home, parent_transcript, parent_id).then_some(())?;
+    let home = login_home(login_env)?;
+    let parent_transcript = parent_transcript
+        .map(Path::to_path_buf)
+        .or_else(|| transcript_for_session_under(&home, parent_id))?;
+    valid_transcript_under(&home, &parent_transcript, parent_id).then_some(())?;
     let parent_workspace = fs::canonicalize(parent_workspace).ok()?;
-    let tail = read_transcript_tail_with_status(parent_transcript)?;
+    let view = view_home(login_env).unwrap_or_else(|| home.clone());
+    let tail = read_transcript_tail_with_status(&parent_transcript)?;
     (!tail.torn_suffix).then_some(())?;
 
     let mut pending = std::collections::VecDeque::<PendingSubagentCall>::new();
@@ -1312,9 +1263,9 @@ fn validated_subagents_in(
                 continue;
             };
             let log_path = log_path
-                .strip_prefix(view)
+                .strip_prefix(&view)
                 .map_or_else(|_| log_path.clone(), |rest| home.join(rest));
-            if !valid_transcript_under(home, &log_path, result_id) {
+            if !valid_transcript_under(&home, &log_path, result_id) {
                 continue;
             }
             let expected_workspace = match spec.workspace.as_deref().map(str::trim) {

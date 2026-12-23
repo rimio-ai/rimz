@@ -7109,7 +7109,7 @@ fn invoke_subagent_results_pair_ordered_child_metadata() {
         );
     }
 
-    let alpha = session::correlate_subagent_under(
+    let alpha = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7118,7 +7118,7 @@ fn invoke_subagent_results_pair_ordered_child_metadata() {
         &workspace,
     )
     .unwrap();
-    let beta = session::correlate_subagent_under(
+    let beta = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7135,7 +7135,7 @@ fn invoke_subagent_results_pair_ordered_child_metadata() {
         "Search {}/AGENTS.md for references to nextest and summarize the testing requirements related to it.",
         workspace.display()
     );
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(
         spawned
             .iter()
@@ -7166,23 +7166,27 @@ fn invoke_subagent_results_pair_ordered_child_metadata() {
     );
     assert_eq!(
         (
-            alpha.type_name.as_str(),
-            alpha.role.as_str(),
-            alpha.prompt.as_str()
+            alpha.agent_name.as_deref(),
+            alpha.role.as_deref(),
+            alpha.prompt.as_deref()
         ),
         (
-            "summary_agent",
-            "Security Document Summarizer",
-            alpha_prompt.as_str()
+            Some("summary_agent"),
+            Some("Security Document Summarizer"),
+            Some(alpha_prompt.as_str())
         )
     );
     assert_eq!(
         (
-            beta.type_name.as_str(),
-            beta.role.as_str(),
-            beta.prompt.as_str()
+            beta.agent_name.as_deref(),
+            beta.role.as_deref(),
+            beta.prompt.as_deref()
         ),
-        ("research", "Codebase Researcher", beta_prompt.as_str())
+        (
+            Some("research"),
+            Some("Codebase Researcher"),
+            Some(beta_prompt.as_str())
+        )
     );
 }
 
@@ -7203,7 +7207,7 @@ fn nested_child_relation_uses_its_immediate_parent_transcript() {
         include_str!("tests/fixtures/transcript_full.jsonl"),
     );
 
-    let nested = session::correlate_subagent_under(
+    let nested = correlate_subagent_with_home(
         dir.path(),
         &parent,
         CHILD_ALPHA,
@@ -7212,10 +7216,10 @@ fn nested_child_relation_uses_its_immediate_parent_transcript() {
         &workspace,
     )
     .unwrap();
-    assert_eq!(nested.type_name, "explore");
-    assert_eq!(nested.role, "Nested researcher");
-    assert_eq!(nested.prompt, "Trace the nested call.");
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, CHILD_ALPHA, &workspace);
+    assert_eq!(nested.agent_name.as_deref(), Some("explore"));
+    assert_eq!(nested.role.as_deref(), Some("Nested researcher"));
+    assert_eq!(nested.prompt.as_deref(), Some("Trace the nested call."));
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, CHILD_ALPHA, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), NESTED_CHILD);
     assert_eq!(spawned[0].agent_name.as_deref(), Some("explore"));
@@ -7241,7 +7245,7 @@ fn subagent_correlation_rejects_unsafe_identity_uri_and_workspace() {
         );
     }
     let correlate = |path: &Path, parent_id: &str, child_workspace: &Path| {
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             path,
             parent_id,
@@ -7262,7 +7266,7 @@ fn subagent_correlation_rejects_unsafe_identity_uri_and_workspace() {
     let escaped_parent = write_subagent_fixture(dir.path(), SESSION_ID, &escaped);
     assert!(correlate(&escaped_parent, SESSION_ID, &workspace).is_none());
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &escaped_parent,
             SESSION_ID,
@@ -7279,7 +7283,7 @@ fn subagent_correlation_rejects_unsafe_identity_uri_and_workspace() {
     let remote_parent = write_subagent_fixture(dir.path(), SESSION_ID, &remote);
     assert!(correlate(&remote_parent, SESSION_ID, &workspace).is_none());
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &remote_parent,
             SESSION_ID,
@@ -7329,7 +7333,7 @@ fn subagent_correlation_keeps_inherit_sibling_of_branch_child() {
         );
     let parent = write_subagent_fixture(dir.path(), SESSION_ID, &fixture);
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &parent,
             SESSION_ID,
@@ -7340,7 +7344,7 @@ fn subagent_correlation_keeps_inherit_sibling_of_branch_child() {
         .is_none()
     );
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &parent,
             SESSION_ID,
@@ -7350,7 +7354,7 @@ fn subagent_correlation_keeps_inherit_sibling_of_branch_child() {
         )
         .is_some()
     );
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), CHILD_BETA);
 }
@@ -7373,7 +7377,7 @@ fn subagent_correlation_rejects_torn_mismatched_and_duplicate_results() {
         let parent = write_subagent_fixture(dir.path(), SESSION_ID, fixture);
         for child in [CHILD_ALPHA, CHILD_BETA] {
             assert!(
-                session::correlate_subagent_under(
+                correlate_subagent_with_home(
                     dir.path(),
                     &parent,
                     SESSION_ID,
@@ -7385,8 +7389,7 @@ fn subagent_correlation_rejects_torn_mismatched_and_duplicate_results() {
             );
         }
         assert!(
-            session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace,)
-                .is_empty()
+            spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace,).is_empty()
         );
     };
     let mismatched = rewrite_subagent_result(fixture, |content| {
@@ -7419,7 +7422,7 @@ fn subagent_correlation_rejects_torn_mismatched_and_duplicate_results() {
     write!(file, "\n{{\"step_index\":3").unwrap();
     for child in [CHILD_ALPHA, CHILD_BETA] {
         assert!(
-            session::correlate_subagent_under(
+            correlate_subagent_with_home(
                 dir.path(),
                 &parent,
                 SESSION_ID,
@@ -7430,9 +7433,7 @@ fn subagent_correlation_rejects_torn_mismatched_and_duplicate_results() {
             .is_none()
         );
     }
-    assert!(
-        session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace,).is_empty()
-    );
+    assert!(spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace,).is_empty());
 }
 
 #[test]
@@ -7471,7 +7472,7 @@ fn subagent_correlation_does_not_scan_beyond_the_transcript_tail() {
     let parent = write_subagent_fixture(dir.path(), SESSION_ID, &records.join("\n"));
     assert!(std::fs::metadata(&parent).unwrap().len() > 64 * 1024);
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &parent,
             SESSION_ID,
@@ -7503,7 +7504,7 @@ fn flat_invoke_subagent_and_generic_ack_correlate_and_report_unfinished() {
         include_str!("tests/fixtures/transcript_full.jsonl"),
     );
 
-    let correlated = session::correlate_subagent_under(
+    let correlated = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7514,14 +7515,14 @@ fn flat_invoke_subagent_and_generic_ack_correlate_and_report_unfinished() {
     .expect("flat 1.5.x invoke_subagent correlates");
     assert_eq!(
         (
-            correlated.type_name.as_str(),
-            correlated.role.as_str(),
-            correlated.prompt.as_str(),
+            correlated.agent_name.as_deref(),
+            correlated.role.as_deref(),
+            correlated.prompt.as_deref(),
         ),
-        ("self", "Command Runner", PROMPT)
+        (Some("self"), Some("Command Runner"), Some(PROMPT))
     );
 
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), FLAT_CHILD);
     assert_eq!(spawned[0].agent_name.as_deref(), Some("self"));
@@ -7555,7 +7556,7 @@ fn two_flat_invoke_subagent_calls_pair_with_generic_acks_in_order() {
         );
     }
 
-    let a = session::correlate_subagent_under(
+    let a = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7564,7 +7565,7 @@ fn two_flat_invoke_subagent_calls_pair_with_generic_acks_in_order() {
         &workspace,
     )
     .expect("first flat child correlates");
-    let b = session::correlate_subagent_under(
+    let b = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7573,10 +7574,10 @@ fn two_flat_invoke_subagent_calls_pair_with_generic_acks_in_order() {
         &workspace,
     )
     .expect("second flat child correlates");
-    assert_eq!(a.role, "Subagent A Shell Runner");
-    assert_eq!(b.role, "Subagent B Shell Runner");
+    assert_eq!(a.role.as_deref(), Some("Subagent A Shell Runner"));
+    assert_eq!(b.role.as_deref(), Some("Subagent B Shell Runner"));
 
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(
         spawned
             .iter()
@@ -7620,7 +7621,7 @@ fn unrelated_generic_rows_neither_void_subagents_nor_count_acks_as_background_ta
         include_str!("tests/fixtures/transcript_full.jsonl"),
     );
 
-    let correlated = session::correlate_subagent_under(
+    let correlated = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7629,9 +7630,9 @@ fn unrelated_generic_rows_neither_void_subagents_nor_count_acks_as_background_ta
         &workspace,
     )
     .expect("unrelated GENERIC rows must not void flat subagent correlation");
-    assert_eq!(correlated.role, "Shell Command Runner");
+    assert_eq!(correlated.role.as_deref(), Some("Shell Command Runner"));
 
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), FLAT_CHILD);
     assert!(!spawned[0].finished);
@@ -7651,8 +7652,7 @@ fn unrelated_generic_rows_neither_void_subagents_nor_count_acks_as_background_ta
         })
     );
     let spoofed_parent = write_subagent_fixture(dir.path(), SESSION_ID, &spoofed);
-    let spawned =
-        session::spawned_subagents_under(dir.path(), &spoofed_parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &spoofed_parent, SESSION_ID, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), FLAT_CHILD);
 
@@ -7691,7 +7691,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
     let two = include_str!("tests/fixtures/subagent_flat_two_children.jsonl");
     let baseline = write_subagent_fixture(dir.path(), SESSION_ID, one);
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &baseline,
             SESSION_ID,
@@ -7706,7 +7706,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
     let assert_rejected = |label: &str, fixture: &str, child_id: &str| {
         let parent = write_subagent_fixture(dir.path(), SESSION_ID, fixture);
         assert!(
-            session::correlate_subagent_under(
+            correlate_subagent_with_home(
                 dir.path(),
                 &parent,
                 SESSION_ID,
@@ -7715,12 +7715,11 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
                 &workspace,
             )
             .is_none(),
-            "{label}: correlate_subagent_under should reject"
+            "{label}: correlate_subagent should reject"
         );
         assert!(
-            session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace)
-                .is_empty(),
-            "{label}: spawned_subagents_under should reject"
+            spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace).is_empty(),
+            "{label}: spawned_subagents should reject"
         );
     };
 
@@ -7818,7 +7817,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
         write!(file, "\n{{\"step_index\":9").unwrap();
     }
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &torn_parent,
             SESSION_ID,
@@ -7829,8 +7828,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
         .is_none()
     );
     assert!(
-        session::spawned_subagents_under(dir.path(), &torn_parent, SESSION_ID, &workspace)
-            .is_empty()
+        spawned_subagents_with_home(dir.path(), &torn_parent, SESSION_ID, &workspace).is_empty()
     );
 
     // >64 KiB tail overflow separating call from ack.
@@ -7850,7 +7848,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
     let overflow_parent = write_subagent_fixture(dir.path(), SESSION_ID, &overflow.join("\n"));
     assert!(std::fs::metadata(&overflow_parent).unwrap().len() > 64 * 1024);
     assert!(
-        session::correlate_subagent_under(
+        correlate_subagent_with_home(
             dir.path(),
             &overflow_parent,
             SESSION_ID,
@@ -7861,7 +7859,7 @@ fn flat_invoke_subagent_rejects_pending_torn_mismatched_duplicate_unsafe_and_tai
         .is_none()
     );
     assert!(
-        session::spawned_subagents_under(dir.path(), &overflow_parent, SESSION_ID, &workspace)
+        spawned_subagents_with_home(dir.path(), &overflow_parent, SESSION_ID, &workspace)
             .is_empty()
     );
 }
@@ -7887,7 +7885,7 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
     // followed by a retried call that spawns cleanly.
     let retry_fixture = include_str!("tests/fixtures/subagent_flat_retry_after_error.jsonl");
     let parent = write_subagent_fixture(dir.path(), SESSION_ID, retry_fixture);
-    let correlated = session::correlate_subagent_under(
+    let correlated = correlate_subagent_with_home(
         dir.path(),
         &parent,
         SESSION_ID,
@@ -7896,10 +7894,13 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         &workspace,
     )
     .expect("retried child after failed invoke_subagent must correlate");
-    assert_eq!(correlated.type_name, "rimz-control-e9002e0d677a");
-    assert_eq!(correlated.role, "worker");
+    assert_eq!(
+        correlated.agent_name.as_deref(),
+        Some("rimz-control-e9002e0d677a")
+    );
+    assert_eq!(correlated.role.as_deref(), Some("worker"));
 
-    let spawned = session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace);
+    let spawned = spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace);
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].child_agent_id.as_str(), RETRY_CHILD);
     assert_eq!(
@@ -7931,7 +7932,7 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
         .join("\n");
     let parallel_parent = write_subagent_fixture(dir.path(), SESSION_ID, &parallel_partial);
     let parallel_spawned =
-        session::spawned_subagents_under(dir.path(), &parallel_parent, SESSION_ID, &workspace);
+        spawned_subagents_with_home(dir.path(), &parallel_parent, SESSION_ID, &workspace);
     assert_eq!(parallel_spawned.len(), 1);
     assert_eq!(parallel_spawned[0].child_agent_id.as_str(), SECOND_CHILD);
     assert_eq!(
@@ -7979,7 +7980,7 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
     .join("\n");
     let sibling_parent = write_subagent_fixture(dir.path(), SESSION_ID, &sibling_tool_error);
     let sibling_spawned =
-        session::spawned_subagents_under(dir.path(), &sibling_parent, SESSION_ID, &workspace);
+        spawned_subagents_with_home(dir.path(), &sibling_parent, SESSION_ID, &workspace);
     assert_eq!(sibling_spawned.len(), 1);
     assert_eq!(sibling_spawned[0].child_agent_id.as_str(), RETRY_CHILD);
 
@@ -7988,7 +7989,7 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
     let assert_rejected = |label: &str, fixture: &str| {
         let parent = write_subagent_fixture(dir.path(), SESSION_ID, fixture);
         assert!(
-            session::correlate_subagent_under(
+            correlate_subagent_with_home(
                 dir.path(),
                 &parent,
                 SESSION_ID,
@@ -7997,12 +7998,11 @@ fn failed_flat_invoke_subagent_error_row_yields_no_child_and_allows_later_retry_
                 &workspace,
             )
             .is_none(),
-            "{label}: correlate_subagent_under should reject"
+            "{label}: correlate_subagent should reject"
         );
         assert!(
-            session::spawned_subagents_under(dir.path(), &parent, SESSION_ID, &workspace)
-                .is_empty(),
-            "{label}: spawned_subagents_under should reject"
+            spawned_subagents_with_home(dir.path(), &parent, SESSION_ID, &workspace).is_empty(),
+            "{label}: spawned_subagents should reject"
         );
     };
 
@@ -11464,8 +11464,16 @@ fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
         );
     }
     let login = mounted_login(&user_home, dir.path());
+    let parent_id = AgentSessionId::from(SESSION_ID);
     assert_eq!(
-        session::spawned_subagents(&parent, SESSION_ID, &workspace, &login).len(),
+        AntigravityAdapter
+            .spawned_subagents(SubagentSpawnInput {
+                parent_agent_id: &parent_id,
+                parent_transcript_path: Some(&parent),
+                parent_workspace: Some(&workspace),
+                login_env: &login,
+            })
+            .len(),
         2
     );
 }
@@ -11540,6 +11548,43 @@ fn spawned_subagents_resolves_parent_transcript_from_login_env_when_omitted() {
             .collect::<Vec<_>>(),
         [CHILD_ALPHA, CHILD_BETA]
     );
+}
+
+fn correlate_subagent_with_home(
+    home: &Path,
+    parent_transcript: &Path,
+    parent_id: &str,
+    parent_workspace: &Path,
+    child_id: &str,
+    child_workspace: &Path,
+) -> Option<SubagentCorrelation> {
+    let parent_id = AgentSessionId::from(parent_id);
+    let child_id = AgentSessionId::from(child_id);
+    let login_env = BTreeMap::from([(session::HOME_ENV.to_owned(), home.display().to_string())]);
+    AntigravityAdapter.correlate_subagent(SubagentCorrelationInput {
+        child_agent_id: &child_id,
+        child_workspace: Some(child_workspace),
+        parent_agent_id: &parent_id,
+        parent_workspace: Some(parent_workspace),
+        parent_transcript_path: Some(parent_transcript),
+        login_env: &login_env,
+    })
+}
+
+fn spawned_subagents_with_home(
+    home: &Path,
+    parent_transcript: &Path,
+    parent_id: &str,
+    parent_workspace: &Path,
+) -> Vec<SpawnedSubagent> {
+    let parent_id = AgentSessionId::from(parent_id);
+    let login_env = BTreeMap::from([(session::HOME_ENV.to_owned(), home.display().to_string())]);
+    AntigravityAdapter.spawned_subagents(SubagentSpawnInput {
+        parent_agent_id: &parent_id,
+        parent_transcript_path: Some(parent_transcript),
+        parent_workspace: Some(parent_workspace),
+        login_env: &login_env,
+    })
 }
 
 fn write_subagent_fixture(home: &Path, session_id: &str, fixture: &str) -> std::path::PathBuf {
