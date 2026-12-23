@@ -20,11 +20,11 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | --- | --- | --- | --- | --- |
 | `address` | holds; landed pass-14 | `b269429c2` | 30 | grammar, renderer, pane binding and launch lineage at L4; one channel reconciler. |
 | `agents` | holds; landed pass-18a | `045e858e8` | 30 | root exports only outside-spelled names; hook representation private; install defaults stay trait defaults. |
-| `agents/(root)` | holds; landed pass-31b; pass-33h; pass-r1-013 | `bbf13cf0cd` | 30 | outside-spelled facade with signature-floor exceptions, over children private unless code outside `agents` names them; one launch-dir refusal enum whose variants carry what they print, and refreshes built from `Default`. |
-| `agents/state` | holds; landed pass-31b; pass-33i; pass-r1-017 | `f28c3a3cb8` | 30 | one displayed-status rung order (`walk_rungs`) for the agent and the sidebar row, reached from the store through `project_display`, one recursion entry for the child-activity lift, and one prompt rule and error-marker projection with direct current-layout decoding. |
-| `agents/folder_trust` | holds; landed pass-31b; pass-r1-015 | `de9173133a` | 30 | a gap writes its own fix line, `FolderTrustGap::launch_fix` choosing between the workspace grant and the empty-directory grant; room-login rows require the known repo root while adapter decisions remain optional-root; grant errors stay strings, since every consumer renders them. |
-| `agents/account_links` | holds; landed pass-31b; pass-r1-013 | `bbf13cf0cd` | 30 | guarded settings sharing with signature-floored error and report types. |
-| `agents/provider_file` | holds; landed pass-31b; pass-r1-016 | `19e142599f` | 30 | symlink-following writer serves pricing snapshots, and `create_empty_if_absent` requests mode `0600`. |
+| `agents/(root)` | holds; landed pass-31b; pass-33h; pass-r1-013 | `1b1b8fa562` | 30 | outside-spelled facade with signature-floor exceptions, over children private unless code outside `agents` names them; one launch-dir refusal enum whose variants carry what they print, and refreshes built from `Default`. |
+| `agents/state` | holds; landed pass-31b; pass-33i; pass-r1-017 | `d78a44458b` | 30 | one displayed-status rung order (`walk_rungs`) for the agent and the sidebar row, reached from the store through `project_display`, one recursion entry for the child-activity lift, and one prompt rule and error-marker projection with direct current-layout decoding. |
+| `agents/folder_trust` | holds; landed pass-31b; pass-r1-015 | `649dfeaa35` | 30 | a gap writes its own fix line, `FolderTrustGap::launch_fix` choosing between the workspace grant and the empty-directory grant; room-login rows require the known repo root while adapter decisions remain optional-root; grant errors stay strings, since every consumer renders them. |
+| `agents/account_links` | holds; landed pass-31b; pass-r1-013 | `1b1b8fa562` | 30 | guarded settings sharing with signature-floored error and report types. |
+| `agents/provider_file` | holds; landed pass-31b; pass-r1-016 | `c2c608ffea` | 30 | symlink-following writer serves pricing snapshots, and `create_empty_if_absent` requests mode `0600`. |
 | `agents/context` | holds; landed pass-18a; pass-33h; pass-r1-014 | `eee44196e7` | 30 | one sidecar-call retirement on `AgentTokenUsage::retire_for_display`; observation, usage and record helpers visible only as far as their readers. |
 | `agents/definition` | holds; landed pass-18a; pass-32a; pass-r1-014 | `eee44196e7` | 30 | the spec declares the hook-context reply shape (`HookContextReply`) with `AgentDefinition::attach_hook_context` as its one writer, one AutoApprove downgrade rule serves both durable mode codecs, and coverage helpers only conformance reads are test-gated. |
 | `agents/adapters` | landed pass-2 | — | — | sibling families are provider policy over shared helpers; interiors are per-adapter rows. |
@@ -43,64 +43,64 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/adapters/droid` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/kiro` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/amp` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter only; tolerant payload decode (now the shared `decode_or_default`) holds. |
-| `agents/attribution` | holds; landed pass-r1-013 | `bbf13cf0cd` | 30 | report types stay `pub`: the binary's renderer reads their fields in production. |
-| `agents/lifecycle` | holds; landed pass-22c; pass-33a | `de9173133a` | 30 | tool effect typed; turn and compaction flags hold as orthogonal facts. |
-| `agents/pricing` | holds; landed pass-22c; pass-r1-016 | `19e142599f` | 30 | rate model `pub(super)`; `PriceBook`, `cached_book` and `cache_rewarm_cost_usd` public for binary, bench and integration; `cached_book_with_fingerprint` crate-internal. |
+| `agents/attribution` | holds; landed pass-r1-013 | `1b1b8fa562` | 30 | report types stay `pub`: the binary's renderer reads their fields in production. |
+| `agents/lifecycle` | holds; landed pass-22c; pass-33a | `649dfeaa35` | 30 | tool effect typed; turn and compaction flags hold as orthogonal facts. |
+| `agents/pricing` | holds; landed pass-22c; pass-r1-016 | `c2c608ffea` | 30 | rate model `pub(super)`; `PriceBook`, `cached_book` and `cache_rewarm_cost_usd` public for binary, bench and integration; `cached_book_with_fingerprint` crate-internal. |
 | `agents/spending` | holds; landed pass-13; pass-33 | `21e72ec88` | 30 | one writer per cache, one engine election, one mode through the walk with one persisted acknowledgement, keyed fold windows; walker, ledger and migration residuals are fix-pinned state machines. |
 | `agents/capabilities` | holds; landed pass-32a | `eee44196e7` | 30 | trait floor holds: trait methods have no own visibility and `AgentDefinition` hands out `dyn AgentIntegration`, so all ten traits stay `pub`. |
-| `agents/hook_types` | holds; landed pass-24b; pass-r1-015 | `de9173133a` | 30 | hook representation reachable only inside the crate; `HookRouting` and the `HookOutput` readers the binary calls stay `pub`. |
-| `agents/account` | holds; landed pass-24b; pass-33h; pass-r1-013 | `bbf13cf0cd` | 30 | cache schema stays `pub` for the binary and the integration crate, and `RedemptionCode` for the binary; `ResetCreditOffer` is floored by the redeemer's signature, and the harness holds the adapter's offer itself. |
+| `agents/hook_types` | holds; landed pass-24b; pass-r1-015 | `649dfeaa35` | 30 | hook representation reachable only inside the crate; `HookRouting` and the `HookOutput` readers the binary calls stay `pub`. |
+| `agents/account` | holds; landed pass-24b; pass-33h; pass-r1-013 | `1b1b8fa562` | 30 | cache schema stays `pub` for the binary and the integration crate, and `RedemptionCode` for the binary; `ResetCreditOffer` is floored by the redeemer's signature, and the harness holds the adapter's offer itself. |
 | `agents/credits` | holds; landed pass-24b; pass-33h; pass-r1-014 | `eee44196e7` | 30 | one `ResetCredits::selected_grant` serves the CLI preview and auto-redeem; the OAuth transport is `pub(super)` with one send tail that classifies a failure once; probe and snapshot types floored by signature. |
-| `agents/managed_json_hooks` | holds; landed pass-24b; pass-r1-015 | `de9173133a` | 30 | JSON hook merge backend private to `agents`; one method per operation takes the managed env paths, and a spec names at most one live status line. |
-| `agents/managed_statusline` | holds; landed pass-24b; pass-r1-015 | `de9173133a` | 30 | escapes nothing; owns the managed-object predicate the hook merge shares. |
-| `agents/settings_json` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | strict JSON primitives `pub(super)`; install path stays strict, tolerant read is `jsonc`. |
-| `agents/managed_source` | holds | `de9173133a` | 30 | inherent methods are the adapters' seam; forwarders pinned by `0022abeca`, `aa72ece02`. |
-| `agents/question` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | one decoder with a header-fallback flag; `NormalizedQuestion` floored by the Codex answer reader. |
-| `agents/transcript_fs` | holds; landed pass-25; pass-r1-017 | `f28c3a3cb8` | 30 | three tail readers and `read_transcript_lines` stay separate by caller shape, one `io::Result` anchored reader, private `home_dir`, and a lossy visitor that propagates inner errors. |
-| `agents/registry` | holds; landed pass-24b | `19e142599f` | 30 | catalog lookups stay `pub` for the binary; kind-keyed forwarders are the boundary. |
-| `agents/runtime_control` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | forwarders are the `agents` boundary; readiness carries a `Blocker`. |
-| `agents/login` | holds; landed pass-24b; pass-33h; pass-r1-015 | `de9173133a` | 30 | one precedence ladder yields a room account's name and source; history pools ask `ProviderLogin::pool`, a launch records `ProviderLogin::stamp`, and one resolver answers the default login. |
+| `agents/managed_json_hooks` | holds; landed pass-24b; pass-r1-015 | `649dfeaa35` | 30 | JSON hook merge backend private to `agents`; one method per operation takes the managed env paths, and a spec names at most one live status line. |
+| `agents/managed_statusline` | holds; landed pass-24b; pass-r1-015 | `649dfeaa35` | 30 | escapes nothing; owns the managed-object predicate the hook merge shares. |
+| `agents/settings_json` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | strict JSON primitives `pub(super)`; install path stays strict, tolerant read is `jsonc`. |
+| `agents/managed_source` | holds | `649dfeaa35` | 30 | inherent methods are the adapters' seam; forwarders pinned by `0022abeca`, `aa72ece02`. |
+| `agents/question` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | one decoder with a header-fallback flag; `NormalizedQuestion` floored by the Codex answer reader. |
+| `agents/transcript_fs` | holds; landed pass-25; pass-r1-017 | `d78a44458b` | 30 | three tail readers and `read_transcript_lines` stay separate by caller shape, one `io::Result` anchored reader, private `home_dir`, and a lossy visitor that propagates inner errors. |
+| `agents/registry` | holds; landed pass-24b | `c2c608ffea` | 30 | catalog lookups stay `pub` for the binary; kind-keyed forwarders are the boundary. |
+| `agents/runtime_control` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | forwarders are the `agents` boundary; readiness carries a `Blocker`. |
+| `agents/login` | holds; landed pass-24b; pass-33h; pass-r1-015 | `649dfeaa35` | 30 | one precedence ladder yields a room account's name and source; history pools ask `ProviderLogin::pool`, a launch records `ProviderLogin::stamp`, and one resolver answers the default login. |
 | `agents/delegated_account` | holds; landed pass-24b; pass-r1-014 | `eee44196e7` | 30 | private to `agents`: both probes take `Adapter`, loaded `Credentials` and a lazy used-provider closure, and `Adapter` owns the key names and hash domains. |
-| `agents/identity` | holds; landed pass-24b; pass-r1-015 | `de9173133a` | 30 | resolvers `pub(super)`, each returning a named outcome. |
-| `agents/locate` | holds; landed pass-24b | `de9173133a` | 30 | install-file discovery no longer escapes. |
-| `agents/payload` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | `non_empty_trimmed` keeps crate reach for `sidebar/refresh/credits.rs::account_usage_credit_fields`, and `sanitize_user_prompt` for the store message tests. |
-| `agents/tools` | holds; landed pass-24b; pass-r1-017 | `f28c3a3cb8` | 30 | one launch renderer (`render_launch_tool_args`) and `RimzClaim` shared directly by the two contest callers. |
-| `agents/session` | holds; landed pass-24b | `19e142599f` | 30 | `DaemonSessionEvidence` and `PaneSessionDemand` floored by `SessionCapability`. |
-| `agents/observation` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | observation field and signature types stay `pub`; one reading decoder. |
-| `agents/petname` | holds; landed pass-24b | `19e142599f` | 30 | reserved words stay `pub` for a binary test; `valid_agent_name` is crate-internal. |
-| `agents/local_session_cache` | holds; landed pass-24b; pass-33h; pass-r1-015 | `de9173133a` | 30 | `IncrementalCatalog::refresh` answers whether it enumerated; `ValueRefresh` floored at `pub(super)` (caveat 13). |
-| `agents/jsonc` | holds; landed pass-24b | `de9173133a` | 30 | the only JSONC entry point. |
-| `agents/version` | holds; landed pass-24b; pass-r1-017 | `f28c3a3cb8` | 30 | `check_launch_version_floor` and its types stay `pub` for the binary, and probes return typed versions directly. |
-| `agents/model_display` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | one model parse and series-aware render behind `display_model_for_kind`; parse and render types crate-internal. |
-| `agents/background` | holds; landed pass-24b; pass-r1-013 | `bbf13cf0cd` | 30 | one home for background shells and background scripts, their report folds at crate reach. |
-| `agents/action_report` | holds; landed pass-r1-013 | `bbf13cf0cd` | 30 | compiled for tests only: conformance, the registry and plugin tests and the support report read it, and no production code does. |
-| `agents/actions` | holds | `bbf13cf0cd` | 30 | recipe tables `pub(super)`; the binary plans interrupts and compactions through the request enums. |
-| `agents/agent_file` | holds; landed pass-r1-013 | `bbf13cf0cd` | 30 | publish and upkeep are methods on `AgentFile` and `AgentFileMaintenance`, which the capability trait hands out. |
-| `agents/answer` | holds | `bbf13cf0cd` | 30 | typed per-kind answer actions (`64d3dcf249`), each offered decision declared as adapter data. |
-| `agents/transcript` | holds | `f28c3a3cb8` | 30 | adapter-neutral transcript vocabulary imported by adapters; `TranscriptPosition::new` pinned by `0022abeca`. |
-| `agents/turns` | holds | `f28c3a3cb8` | 30 | the binary's history command reads `TurnOutcome`. |
-| `agents/skill_links` | holds; landed pass-r1-016 | `19e142599f` | 30 | plan and apply types public; owns host-mode skill symlinks. |
-| `agents/skills` | holds; landed pass-26c; pass-r1-017 | `f28c3a3cb8` | 30 | `ProjectTier` owns project-folder discovery and searched-root order, `available_skills` takes non-optional chain and cwd, key constructor and reader stay `pub(super)`, and `SkillDir`, `ProviderSkillKey` and `LaunchSettingsErr` stay floored by signature. |
-| `agents/emblems` | holds; landed pass-r1-015 | `de9173133a` | 30 | `EmblemTint` floored by the public `art_tints` fields of `ResolvedProviderIdentity` and `SidebarProviderPanel`; tint colors parse through `config::parse_hex`. |
-| `agents/empty_dir` | holds; landed pass-r1-015 | `de9173133a` | 30 | one verdict per account whose variants carry what their fix prints; launch and re-entry share one parent check. |
-| `agents/headless` | holds | `de9173133a` | 30 | a reader for older judge rows only. |
-| `agents/launch_settings` | holds | `de9173133a` | 30 | one merge for the chained `--settings` documents, whichever adapter adds next. |
-| `agents/managed_env_list` | holds | `de9173133a` | 30 | one list entry owned by exact equality, without a marker. |
-| `agents/model_catalog` | holds; landed pass-r1-015 | `de9173133a` | 30 | an entry answers a spelling with a name and an id; display-tier precedence and effort authority resolve inside the build. |
-| `agents/open_ask` | holds; landed pass-r1-016 | `19e142599f` | 30 | the record the binary and `store/workflow_run` read. |
-| `agents/plugins` | holds; landed pass-21c | `19e142599f` | 30 | re-export face of `agents/adapters/plugin`. |
-| `agents/model_refusal` | holds | `19e142599f` | 30 | per-login refusal records with confirm window; writers re-parse the recorded key on purpose. |
-| `agents/pane_title` | holds | `19e142599f` | 30 | title and handle helpers, each with a binary or integration reader. |
-| `agents/park` | holds | `19e142599f` | 30 | one demotion value answers refused, left-model, held and spent. |
-| `agents/samples` | holds | `19e142599f` | 30 | test-only sample validation and scenarios. |
+| `agents/identity` | holds; landed pass-24b; pass-r1-015 | `649dfeaa35` | 30 | resolvers `pub(super)`, each returning a named outcome. |
+| `agents/locate` | holds; landed pass-24b | `649dfeaa35` | 30 | install-file discovery no longer escapes. |
+| `agents/payload` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | `non_empty_trimmed` keeps crate reach for `sidebar/refresh/credits.rs::account_usage_credit_fields`, and `sanitize_user_prompt` for the store message tests. |
+| `agents/tools` | holds; landed pass-24b; pass-r1-017 | `d78a44458b` | 30 | one launch renderer (`render_launch_tool_args`) and `RimzClaim` shared directly by the two contest callers. |
+| `agents/session` | holds; landed pass-24b | `c2c608ffea` | 30 | `DaemonSessionEvidence` and `PaneSessionDemand` floored by `SessionCapability`. |
+| `agents/observation` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | observation field and signature types stay `pub`; one reading decoder. |
+| `agents/petname` | holds; landed pass-24b | `c2c608ffea` | 30 | reserved words stay `pub` for a binary test; `valid_agent_name` is crate-internal. |
+| `agents/local_session_cache` | holds; landed pass-24b; pass-33h; pass-r1-015 | `649dfeaa35` | 30 | `IncrementalCatalog::refresh` answers whether it enumerated; `ValueRefresh` floored at `pub(super)` (caveat 13). |
+| `agents/jsonc` | holds; landed pass-24b | `649dfeaa35` | 30 | the only JSONC entry point. |
+| `agents/version` | holds; landed pass-24b; pass-r1-017 | `d78a44458b` | 30 | `check_launch_version_floor` and its types stay `pub` for the binary, and probes return typed versions directly. |
+| `agents/model_display` | holds; landed pass-24b; pass-r1-016 | `c2c608ffea` | 30 | one model parse and series-aware render behind `display_model_for_kind`; parse and render types crate-internal. |
+| `agents/background` | holds; landed pass-24b; pass-r1-013 | `1b1b8fa562` | 30 | one home for background shells and background scripts, their report folds at crate reach. |
+| `agents/action_report` | holds; landed pass-r1-013 | `1b1b8fa562` | 30 | compiled for tests only: conformance, the registry and plugin tests and the support report read it, and no production code does. |
+| `agents/actions` | holds | `1b1b8fa562` | 30 | recipe tables `pub(super)`; the binary plans interrupts and compactions through the request enums. |
+| `agents/agent_file` | holds; landed pass-r1-013 | `1b1b8fa562` | 30 | publish and upkeep are methods on `AgentFile` and `AgentFileMaintenance`, which the capability trait hands out. |
+| `agents/answer` | holds | `1b1b8fa562` | 30 | typed per-kind answer actions (`64d3dcf249`), each offered decision declared as adapter data. |
+| `agents/transcript` | holds | `d78a44458b` | 30 | adapter-neutral transcript vocabulary imported by adapters; `TranscriptPosition::new` pinned by `0022abeca`. |
+| `agents/turns` | holds | `d78a44458b` | 30 | the binary's history command reads `TurnOutcome`. |
+| `agents/skill_links` | holds; landed pass-r1-016 | `c2c608ffea` | 30 | plan and apply types public; owns host-mode skill symlinks. |
+| `agents/skills` | holds; landed pass-26c; pass-r1-017 | `d78a44458b` | 30 | `ProjectTier` owns project-folder discovery and searched-root order, `available_skills` takes non-optional chain and cwd, key constructor and reader stay `pub(super)`, and `SkillDir`, `ProviderSkillKey` and `LaunchSettingsErr` stay floored by signature. |
+| `agents/emblems` | holds; landed pass-r1-015 | `649dfeaa35` | 30 | `EmblemTint` floored by the public `art_tints` fields of `ResolvedProviderIdentity` and `SidebarProviderPanel`; tint colors parse through `config::parse_hex`. |
+| `agents/empty_dir` | holds; landed pass-r1-015 | `649dfeaa35` | 30 | one verdict per account whose variants carry what their fix prints; launch and re-entry share one parent check. |
+| `agents/headless` | holds | `649dfeaa35` | 30 | a reader for older judge rows only. |
+| `agents/launch_settings` | holds | `649dfeaa35` | 30 | one merge for the chained `--settings` documents, whichever adapter adds next. |
+| `agents/managed_env_list` | holds | `649dfeaa35` | 30 | one list entry owned by exact equality, without a marker. |
+| `agents/model_catalog` | holds; landed pass-r1-015 | `649dfeaa35` | 30 | an entry answers a spelling with a name and an id; display-tier precedence and effort authority resolve inside the build. |
+| `agents/open_ask` | holds; landed pass-r1-016 | `c2c608ffea` | 30 | the record the binary and `store/workflow_run` read. |
+| `agents/plugins` | holds; landed pass-21c | `c2c608ffea` | 30 | re-export face of `agents/adapters/plugin`. |
+| `agents/model_refusal` | holds | `c2c608ffea` | 30 | per-login refusal records with confirm window; writers re-parse the recorded key on purpose. |
+| `agents/pane_title` | holds | `c2c608ffea` | 30 | title and handle helpers, each with a binary or integration reader. |
+| `agents/park` | holds | `c2c608ffea` | 30 | one demotion value answers refused, left-model, held and spent. |
+| `agents/samples` | holds | `c2c608ffea` | 30 | test-only sample validation and scenarios. |
 | `agents/conformance` | holds | `eee44196e7` | 30 | `#[cfg(test)]`, no production surface. |
-| `agents/conformance` | holds | `d46e4888d5` | 30 | `#[cfg(test)]`, no production surface. |
-| `agents/testkit` | holds | `f28c3a3cb8` | 30 | `#[cfg(test)]`, no production surface. |
-| `agents/support_levels` | holds | `f28c3a3cb8` | 30 | reporting-only support-level vocabulary with schema single-sourced through `#[serde(flatten)]`. |
-| `agents/yaml_splice` | holds | `f28c3a3cb8` | 30 | one forbidden-event predicate for the YAML-splicing installers. |
-| `agents/support_catalog` | holds | `f28c3a3cb8` | 30 | `#[cfg(test)]`, no production surface. |
-| `agents/support_report` | holds | `f28c3a3cb8` | 30 | `#[cfg(test)]`, no production surface. |
-| `agents/tests` | holds | `f28c3a3cb8` | 30 | `#[cfg(test)]`, no production surface. |
+| `agents/conformance` | holds | `eee44196e7` | 30 | `#[cfg(test)]`, no production surface. |
+| `agents/testkit` | holds | `d78a44458b` | 30 | `#[cfg(test)]`, no production surface. |
+| `agents/support_levels` | holds | `d78a44458b` | 30 | reporting-only support-level vocabulary with schema single-sourced through `#[serde(flatten)]`. |
+| `agents/yaml_splice` | holds | `d78a44458b` | 30 | one forbidden-event predicate for the YAML-splicing installers. |
+| `agents/support_catalog` | holds | `d78a44458b` | 30 | `#[cfg(test)]`, no production surface. |
+| `agents/support_report` | holds | `d78a44458b` | 30 | `#[cfg(test)]`, no production surface. |
+| `agents/tests` | holds | `d78a44458b` | 30 | `#[cfg(test)]`, no production surface. |
 | `agent_activity` | holds; landed pass-r1-003 | `03a73e5a81` | 30 | keyed and direct readers only, no directory-wide reader. |
 | `child_process` | holds; landed pass-24a; pass-r1-004 | `bc5f5592f` | 30 | one drop-driven wait guard; `agent_helper_argv` and `register_signal_wake` stay `pub` for integration tests and the dead non-Unix `cli` arm. |
 | `config` | holds; landed pass-24a; pass-r1-007 | `454094366b` | 30 | the façade alone decides reach with private `Result` and `AutoCompact` kept `pub(crate)` for `agents/state`; child declarations keep `pub` as offered to the façade. |
