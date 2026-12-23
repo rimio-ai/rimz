@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use super::aggregate::{DaySpend, SpendTally, SpendWindow, Spending};
 use super::cache::{keeps_newer_cache, replace_swept_cache};
@@ -164,18 +165,20 @@ impl WorkspaceSpendingCache {
     }
 }
 
-pub fn write_workspace_spending_cache(path: &Path, cache: &WorkspaceSpendingCache) {
+pub fn write_workspace_spending_cache(path: &Path, cache: &WorkspaceSpendingCache) -> bool {
     let cache = WorkspaceSpendingCache {
         version: WORKSPACE_SPENDING_VERSION,
         ..cache.clone()
     };
-    if !keeps_newer_cache(
+    keeps_newer_cache(
         path,
         cache.version,
         "skip workspace spending cache downgrade",
-    ) {
-        let _ = atomic::write_temp_then_rename_cache(path, &cache);
-    }
+    ) || atomic::write_temp_then_rename_cache(path, &cache)
+        .inspect_err(
+            |error| warn!(path = %path.display(), %error, "workspace spending cache write failed"),
+        )
+        .is_ok()
 }
 
 pub fn read_workspace_spending_cache(path: &Path) -> WorkspaceSpendingCache {

@@ -464,6 +464,25 @@ fn current_publication_prefers_exact_sidecar() {
 }
 
 #[test]
+fn failed_workspace_write_keeps_the_prior_scope_publication() {
+    let (dir, runtime) = published_workspace_fixture();
+    publish_workspace(&runtime, &"a".repeat(64), 12.5);
+    let request = service_request(&runtime, Some(dir.path()), &HeadlineSpec::default());
+    let context = super::RequestContext::new(&runtime, &request);
+    let caches = context.caches(Default::default(), unix_now_ms());
+    let current = runtime.workspace_spending_path(&caches.workspace.scope_hash);
+
+    std::fs::create_dir(&current).unwrap();
+    context.publish(&caches);
+    std::fs::remove_dir(&current).unwrap();
+    let after_failure = super::current_publication(&runtime, &request).unwrap();
+    assert_eq!(after_failure.workspace.tally.year.usd, 12.5);
+
+    context.publish(&caches);
+    assert_eq!(runtime.workspace_spending_files(), [current]);
+}
+
+#[test]
 fn prune_keeps_only_the_current_scope_publication() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime = RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())

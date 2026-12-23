@@ -214,14 +214,6 @@ fn is_current_workspace_cache(cache: &WorkspaceSpendingCache, scope_hash: Option
     cache.is_current_version() && scope_hash.is_none_or(|scope_hash| cache.scope_hash == scope_hash)
 }
 
-/// The producer's published tally when this reader's scope hash misses.
-///
-/// A consumer derives its scope from cached worktree roots, so it reads a hash
-/// the producer has already moved past whenever a checkout is added or removed.
-/// The producer prunes every sidecar but the live one, so a lone surviving file
-/// is that room's current publication: serving it keeps the cockpit on the
-/// figure the producer actually published, where defaulting reports an empty
-/// room. Anything other than exactly one candidate stays unknown.
 fn sole_published_workspace_cache(runtime: &RuntimePaths) -> Option<WorkspaceSpendingCache> {
     let mut published = runtime.workspace_spending_files().into_iter();
     let candidate = published.next()?;
