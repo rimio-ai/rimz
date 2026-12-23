@@ -1,5 +1,3 @@
-//! OMP visible conversation projection.
-
 use crate::agents::{TranscriptMessage, TranscriptRole, sanitize_user_prompt};
 use serde_json::Value;
 

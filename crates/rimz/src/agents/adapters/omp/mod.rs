@@ -1,5 +1,3 @@
-//! OMP's passive extension wire, launch contract, and session accounting.
-
 mod payloads;
 mod spend;
 mod transcript;

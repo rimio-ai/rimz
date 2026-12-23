@@ -501,3 +501,31 @@ fn omp_readings_project_provider_and_call_post_compaction_estimate_and_windowles
     assert_eq!(d_cleared.reading(), None);
     assert_eq!(d_cleared.context_window, Some(200_000));
 }
+
+#[test]
+fn spending_sources_adds_xdg_sessions_only_when_xdg_omp_dir_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let xdg = dir.path().join("xdg");
+    let default_session = home.join(".omp/agent/sessions/proj/2026_a.jsonl");
+    std::fs::create_dir_all(default_session.parent().unwrap()).unwrap();
+    std::fs::write(&default_session, "").unwrap();
+    let env = BTreeMap::from([
+        ("HOME".into(), home.to_str().unwrap().into()),
+        ("XDG_DATA_HOME".into(), xdg.to_str().unwrap().into()),
+    ]);
+    let files = |env: &BTreeMap<String, String>| {
+        OmpAdapter
+            .spending_sources(env)
+            .into_iter()
+            .flat_map(|source| source.complete_files())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(&env), vec![default_session.clone()]);
+    assert_eq!(OmpAdapter.spending_sources(&env).len(), 1);
+
+    let xdg_session = xdg.join("omp/sessions/proj/2026_b.jsonl");
+    std::fs::create_dir_all(xdg_session.parent().unwrap()).unwrap();
+    std::fs::write(&xdg_session, "").unwrap();
+    assert_eq!(files(&env), vec![default_session, xdg_session]);
+}

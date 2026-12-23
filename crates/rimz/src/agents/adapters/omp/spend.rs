@@ -1,5 +1,3 @@
-//! OMP main-session JSONL accounting.
-
 use std::collections::BTreeMap;
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
