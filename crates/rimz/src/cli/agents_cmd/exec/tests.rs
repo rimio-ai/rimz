@@ -50,6 +50,20 @@ pub(super) fn restart_order(second: i64, tried: bool) -> rimz::agents::state::Re
 }
 
 #[cfg(unix)]
+#[test]
+fn a_wake_marks_its_order_tried_whether_the_marker_or_the_request_holds_it() {
+    assert_eq!(
+        ordered_wake(Some(restart_order(2, false)), Some(restart_order(1, false))),
+        Some(restart_order(2, true))
+    );
+    assert_eq!(
+        ordered_wake(None, Some(restart_order(1, false))),
+        Some(restart_order(1, true))
+    );
+    assert_eq!(ordered_wake(None, None), None);
+}
+
+#[cfg(unix)]
 struct RestingRoom {
     _dir: tempfile::TempDir,
     workspace: rimz::ResolvedWorkspace,

@@ -645,29 +645,30 @@ pub(crate) fn order_restart(
 pub fn publish_hibernating_if_stopping(
     paths: &crate::StatePaths,
     entry: Entry,
-) -> Result<bool, HibernateErr> {
+) -> Result<Option<Entry>, HibernateErr> {
     let _lock = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
         .map_err(StoreErr::from)?;
-    let stopping = crate::store::hibernate::read(paths)
-        .into_iter()
-        .find(|standing| {
-            standing.kind == entry.kind
-                && standing.agent_id == entry.agent_id
-                && standing.pane_id == entry.pane_id
-                && standing.stage() == Stage::Stopping
-        });
+    let (standing, _) = crate::store::hibernate::read_with_legacy(paths).ok_or_else(|| {
+        crate::store::hibernate::HibernateRecordErr::Unreadable {
+            path: paths.hibernation.clone(),
+        }
+    })?;
+    let stopping = standing.into_iter().find(|standing| {
+        standing.kind == entry.kind
+            && standing.agent_id == entry.agent_id
+            && standing.pane_id == entry.pane_id
+            && standing.stage() == Stage::Stopping
+    });
     let Some(stopping) = stopping else {
-        return Ok(false);
+        return Ok(None);
     };
     clear_pane_closing(paths, &entry.pane_id);
-    crate::store::hibernate::record(
-        paths,
-        Entry {
-            restart: stopping.restart,
-            ..entry
-        },
-    )?;
-    Ok(true)
+    let published = Entry {
+        restart: stopping.restart,
+        ..entry
+    };
+    crate::store::hibernate::record(paths, published.clone())?;
+    Ok(Some(published))
 }
 
 const BATCH_WALL_BOUND: std::time::Duration = std::time::Duration::from_secs(60);

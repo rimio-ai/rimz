@@ -621,6 +621,125 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
 
 #[cfg(unix)]
 #[test]
+fn a_stopped_agent_whose_rest_cannot_be_entered_still_rests_with_its_order() {
+    if std::env::var_os("RIMZ_TEST_REST_FAILURE").is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::a_stopped_agent_whose_rest_cannot_be_entered_still_rests_with_its_order"
+                )
+                .split_once("::")
+                .unwrap()
+                .1,
+                "--nocapture",
+            ])
+            .env("TMUX_PANE", "%7")
+            .env("RIMZ_TEST_REST_FAILURE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for breaks in [
+        "printf broken > \"$RECORD\"",
+        "rm -rf \"$PROMPTS\"; : > \"$PROMPTS\"",
+    ] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let workspace = super::super::tests::test_workspace(dir.path());
+        let paths = rimz::StatePaths::for_project_root(dir.path()).unwrap();
+        let runtime = rimz::RuntimePaths::for_state(&paths).unwrap();
+        paths.ensure_dirs().unwrap();
+        runtime.ensure_dirs().unwrap();
+        let ready = dir.path().join("ready");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "trap '{breaks}; exit 0' TERM; : > \"$READY\"; while :; do sleep 0.05; done"
+                ),
+            ])
+            .env("READY", &ready)
+            .env("RECORD", &paths.hibernation)
+            .env("PROMPTS", runtime.prompt_dir());
+        let child = command.spawn().unwrap();
+        while !ready.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pane = rimz::ids::PaneId::parse("tmux:%7").unwrap();
+        let order = super::super::tests::restart_order(1, false);
+        rimz::store::hibernate::record(
+            &paths,
+            rimz::store::hibernate::Entry {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "sess-1".into(),
+                pane_id: pane.clone(),
+                since: jiff::Timestamp::UNIX_EPOCH,
+                reclaimed_bytes: 0,
+                wake_error: None,
+                wake_retry: None,
+                restart: Some(order.clone()),
+                stage: rimz::store::hibernate::Stage::Stopping,
+                wrapper_pid: Some(std::process::id()),
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+        let mut control = ControlSocket::bind(&runtime, &pane).unwrap();
+        let (fd, path) = control.prepare_handoff().unwrap();
+        std::mem::forget(control);
+        std::os::unix::net::UnixDatagram::unbound()
+            .unwrap()
+            .send_to(b"h", &path)
+            .unwrap();
+        let state = ParkState {
+            v: PARK_VERSION,
+            request: minimal_exec_request(
+                "claude",
+                rimz::harness::launch::ExecAction::Resume {
+                    session_id: "sess-1".into(),
+                    extra_args: Vec::new(),
+                },
+            ),
+            identity: None,
+            provider: SavedCommand::capture(&command),
+            provider_pid: child.id(),
+            spawned_at: jiff::Timestamp::now(),
+            relaunch_cap: 0,
+            relaunch_wait_ms: 0,
+            fresh_launch: false,
+            termios: None,
+            keep: false,
+            awaiting_reopen: None,
+            watchdog: None,
+            entered_worktree: None,
+            cwd: dir.path().into(),
+            isolation: rimz::config::Isolation::Host,
+            drainer_lease_fd: None,
+            bind_guard: None,
+            host_relay: None,
+            control_sock: Some(ControlSockHandoff { fd, path }),
+            workspace: workspace.clone(),
+        };
+        let hold = run_loop(state, ProviderChild::Spawned(child), &workspace, None)
+            .unwrap()
+            .hold
+            .expect(breaks);
+        assert_eq!(hold.agent_id.as_str(), "sess-1");
+        assert_eq!(hold.restart, Some(order), "{breaks}");
+        assert!(hold.attach_on_start, "{breaks}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn failed_settle_store_reopen_still_fails_the_run_without_folding() {
     use std::os::unix::process::ExitStatusExt as _;
     let dir = tempfile::tempdir().unwrap();
@@ -662,6 +781,7 @@ fn failed_settle_store_reopen_still_fails_the_run_without_folding() {
         },
         terminal_grace: Duration::ZERO,
         startup_deaths: None,
+        hold: None,
     };
     let globals = GlobalFlags {
         mux: None,

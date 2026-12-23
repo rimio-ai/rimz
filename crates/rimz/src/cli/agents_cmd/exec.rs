@@ -118,6 +118,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                     },
                     terminal_grace: RUN_EXIT_TERMINAL_GRACE,
                     startup_deaths: None,
+                    hold: None,
                 };
                 (exit, workspace)
             }
@@ -774,6 +775,10 @@ fn launch_and_supervise(
         control_sock,
         workspace,
     )?;
+    #[cfg(unix)]
+    if let Some(hold) = exit.hold {
+        return return_to_hold(hold, globals);
+    }
     settle_after_exit(
         &exit.request,
         globals,
@@ -839,6 +844,7 @@ struct ParkExit {
     outcome: ExecOutcome,
     terminal_grace: Duration,
     startup_deaths: Option<u32>,
+    hold: Option<rimz::harness::launch::HibernateHoldRequest>,
 }
 
 #[cfg(unix)]
@@ -847,6 +853,10 @@ fn settle_park_exit(
     workspace: &rimz::ResolvedWorkspace,
     globals: &GlobalFlags,
 ) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(hold) = exit.hold {
+        return return_to_hold(hold, globals);
+    }
     let mut invocation = ExecInvocationContext::new(workspace, exit.cwd);
     invocation.effective_isolation = Some(exit.isolation);
     let run_context = match run_exec_context(&exit.request, &invocation) {
@@ -3094,12 +3104,7 @@ fn rest_in_hold(
     rimz::child_process::CleanupSignalMask::unblock()?;
     if wake {
         let (automatic, restart) = rimz::harness::hibernate::requested_wake(&runtime, &own_pane);
-        if let Some(order) = restart {
-            request.restart = Some(rimz::agents::state::RestartOrder {
-                tried: true,
-                ..order
-            });
-        }
+        request.restart = ordered_wake(restart, request.restart.take());
         let Err(error) =
             exec_woken_agent(&request, &runtime, &mut control_sock, automatic, globals);
         unrecorded = record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
@@ -3610,6 +3615,19 @@ fn resume_failed(agent: Option<&rimz::agents::AgentState>, now: jiff::Timestamp)
                     <= rimz::harness::run::CARD_EVIDENCE_WINDOW
         })
     })
+}
+
+#[cfg(unix)]
+fn ordered_wake(
+    requested: Option<rimz::agents::state::RestartOrder>,
+    carried: Option<rimz::agents::state::RestartOrder>,
+) -> Option<rimz::agents::state::RestartOrder> {
+    requested
+        .or(carried)
+        .map(|order| rimz::agents::state::RestartOrder {
+            tried: true,
+            ..order
+        })
 }
 
 #[cfg(unix)]
