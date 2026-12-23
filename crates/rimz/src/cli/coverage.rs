@@ -1,18 +1,3 @@
-//! Static adapter support levels, area progress, and coverage matrices.
-//!
-//! The report is workspace-independent: built-in support levels and per-area
-//! progress come from the embedded support report, and the capability and
-//! wiring grids render each adapter's own declarations.
-//!
-//! The default report prints each built-in adapter's tested version, support
-//! level, per-area progress, and missing Usable elements, followed by the six
-//! user-facing capabilities — the same grid the README and [agent support]
-//! print, with each cell's limit spelled out. `--wiring` adds the mechanism
-//! beneath it: the integration-concern grid and the lifecycle-hook grid, which
-//! is what an adapter author reads.
-//!
-//! [agent support]: ../../../../docs/reference/agent-support.md
-
 use std::io::{self, Write};
 
 use anyhow::Result;
@@ -21,22 +6,23 @@ use serde::Serialize;
 
 use crate::cli::render::{Cell, Table, cell, paint, palette};
 use rimz::agents::{
-    AdapterSupport, AgentDefinition, AreaProgress, CapabilityLevel, ConcernCoverage, HookCoverage,
-    IntegrationConcern, LifecycleSignalKind, MissingOutcome, ProgressByArea, SupportLevel,
-    UserCapability,
+    AdapterSupport, AreaProgress, GridCell, GridCellState, GridRow, MissingOutcome, ProgressByArea,
+    SupportLevel, all_definitions, support_grids, support_levels,
 };
 
 use super::GlobalFlags;
 use super::render as ui;
 
+const FEATURES_ACTION_NOTE: &str = "note  Steering and Launch configuration rest on the action report (●/◐ = RimZ implements it, not a live agent response).";
+const WIRING_ACTION_NOTE: &str = "note  answer, remind, and install rest on the action report (spend and remote on typed adapter facts): ● = RimZ implements it, not a live agent response.";
+
 #[derive(Debug, Args)]
 pub struct CoverageArgs {
-    /// Emit machine-readable JSON (built-in support levels and coverage grids)
+    /// Emit machine-readable JSON (built-in support levels and support grids)
     /// instead of the human report.
     #[arg(long)]
     json: bool,
-    /// Add the mechanism grids: integration concerns and the lifecycle hooks
-    /// behind each capability.
+    /// Add the mechanism grids: integration concerns and lifecycle hooks.
     #[arg(long)]
     wiring: bool,
 }
@@ -44,6 +30,7 @@ pub struct CoverageArgs {
 #[derive(Debug, Serialize)]
 struct CoverageReport<'a> {
     adapters: &'a [AdapterSupport],
+    features: CoverageMatrix,
     capabilities: CoverageMatrix,
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage: Option<CoverageMatrix>,
@@ -51,64 +38,14 @@ struct CoverageReport<'a> {
     hooks_matrix: Option<CoverageMatrix>,
 }
 
-/// A cross-adapter coverage grid: rows are concerns or lifecycle signals,
-/// columns are agents in registry order.
 #[derive(Debug, Serialize)]
 struct CoverageMatrix {
     agents: Vec<String>,
-    rows: Vec<MatrixRow>,
-}
-
-#[derive(Debug, Serialize)]
-struct MatrixRow {
-    label: String,
-    cells: Vec<MatrixCell>,
-}
-
-#[derive(Debug, Serialize)]
-struct MatrixCell {
-    state: MatrixCellState,
-    detail: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum MatrixCellState {
-    Ok,
-    Partial,
-    Absent,
-}
-
-impl MatrixCell {
-    fn ok(detail: impl Into<String>) -> Self {
-        Self {
-            state: MatrixCellState::Ok,
-            detail: detail.into(),
-        }
-    }
-
-    fn partial(detail: impl Into<String>) -> Self {
-        Self {
-            state: MatrixCellState::Partial,
-            detail: detail.into(),
-        }
-    }
-
-    fn absent(detail: impl Into<String>) -> Self {
-        Self {
-            state: MatrixCellState::Absent,
-            detail: detail.into(),
-        }
-    }
+    rows: Vec<GridRow>,
 }
 
 pub fn run(args: CoverageArgs, _globals: &GlobalFlags) -> Result<()> {
-    let report = CoverageReport {
-        adapters: rimz::agents::support_levels(),
-        capabilities: collect_capabilities(),
-        coverage: args.wiring.then(collect_coverage),
-        hooks_matrix: args.wiring.then(collect_hook_matrix),
-    };
+    let report = collect_report(args.wiring);
 
     if args.json {
         return ui::json_pretty(&report);
@@ -117,90 +54,54 @@ pub fn run(args: CoverageArgs, _globals: &GlobalFlags) -> Result<()> {
     Ok(())
 }
 
-/// Cross-adapter user-facing capability coverage — the six marks the
-/// compatibility matrix prints, in the language a person reads them in.
-fn collect_capabilities() -> CoverageMatrix {
-    let agents = matrix_agents();
-    let mut rows = Vec::new();
-    for capability in UserCapability::ALL {
-        let mut cells = Vec::new();
-        for agent in rimz::agents::all_definitions() {
-            match agent.capability_level(capability) {
-                CapabilityLevel::Full { note } => cells.push(MatrixCell::ok(note)),
-                CapabilityLevel::Partial { shows, limit } => {
-                    cells.push(MatrixCell::partial(format!("{shows} — {limit}")));
-                }
-                CapabilityLevel::Unsupported { reason } => cells.push(MatrixCell::absent(reason)),
-            }
-        }
-        rows.push(MatrixRow {
-            label: capability.short_label().to_owned(),
-            cells,
-        });
+fn collect_report(wiring: bool) -> CoverageReport<'static> {
+    let adapters = support_levels();
+    let grids = support_grids();
+    let builtin_kinds: Vec<String> = adapters.iter().map(|entry| entry.kind.clone()).collect();
+    let plugin_kinds: Vec<String> = all_definitions()
+        .map(|agent| agent.spec().kind)
+        .filter(|kind| !builtin_kinds.iter().any(|builtin| builtin == kind))
+        .map(str::to_owned)
+        .collect();
+
+    CoverageReport {
+        adapters,
+        features: build_matrix(&grids.features, &builtin_kinds, &plugin_kinds),
+        capabilities: build_matrix(&grids.capabilities, &builtin_kinds, &plugin_kinds),
+        coverage: wiring.then(|| build_matrix(&grids.wiring, &builtin_kinds, &plugin_kinds)),
+        hooks_matrix: wiring.then(|| build_matrix(&grids.lifecycle, &builtin_kinds, &plugin_kinds)),
     }
-    CoverageMatrix { agents, rows }
 }
 
-/// Cross-adapter integration-concern coverage.
-fn collect_coverage() -> CoverageMatrix {
-    let agents = matrix_agents();
-    let mut rows = Vec::new();
-    for concern in IntegrationConcern::ALL {
-        let mut cells = Vec::new();
-        for agent in rimz::agents::all_definitions() {
-            let coverage = concern_coverage(agent, concern);
-            match coverage {
-                ConcernCoverage::Wired { via } => cells.push(MatrixCell::ok(via)),
-                ConcernCoverage::Partial { via, gap } => {
-                    cells.push(MatrixCell::partial(format!("{via} — {gap}")));
-                }
-                ConcernCoverage::Unsupported { reason } => cells.push(MatrixCell::absent(reason)),
+fn build_matrix(
+    embedded_rows: &[GridRow],
+    builtin_kinds: &[String],
+    plugin_kinds: &[String],
+) -> CoverageMatrix {
+    let mut agents = Vec::with_capacity(builtin_kinds.len() + plugin_kinds.len());
+    agents.extend(builtin_kinds.iter().cloned());
+    agents.extend(plugin_kinds.iter().cloned());
+
+    let rows = embedded_rows
+        .iter()
+        .map(|row| {
+            let mut cells = Vec::with_capacity(row.cells.len() + plugin_kinds.len());
+            cells.extend(row.cells.iter().cloned());
+            for _ in plugin_kinds {
+                cells.push(GridCell {
+                    state: GridCellState::Untested,
+                    detail: "untested: plugin adapter".to_owned(),
+                });
             }
-        }
-        rows.push(MatrixRow {
-            label: concern.short_label().to_owned(),
-            cells,
-        });
-    }
-    CoverageMatrix { agents, rows }
-}
-
-/// Cross-adapter lifecycle-hook coverage.
-fn collect_hook_matrix() -> CoverageMatrix {
-    let agents = matrix_agents();
-    let mut rows = Vec::new();
-    for signal_kind in LifecycleSignalKind::ALL {
-        let mut cells = Vec::new();
-        for agent in rimz::agents::all_definitions() {
-            let coverage = hook_coverage(agent, signal_kind);
-            match coverage {
-                HookCoverage::Native { event } => cells.push(MatrixCell::ok(event)),
-                HookCoverage::Derived { via, gap } => {
-                    cells.push(MatrixCell::partial(format!("{via} — {gap}")));
-                }
-                HookCoverage::Absent { reason } => cells.push(MatrixCell::absent(reason)),
+            GridRow {
+                label: row.label.clone(),
+                group: row.group.clone(),
+                cells,
             }
-        }
-        rows.push(MatrixRow {
-            label: signal_kind.short_label().to_owned(),
-            cells,
-        });
-    }
+        })
+        .collect();
+
     CoverageMatrix { agents, rows }
-}
-
-fn matrix_agents() -> Vec<String> {
-    rimz::agents::all_definitions()
-        .map(|agent| agent.spec().kind.to_owned())
-        .collect()
-}
-
-fn concern_coverage(definition: &AgentDefinition, concern: IntegrationConcern) -> ConcernCoverage {
-    definition.concern_coverage(concern)
-}
-
-fn hook_coverage(definition: &AgentDefinition, signal_kind: LifecycleSignalKind) -> HookCoverage {
-    definition.lifecycle_coverage(signal_kind)
 }
 
 fn render_human(report: &CoverageReport<'_>, w: &mut impl Write) -> io::Result<()> {
@@ -211,27 +112,21 @@ fn render_human(report: &CoverageReport<'_>, w: &mut impl Write) -> io::Result<(
     render_matrix(
         w,
         "WHAT EACH AGENT GIVES YOU",
-        "CAPABILITY",
-        ["full", "partial", "unsupported"],
-        &report.capabilities,
+        "FEATURE",
+        Some(FEATURES_ACTION_NOTE),
+        &report.features,
     )?;
     if let Some(coverage) = &report.coverage {
         render_matrix(
             w,
             "WIRING — INTEGRATION CONCERNS",
             "CONCERN",
-            ["wired", "partial", "unsupported"],
+            Some(WIRING_ACTION_NOTE),
             coverage,
         )?;
     }
     if let Some(hooks) = &report.hooks_matrix {
-        render_matrix(
-            w,
-            "WIRING — LIFECYCLE HOOKS",
-            "SIGNAL",
-            ["native", "derived", "absent"],
-            hooks,
-        )?;
+        render_matrix(w, "WIRING — LIFECYCLE HOOKS", "SIGNAL", None, hooks)?;
     }
     Ok(())
 }
@@ -343,29 +238,47 @@ fn render_matrix(
     w: &mut impl Write,
     title: &str,
     detail_label_header: &str,
-    legend: [&str; 3],
+    action_note: Option<&str>,
     matrix: &CoverageMatrix,
 ) -> io::Result<()> {
     section(w, title)?;
-    render_grid(w, matrix)?;
-    render_legend(w, legend)?;
+    render_grids(w, matrix)?;
+    render_legend(w)?;
+    if let Some(note) = action_note {
+        writeln!(w, "  {}", paint(palette::faint(), note))?;
+    }
     render_detail(w, detail_label_header, matrix)
 }
 
-fn render_grid(w: &mut impl Write, matrix: &CoverageMatrix) -> io::Result<()> {
-    let headers =
-        std::iter::once("AGENT".to_owned()).chain(matrix.rows.iter().map(|row| row.label.clone()));
-    let mut table = Table::new(headers);
-    for (agent_idx, agent) in matrix.agents.iter().enumerate() {
-        let cells = std::iter::once(cell(agent.as_str()).fg(palette::identity(agent))).chain(
-            matrix
-                .rows
-                .iter()
-                .map(|row| matrix_cell(row.cells[agent_idx].state)),
-        );
-        table.row(cells);
+fn render_grids(w: &mut impl Write, matrix: &CoverageMatrix) -> io::Result<()> {
+    for (group_idx, group_rows) in matrix.rows.chunk_by(|a, b| a.group == b.group).enumerate() {
+        if group_idx > 0 {
+            writeln!(w)?;
+        }
+        if let Some(group_name) = group_rows[0].group.as_deref() {
+            writeln!(w, "{}", paint(palette::accent().bold(), group_name))?;
+        }
+        let headers = std::iter::once("AGENT".to_owned())
+            .chain(group_rows.iter().map(|row| row.label.clone()));
+        let mut table = Table::new(headers);
+        for (agent_idx, agent) in matrix.agents.iter().enumerate() {
+            let cells = std::iter::once(cell(agent.as_str()).fg(palette::identity(agent))).chain(
+                group_rows
+                    .iter()
+                    .map(|row| matrix_cell(row.cells[agent_idx].state)),
+            );
+            table.row(cells);
+        }
+        table.render(w)?;
     }
-    table.render(w)
+    Ok(())
+}
+
+fn show_in_detail(state: GridCellState) -> bool {
+    matches!(
+        state,
+        GridCellState::Partial | GridCellState::Absent | GridCellState::NotApplicable
+    )
 }
 
 fn render_detail(
@@ -373,13 +286,23 @@ fn render_detail(
     label_header: &str,
     matrix: &CoverageMatrix,
 ) -> io::Result<()> {
-    writeln!(w)?;
-    writeln!(w, "{}", paint(palette::header(), "DETAIL"))?;
     let mut table = Table::new([label_header, "DETAIL"]);
+    let mut any_rows = false;
     for (agent_idx, agent) in matrix.agents.iter().enumerate() {
+        let notable: Vec<(&GridRow, &GridCell)> = matrix
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let entry = &row.cells[agent_idx];
+                show_in_detail(entry.state).then_some((row, entry))
+            })
+            .collect();
+        if notable.is_empty() {
+            continue;
+        }
+        any_rows = true;
         table.section(agent);
-        for row in &matrix.rows {
-            let entry = &row.cells[agent_idx];
+        for (row, entry) in notable {
             let (glyph, style) = matrix_parts(entry.state);
             table.row([
                 cell(row.label.as_str()).fg(palette::accent()),
@@ -387,38 +310,51 @@ fn render_detail(
             ]);
         }
     }
+    if !any_rows {
+        return Ok(());
+    }
+    writeln!(w)?;
+    writeln!(w, "{}", paint(palette::header(), "DETAIL"))?;
     table.render(w)
 }
 
-fn render_legend(w: &mut impl Write, legend: [&str; 3]) -> io::Result<()> {
-    let (ok_glyph, ok_style) = matrix_parts(MatrixCellState::Ok);
-    let (partial_glyph, partial_style) = matrix_parts(MatrixCellState::Partial);
-    let (absent_glyph, absent_style) = matrix_parts(MatrixCellState::Absent);
-    writeln!(
-        w,
-        "  {} {} {}   {} {}   {} {}",
-        paint(palette::faint(), "legend"),
-        paint(ok_style, ok_glyph),
-        paint(palette::faint(), legend[0]),
-        paint(partial_style, partial_glyph),
-        paint(palette::faint(), legend[1]),
-        paint(absent_style, absent_glyph),
-        paint(palette::faint(), legend[2])
-    )
+fn render_legend(w: &mut impl Write) -> io::Result<()> {
+    let entries = [
+        (GridCellState::Ok, "proven"),
+        (GridCellState::Partial, "partial"),
+        (GridCellState::Absent, "unsupported"),
+        (GridCellState::Untested, "untested"),
+        (GridCellState::NotApplicable, "n/a"),
+    ];
+    write!(w, "  {}", paint(palette::faint(), "legend"))?;
+    for (idx, (state, label)) in entries.into_iter().enumerate() {
+        let (glyph, style) = matrix_parts(state);
+        let sep = if idx == 0 { " " } else { "   " };
+        write!(
+            w,
+            "{sep}{} {}",
+            paint(style, glyph),
+            paint(palette::faint(), label)
+        )?;
+    }
+    writeln!(w)
 }
 
-fn matrix_cell(value: MatrixCellState) -> Cell {
+fn matrix_cell(value: GridCellState) -> Cell {
     let (glyph, style) = matrix_parts(value);
     cell(glyph).fg(style)
 }
 
-fn matrix_parts(value: MatrixCellState) -> (&'static str, anstyle::Style) {
-    let role = match value {
-        MatrixCellState::Ok => crate::cli::render::status::StateRole::Success,
-        MatrixCellState::Partial => crate::cli::render::status::StateRole::Waiting,
-        MatrixCellState::Absent => crate::cli::render::status::StateRole::Unavailable,
+fn matrix_parts(value: GridCellState) -> (&'static str, anstyle::Style) {
+    use crate::cli::render::status::{StateRole, role};
+    let style = match value {
+        GridCellState::Ok => role(StateRole::Success),
+        GridCellState::Partial => role(StateRole::Waiting),
+        GridCellState::Absent => role(StateRole::Unavailable),
+        GridCellState::Untested => role(StateRole::Unknown),
+        GridCellState::NotApplicable => palette::faint(),
     };
-    crate::cli::render::verdict(role)
+    (value.glyph(), style)
 }
 
 #[cfg(test)]

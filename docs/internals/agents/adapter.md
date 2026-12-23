@@ -331,33 +331,53 @@ amp       state.turn_starts (untested), state.turn_ends (untested), asks.permiss
 ...
 
 WHAT EACH AGENT GIVES YOU
-AGENT        state  live  history  account  ask  subagents
-claude       ✓      ✓     ✓        ✓        ✓    ✓
-codex        ✓      ✓     ✓        ✓        ✓    ✓
+Observability
+AGENT        Live status  Human-in-the-loop  Tool activity  Errors and rate limits  Subagents
+claude       ●            ●                  ●              ●                       ●
+codex        ●            ●                  ●              ●                       ●
+amp          ?            ?                  ?              ?                       ✗
 ...
-kiro         !      !     !        ✗        !    ✗
+deepseek     ●            ●                  ●              ◐                       ◐
+
+Sessions and usage
+AGENT        Session continuity  Transcripts  Context window  Tokens and cost  Plan and quota
+claude       ●                   ●            ●               ●                ●
+codex        ●                   ●            ●               ●                ●
 ...
-deepseek     ✓      !     !        !        !    ✓
-  legend ✓ full   ! partial   ✗ unsupported
+deepseek     ●                   ●            ●               ●                –
+
+Control
+AGENT        Steering  Model and reasoning effort  Launch configuration
+claude       ●         ●                           ●
+codex        ●         ●                           ●
+...
+deepseek     ●         ●                           ◐
+  legend ● proven   ◐ partial   ✗ unsupported   ? untested   – n/a
+  note  Steering and Launch configuration rest on the action report (●/◐ = RimZ implements it, not a live agent response).
 
 DETAIL
 ...
 
 WIRING — INTEGRATION CONCERNS
-AGENT        turn  perm  plan  ask  answer  compact  sub  remind  bg  bgsh  end  idle  usage  live$  rich  install  spend  tools  remote
-claude       ✓     ✓     ✓     ✓    ✓       ✓        ✓    ✓       ✓   ✓     ✓    ✓     ✓      ✓      ✓     ✓        ✓      ✓      ✓
-codex        ✓     ✓     ✓     ✓    ✓       ✓        ✓    ✓       ✗   ✗     !    !     ✓      ✓      ✓     ✓        ✓      !      ✓
+AGENT        turn  perm  plan  ask  answer  compact  sub  remind  bg  bgsh  end  usage  live$  install  spend  tools  remote
+claude       ●     ●     ●     ●    ●       ●        ●    ●       ●   ●     ●    ●      ●      ●        ●      ●      ●
+codex        ●     ●     ●     ●    ●       ●        ●    ●       –   ✗     ?    ●      ●      ●        ●      ●      ●
 ...
-kiro         ✓     !     ✗     !    ✗       ✗        ✗    ✗       ✗   ✗     ✓    !     !      ✗      !     ✓        ✗      ✗      ✗
+kiro         ?     ?     ✗     ?    ✗       ✗        ✗    ✗       ?   ✗     ?    ?      ✗      ●        ✗      ?      ✗
 ...
-deepseek     ✓     ✓     ✓     ✓    ✗       ✓        ✓    ✗       ✗   ✗     ✓    !     ✓      ✓      !     ✓        !      !      ✗
-  legend ✓ wired   ! partial   ✗ unsupported
+deepseek     ●     ●     ●     ●    ✗       ●        ●    ✗       ?   ✗     ●    ●      ●      ●        ✗      ◐      ✗
+  legend ● proven   ◐ partial   ✗ unsupported   ? untested   – n/a
+  note  answer, remind, and install rest on the action report (spend and remote on typed adapter facts): ● = RimZ implements it, not a live agent response.
+
+DETAIL
 ...
+
 WIRING — LIFECYCLE HOOKS
-AGENT        registered  turn_started  turn_ended  tool_used  awaiting_input  subagent_started  subagent_stopped  compacting  compaction_ended  ended  lost
+AGENT        registered  turn_started  turn_ended  tool_used  awaiting_input  subagent_started  subagent_stopped  compacting  compaction_ended  ended
+claude       ●           ●             ●           ●          ●               ●                 ●                 ●           ●                 ●
 ...
-deepseek     ✓           ✓             ✓           ✓          ✓               ✓                 ✓                 ✓           ✓                 ✓      !
-  legend ✓ native   ! derived   ✗ absent
+deepseek     ●           ●             ●           ●          ●               ●                 ●                 ●           ●                 ●
+  legend ● proven   ◐ partial   ✗ unsupported   ? untested   – n/a
 ```
 
 The meaning of each concern, and the published matrices, are in [agent-support.md](../../reference/agent-support.md#the-wiring-matrix).

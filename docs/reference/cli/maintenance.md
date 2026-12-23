@@ -45,18 +45,37 @@ amp       state.turn_starts (untested), state.turn_ends (untested), asks.permiss
 …
 
 WHAT EACH AGENT GIVES YOU
-AGENT        state  live  history  account  ask  subagents
-claude       ✓      ✓     ✓        ✓        ✓    ✓
-codex        ✓      ✓     ✓        ✓        ✓    ✓
-amp          ✓      ✗     ✗        !        !    ✗
+Observability
+AGENT        Live status  Human-in-the-loop  Tool activity  Errors and rate limits  Subagents
+claude       ●            ●                  ●              ●                       ●
+codex        ●            ●                  ●              ●                       ●
+amp          ?            ?                  ?              ?                       ✗
 …
-  legend ✓ full   ! partial   ✗ unsupported
+
+Sessions and usage
+AGENT        Session continuity  Transcripts  Context window  Tokens and cost  Plan and quota
+claude       ●                   ●            ●               ●                ●
+codex        ●                   ●            ●               ●                ●
+amp          ?                   ?            ✗               ?                ?
+…
+deepseek     ●                   ●            ●               ●                –
+
+Control
+AGENT        Steering  Model and reasoning effort  Launch configuration
+claude       ●         ●                           ●
+codex        ●         ●                           ●
+amp          ?         ?                           ◐
+…
+  legend ● proven   ◐ partial   ✗ unsupported   ? untested   – n/a
+  note  Steering and Launch configuration rest on the action report (●/◐ = RimZ implements it, not a live agent response).
 
 DETAIL
-CAPABILITY  DETAIL
+FEATURE                 DETAIL
 
-claude
-state       ✓ the card opens at session start, follows every turn, and clears when Claude exits
+amp
+Subagents               ✗ unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description
+Context window          ✗ unsupported: live_figures.context_fill, state.compaction_finishes
+Launch configuration    ◐ available: launch_settings.model, launch_settings.resume; unsupported: launch_settings.effort, launch_settings.permission_mode
 …
 ```
 
