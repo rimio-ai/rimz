@@ -1955,6 +1955,64 @@ mod hibernate_hold_tests {
     }
 
     #[test]
+    fn a_key_wakes_with_the_order_that_came_with_it() {
+        for woken_outside in [false, true] {
+            let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let mut master = std::fs::File::from(pty.master);
+            let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+            sig_rx.set_nonblocking(true).unwrap();
+            let order = super::super::super::tests::restart_order(1, false);
+            let mut entry = rimz::store::hibernate::read(&paths).remove(0);
+            entry.restart = Some(order.clone());
+            let mut ordered = false;
+
+            let outcome = hold_loop_with(
+                &paths,
+                &runtime,
+                &pane,
+                &kind,
+                &agent_id,
+                &sock,
+                Some(pty.slave.as_fd()),
+                sig_rx.as_fd(),
+                None,
+                Duration::from_millis(100),
+                &mut None,
+                &mut |_, _| {
+                    if std::mem::replace(&mut ordered, true) {
+                        return;
+                    }
+                    if woken_outside {
+                        rimz::harness::hibernate::record_wake_pending(
+                            &runtime,
+                            &pane,
+                            &kind,
+                            &agent_id,
+                            Some(std::process::id()),
+                            None,
+                            false,
+                            Some(order.clone()),
+                        );
+                        rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
+                    } else {
+                        rimz::store::hibernate::record(&paths, entry.clone()).unwrap();
+                    }
+                    master.write_all(b"k").unwrap();
+                },
+            )
+            .unwrap();
+            assert_eq!(outcome, HoldExit::Resume);
+            assert_eq!(
+                rimz::harness::hibernate::requested_wake(&runtime, &pane),
+                (false, Some(order)),
+                "woken outside: {woken_outside}"
+            );
+            assert_eq!(rimz::store::hibernate::read(&paths), []);
+        }
+    }
+
+    #[test]
     fn hold_loop_does_not_duplicate_wake_log_when_pending_wake_already_logged() {
         let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
         let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();

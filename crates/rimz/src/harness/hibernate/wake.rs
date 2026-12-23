@@ -672,6 +672,17 @@ fn reconcile_entries(
     Ok(report)
 }
 
+const OWN_REST_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn own_rest_lock(paths: &crate::StatePaths) -> Option<crate::disk::lock::WorkspaceLock> {
+    crate::disk::lock::WorkspaceLock::acquire_with_timeout(
+        &paths.lock_path("hibernate.lock"),
+        OWN_REST_LOCK_WAIT,
+    )
+    .inspect_err(|error| tracing::debug!(%error, "going on without the hibernation lock"))
+    .ok()
+}
+
 pub fn record_hold_wake(
     paths: &crate::StatePaths,
     runtime: &crate::RuntimePaths,
@@ -679,9 +690,33 @@ pub fn record_hold_wake(
     cause: WakeCause,
     input_bytes: Option<usize>,
 ) {
-    let standing = active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now())
-        .is_some_and(|pending| pending.kind == entry.kind && pending.agent_id == entry.agent_id);
-    if !standing || matches!(cause, WakeCause::Key | WakeCause::Restart) {
+    let _guard = own_rest_lock(paths);
+    let decided = matches!(cause, WakeCause::Key | WakeCause::Restart);
+    let recorded = crate::store::hibernate::read(paths)
+        .into_iter()
+        .find(|own| {
+            own.kind == entry.kind && own.agent_id == entry.agent_id && own.pane_id == entry.pane_id
+        });
+    let pending = active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now())
+        .filter(|pending| pending.kind == entry.kind && pending.agent_id == entry.agent_id);
+    let orders = [
+        recorded.as_ref().and_then(|own| own.restart.as_ref()),
+        pending
+            .as_ref()
+            .and_then(|pending| pending.restart.as_ref()),
+        entry.restart.as_ref(),
+    ];
+    let restart = orders
+        .into_iter()
+        .flatten()
+        .find(|order| !order.tried)
+        .or_else(|| orders.into_iter().flatten().next())
+        .cloned();
+    if decided
+        || pending
+            .as_ref()
+            .is_none_or(|pending| pending.restart != restart)
+    {
         let pid = std::process::id();
         record_wake_pending(
             runtime,
@@ -691,10 +726,16 @@ pub fn record_hold_wake(
             Some(pid),
             crate::proc::process_start_token(pid),
             false,
-            entry.restart.clone(),
+            restart,
         );
     }
-    if standing {
+    if decided {
+        clear_pane_closing(paths, &entry.pane_id);
+    }
+    if decided || recorded.is_some() {
+        let _ = crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id);
+    }
+    if pending.is_some() {
         return;
     }
     crate::diag::hibernate::record(

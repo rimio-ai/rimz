@@ -995,3 +995,112 @@ fn a_hold_keeps_the_cause_of_the_wake_that_withdrew_it_unless_a_key_took_over() 
     record_hold_wake(&paths, &runtime, &entry, WakeCause::Key, Some(1));
     assert!(!requested_wake(&runtime, &entry.pane_id).0);
 }
+
+fn order(run: &str) -> crate::agents::state::RestartOrder {
+    serde_json::from_value(serde_json::json!({
+        "ordered_at": jiff::Timestamp::now(),
+        "continue_session": true,
+        "abandons_run": run,
+    }))
+    .unwrap()
+}
+
+fn wake(runtime: &crate::RuntimePaths, entry: &Entry) {
+    let pid = std::process::id();
+    record_wake_pending(
+        runtime,
+        &entry.pane_id,
+        &entry.kind,
+        &entry.agent_id,
+        Some(pid),
+        crate::proc::process_start_token(pid),
+        true,
+        entry.restart.clone(),
+    );
+}
+
+#[test]
+fn a_wake_the_hold_decides_keeps_an_order_in_its_entry_or_its_marker() {
+    let newer = order("newer");
+    let tried = crate::agents::state::RestartOrder {
+        tried: true,
+        ..order("tried")
+    };
+    let entry = |restart: Option<&crate::agents::state::RestartOrder>, stage| Entry {
+        restart: restart.cloned(),
+        stage,
+        ..hibernating_entry("session", &"tmux:%3".parse().unwrap())
+    };
+    let hibernating = |restart| Some(entry(restart, Stage::Hibernating));
+    for (case, cause, recorded, marked, known, kept) in [
+        (
+            "an entry the hold has not read",
+            WakeCause::Key,
+            hibernating(Some(&newer)),
+            None,
+            None,
+            &newer,
+        ),
+        (
+            "an outside wake's marker",
+            WakeCause::Key,
+            None,
+            hibernating(Some(&newer)),
+            None,
+            &newer,
+        ),
+        (
+            "an untried marker over a tried entry",
+            WakeCause::Key,
+            hibernating(Some(&tried)),
+            hibernating(Some(&newer)),
+            Some(&tried),
+            &newer,
+        ),
+        (
+            "a stop ordered during a plain wake",
+            WakeCause::MissingRecord,
+            Some(entry(Some(&newer), Stage::Stopping)),
+            hibernating(None),
+            None,
+            &newer,
+        ),
+        (
+            "only what the hold knows",
+            WakeCause::Key,
+            None,
+            None,
+            Some(&tried),
+            &tried,
+        ),
+    ] {
+        let (_dir, paths, runtime, _sock, plain) = fixture();
+        hibernate::withdraw(&paths, &plain.kind, &plain.agent_id).unwrap();
+        if let Some(recorded) = recorded {
+            hibernate::record(&paths, recorded).unwrap();
+        }
+        if let Some(marked) = marked {
+            wake(&runtime, &marked);
+        }
+        let last = entry(known, Stage::Hibernating);
+        record_hold_wake(&paths, &runtime, &last, cause, None);
+        assert_eq!(
+            requested_wake(&runtime, &last.pane_id).1.as_ref(),
+            Some(kept),
+            "{case}"
+        );
+        assert!(hibernate::read(&paths).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn a_stuck_lock_holder_does_not_keep_a_user_out() {
+    let (_dir, paths, runtime, _sock, entry) = fixture();
+    let _stuck =
+        crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock")).unwrap();
+    let started = std::time::Instant::now();
+    record_hold_wake(&paths, &runtime, &entry, WakeCause::Key, Some(1));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(read_wake_pending(&runtime, &entry.pane_id).is_some());
+    assert!(hibernate::read(&paths).is_empty());
+}
