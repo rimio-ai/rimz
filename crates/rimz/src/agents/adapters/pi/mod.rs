@@ -58,11 +58,10 @@ use super::context::{
     AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage, AgentTurnError, cap_turn_error_label,
 };
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -164,9 +163,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: PI_COVERAGE,
-    user_coverage: PI_USER_COVERAGE,
-    lifecycle_hooks: PI_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["pi"],
@@ -240,128 +236,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const PI_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "session_start/before_agent_start/agent_settled",
-    },
-    permission: ConcernCoverage::Unsupported {
-        reason: "pi runs tools unasked; extension permission dialogs raise only a generic wait",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "no plan-approval gate",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "tool_call (ask_user_question, rpiv extension tool) + ui_prompt_start/ui_prompt_end (Pi 0.84.4+ extension dialogs)",
-    },
-    answer: ConcernCoverage::Wired {
-        via: "plan_answer questionnaire choreography (ANSWER_ACTIONS in adapters/pi/ask.rs)",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "session_before_compact/session_compact/session_compact_failed",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "child pi sessions self-identify through RimZ process-lineage markers and feed lifecycle keyed by their own session id",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "extension before_agent_start systemPrompt",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired {
-        via: "session_shutdown",
-    },
-    // `agent_settled` is the native final-idle boundary, while the shared
-    // coverage concern also asks for an idle-timeout Notification nudge.
-    idle_notification: ConcernCoverage::Partial {
-        via: "agent_settled + stall window",
-        gap: "no idle-timeout Notification nudge",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "extension context usage (row gauge + AgentContext.tokens)",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "extension cumulative-cost push reconciled to authoritative session-transcript spend",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "extension envelopes on every value-changing event, including throttled streaming updates and resume hydration",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.pi/agent/extensions/rimz.ts",
-    },
-    account_spend: ConcernCoverage::Wired {
-        via: "auth.json/session spend + after_provider_response headers + OAuth usage probe",
-    },
-    tool_stats: ConcernCoverage::Wired {
-        via: "tool_execution_end names + session toolCall blocks",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no remote-control surface",
-    },
-};
-
-const PI_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card opens with the pi session, follows every turn, and clears at shutdown",
-    },
-    live: CapabilityLevel::Full {
-        note: "pi pushes context fill, the token split, and the running dollar as they change",
-    },
-    history: CapabilityLevel::Full {
-        note: "past sessions carry pi's complete tokens and dollars",
-    },
-    account: CapabilityLevel::Full {
-        note: "login and plan with the backing provider's windows, their fill, reset, and credits",
-    },
-    ask: CapabilityLevel::Full {
-        note: "questionnaires and extension dialogs raise Waiting; questionnaire choices reach rimz asks",
-    },
-    subagents: CapabilityLevel::Partial {
-        shows: "child pi sessions nest under the parent, with label, context, tokens, and cost",
-        limit: "pi-subagents foreground children appear only when they load the rimz extension",
-    },
-};
-
-const PI_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "session_start",
-    },
-    turn_started: HookCoverage::Native {
-        event: "before_agent_start",
-    },
-    turn_ended: HookCoverage::Native {
-        event: "agent_settled",
-    },
-    tool_used: HookCoverage::Native {
-        event: "tool_execution_end",
-    },
-    awaiting_input: HookCoverage::Native { event: "tool_call" },
-    subagent_started: HookCoverage::Native {
-        event: "subagent_started",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "subagent_stopped",
-    },
-    compacting: HookCoverage::Native {
-        event: "session_before_compact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "session_compact",
-    },
-    // Extension skips `/reload` shutdown: same session re-registers in place,
-    // so every shutdown reaching RimZ is a real end.
-    ended: HookCoverage::Native {
-        event: "session_shutdown",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

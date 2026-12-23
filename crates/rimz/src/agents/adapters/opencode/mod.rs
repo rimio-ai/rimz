@@ -47,11 +47,10 @@ use super::context::reading::{
     CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape,
 };
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::LifecycleSignal;
@@ -147,9 +146,6 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: OPENCODE_COVERAGE,
-    user_coverage: OPENCODE_USER_COVERAGE,
-    lifecycle_hooks: OPENCODE_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["opencode", "bun"],
@@ -214,128 +210,6 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const OPENCODE_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "session_created/chat_message/session_idle",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "permission_ask",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "session_idle + resting plan-agent turn",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "form.created",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "native answers are observed; RimZ-to-OpenCode answer transport is not mapped",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "session_compacting/session_compacted",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "SubagentStart/SubagentStop",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "plugin session context hook",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired {
-        via: "session_ended (session.deleted + dispose sweep)",
-    },
-    idle_notification: ConcernCoverage::Partial {
-        via: "turn-end + permission.asked/form.created + stall window",
-        gap: "no idle Notification hook; no idle-timeout nudge",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "session.step.ended token split",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "authoritative per-session SQLite message spend sum, reconciled at each turn boundary",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "in-process plugin session metadata + model catalog",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.config/opencode/plugins/rimz/{index.ts,tui.ts}; full-tui clients follow the screen",
-    },
-    account_spend: ConcernCoverage::Wired {
-        via: "SQLite session_message + credential OAuth usage probe",
-    },
-    tool_stats: ConcernCoverage::Wired {
-        via: "tool_after names + SQLite inline tool content",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no remote-control surface",
-    },
-};
-
-const OPENCODE_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "full-tui shared-service clients follow the on-screen conversation; background asks take the card until answered; home keeps the last card unless deleted; shared-service mini stays a process row",
-    },
-    live: CapabilityLevel::Full {
-        note: "the selected conversation's token split and session dollars; off-screen cost waits for its next on-screen turn end",
-    },
-    history: CapabilityLevel::Full {
-        note: "stored sessions read end to end, with OpenCode's recorded per-turn tokens and dollars",
-    },
-    account: CapabilityLevel::Full {
-        note: "login and plan with the backing provider's windows, their fill, reset, and credits",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permissions, plans, and questions raise Waiting and reach rimz asks with their options",
-    },
-    subagents: CapabilityLevel::Full {
-        note: "child sessions nest under the parent as they start, with their task and usage",
-    },
-};
-
-const OPENCODE_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "session_created",
-    },
-    turn_started: HookCoverage::Native {
-        event: "chat_message",
-    },
-    turn_ended: HookCoverage::Native {
-        event: "session_idle",
-    },
-    tool_used: HookCoverage::Native {
-        event: "tool_after",
-    },
-    awaiting_input: HookCoverage::Native {
-        // One representative installed event names the signal, the Codex
-        // precedent; `question_ask` is the other awaiting-user event and
-        // rides the separately-wired `UserQuestion` concern.
-        event: "permission_ask",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "SubagentStart",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "SubagentStop",
-    },
-    compacting: HookCoverage::Native {
-        event: "session_compacting",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "session_compacted",
-    },
-    ended: HookCoverage::Native {
-        event: "session_ended",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

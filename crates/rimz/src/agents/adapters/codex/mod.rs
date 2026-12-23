@@ -74,11 +74,10 @@ use super::AskKind;
 use super::context::AgentContext;
 use super::context::reading::{ChannelReadingShape, ContextReadingShape};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -256,9 +255,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: CODEX_COVERAGE,
-    user_coverage: CODEX_USER_COVERAGE,
-    lifecycle_hooks: CODEX_LIFECYCLE_HOOKS,
     default_context_window: None,
     // Codex owns its native default; do not pin launches or guess idle identity.
     default_model: None,
@@ -388,124 +384,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const CODEX_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop/Interrupt",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "PermissionRequest",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "Stop + same-turn rollout Plan item",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "PreToolUse:request_user_input + PostToolUse:request_user_input_async",
-    },
-    answer: ConcernCoverage::Wired {
-        via: "blocking pane keystrokes; async questions surface for answers in the pane",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreCompact/PostCompact/SessionStart:compact",
-    },
-    subagents: ConcernCoverage::Wired {
-        via: "all child-identified lifecycle hooks + child rollout enrichment",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "-c developer_instructions",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "Stop carries no task list",
-    },
-    session_end: ConcernCoverage::Partial {
-        via: "pane liveness + rollup reaper",
-        gap: "SessionEnd hook left unwired (fires on idle unload); cleared on a snapshot tick, not at session exit",
-    },
-    idle_notification: ConcernCoverage::Partial {
-        via: "turn-end + request_user_input + stall window",
-        gap: "no idle Notification hook; no idle-timeout nudge",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "rollout tail",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "rollout tail",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "session index + app-server",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "$CODEX_HOME/config.toml (~/.codex by default)",
-    },
-    account_spend: ConcernCoverage::Wired {
-        via: "app-server/OAuth usage/rollouts",
-    },
-    tool_stats: ConcernCoverage::Partial {
-        via: "hook tool names + rollout response items",
-        gap: "live hooks miss web-search and other non-hooked calls",
-    },
-    remote_control: ConcernCoverage::Wired { via: "background" },
-};
-
-const CODEX_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card opens at startup, follows every turn, and clears once the session is gone",
-    },
-    live: CapabilityLevel::Full {
-        note: "the live thread keeps context fill, the token split, and the dollar current mid-turn",
-    },
-    history: CapabilityLevel::Full {
-        note: "active and archived threads read end to end, each turn priced for stats",
-    },
-    account: CapabilityLevel::Full {
-        note: "plan plus both rate-limit windows with their fill, reset, and credit balance",
-    },
-    ask: CapabilityLevel::Full {
-        note: "blocking prompts surface; async questions surface and are answered in the pane",
-    },
-    subagents: CapabilityLevel::Full {
-        note: "child threads nest under the parent as they start, with name, role, model, and tokens",
-    },
-};
-
-const CODEX_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "PermissionRequest",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "SubagentStart",
-    },
-    subagent_stopped: HookCoverage::Native {
-        event: "SubagentStop",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "PostCompact",
-    },
-    ended: HookCoverage::Derived {
-        via: "pane liveness + rollup reaper",
-        gap: "SessionEnd hook left unwired (fires on idle unload); cleared on a snapshot tick, not at session exit",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

@@ -38,11 +38,10 @@ use super::AgentHookClass;
 use super::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy,
-    ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{
     HookEventSpec, PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT, decode_catalog_hook,
@@ -302,9 +301,6 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: ANTIGRAVITY_COVERAGE,
-    user_coverage: ANTIGRAVITY_USER_COVERAGE,
-    lifecycle_hooks: ANTIGRAVITY_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["agy"],
@@ -422,135 +418,6 @@ const fn orchestrator(id: &'static str) -> crate::agents::definition::Definition
         display_tier: None,
     }
 }
-
-const ANTIGRAVITY_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "neutral PreInvocation, PostToolUse, and Stop hooks",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "statusline tool_confirmation_pending edges open and close a durable permission ask via RimzProviderPermissionAsk, keyed by tool step when the transcript names the pending call",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "artifact status enums and review transitions remain uncaptured",
-    },
-    user_question: ConcernCoverage::Partial {
-        via: "validated local transcripts project ask_question records to a native waiting card",
-        gap: "there is no durable RimZ ask or out-of-band answer API",
-    },
-    answer: ConcernCoverage::Wired {
-        via: "native permission once-allow key (`1`, no Enter) for root confirmation cards",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreInvocation opener for a bare /compact and Stop with TERMINAL_CUSTOM_HOOK",
-    },
-    subagents: ConcernCoverage::Partial {
-        via: "child hooks and parent reverse pass joined to invoke_subagent transcript results and 1.5.x GENERIC acknowledgements",
-        gap: "the parent-transcript request and result shapes are live-verified rather than a documented stable wire contract",
-    },
-    launch_reminders: ConcernCoverage::Wired {
-        via: "a fresh launch's agent file in RimZ's agy plugin, selected by --agent",
-    },
-    background_parking: ConcernCoverage::Wired {
-        via: "Stop.fullyIdle parks a clean foreground stop while background work remains",
-    },
-    background_shells: ConcernCoverage::Wired {
-        via: "Stop transcript snapshots (emptied on fullyIdle) and PostToolUse run_command and manage_task kill",
-    },
-    session_end: ConcernCoverage::Partial {
-        via: "pane liveness + rollup reaper",
-        gap: "Antigravity publishes no session-end event",
-    },
-    idle_notification: ConcernCoverage::Partial {
-        via: "native Stop wakeup + pane liveness",
-        gap: "Antigravity publishes no separate idle-notification event",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "custom statusline context_window payload",
-    },
-    realtime_cost: ConcernCoverage::Wired {
-        via: "transcript_full token rows priced at list price by exact model as the file grows",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "custom statusline context plus agy -p /usage quota windows",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "RimZ-owned agy plugin directory plus reversible statusLine wrap",
-    },
-    account_spend: ConcernCoverage::Partial {
-        via: "transcript_full token rows priced at list price by exact model",
-        gap: "quota is work-metered, so dollars are a list-price estimate",
-    },
-    tool_stats: ConcernCoverage::Partial {
-        via: "PostToolUse toolCall names on matched tools",
-        gap: "releases that omit toolCall send no name, and transcript history is not counted",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "agy offers daemon and session remote control, but RimZ wires neither",
-    },
-};
-
-const ANTIGRAVITY_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card tracks every turn from session start to session end",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "context fill, token composition, and the session's priced dollar total",
-        limit: "the dollar total is a list-price estimate, not what the plan bills",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "past sessions read end to end, with per-turn tokens and dollars",
-        limit: "dollars are a list-price estimate, not what the plan bills",
-    },
-    account: CapabilityLevel::Full {
-        note: "Gemini 5h and weekly quota windows with fill and reset, plus plan tier",
-    },
-    ask: CapabilityLevel::Partial {
-        shows: "permission prompts reach rimz asks and accept allow; questions raise Waiting",
-        limit: "permission detail and questions stay in Antigravity's own UI",
-    },
-    subagents: CapabilityLevel::Partial {
-        shows: "children nest under the parent card with name, task, and tokens",
-        limit: "a child's name and task wait for its parent's next hook or stop, and a child that opens beside a second conversation on its pane stays unlinked until then",
-    },
-};
-
-const ANTIGRAVITY_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Derived {
-        via: "first PreInvocation create-on-miss + validated local conversation discovery",
-        gap: "SessionStart stays unregistered: on agy 1.5.14 it fires on no resume and carries no source",
-    },
-    turn_started: HookCoverage::Native {
-        event: "PreInvocation",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse:edit",
-    },
-    awaiting_input: HookCoverage::Derived {
-        via: "statusline tool_confirmation_pending edges via RimzProviderPermissionAsk + pulled transcript questions",
-        gap: "PreToolUse stays unregistered (empty reply denies), so permission asks come from statusline edges without tool detail and questions stay read-only",
-    },
-    subagent_started: HookCoverage::Derived {
-        via: "child PreInvocation and parent reverse pass joined to invoke_subagent transcript results or 1.5.x GENERIC acknowledgements",
-        gap: "the parent-transcript request and result shapes are live-verified rather than documented",
-    },
-    subagent_stopped: HookCoverage::Derived {
-        via: "child unparked Stop, 1.1.2 INVOKE_SUBAGENT results, or unparked parent turn end while named in the parent transcript",
-        gap: "the parent-transcript request and result shapes are live-verified rather than documented",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreInvocation",
-    },
-    compaction_ended: HookCoverage::Native { event: "Stop" },
-    ended: HookCoverage::Derived {
-        via: "pane liveness + rollup reaper",
-        gap: "no session-end event",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "provider callbacks stop with the mux session",
-    },
-};
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct AntigravityAdapter;

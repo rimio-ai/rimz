@@ -6,7 +6,6 @@ use tempfile::TempDir;
 use super::*;
 use crate::agents::AskKind;
 use crate::agents::capabilities::*;
-use crate::agents::definition::IntegrationConcern;
 use crate::agents::lifecycle::LifecycleSignalKind;
 
 fn adapter() -> &'static PluginAdapter {
@@ -426,10 +425,12 @@ fn undeclared_canonical_events_still_ingest() {
             .observe_context("minimalbot", &payload("context"))
             .is_some()
     );
-    assert!(matches!(
-        adapter.spec().coverage.get(IntegrationConcern::RichContext),
-        ConcernCoverage::Unsupported { .. }
-    ));
+    assert!(!adapter.spec().capabilities.native_signals.turn_started);
+    assert!(!adapter.spec().capabilities.reads_live_context);
+    assert_eq!(
+        adapter.spec().capabilities.realtime_cost_reconciliation,
+        RealtimeCostReconciliation::None
+    );
 }
 
 #[test]
@@ -498,34 +499,29 @@ fn renders_launch_resume_and_presets() {
 }
 
 #[test]
-fn derives_complete_coverage_tables() {
+fn derives_typed_capabilities_from_manifest() {
     let spec = adapter().spec();
-    let coverage = spec.coverage.iter().fold([0; 3], |mut totals, (_, row)| {
-        totals[match row {
-            ConcernCoverage::Wired { .. } => 0,
-            ConcernCoverage::Partial { .. } => 1,
-            ConcernCoverage::Unsupported { .. } => 2,
-        }] += 1;
-        totals
-    });
-    assert_eq!(coverage, [10, 1, 8]);
-    let lifecycle = spec
-        .lifecycle_hooks
-        .iter()
-        .fold([0; 3], |mut totals, (_, row)| {
-            totals[match row {
-                HookCoverage::Native { .. } => 0,
-                HookCoverage::Derived { .. } => 1,
-                HookCoverage::Absent { .. } => 2,
-            }] += 1;
-            totals
-        });
-    assert_eq!(lifecycle, [10, 1, 0]);
-    assert!(
-        spec.coverage
-            .get(IntegrationConcern::RichContext)
-            .is_wired()
+    let caps = &spec.capabilities;
+    assert_eq!(caps.turn_lifecycle, TurnLifecycleReadiness::Ready);
+    assert_eq!(
+        caps.native_signals,
+        NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: true,
+        }
     );
+    assert!(caps.observes_compaction);
+    assert!(caps.reads_live_context);
+    assert_eq!(
+        caps.realtime_cost_reconciliation,
+        RealtimeCostReconciliation::Supplement
+    );
+    assert!(caps.allows_scenario_set_model);
+    assert!(caps.observations.question_ask);
+    assert!(caps.observations.native_child_lifecycle);
     assert!(!spec.has_wired_hook_install());
 
     let minimal = minimal_adapter();
@@ -533,13 +529,9 @@ fn derives_complete_coverage_tables() {
         "missing turn_start, turn_end in emits: declare and emit them in {}",
         minimal.plugin_dir.join("agent.toml").display()
     );
-    match minimal
-        .spec()
-        .coverage
-        .get(IntegrationConcern::TurnLifecycle)
-    {
-        ConcernCoverage::Unsupported { reason } => assert_eq!(reason, expected_minimal),
-        other => panic!("expected unsupported turn_lifecycle, got {other:?}"),
+    match minimal.spec().capabilities.turn_lifecycle {
+        TurnLifecycleReadiness::Unavailable { reason } => assert_eq!(reason, expected_minimal),
+        other => panic!("expected unavailable turn_lifecycle, got {other:?}"),
     }
 
     let mut start_only_manifest = minimal.manifest.clone();
@@ -549,13 +541,9 @@ fn derives_complete_coverage_tables() {
         "missing turn_end in emits: declare and emit it in {}",
         start_only.plugin_dir.join("agent.toml").display()
     );
-    match start_only
-        .spec()
-        .coverage
-        .get(IntegrationConcern::TurnLifecycle)
-    {
-        ConcernCoverage::Unsupported { reason } => assert_eq!(reason, expected_start_only),
-        other => panic!("expected unsupported turn_lifecycle, got {other:?}"),
+    match start_only.spec().capabilities.turn_lifecycle {
+        TurnLifecycleReadiness::Unavailable { reason } => assert_eq!(reason, expected_start_only),
+        other => panic!("expected unavailable turn_lifecycle, got {other:?}"),
     }
 }
 
@@ -820,43 +808,6 @@ fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
 }
 
 #[test]
-fn plugin_state_user_coverage_pins_full_minimal_and_partial_trio_fixtures() {
-    use crate::agents::{AgentDefinition, CapabilityLevel, UserCapability};
-
-    let full = AgentDefinition::new(adapter());
-    let minimal_plugin = minimal_adapter();
-    let minimal = AgentDefinition::new(minimal_plugin);
-    let mut start_only_manifest = minimal_plugin.manifest.clone();
-    start_only_manifest.emits = vec!["session_start".into(), "turn_start".into()];
-    let start_only_plugin =
-        build_adapter(start_only_manifest, minimal_plugin.plugin_dir.to_path_buf());
-    let start_only = AgentDefinition::new(start_only_plugin);
-
-    assert_eq!(
-        full.capability_level(UserCapability::State),
-        CapabilityLevel::Full {
-            note: "the plugin reports session start and every turn boundary",
-        }
-    );
-    let minimal_reason = format!(
-        "missing turn_start, turn_end in emits: declare and emit them in {}",
-        minimal_plugin.plugin_dir.join("agent.toml").display()
-    );
-    match minimal.capability_level(UserCapability::State) {
-        CapabilityLevel::Unsupported { reason } => assert_eq!(reason, minimal_reason),
-        other => panic!("expected minimal State Unsupported, got {other:?}"),
-    }
-    let start_only_reason = format!(
-        "missing turn_end in emits: declare and emit it in {}",
-        start_only_plugin.plugin_dir.join("agent.toml").display()
-    );
-    match start_only.capability_level(UserCapability::State) {
-        CapabilityLevel::Unsupported { reason } => assert_eq!(reason, start_only_reason),
-        other => panic!("expected start-only State Unsupported, got {other:?}"),
-    }
-}
-
-#[test]
 fn peer_can_report_pins_plugin_fixtures() {
     use crate::agents::AgentDefinition;
     use crate::harness::run::peer_can_report;
@@ -905,6 +856,8 @@ fn soft_compact_skip_pins_full_minimal_end_only_and_context_capability_fixtures(
         "compaction_end".into(),
     ];
     let end_only = build_adapter(end_only_manifest, full.plugin_dir.to_path_buf());
+    assert!(end_only.spec().capabilities.native_signals.compaction_ended);
+    assert!(!end_only.spec().capabilities.observes_compaction);
 
     let mut context_cap_manifest = full.manifest.clone();
     context_cap_manifest.emits = vec![

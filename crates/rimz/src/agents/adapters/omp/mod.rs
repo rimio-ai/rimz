@@ -10,10 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
-use super::definition::{
-    CapabilityLevel as Level, ConcernCoverage as Concern, HookCoverage as Hook,
-    LocalSessionDiscovery,
-};
+use super::definition::LocalSessionDiscovery;
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::LifecycleSignal;
 use super::managed_source::ManagedSource;
@@ -429,123 +426,6 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
-        },
-    },
-    coverage: definition::CoverageAnnotations {
-        turn_lifecycle: Concern::Wired { via: "agent_end" },
-        permission: Concern::Wired {
-            via: "tool_approval_requested/tool_approval_resolved",
-        },
-        plan_approval: Concern::Unsupported {
-            reason: "idle plan reviews cannot restore the resting card",
-        },
-        user_question: Concern::Wired {
-            via: "tool_call (ask)/tool_execution_end",
-        },
-        answer: Concern::Unsupported {
-            reason: "answer in the omp pane",
-        },
-        compaction: Concern::Wired {
-            via: "session_before_compact/session_compact/auto_compaction_end",
-        },
-        subagents: Concern::Unsupported {
-            reason: "omp task children are not tracked",
-        },
-        launch_reminders: Concern::Wired {
-            via: "before_agent_start systemPrompt",
-        },
-        background_parking: Concern::Unsupported {
-            reason: "background work is not tracked",
-        },
-        background_shells: Concern::Unsupported {
-            reason: "background shells are not tracked",
-        },
-        session_end: Concern::Wired {
-            via: "session_shutdown",
-        },
-        idle_notification: Concern::Partial {
-            via: "agent_end + stall window",
-            gap: "no idle-timeout notification",
-        },
-        context_usage: Concern::Wired {
-            via: "extension context usage",
-        },
-        realtime_cost: Concern::Partial {
-            via: "session spend reconciliation",
-            gap: "dollars arrive when the turn ends",
-        },
-        rich_context: Concern::Wired {
-            via: "extension model, effort, tokens, and provider windows",
-        },
-        hook_install: Concern::Wired {
-            via: "~/.omp/agent/extensions/rimz.ts",
-        },
-        account_spend: Concern::Partial {
-            via: "provider windows and session spend",
-            gap: "login and plan are not read",
-        },
-        tool_stats: Concern::Wired {
-            via: "tool_execution_end names and session toolCall blocks",
-        },
-        remote_control: Concern::Unsupported {
-            reason: "no remote-control surface",
-        },
-    },
-    user_coverage: definition::UserCoverage {
-        state: Level::Partial {
-            shows: "the card opens, follows each turn, and clears at shutdown",
-            limit: "a turn may finish before omp's background work settles",
-        },
-        live: Level::Partial {
-            shows: "context fill, model, and thinking level update as omp works",
-            limit: "dollars arrive when the turn ends",
-        },
-        history: Level::Partial {
-            shows: "past sessions carry their tokens and dollars",
-            limit: "task children's spend is not counted",
-        },
-        account: Level::Partial {
-            shows: "the backing provider's rate-limit windows appear when reported",
-            limit: "login and plan are not read",
-        },
-        ask: Level::Partial {
-            shows: "tool approvals and ask questions raise Waiting",
-            limit: "answer them in the omp pane; plan reviews are not tracked",
-        },
-        subagents: Level::Unsupported {
-            reason: "omp task children are not tracked",
-        },
-    },
-    lifecycle_hooks: definition::LifecycleAnnotations {
-        registered: Hook::Native {
-            event: "session_start",
-        },
-        turn_started: Hook::Native {
-            event: "before_agent_start",
-        },
-        turn_ended: Hook::Native { event: "agent_end" },
-        tool_used: Hook::Native {
-            event: "tool_execution_end",
-        },
-        awaiting_input: Hook::Native { event: "tool_call" },
-        subagent_started: Hook::Absent {
-            reason: "task children are not tracked",
-        },
-        subagent_stopped: Hook::Absent {
-            reason: "task children are not tracked",
-        },
-        compacting: Hook::Native {
-            event: "session_before_compact",
-        },
-        compaction_ended: Hook::Native {
-            event: "session_compact",
-        },
-        ended: Hook::Native {
-            event: "session_shutdown",
-        },
-        lost: Hook::Derived {
-            via: "rimz exec wrapper",
-            gap: "native hooks do not report mux-session death",
         },
     },
     default_context_window: None,

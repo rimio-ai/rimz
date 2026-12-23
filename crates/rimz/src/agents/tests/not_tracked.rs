@@ -1,6 +1,6 @@
 use super::*;
 use crate::agents::capabilities::*;
-use crate::agents::definition::{CoverageAnnotations, ToolClassification};
+use crate::agents::definition::ToolClassification;
 
 struct Unregistered {
     spec: &'static AgentSpec,
@@ -97,16 +97,6 @@ fn adapter(hooks: Hooks, discovery: LocalSessionDiscovery, wired: bool) -> Agent
             },
             ..base.capabilities
         },
-        coverage: CoverageAnnotations {
-            hook_install: if wired {
-                ConcernCoverage::Wired { via: "fixture" }
-            } else {
-                ConcernCoverage::Unsupported {
-                    reason: "self-managed",
-                }
-            },
-            ..base.coverage
-        },
         aliases: &[],
         display_name: "Unregistered",
         brand: definition::Brand {
@@ -123,8 +113,6 @@ fn adapter(hooks: Hooks, discovery: LocalSessionDiscovery, wired: bool) -> Agent
             editing: &[],
             blocking: &[],
         },
-        user_coverage: base.user_coverage,
-        lifecycle_hooks: base.lifecycle_hooks,
         default_context_window: None,
         default_model: None,
         process_names: &["unregistered"],

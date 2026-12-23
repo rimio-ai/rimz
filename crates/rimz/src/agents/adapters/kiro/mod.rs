@@ -23,11 +23,9 @@ use std::path::{Path, PathBuf};
 
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::LifecycleSignal;
@@ -119,9 +117,6 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: KIRO_COVERAGE,
-    user_coverage: KIRO_USER_COVERAGE,
-    lifecycle_hooks: KIRO_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     // `kiro-cli` launches the session; the v3 chat engine lives in the separate
@@ -170,130 +165,6 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const KIRO_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop",
-    },
-    permission: ConcernCoverage::Partial {
-        via: "unresolved pending_interaction tool_approval records",
-        gap: "waiting is visible but not routable through rimz asks/answer",
-    },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "no v3 plan-approval hook",
-    },
-    user_question: ConcernCoverage::Partial {
-        via: "native user_input records raise Waiting",
-        gap: "answer the question in Kiro's pane",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "native prompt choreography is not mapped",
-    },
-    compaction: ConcernCoverage::Unsupported {
-        reason: "no compaction hook; /compact leaves only a tombstone record afterwards",
-    },
-    subagents: ConcernCoverage::Unsupported {
-        reason: "sub-executions stay within the parent session without child sessions or hooks",
-    },
-    launch_reminders: ConcernCoverage::Unsupported {
-        reason: "no additive system-text launch channel is implemented",
-    },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "no background-task parking signal",
-    },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Partial {
-        via: "Stop hook plus session_pause and turn_end records",
-        gap: "no native Notification event",
-    },
-    context_usage: ConcernCoverage::Partial {
-        via: "latest contextUsage session_metadata percentage",
-        gap: "percentage only; no token counts or context-window size",
-    },
-    realtime_cost: ConcernCoverage::Unsupported {
-        reason: "credit-metered usage has no dollar price",
-    },
-    rich_context: ConcernCoverage::Partial {
-        via: "model, effort, and session title from session.json",
-        gap: "no token counts or context-window size",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.kiro/hooks/rimz.json",
-    },
-    account_spend: ConcernCoverage::Unsupported {
-        reason: "whoami schema and credit ledger are unpublished",
-    },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "no stock-TUI remote-control surface",
-    },
-};
-
-const KIRO_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Partial {
-        shows: "the card follows every turn and tool call as Kiro reports it",
-        limit: "cancels and failures show only once Kiro's session store records them",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "model, effort, session title, and a context-fill percentage",
-        limit: "no token counts, no context-window size, and no dollar figure",
-    },
-    history: CapabilityLevel::Partial {
-        shows: "past sessions read end to end from Kiro's own store",
-        limit: "no tokens or dollars, so Kiro stays out of rimz stats",
-    },
-    account: CapabilityLevel::Unsupported {
-        reason: "Kiro publishes no readable login, plan, or credit ledger",
-    },
-    ask: CapabilityLevel::Partial {
-        shows: "pending tool approvals and native questions raise Waiting and route to the pane",
-        limit: "the prompt stays in Kiro's own UI, so rimz asks stays empty",
-    },
-    subagents: CapabilityLevel::Unsupported {
-        reason: "subagents stay within the parent session without child sessions or hooks",
-    },
-};
-
-const KIRO_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Derived {
-        via: "unresolved pending_interaction approval or question",
-        gap: "native prompt is visible but has no structured RimZ answer route",
-    },
-    subagent_started: HookCoverage::Absent {
-        reason: "default subagents skip hooks",
-    },
-    subagent_stopped: HookCoverage::Absent {
-        reason: "default subagents skip hooks",
-    },
-    compacting: HookCoverage::Absent {
-        reason: "no compaction hook",
-    },
-    compaction_ended: HookCoverage::Absent {
-        reason: "no compaction hook",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

@@ -24,11 +24,10 @@ use crate::agents::payload::decode_or_default;
 
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookContextReply, HookInstallSupport,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -151,9 +150,6 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             background_scripts: false,
         },
     },
-    coverage: GROK_COVERAGE,
-    user_coverage: GROK_USER_COVERAGE,
-    lifecycle_hooks: GROK_LIFECYCLE_HOOKS,
     default_context_window: None,
     default_model: None,
     process_names: &["grok", "xai-grok-pager"],
@@ -230,124 +226,6 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             continuation: super::CompactContinuation::SeparatePrompt,
             mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
-    },
-};
-
-const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Wired {
-        via: "SessionStart/UserPromptSubmit/Stop/StopFailure/StopCancelled",
-    },
-    permission: ConcernCoverage::Wired {
-        via: "Notification:permission_prompt",
-    },
-    plan_approval: ConcernCoverage::Wired {
-        via: "Notification:Plan approval requested",
-    },
-    user_question: ConcernCoverage::Wired {
-        via: "Notification:elicitation_dialog",
-    },
-    answer: ConcernCoverage::Unsupported {
-        reason: "answer in the native Grok pane",
-    },
-    compaction: ConcernCoverage::Wired {
-        via: "PreCompact/PostCompact",
-    },
-    subagents: ConcernCoverage::Partial {
-        via: "SubagentStart + correlated child turn reports",
-        gap: "child completion depends on the recorded spawning parent",
-    },
-    launch_reminders: ConcernCoverage::Wired { via: "--rules" },
-    background_parking: ConcernCoverage::Wired {
-        via: "Stop.backgroundTasks (probed) + Stop.sessionCrons (doc-derived)",
-    },
-    background_shells: ConcernCoverage::Wired {
-        via: "Stop.backgroundTasks[type=shell] snapshots",
-    },
-    session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-    idle_notification: ConcernCoverage::Wired {
-        via: "Notification:idle_prompt",
-    },
-    context_usage: ConcernCoverage::Wired {
-        via: "statusline context_window payload + session.sqlite window + usage.json session totals",
-    },
-    realtime_cost: ConcernCoverage::Partial {
-        via: "completed-turn native ticks or local model pricing",
-        gap: "no trustworthy mid-turn cost",
-    },
-    rich_context: ConcernCoverage::Wired {
-        via: "statusline push + agent-host meta.json, usage.json, session sidecars, and session.sqlite",
-    },
-    hook_install: ConcernCoverage::Wired {
-        via: "~/.grok/hooks/rimz.json + reversible config.toml statusline and [mcp_servers.rimz]",
-    },
-    account_spend: ConcernCoverage::Wired {
-        via: "auth.json identity + grok usage --json quota + completed-turn dollars",
-    },
-    tool_stats: ConcernCoverage::Partial {
-        via: "PostToolUse + PostToolUseFailure toolName",
-        gap: "usage.json carries no historical per-tool breakdown",
-    },
-    remote_control: ConcernCoverage::Unsupported {
-        reason: "ACP and remote control are outside the stock TUI adapter",
-    },
-};
-
-const GROK_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Full {
-        note: "the card tracks the session from start through every turn to close",
-    },
-    live: CapabilityLevel::Partial {
-        shows: "context fill, model, effort, session tokens, and completed-turn dollars",
-        limit: "fill updates at turn boundaries and dollars land after each turn",
-    },
-    history: CapabilityLevel::Full {
-        note: "past sessions read end to end, with per-turn tokens and dollars in rimz stats",
-    },
-    account: CapabilityLevel::Full {
-        note: "signed-in identity, plan tier, quota window with fill and reset, and completed-turn dollars",
-    },
-    ask: CapabilityLevel::Full {
-        note: "permission, plan, diff-review, and question prompts all reach rimz asks",
-    },
-    subagents: CapabilityLevel::Partial {
-        shows: "children nest live under the parent card with name, task, and tokens",
-        limit: "child completion requires correlation with the recorded spawning parent",
-    },
-};
-
-const GROK_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Native {
-        event: "SessionStart",
-    },
-    turn_started: HookCoverage::Native {
-        event: "UserPromptSubmit",
-    },
-    turn_ended: HookCoverage::Native { event: "Stop" },
-    tool_used: HookCoverage::Native {
-        event: "PostToolUse",
-    },
-    awaiting_input: HookCoverage::Native {
-        event: "Notification",
-    },
-    subagent_started: HookCoverage::Native {
-        event: "SubagentStart",
-    },
-    subagent_stopped: HookCoverage::Derived {
-        via: "child turn report + shared subagent correlation",
-        gap: "the child envelope carries no parent identity",
-    },
-    compacting: HookCoverage::Native {
-        event: "PreCompact",
-    },
-    compaction_ended: HookCoverage::Native {
-        event: "PostCompact",
-    },
-    ended: HookCoverage::Native {
-        event: "SessionEnd",
-    },
-    lost: HookCoverage::Derived {
-        via: "rimz exec wrapper",
-        gap: "native hooks do not report mux-session death",
     },
 };
 

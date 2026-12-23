@@ -12,11 +12,9 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
-    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -114,118 +112,6 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
-        },
-    },
-    coverage: CoverageAnnotations {
-        turn_lifecycle: ConcernCoverage::Wired {
-            via: "SessionStart/UserPromptSubmit/Stop/StopFailure/QueryEnd:abort",
-        },
-        permission: ConcernCoverage::Wired {
-            via: "PermissionRequest",
-        },
-        plan_approval: ConcernCoverage::Wired {
-            via: "PermissionRequest:ExitPlanMode",
-        },
-        user_question: ConcernCoverage::Wired {
-            via: "PermissionRequest:AskUserQuestion",
-        },
-        answer: ConcernCoverage::Unsupported {
-            reason: "native dialog answering not wired; answer in the pane",
-        },
-        compaction: ConcernCoverage::Wired {
-            via: "PreCompact/PostCompact/SessionStart:compact",
-        },
-        subagents: ConcernCoverage::Wired {
-            via: "SubagentStart/SubagentStop",
-        },
-        launch_reminders: ConcernCoverage::Wired {
-            via: "--append-system-prompt",
-        },
-        background_parking: ConcernCoverage::Unsupported {
-            reason: "no background wait records are integrated",
-        },
-        background_shells: ConcernCoverage::Unsupported {
-            reason: "no background shell records are integrated",
-        },
-        session_end: ConcernCoverage::Wired { via: "SessionEnd" },
-        idle_notification: ConcernCoverage::Wired {
-            via: "Notification audit hook; no lifecycle signal",
-        },
-        context_usage: ConcernCoverage::Unsupported {
-            reason: "ordinary Qoder token counts are hidden; no observed context schema",
-        },
-        realtime_cost: ConcernCoverage::Unsupported {
-            reason: "token counts are hidden and Credits have no established dollar conversion",
-        },
-        rich_context: ConcernCoverage::Unsupported {
-            reason: "statusLine schema has not been observed live",
-        },
-        hook_install: ConcernCoverage::Wired {
-            via: "~/.qoder/settings.json",
-        },
-        account_spend: ConcernCoverage::Unsupported {
-            reason: "no integrated login, quota, or Credits source",
-        },
-        tool_stats: ConcernCoverage::Unsupported {
-            reason: "tool statistics are not integrated for this adapter",
-        },
-        remote_control: ConcernCoverage::Unsupported {
-            reason: "ACP and SDK transports are outside the pane-first adapter",
-        },
-    },
-    user_coverage: UserCoverage {
-        state: CapabilityLevel::Full {
-            note: "the card tracks the session from start through every turn to close",
-        },
-        live: CapabilityLevel::Unsupported {
-            reason: "local records carry no usable token, context, or cost figures",
-        },
-        history: CapabilityLevel::Unsupported {
-            reason: "local records carry no usable token, context, or cost figures",
-        },
-        account: CapabilityLevel::Unsupported {
-            reason: "no readable login, plan, or credits balance reaches the card",
-        },
-        ask: CapabilityLevel::Full {
-            note: "permission prompts, plan approvals, and questions reach rimz asks; answer in qoder",
-        },
-        subagents: CapabilityLevel::Partial {
-            shows: "children nest under the parent card by agent type",
-            limit: "per-child tokens and transcript replay are not available",
-        },
-    },
-    lifecycle_hooks: LifecycleAnnotations {
-        registered: HookCoverage::Native {
-            event: "SessionStart",
-        },
-        turn_started: HookCoverage::Native {
-            event: "UserPromptSubmit",
-        },
-        turn_ended: HookCoverage::Native { event: "Stop" },
-        tool_used: HookCoverage::Native {
-            event: "PostToolUse",
-        },
-        awaiting_input: HookCoverage::Native {
-            event: "PermissionRequest",
-        },
-        subagent_started: HookCoverage::Native {
-            event: "SubagentStart",
-        },
-        subagent_stopped: HookCoverage::Native {
-            event: "SubagentStop",
-        },
-        compacting: HookCoverage::Native {
-            event: "PreCompact",
-        },
-        compaction_ended: HookCoverage::Native {
-            event: "PostCompact",
-        },
-        ended: HookCoverage::Native {
-            event: "SessionEnd",
-        },
-        lost: HookCoverage::Derived {
-            via: "rimz exec wrapper",
-            gap: "native hooks do not report mux-session death",
         },
     },
     default_context_window: None,
