@@ -61,10 +61,10 @@ use self::payloads::CodexHook;
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::{CodexRolloutHeader, parse_messages, read_rollout_header};
 use self::transcript::{
-    CodexReading, RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_model,
-    configured_reasoning_effort, find_session_transcript, infer_turn_death_from_spent_window,
-    payload_reasoning_effort, refine_turn_death_from_frame, refresh_transcript_context,
-    scan_transcript_tail, session_lineage, turn_death_needs_pane_confirmation,
+    CodexReading, RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_identity,
+    find_session_transcript, infer_turn_death_from_spent_window, payload_reasoning_effort,
+    refine_turn_death_from_frame, refresh_transcript_context, scan_transcript_tail,
+    session_lineage, turn_death_needs_pane_confirmation,
 };
 use super::AskKind;
 use super::context::AgentContext;
@@ -1280,17 +1280,14 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
     }
 
     fn default_launch_model(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
-        configured_model(login_env)
+        configured_identity(login_env).0
     }
 
     fn configured_identity(
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> (Option<String>, Option<String>) {
-        (
-            configured_model(login_env),
-            configured_reasoning_effort(login_env),
-        )
+        configured_identity(login_env)
     }
 
     fn append_system_text_channel(&self) -> Option<SystemTextChannel> {
@@ -2194,31 +2191,27 @@ fn codex_transcript_observation(
         (header.session_id.as_deref() == Some(child_id)).then_some(header)
     });
     let tail = path.as_deref().and_then(read_transcript_tail);
-    let (usage, outcome, turn_error) = tail
+    let scan = tail
         .as_deref()
-        .map(|tail| scan_transcript_tail(tail, need).into_parts())
+        .map(|tail| scan_transcript_tail(tail, need))
         .unwrap_or_default();
-    let child_outcome = match &outcome {
-        Some(RestingTurnOutcome::Interrupted(_)) => Some(crate::agents::SubagentOutcome::Cancelled),
-        Some(RestingTurnOutcome::Complete(_) | RestingTurnOutcome::PlanProposed(_)) => {
-            Some(crate::agents::SubagentOutcome::Succeeded)
+    let (child_outcome, plan_proposed) = match scan.outcome {
+        Some(RestingTurnOutcome::Interrupted(_)) => {
+            (Some(crate::agents::SubagentOutcome::Cancelled), None)
         }
-        Some(RestingTurnOutcome::Died(_)) | None => None,
-    };
-    let plan_proposed = match outcome {
-        Some(RestingTurnOutcome::PlanProposed(plan)) => Some(plan),
-        Some(
-            RestingTurnOutcome::Complete(_)
-            | RestingTurnOutcome::Interrupted(_)
-            | RestingTurnOutcome::Died(_),
-        )
-        | None => None,
+        Some(RestingTurnOutcome::Complete(_)) => {
+            (Some(crate::agents::SubagentOutcome::Succeeded), None)
+        }
+        Some(RestingTurnOutcome::PlanProposed(plan)) => {
+            (Some(crate::agents::SubagentOutcome::Succeeded), Some(plan))
+        }
+        Some(RestingTurnOutcome::Died(_)) | None => (None, None),
     };
     CodexTranscriptObservation {
         path,
         header,
-        usage,
-        turn_error,
+        usage: scan.usage,
+        turn_error: scan.raw_error,
         plan_proposed,
         child_outcome,
     }
@@ -2349,18 +2342,18 @@ fn build_codex_observation(
         CodexReading::None => {}
     }
     observation.usage.context_window = usage.context_window;
-    observation.launch.model = hook
+    let mut model = hook
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
-        .or(usage.model)
-        .or_else(|| is_subagent.then(|| configured_model(login_env)).flatten());
-    observation.launch.effort = payload_reasoning_effort(payload)
-        .or(usage_effort)
-        .or_else(|| {
-            is_subagent
-                .then(|| configured_reasoning_effort(login_env))
-                .flatten()
-        });
+        .or(usage.model);
+    let mut effort = payload_reasoning_effort(payload).or(usage_effort);
+    if is_subagent && (model.is_none() || effort.is_none()) {
+        let (configured_model, configured_effort) = configured_identity(login_env);
+        model = model.or(configured_model);
+        effort = effort.or(configured_effort);
+    }
+    observation.launch.model = model;
+    observation.launch.effort = effort;
     observation
 }
 

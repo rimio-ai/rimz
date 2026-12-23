@@ -1,8 +1,6 @@
 use serde_json::json;
 
-use super::transcript::{
-    configured_model_at, configured_reasoning_effort_at, with_codex_config_path,
-};
+use super::transcript::with_codex_config_path;
 use super::*;
 
 use crate::agents::PermissionMode;
@@ -1191,27 +1189,6 @@ fn codex_question_summary_reads_request_user_input_questions() {
 }
 
 #[test]
-fn configured_model_and_reasoning_effort_read_codex_config() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(
-        &path,
-        r#"
-model = "gpt-5.5-codex"
-model_reasoning_effort = "xhigh"
-plan_mode_reasoning_effort = "medium"
-"#,
-    )
-    .unwrap();
-
-    assert_eq!(configured_model_at(&path).as_deref(), Some("gpt-5.5-codex"));
-    assert_eq!(
-        configured_reasoning_effort_at(&path).as_deref(),
-        Some("xhigh")
-    );
-}
-
-#[test]
 fn configured_identity_reads_codex_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -1220,6 +1197,7 @@ fn configured_identity_reads_codex_config() {
         r#"
 model = "gpt-5.5-codex"
 model_reasoning_effort = "xhigh"
+plan_mode_reasoning_effort = "medium"
 "#,
     )
     .unwrap();
