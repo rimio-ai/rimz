@@ -1182,7 +1182,7 @@ pub(super) fn dedup_cached_entry_locations(
 ) -> Box<[CountedLocation]> {
     let mut deduped = SidechainDedup::default();
     for (file_index, SpendingFile { path: file, .. }) in files.iter().enumerate() {
-        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
+        let Some(cached_file) = cache.file(file) else {
             continue;
         };
         for (entry_index, entry) in cached_file.entries.iter().enumerate() {
@@ -1251,14 +1251,11 @@ fn indexed_files<'a>(
     files
         .iter()
         .map(|file| {
-            cache
-                .files
-                .get(file.path.to_string_lossy().as_ref())
-                .map(|cached| IndexedFile {
-                    file,
-                    file_key: file_session_key(file.adapter, &file.path),
-                    cache: cached,
-                })
+            cache.file(&file.path).map(|cached| IndexedFile {
+                file,
+                file_key: file_session_key(file.adapter, &file.path),
+                cache: cached,
+            })
         })
         .collect()
 }
@@ -1454,13 +1451,9 @@ pub(super) fn session_key<'a>(
     file_key: SessionKey<'a>,
     entry: &'a CachedEntry,
 ) -> SessionKey<'a> {
-    if let Some(thread_id) = entry.thread_id.as_deref().map(str::trim)
-        && !thread_id.is_empty()
-    {
-        return SessionKey::Native { kind, thread_id };
-    }
-
-    file_key
+    entry
+        .native_thread_id()
+        .map_or(file_key, |thread_id| SessionKey::Native { kind, thread_id })
 }
 
 pub(super) fn file_session_key<'a>(adapter: &AgentDefinition, path: &'a Path) -> SessionKey<'a> {

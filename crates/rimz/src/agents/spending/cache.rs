@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use tracing::{debug, warn};
 use super::{FastHashMap, FastHashSet, SpendingFile};
 use crate::agents::TranscriptStat;
 use crate::agents::pricing::TokenSplit;
+use crate::disk::atomic;
 
 use super::aggregate::{
     SessionKey, SidechainDedup, cold_parse_out_of_window, file_session_key, session_key,
@@ -132,7 +133,7 @@ pub struct SpendingDiskCache {
     // widest spend window, even while history maintenance is unavailable.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) rebuild_days: BTreeSet<jiff::civil::Date>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) fill_in_progress: bool,
     #[serde(skip)]
     pub dirty: bool,
@@ -141,6 +142,10 @@ pub struct SpendingDiskCache {
 }
 
 impl SpendingDiskCache {
+    pub(super) fn file(&self, path: &Path) -> Option<&FileCacheEntry> {
+        self.files.get(path.to_string_lossy().as_ref())
+    }
+
     pub(crate) fn mark_changed(&mut self) {
         self.dirty = true;
         self.generation = self.generation.wrapping_add(1);
@@ -546,13 +551,13 @@ pub struct CachedEntry {
     #[serde(default, rename = "h", skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<Box<str>>,
     /// `isSidechain` flag from Claude entries.
-    #[serde(default, rename = "s", skip_serializing_if = "is_false")]
+    #[serde(default, rename = "s", skip_serializing_if = "std::ops::Not::not")]
     pub is_sidechain: bool,
     /// The source usage carried speed metadata, used to keep the richest Claude duplicate.
-    #[serde(default, rename = "v", skip_serializing_if = "is_false")]
+    #[serde(default, rename = "v", skip_serializing_if = "std::ops::Not::not")]
     pub has_speed: bool,
     /// Provider fast mode; compacted rows retain whether any counted turn was fast.
-    #[serde(default, rename = "f", skip_serializing_if = "is_false")]
+    #[serde(default, rename = "f", skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
     /// Model id as the transcript named it (`claude-opus-4-8`, `gpt-5-codex`, …),
     /// kept for the per-model token breakdown. `None` for an entry whose
@@ -564,7 +569,7 @@ pub struct CachedEntry {
     /// carry no dedup IDs because compaction runs after cross-file dedup.
     /// Native thread ids are retained so old multi-session stores keep session
     /// counts exact.
-    #[serde(default, rename = "d", skip_serializing_if = "is_false")]
+    #[serde(default, rename = "d", skip_serializing_if = "std::ops::Not::not")]
     pub rolled: bool,
 }
 
@@ -599,10 +604,33 @@ impl CachedEntry {
             ..Self::default()
         }
     }
-}
 
-pub(super) fn is_false(value: &bool) -> bool {
-    !*value
+    pub(super) fn native_thread_id(&self) -> Option<&str> {
+        self.thread_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|thread_id| !thread_id.is_empty())
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        self.ts_secs = self.ts_secs.max(other.ts_secs);
+        self.cost_usd += other.cost_usd;
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_write += other.cache_write;
+        self.cache_read += other.cache_read;
+        self.fast |= other.fast;
+        if let Some(timing) = other.timing {
+            let total = self
+                .timing
+                .get_or_insert(ResponseTiming { ms: 0, output: 0 });
+            total.ms += timing.ms;
+            total.output += timing.output;
+        }
+        for (name, count) in other.tool_calls.iter() {
+            self.tool_calls.add(name, count);
+        }
+    }
 }
 
 pub(super) fn is_zero(value: &u64) -> bool {
@@ -627,8 +655,7 @@ pub(crate) fn compact_spending_cache(
     let mut old_raw_files = Vec::new();
     let mut rebuild_files = Vec::new();
     for (file_index, SpendingFile { path: file, .. }) in files.iter().enumerate() {
-        let key = file.to_string_lossy();
-        let Some(cached_file) = cache.files.get(key.as_ref()) else {
+        let Some(cached_file) = cache.file(file) else {
             continue;
         };
         let (has_old_raw, needs_rebuild) = scan_file_for_compaction(&cached_file.entries, now_secs);
@@ -758,8 +785,7 @@ fn plan_old_raw_compaction(
             path: file,
             ..
         } = &files[file_index];
-        let key = file.to_string_lossy();
-        let Some(cached_file) = cache.files.get(key.as_ref()) else {
+        let Some(cached_file) = cache.file(file) else {
             continue;
         };
         let file_session = file_session_key(adapter, file);
@@ -786,8 +812,7 @@ fn plan_old_raw_compaction(
 
     if old_messages.values().any(Option::is_some) {
         for SpendingFile { path: file, .. } in files {
-            let key = file.to_string_lossy();
-            let Some(cached_file) = cache.files.get(key.as_ref()) else {
+            let Some(cached_file) = cache.file(file) else {
                 continue;
             };
             for entry in cached_file
@@ -834,8 +859,7 @@ fn plan_old_raw_compaction(
     let mut ready_entries = FastHashSet::default();
     let mut deduped = SidechainDedup::default();
     for &file_index in old_raw_files {
-        let key = files[file_index].path.to_string_lossy();
-        let Some(cached_file) = cache.files.get(key.as_ref()) else {
+        let Some(cached_file) = cache.file(&files[file_index].path) else {
             continue;
         };
         for (entry_index, entry) in cached_file.entries.iter().enumerate() {
@@ -918,28 +942,9 @@ fn rolled_entry_from(entry: &CachedEntry) -> CachedEntry {
 }
 
 fn merge_rollup(rollups: &mut BTreeMap<RollupKey, CachedEntry>, entry: CachedEntry) {
-    let key = RollupKey::from_entry(&entry);
     rollups
-        .entry(key)
-        .and_modify(|rolled| {
-            rolled.ts_secs = rolled.ts_secs.max(entry.ts_secs);
-            rolled.cost_usd += entry.cost_usd;
-            rolled.input += entry.input;
-            rolled.output += entry.output;
-            rolled.cache_write += entry.cache_write;
-            rolled.cache_read += entry.cache_read;
-            rolled.fast |= entry.fast;
-            if let Some(timing) = entry.timing {
-                let total = rolled
-                    .timing
-                    .get_or_insert(ResponseTiming { ms: 0, output: 0 });
-                total.ms += timing.ms;
-                total.output += timing.output;
-            }
-            for (name, count) in entry.tool_calls.iter() {
-                rolled.tool_calls.add(name, count);
-            }
-        })
+        .entry(RollupKey::from_entry(&entry))
+        .and_modify(|rolled| rolled.merge(&entry))
         .or_insert(entry);
 }
 
@@ -1010,30 +1015,29 @@ fn skip_json_ws(bytes: &[u8]) -> &[u8] {
 /// Atomic write: temp file + rename, matching the project's store durability
 /// contract.
 pub fn write_spending_cache(path: &Path, cache: &SpendingDiskCache) -> bool {
-    if let Some(on_disk) = peek_cache_version(path)
-        && on_disk > cache.version
-    {
-        debug!(
-            path = %path.display(),
-            on_disk,
-            ours = cache.version,
-            "skip spending cursor downgrade"
-        );
-        return true;
-    }
-    let _ =
-        crate::disk::atomic::sweep_stale_temp_siblings(path, std::time::Duration::from_secs(3_600));
-    match crate::disk::atomic::write_temp_then_rename_cache_compact(path, cache) {
-        Ok(()) => true,
-        Err(err) => {
-            warn!(
-                path = %path.display(),
-                error = %err,
-                "spending cursor cache write failed"
-            );
-            false
-        }
-    }
+    keeps_newer_cache(path, cache.version, "skip spending cursor downgrade")
+        || replace_swept_cache(path, "spending cursor cache write failed", || {
+            atomic::write_temp_then_rename_cache_compact(path, cache)
+        })
+}
+
+pub(super) fn keeps_newer_cache(path: &Path, ours: u32, skipped: &str) -> bool {
+    let Some(on_disk) = peek_cache_version(path).filter(|on_disk| *on_disk > ours) else {
+        return false;
+    };
+    debug!(path = %path.display(), on_disk, ours, "{skipped}");
+    true
+}
+
+pub(super) fn replace_swept_cache(
+    path: &Path,
+    failed: &str,
+    write: impl FnOnce() -> Result<(), atomic::AtomicErr>,
+) -> bool {
+    let _ = atomic::sweep_stale_temp_siblings(path, Duration::from_secs(3_600));
+    write()
+        .inspect_err(|error| warn!(path = %path.display(), %error, "{failed}"))
+        .is_ok()
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use super::aggregate::{
     dedup_cached_entry_locations, file_session_key, indexed_counted_entries, session_key,
     within_widest_window,
 };
-use super::cache::{CacheStamp, cache_stamp, is_false, is_zero};
+use super::cache::{CacheStamp, cache_stamp, is_zero};
 use super::discovery::HistoryAccount;
 use super::history::{self, Maintenance};
 use super::rebuild::{self, KeptDay, RebuildErr, RebuildReport, RebuildScope, RebuiltDay};
@@ -80,7 +80,7 @@ struct SpendRow {
     timing: Option<StoredTiming>,
     #[serde(default, skip_serializing_if = "ToolCounts::is_empty")]
     tools: ToolCounts,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fast: bool,
 }
 
@@ -91,12 +91,11 @@ struct StoredTiming {
 }
 
 impl SpendRow {
-    fn new(row: Counted<'_>, home: &Path) -> Self {
-        let entry = row.entry;
+    fn new(session: StoredSession, origin: Option<PathBuf>, entry: CachedEntry) -> Self {
         Self {
-            session: StoredSession::new(row.session_key, home),
-            origin: row.origin.map(Path::to_path_buf),
-            model: entry.model.clone(),
+            session,
+            origin,
+            model: entry.model,
             ts: entry.ts_secs,
             usd: entry.cost_usd,
             input: entry.input,
@@ -107,26 +106,8 @@ impl SpendRow {
                 ms: timing.ms,
                 output: timing.output,
             }),
-            tools: entry.tool_calls.clone(),
+            tools: entry.tool_calls,
             fast: entry.fast,
-        }
-    }
-
-    fn merge(&mut self, other: Self) {
-        self.ts = self.ts.max(other.ts);
-        self.usd += other.usd;
-        self.input += other.input;
-        self.output += other.output;
-        self.cache_write += other.cache_write;
-        self.cache_read += other.cache_read;
-        self.fast |= other.fast;
-        if let Some(timing) = other.timing {
-            let total = self.timing.get_or_insert(StoredTiming { ms: 0, output: 0 });
-            total.ms += timing.ms;
-            total.output += timing.output;
-        }
-        for (name, count) in other.tools.iter() {
-            self.tools.add(name, count);
         }
     }
 
@@ -146,7 +127,16 @@ impl SpendRow {
             model: self.model,
             fast: self.fast,
             rolled: true,
-            ..CachedEntry::new(0, 0.0, &Default::default())
+            ..Default::default()
+        }
+    }
+}
+
+impl StoredRow {
+    fn dollars(&self) -> f64 {
+        match self {
+            Self::Spend(row) => row.usd,
+            Self::SessionOnly { .. } => 0.0,
         }
     }
 }
@@ -252,7 +242,7 @@ impl ClosedDays {
             {
                 return false;
             }
-            let Some(cached) = cache.files.get(file.path.to_string_lossy().as_ref()) else {
+            let Some(cached) = cache.file(&file.path) else {
                 return false;
             };
             cached.entries.iter().any(|entry| {
@@ -565,8 +555,7 @@ impl ClosedDays {
             .iter()
             .filter(|file| {
                 cache
-                    .files
-                    .get(file.path.to_string_lossy().as_ref())
+                    .file(&file.path)
                     .is_some_and(|cached| cached.stat.newest_mtime_secs() >= floor)
             })
             .cloned()
@@ -583,11 +572,7 @@ impl ClosedDays {
         incomplete.extend(
             candidates
                 .iter()
-                .filter(|file| {
-                    !scratch
-                        .files
-                        .contains_key(file.path.to_string_lossy().as_ref())
-                })
+                .filter(|file| scratch.file(&file.path).is_none())
                 .map(|file| file.login.clone()),
         );
         let mut rebuilt = grouped_days(&scratch, &candidates, |login, ts| {
@@ -664,13 +649,7 @@ impl ClosedDays {
 
 impl SpendDay {
     fn dollars(&self) -> f64 {
-        self.rows
-            .iter()
-            .map(|row| match row {
-                StoredRow::Spend(row) => row.usd,
-                StoredRow::SessionOnly { .. } => 0.0,
-            })
-            .sum()
+        self.rows.iter().map(StoredRow::dollars).sum()
     }
 }
 
@@ -678,26 +657,23 @@ fn same_rows(before: &[StoredRow], after: &[StoredRow]) -> bool {
     if before.len() != after.len() {
         return false;
     }
-    let usd = |row: &StoredRow| match row {
-        StoredRow::Spend(row) => row.usd,
-        StoredRow::SessionOnly { .. } => 0.0,
-    };
+    let by_dollars =
+        |left: &&StoredRow, right: &&StoredRow| left.dollars().total_cmp(&right.dollars());
     let mut unmatched = before.iter().collect::<Vec<_>>();
-    unmatched.sort_by(|left, right| usd(left).total_cmp(&usd(right)));
+    unmatched.sort_by(by_dollars);
     let mut after = after.iter().collect::<Vec<_>>();
-    after.sort_by(|left, right| usd(left).total_cmp(&usd(right)));
+    after.sort_by(by_dollars);
     for row in after {
         let Some(index) = unmatched
             .iter()
             .position(|candidate| match (*candidate, row) {
                 (StoredRow::Spend(before), StoredRow::Spend(after)) => {
-                    if (before.usd - after.usd).abs() > before.usd.abs().max(after.usd.abs()) * 1e-9
-                    {
-                        return false;
-                    }
-                    let mut before = before.clone();
-                    before.usd = after.usd;
-                    before == *after
+                    (before.usd - after.usd).abs() <= before.usd.abs().max(after.usd.abs()) * 1e-9
+                        && *after
+                            == SpendRow {
+                                usd: after.usd,
+                                ..before.clone()
+                            }
                 }
                 _ => *candidate == row,
             })
@@ -740,7 +716,7 @@ fn grouped_days<'a>(
 ) -> Vec<SpendDay> {
     let mut sessions = BTreeMap::<_, BTreeMap<StoredSession, u64>>::new();
     for file in files {
-        let Some(cached) = cache.files.get(file.path.to_string_lossy().as_ref()) else {
+        let Some(cached) = cache.file(&file.path) else {
             continue;
         };
         let file_key = file_session_key(file.adapter, &file.path);
@@ -762,57 +738,48 @@ fn grouped_days<'a>(
                 .or_insert(entry.ts_secs);
         }
     }
-    let mut days = BTreeMap::<_, BTreeMap<_, SpendRow>>::new();
+    let mut days = BTreeMap::<_, BTreeMap<_, CachedEntry>>::new();
     let locations = dedup_cached_entry_locations(files, cache);
     for (row, location) in indexed_counted_entries(files, cache, &locations)
         .into_iter()
         .zip(locations)
     {
-        let ts_secs = row.entry.ts_secs;
-        let Some(account) = recordable_account(row.login, ts_secs) else {
+        let entry = row.entry;
+        let Some(account) = recordable_account(row.login, entry.ts_secs) else {
             continue;
         };
-        let stored = SpendRow::new(row, &account.home);
-        let rows = days
-            .entry((account.kind, account.identity.clone(), ts_secs / DAY_SECS))
-            .or_default();
         let row_key = (
             location.file_index,
-            stored.session.clone(),
-            stored.model.clone(),
-            stored.origin.clone(),
+            StoredSession::new(row.session_key, &account.home),
+            entry.model.clone(),
+            row.origin.map(Path::to_path_buf),
         );
-        match rows.entry(row_key) {
-            std::collections::btree_map::Entry::Occupied(mut row) => row.get_mut().merge(stored),
-            std::collections::btree_map::Entry::Vacant(row) => {
-                row.insert(stored);
-            }
-        }
+        days.entry((
+            account.kind,
+            account.identity.clone(),
+            entry.ts_secs / DAY_SECS,
+        ))
+        .or_default()
+        .entry(row_key)
+        .and_modify(|total| total.merge(entry))
+        .or_insert_with(|| entry.clone());
     }
     let mut records = Vec::new();
-    for ((kind, account, day), sessions) in sessions {
-        let rows = days
+    for ((kind, account, day), mut sessions) in sessions {
+        let mut rows = Vec::new();
+        for ((_, session, _, origin), entry) in days
             .remove(&(kind, account.clone(), day))
-            .unwrap_or_default();
-        let winners = rows
-            .values()
-            .map(|row| &row.session)
-            .collect::<BTreeSet<_>>();
-        let session_only = sessions
-            .into_iter()
-            .filter(|(session, _)| !winners.contains(session))
-            .map(|(session, ts)| StoredRow::SessionOnly { session, ts })
-            .collect::<Vec<_>>();
-        let rows = rows
-            .into_values()
-            .map(StoredRow::Spend)
-            .chain(session_only)
-            .collect();
-        let Some(day) = i64::try_from(day * DAY_SECS)
-            .ok()
-            .and_then(|ts| Timestamp::from_second(ts).ok())
-            .map(|ts| ts.to_zoned_datetime(TimeZone::UTC).date())
-        else {
+            .unwrap_or_default()
+        {
+            sessions.remove(&session);
+            rows.push(StoredRow::Spend(SpendRow::new(session, origin, entry)));
+        }
+        rows.extend(
+            sessions
+                .into_iter()
+                .map(|(session, ts)| StoredRow::SessionOnly { session, ts }),
+        );
+        let Some(day) = utc_day(day * DAY_SECS) else {
             continue;
         };
         records.push(SpendDay {
