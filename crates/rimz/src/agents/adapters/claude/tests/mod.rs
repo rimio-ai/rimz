@@ -75,7 +75,6 @@ fn fast_mode_merges_into_the_one_settings_flag() {
     let launch = ClaudeAdapter.spec().launch;
     let fast = || vec!["--settings".to_owned(), r#"{"fastMode":true}"#.to_owned()];
 
-    // Non-settings fast switches stay in argv untouched.
     for (kind, raw) in [
         (
             "codex",
@@ -99,7 +98,6 @@ fn fast_mode_merges_into_the_one_settings_flag() {
     assert_eq!(launch.take_fast_settings(&mut unset), None);
     assert_eq!(unset, vec!["--settings", r#"{"theme":"dark"}"#]);
 
-    // Off forces `fastMode: false` over a saved `/fast`, in the same one document.
     let mut off = [
         vec!["--settings".to_owned(), r#"{"theme":"dark"}"#.to_owned()],
         vec!["--settings".to_owned(), r#"{"fastMode":false}"#.to_owned()],
@@ -129,8 +127,6 @@ fn fast_mode_merges_into_the_one_settings_flag() {
     );
     assert!(artifact.is_none());
 
-    // The profile's own inline settings and a later RimZ mutation share the
-    // one `--settings` with fast, whichever order the fast member arrived in.
     let mut inline = [
         vec!["--settings".to_owned(), r#"{"theme":"dark"}"#.to_owned()],
         fast(),
@@ -150,7 +146,6 @@ fn fast_mode_merges_into_the_one_settings_flag() {
     assert_eq!(settings["fastMode"], true);
     assert_eq!(settings["permissions"]["allow"], json!(["Skill(merge)"]));
 
-    // A profile settings file becomes the private artifact that carries fast.
     std::fs::write(root.path().join("profile.json"), r#"{"theme":"light"}"#).unwrap();
     let mut file = [
         fast(),
@@ -383,8 +378,6 @@ fn routine_rimz_invalid_settings_refuse_with_fix() {
     let dirs = [root.path().join("scratch"), root.path().join("shared")];
     let skills = ["commit".parse().unwrap()];
     let tools = ["Read".parse().unwrap()];
-    // Parse or top-level shape errors report the plain reason with no step-specific hint,
-    // even when several steps are active together.
     for (contents, key) in [("{broken", "JSON"), ("[]", "object")] {
         std::fs::write(root.path().join("profile.json"), contents).unwrap();
         let mut args = vec!["--settings".into(), "profile.json".into()];
@@ -399,7 +392,6 @@ fn routine_rimz_invalid_settings_refuse_with_fix() {
         assert!(error.contains(key), "{error}");
         assert!(!error.contains("correct that key"), "{error}");
     }
-    // Key-shape failures keep their own step's hint.
     for (contents, key) in [
         (r#"{"permissions":{"allow":null}}"#, "permissions.allow"),
         (
@@ -642,7 +634,6 @@ fn routine_skills_ignore_unreadable_non_rimz_dirs() {
     std::fs::write(provider.join("rimz-x/SKILL.md"), "---\n---\n").unwrap();
     let other = provider.join("other");
     std::fs::create_dir_all(&other).unwrap();
-    // A symlink loop makes `SKILL.md` fail `metadata()` with ELOOP even as root.
     std::os::unix::fs::symlink("SKILL.md", other.join("SKILL.md")).unwrap();
     assert!(other.join("SKILL.md").metadata().is_err());
     let mut args = Vec::new();

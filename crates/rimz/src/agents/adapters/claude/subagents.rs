@@ -1,5 +1,3 @@
-//! Provider-durable recovery for Claude child brackets interrupted by Esc.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 

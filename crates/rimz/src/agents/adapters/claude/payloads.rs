@@ -1,9 +1,3 @@
-//! Typed input structs for the Claude Code hook protocol.
-//!
-//! Structs contain only fields RimZ consumes. Each `decode` reads field by
-//! field with exact JSON types so one wrong-typed field never resets sibling
-//! fields.
-
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -24,7 +18,6 @@ fn effort_level(payload: &Value) -> Option<String> {
         .and_then(|effort| str_field(effort, "level"))
 }
 
-/// The one typed payload a Claude hook carries, parsed once per event.
 pub(super) enum ClaudeHook {
     SessionStart {
         source: SessionSource,
@@ -163,8 +156,6 @@ impl ClaudeHook {
     }
 }
 
-/// Silent lifecycle event. `tool_response` holds what [`read_tool_response`]
-/// keeps of the tool's output.
 pub(super) struct ClaudePostToolUse {
     pub(super) tool_name: Option<String>,
     pub(super) tool_input: Option<Value>,
@@ -191,9 +182,6 @@ impl ClaudePostToolUse {
     }
 }
 
-/// What RimZ reads of a Claude `PostToolUse` response: `AskUserQuestion`
-/// answers whole, a `Bash` launch's `backgroundTaskId`, and for every other
-/// tool only that a response is present (`{}`).
 pub(super) fn read_tool_response(tool_name: &str, response: &Value) -> Option<Value> {
     match tool_name {
         "AskUserQuestion" => None,
@@ -208,12 +196,7 @@ pub(super) fn read_tool_response(tool_name: &str, response: &Value) -> Option<Va
 
 pub(super) struct ClaudeStop {
     pub(super) effort: Option<String>,
-    /// In-flight background tasks (Claude Code v2.1.145+). Any pending task
-    /// means the main thread parked and will reawaken; `None` when absent on
-    /// older builds, which report no task list at all and end the turn.
     pub(super) background_tasks: Option<Vec<BackgroundTask>>,
-    /// Whether `session_crons` (Claude Code v2.1.145+) carries any scheduled
-    /// wakeup entry, making this `Stop` a park until Claude submits its prompt.
     pub(super) has_session_crons: bool,
 }
 
@@ -247,8 +230,6 @@ impl ClaudeStop {
     }
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -274,7 +255,6 @@ mod tests {
                 model: Some(ref model),
             } if model == "claude-opus-4-8"
         ));
-        // An unknown source variant falls back rather than failing the parse.
         assert!(matches!(
             ClaudeHook::parse("SessionStart", &json!({"source": "brand_new_source"})),
             ClaudeHook::SessionStart {
