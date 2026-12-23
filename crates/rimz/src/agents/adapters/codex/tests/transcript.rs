@@ -1,10 +1,11 @@
 use super::super::transcript::{
-    death_warning_from_frame, detect_plan_proposed, detect_turn_complete, detect_turn_error,
-    detect_turn_interrupted, find_session_transcript_under, transcript_enrichment,
-    usage_from_transcript, with_codex_config_path, with_codex_sessions_root,
+    TranscriptReading, death_warning_from_frame, detect_plan_proposed, detect_turn_complete,
+    detect_turn_error, detect_turn_interrupted, find_session_transcript_under,
+    transcript_enrichment, usage_from_transcript, with_codex_config_path, with_codex_sessions_root,
 };
 use super::*;
 use crate::agents::adapters::codex::spend::live_fold_needs_token_counter_backfill;
+use crate::agents::context::reading::CallSplit;
 use crate::agents::{
     AgentTurnError, FieldPatch, LocalSpendFold, PriceBook, SessionOrigin, TokenSplit,
     TranscriptRole, TranscriptStat, TurnErrorClass, TurnSettle, TurnSettleOutcome,
@@ -684,6 +685,14 @@ fn explicit_context_refresh_reads_catalog_even_when_the_rollout_and_app_server_a
     );
 }
 
+#[track_caller]
+fn call_reading(usage: &TranscriptUsage) -> CallSplit {
+    let Some(TranscriptReading::Call(call, _)) = usage.reading else {
+        panic!("expected call reading, got {:?}", usage.reading);
+    };
+    call
+}
+
 #[test]
 fn rollout_tail_without_its_last_usage_keeps_model_but_reports_unknown_tokens() {
     let dir = tempfile::tempdir().unwrap();
@@ -705,11 +714,7 @@ fn rollout_tail_without_its_last_usage_keeps_model_but_reports_unknown_tokens() 
     .unwrap();
 
     let usage = usage_from_transcript(&path);
-    assert_eq!(usage.total_tokens, None);
-    assert_eq!(usage.last_input_tokens, None);
-    assert_eq!(usage.last_cached_input_tokens, None);
-    assert_eq!(usage.last_cache_write_tokens, None);
-    assert_eq!(usage.last_output_tokens, None);
+    assert_eq!(usage.reading, None);
     assert_eq!(usage.context_window, None);
     assert_eq!(usage.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(usage.effort.as_deref(), Some("high"));
@@ -737,13 +742,14 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     .unwrap();
     let usage = usage_from_transcript(&full);
     assert_eq!(usage.context_window, Some(258_400));
-    assert_eq!(usage.total_tokens, Some(130_000));
     assert_eq!(usage.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(usage.effort.as_deref(), Some("xhigh"));
-    assert_eq!(usage.last_input_tokens, Some(129_200));
-    assert_eq!(usage.last_cached_input_tokens, Some(120_000));
-    assert_eq!(usage.last_cache_write_tokens, Some(8_000));
-    assert_eq!(usage.last_output_tokens, Some(800));
+    let call = call_reading(&usage);
+    assert_eq!(call.input_tokens(), 129_200);
+    assert_eq!(call.raw_fresh_input(), Some(1_200));
+    assert_eq!(call.raw_cache_read(), Some(120_000));
+    assert_eq!(call.raw_cache_write(), Some(8_000));
+    assert_eq!(call.raw_output(), Some(800));
 
     let fresh = dir.path().join("fresh.jsonl");
     std::fs::write(
@@ -753,17 +759,13 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     .unwrap();
     let usage = usage_from_transcript(&fresh);
     assert_eq!(usage.context_window, None);
-    assert_eq!(usage.total_tokens, None);
     assert_eq!(usage.effort, None);
-    assert_eq!(usage.last_input_tokens, None);
-    assert_eq!(usage.last_cached_input_tokens, None);
-    assert_eq!(usage.last_cache_write_tokens, None);
-    assert_eq!(usage.last_output_tokens, None);
+    assert_eq!(usage.reading, None);
 
     // An unreadable rollout is unknown, not zero — the gauge stays hidden.
     let usage = usage_from_transcript(Path::new("/nonexistent/path/rollout.jsonl"));
     assert_eq!(usage.context_window, None);
-    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.reading, None);
 
     // An older `last_token_usage` carrying only input + total leaves the
     // cached/output sides unknown rather than zero.
@@ -776,10 +778,12 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     )
     .unwrap();
     let usage = usage_from_transcript(&older);
-    assert_eq!(usage.last_input_tokens, Some(500));
-    assert_eq!(usage.last_cached_input_tokens, None);
-    assert_eq!(usage.last_cache_write_tokens, None);
-    assert_eq!(usage.last_output_tokens, None);
+    let call = call_reading(&usage);
+    assert_eq!(call.input_tokens(), 500);
+    assert_eq!(call.raw_fresh_input(), Some(500));
+    assert_eq!(call.raw_cache_read(), None);
+    assert_eq!(call.raw_cache_write(), None);
+    assert_eq!(call.raw_output(), None);
 }
 
 #[test]
@@ -789,13 +793,9 @@ fn task_started_reports_the_whole_file_window_before_any_usage() {
         "\n",
         r#"{"type":"event_msg","payload":{"type":"task_started","model_context_window":828400}}"#,
     );
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).usage;
     assert_eq!(usage.context_window, Some(828_400));
-    assert_eq!(usage.total_tokens, None);
-    assert_eq!(usage.last_input_tokens, None);
-    assert_eq!(usage.last_cached_input_tokens, None);
-    assert_eq!(usage.last_cache_write_tokens, None);
-    assert_eq!(usage.last_output_tokens, None);
+    assert_eq!(usage.reading, None);
     let (tokens, _) = transcript_enrichment(&usage, None, &Default::default());
     assert!(tokens.is_none());
 }
@@ -809,18 +809,17 @@ fn newest_reported_window_and_newest_usage_are_selected_independently() {
         "\n",
         r#"{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}"#,
     );
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).usage;
     assert_eq!(usage.context_window, Some(828_400));
-    assert_eq!(usage.last_input_tokens, Some(120));
-    assert_eq!(usage.total_tokens, Some(128));
+    assert_eq!(call_reading(&usage).input_tokens(), 120);
 
     let tail = format!(
         "{tail}\n{}",
         r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":250,"total_tokens":260},"model_context_window":372400}}}"#,
     );
-    let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
+    let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).usage;
     assert_eq!(usage.context_window, Some(372_400));
-    assert_eq!(usage.last_input_tokens, Some(250));
+    assert_eq!(call_reading(&usage).input_tokens(), 250);
 }
 
 #[test]
@@ -835,10 +834,10 @@ fn token_count_without_a_window_never_substitutes_a_guess() {
         if let Some(window) = window {
             token_count["payload"]["info"]["model_context_window"] = json!(window);
         }
-        let usage = scan_transcript_tail(&token_count.to_string(), TranscriptScanNeed::UsageOnly)
-            .into_usage();
+        let usage =
+            scan_transcript_tail(&token_count.to_string(), TranscriptScanNeed::UsageOnly).usage;
         assert_eq!(usage.context_window, None);
-        assert_eq!(usage.total_tokens, Some(128));
+        assert_eq!(call_reading(&usage).input_tokens(), 120);
     }
 }
 
@@ -862,9 +861,9 @@ fn usage_scan_reads_past_model_and_usage_until_it_finds_a_reported_window() {
             records[3]["payload"]["model_context_window"] = json!(window);
         }
         let tail = records.map(|record| record.to_string()).join("\n");
-        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
+        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).usage;
         assert_eq!(usage.context_window, Some(828_400));
-        assert_eq!(usage.last_input_tokens, Some(120));
+        assert_eq!(call_reading(&usage).input_tokens(), 120);
     }
 }
 
@@ -872,10 +871,9 @@ fn usage_scan_reads_past_model_and_usage_until_it_finds_a_reported_window() {
 fn bounded_window_only_tail_supplies_no_sidecar_token_reading() {
     let tail =
         r#"{"type":"event_msg","payload":{"type":"task_started","model_context_window":828400}}"#;
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).usage;
     assert_eq!(usage.context_window, Some(828_400));
-    assert_eq!(usage.last_input_tokens, None);
-    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.reading, None);
     let (tokens, _) = transcript_enrichment(&usage, None, &Default::default());
     assert!(tokens.is_none());
 }
@@ -896,17 +894,16 @@ fn shared_scan_keeps_latest_usage_and_same_turn_plan_past_older_recovery() {
         r#"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"Codex says:"}}"#,
     );
 
-    let (usage, outcome, raw_error) =
-        scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_parts();
-    assert_eq!(usage.model.as_deref(), Some("gpt-5.5"));
-    assert_eq!(usage.effort.as_deref(), Some("high"));
-    assert_eq!(usage.last_input_tokens, Some(120));
-    let Some(RestingTurnOutcome::PlanProposed(plan)) = outcome else {
+    let scan = scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome);
+    assert_eq!(scan.usage.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(scan.usage.effort.as_deref(), Some("high"));
+    assert_eq!(call_reading(&scan.usage).input_tokens(), 120);
+    let Some(RestingTurnOutcome::PlanProposed(plan)) = scan.outcome else {
         panic!("latest clean turn should rest on its plan")
     };
     assert_eq!(plan.text, "Ship shared scan");
     assert_eq!(plan.at, "2026-07-13T10:00:03Z".parse().unwrap());
-    assert_eq!(raw_error, None);
+    assert_eq!(scan.raw_error, None);
 }
 
 #[test]
@@ -1634,7 +1631,7 @@ fn errored_abort_is_a_failed_turn_death_not_an_interruption() {
     })
     .to_string();
     let Some(RestingTurnOutcome::Died(error)) =
-        scan_transcript_tail(&tail, TranscriptScanNeed::UsageAndOutcome).into_outcome()
+        scan_transcript_tail(&tail, TranscriptScanNeed::UsageAndOutcome).outcome
     else {
         panic!("an errored abort must be a turn death");
     };
@@ -1886,14 +1883,12 @@ fn infer_turn_death_from_spent_window_parks_only_generic_marker() {
 fn transcript_enrichment_maps_split_to_rich_usage() {
     let split = TranscriptUsage {
         context_window: Some(10_000),
-        total_tokens: Some(4_200),
         model: Some("gpt-5".to_owned()),
         effort: None,
-        last_input_tokens: Some(1_200),
-        last_cached_input_tokens: Some(1_000),
-        last_cache_write_tokens: Some(100),
-        last_output_tokens: Some(80),
-        ..TranscriptUsage::default()
+        reading: Some(TranscriptReading::Call(
+            CallSplit::new(Some(100), Some(100), Some(1_000), Some(80)).unwrap(),
+            None,
+        )),
     };
     let (tokens, model_id) =
         transcript_enrichment(&split, None, &std::collections::BTreeMap::new());
@@ -1906,7 +1901,7 @@ fn transcript_enrichment_maps_split_to_rich_usage() {
     assert_eq!(call.cache_read(), 1_000);
     assert_eq!(call.cache_write(), 100);
     assert_eq!(call.output(), 80);
-    assert_eq!(call.input_tokens(), split.last_input_tokens.unwrap());
+    assert_eq!(call.input_tokens(), 1_200);
     assert_eq!(model_id.as_deref(), Some("gpt-5"));
 }
 
@@ -3355,10 +3350,10 @@ fn codex_0_177_1_configuration_update_effort_precedence_and_cross_turn_scan() {
         let path = dir.path().join(format!("rollout-{name}.jsonl"));
         std::fs::write(&path, &body).unwrap();
         let usage_only = scan_transcript_tail(&body, TranscriptScanNeed::UsageOnly)
-            .into_usage()
+            .usage
             .effort;
         let usage_and_outcome = scan_transcript_tail(&body, TranscriptScanNeed::UsageAndOutcome)
-            .into_usage()
+            .usage
             .effort;
         let refresh =
             refresh_path(&path, None, None, &pricing_cache_path).expect("missing stat refreshes");
@@ -3393,7 +3388,7 @@ fn scan_transcript_tail_reading_update_skips_empty_usage_and_orders_compaction()
 
     let reading_of = |lines: &[&str]| {
         let tail = lines.join("\n");
-        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
+        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).usage;
         match usage.reading_update(fallback) {
             CodexReading::Reading(reading) => (Some(reading), None),
             CodexReading::Cleared(at) => (None, Some(at)),

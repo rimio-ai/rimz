@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::install::{codex_config_path, read_existing_table};
 use super::rollout::{
-    CodexTaskComplete, RolloutError, RolloutKind, RolloutRecord, decode_line, read_rollout_header,
+    CodexTaskComplete, RolloutKind, RolloutRecord, decode_line, read_rollout_header,
 };
 use super::spend::{live_fast_mode, live_fold_needs_token_counter_backfill, resume_live_fold};
 use crate::agents::capabilities::LaunchCapability;
@@ -26,8 +26,8 @@ use crate::agents::context::{
 use crate::agents::pricing;
 use crate::agents::{
     FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalSpendFold,
-    LocalTokenPatch, ProviderCapacity, SessionOrigin, TranscriptStat, optional_payload_string,
-    read_transcript_tail,
+    LocalTokenPatch, ProviderCapacity, SessionOrigin, TranscriptStat, non_empty_trimmed,
+    optional_payload_string, read_transcript_tail,
 };
 use crate::ids::AgentSessionId;
 
@@ -40,7 +40,9 @@ use crate::ids::AgentSessionId;
 /// when its read finds nothing new (every `Some` stamps `observed_at` and wakes the
 /// sidebar) and build from `LocalContextPatch::default()` without rescanning an
 /// unchanged tail, leaving untouched fields `Keep`.
-pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
+pub(super) fn refresh_transcript_context(
+    ctx: &LocalContextRefreshCtx<'_>,
+) -> Option<LocalContextRefresh> {
     let mut path = ctx.current_transcript_path.map(PathBuf::from);
     let mut stat = path.as_deref().and_then(TranscriptStat::from_path);
     if stat.is_none() && ctx.prior_transcript_path != ctx.current_transcript_path {
@@ -119,14 +121,14 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
             model_context_limits_key: None,
         });
     }
-    let (usage, outcome, _) = tail
+    let scan = tail
         .as_deref()
-        .map(|tail| scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_parts())
+        .map(|tail| scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome))
         .unwrap_or_default();
     let (settle, turn_error) = if tail.is_none() {
         (FieldPatch::Keep, FieldPatch::Keep)
     } else {
-        match outcome {
+        match scan.outcome {
             Some(RestingTurnOutcome::Complete(at)) => (
                 FieldPatch::Set(TurnSettle::new(at, TurnSettleOutcome::Complete)),
                 FieldPatch::Clear,
@@ -143,7 +145,7 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
             None => (FieldPatch::Clear, FieldPatch::Clear),
         }
     };
-    let (tokens, model_id) = transcript_enrichment(&usage, ctx.model_hint, ctx.login_env);
+    let (tokens, model_id) = transcript_enrichment(&scan.usage, ctx.model_hint, ctx.login_env);
     let (fast, cost, spend_fold) = if spend_read_error {
         (
             FieldPatch::Keep,
@@ -164,7 +166,7 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
     Some(LocalContextRefresh {
         context: LocalContextPatch {
             model_id: model_id.map_or(FieldPatch::Keep, FieldPatch::Set),
-            effort: usage.effort.map_or(FieldPatch::Keep, FieldPatch::Set),
+            effort: scan.usage.effort.map_or(FieldPatch::Keep, FieldPatch::Set),
             fast,
             tokens: LocalTokenPatch::PreserveEstablished(tokens),
             cost,
@@ -318,31 +320,22 @@ pub(super) fn session_lineage(
     Some((origin, forked_from))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TranscriptReading {
+    Call(CallSplit, Option<Timestamp>),
+    PostCompactionEstimate(u64, Option<Timestamp>),
+    Cleared(Option<Timestamp>),
+}
+
 /// Context-window usage derived from a Codex rollout tail.
 #[derive(Default)]
 pub(super) struct TranscriptUsage {
     /// The newest nonzero `model_context_window` reported by `task_started`
     /// or `token_count` in the rollout tail, used for the card's window label.
     pub(super) context_window: Option<u64>,
-    pub(super) total_tokens: Option<u64>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
-    /// The latest call's full input from `last_token_usage.input_tokens` —
-    /// the cache-read and cache-write slices included, so this is the window
-    /// numerator the composition line splits.
-    pub(super) last_input_tokens: Option<u64>,
-    /// The cached slice of the latest call's input from
-    /// `last_token_usage.cached_input_tokens` — the card's `◌` cache-read
-    /// figure.
-    pub(super) last_cached_input_tokens: Option<u64>,
-    /// The cache-write slice of the latest call's input from
-    /// `last_token_usage.cache_write_input_tokens` — the card's `◍` figure.
-    pub(super) last_cache_write_tokens: Option<u64>,
-    /// The latest call's output from `last_token_usage.output_tokens`.
-    pub(super) last_output_tokens: Option<u64>,
-    pub(super) observed_at: Option<Timestamp>,
-    pub(super) compacted_before_usage: bool,
-    pub(super) compacted_at: Option<Timestamp>,
+    pub(super) reading: Option<TranscriptReading>,
 }
 
 pub(super) enum CodexReading {
@@ -369,7 +362,7 @@ pub(super) fn transcript_enrichment(
         .filter(|model| !model.is_empty())
         .map(ToOwned::to_owned)
         .or_else(|| usage.model.clone())
-        .or_else(|| configured_model(login_env));
+        .or_else(|| configured_identity(login_env).0);
     (tokens, model_id)
 }
 
@@ -380,16 +373,22 @@ pub(super) fn payload_reasoning_effort(payload: &Value) -> Option<String> {
     )
 }
 
-pub(super) fn configured_reasoning_effort(
+pub(super) fn configured_identity(
     login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    configured_config_path(login_env).and_then(|path| configured_reasoning_effort_at(&path))
-}
-
-pub(super) fn configured_model(
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    configured_config_path(login_env).and_then(|path| configured_model_at(&path))
+) -> (Option<String>, Option<String>) {
+    let Some(table) =
+        configured_config_path(login_env).and_then(|path| read_existing_table(&path).ok())
+    else {
+        return (None, None);
+    };
+    let read = |key| {
+        table
+            .get(key)?
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    (read("model"), read("model_reasoning_effort"))
 }
 
 #[cfg(not(test))]
@@ -449,21 +448,8 @@ pub(super) fn with_codex_config_path<T>(path: &Path, f: impl FnOnce() -> T) -> T
 }
 
 #[cfg(test)]
-pub(crate) fn with_codex_sessions_root<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+pub(super) fn with_codex_sessions_root<T>(path: &Path, f: impl FnOnce() -> T) -> T {
     with_test_path(&TEST_CODEX_SESSIONS_ROOT, path, f)
-}
-
-fn configured_str_at(path: &Path, key: &str) -> Option<String> {
-    read_existing_table(path)
-        .ok()?
-        .get(key)?
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-pub(super) fn configured_model_at(path: &Path) -> Option<String> {
-    configured_str_at(path, "model")
 }
 
 pub(super) fn model_context_limits(
@@ -496,56 +482,24 @@ pub(super) fn model_context_limits(
     }
 }
 
-pub(super) fn configured_reasoning_effort_at(path: &Path) -> Option<String> {
-    configured_str_at(path, "model_reasoning_effort")
-}
-
 impl TranscriptUsage {
     pub(super) fn reading_update(&self, fallback_at: Timestamp) -> CodexReading {
-        if self.compacted_before_usage {
-            return CodexReading::Cleared(self.compacted_at.unwrap_or(fallback_at));
-        }
-        match codex_usage_reading(
-            self.last_input_tokens,
-            self.last_cached_input_tokens,
-            self.last_cache_write_tokens,
-            self.last_output_tokens,
-            self.total_tokens,
-            self.observed_at.unwrap_or(fallback_at),
-        ) {
-            Some(reading) => CodexReading::Reading(reading),
+        match self.reading {
+            Some(TranscriptReading::Call(call, at)) => {
+                CodexReading::Reading(ContextReading::from_call(call, at.unwrap_or(fallback_at)))
+            }
+            Some(TranscriptReading::PostCompactionEstimate(tokens, at)) => {
+                CodexReading::Reading(ContextReading::post_compaction_estimate(
+                    Occupancy::tokens(tokens),
+                    at.unwrap_or(fallback_at),
+                ))
+            }
+            Some(TranscriptReading::Cleared(at)) => {
+                CodexReading::Cleared(at.unwrap_or(fallback_at))
+            }
             None => CodexReading::None,
         }
     }
-}
-
-fn codex_usage_reading(
-    input: Option<u64>,
-    cached: Option<u64>,
-    cache_write: Option<u64>,
-    output: Option<u64>,
-    total: Option<u64>,
-    observed_at: Timestamp,
-) -> Option<ContextReading> {
-    let fresh = input.map(|input| {
-        input
-            .saturating_sub(cached.unwrap_or(0))
-            .saturating_sub(cache_write.unwrap_or(0))
-    });
-    if let Some(call) = CallSplit::new(fresh, cache_write, cached, output) {
-        return Some(ContextReading::from_call(call, observed_at));
-    }
-    let slices_zero = input == Some(0)
-        && cached == Some(0)
-        && cache_write.is_none_or(|tokens| tokens == 0)
-        && output == Some(0);
-    if slices_zero && let Some(total) = total.filter(|total| *total > 0) {
-        return Some(ContextReading::post_compaction_estimate(
-            Occupancy::tokens(total),
-            observed_at,
-        ));
-    }
-    None
 }
 
 /// Root directory holding Codex rollout JSONL files. Honours
@@ -681,7 +635,7 @@ pub(super) fn usage_from_transcript(path: &Path) -> TranscriptUsage {
     let Some(tail) = read_transcript_tail(path) else {
         return TranscriptUsage::default();
     };
-    scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage()
+    scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).usage
 }
 
 const MESSAGELESS_TASK_COMPLETE_LABEL: &str = "turn ended with no final message";
@@ -691,11 +645,6 @@ pub(super) enum RestingTurnOutcome {
     PlanProposed(PlanProposal),
     Interrupted(Timestamp),
     Died(AgentTurnError),
-}
-
-fn non_empty_text(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -712,7 +661,7 @@ pub(super) struct PlanProposal {
 /// vocabulary as the other resting-turn detectors.
 #[cfg(test)]
 pub(super) fn detect_plan_proposed(tail: &str) -> Option<PlanProposal> {
-    match scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_outcome() {
+    match scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).outcome {
         Some(RestingTurnOutcome::PlanProposed(plan)) => Some(plan),
         _ => None,
     }
@@ -720,12 +669,12 @@ pub(super) fn detect_plan_proposed(tail: &str) -> Option<PlanProposal> {
 
 #[cfg(test)]
 pub(super) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
-    scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_raw_error()
+    scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).raw_error
 }
 
 #[cfg(test)]
 fn detect_resting_turn_outcome(tail: &str) -> Option<RestingTurnOutcome> {
-    scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_outcome()
+    scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).outcome
 }
 
 fn completed_turn_fallback(task: &CodexTaskComplete<'_>, at: Timestamp) -> RestingTurnOutcome {
@@ -747,7 +696,7 @@ fn plan_proposal_from_record(
     if item.turn_id.as_deref() != Some(turn_id) {
         return None;
     }
-    let text = item.plan_text.as_deref().and_then(non_empty_text)?;
+    let text = item.plan_text.as_deref().and_then(non_empty_trimmed)?;
     let at = completed_at.or_else(|| record.event_timestamp())?;
     Some(PlanProposal { text, at })
 }
@@ -806,12 +755,12 @@ pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     }
 }
 
-pub fn turn_death_needs_pane_confirmation(error: &AgentTurnError) -> bool {
+pub(super) fn turn_death_needs_pane_confirmation(error: &AgentTurnError) -> bool {
     error.class == TurnErrorClass::Unknown
         && error.label.as_deref() == Some(MESSAGELESS_TASK_COMPLETE_LABEL)
 }
 
-pub fn refine_turn_death_from_frame(error: &mut AgentTurnError, frame: &str) {
+pub(super) fn refine_turn_death_from_frame(error: &mut AgentTurnError, frame: &str) {
     if !turn_death_needs_pane_confirmation(error) {
         return;
     }
@@ -826,7 +775,7 @@ pub fn refine_turn_death_from_frame(error: &mut AgentTurnError, frame: &str) {
 /// when pane text cannot prove it. [`ProviderCapacity::latest_spent_window_reset`]
 /// is the same clock `resume_park` arms against, so the inferred pause class and
 /// auto-resume deadline cannot disagree.
-pub(crate) fn infer_turn_death_from_spent_window(
+pub(super) fn infer_turn_death_from_spent_window(
     error: &mut AgentTurnError,
     capacity: Option<&ProviderCapacity>,
     now: Timestamp,
@@ -917,7 +866,11 @@ fn turn_error_from_record(record: &RolloutRecord<'_>) -> Option<AgentTurnError> 
             record.kind,
             RolloutKind::TaskComplete(_) | RolloutKind::TurnAborted
         ),
-        ..AgentTurnError::classified(at, turn_error_label(error), verdict)
+        ..AgentTurnError::classified(
+            at,
+            error.label.as_deref().and_then(cap_turn_error_label),
+            verdict,
+        )
     })
 }
 
@@ -943,10 +896,6 @@ fn is_codex_input_prompt(line: &str) -> bool {
 
 fn is_codex_input_prompt_text(text: &str) -> bool {
     text.starts_with('›')
-}
-
-fn turn_error_label(error: &RolloutError<'_>) -> Option<String> {
-    error.label.as_deref().and_then(cap_turn_error_label)
 }
 
 /// Map Codex's error-kind vocabulary to a display class. The app-server schema
@@ -980,35 +929,18 @@ fn class_from_codex_error_kind(kind: &str) -> Option<TurnErrorClass> {
     }
 }
 
-struct LastUsage {
-    input: Option<u64>,
-    total: Option<u64>,
-    window: u64,
-    cached: Option<u64>,
-    cache_write: Option<u64>,
-    output: Option<u64>,
-    observed_at: Option<Timestamp>,
-}
-
-impl LastUsage {
-    fn has_reading(&self) -> bool {
-        codex_usage_reading(
-            self.input,
-            self.cached,
-            self.cache_write,
-            self.output,
-            self.total,
-            self.observed_at.unwrap_or(Timestamp::UNIX_EPOCH),
-        )
-        .is_some()
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TranscriptScanNeed<'a> {
     UsageOnly,
     UsageAndOutcome,
     StoppedTurn(&'a str),
+}
+
+#[derive(Default)]
+pub(super) struct TranscriptTailScan {
+    pub(super) usage: TranscriptUsage,
+    pub(super) outcome: Option<RestingTurnOutcome>,
+    pub(super) raw_error: Option<AgentTurnError>,
 }
 
 #[derive(Default)]
@@ -1031,13 +963,11 @@ enum RawErrorScan {
 }
 
 #[derive(Default)]
-pub(super) struct TranscriptScan {
+struct TranscriptScan {
     latest_model: Option<String>,
     latest_effort: Option<String>,
     request_effort: Option<String>,
-    latest_usage: Option<LastUsage>,
-    compacted_before_usage: bool,
-    compacted_at: Option<Timestamp>,
+    reading: Option<TranscriptReading>,
     latest_window: Option<u64>,
     outcome: OutcomeScan,
     raw_error: RawErrorScan,
@@ -1047,11 +977,7 @@ impl TranscriptScan {
     fn usage_complete(&self) -> bool {
         self.latest_model.is_some()
             && self.latest_effort.is_some()
-            && (self.compacted_before_usage
-                || self
-                    .latest_usage
-                    .as_ref()
-                    .is_some_and(LastUsage::has_reading))
+            && self.reading.is_some()
             && self.latest_window.is_some()
     }
 
@@ -1061,55 +987,9 @@ impl TranscriptScan {
                 || matches!(self.outcome, OutcomeScan::Resolved(_))
                     && matches!(self.raw_error, RawErrorScan::Resolved(_)))
     }
-
-    pub(super) fn into_usage(self) -> TranscriptUsage {
-        let mut usage = match self.latest_usage {
-            Some(last) if !self.compacted_before_usage => {
-                usage_from_last_record(last, self.latest_model, self.latest_effort)
-            }
-            _ => TranscriptUsage {
-                model: self.latest_model,
-                effort: self.latest_effort,
-                compacted_before_usage: self.compacted_before_usage,
-                compacted_at: self.compacted_at,
-                ..TranscriptUsage::default()
-            },
-        };
-        usage.context_window = self.latest_window.or(usage.context_window);
-        usage
-    }
-
-    #[cfg(test)]
-    pub(super) fn into_outcome(self) -> Option<RestingTurnOutcome> {
-        self.into_parts().1
-    }
-
-    #[cfg(test)]
-    pub(super) fn into_raw_error(self) -> Option<AgentTurnError> {
-        self.into_parts().2
-    }
-
-    pub(super) fn into_parts(
-        mut self,
-    ) -> (
-        TranscriptUsage,
-        Option<RestingTurnOutcome>,
-        Option<AgentTurnError>,
-    ) {
-        let outcome = match std::mem::take(&mut self.outcome) {
-            OutcomeScan::Resolved(outcome) => outcome,
-            OutcomeScan::SeekingPlan { fallback, .. } => fallback,
-            OutcomeScan::Searching => None,
-        };
-        let raw_error = match std::mem::take(&mut self.raw_error) {
-            RawErrorScan::Resolved(error) => error,
-            RawErrorScan::Searching => None,
-        };
-        (self.into_usage(), outcome, raw_error)
-    }
 }
 
-pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> TranscriptScan {
+pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> TranscriptTailScan {
     let mut scan = TranscriptScan::default();
     if let TranscriptScanNeed::StoppedTurn(turn_id) = need {
         scan.outcome = OutcomeScan::SeekingPlan {
@@ -1131,16 +1011,25 @@ pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> 
             break;
         }
     }
-    scan.outcome = match std::mem::take(&mut scan.outcome) {
-        OutcomeScan::SeekingPlan { fallback, .. } => OutcomeScan::Resolved(fallback),
-        OutcomeScan::Searching => OutcomeScan::Resolved(None),
-        resolved => resolved,
+    let outcome = match scan.outcome {
+        OutcomeScan::Resolved(outcome) => outcome,
+        OutcomeScan::SeekingPlan { fallback, .. } => fallback,
+        OutcomeScan::Searching => None,
     };
-    if matches!(scan.raw_error, RawErrorScan::Searching) {
-        scan.raw_error = RawErrorScan::Resolved(None);
+    let raw_error = match scan.raw_error {
+        RawErrorScan::Resolved(error) => error,
+        RawErrorScan::Searching => None,
+    };
+    TranscriptTailScan {
+        usage: TranscriptUsage {
+            context_window: scan.latest_window,
+            model: scan.latest_model,
+            effort: scan.latest_effort.or(scan.request_effort),
+            reading: scan.reading,
+        },
+        outcome,
+        raw_error,
     }
-    scan.latest_effort = scan.latest_effort.or(scan.request_effort.take());
-    scan
 }
 
 fn scan_transcript_record(
@@ -1171,32 +1060,14 @@ fn scan_transcript_record(
         }
         _ => {}
     }
-    if !scan.compacted_before_usage {
-        match &record.kind {
-            RolloutKind::Compacted
-                if scan
-                    .latest_usage
-                    .as_ref()
-                    .is_none_or(|usage| !usage.has_reading()) =>
-            {
-                scan.compacted_before_usage = true;
-                scan.compacted_at = record.event_timestamp();
+    if scan.reading.is_none() {
+        scan.reading = match &record.kind {
+            RolloutKind::Compacted => Some(TranscriptReading::Cleared(record.event_timestamp())),
+            RolloutKind::TokenCount(token_count) => {
+                reading_from_info(token_count.info(), record.event_timestamp())
             }
-            RolloutKind::TokenCount(token_count)
-                if scan
-                    .latest_usage
-                    .as_ref()
-                    .is_none_or(|usage| !usage.has_reading()) =>
-            {
-                if let Some(usage) =
-                    last_usage_from_info(token_count.info(), record.event_timestamp())
-                    && (usage.has_reading() || scan.latest_usage.is_none())
-                {
-                    scan.latest_usage = Some(usage);
-                }
-            }
-            _ => {}
-        }
+            _ => None,
+        };
     }
     if scan.latest_window.is_none() {
         let window = match &record.kind {
@@ -1243,7 +1114,7 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
                 *state = OutcomeScan::Resolved(outcome);
                 return;
             }
-            let Some(turn_id) = task.turn_id.as_deref().and_then(non_empty_text) else {
+            let Some(turn_id) = task.turn_id.as_deref().and_then(non_empty_trimmed) else {
                 *state = OutcomeScan::Resolved(outcome);
                 return;
             };
@@ -1281,12 +1152,12 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
         }
     }
 }
-fn last_usage_from_info(
+
+fn reading_from_info(
     info: Option<&super::rollout::CodexUsageInfo<'_>>,
     observed_at: Option<Timestamp>,
-) -> Option<LastUsage> {
-    let window = info.and_then(|info| info.model_context_window).unwrap_or(0);
-    let last = info.and_then(|info| info.last_token_usage)?;
+) -> Option<TranscriptReading> {
+    let last = info?.last_token_usage?;
     let input = last.input_reported().then_some(last.input_tokens);
     let total = last.total_reported().then_some(last.total_tokens);
     let cached = last.cached_reported().then_some(last.cached_input_tokens);
@@ -1294,38 +1165,23 @@ fn last_usage_from_info(
         .cache_write_reported()
         .then_some(last.cache_write_input_tokens);
     let output = last.output_reported().then_some(last.output_tokens);
-    (input.is_some()
-        || cached.is_some()
-        || cache_write.is_some()
-        || output.is_some()
-        || total.is_some())
-    .then_some(LastUsage {
-        input,
-        total,
-        window,
-        cached,
-        cache_write,
-        output,
-        observed_at,
-    })
-}
-
-fn usage_from_last_record(
-    last: LastUsage,
-    model: Option<String>,
-    effort: Option<String>,
-) -> TranscriptUsage {
-    TranscriptUsage {
-        context_window: (last.window > 0).then_some(last.window),
-        total_tokens: last.total,
-        model,
-        effort,
-        last_input_tokens: last.input,
-        last_cached_input_tokens: last.cached,
-        last_cache_write_tokens: last.cache_write,
-        last_output_tokens: last.output,
-        observed_at: last.observed_at,
-        compacted_before_usage: false,
-        compacted_at: None,
+    let fresh = input.map(|input| {
+        input
+            .saturating_sub(cached.unwrap_or(0))
+            .saturating_sub(cache_write.unwrap_or(0))
+    });
+    if let Some(call) = CallSplit::new(fresh, cache_write, cached, output) {
+        return Some(TranscriptReading::Call(call, observed_at));
     }
+    let slices_zero = input == Some(0)
+        && cached == Some(0)
+        && cache_write.is_none_or(|tokens| tokens == 0)
+        && output == Some(0);
+    if slices_zero && let Some(total) = total.filter(|total| *total > 0) {
+        return Some(TranscriptReading::PostCompactionEstimate(
+            total,
+            observed_at,
+        ));
+    }
+    None
 }
