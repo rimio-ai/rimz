@@ -63,9 +63,9 @@ fn append_and_migration_repair_a_racing_directory_group() {
         eprintln!("skipping group assertion: cannot assign supplementary group: {error}");
         return;
     }
-    // Reproduce a directory created before the first writer chowns the history root.
-    for directory in [paths.roles_dir(), paths.effort_dir()] {
-        std::fs::create_dir_all(&directory).unwrap();
+    let created_before_the_root_chown = [paths.roles_dir(), paths.effort_dir()];
+    for directory in &created_before_the_root_chown {
+        std::fs::create_dir_all(directory).unwrap();
     }
     std::os::unix::fs::chown(&paths.history_root, None, Some(group.as_raw())).unwrap();
     session_effort::record(&runtime, &effort("2026-06-01T12:00:00Z")).unwrap();
@@ -83,7 +83,7 @@ fn append_and_migration_repair_a_racing_directory_group() {
         },
     );
     migrate(&runtime, now).unwrap();
-    for directory in [paths.roles_dir(), paths.effort_dir()] {
+    for directory in created_before_the_root_chown {
         assert_eq!(
             std::fs::metadata(&directory).unwrap().gid(),
             group.as_raw(),

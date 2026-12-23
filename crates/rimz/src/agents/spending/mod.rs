@@ -1,19 +1,3 @@
-//! JSONL-based spending aggregation over agent transcript history.
-//!
-//! Per-provider typed parsers live in each adapter's `spend.rs`; this module
-//! discovers transcript stores, folds per-slot lifetime effort directly from
-//! session transcripts, refreshes the shared cursor cache through the
-//! elected [`service`] owner of one warm [`SpendingWalker`], aggregates
-//! account-global and workspace-scoped windows, and publishes stamped
-//! provider/workspace caches. Discovery and parsing
-//! dispatch through the adapter (`SpendingCapability::spending_sources` /
-//! `SpendingCapability::parse_spend`): a dollar-logging provider (Claude's legacy
-//! `costUSD`, Pi) reads its figures verbatim, a token-only provider (Codex,
-//! current Claude) multiplies counts through the
-//! [`PriceBook`](super::pricing) — either way every file yields
-//! [`CachedEntry`] values with one per-file origin and buckets under its
-//! adapter's kind.
-
 mod aggregate;
 mod cache;
 mod closed_days;
@@ -49,10 +33,8 @@ pub(in crate::agents) use aggregate::SidechainDedup;
 type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 type FastHashSet<K> = HashSet<K, foldhash::fast::RandomState>;
 
-/// How long a published fleet-spending walk remains fresh.
 const SPENDING_TTL: Duration = Duration::from_secs(15);
 
-/// Maximum age served while another producer owns the global walk.
 const SPENDING_STALE_GRACE: Duration = Duration::from_secs(90);
 
 pub(in crate::agents) use aggregate::should_replace_usage_duplicate;
@@ -120,7 +102,6 @@ pub(crate) fn serve_request(
     engine::serve_request(walker, runtime, request, progress)
 }
 
-/// Cadence for cursor checkpoints and partial aggregates of changed spending history.
 const WALK_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 
 const SPENDING_PERSIST_MIN_INTERVAL: u64 = 5 * 60;
@@ -132,7 +113,6 @@ pub struct SpendProgress {
     pub total_files: usize,
 }
 
-/// Periodic side effects during a long cold walk.
 pub trait WalkObserver {
     fn on_file(&mut self, _progress: SpendProgress) {}
     fn on_interval(&mut self, _cache: &SpendingDiskCache) {}
@@ -142,8 +122,6 @@ pub struct SilentWalk;
 
 impl WalkObserver for SilentWalk {}
 
-/// Spending data published for one sidebar enrichment fold: account-global
-/// provider totals plus the room-local cockpit tally.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpendingCaches {
     pub provider: std::sync::Arc<ProviderSpendingCache>,
@@ -168,21 +146,13 @@ pub struct SpendingWalkResult {
     pub stats: WalkStats,
 }
 
-/// Stored model dollars for the dashboard's hourly, daily, and weekly spend charts.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChartSpend {
-    /// Walk's local epoch day in the published history zone, anchoring chart
-    /// blocks and publication freshness.
     pub today: i64,
-    /// Walk's local wall-clock hour (0–23), at the same instant as `today`.
     #[serde(default)]
     pub hour: i8,
-    /// Local epoch days for the last 30 days, including today.
     pub days: BTreeMap<i64, BTreeMap<String, f64>>,
-    /// Last local epoch day of each of the 52 seven-day blocks ending today.
     pub weeks: BTreeMap<i64, BTreeMap<String, f64>>,
-    /// Local epoch day × 24 plus wall-clock hour, for today and seven preceding
-    /// local days. Only raw rows contribute; repeated DST hours share a key.
     #[serde(default)]
     pub hours: BTreeMap<i64, BTreeMap<String, f64>>,
 }
@@ -225,7 +195,6 @@ impl RoleTallies {
     }
 }
 
-/// Spend and recorded effort for one solo profile, team role, or subagent profile.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct RoleTally {
@@ -234,7 +203,6 @@ pub struct RoleTally {
     pub effort: EffortTally,
 }
 
-/// Recorded effort over the same 1, 7, 30, and 364 local calendar days as spend.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EffortTally {
@@ -244,7 +212,6 @@ pub struct EffortTally {
     pub year: EffortWindow,
 }
 
-/// Released active-time milliseconds and attribution-style message counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EffortWindow {
@@ -274,18 +241,11 @@ pub struct WalkStats {
     pub dedup_passes: u32,
     pub cache_parsed: bool,
     pub cache_written: bool,
-    /// The pending cursor was persisted and a new complete reconciliation requested a helper.
     pub rebuild_requested: bool,
-    /// Transcript parse jobs scheduled by this walk. An unchanged file or a
-    /// memo-only recompute contributes zero; a grown file contributes one
-    /// suffix job.
     pub parse_jobs: u32,
-    /// Transcript bytes scheduled for parsing by this walk. For grown files
-    /// this is the appended suffix, not the full file length.
     pub parse_bytes: u64,
 }
 
-/// One discovered spend store and the account whose home it was found under.
 #[derive(Clone, Debug)]
 pub struct SpendingFile {
     pub adapter: &'static AgentDefinition,
@@ -374,8 +334,6 @@ struct SpendingMemoKey {
     files_signature: u64,
 }
 
-/// What a walk may do with shared state: stay in memory, produce, or produce and
-/// rebuild saved days.
 enum FleetWalk<'a> {
     Local,
     Publish,
@@ -451,8 +409,6 @@ impl SpendingWalker {
             .refresh()
     }
 
-    /// Discover the historical spend stores through this walker's warm,
-    /// process-local directory frontier.
     fn discover_spending_files(&mut self, now_secs: u64) -> Vec<SpendingFile> {
         #[cfg(feature = "testkit")]
         crate::testkit::WORK_COUNTERS
@@ -480,8 +436,6 @@ impl SpendingWalker {
         self.discovery.last_scan_authoritative()
     }
 
-    /// Exercise the production discovery index with an explicit source set.
-    /// Performance fixtures use this without mutating provider-home globals.
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn discover_declared_spending_files(
@@ -503,7 +457,6 @@ impl SpendingWalker {
             .collect()
     }
 
-    /// Exercise account-aware discovery without reading the machine's login config.
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn discover_login_spending_files(
@@ -553,7 +506,6 @@ impl SpendingWalker {
         self.walk_inner(cache_path, req, FleetWalk::Local, observer)
     }
 
-    /// Post-dedup entries counted by the most recent walk, paired with each source file path.
     #[cfg(test)]
     pub(in crate::agents) fn counted_entries_with_paths<'a>(
         &'a self,
@@ -672,7 +624,6 @@ impl SpendingWalker {
                 .checked_sub(WALK_CHECKPOINT_INTERVAL)
                 .unwrap_or_else(Instant::now);
             let mut on_jobs_scheduled = |stats: &WalkStats| {
-                // Parsed usage and its growth evidence must reach disk in the same cursor write.
                 checkpoint_ready.set(!detecting_growth || stats.parse_jobs == 0);
                 if stats.parse_bytes >= SPENDING_PERSIST_PARSE_BYTES {
                     persist_worthy.set(true);
@@ -762,7 +713,6 @@ impl SpendingWalker {
             self.note_persisted(cache_path, req.now_secs, self.cache.generation);
             self.rebuild_days_dirty = false;
             stats.cache_written = true;
-            // A successful downgrade skip did not persist this walk's pending set.
             pending_persisted = pending_check
                 && cache::peek_cache_version(cache_path) == Some(SPENDING_CACHE_VERSION);
         } else if finishing_fill {
@@ -821,8 +771,6 @@ impl SpendingWalker {
         stats.cache_parsed = stamp.is_some();
     }
 
-    /// Record a successful cursor write of the cache at `generation`. A cache
-    /// that changed after that write stays dirty.
     fn note_persisted(&mut self, cache_path: &Path, now_secs: u64, generation: u64) {
         self.last_persisted_now_secs = Some(now_secs);
         if generation == self.cache.generation {
@@ -851,11 +799,6 @@ impl SpendingWalker {
         })
     }
 
-    /// Compute one scope from the synchronized cursor cache without refreshing
-    /// transcripts, running a fleet fold, or persisting shared state. The producer
-    /// uses this for a missing or stale room sidecar when the provider publication
-    /// is fresh, retaining the same parsed cache and dedup memo for the next due
-    /// global walk.
     pub(crate) fn scoped_from_cache(
         &mut self,
         cache_path: &Path,
@@ -881,10 +824,6 @@ impl SpendingWalker {
         )
     }
 
-    /// Apply trusted live transcript origins before a scope-only derivation.
-    /// A changed origin invalidates the compact location memo exactly once. The
-    /// same five-minute gate as a walk bounds full cursor rewrites when newly
-    /// live transcripts reveal their origins between global refreshes.
     fn apply_origin_overrides(
         &mut self,
         cache_path: &Path,
@@ -923,16 +862,6 @@ impl Default for SpendingWalker {
     }
 }
 
-// ── Spending computation ──────────────────────────────────────────────────────
-
-/// Compute one live session's cumulative USD cost from the transcript/store the
-/// adapter already parses for historical spending. Native thread ids select the
-/// requested session in multi-session stores; id-free entries are included only
-/// when the parsed file has no thread ids at all, which is the one-file-per-session
-/// shape used by JSONL transcript providers. The selected rows are counted under
-/// the shared dedup policy before they are summed. This fallback intentionally
-/// reads only the supplied primary file; Claude's statusline self-report remains
-/// the source that includes subagent companions for live session-scoped cost.
 pub fn session_cost_usd(
     adapter: &AgentDefinition,
     session_id: &str,
@@ -947,8 +876,6 @@ pub fn session_cost_usd(
     session_cost_from_entries(&parsed.entries, session_id)
 }
 
-/// Compute one live session's cumulative cost from an already parsed provider
-/// projection without reopening its backing store.
 pub fn session_cost_from_entries(entries: &[CachedEntry], session_id: &str) -> Option<AgentCost> {
     let session_id = session_id.trim();
     if session_id.is_empty() {
@@ -971,10 +898,6 @@ pub struct SessionTokenTotals {
     pub output: u64,
 }
 
-/// Total one live session's cumulative fresh input and output tokens from the
-/// rows the adapter already parsed for historical spending. Cache reads and
-/// writes stay outside these headline totals, matching the token figures
-/// rendered by `rimz agents history`.
 pub fn session_token_totals(
     entries: &[CachedEntry],
     session_id: &str,
@@ -994,10 +917,6 @@ pub fn session_token_totals(
     (totals.input > 0 || totals.output > 0).then_some(totals)
 }
 
-/// Select one provider session's counted rows. A file with no native thread ids
-/// is already session-scoped, so every row belongs to the requested session.
-/// The shared dedup policy then counts a response, retry rewrite, or sidechain
-/// replay once while preserving transcript order.
 pub fn session_entries<'a>(entries: &'a [CachedEntry], session_id: &str) -> Vec<&'a CachedEntry> {
     let session_id = session_id.trim();
     let has_thread_ids = entries
@@ -1030,8 +949,6 @@ pub(crate) struct CachedScopedSpending {
     pub(crate) has_discovered_file: bool,
     pub(crate) scoped: ScopedSpending,
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests;

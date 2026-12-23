@@ -1,5 +1,3 @@
-//! Process-local, frontier-bounded discovery of historical spend stores.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,16 +11,12 @@ use super::SpendingFile;
 use super::aggregate::cold_parse_out_of_window;
 use super::cache::SpendingDiskCache;
 
-/// One history pool's base login, its adapter, and the environment its home
-/// resolves from.
 pub(super) type PoolBase = (
     ProviderLogin,
     &'static AgentDefinition,
     BTreeMap<String, String>,
 );
 
-/// Every history pool on this machine under `ambient`; `default` logins alone
-/// when the account config does not load.
 pub(super) fn runtime_logins(ambient: &BTreeMap<String, String>) -> Vec<PoolBase> {
     match LoginCatalog::from_config(&crate::config::MachineConfig::load_lenient().accounts) {
         Ok(catalog) => pool_bases(&catalog, ambient),
@@ -40,9 +34,6 @@ pub(super) fn runtime_logins(ambient: &BTreeMap<String, String>) -> Vec<PoolBase
     }
 }
 
-/// The logins whose homes hold history: `default` and each standalone
-/// account. A shared account's history lives in the default home, so walking
-/// it would count that history a second time.
 pub(super) fn pool_bases(
     catalog: &LoginCatalog,
     ambient: &BTreeMap<String, String>,
@@ -60,7 +51,6 @@ pub(super) fn pool_bases(
 const COMPLETE_RECONCILE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 type RelativeFilter = (&'static str, fn(&Path) -> bool);
 
-/// One adapter-owned historical-spend location.
 #[derive(Clone, Debug)]
 pub enum SpendingSource {
     Exact(PathBuf),
@@ -76,9 +66,6 @@ impl SpendingSource {
         Self::Group(trees)
     }
 
-    /// The single-tree store: one root and one glob. Yields no source when the
-    /// root does not resolve, so an adapter whose provider is not installed
-    /// contributes nothing to discovery.
     pub fn tree(root: impl Into<PathBuf>, pattern: impl Into<String>) -> Vec<Self> {
         SpendingSourceTree::new(root, pattern)
             .map(|tree| Self::group(vec![tree]))
@@ -132,7 +119,6 @@ impl SpendingSource {
     }
 }
 
-/// A rooted relative glob. Matching never escapes `root`.
 #[derive(Clone, Debug)]
 pub struct SpendingSourceTree {
     root: PathBuf,
@@ -180,14 +166,11 @@ impl SpendingSourceTree {
         self
     }
 
-    /// Add a provider-owned relative-path predicate for rules a glob cannot
-    /// express, while keeping the rule identity in declaration invalidation.
     pub fn filtered(mut self, name: &'static str, filter: fn(&Path) -> bool) -> Self {
         self.filter = Some((name, filter));
         self
     }
 
-    /// Add a provider-owned directory predicate that prunes unrelated trees.
     pub fn descend_filtered(mut self, name: &'static str, filter: fn(&Path) -> bool) -> Self {
         self.descend_filter = Some((name, filter));
         self
@@ -359,8 +342,6 @@ impl SpendingDiscoveryIndex {
         let mut authoritative = true;
         let mut discovered = Vec::new();
         let mut seen_paths = HashSet::new();
-        // Named logins claim their paths first, so a default login whose
-        // ambient home names a declared account's home cannot take its spend.
         let mut bases = bases.collect::<Vec<_>>();
         bases.sort_by_key(|(login, ..)| login.is_default());
         self.history_accounts.clear();
@@ -386,8 +367,6 @@ impl SpendingDiscoveryIndex {
             discovered.extend(
                 paths
                     .iter()
-                    // Declared homes are distinct, so a repeat is an ambient
-                    // home naming an account's home: count it once, as the account's.
                     .filter(|&path| seen_paths.insert(path.clone()))
                     .cloned()
                     .map(|path| SpendingFile {
@@ -510,8 +489,6 @@ fn complete_due(force_complete: bool, last_complete: Option<Instant>) -> bool {
         || last_complete.is_some_and(|last| last.elapsed() >= COMPLETE_RECONCILE_INTERVAL)
 }
 
-/// The login's discovery state for `sources`, and whether it was installed fresh because the
-/// login was new or its source set changed.
 fn adapter_state(
     adapters: &mut HashMap<LoginKey, AdapterState>,
     login: LoginKey,
