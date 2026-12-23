@@ -1571,3 +1571,583 @@ fn context_event_ignores_permission_mode_and_request_retry_keys() {
     assert_eq!(obs.context.permission_mode, None);
     assert_eq!(obs.context.request_retry, None);
 }
+
+#[test]
+fn derives_emits_gated_capabilities_on_single_omission_and_flags_only() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct EmitsCapabilities {
+        native_signals: NativeLifecycleSignals,
+        observes_compaction: bool,
+        reads_live_context: bool,
+        realtime_cost_reconciliation: RealtimeCostReconciliation,
+        allows_scenario_set_model: bool,
+        question_ask: bool,
+        native_child_lifecycle: bool,
+    }
+
+    let extract = |caps: &Capabilities| EmitsCapabilities {
+        native_signals: caps.native_signals,
+        observes_compaction: caps.observes_compaction,
+        reads_live_context: caps.reads_live_context,
+        realtime_cost_reconciliation: caps.realtime_cost_reconciliation,
+        allows_scenario_set_model: caps.allows_scenario_set_model,
+        question_ask: caps.observations.question_ask,
+        native_child_lifecycle: caps.observations.native_child_lifecycle,
+    };
+    let all_on = || EmitsCapabilities {
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: true,
+        },
+        observes_compaction: true,
+        reads_live_context: true,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,
+        allows_scenario_set_model: true,
+        question_ask: true,
+        native_child_lifecycle: true,
+    };
+
+    const ALL_EVENTS: &[&str] = &[
+        "session_start",
+        "turn_start",
+        "turn_end",
+        "tool_use",
+        "awaiting_input",
+        "compaction_start",
+        "compaction_end",
+        "subagent_start",
+        "subagent_end",
+        "session_end",
+        "context",
+    ];
+    type TurnOff = fn(&mut EmitsCapabilities);
+    let cases: [(&str, TurnOff); 9] = [
+        ("turn_start", |caps| {
+            caps.native_signals.turn_started = false
+        }),
+        ("turn_end", |caps| caps.native_signals.turn_ended = false),
+        ("tool_use", |caps| caps.native_signals.tool_used = false),
+        ("awaiting_input", |caps| {
+            caps.native_signals.awaiting_input = false;
+            caps.question_ask = false;
+        }),
+        ("compaction_start", |caps| caps.observes_compaction = false),
+        ("compaction_end", |caps| {
+            caps.native_signals.compaction_ended = false;
+            caps.observes_compaction = false;
+        }),
+        ("subagent_start", |caps| caps.native_child_lifecycle = false),
+        ("subagent_end", |caps| caps.native_child_lifecycle = false),
+        ("context", |caps| {
+            caps.reads_live_context = false;
+            caps.realtime_cost_reconciliation = RealtimeCostReconciliation::None;
+            caps.allows_scenario_set_model = false;
+        }),
+    ];
+
+    let root = TempDir::new().unwrap();
+    let write_plugin = |kind: &str, emits: &[&str], context_usage: bool| {
+        let dir = root.path().join(kind);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("README.md"), "setup\n").unwrap();
+        let emits_toml = emits
+            .iter()
+            .map(|event| format!("\"{event}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let context_line = if context_usage {
+            "context-usage = true\n"
+        } else {
+            ""
+        };
+        fs::write(
+            dir.join("agent.toml"),
+            format!(
+                "protocol = 1\n\
+                 kind = \"{kind}\"\n\
+                 display-name = \"{kind}\"\n\
+                 process-names = [\"{kind}\"]\n\
+                 emits = [{emits_toml}]\n\
+                 setup-doc = \"README.md\"\n\
+                 [capabilities]\n\
+                 native-ask-ui = true\n\
+                 subagents = true\n\
+                 {context_line}"
+            ),
+        )
+        .unwrap();
+    };
+
+    for (omitted, _) in &cases {
+        let kind = format!("omit-{}", omitted.replace('_', "-"));
+        let emits: Vec<&str> = ALL_EVENTS
+            .iter()
+            .copied()
+            .filter(|event| event != omitted)
+            .collect();
+        write_plugin(&kind, &emits, false);
+    }
+    write_plugin("flags-only-pin", &["session_start"], true);
+
+    let loaded = load_from_root(root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let caps_for = |kind: &str| {
+        let def = loaded
+            .definitions
+            .iter()
+            .find(|def| def.spec().kind == kind)
+            .unwrap_or_else(|| panic!("missing plugin {kind}"));
+        extract(&def.spec().capabilities)
+    };
+
+    for (omitted, turn_off) in cases {
+        let kind = format!("omit-{}", omitted.replace('_', "-"));
+        let mut expected = all_on();
+        turn_off(&mut expected);
+        assert_eq!(caps_for(&kind), expected, "omitting `{omitted}`");
+    }
+
+    assert_eq!(
+        caps_for("flags-only-pin"),
+        EmitsCapabilities {
+            native_signals: NativeLifecycleSignals {
+                turn_started: false,
+                turn_ended: false,
+                tool_used: false,
+                awaiting_input: false,
+                compaction_ended: false,
+            },
+            observes_compaction: false,
+            reads_live_context: true,
+            realtime_cost_reconciliation: RealtimeCostReconciliation::None,
+            allows_scenario_set_model: false,
+            question_ask: false,
+            native_child_lifecycle: false,
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn check_from_root_pins_probe_status_texts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let status_text = |status: &ProbeCheckStatus| match status {
+        ProbeCheckStatus::Passed(detail) => format!("passed: {detail}"),
+        ProbeCheckStatus::Skipped(detail) => format!("skipped: {detail}"),
+        ProbeCheckStatus::Failed(detail) => format!("failed: {detail}"),
+    };
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("probebot");
+    let probes_dir = dir.join("probes");
+    fs::create_dir_all(&probes_dir).unwrap();
+    fs::write(dir.join("README.md"), "setup\n").unwrap();
+    let spend_script = probes_dir.join("spend");
+    let account_script = probes_dir.join("account");
+    let version_script = probes_dir.join("version");
+    let write_probe = |path: &Path, body: &str, mode: u32| {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let write_manifest = |spend_cmd: &str, account_cmd: &str, version_cmd: &str| {
+        fs::write(
+            dir.join("agent.toml"),
+            format!(
+                r#"protocol = 1
+kind = "probebot"
+display-name = "Probe Bot"
+process-names = ["probebot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[probes]
+spend = ["{spend_cmd}"]
+account = ["{account_cmd}"]
+version = ["{version_cmd}"]
+"#
+            ),
+        )
+        .unwrap();
+    };
+    let run = |spend_file: Option<&Path>| -> Vec<(&'static str, String)> {
+        let report =
+            check_from_root(root.path(), "probebot", spend_file, None).expect("probe check report");
+        report
+            .probes
+            .iter()
+            .map(|probe| (probe.name, status_text(&probe.status)))
+            .collect()
+    };
+
+    let spend_file = root.path().join("session.jsonl");
+    fs::write(&spend_file, "{}\n").unwrap();
+    let missing_spend = root.path().join("missing.jsonl");
+
+    write_manifest("./probes/spend", "./probes/account", "./probes/version");
+    write_probe(
+        &spend_script,
+        "cat >/dev/null\nprintf '%s' '{\"entries\":[{\"timestamp\":\"2026-01-01T00:00:00Z\"}]}'",
+        0o755,
+    );
+    write_probe(&account_script, "printf '%s' '{\"plan\":\"pro\"}'", 0o755);
+    write_probe(&version_script, "printf '\\n  1.2.3  \\nignored\\n'", 0o755);
+
+    assert_eq!(
+        run(Some(&spend_file)),
+        vec![
+            ("spend", "passed: 1 entries".to_owned()),
+            ("account", "passed: canonical account response".to_owned()),
+            ("version", "passed: 1.2.3".to_owned()),
+        ]
+    );
+    assert_eq!(
+        run(None),
+        vec![
+            (
+                "spend",
+                "skipped: pass --spend-file <path> to dry-run".to_owned()
+            ),
+            ("account", "passed: canonical account response".to_owned()),
+            ("version", "passed: 1.2.3".to_owned()),
+        ]
+    );
+    assert_eq!(
+        run(Some(&missing_spend)),
+        vec![
+            (
+                "spend",
+                format!(
+                    "failed: spend file does not exist: {}",
+                    missing_spend.display()
+                )
+            ),
+            ("account", "passed: canonical account response".to_owned()),
+            ("version", "passed: 1.2.3".to_owned()),
+        ]
+    );
+
+    write_probe(
+        &spend_script,
+        "cat >/dev/null\nprintf 'spend boom\\n' >&2\nexit 7",
+        0o755,
+    );
+    write_probe(
+        &account_script,
+        "printf 'account boom\\n' >&2\nexit 7",
+        0o755,
+    );
+    write_probe(
+        &version_script,
+        "printf 'version boom\\n' >&2\nexit 7",
+        0o755,
+    );
+    assert_eq!(
+        run(Some(&spend_file)),
+        vec![
+            (
+                "spend",
+                "failed: exited with exit status: 7: spend boom".to_owned()
+            ),
+            (
+                "account",
+                "failed: exited with exit status: 7: account boom".to_owned()
+            ),
+            (
+                "version",
+                "failed: exited with exit status: 7: version boom".to_owned()
+            ),
+        ]
+    );
+
+    write_probe(&spend_script, "cat >/dev/null\nprintf '{'", 0o755);
+    write_probe(&account_script, "printf '{'", 0o755);
+    write_probe(&version_script, "printf '   \\n\\t\\n'", 0o755);
+    assert_eq!(
+        run(Some(&spend_file)),
+        vec![
+            (
+                "spend",
+                "failed: invalid JSON response: EOF while parsing an object at line 1 column 1"
+                    .to_owned()
+            ),
+            (
+                "account",
+                "failed: invalid JSON response: EOF while parsing an object at line 1 column 1"
+                    .to_owned()
+            ),
+            (
+                "version",
+                "failed: response has no non-empty UTF-8 line".to_owned()
+            ),
+        ]
+    );
+
+    write_probe(
+        &spend_script,
+        "cat >/dev/null\nprintf '%s' '{\"entries\":[{\"timestamp\":\"not-a-date\"}]}'",
+        0o755,
+    );
+    assert_eq!(
+        run(Some(&spend_file))[0],
+        (
+            "spend",
+            "failed: entry timestamp is not RFC 3339: not-a-date".to_owned()
+        )
+    );
+
+    write_probe(&account_script, "printf '{}'", 0o644);
+    write_manifest("./probes/missing", "./probes/account", "./probes/version");
+    assert_eq!(
+        run(None),
+        vec![
+            ("spend", "failed: executable is missing".to_owned()),
+            ("account", "failed: file is not executable".to_owned()),
+            (
+                "version",
+                "failed: response has no non-empty UTF-8 line".to_owned()
+            ),
+        ]
+    );
+
+    write_probe(&version_script, "printf '1.2.3'", 0o755);
+    let absolute_version = version_script.display().to_string();
+    write_manifest("./probes/missing", "./probes/account", &absolute_version);
+    assert_eq!(run(None)[2], ("version", "passed: 1.2.3".to_owned()));
+}
+
+#[test]
+fn spending_sources_resolve_absolute_relative_and_home_patterns() {
+    use crate::agents::spending::SpendingSource;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("root[1]");
+    let plugin_dir = root.join("sourcebot");
+    let abs_dir = temp.path().join("abs");
+    let abs_exact = temp.path().join("exact/only.jsonl");
+    let home_dir = temp.path().join("home[2]");
+
+    let abs_glob_file = abs_dir.join("sub/a.jsonl");
+    let rel_glob_file = plugin_dir.join("logs/b.jsonl");
+    let home_glob_file = home_dir.join("sessions/sub/c.jsonl");
+    let unset_home_file = plugin_dir.join("~/sessions/sub/d.jsonl");
+    for file in [
+        &abs_glob_file,
+        &abs_exact,
+        &rel_glob_file,
+        &home_glob_file,
+        &unset_home_file,
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "{}\n").unwrap();
+    }
+    fs::write(plugin_dir.join("README.md"), "setup\n").unwrap();
+
+    let abs_glob = serde_json::to_string(&format!("{}/**/*.jsonl", abs_dir.display())).unwrap();
+    let abs_exact_str = serde_json::to_string(&abs_exact.display().to_string()).unwrap();
+    fs::write(
+        plugin_dir.join("agent.toml"),
+        format!(
+            r#"protocol = 1
+kind = "sourcebot"
+display-name = "Source Bot"
+process-names = ["sourcebot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[transcripts]
+globs = [
+    {abs_glob},
+    {abs_exact_str},
+    "logs/*.jsonl",
+    "~/sessions/**/*.jsonl",
+]
+[probes]
+spend = ["sh", "-c", "printf '{{}}'"]
+"#
+        ),
+    )
+    .unwrap();
+
+    let loaded = load_from_root(&root);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let adapter = loaded
+        .plugin_adapters
+        .iter()
+        .copied()
+        .find(|adapter| adapter.spec().kind == "sourcebot")
+        .expect("sourcebot adapter");
+
+    let with_home = crate::utils::env::with_frame(
+        BTreeMap::from([("HOME".to_owned(), home_dir.to_string_lossy().into_owned())]),
+        temp.path().to_path_buf(),
+        || adapter.spending_sources(&BTreeMap::new()),
+    );
+    let expected_with_home = [
+        SpendingSource::tree(&abs_dir, "**/*.jsonl").pop().unwrap(),
+        SpendingSource::exact(&abs_exact),
+        SpendingSource::tree(plugin_dir.join("logs"), "*.jsonl")
+            .pop()
+            .unwrap(),
+        SpendingSource::tree(home_dir.join("sessions"), "**/*.jsonl")
+            .pop()
+            .unwrap(),
+    ];
+    assert_eq!(
+        with_home
+            .iter()
+            .map(SpendingSource::fingerprint)
+            .collect::<Vec<_>>(),
+        expected_with_home
+            .iter()
+            .map(SpendingSource::fingerprint)
+            .collect::<Vec<_>>(),
+        "with HOME set: {with_home:?}"
+    );
+    assert_eq!(
+        with_home
+            .iter()
+            .map(SpendingSource::complete_files)
+            .collect::<Vec<_>>(),
+        vec![
+            vec![abs_glob_file],
+            vec![abs_exact],
+            vec![rel_glob_file],
+            vec![home_glob_file],
+        ]
+    );
+
+    let without_home =
+        crate::utils::env::with_frame(BTreeMap::new(), temp.path().to_path_buf(), || {
+            adapter.spending_sources(&BTreeMap::new())
+        });
+    let expected_unset_home = SpendingSource::tree(plugin_dir.join("~/sessions"), "**/*.jsonl")
+        .pop()
+        .unwrap();
+    assert_eq!(
+        without_home[3].fingerprint(),
+        expected_unset_home.fingerprint(),
+        "with HOME unset: {:?}",
+        without_home[3]
+    );
+    assert_eq!(without_home[3].complete_files(), vec![unset_home_file]);
+}
+
+#[test]
+fn context_observation_pins_pct_precedence_cap_and_rate_limits_stamping() {
+    let adapter = adapter();
+    let pct_of = |extra: Value| -> (Option<f64>, Option<f64>) {
+        let mut payload = json!({
+            "protocol": 1,
+            "hook_event_name": "context",
+            "session_id": "root",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        let via_observe = adapter
+            .observe_context("testbot", &payload)
+            .expect("observe_context")
+            .context
+            .tokens
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_percent());
+        let via_hook = adapter
+            .decode_hook("context", &payload, &BTreeMap::new())
+            .expect("decode_hook")
+            .observed_context()
+            .expect("hook observed_context")
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_percent());
+        (via_observe, via_hook)
+    };
+
+    assert_eq!(
+        pct_of(json!({ "context_pct": 42, "context_window_pct": 80 })),
+        (Some(42.0), Some(42.0))
+    );
+    assert_eq!(
+        pct_of(json!({ "context_window_pct": 55 })),
+        (Some(55.0), Some(55.0))
+    );
+    assert_eq!(
+        pct_of(json!({ "context_pct": Value::Null, "context_window_pct": 55 })),
+        (None, None)
+    );
+    assert_eq!(
+        pct_of(json!({ "context_pct": 150 })),
+        (Some(100.0), Some(100.0))
+    );
+    assert_eq!(
+        pct_of(json!({ "context_window_pct": 150 })),
+        (Some(100.0), Some(100.0))
+    );
+
+    let stamped_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "rate_limits": {
+            "windows": [
+                { "used_percentage": 30, "duration_mins": 300 },
+                {
+                    "used_percentage": 60,
+                    "duration_mins": 10080,
+                    "observed_at": "2026-01-01T00:00:00Z"
+                }
+            ]
+        }
+    });
+    for context in [
+        adapter
+            .observe_context("testbot", &stamped_payload)
+            .expect("observe_context rate_limits")
+            .context,
+        adapter
+            .decode_hook("context", &stamped_payload, &BTreeMap::new())
+            .expect("decode_hook rate_limits")
+            .observed_context()
+            .expect("hook rate_limits")
+            .context
+            .clone(),
+    ] {
+        let windows = context.rate_limits.expect("stamped rate_limits").windows;
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].used_percentage, Some(30));
+        assert_eq!(windows[0].observed_at, Some(context.observed_at));
+        assert_eq!(windows[1].used_percentage, Some(60));
+        assert_eq!(
+            windows[1].observed_at,
+            Some("2026-01-01T00:00:00Z".parse().unwrap())
+        );
+    }
+
+    let null_limits_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model": "model-1",
+        "rate_limits": Value::Null,
+    });
+    assert!(
+        adapter
+            .observe_context("testbot", &null_limits_payload)
+            .expect("observe_context null rate_limits")
+            .context
+            .rate_limits
+            .is_none()
+    );
+    assert!(
+        adapter
+            .decode_hook("context", &null_limits_payload, &BTreeMap::new())
+            .expect("decode_hook null rate_limits")
+            .observed_context()
+            .expect("hook null rate_limits")
+            .context
+            .rate_limits
+            .is_none()
+    );
+}

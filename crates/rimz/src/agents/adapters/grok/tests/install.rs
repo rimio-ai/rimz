@@ -1888,3 +1888,94 @@ fn canonical_mcp_table_includes_parent_env_and_repairs_older_launch_env_in_place
         toml::Value::try_from(["mcp", "serve", "--launch-env", "--parent-env"]).unwrap(),
     );
 }
+
+#[test]
+fn inline_and_standard_parent_tables_pin_installed_and_restored_bytes() {
+    let cases = [
+        (
+            "inline_mcp_fresh",
+            "mcp_servers = { other = { command = \"other-mcp\" } }\n",
+        ),
+        (
+            "inline_mcp_displaced",
+            "mcp_servers = { rimz = { command = \"custom-mcp\", args = [\"--port\", \"9000\"] }, other = { command = \"other-mcp\" } }\n",
+        ),
+        (
+            "inline_ui_and_inline_mcp",
+            "ui = { follow_up_behavior = \"steer\" }\nmcp_servers = { other = { command = \"other-mcp\" } }\n",
+        ),
+        (
+            "standard_ui_and_mcp",
+            "[ui]\nfollow_up_behavior = \"steer\"\n\n[mcp_servers.other]\ncommand = \"other-mcp\"\n",
+        ),
+    ];
+
+    let mut installed_sections = Vec::new();
+    for (case, original) in cases {
+        let home = GrokHome::new_named();
+        std::fs::write(&home.config, original).unwrap();
+        let env = home.env();
+
+        GrokManagedIntegration
+            .install(&env, Default::default())
+            .unwrap();
+        assert!(GrokManagedIntegration.installed(&env), "{case}");
+        let installed = std::fs::read_to_string(&home.config).unwrap();
+        installed_sections.push(format!("=== {case} ===\n{installed}"));
+
+        GrokManagedIntegration
+            .install(&env, Default::default())
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&home.config).unwrap(),
+            installed,
+            "{case}: reinstall must stay byte-identical"
+        );
+
+        GrokManagedIntegration.uninstall(&env).unwrap();
+        assert!(
+            !GrokManagedIntegration.managed_artifacts_present(&env),
+            "{case}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&home.config).unwrap(),
+            original,
+            "{case}: uninstall must restore original bytes"
+        );
+    }
+    insta::assert_snapshot!(installed_sections.join("\n"), @r#"
+    === inline_mcp_fresh ===
+    mcp_servers = { other = { command = "other-mcp" } , rimz = { command = "rimz", args = ["mcp", "serve", "--launch-env", "--parent-env"], env = { RIMZ_MCP_SERVE = "${RIMZ_MCP_SERVE:-}", RIMZ_MCP_CWD = "${RIMZ_MCP_CWD:-}" } } }
+
+    [ui.status_line]
+    type = "command"
+    command = "rimz statusline feed --source grok"
+
+    === inline_mcp_displaced ===
+    mcp_servers = { rimz = { command = "rimz", args = ["mcp", "serve", "--launch-env", "--parent-env"], env = { RIMZ_MCP_SERVE = "${RIMZ_MCP_SERVE:-}", RIMZ_MCP_CWD = "${RIMZ_MCP_CWD:-}" } }, other = { command = "other-mcp" } }
+
+    [ui.status_line]
+    type = "command"
+    command = "rimz statusline feed --source grok"
+
+    === inline_ui_and_inline_mcp ===
+    ui = { follow_up_behavior = "steer" , status_line = { type = "command", command = "rimz statusline feed --source grok" } }
+    mcp_servers = { other = { command = "other-mcp" } , rimz = { command = "rimz", args = ["mcp", "serve", "--launch-env", "--parent-env"], env = { RIMZ_MCP_SERVE = "${RIMZ_MCP_SERVE:-}", RIMZ_MCP_CWD = "${RIMZ_MCP_CWD:-}" } } }
+
+    === standard_ui_and_mcp ===
+    [ui]
+    follow_up_behavior = "steer"
+
+    [mcp_servers.other]
+    command = "other-mcp"
+
+    [ui.status_line]
+    type = "command"
+    command = "rimz statusline feed --source grok"
+
+    [mcp_servers.rimz]
+    command = "rimz"
+    args = ["mcp", "serve", "--launch-env", "--parent-env"]
+    env = { RIMZ_MCP_SERVE = "${RIMZ_MCP_SERVE:-}", RIMZ_MCP_CWD = "${RIMZ_MCP_CWD:-}" }
+    "#);
+}

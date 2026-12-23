@@ -451,3 +451,44 @@ fn pi_readings_use_call_split_ignore_output_inclusive_totals_and_clear_on_compac
     assert_eq!(stopped_child.usage.run_total_tokens, None);
     assert_eq!(stopped_child.usage.reading(), None);
 }
+
+#[test]
+fn malformed_sibling_keeps_session_id_and_both_rate_limit_spellings() {
+    for key in ["rate_limits", "rateLimits"] {
+        let payload = json!({
+            "session_id": "sess-drift",
+            "total_cost_usd": "malformed sibling",
+            key: [{ "used_percentage": 50, "duration_mins": 300 }]
+        });
+        let via_observe = PiAdapter
+            .observe_context("pi", &payload)
+            .unwrap_or_else(|| panic!("observe_context should recover {key}"));
+        assert_eq!(via_observe.agent_id.as_str(), "sess-drift", "{key}");
+        let windows = via_observe
+            .context
+            .rate_limits
+            .as_ref()
+            .expect("recovered windows")
+            .windows
+            .as_slice();
+        assert_eq!(windows.len(), 1, "{key}");
+        assert_eq!(windows[0].used_percentage, Some(50), "{key}");
+        assert_eq!(windows[0].duration_mins, Some(300), "{key}");
+
+        let decoded = decode("agent_settled", &payload);
+        let via_hook = decoded
+            .observed_context()
+            .unwrap_or_else(|| panic!("decode_hook should recover {key}"));
+        assert_eq!(via_hook.agent_id.as_str(), "sess-drift", "{key}");
+        let hook_windows = via_hook
+            .context
+            .rate_limits
+            .as_ref()
+            .expect("hook recovered windows")
+            .windows
+            .as_slice();
+        assert_eq!(hook_windows.len(), 1, "{key}");
+        assert_eq!(hook_windows[0].used_percentage, Some(50), "{key}");
+        assert_eq!(hook_windows[0].duration_mins, Some(300), "{key}");
+    }
+}
