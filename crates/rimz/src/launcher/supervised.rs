@@ -1241,12 +1241,12 @@ pub(super) fn prepare(
         crate::agents::capabilities::AddedDirs::FileAccess { .. }
     );
     let fallback = if request.subagent && cwd.is_some() && !request.empty_dir && file_access {
-        match crate::agents::preflight_launch_dir(
+        match trust::preflight_supervised_dir(
             adapter,
+            &login,
+            &login.env(&crate::agents::ambient_env()),
             &launch.cwd,
             launch.repo_root.as_deref(),
-            &login.env(&crate::agents::ambient_env()),
-            crate::agents::LaunchDirMode::Supervised,
         ) {
             Err(refusal @ crate::agents::LaunchDirRefusal::Undecided { .. }) => Some(refusal),
             Err(error @ crate::agents::LaunchDirRefusal::Home { .. }) => {
@@ -1670,12 +1670,12 @@ fn preflight_agent(
             bail!("`rimz agents -p` cannot supervise {kind}: {reason}; {fix}")
         }
     }
-    match crate::agents::preflight_launch_dir(
+    match trust::preflight_supervised_dir(
         adapter,
+        login,
+        &login_env,
         &launch.cwd,
         launch.repo_root.as_deref(),
-        &login_env,
-        crate::agents::LaunchDirMode::Supervised,
     ) {
         Ok(()) => Ok(()),
         Err(error @ crate::agents::LaunchDirRefusal::Home { .. }) => bail!("{error}; {home_fix}"),

@@ -144,6 +144,33 @@ pub fn preflight(
     Ok(Some(TrustNotice(format!("rimz: {message}"))))
 }
 
+pub(super) fn preflight_supervised_dir(
+    adapter: &crate::agents::AgentDefinition,
+    login: &crate::agents::ProviderLogin,
+    login_env: &std::collections::BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    repo_root: Option<&std::path::Path>,
+) -> std::result::Result<(), crate::agents::LaunchDirRefusal> {
+    use crate::agents::{LaunchDirMode, LaunchDirRefusal};
+    let mode = LaunchDirMode::Supervised;
+    match crate::agents::preflight_launch_dir(adapter, cwd, repo_root, login_env, mode) {
+        Err(LaunchDirRefusal::Undecided { kind, dir, key, .. }) if !login.is_default() => {
+            let name = login.name();
+            Err(LaunchDirRefusal::Undecided {
+                kind,
+                account: Some(name.clone()),
+                dir,
+                key,
+                fix: format!(
+                    "answer {kind}'s folder-trust prompt there once on account `{name}`: \
+                     run `rimz agents {kind} --account {name}` there"
+                ),
+            })
+        }
+        verdict => verdict,
+    }
+}
+
 /// One problem a workflow launch's trust read found, with its fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TrustProblem {
@@ -245,34 +272,10 @@ pub(super) fn workflow_problems(
                 }
             }
             if let Some((cwd, repo_root)) = folder {
-                match crate::agents::preflight_launch_dir(
-                    adapter,
-                    cwd,
-                    repo_root,
-                    &env,
-                    crate::agents::LaunchDirMode::Supervised,
-                ) {
+                match preflight_supervised_dir(adapter, login, &env, cwd, repo_root) {
                     Ok(()) => {}
                     Err(error @ LaunchDirRefusal::Home { .. }) => {
                         push(false, format!("{error}; {WORKFLOW_HOME_FIX}"));
-                    }
-                    // `rimz trust grant` writes only the room's accounts, so a named account's
-                    // decision is saved by answering the prompt on that account.
-                    Err(LaunchDirRefusal::Undecided { kind, dir, key, .. })
-                        if !login.is_default() =>
-                    {
-                        let name = login.name();
-                        let error = LaunchDirRefusal::Undecided {
-                            kind,
-                            account: Some(name.clone()),
-                            dir,
-                            key,
-                            fix: format!(
-                                "answer {kind}'s folder-trust prompt there once on account \
-                                 `{name}`: run `rimz agents {kind} --account {name}` there"
-                            ),
-                        };
-                        push(true, error.to_string());
                     }
                     Err(error) => push(true, error.to_string()),
                 }

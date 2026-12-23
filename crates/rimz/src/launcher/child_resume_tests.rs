@@ -1807,6 +1807,59 @@ fn child_resume_hook_trust_fix_names_resume_handle() {
 }
 
 #[test]
+fn child_resume_folder_trust_fix_names_the_childs_account() {
+    let mut fixture = ReopenFixture::new(
+        Some(crate::agents::PermissionMode::Auto),
+        Some(crate::config::Isolation::Host),
+    );
+    let home = fixture.home.join("claude-work");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut login_env = fixture.ambient();
+    login_env.insert("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string());
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .managed_integration()
+        .unwrap()
+        .install(&login_env, Default::default())
+        .unwrap();
+    let rimz_home = crate::disk::paths::rimz_home();
+    let machine_config = crate::config::MachineConfig::parse_text(
+        &rimz_home.join("config.toml"),
+        &format!("[accounts.claude.work]\nhome = \"{}\"\n", home.display()),
+        &rimz_home,
+    )
+    .unwrap();
+    fixture.child.login = Some("work".parse().unwrap());
+    let audit = fixture
+        .store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let parent = crate::address::launched_parent(&audit.agents, &fixture.child).unwrap();
+    let err = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        parent,
+        Some(crate::config::Isolation::Host),
+        Some(Unattended::Subagent),
+        None,
+        false,
+        std::sync::Arc::new(machine_config),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .err()
+    .expect("an undecided folder must refuse");
+    assert_eq!(
+        format!("{err:#}"),
+        format!(
+            "supervised resume refused: claude account `work` has no trust decision and would stop at its trust prompt for `{}`: answer claude's folder-trust prompt there once on account `work`: run `rimz agents claude --account work` there",
+            fixture.cwd.display()
+        )
+    );
+}
+
+#[test]
 fn child_reopen_offers_account_move_hint_on_health_refusal_and_message_followup_does_not() {
     let fixture = ReopenFixture::new(
         Some(crate::agents::PermissionMode::Auto),

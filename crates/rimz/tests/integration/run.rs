@@ -3717,6 +3717,26 @@ fn supervised_claude_refuses_before_records_or_panes_until_the_user_trusts() {
     assert!(trace.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn supervised_folder_trust_refusal_names_the_named_account() {
+    let (env, mut command) = named_launch_account_fixture();
+    std::fs::remove_file(env.home_root.join("work/.claude.json")).unwrap();
+    let output = command
+        .args(["claude", "fix it", "--stay", "false"])
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "`rimz agents -p` supervised launch refused: claude account `work` has no trust decision and would stop at its trust prompt for `{}`: answer claude's folder-trust prompt there once on account `work`: run `rimz agents claude --account work` there",
+            env.project_root.display()
+        )),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn hooks_bind_and_complete_supervised_run() {
     let env = Env::new();
