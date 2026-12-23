@@ -168,8 +168,7 @@ const HOOKS: &[HookEventSpec] = &[
         "PermissionRequest",
         r#"{"session_id":"mvs_root","tool_name":"bash"}"#,
         AskKind::Permission,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "PostToolUse",
         r#"{"session_id":"mvs_root","tool_name":"edit"}"#,

@@ -159,8 +159,7 @@ const MUSE_HOOKS: &[HookEventSpec] = &[
         "PermissionRequest",
         include_str!("fixtures/PermissionRequest.json"),
         AskKind::Permission,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "PostToolUse",
         include_str!("fixtures/ModelPostToolUse.json"),

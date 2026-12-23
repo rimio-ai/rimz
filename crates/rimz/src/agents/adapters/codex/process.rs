@@ -1,7 +1,6 @@
 //! Codex process classifiers used by pane binding and daemon-session reaping.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use crate::ids::AgentSessionId;
 
@@ -57,23 +56,18 @@ pub fn codex_resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSessi
     if codex_process_role(cmdline) != CodexProcessRole::Interactive {
         return None;
     }
-    let mut tokens = cmdline.split_whitespace().peekable();
+    let mut tokens = cmdline.split_whitespace();
     while let Some(token) = tokens.next() {
-        let is_codex = Path::new(token)
-            .file_name()
-            .and_then(|file| file.to_str())
-            .is_some_and(|file| crate::agents::program_names_kind(file, CODEX_BINARY_MARKER));
-        if !is_codex {
+        if !crate::agents::program_names_kind(
+            crate::proc::command::basename(token),
+            CODEX_BINARY_MARKER,
+        ) {
             continue;
         }
         if tokens.next() != Some("resume") {
             return None;
         }
-        return tokens
-            .next()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(AgentSessionId::from);
+        return tokens.next().map(AgentSessionId::from);
     }
     None
 }

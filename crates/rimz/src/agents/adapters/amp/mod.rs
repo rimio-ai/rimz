@@ -170,8 +170,7 @@ const AMP_HOOKS: &[HookEventSpec] = &[
         "permission_ask",
         r#"{"session_id":"T-abc123"}"#,
         AskKind::Permission
-    )
-    .synchronous(),
+    ),
 ];
 const PLUGIN_SOURCE: &str = include_str!("plugin.ts");
 const AMP_MANAGED_SOURCE: ManagedSource =

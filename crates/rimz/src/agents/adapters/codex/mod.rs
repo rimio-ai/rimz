@@ -428,8 +428,7 @@ const CODEX_HOOKS: &[HookEventSpec] = &[
         r#"{"session_id":"sess-1","tool_name":"shell"}"#,
         AskKind::Permission,
     )
-    .with_matcher(".*")
-    .synchronous(),
+    .with_matcher(".*"),
     HookEventSpec::lifecycle(
         "PreToolUse",
         r#"{"session_id":"sess-1","tool_name":"shell"}"#,
@@ -610,6 +609,13 @@ fn host_skill_key(
     ))
 }
 
+fn config_key_matcher(key: &str) -> crate::agents::PresetArgMatcher {
+    crate::agents::PresetArgMatcher::ConfigKey {
+        flags: vec!["-c".into(), "--config".into()],
+        key: key.to_owned(),
+    }
+}
+
 fn render_host_skills(
     keys: &[crate::agents::skills::ProviderSkillKey],
     _cwd: &Path,
@@ -619,11 +625,7 @@ fn render_host_skills(
     Option<crate::agents::skills::LaunchSettingsArtifact>,
     crate::agents::skills::LaunchSettingsErr,
 > {
-    crate::agents::PresetArgMatcher::ConfigKey {
-        flags: vec!["-c".into(), "--config".into()],
-        key: "skills.config".into(),
-    }
-    .remove_occurrences(args);
+    config_key_matcher("skills.config").remove_occurrences(args);
     let entries = keys
         .iter()
         .map(|key| {
@@ -1274,11 +1276,7 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
     ) {
         let disable_feature = |extra_args: &mut Vec<String>, keys: &[&str], feature: &str| {
             for key in keys {
-                crate::agents::PresetArgMatcher::ConfigKey {
-                    flags: vec!["-c".to_owned(), "--config".to_owned()],
-                    key: (*key).to_owned(),
-                }
-                .remove_occurrences(extra_args);
+                config_key_matcher(key).remove_occurrences(extra_args);
             }
             let enables = crate::agents::PresetArgMatcher::Flag(vec!["--enable".to_owned()]);
             for occurrence in enables.occurrences(extra_args).iter().rev() {
@@ -1489,18 +1487,15 @@ fn configure_room_permissions<'a>(
             .map(|entry| entry.value.clone())
     };
     let config_value = |key: &str| {
-        crate::agents::PresetArgMatcher::ConfigKey {
-            flags: vec!["-c".to_owned(), "--config".to_owned()],
-            key: key.to_owned(),
-        }
-        .occurrences(extra_args)
-        .last()
-        .map(|entry| {
-            entry
-                .value
-                .parse::<toml::Value>()
-                .unwrap_or_else(|_| toml::Value::String(entry.value.clone()))
-        })
+        config_key_matcher(key)
+            .occurrences(extra_args)
+            .last()
+            .map(|entry| {
+                entry
+                    .value
+                    .parse::<toml::Value>()
+                    .unwrap_or_else(|_| toml::Value::String(entry.value.clone()))
+            })
     };
     let config = AccountConfig::read(extra_args, login_env);
     let config_path = config.path;
