@@ -890,7 +890,7 @@ fn sleep_respawn_backoff(
         }
         thread::sleep(remaining.min(record_poll_interval()));
         reap_exited_children();
-        if let Some(change) = record_watch.poll_now() {
+        if let Some(change) = record_watch.poll_if_due(Instant::now()) {
             apply_record_change(exec_state, &change, supervisor_build);
             return;
         }

@@ -96,7 +96,7 @@ impl RecordWatch {
         self.poll_now()
     }
 
-    pub(crate) fn poll_now(&mut self) -> Option<RecordChange> {
+    fn poll_now(&mut self) -> Option<RecordChange> {
         let mtime = record_mtime(&self.record_path);
         if mtime == self.last_seen_mtime {
             return None;
