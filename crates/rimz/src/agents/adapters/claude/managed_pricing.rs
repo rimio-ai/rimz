@@ -651,17 +651,9 @@ mod tests {
 
         let SpendParse {
             entries, cursor, ..
-        } = super::super::spend::parse_claude_spend(
-            &path,
-            None,
-            &prices,
-            Some("managed-fp".into()),
-        );
+        } = super::super::spend::parse(&path, None, &prices, Some("managed-fp".into()), false).0;
         assert_eq!(
-            cursor
-                .state_as::<super::super::spend::ClaudeSpendState>()
-                .pricing_fingerprint
-                .as_deref(),
+            super::super::spend::cursor_pricing_fingerprint(&cursor).as_deref(),
             Some("managed-fp")
         );
         assert_eq!(entries.len(), 1);

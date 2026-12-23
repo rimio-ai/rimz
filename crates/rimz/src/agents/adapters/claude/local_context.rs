@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use super::spend::{ClaudeSpendState, claude_config_dirs_from, parse_claude_spend_with_retention};
+use super::spend;
 use super::statusline::{self, RestingTurnOutcome};
 use super::{
     TranscriptReading, TranscriptUsageScope, managed_pricing, read_transcript_tail_with_status,
@@ -25,7 +25,10 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     let path = existing_path(ctx.current_transcript_path)
         .or_else(|| existing_path(ctx.prior_transcript_path))
         .or_else(|| {
-            find_session_transcript_under(&claude_config_dirs_from(ctx.login_env), ctx.agent_id)
+            find_session_transcript_under(
+                &spend::claude_config_dirs_from(ctx.login_env),
+                ctx.agent_id,
+            )
         })?;
     let stat = TranscriptStat::from_path(&path)?;
     let reuses_prior_path = ctx.prior_transcript_path.map(Path::new) == Some(path.as_path());
@@ -39,16 +42,13 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     let prices = pricing::cached_book(ctx.shared_pricing_cache_path);
     let (prices, pricing_fingerprint) = managed_pricing::overlay_with_fingerprint(&prices);
     if !restarted
-        && fold
-            .cursor
-            .state_as::<ClaudeSpendState>()
-            .pricing_fingerprint
-            != pricing_fingerprint
+        && spend::cursor_pricing_fingerprint(&fold.cursor).as_deref()
+            != pricing_fingerprint.as_deref()
     {
         fold = LocalSpendFold::default();
         restarted = true;
     }
-    let (parsed, tail) = parse_claude_spend_with_retention(
+    let (parsed, tail) = spend::parse(
         &path,
         Some(&fold.cursor),
         &prices,
