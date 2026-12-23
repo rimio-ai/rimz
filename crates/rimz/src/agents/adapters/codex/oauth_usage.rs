@@ -1,11 +1,3 @@
-//! Direct Codex OAuth account-usage probe.
-//!
-//! Codex's app-server is the low-latency realtime account source. This module
-//! supplies the credential-file OAuth account-usage probe: read
-//! `~/.codex/auth.json` (honoring `CODEX_HOME`), call the ChatGPT usage
-//! endpoint, and normalize the response into RimZ's account-window and
-//! paid-usage types. It never writes auth files or refreshes tokens.
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,10 +51,6 @@ impl From<OAuthHttpErr> for CodexOauthUsageErr {
 }
 
 impl crate::agents::credits::AccountUsageReportable for CodexOauthUsageErr {
-    /// Which fault this failure is: only a transient one reports off-box. Absent or API-key-only
-    /// credentials and a locally refused base URL are settled states, not
-    /// faults; provider 401 and 403 responses are settled auth verdicts too.
-    /// Parse and other HTTP failures are.
     fn fault(&self) -> AccountUsageFault {
         match self {
             Self::NoCredentials | Self::ApiKeyOnly | Self::UntrustedBaseUrl { .. } => {
@@ -155,8 +143,6 @@ pub(super) fn probe_usage(
     crate::agents::credits::map_account_usage_probe(result, identity, "codex")
 }
 
-/// The identity `probe_usage` reports for `login_env`'s credentials, from the
-/// local `auth.json` alone: the account id it names and its mtime.
 fn credentials_identity(login_env: &BTreeMap<String, String>) -> AccountUsageIdentity {
     let Some(home) = CodexAdapter.config_home(login_env) else {
         return Default::default();
@@ -171,11 +157,6 @@ fn credentials_identity(login_env: &BTreeMap<String, String>) -> AccountUsageIde
     }
 }
 
-/// Whether `login_env`'s `auth.json` selects a ChatGPT OAuth login whose
-/// `account/rateLimits/read` is expected to succeed. Mirrors upstream
-/// `AuthDotJson::resolved_mode` / `parse_codex_auth` precedence so a file
-/// holding both an API key and tokens is not misread as OAuth when API-key mode
-/// is active.
 pub(super) fn has_oauth_credentials(login_env: &BTreeMap<String, String>) -> bool {
     let Some(home) = CodexAdapter.config_home(login_env) else {
         return false;
@@ -209,9 +190,6 @@ pub(super) fn credentials_stamp(login_env: &BTreeMap<String, String>) -> Option<
     file_mtime_ms(&CodexAdapter.config_home(login_env)?.join("auth.json"))
 }
 
-/// Run `read` under the identity of `login_env`'s credentials, taken before it.
-/// The reading is dropped when `auth.json` moved during the read, since the
-/// identity then no longer says whose it is.
 pub(super) fn read_under_identity<T>(
     login_env: &BTreeMap<String, String>,
     read: impl FnOnce() -> Option<T>,

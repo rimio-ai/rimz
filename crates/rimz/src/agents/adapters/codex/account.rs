@@ -1,13 +1,3 @@
-//! Codex's out-of-band account probe: `auth.json`, then `codex login status`.
-//!
-//! The file path keeps the common case cheap and distinguishes a metered
-//! ChatGPT subscription from an unmetered API key. Codex can instead keep
-//! credentials in the OS keyring; when no file exists, the CLI status command
-//! supplies the same distinction. Best-effort and producer-only — see
-//! [`crate::agents::account`] for the probe contract.
-//!
-//! [`AgentDefinition::probe_account`]: crate::agents::AgentDefinition::probe_account
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,7 +11,6 @@ use crate::agents::context::{AgentAccount, AgentRateLimits, RateLimitWindow, Win
 use crate::agents::payload::non_empty_trimmed;
 use crate::agents::{AccountUsageSnapshot, ExtraCredits};
 
-/// Transport-neutral input for one Codex/OpenAI rate-limit row.
 #[derive(Debug)]
 pub(super) struct UsageWindow {
     pub(super) used_percentage: Option<f64>,
@@ -29,7 +18,6 @@ pub(super) struct UsageWindow {
     pub(super) duration_mins: Option<u32>,
 }
 
-/// Transport-neutral input for Codex paid credits.
 #[derive(Debug)]
 pub(super) struct UsageCredits {
     pub(super) has_credits: Option<bool>,
@@ -38,7 +26,6 @@ pub(super) struct UsageCredits {
     pub(super) balance: Option<f64>,
 }
 
-/// Normalize Codex/OpenAI account usage after transport-specific parsing.
 pub(super) fn normalize_usage(
     plan: Option<String>,
     windows: impl IntoIterator<Item = UsageWindow>,
@@ -83,9 +70,6 @@ pub(super) fn normalize_usage(
     }
 }
 
-/// Codex reports `credits.balance` in credits, not dollars. The rate is read
-/// off user-reported account data (62,500 credits against a $2,500 balance),
-/// not an upstream protocol guarantee.
 const CREDITS_PER_USD: f64 = 25.0;
 
 pub(super) fn normalize_credits(credits: UsageCredits) -> Option<ExtraCredits> {
@@ -115,10 +99,6 @@ pub(super) fn parse_balance(value: &Value) -> Option<f64> {
     .map(|value| value.max(0.0))
 }
 
-/// Probe Codex's login from `~/.codex/auth.json` (honoring `CODEX_HOME`), then
-/// fall back to `codex login status` when credentials live in the OS keyring.
-/// A readable file remains authoritative; an unexpected file IO error is the
-/// transient `Unavailable` arm.
 pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
     let Some(home) = super::CodexAdapter.config_home(login_env) else {
         return AccountProbe::LoggedOut;
@@ -227,14 +207,6 @@ pub(super) struct CodexTokens {
     pub(super) account_id: Option<String>,
 }
 
-/// Map a `~/.codex/auth.json` payload onto a probe outcome by login shape: a
-/// non-empty `OPENAI_API_KEY` is an unmetered API-key login (the dashboard's `∞`
-/// bar) unless `auth_mode` selects ChatGPT, and a `tokens` block is a metered
-/// ChatGPT subscription login. The plan
-/// tier and budget windows ride the live app-server context, so an idle login
-/// carries no plan label here. `LoggedOut` when neither login is present, or the
-/// file is unparseable — a corrupt auth file is rewritten on the next login, and
-/// the read is cheap, so there is nothing a short retry would recover.
 fn parse_codex_auth(auth_json: &[u8]) -> AccountProbe {
     let Ok(auth) = serde_json::from_slice::<CodexAuth>(auth_json) else {
         return AccountProbe::LoggedOut;
@@ -258,7 +230,6 @@ fn parse_codex_auth(auth_json: &[u8]) -> AccountProbe {
         && tokens.access_token.is_some_and(|token| !token.is_empty())
     {
         let account_id = tokens.account_id.as_deref().and_then(non_empty_trimmed);
-        // The usage read names its owner by the same account id.
         return AccountProbe::Found(AgentAccount {
             account_key: account_id.clone(),
             account_id,
@@ -273,7 +244,6 @@ fn parse_codex_auth(auth_json: &[u8]) -> AccountProbe {
 mod tests {
     use super::*;
 
-    /// Pull the account out of a `Found` outcome, or fail the test with `label`.
     fn found(probe: AccountProbe, label: &str) -> AgentAccount {
         match probe {
             AccountProbe::Found(account) => account,
@@ -356,15 +326,11 @@ mod tests {
             "tokens": { "access_token": "ya29-token", "account_id": "acc_1" }
         }"#;
         let account = found(parse_codex_auth(json), "chatgpt login");
-        // The plan tier and budgets ride the live app-server context, not the file.
         assert_eq!(account.plan, None);
         assert_eq!(account.account_id.as_deref(), Some("acc_1"));
-        // The usage read names its owner by the same id.
         assert_eq!(account.account_key.as_deref(), Some("acc_1"));
         assert_eq!(account.metered, Some(true));
 
-        // A readable auth file remains authoritative. The CLI fallback is only
-        // for a missing file, which is the keyring-backed credential shape.
         assert!(matches!(
             parse_codex_auth(br#"{ "OPENAI_API_KEY": null }"#),
             AccountProbe::LoggedOut
@@ -393,9 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_cli_login_status_for_keyring_credentials() {
-        // Strings mirror Codex `run_login_status` output verbatim (0.150.1);
-        // `AuthMode::AgentIdentity` prints "access token", not "agent identity".
+    fn parses_codex_0_150_1_login_status_for_keyring_credentials() {
         for (line, expected) in [
             ("Logged in using ChatGPT\n", Some(true)),
             (

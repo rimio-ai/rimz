@@ -1,8 +1,3 @@
-//! Stateful Codex spend parser.
-//!
-//! This module classifies JSONL lines, tracks cumulative totals and current model across resume
-//! cursors, and emits raw token events for pricing.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Read as _};
@@ -22,45 +17,22 @@ use super::super::rollout::{
     decode_line, first_model_hint, millis_to_rfc3339, normalize_timestamp,
 };
 
-/// A single Codex token-usage event, ready for pricing multiplication.
-///
-/// Produced by `parse_codex_session`. Cost computation requires a pricing
-/// table keyed on `model`.
 #[derive(Debug, Clone)]
 pub(super) struct CodexTokenEvent {
-    /// ISO-8601 / RFC-3339 timestamp string from the event.
     pub(super) timestamp: String,
-    /// Model name: the event's own hint, else the model tracked from earlier
-    /// entries and `turn_context`, else the `"gpt-5"` fallback.
     pub(super) model: String,
     pub(super) input_tokens: u64,
-    /// Cached (prompt-cache-hit) input tokens, capped to `input_tokens`.
     pub(super) cached_input_tokens: u64,
-    /// Prompt-cache-write input tokens, a subset of `input_tokens`.
     pub(super) cache_write_input_tokens: u64,
     pub(super) output_tokens: u64,
-    /// Reasoning tokens, already folded into `output_tokens` for pricing. Kept
-    /// here only to strengthen the cross-file dedup fingerprint so two distinct
-    /// same-second events with identical input/output but differing reasoning
-    /// stay separate.
     pub(super) reasoning_output_tokens: u64,
-    /// Total tokens as reported (or summed) for the event. Fingerprint-only, for
-    /// the same reason as `reasoning_output_tokens`.
     pub(super) total_tokens: u64,
     pub(super) tool_calls: BTreeMap<String, u32>,
     pub(super) timing: Option<ResponseTiming>,
-    /// The latest `thread_settings_applied` before this event asked for
-    /// priority serving; the event's basis supplies the Fast multiplier.
     pub(super) fast: bool,
-    /// Plan burn or list price, read from this event's own `rate_limits`.
     pub(super) rates: PricingRates,
 }
 
-/// Headless / exec Codex log entry.
-///
-/// These entries appear in non-interactive runs and have usage at the top level
-/// or nested under `data`, `result`, or `response`. Multiple field-name
-/// aliases exist across different executor versions.
 #[derive(Deserialize)]
 pub(super) struct CodexLogEntry<'a> {
     #[serde(borrow, default)]
@@ -101,7 +73,6 @@ pub(super) struct CodexLogEntry<'a> {
     metadata: Option<CodexModelMetadata<'a>>,
 }
 
-/// Nested fields shared by `data`, `result`, and `response` wrappers.
 #[derive(Default, Deserialize)]
 struct CodexResultFields<'a> {
     #[serde(borrow, default)]
@@ -124,23 +95,14 @@ struct CodexResultFields<'a> {
     metadata: Option<CodexModelMetadata<'a>>,
 }
 
-/// Which JSONL format a line belongs to.
 #[derive(Clone, Copy)]
 pub(super) enum CodexLineKind {
-    /// Rollout header: `"type":"session_meta"`, carrying the session `cwd`.
     SessionMeta,
-    /// Structured session log: context, thread settings, usage counts, and
-    /// response timing markers.
     Session,
-    /// Provider response item carrying input, model output, or a named tool call.
     ResponseItem,
-    /// Headless/exec log: flat `usage`, `input_tokens`, or `prompt_tokens` field.
     Headless,
 }
 
-/// Classify a Codex JSONL line for parsing.
-///
-/// Returns `None` for lines that contain no relevant token-usage information.
 pub(super) fn codex_line_kind(line: &[u8]) -> Option<CodexLineKind> {
     if bytes_contains(line, br#""type":"session_meta""#) {
         return Some(CodexLineKind::SessionMeta);
@@ -163,8 +125,6 @@ pub(super) fn codex_line_kind(line: &[u8]) -> Option<CodexLineKind> {
         return Some(CodexLineKind::Session);
     }
 
-    // Headless format: usage object or individual token-count fields with no
-    // event_msg wrapper.
     if !has_event_msg
         && (bytes_contains(line, br#""usage":"#)
             || bytes_contains(line, br#""input_tokens":"#)
@@ -176,30 +136,18 @@ pub(super) fn codex_line_kind(line: &[u8]) -> Option<CodexLineKind> {
     None
 }
 
-/// The cross-line parse state a resumed Codex parse restores, riding the
-/// spending cache as the cursor's opaque `state`. Without it, a `token_count`
-/// event carrying only the cumulative total would subtract against nothing
-/// and record the whole session as one inflated delta.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct CodexSpendState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) previous_totals: Option<CodexRawUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     current_model: Option<String>,
-    /// The service tier the latest `thread_settings_applied` carried is
-    /// priority serving; it holds across cursors until another one says not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fast: Option<bool>,
-    /// The session `cwd` from the rollout's `session_meta` header, captured
-    /// once and carried across resume cursors so every appended usage entry
-    /// keeps its workspace origin without re-reading the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cwd: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     excluded_helper: bool,
-    /// Forked and subagent rollouts can begin with a copied parent history.
-    /// Codex rewrites that replay into one timestamp second; suppress it while
-    /// preserving the cumulative baseline for the first new delta.
     #[serde(default)]
     replay_checked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,23 +170,6 @@ enum ResponseBoundary {
     InFlight(Option<u64>),
 }
 
-/// Parse a Codex session JSONL file into `CodexTokenEvent` values from
-/// `from_offset`, folding into (and advancing) `state`.
-///
-/// Handles both the **session format** (`event_msg` + `token_count` payload,
-/// `turn_context` for model tracking) and the **headless format** (flat usage
-/// fields).
-///
-/// ### Cumulative totals
-/// Session format `token_count` payloads often carry both `last_token_usage`
-/// (the delta) and `total_token_usage` (cumulative). When only the cumulative
-/// value is present, the delta is computed by subtracting the previous
-/// cumulative total — the same strategy as ccusage's `subtract_codex_raw_usage`.
-///
-/// ### Model resolution
-/// Checked in order: `payload.model` → `payload.model_name` →
-/// `payload.metadata.model` → `info.model` → `info.model_name` →
-/// `info.metadata.model` → remembered `current_model` → fallback `"gpt-5"`.
 pub(super) fn parse_codex_session(
     path: &Path,
     from_offset: u64,
@@ -255,7 +186,6 @@ pub(super) fn parse_codex_session(
         state.replay_checked = true;
     }
 
-    // Rollouts start with metadata; resumed cursors already carry its verdict.
     let mut session_meta_seen = from_offset != 0;
     for line in content.split(|&b| b == b'\n') {
         if state.excluded_helper {
@@ -331,8 +261,6 @@ pub(super) fn parse_codex_session(
     Ok((out, next_offset))
 }
 
-/// The shared timestamp second of a copied parent history at the head of a
-/// forked or subagent rollout, when the file has one to skip.
 fn probe_replay(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut prefix = [0_u8; 16 * 1024];
@@ -505,8 +433,6 @@ fn visit_headless_entry(
     push_usage(raw, ts, headless_model(entry), None, None, state, out);
 }
 
-/// Emit one non-zero usage entry under the event's model: its own hint, else
-/// the file's remembered model, else `"gpt-5"`, which is remembered in turn.
 fn push_usage(
     raw: CodexRawUsage,
     timestamp: String,
@@ -580,7 +506,6 @@ fn is_zero_usage(u: &CodexRawUsage) -> bool {
         && u.reasoning_output_tokens == 0
 }
 
-/// Compute the delta between a cumulative total and the previous cumulative total.
 pub(super) fn subtract_raw_usage(
     current: &CodexRawUsage,
     previous: Option<&CodexRawUsage>,
