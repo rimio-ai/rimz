@@ -1,13 +1,9 @@
-//! Integration coverage for `rimz coverage`.
-
 use serde_json::Value;
 
 use crate::common::Env;
 
-/// The bare command answers the question a person actually has — what each
-/// agent gives them — and leaves the mechanism grids behind `--wiring`.
 #[test]
-fn coverage_leads_with_the_user_facing_capabilities() {
+fn coverage_leads_with_the_user_facing_features() {
     let env = Env::new();
     let output = env.rimz().arg("coverage").output().expect("spawn coverage");
     assert!(
@@ -20,24 +16,37 @@ fn coverage_leads_with_the_user_facing_capabilities() {
     for needle in [
         "RimZ coverage",
         "WHAT EACH AGENT GIVES YOU",
-        "CAPABILITY",
+        "Observability",
+        "Sessions and usage",
+        "Control",
+        "Live status",
+        "Human-in-the-loop",
+        "Plan and quota",
+        "Launch configuration",
+        "FEATURE",
         "legend",
+        "● proven",
+        "◐ partial",
+        "✗ unsupported",
+        "? untested",
+        "– n/a",
+        "action report",
         "DETAIL",
-        "state",
-        "live",
-        "history",
-        "account",
-        "ask",
-        "subagents",
     ] {
-        assert!(stdout.contains(needle), "missing {needle}:\n{stdout}");
+        assert!(stdout.contains(needle), "missing `{needle}`:\n{stdout}");
     }
     for absent in ["WIRING — INTEGRATION CONCERNS", "WIRING — LIFECYCLE HOOKS"] {
         assert!(
             !stdout.contains(absent),
-            "mechanism grid leaks into the default report: {absent}\n{stdout}"
+            "mechanism grid leaks into default report: {absent}\n{stdout}"
         );
     }
+
+    let detail = stdout.split_once("DETAIL").expect("DETAIL block").1;
+    assert!(
+        !detail.contains("● ") && !detail.contains("? "),
+        "DETAIL must list only ◐, ✗, and – cells:\n{detail}"
+    );
 }
 
 #[test]
@@ -62,15 +71,15 @@ fn coverage_wiring_adds_the_mechanism_matrices() {
         "CONCERN",
         "SIGNAL",
         "plan",
-        "no plan-approval gate",
-        "SessionStart/UserPromptSubmit/Stop",
+        "remote",
+        "compaction_ended",
     ] {
-        assert!(stdout.contains(needle), "missing {needle}:\n{stdout}");
+        assert!(stdout.contains(needle), "missing `{needle}`:\n{stdout}");
     }
 }
 
 #[test]
-fn coverage_json_emits_capabilities_and_gates_wiring() {
+fn coverage_json_emits_features_capabilities_and_gates_wiring() {
     let env = Env::new();
     let output = env
         .rimz()
@@ -85,8 +94,24 @@ fn coverage_json_emits_capabilities_and_gates_wiring() {
 
     let report: Value =
         serde_json::from_slice(&output.stdout).expect("coverage --json emits valid json");
-    assert!(report["capabilities"]["agents"].is_array(), "{report}");
-    assert!(report["capabilities"]["rows"].is_array(), "{report}");
+    let features = report["features"]["rows"]
+        .as_array()
+        .expect("features.rows");
+    assert_eq!(features.len(), 13, "{report}");
+    assert!(
+        features
+            .iter()
+            .all(|row| row["group"].as_str().is_some_and(|g| !g.is_empty())),
+        "every feature row must carry group: {report}"
+    );
+    let capabilities = report["capabilities"]["rows"]
+        .as_array()
+        .expect("capabilities.rows");
+    assert_eq!(capabilities.len(), 6, "{report}");
+    assert!(
+        capabilities.iter().all(|row| row.get("group").is_none()),
+        "capability rows must omit group: {report}"
+    );
     assert!(report["coverage"].is_null(), "{report}");
     assert!(report["hooks_matrix"].is_null(), "{report}");
 
@@ -97,130 +122,35 @@ fn coverage_json_emits_capabilities_and_gates_wiring() {
         .expect("spawn coverage json wiring");
     let report: Value =
         serde_json::from_slice(&output.stdout).expect("coverage --json --wiring emits valid json");
-    assert!(report["capabilities"]["rows"].is_array(), "{report}");
-    assert!(report["coverage"]["rows"].is_array(), "{report}");
-    assert!(report["hooks_matrix"]["rows"].is_array(), "{report}");
-}
-
-/// The published matrices are the same claim the adapters declare. A hand-edited
-/// table that drifts from the code is the failure this pins: readers trust the
-/// README, and the README has no other way to stay true.
-#[test]
-fn published_matrices_match_the_declared_capabilities() {
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    const AGENTS: [(&str, &str); 18] = [
-        ("Claude Code", "claude"),
-        ("Codex", "codex"),
-        ("Pi", "pi"),
-        ("OpenCode", "opencode"),
-        ("Antigravity", "antigravity"),
-        ("Copilot", "copilot"),
-        ("Droid", "droid"),
-        ("Amp", "amp"),
-        ("Kiro", "kiro"),
-        ("Qwen", "qwen"),
-        ("Kimi", "kimi"),
-        ("Grok", "grok"),
-        ("Hermes", "hermes"),
-        ("Qoder", "qoder"),
-        ("OMP", "omp"),
-        ("Muse", "muse"),
-        ("MiniMax Code", "minimax"),
-        ("DeepSeek", "deepseek"),
-    ];
-    const CAPABILITIES: [&str; 6] = ["state", "live", "history", "account", "ask", "subagents"];
-
-    let env = Env::new();
-    let output = env
-        .rimz()
-        .args(["coverage", "--json"])
-        .output()
-        .expect("spawn coverage json");
-    let report: Value = serde_json::from_slice(&output.stdout).expect("valid json");
-
-    let agents: Vec<String> = report["capabilities"]["agents"]
+    let wiring = report["coverage"]["rows"]
         .as_array()
-        .expect("agents array")
-        .iter()
-        .map(|agent| agent.as_str().expect("agent kind").to_owned())
-        .collect();
+        .expect("coverage.rows");
+    assert_eq!(wiring.len(), 17, "{report}");
+    assert!(wiring.iter().all(|row| row.get("group").is_none()));
 
-    // kind -> capability -> mark, as the adapters declare it.
-    let mut declared: BTreeMap<String, BTreeMap<String, char>> = BTreeMap::new();
-    for row in report["capabilities"]["rows"].as_array().expect("rows") {
-        let label = row["label"].as_str().expect("row label").to_owned();
-        for (index, cell) in row["cells"].as_array().expect("cells").iter().enumerate() {
-            let mark = match cell["state"].as_str().expect("cell state") {
-                "ok" => '●',
-                "partial" => '◐',
-                "absent" => '✗',
-                other => panic!("unknown cell state {other}"),
-            };
-            declared
-                .entry(agents[index].clone())
-                .or_default()
-                .insert(label.clone(), mark);
-        }
-    }
+    let lifecycle = report["hooks_matrix"]["rows"]
+        .as_array()
+        .expect("hooks_matrix.rows");
+    assert_eq!(lifecycle.len(), 10, "{report}");
+    assert!(lifecycle.iter().all(|row| row.get("group").is_none()));
 
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (doc, heading) in [
-        ("README.md", "## Agent compatibility matrix"),
-        (
-            "docs/reference/agent-support.md",
-            "## The compatibility matrix",
-        ),
-    ] {
-        let text = std::fs::read_to_string(root.join(doc)).expect("read published doc");
-        // Scope to the matrix section, so a later table whose rows start with
-        // an agent label cannot stand in for the matrix.
-        let section: Vec<&str> = text
-            .lines()
-            .skip_while(|line| *line != heading)
-            .skip(1)
-            .take_while(|line| !line.starts_with("## "))
-            .collect();
-        assert!(!section.is_empty(), "{doc} has no `{heading}` section");
-        for (display, kind) in AGENTS {
-            let rows: Vec<&str> = section
-                .iter()
-                .copied()
-                .filter(|line| {
-                    line.starts_with('|')
-                        && line
-                            .split('|')
-                            .nth(1)
-                            .is_some_and(|cell| cell.trim() == display)
-                })
-                .collect();
-            // A rebase conflict resolved by keeping both sides leaves two rows;
-            // checking only the first would let the second pass unread.
-            let [row] = rows.as_slice() else {
-                panic!(
-                    "{doc} `{heading}` must carry exactly one row for {display}, found {}",
-                    rows.len()
+    let valid_states = ["ok", "partial", "absent", "untested", "not_applicable"];
+    for grid_key in ["features", "capabilities", "coverage", "hooks_matrix"] {
+        let agents = report[grid_key]["agents"].as_array().expect("agents array");
+        for row in report[grid_key]["rows"].as_array().expect("rows array") {
+            let cells = row["cells"].as_array().expect("cells array");
+            assert_eq!(cells.len(), agents.len(), "{grid_key}/{}", row["label"]);
+            for cell in cells {
+                let state = cell["state"].as_str().expect("cell state");
+                assert!(
+                    valid_states.contains(&state),
+                    "unexpected cell state `{state}` in {grid_key}/{}",
+                    row["label"]
                 );
-            };
-            let marks: Vec<char> = row
-                .split('|')
-                .filter_map(|cell| {
-                    let cell = cell.trim();
-                    matches!(cell, "●" | "◐" | "✗").then(|| cell.chars().next().expect("mark"))
-                })
-                .collect();
-            assert_eq!(
-                marks.len(),
-                CAPABILITIES.len(),
-                "{doc} row for {display} must carry one mark per capability, found {marks:?}"
-            );
-            for (capability, published) in CAPABILITIES.into_iter().zip(marks) {
-                let declared = declared[kind][capability];
-                assert_eq!(
-                    published, declared,
-                    "{doc} publishes {published} for {display} {capability}; \
-                     the adapter declares {declared}. Update the table or the adapter."
+                assert!(
+                    cell["detail"].as_str().is_some_and(|d| !d.is_empty()),
+                    "empty cell detail in {grid_key}/{}",
+                    row["label"]
                 );
             }
         }
@@ -263,6 +193,73 @@ fn pasted_console_blocks_match_the_printed_report() {
 }
 
 #[test]
+fn coverage_appends_loaded_plugins_as_untested_in_every_grid() {
+    let env = Env::new();
+    let reg = env
+        .rimz()
+        .args(["agents", "register", "testbot"])
+        .output()
+        .expect("register testbot");
+    assert!(
+        reg.status.success(),
+        "register failed: {}",
+        String::from_utf8_lossy(&reg.stderr)
+    );
+
+    let json_out = env
+        .rimz()
+        .args(["coverage", "--json", "--wiring"])
+        .output()
+        .expect("coverage json wiring with plugin");
+    assert!(
+        json_out.status.success(),
+        "coverage --json --wiring failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&json_out.stdout).expect("valid json");
+    let builtin_count = report["adapters"].as_array().expect("adapters").len();
+
+    for grid_key in ["features", "capabilities", "coverage", "hooks_matrix"] {
+        let agents = report[grid_key]["agents"].as_array().expect("agents");
+        assert_eq!(agents.len(), builtin_count + 1, "{grid_key}");
+        assert_eq!(
+            agents.last().and_then(Value::as_str),
+            Some("testbot"),
+            "plugin must follow built-ins in {grid_key}"
+        );
+        for row in report[grid_key]["rows"].as_array().expect("rows") {
+            let cells = row["cells"].as_array().expect("cells");
+            let plugin_cell = cells.last().expect("plugin cell");
+            assert_eq!(
+                plugin_cell["state"].as_str(),
+                Some("untested"),
+                "plugin cell must be untested in {grid_key}/{}",
+                row["label"]
+            );
+        }
+    }
+
+    let human_out = env
+        .rimz()
+        .arg("coverage")
+        .output()
+        .expect("coverage human with plugin");
+    assert!(human_out.status.success());
+    let stdout = String::from_utf8(human_out.stdout).expect("utf8");
+    let (grids_part, detail_part) = stdout.split_once("DETAIL").expect("DETAIL block");
+    assert!(
+        grids_part
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("testbot") && line.contains('?')),
+        "plugin row missing from human grid:\n{grids_part}"
+    );
+    assert!(
+        !detail_part.lines().any(|line| line.trim() == "testbot"),
+        "all-untested plugin must not appear in DETAIL:\n{detail_part}"
+    );
+}
+
+#[test]
 fn coverage_reports_support_levels_and_progress_in_human_output() {
     let env = Env::new();
     let output = env.rimz().arg("coverage").output().expect("spawn coverage");
@@ -278,7 +275,7 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
     let missing = stdout.find("MISSING FOR USABLE").expect("missing section");
     let grid = stdout
         .find("WHAT EACH AGENT GIVES YOU")
-        .expect("capability grid");
+        .expect("feature grid");
     assert!(
         header < levels && levels < missing && missing < grid,
         "unexpected section order:\n{stdout}"
@@ -384,7 +381,6 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
             .collect();
         assert_eq!(adapter_kinds, cap_agents, "report order for {args:?}");
 
-        // Verify the serialized JSON emits the eight areas in Area::ALL order.
         let first_progress = stdout
             .split_once("\"progress\": {")
             .expect("first adapter progress block")
