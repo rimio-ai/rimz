@@ -62,9 +62,10 @@ mod wire;
 use super::CodexAdapter;
 use crate::agents::capabilities::LaunchCapability;
 use transport::WsTransport;
+pub(in crate::agents) use transport::installed_codex_bin;
 pub(super) use transport::{
     AppServerErr, FramedTransport, JsonRpcTransport, MAX_FRAME_BYTES, ServedBy, codex_bin,
-    initialize, installed_codex_bin, write_frame,
+    initialize, write_frame,
 };
 use wire::{
     MatchedModel, ModelListResponse, RateLimitsResponse, ThreadListResponse, ThreadReadResponse,

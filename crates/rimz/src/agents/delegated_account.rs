@@ -141,7 +141,7 @@ pub(super) enum Error {
     Codex {
         adapter: &'static str,
         #[source]
-        source: super::adapters::codex::oauth_usage::CodexOauthUsageErr,
+        source: super::adapters::codex::CodexOauthUsageErr,
     },
     #[error("{adapter}: {source}")]
     Go {
@@ -271,7 +271,7 @@ pub(super) fn probe_account_usage(
                     source,
                 })
         }
-        Some(QuotaSurface::Codex) => super::adapters::codex::oauth_usage::fetch_usage_with_token(
+        Some(QuotaSurface::Codex) => super::adapters::codex::fetch_usage_with_token(
             &selected.access_token,
             selected.account_id.as_deref(),
         )

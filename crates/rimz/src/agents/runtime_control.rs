@@ -100,7 +100,7 @@ pub(crate) fn max_realtime_account_usage_duration() -> std::time::Duration {
 }
 
 pub(crate) fn installed_broker_bin() -> Option<PathBuf> {
-    super::adapters::codex::broker::installed_bin()
+    super::adapters::codex::installed_codex_bin()
 }
 
 pub fn serve_broker(
@@ -112,12 +112,5 @@ pub fn serve_broker(
     + 'static,
     should_stop: impl FnMut() -> bool,
 ) -> std::io::Result<()> {
-    super::adapters::codex::broker::serve(
-        super::adapters::codex::broker::BrokerInfo {
-            session: session_name,
-            socket_path,
-        },
-        resolve_login,
-        should_stop,
-    )
+    super::adapters::codex::serve_broker(session_name, socket_path, resolve_login, should_stop)
 }
