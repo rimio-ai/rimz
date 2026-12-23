@@ -370,12 +370,12 @@ fn prepare_child_resume(
         {
             interaction.notice(Notice::Trust(&notice))?;
         }
-        match crate::agents::preflight_launch_dir(
+        match super::trust::preflight_supervised_dir(
             adapter,
+            &provider_login,
+            &provider_login.env(ambient),
             &cwd,
             repo_root.as_deref(),
-            &provider_login.env(ambient),
-            crate::agents::LaunchDirMode::Supervised,
         ) {
             Ok(()) => {}
             Err(error @ crate::agents::LaunchDirRefusal::Home { .. }) => bail!(
