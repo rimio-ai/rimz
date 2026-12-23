@@ -201,7 +201,7 @@ fn managed_install_is_two_files_without_markers_and_restores_user_settings() {
     let env = BTreeMap::from([("XDG_CONFIG_HOME".into(), dir.path().display().to_string())]);
     let integration = adapter.managed_integration().expect("managed install");
     let home = dir.path().join("muse");
-    let version = Some(crate::agents::version::CliVersion::new(1, 4, 9));
+    let version = Some("1.4.9");
     let preview = super::install::preview_at(&home, version).unwrap();
     assert_eq!(preview.files.len(), 2);
     assert!(!home.exists(), "preview must not write");
@@ -294,7 +294,7 @@ fn install_refuses_invalid_schema_foreign_owner_and_old_or_unknown_version() {
     muse();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let version = Some(crate::agents::version::CliVersion::new(1, 4, 9));
+    let version = Some("1.4.9");
     for settings in [
         json!({}),
         json!({"schema_version": 2}),
@@ -316,12 +316,18 @@ fn install_refuses_invalid_schema_foreign_owner_and_old_or_unknown_version() {
         assert!(!home.join("rimz-hooks.json").exists());
     }
     std::fs::remove_file(home.join("settings.json")).unwrap();
-    for version in [None, Some(crate::agents::version::CliVersion::new(1, 4, 8))] {
+    for (version, expected_found) in [
+        (None, "found unavailable or unparseable"),
+        (Some("1.4.8"), "found 1.4.8"),
+        (Some("dev-build"), "found dev-build"),
+    ] {
         let error = super::install::install_at(home, version)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("1.4.9") && error.contains("update Muse"),
+            error.contains("1.4.9")
+                && error.contains("update Muse")
+                && error.contains(expected_found),
             "{error}"
         );
         assert!(!home.join("settings.json").exists());
@@ -335,7 +341,7 @@ fn uninstall_removes_a_symlinked_hooks_files_target_and_keeps_the_link() {
     let home = dir.path();
     let (link, target) = (home.join("rimz-hooks.json"), home.join("shared.json"));
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let version = Some(crate::agents::version::CliVersion::new(1, 4, 9));
+    let version = Some("1.4.9");
     super::install::install_at(home, version).unwrap();
     assert!(target.is_file());
     assert!(super::install::uninstall_at(home).unwrap().files[0].existed);
@@ -367,11 +373,7 @@ fn default_config_home_install_survives_runtime_domain_xdg_pinning() {
     let dir = tempfile::tempdir().unwrap();
     let mut env = BTreeMap::from([("HOME".into(), dir.path().display().to_string())]);
     let home = adapter.config_home(&env).unwrap();
-    super::install::install_at(
-        &home,
-        Some(crate::agents::version::CliVersion::new(1, 4, 9)),
-    )
-    .unwrap();
+    super::install::install_at(&home, Some("1.4.9")).unwrap();
     // runtime_domain_env pins the default config root even when it was unset
     // at install time, as a tmux server's environment does for later panes.
     env.insert(
