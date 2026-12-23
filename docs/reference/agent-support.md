@@ -245,7 +245,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Hermes Agent 0.22.2 or later is required. RimZ merges its shell hooks into the top-level `hooks` key of `$HERMES_HOME/config.yaml` and launches the classic UI (`hermes chat --cli`). A `hermes --tui` session is not covered.
 - Hermes asks once per hook at the first interactive launch (`Allow this hook to run? [y/N]`). Answer `y` to each RimZ hook. Until you do, `rimz doctor` lists the unconsented events, and supervised runs, loops, and message replies refuse.
 - `hermes hooks doctor` reports `script missing or not executable` for `rimz hooks feed --source hermes`, as for any hook named by a bare command. Hermes still finds `rimz` on `PATH` when the hook runs.
-- Approvals, `sudo` prompts, and clarify questions raise Waiting. Answer them in Hermes's pane. Memory-write approvals and the secret, vault, and confirmation panels raise nothing.
+- Approvals, `sudo` prompts, and clarify questions raise Waiting. Answer them in Hermes's pane. Memory-write approvals raise nothing, and the secret, vault, and confirmation panels are unchecked.
 - Hermes has no enforced plan-approval gate (`/plan` is a prompt convention with no approval hook, and `hermes-plan` launches plain Hermes).
 - The card shows the model and the context fill of the latest model request. Cost, history, account, background-task parking, and launch reminders are unsupported.
 - Named logins are refused: a separate `HERMES_HOME` does not isolate Hermes credentials.
@@ -660,8 +660,6 @@ The lifecycle grid tracks ten lifecycle signals folded into each agent's state. 
 | `compacting` | Context compaction began. |
 | `compaction_ended` | Context compaction finished. |
 | `ended` | The session exited cleanly and cleared its card. |
-
-`lost` sits outside the grid: it means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
 
 Where `ended` is derived from pane liveness (Codex, Antigravity, Amp), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
 
