@@ -17,7 +17,7 @@ use crate::agents::capabilities::LaunchCapability;
 use crate::agents::local_session_cache::ValueRefreshKind;
 use crate::agents::local_session_cache::{
     IncrementalCatalog, ProviderPathStamp, StableValueCache, StampedPaths, ValueRefresh,
-    entry_file_type, full_scan_due, metadata, normalized_workspace_inputs, read_dir,
+    entry_file_type, full_scan_due, normalized_workspace_inputs, read_dir,
 };
 use crate::agents::session::{NamedSession, PaneSessionDemand};
 use crate::agents::{LocalSessionObservation, LocalSessionProjection};
@@ -107,7 +107,6 @@ thread_local! {
 
 #[derive(Default)]
 struct CodexPaneDiscovery {
-    home: Option<PathBuf>,
     catalog: IncrementalCatalog<(Date, Timestamp), RolloutCandidate>,
     // Learned heads survive demand changes until a fresh listing removes them.
     headers: StableValueCache<RolloutCandidate, Option<CodexRolloutHeader>>,
@@ -134,38 +133,27 @@ pub(super) fn discover_panes(
     let Some(home) = super::CodexAdapter.config_home(login_env) else {
         return Vec::new();
     };
-    let workspaces = demand
-        .iter()
-        .map(|demand| demand.workspace.as_path())
-        .collect::<Vec<_>>();
-    let key = DiscoveryKey {
-        home: home.clone(),
-        workspaces: normalized_workspace_inputs(&workspaces),
-        today: now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
-    };
+    let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
     let tick = Instant::now();
     PANE_DISCOVERY.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|_, (last_used, _)| !full_scan_due(Some(*last_used), tick));
         let (last_used, snapshot) = cache
-            .entry(home)
+            .entry(home.clone())
             .or_insert_with(|| (tick, CodexPaneDiscovery::default()));
         *last_used = tick;
-        snapshot.refresh(key, demand, tick)
+        snapshot.refresh(&home, today, demand, tick)
     })
 }
 
 impl CodexPaneDiscovery {
     fn refresh(
         &mut self,
-        key: DiscoveryKey,
+        home: &Path,
+        today: Date,
         demand: &[PaneSessionDemand],
         now: Instant,
     ) -> Vec<LocalSessionObservation> {
-        if self.home.as_ref() != Some(&key.home) {
-            *self = Self::default();
-            self.home = Some(key.home.clone());
-        }
         let mut checked = HashMap::new();
         let mut observations = Vec::new();
         let mut names: HashMap<PathBuf, HashSet<AgentSessionId>> = HashMap::new();
@@ -178,7 +166,7 @@ impl CodexPaneDiscovery {
             {
                 workspace_names.insert(session.id.clone());
                 if let Some(found) =
-                    self.named_session(&key.home, session, &demand.workspace, now, &mut checked)
+                    self.named_session(home, session, &demand.workspace, now, &mut checked)
                 {
                     observations.push(found);
                 }
@@ -198,8 +186,8 @@ impl CodexPaneDiscovery {
             .collect::<Vec<_>>();
         let mut unread = Vec::new();
         if let Some(since) = windows.iter().map(|(_, since)| *since).min() {
-            self.catalog.refresh((key.today, since), now, |topology| {
-                enumerate_window_rollouts(&key.home, since, key.today, topology, &mut self.headers)
+            self.catalog.refresh((today, since), now, |topology| {
+                enumerate_window_rollouts(home, since, today, topology, &mut self.headers)
             });
             // Header creation is immutable. History needs no per-pass metadata;
             // unfinished headers, all dated inside the window's folders, remain
@@ -270,9 +258,10 @@ impl CodexPaneDiscovery {
                             .is_some_and(|since| row.created_at >= since)
                 })
         });
+        let sessions = home.join("sessions");
         observations.sort_by(|left, right| {
-            let left_active = left.transcript_path.starts_with(key.home.join("sessions"));
-            let right_active = right.transcript_path.starts_with(key.home.join("sessions"));
+            let left_active = left.transcript_path.starts_with(&sessions);
+            let right_active = right.transcript_path.starts_with(&sessions);
             right_active
                 .cmp(&left_active)
                 .then_with(|| right.last_activity.cmp(&left.last_activity))
@@ -532,27 +521,17 @@ pub(super) fn discover(
     let Some(home) = super::CodexAdapter.config_home(login_env) else {
         return Vec::new();
     };
-    let today = Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-        .date();
-    discover_cached(&home, workspaces, today, Instant::now())
-}
-
-fn discover_cached(
-    home: &Path,
-    workspaces: &[&Path],
-    today: Date,
-    now: Instant,
-) -> Vec<LocalSessionObservation> {
     let key = DiscoveryKey {
-        home: home.to_path_buf(),
+        home,
         workspaces: normalized_workspace_inputs(workspaces),
-        today,
+        today: Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date(),
     };
     if key.workspaces.is_empty() {
         return Vec::new();
     }
-    DISCOVERY.with(|snapshot| snapshot.borrow_mut().refresh(key, now))
+    DISCOVERY.with(|snapshot| snapshot.borrow_mut().refresh(key, Instant::now()))
 }
 
 impl CodexDiscoverySnapshot {
@@ -687,14 +666,9 @@ fn enumerate_rollouts(key: &DiscoveryKey, topology: &mut StampedPaths) -> Vec<Ro
     let cutoff = *dates.last().unwrap_or(&key.today);
     let day_paths = dates
         .into_iter()
-        .map(|date| {
-            sessions
-                .join(format!("{:04}", date.year()))
-                .join(format!("{:02}", date.month()))
-                .join(format!("{:02}", date.day()))
-        })
+        .map(|date| date_directory(&key.home, date))
         .collect::<Vec<_>>();
-    topology.record_exact_many([sessions.clone(), archive.clone()]);
+    topology.record_exact_many([sessions, archive.clone()]);
     topology.record_exact_many(day_paths.iter().cloned());
 
     let mut catalog = Vec::new();
@@ -783,7 +757,6 @@ fn observation_from_header(
     let session_id = rollout_session_id(&path, &header)?;
     let created_at = header.timestamp?;
     let last_activity = timestamp_from_stamp(&stamp)
-        .or_else(|| file_mtime(&path))
         .unwrap_or(created_at)
         .max(created_at);
     Some(LocalSessionObservation {
@@ -970,20 +943,6 @@ fn sorted_subdirs_desc(path: &Path) -> Vec<PathBuf> {
     entries.sort();
     entries.reverse();
     entries
-}
-
-fn file_mtime(path: &Path) -> Option<Timestamp> {
-    let since_epoch = metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    Timestamp::new(
-        i64::try_from(since_epoch.as_secs()).ok()?,
-        since_epoch.subsec_nanos() as i32,
-    )
-    .ok()
 }
 
 #[cfg(test)]

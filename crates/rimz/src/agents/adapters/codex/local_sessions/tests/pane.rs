@@ -35,14 +35,10 @@ fn demand(
     }
 }
 
-fn key(home: &Path) -> DiscoveryKey {
-    DiscoveryKey {
-        home: home.to_path_buf(),
-        workspaces: vec![PathBuf::from("/workspace/project")],
-        today: Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .date(),
-    }
+fn today() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
 }
 
 fn at() -> Timestamp {
@@ -58,7 +54,7 @@ fn session(home: &Path, id: &str, days: usize, created: Timestamp) -> PathBuf {
         &created.to_string(),
         created.as_second() as u64,
     );
-    let mut date = key(home).today;
+    let mut date = today();
     for _ in 0..days {
         date = date.yesterday().unwrap();
     }
@@ -81,13 +77,13 @@ fn pane_named_paths_match_full_scan_across_revisions_and_archive_moves() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let created = at();
-    let key = key(home);
-    let workspace = key.workspaces[0].clone();
+    let today = today();
+    let workspace = PathBuf::from("/workspace/project");
     session(home, OWNER, 2, created);
     let initial = session(home, OWNER, 1, created);
     let revision = initial.with_file_name(format!(
         "rollout-{}T12-00-00-{OWNER}_66666666-6666-4666-8666-666666666666.jsonl",
-        key.today.yesterday().unwrap()
+        today.yesterday().unwrap()
     ));
     fs::rename(initial, &revision).unwrap();
     let moving = session(home, RECENT, 0, created);
@@ -100,7 +96,7 @@ fn pane_named_paths_match_full_scan_across_revisions_and_archive_moves() {
         created.as_second() as u64,
     );
     fs::copy(&revision, archive.join(revision.file_name().unwrap())).unwrap();
-    let tomorrow = key.today.tomorrow().unwrap();
+    let tomorrow = today.tomorrow().unwrap();
     let next_dir = home.join("sessions").join(format!(
         "{:04}/{:02}/{:02}",
         tomorrow.year(),
@@ -140,14 +136,14 @@ fn pane_named_paths_match_full_scan_across_revisions_and_archive_moves() {
     let now = Instant::now();
     let mut cache = CodexPaneDiscovery::default();
     assert_eq!(
-        paths(cache.refresh(key.clone(), std::slice::from_ref(&request), now)),
+        paths(cache.refresh(home, today, std::slice::from_ref(&request), now)),
         full
     );
 
     let written = session(home, OWNER, 0, created);
     let revision = written.with_file_name(format!(
         "rollout-{}T12-00-00-{OWNER}_77777777-7777-4777-8777-777777777777.jsonl",
-        key.today
+        today
     ));
     fs::rename(written, &revision).unwrap();
     let archived = archive.join(moving.file_name().unwrap());
@@ -158,7 +154,7 @@ fn pane_named_paths_match_full_scan_across_revisions_and_archive_moves() {
     assert_eq!(full[&(workspace.clone(), OWNER.into())], revision);
     assert_eq!(full[&(workspace, RECENT.into())], archived);
     assert_eq!(
-        paths(cache.refresh(key, &[request], now + Duration::from_secs(31))),
+        paths(cache.refresh(home, today, &[request], now + Duration::from_secs(31))),
         full
     );
 }
@@ -194,11 +190,11 @@ fn pane_warm_work_is_independent_of_history_for_settled_and_open_windows() {
                 });
             }
             let mut cache = CodexPaneDiscovery::default();
-            let key = key(temp.path());
+            let today = today();
             let now = Instant::now();
-            cache.refresh(key.clone(), std::slice::from_ref(&demand), now);
+            cache.refresh(temp.path(), today, std::slice::from_ref(&demand), now);
             let before = testkit::read_counts();
-            let found = cache.refresh(key, &[demand], now);
+            let found = cache.refresh(temp.path(), today, &[demand], now);
             let after = testkit::read_counts();
             actual.push((
                 history,
@@ -241,15 +237,18 @@ fn pane_window_reopen_keeps_learned_history_until_a_listing_removes_it() {
         );
     }
     let owner = session(temp.path(), OWNER, 0, created);
-    let key = key(temp.path());
+    let today = today();
     let now = Instant::now();
     let mut cache = CodexPaneDiscovery::default();
     let open = demand(&[], &[], Some(created));
-    assert_eq!(ids(&cache.refresh(key.clone(), &[open], now)), [OWNER]);
+    assert_eq!(
+        ids(&cache.refresh(temp.path(), today, &[open], now)),
+        [OWNER]
+    );
     let settled = demand(&[(OWNER, Some(owner.clone()))], &[], Some(created));
     for _ in 0..2 {
         assert_eq!(
-            ids(&cache.refresh(key.clone(), std::slice::from_ref(&settled), now)),
+            ids(&cache.refresh(temp.path(), today, std::slice::from_ref(&settled), now)),
             [OWNER]
         );
     }
@@ -258,7 +257,7 @@ fn pane_window_reopen_keeps_learned_history_until_a_listing_removes_it() {
     let reopen = demand(&[], &[], Some(next));
     let before = testkit::read_counts();
     assert_eq!(
-        ids(&cache.refresh(key.clone(), std::slice::from_ref(&reopen), now)),
+        ids(&cache.refresh(temp.path(), today, std::slice::from_ref(&reopen), now)),
         [RECENT]
     );
     let after = testkit::read_counts();
@@ -269,10 +268,13 @@ fn pane_window_reopen_keeps_learned_history_until_a_listing_removes_it() {
     );
 
     fs::remove_file(owner).unwrap();
-    cache.refresh(key.clone(), std::slice::from_ref(&reopen), now);
+    cache.refresh(temp.path(), today, std::slice::from_ref(&reopen), now);
     session(temp.path(), OWNER, 0, next);
     let before = testkit::read_counts();
-    assert_eq!(ids(&cache.refresh(key, &[reopen], now)), [OWNER, RECENT]);
+    assert_eq!(
+        ids(&cache.refresh(temp.path(), today, &[reopen], now)),
+        [OWNER, RECENT]
+    );
     assert_eq!(testkit::read_counts().2 - before.2, 1);
 }
 
@@ -341,16 +343,17 @@ fn pane_window_rebinds_cold_and_sees_new_and_completed_files_on_next_pass() {
     );
     session(temp.path(), RECENT, 0, created);
     let demand = demand(&[], &[], Some(created));
-    let key = key(temp.path());
+    let today = today();
     let now = Instant::now();
     let mut cache = CodexPaneDiscovery::default();
     assert_eq!(
-        ids(&cache.refresh(key.clone(), std::slice::from_ref(&demand), now)),
+        ids(&cache.refresh(temp.path(), today, std::slice::from_ref(&demand), now)),
         [RECENT]
     );
     assert_eq!(
         ids(&CodexPaneDiscovery::default().refresh(
-            key.clone(),
+            temp.path(),
+            today,
             std::slice::from_ref(&demand),
             now
         )),
@@ -359,12 +362,12 @@ fn pane_window_rebinds_cold_and_sees_new_and_completed_files_on_next_pass() {
     let pending = session(temp.path(), NEXT, 0, created);
     fs::write(&pending, "").unwrap();
     assert_eq!(
-        ids(&cache.refresh(key.clone(), std::slice::from_ref(&demand), now)),
+        ids(&cache.refresh(temp.path(), today, std::slice::from_ref(&demand), now)),
         [RECENT]
     );
     session(temp.path(), NEXT, 0, created);
     assert_eq!(
-        ids(&cache.refresh(key.clone(), std::slice::from_ref(&demand), now)),
+        ids(&cache.refresh(temp.path(), today, std::slice::from_ref(&demand), now)),
         [RECENT, NEXT]
     );
     let changed = created.as_second() as u64 + 60;
@@ -374,7 +377,7 @@ fn pane_window_rebinds_cold_and_sees_new_and_completed_files_on_next_pass() {
         .unwrap()
         .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(changed)))
         .unwrap();
-    let found = cache.refresh(key, &[demand], now);
+    let found = cache.refresh(temp.path(), today, &[demand], now);
     assert_eq!(
         found
             .iter()
@@ -407,7 +410,7 @@ fn pane_old_named_rollouts_use_hints_or_the_bounded_resume_resolver() {
             demand(&[], &[OWNER], None)
         };
         let found =
-            CodexPaneDiscovery::default().refresh(key(temp.path()), &[demand], Instant::now());
+            CodexPaneDiscovery::default().refresh(temp.path(), today(), &[demand], Instant::now());
         actual.push((
             ids(&found),
             found.first().map(|row| row.transcript_path.clone()),
@@ -442,7 +445,8 @@ fn pane_named_rollout_moves_to_a_reverted_revision_by_hint_or_backstop() {
         let mut cache = CodexPaneDiscovery::default();
         let mut pass = |request: &PaneSessionDemand, after: u64| {
             cache.refresh(
-                key(temp.path()),
+                temp.path(),
+                today(),
                 std::slice::from_ref(request),
                 now + Duration::from_secs(after),
             )[0]
@@ -457,10 +461,8 @@ fn pane_named_rollout_moves_to_a_reverted_revision_by_hint_or_backstop() {
             "2024-01-01T00:00:00Z",
             1,
         );
-        let revision = written.with_file_name(format!(
-            "rollout-{}T12-00-00-{OWNER}_{NEXT}.jsonl",
-            key(temp.path()).today
-        ));
+        let revision =
+            written.with_file_name(format!("rollout-{}T12-00-00-{OWNER}_{NEXT}.jsonl", today()));
         fs::rename(written, &revision).unwrap();
         assert_eq!(pass(&request, 29), first, "inside the backstop");
         let before = testkit::read_counts();
@@ -494,13 +496,13 @@ fn pane_named_rollout_follows_archive_moves_in_both_directions_without_listing()
     let now = Instant::now();
     let mut cache = CodexPaneDiscovery::default();
     assert_eq!(
-        ids(&cache.refresh(key(temp.path()), std::slice::from_ref(&demand), now)),
+        ids(&cache.refresh(temp.path(), today(), std::slice::from_ref(&demand), now)),
         [OWNER]
     );
     for (from, to) in [(&active, &archive), (&archive, &active)] {
         fs::rename(from, to).unwrap();
         let before = testkit::read_counts();
-        let found = cache.refresh(key(temp.path()), std::slice::from_ref(&demand), now);
+        let found = cache.refresh(temp.path(), today(), std::slice::from_ref(&demand), now);
         let after = testkit::read_counts();
         assert_eq!(found[0].transcript_path, *to);
         assert_eq!(after.1 - before.1, 0, "archive twins need no tree walk");
@@ -511,7 +513,7 @@ fn pane_named_rollout_follows_archive_moves_in_both_directions_without_listing()
 fn pane_and_full_scan_cover_local_dates_ahead_of_and_behind_utc() {
     let temp = tempfile::tempdir().unwrap();
     let now = at();
-    let today = key(temp.path()).today;
+    let today = today();
     let tomorrow = today.tomorrow().unwrap();
     let next_dir = temp.path().join("sessions").join(format!(
         "{:04}/{:02}/{:02}",
@@ -527,7 +529,8 @@ fn pane_and_full_scan_cover_local_dates_ahead_of_and_behind_utc() {
         now.as_second() as u64,
     );
     let request = demand(&[], &[], Some(now));
-    let pane = CodexPaneDiscovery::default().refresh(key(temp.path()), &[request], Instant::now());
+    let pane =
+        CodexPaneDiscovery::default().refresh(temp.path(), today, &[request], Instant::now());
     let full = discover_under(temp.path(), &[Path::new("/workspace/project")]);
     assert_eq!(
         (ids(&pane), ids(&full)),
@@ -557,7 +560,7 @@ fn pane_and_full_scan_cover_local_dates_ahead_of_and_behind_utc() {
     fs::rename(archive, archive_target).unwrap();
     let demand = demand(&[], &[], Some(since));
     assert_eq!(
-        ids(&CodexPaneDiscovery::default().refresh(key(temp.path()), &[demand], Instant::now())),
+        ids(&CodexPaneDiscovery::default().refresh(temp.path(), today, &[demand], Instant::now())),
         [OWNER, RECENT, NEXT]
     );
 }
@@ -571,7 +574,7 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
     let before = testkit::read_counts();
     assert!(
         cache
-            .refresh(key(temp.path()), std::slice::from_ref(&request), now)
+            .refresh(temp.path(), today(), std::slice::from_ref(&request), now)
             .is_empty()
     );
     let initial = testkit::read_counts();
@@ -582,7 +585,7 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
     let invalid = demand(&[], &["--last"], None);
     assert!(
         CodexPaneDiscovery::default()
-            .refresh(key(temp.path()), &[invalid], now)
+            .refresh(temp.path(), today(), &[invalid], now)
             .is_empty()
     );
     assert_eq!(
@@ -593,7 +596,8 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
     assert!(
         cache
             .refresh(
-                key(temp.path()),
+                temp.path(),
+                today(),
                 std::slice::from_ref(&request),
                 now + Duration::from_secs(29)
             )
@@ -605,7 +609,8 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
     request.panes[0].fresh_since = Some(created);
     assert_eq!(
         ids(&cache.refresh(
-            key(temp.path()),
+            temp.path(),
+            today(),
             std::slice::from_ref(&request),
             now + Duration::from_secs(29)
         )),
@@ -614,7 +619,12 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
     request.panes[0].fresh_since = None;
     let before = testkit::read_counts();
     assert_eq!(
-        ids(&cache.refresh(key(temp.path()), &[request], now + Duration::from_secs(29))),
+        ids(&cache.refresh(
+            temp.path(),
+            today(),
+            &[request],
+            now + Duration::from_secs(29)
+        )),
         [OWNER]
     );
     let after = testkit::read_counts();
@@ -623,9 +633,14 @@ fn pane_unresolved_ids_are_backstopped_and_window_paths_are_remembered() {
         (1, 0, 0)
     );
     let absent = demand(&[], &[NEXT], None);
-    cache.refresh(key(temp.path()), std::slice::from_ref(&absent), now);
+    cache.refresh(temp.path(), today(), std::slice::from_ref(&absent), now);
     let before = testkit::read_counts();
-    cache.refresh(key(temp.path()), &[absent], now + Duration::from_secs(30));
+    cache.refresh(
+        temp.path(),
+        today(),
+        &[absent],
+        now + Duration::from_secs(30),
+    );
     assert!(testkit::read_counts().1 > before.1);
 }
 
@@ -678,7 +693,8 @@ fn pane_window_prefers_active_twins_and_keeps_newest_creation_per_workspace() {
         created.as_second() as u64 + 60,
     );
     let request = demand(&[], &[], Some(created));
-    let found = CodexPaneDiscovery::default().refresh(key(temp.path()), &[request], Instant::now());
+    let found =
+        CodexPaneDiscovery::default().refresh(temp.path(), today(), &[request], Instant::now());
     assert_eq!(ids(&found), [OWNER]);
     assert_eq!(found[0].transcript_path, active);
     let revision = write_rollout(
@@ -688,13 +704,12 @@ fn pane_window_prefers_active_twins_and_keeps_newest_creation_per_workspace() {
         &created.to_string(),
         created.as_second() as u64,
     );
-    let archived = revision.with_file_name(format!(
-        "rollout-{}T12-00-00-{OWNER}_{NEXT}.jsonl",
-        key(temp.path()).today
-    ));
+    let archived =
+        revision.with_file_name(format!("rollout-{}T12-00-00-{OWNER}_{NEXT}.jsonl", today()));
     fs::rename(revision, &archived).unwrap();
     let request = demand(&[], &[], Some(created));
-    let found = CodexPaneDiscovery::default().refresh(key(temp.path()), &[request], Instant::now());
+    let found =
+        CodexPaneDiscovery::default().refresh(temp.path(), today(), &[request], Instant::now());
     assert_eq!(
         found[0].transcript_path, archived,
         "the newest revision wins"
@@ -711,7 +726,8 @@ fn pane_window_prefers_active_twins_and_keeps_newest_creation_per_workspace() {
         );
     }
     let demand = demand(&[], &[], Some(created));
-    let found = CodexPaneDiscovery::default().refresh(key(temp.path()), &[demand], Instant::now());
+    let found =
+        CodexPaneDiscovery::default().refresh(temp.path(), today(), &[demand], Instant::now());
     assert_eq!(found.len(), MAX_EXAMINED_FILES);
     assert!(
         found.iter().all(|row| row.session_id != OWNER
@@ -738,7 +754,8 @@ fn pane_named_sessions_do_not_consume_the_window_cap() {
         created.checked_add(jiff::Span::new().seconds(1)).unwrap(),
     );
     let demand = demand(&[], &[OWNER], Some(created));
-    let found = CodexPaneDiscovery::default().refresh(key(temp.path()), &[demand], Instant::now());
+    let found =
+        CodexPaneDiscovery::default().refresh(temp.path(), today(), &[demand], Instant::now());
     assert_eq!(found.len(), MAX_EXAMINED_FILES + 1);
 }
 
@@ -807,10 +824,8 @@ fn pane_name_index_spans_workspaces_and_duplicate_groups() {
             recorded: Vec::new(),
         },
     ];
-    let mut key = key(home);
-    key.workspaces = vec![first.clone(), second.clone()];
     let mut found = CodexPaneDiscovery::default()
-        .refresh(key, &request, Instant::now())
+        .refresh(home, today(), &request, Instant::now())
         .into_iter()
         .map(|row| (row.workspace, row.session_id.to_string()))
         .collect::<Vec<_>>();
@@ -834,13 +849,18 @@ fn pane_window_admits_only_the_owner_found_late() {
     let mut cache = CodexPaneDiscovery::default();
     assert!(
         cache
-            .refresh(key(temp.path()), std::slice::from_ref(&request), now)
+            .refresh(temp.path(), today(), std::slice::from_ref(&request), now)
             .is_empty()
     );
     session(temp.path(), OWNER, 0, clock);
     session(temp.path(), RECENT, 0, clock);
     let before = testkit::read_counts();
-    let found = cache.refresh(key(temp.path()), &[request], now + Duration::from_secs(29));
+    let found = cache.refresh(
+        temp.path(),
+        today(),
+        &[request],
+        now + Duration::from_secs(29),
+    );
     let after = testkit::read_counts();
     assert_eq!(ids(&found), [OWNER]);
     assert_eq!(after.2 - before.2, 2, "the window reads both new heads");
