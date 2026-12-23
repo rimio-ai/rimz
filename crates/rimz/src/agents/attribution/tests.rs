@@ -1692,6 +1692,42 @@ fn a_launch_takes_the_slot_of_its_earliest_dated_session() {
 }
 
 #[test]
+fn a_child_counts_once_under_the_session_that_spawned_it() {
+    let lane = Path::new("/repo/lane");
+    let started = agent(lane, "started", "claude", 10);
+    let mut resumed = agent(lane, "cleared", "claude", 20);
+    resumed.launch_id = Some(AgentSessionId::from("resumed-launch"));
+    resumed.prior_launch_ids = vec![started.agent_id.clone()];
+    let mut native = agent(lane, "native", "claude", 30);
+    native.parent_agent_id = Some(started.agent_id.clone());
+    let mut launched = agent(lane, "launched", "claude", 40);
+    launched.parent_agent_id = Some(started.agent_id.clone());
+    launched.launch_depth = Some(1);
+
+    let children = |agents: &[AgentState]| {
+        let report = build_with(agents, std::slice::from_ref(&native), &[]);
+        [10, 20].map(|registered| {
+            report
+                .groups
+                .iter()
+                .flat_map(|group| &group.members)
+                .filter(|member| member.registered_at == Some(at(registered)))
+                .flat_map(|member| &member.subagents)
+                .map(|stat| stat.count)
+                .sum::<u32>()
+        })
+    };
+    assert_eq!(
+        [
+            children(&[started.clone(), resumed.clone(), launched.clone()]),
+            children(&[resumed.clone(), started, launched.clone()]),
+            children(&[resumed, launched]),
+        ],
+        [[2, 0], [2, 0], [0, 2]]
+    );
+}
+
+#[test]
 fn launches_sharing_a_recycled_pane_stay_distinct() {
     let [first, second] = ["first", "second"].map(|id| {
         let mut agent = agent(Path::new("/repo/lane"), id, "claude", 10);
