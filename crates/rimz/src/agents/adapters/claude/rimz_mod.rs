@@ -367,12 +367,7 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     let Some(existing) = tokens.reading() else {
         return;
     };
-    let Some(call) = CallSplit::new(
-        usage.fresh_input_tokens,
-        usage.cache_write_input_tokens,
-        usage.cache_read_input_tokens,
-        usage.output_tokens,
-    ) else {
+    let super::TranscriptReading::Call(Some(call)) = usage.reading else {
         return;
     };
     let Some(joined) = existing.join_matching_call(call) else {
