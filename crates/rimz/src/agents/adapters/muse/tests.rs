@@ -374,8 +374,6 @@ fn default_config_home_install_survives_runtime_domain_xdg_pinning() {
     let mut env = BTreeMap::from([("HOME".into(), dir.path().display().to_string())]);
     let home = adapter.config_home(&env).unwrap();
     super::install::install_at(&home, Some("1.4.9")).unwrap();
-    // runtime_domain_env pins the default config root even when it was unset
-    // at install time, as a tmux server's environment does for later panes.
     env.insert(
         "XDG_CONFIG_HOME".into(),
         dir.path().join(".config").display().to_string(),

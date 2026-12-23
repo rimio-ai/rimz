@@ -1,5 +1,3 @@
-//! Typed fields from Muse's native hook envelope.
-
 use crate::agents::hook_types::SessionSource;
 use serde::Deserialize;
 

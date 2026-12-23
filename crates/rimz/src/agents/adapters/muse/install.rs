@@ -1,5 +1,3 @@
-//! Two-file managed-hook transaction; ownership is structural, never a JSON marker.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -185,8 +183,6 @@ pub(super) fn passthrough_names() -> &'static [&'static str] {
         names.extend(["MUSE_SESSION_ID", "MUSE_THREAD_ID"]);
         names.remove("RIMZ_AGENT_PID");
         names.remove("RIMZ_HOOK_OWNER_KIND");
-        // Muse passes `SHELL` to every hook itself
-        // (docs/externals/agent-adapter/muse-reference.md).
         names.remove("SHELL");
         names.into_iter().collect()
     })
