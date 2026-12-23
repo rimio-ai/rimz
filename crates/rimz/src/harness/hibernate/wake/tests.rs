@@ -223,10 +223,10 @@ fn dwell_case(focused: impl Fn(u64) -> Option<bool>, expected: Option<u64>, abor
             serde_json::from_str(&std::fs::read_to_string(&audit).unwrap()).unwrap();
         assert_eq!(record["trigger"], "focus");
         assert_eq!(record["dwell"], "elapsed");
-        assert!(matches!(
-            read_wake_stamp(&runtime, Some(&entry.pane_id)),
-            Some(WakeStamp::Focus { .. })
-        ));
+        assert!(
+            read_wake_stamp(&runtime, Some(&entry.pane_id))
+                .is_some_and(|woken_at| woken_at > jiff::Timestamp::UNIX_EPOCH)
+        );
     } else {
         assert_eq!(
             clock.elapsed_ms(),

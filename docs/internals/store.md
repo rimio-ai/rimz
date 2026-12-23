@@ -257,7 +257,7 @@ live/stall-nudge/<digest>.json                stuck-team nudge records
 live/stall-interrupt/<digest>.json            stalled-agent interrupt pacing records
 live/auto-approve/<digest>.json               auto-approve helper respawn pacing records
 live/runtime-env/                             frontend first-prompt environment claim markers
-live/hibernate/                               hibernation focus trail, wake pacing and stamps, workspace verdicts (verdicts.json), assist claims, and batch request files
+live/hibernate/                               hibernation wake pacing and stamps, workspace verdicts (verdicts.json), assist claims, and batch request files
 live/presence.stamp                           mux/presence liveness hint
 lanes/{snapshot,agent-projection}.json        projections
 lanes/{sidebar-width,sidebar-filter,unread,attention}.json renderer state
