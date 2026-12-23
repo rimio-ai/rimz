@@ -3377,8 +3377,7 @@ fn attach_and_record_hibernating(
                     .restart
                     .as_ref()
                     .and_then(|order| order.run.as_ref())
-                    && let Err(error) =
-                        rimz::harness::run::hand_over(paths, run, Some(own_pane.clone()))
+                    && let Err(error) = rimz::harness::run::hold_open(paths, run, own_pane)
                 {
                     tracing::warn!(%run, %error, "could not hold the sleeping agent's run open");
                 }
