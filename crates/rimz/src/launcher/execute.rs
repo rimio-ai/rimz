@@ -121,6 +121,8 @@ pub(super) struct FreshLaunch {
     pub(super) call: Option<crate::harness::call::CallSpec>,
     pub(super) history: Option<super::history::HistoryCandidate>,
     pub(super) accepted_seat: Option<crate::harness::seat::SeatRequest>,
+    pub(super) named_worktree_lane: bool,
+    pub(super) fill: Option<fill::FillExecution>,
 }
 
 pub struct OpenedRun {
@@ -427,15 +429,33 @@ fn open_fresh(
     } else {
         Vec::new()
     };
-    let batch = store.begin_agent_launch_batch(
-        &requests,
-        AgentLaunchScope {
-            session_name: workspace.session_name.clone(),
-            cwd: cwd.clone(),
-            branch: fresh.launch.branch.clone(),
-            description: fresh.description.clone(),
-        },
-    )?;
+    let scope = AgentLaunchScope {
+        session_name: workspace.session_name.clone(),
+        cwd: cwd.clone(),
+        branch: fresh.launch.branch.clone(),
+        description: fresh.description.clone(),
+    };
+    let batch =
+        if let Some((team_name, _)) = fresh.team.as_ref().filter(|_| fresh.named_worktree_lane) {
+            let expected = match &fresh.fill {
+                Some(fill) => fill.expected_seats.clone(),
+                None => requests
+                    .iter()
+                    .map(|request| {
+                        (
+                            request.launch.role.clone(),
+                            request.launch.launch_ordinal,
+                            false,
+                        )
+                    })
+                    .collect(),
+            };
+            store.begin_agent_launch_batch_checked(&requests, scope, |agents, now| {
+                fill::check_seats(agents, cwd, team_name, &expected, now)
+            })?
+        } else {
+            store.begin_agent_launch_batch(&requests, scope)?
+        };
     if let Some(reservations) = fresh.launch_reservations.take()
         && let Err(error) = reservations.commit()
     {
@@ -538,6 +558,10 @@ fn open_fresh(
     .inspect_err(|_| {
         let _ = store.fail_agent_launch_batch(&batch);
         fail_peer();
+    })
+    .map_err(|err| match &fresh.fill {
+        Some(fill) => fill.attach_kept_live(err, fresh.prompt.is_some()),
+        None => err,
     })?;
     panes.focused_pane = team_leader_pane(&fresh.layout);
     let waiter = if let (Some(leader), Some(record)) = (&leader, &mut record) {
@@ -592,7 +616,11 @@ fn open_fresh(
     let placement = PlacementRequest {
         placement: fresh.placement,
         mux: room.mux_name(),
-        tab_anchor: if leader.is_some() {
+        tab_anchor: if let Some(anchor) =
+            fresh.fill.as_ref().and_then(|fill| fill.tab_anchor.clone())
+        {
+            Some(anchor)
+        } else if leader.is_some() {
             crate::mux::own_pane_id(room.mux_name())
         } else {
             placement::resolve_tab_anchor(
@@ -651,18 +679,28 @@ fn open_fresh(
             record_opened()
         })
     };
-    opened.inspect_err(|error| {
-        fail_peer();
-        if let Some(record) = &record {
-            let _ = crate::harness::run::fail_if_nonterminal(
-                store.paths(),
-                store.runtime_paths(),
-                &record.run_id,
-                &failure_message(error),
-            );
-            let _ = store.fail_agent_launch_batch(&batch);
-        }
-    })?;
+    opened
+        .inspect_err(|error| {
+            fail_peer();
+            if let Some(record) = &record {
+                let _ = crate::harness::run::fail_if_nonterminal(
+                    store.paths(),
+                    store.runtime_paths(),
+                    &record.run_id,
+                    &failure_message(error),
+                );
+                let _ = store.fail_agent_launch_batch(&batch);
+            }
+        })
+        .map_err(|err| match &fresh.fill {
+            Some(fill) => fill.attach_kept_live(err, false),
+            None => err,
+        })?;
+    let opened_fill = fresh
+        .fill
+        .take()
+        .map(|fill| fill::finish_opened(fill, workspace, backend, store, interaction))
+        .transpose()?;
     if let Some(assist) = fresh.fallback_assist.take() {
         crate::harness::assist_log::append(&crate::harness::assist_log::AssistRecord {
             at: jiff::Timestamp::now(),
@@ -697,6 +735,7 @@ fn open_fresh(
         peer: peer.map(|(_, run)| run),
         run,
         report_without_recipient,
+        fill: opened_fill,
     })))
 }
 

@@ -29,6 +29,7 @@ fn launch_receipt_names_accounts_and_aligns_provider_columns() {
             leader_index: None,
             terminal_width: 100,
             hints: false,
+            fill: None,
         },
     )
     .unwrap();
@@ -62,6 +63,7 @@ fn launch_receipt_carries_moved_stamp_to_the_roster() {
             leader_index: None,
             terminal_width: 100,
             hints: false,
+            fill: None,
         },
     )
     .unwrap();
@@ -225,6 +227,7 @@ fn launch_receipt_carries_either_the_hints_or_the_peer_lines() {
             peer,
             run: None,
             report_without_recipient: false,
+            fill: None,
         };
         let mut output = anstream::StripStream::new(Vec::new());
         layout.write_receipt(&mut output, &store).unwrap();
@@ -284,6 +287,7 @@ fn team_launch_receipt_is_compact() {
             leader_index: Some(0),
             terminal_width: 100,
             hints: true,
+            fill: None,
         },
     )
     .unwrap();
@@ -329,6 +333,7 @@ fn team_launch_receipt_is_compact() {
             leader_index: None,
             terminal_width: 100,
             hints: true,
+            fill: None,
         },
     )
     .unwrap();
@@ -336,6 +341,83 @@ fn team_launch_receipt_is_compact() {
         String::from_utf8(output.into_inner())
             .unwrap()
             .contains("  signals   ci.failed → @coder\n")
+    );
+}
+
+#[test]
+fn team_fill_receipt_lists_full_roster_and_live_dispatch() {
+    let mut scout = launch_identity("claude", "lynx");
+    scout.launch.role = Some("scout".to_owned());
+    scout.launch.model = Some("opus-5-5".to_owned());
+    let mut reviewer = launch_identity("claude", "heron");
+    reviewer.launch.role = Some("reviewer".to_owned());
+    reviewer.launch.model = Some("opus-5-5".to_owned());
+    let identities = [scout, reviewer];
+    let team = rimz::config::Team {
+        leader: Some("coder".to_owned()),
+        ..Default::default()
+    };
+    let fill = rimz::launcher::OpenedFill {
+        started_label: "scout and reviewer".to_owned(),
+        full_leader_index: Some(0),
+        roster_slots: vec![
+            rimz::launcher::FillRosterSlot::Held {
+                handle: "coder".to_owned(),
+                name: Some("otter".to_owned()),
+                kind: AgentKind::new_unchecked("claude"),
+                login: None,
+                model: Some("fable".to_owned()),
+                tier: None,
+            },
+            rimz::launcher::FillRosterSlot::Fresh(0),
+            rimz::launcher::FillRosterSlot::Fresh(1),
+        ],
+        live_prompt: Some(rimz::launcher::FillPromptDispatch {
+            leader_handle: "coder".to_owned(),
+            prompt: "Fix the footer".to_owned(),
+            result: rimz::message::dispatch::DispatchResult {
+                outcomes: vec![rimz::message::dispatch::DispatchOutcome::Sent {
+                    label: "@coder#palette-launch".to_owned(),
+                    name: Some("otter".to_owned()),
+                    message_id: "msg_000000001a2b3c4d".parse().unwrap(),
+                    interrupt: rimz::message::InterruptConfirmation::NotChecked,
+                }],
+                compacted: Vec::new(),
+                missed: Vec::new(),
+                wake_warnings: Vec::new(),
+            },
+        }),
+    };
+    let mut output = anstream::StripStream::new(Vec::new());
+    write_launch_receipt(
+        &mut output,
+        &LaunchReceipt {
+            team: Some(("forge", &team)),
+            channel: Some("palette-launch"),
+            cwd: Path::new("/repo-worktrees/palette-launch"),
+            identities: &identities,
+            handles: &receipt_handles(&identities, None),
+            leader_index: None,
+            terminal_width: 100,
+            hints: true,
+            fill: Some(&fill),
+        },
+    )
+    .unwrap();
+    let rendered = String::from_utf8(output.into_inner()).unwrap();
+    assert_eq!(
+        rendered,
+        concat!(
+            "launched 2 of 3 forge seats in worktree #palette-launch\n",
+            "  path      /repo-worktrees/palette-launch\n",
+            "  board     .rimz/team/blackboard.md\n",
+            "  prompt    → @coder  \"Fix the footer\"\n",
+            "\n",
+            "  @coder (@otter)      claude  Fable     <- leader, already live\n",
+            "  @scout (@lynx)       claude  Opus 5.5\n",
+            "  @reviewer (@heron)   claude  Opus 5.5\n",
+            "sent to @coder#palette-launch (@otter) (msg_1a2b3c4d)\n",
+        )
     );
 }
 
@@ -356,6 +438,7 @@ fn plain_launch_receipt_uses_the_first_member_without_a_team_check() {
             leader_index: Some(0),
             terminal_width: 100,
             hints: true,
+            fill: None,
         },
     )
     .unwrap();
@@ -395,6 +478,7 @@ fn plain_launch_receipt_uses_the_first_member_without_a_team_check() {
             leader_index,
             terminal_width: 100,
             hints: true,
+            fill: None,
         },
     )
     .unwrap();
@@ -436,6 +520,7 @@ fn launch_receipt_names_each_agent_by_its_list_handle() {
                 leader_index: Some(0),
                 terminal_width: 100,
                 hints: true,
+                fill: None,
             },
         )
         .unwrap();
@@ -560,6 +645,7 @@ roles = [{role = "planner", profile = "claude"}, {role = "coder", profile = "cod
             leader_index: Some(leader_index),
             terminal_width: 100,
             hints: true,
+            fill: None,
         },
     )
     .unwrap();
@@ -605,6 +691,7 @@ fn team_launch_receipt_uses_prompt_leader_and_clips_the_prompt() {
         leader_index: Some(leader_index),
         terminal_width: 52,
         hints: true,
+        fill: None,
     };
     let mut output = anstream::StripStream::new(Vec::new());
     write_launch_receipt(&mut output, &receipt).unwrap();

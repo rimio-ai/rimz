@@ -395,6 +395,37 @@ pub(crate) fn append_frame(
     (frame, end)
 }
 
+/// Fails every launch no wrapper has bound yet, as a start that never came up is failed.
+pub fn fail_starting_launches(store: &rimz::Store) {
+    use rimz::store::event::{AgentLaunchState, EventEnvelope, EventKind};
+
+    let now = jiff::Timestamp::now();
+    let agents = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .expect("launch history")
+        .agents;
+    for event in store.read_events().expect("event log") {
+        let EventKind::AgentLaunch(payload) = event.kind() else {
+            continue;
+        };
+        let starting = agents
+            .iter()
+            .find(|agent| agent.agent_id == payload.agent_id && agent.is_starting(now));
+        if let Some(agent) = starting {
+            let mut failed = payload.clone();
+            failed.state = AgentLaunchState::Failed;
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    event.workspace_id.clone(),
+                    &event.session_name,
+                    &agent.kind,
+                    failed,
+                ))
+                .expect("fail the launch");
+        }
+    }
+}
+
 pub fn trust_claude_project(env: &Env, root: &std::path::Path) {
     let path = env.home_root.join(".claude.json");
     let mut config: serde_json::Value = match std::fs::read(&path) {

@@ -1338,31 +1338,9 @@ pub(super) struct LaunchCtxInput<'f> {
     fact_memo: Rc<RefCell<AttemptFactMemo>>,
     context_override: Option<&'f ContextOverride>,
     exclude_launch: Option<&'f crate::ids::AgentSessionId>,
-    cohort_probe: Option<&'f super::reconcile::CohortPresenceProbe<'f>>,
 }
 
 impl<'f> LaunchCtxInput<'f> {
-    pub(super) fn with_cohort_probe(
-        mut self,
-        probe: &'f super::reconcile::CohortPresenceProbe<'f>,
-    ) -> Self {
-        self.cohort_probe = Some(probe);
-        self
-    }
-
-    pub(super) fn cohort_present(
-        &self,
-        layout: &crate::harness::spec::LayoutSpec,
-        team_name: Option<&str>,
-        qualified_spec: Option<&str>,
-    ) -> bool {
-        self.cohort_probe.is_some_and(|probe| {
-            probe
-                .is_present(layout, team_name, qualified_spec)
-                .unwrap_or(false)
-        })
-    }
-
     pub(super) fn take_label_census(&self) -> Option<crate::harness::throttle::LabelCensus> {
         self.fact_memo.borrow_mut().take_label_census()
     }
@@ -1416,7 +1394,6 @@ pub(super) fn build_launch_ctx_input<'f>(
         fact_memo,
         context_override: params.context_override,
         exclude_launch: params.exclude_launch,
-        cohort_probe: None,
     }))
 }
 

@@ -138,6 +138,7 @@ pub fn explain_layout_launch(
         call: None,
         leader_default_mode: None,
         disallow_team: false,
+        cohort_probe: None,
     };
     match seat_resolver::resolve_layout_pass_with_chain(
         &pass_request,
@@ -168,6 +169,7 @@ pub fn explain_layout_launch(
             reason,
             key,
             traces,
+            ..
         }) => {
             let trace = traces.into_iter().next().map(|entry| Box::new(entry.trace));
             Err(ExplainLaunchError::Failed {

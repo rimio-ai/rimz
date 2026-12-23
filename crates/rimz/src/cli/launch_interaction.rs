@@ -249,6 +249,7 @@ impl LayoutReceipt for LaunchedLayout {
                 leader_index: self.leader_index,
                 terminal_width: render::terminal_columns(100),
                 hints: reported_peer(self.peer.as_ref(), paths).is_none(),
+                fill: self.fill.as_ref(),
             },
         )?;
         write_peer_receipt(
@@ -405,6 +406,7 @@ struct LaunchReceipt<'a> {
     terminal_width: usize,
     /// Off when the peer receipt prints, since it names the same two commands.
     hints: bool,
+    fill: Option<&'a rimz::launcher::OpenedFill>,
 }
 
 fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Result<()> {
@@ -422,13 +424,20 @@ fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Resu
             (identity, handle)
         })
         .collect::<Vec<_>>();
-    let subject = match (team, members.as_slice()) {
-        (Some(team), _) => team.to_owned(),
-        (None, [(identity, handle)]) => format!(
+    let subject = match (team, receipt.fill, members.as_slice()) {
+        (Some(team), Some(fill), _) => {
+            format!(
+                "{} of {} {team} seats",
+                identities.len(),
+                fill.roster_slots.len()
+            )
+        }
+        (Some(team), None, _) => team.to_owned(),
+        (None, _, [(identity, handle)]) => format!(
             "@{}",
             rimz::address::handle_with_name(handle, Some(&identity.name))
         ),
-        (None, members) => format!("{} agents", members.len()),
+        (None, _, members) => format!("{} agents", members.len()),
     };
     let lane = channel.map_or_else(String::new, |channel| {
         if team.is_some() {
@@ -450,10 +459,16 @@ fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Resu
         writeln!(w, "launched {subject}{lane} ({})", cwd.display())?;
     }
     let leader = receipt.leader_index.and_then(|index| members.get(index));
-    if let Some((prompt, handle)) = members
-        .iter()
-        .find_map(|(identity, handle)| Some((identity.prompt.as_deref()?, handle)))
-    {
+    let prompt_display = receipt
+        .fill
+        .and_then(|fill| fill.live_prompt.as_ref())
+        .map(|live| (live.prompt.as_str(), live.leader_handle.as_str()))
+        .or_else(|| {
+            members
+                .iter()
+                .find_map(|(identity, handle)| Some((identity.prompt.as_deref()?, *handle)))
+        });
+    if let Some((prompt, handle)) = prompt_display {
         let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
         let prompt = prompt.replace('\\', "\\\\").replace('"', "\\\"");
         let line = format!("  prompt    → @{handle}  \"{prompt}\"");
@@ -465,19 +480,59 @@ fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Resu
     }
     writeln!(w)?;
 
-    let rows = members
-        .iter()
-        .enumerate()
-        .map(|(index, (identity, handle))| render::RosterRow {
+    let fresh_row =
+        |(identity, handle): (&AgentLaunchIdentity, &str), leader: bool| render::RosterRow {
             handle: rimz::address::handle_with_name(handle, Some(&identity.name)),
             kind: identity.kind.as_str().to_owned(),
             login: identity.launch.login.clone(),
             model: identity.launch.model.clone(),
             tier_note: None,
             tier: identity.launch.tier.as_deref().cloned(),
-            leader: team.is_some() && receipt.leader_index == Some(index),
-        })
-        .collect();
+            leader,
+            already_live: false,
+        };
+    let rows = if let Some(fill) = receipt.fill {
+        fill.roster_slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let is_leader = team.is_some() && fill.full_leader_index == Some(index);
+                match slot {
+                    rimz::launcher::FillRosterSlot::Fresh(fresh_index) => {
+                        fresh_row(members[*fresh_index], is_leader)
+                    }
+                    rimz::launcher::FillRosterSlot::Held {
+                        handle,
+                        name,
+                        kind,
+                        login,
+                        model,
+                        tier,
+                    } => render::RosterRow {
+                        handle: rimz::address::handle_with_name(handle, name.as_deref()),
+                        kind: kind.as_str().to_owned(),
+                        login: login.clone(),
+                        model: model.clone(),
+                        tier_note: None,
+                        tier: tier.clone(),
+                        leader: is_leader,
+                        already_live: true,
+                    },
+                }
+            })
+            .collect()
+    } else {
+        members
+            .iter()
+            .enumerate()
+            .map(|(index, &member)| {
+                fresh_row(
+                    member,
+                    team.is_some() && receipt.leader_index == Some(index),
+                )
+            })
+            .collect()
+    };
     let signals = receipt
         .team
         .into_iter()
@@ -495,6 +550,9 @@ fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Resu
         .signal_width(receipt.terminal_width)
         .indent(2)
         .render(w)?;
+    if let Some(live) = receipt.fill.and_then(|fill| fill.live_prompt.as_ref()) {
+        super::send::write_boundary_dispatch(w, &live.result.outcomes, &live.result.compacted)?;
+    }
     if team.is_some() {
         return Ok(());
     }

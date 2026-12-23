@@ -32,6 +32,9 @@ impl Interaction for CollectedNotices {
         )
     }
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()> {
+        if matches!(notice, Notice::FillReconcile(_)) {
+            return Ok(());
+        }
         self.lines.extend(notice.line());
         Ok(())
     }

@@ -6626,6 +6626,7 @@ fn middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeat
         call: None,
         leader_default_mode: None,
         disallow_team: false,
+        cohort_probe: None,
     };
     let pass_outcome = match super::super::seat_resolver::resolve_layout_pass_with_chain(
         &pass_req,
@@ -10676,6 +10677,7 @@ fn stale_lock_race_re_evaluates_with_fresh_census_into_balancer_fallback() {
         call: None,
         leader_default_mode: None,
         disallow_team: false,
+        cohort_probe: None,
     };
     let origin = super::super::middleware::LaunchOriginContext::resolve(
         super::super::Starter::Human,
@@ -11028,6 +11030,7 @@ fn asymmetric_launch_at_capacity_holds_off_lock_once_per_tick_with_demand_reason
         call: None,
         leader_default_mode: None,
         disallow_team: false,
+        cohort_probe: None,
     };
     let origin = super::super::middleware::LaunchOriginContext::resolve(
         Starter::Human,
@@ -11684,6 +11687,7 @@ fn windowed_stale_over_limit_reroutes_immediately_through_outer_attempt_balancer
         call: None,
         leader_default_mode: None,
         disallow_team: false,
+        cohort_probe: None,
     };
     let origin = super::super::middleware::LaunchOriginContext::resolve(
         Starter::Human,
@@ -11832,4 +11836,544 @@ fn windowed_stale_over_limit_reroutes_immediately_through_outer_attempt_balancer
     assert_eq!(admit_calls, 2);
     assert_eq!(clock.sleep_count(), 0);
     drop(admitted);
+}
+
+#[test]
+fn partly_live_team_fill_limits_and_settle_recheck_races() {
+    if !run_isolated(
+        "launcher::start_gate::tests::partly_live_team_fill_limits_and_settle_recheck_races",
+        "RIMZ_TEST_PARTLY_LIVE_FILL_LIMITS",
+        &[],
+    ) {
+        return;
+    }
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/claude_prof.md"),
+        "---\ndescription: Claude seat\nmodel: sonnet\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/forge.md"),
+        "---\ndescription: Three-seat team\nstages: [Plan, Build, Review]\nroles:\n  - role: planner\n    profile: claude_prof\n    owns: [Plan]\n  - role: coder\n    profile: claude_prof\n    owns: [Build]\n  - role: reviewer\n    profile: claude_prof\n    owns: [Review]\nleader: planner\n---\nForge.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "fill-limits",
+        r#"
+        export default function (req, ctx, next) {
+            const p = next(req);
+            if (req.profile === "forge.planner") {
+                return limit(p, "live-planner-cap", 1);
+            }
+            return limit(p, "claude-fill-cap", 1);
+        }
+        "#,
+    );
+    let machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"fill-limits\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "partial").unwrap();
+    std::fs::create_dir_all(&wt_path).unwrap();
+    room.trust_dir("claude", "default", &machine, &wt_path);
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt_path.to_string_lossy().into_owned(),
+    );
+    let seed_seat = |role: &str, ordinal: u32, labels: &[&str]| {
+        let mut req = AgentLaunchRequest {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from(format!("launch_{role}")),
+            name: AgentLaunchName::Explicit(format!("live-{role}")),
+            login: LaunchLogin::Pinned(LoginName::default()),
+            launch: LaunchParams {
+                team: Some("forge".into()),
+                role: Some(role.into()),
+                profile: Some("claude".into()),
+                launch_ordinal: Some(ordinal),
+                lane: Some(lane.clone()),
+                labels: labels.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            },
+            prompt: None,
+            run_id: None,
+        };
+        req.launch.channel = Some("partial".into());
+        let batch = room
+            .store
+            .begin_agent_launch_batch(
+                &[req],
+                AgentLaunchScope {
+                    session_name: room.workspace.session_name.clone(),
+                    cwd: wt_path.clone(),
+                    branch: Some("partial".into()),
+                    description: None,
+                },
+            )
+            .unwrap();
+        let identity = &batch.identities()[0];
+        let sess = format!("sess-{role}");
+        room.adopt_launch("claude", identity.launch_id(), &sess, &wt_path);
+        (identity.launch_id().clone(), sess)
+    };
+    let (planner_launch_id, _planner_sess) = seed_seat("planner", 0, &["live-planner-cap"]);
+
+    let make_req = |prompt: Option<&str>| LayoutRequest {
+        context: LaunchContext {
+            workspace: room.workspace.clone(),
+            store: room.store.clone(),
+            machine: machine.clone(),
+            mux: Some(crate::ids::MuxName::Tmux),
+            root: None,
+            channel: None,
+        },
+        launch: LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("forge"),
+                LaunchKnobs::default(),
+            ),
+            prompt: prompt.map(str::to_owned),
+            cohort: CohortRequest {
+                worktree: Some("partial".into()),
+                ..Default::default()
+            },
+            teams_scene: true,
+            ..Default::default()
+        },
+        cwd: None,
+        allow_in_place: false,
+        entry: RoomEntry::Live,
+        starter: Starter::Human,
+        automation: None,
+        leader_run: None,
+        workflow_scope: Default::default(),
+        skip_capacity: false,
+        workflow_base: None,
+        prior_middleware_hold: None,
+    };
+
+    let err_with_prompt = match prepare_layout(
+        make_req(Some("ship it")),
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("expected whole-launch limit refusal for 2 missing seats under max=1"),
+        Err(err) => err,
+    };
+    assert!(
+        crate::launcher::is_launch_refusal_error(&err_with_prompt),
+        "MiddlewareError must stay intact: {err_with_prompt:#}"
+    );
+    let rendered = crate::utils::distinct_error_messages(&err_with_prompt).join(": ");
+    assert!(rendered.contains("2 seats"), "{rendered}");
+    assert!(
+        rendered.contains("forge#partial keeps its live seats; no prompt was sent"),
+        "{rendered}"
+    );
+    assert!(room.store.list_messages().unwrap().is_empty());
+
+    let err_no_prompt = match prepare_layout(make_req(None), &mut RecordingInteraction::default()) {
+        Ok(_) => panic!("expected whole-launch limit refusal without prompt"),
+        Err(err) => err,
+    };
+    let rendered_no_prompt = crate::utils::distinct_error_messages(&err_no_prompt).join(": ");
+    assert!(
+        rendered_no_prompt.contains("forge#partial keeps its live seats")
+            && !rendered_no_prompt.contains("no prompt was sent"),
+        "{rendered_no_prompt}"
+    );
+
+    let (_coder_launch_id, coder_sess) = seed_seat("coder", 1, &[]);
+    let prepared_for_race = prepare_layout(make_req(None), &mut RecordingInteraction::default())
+        .expect("1 missing seat must pass even while live planner uses up live-planner-cap=1");
+    let Preparation::Prepared(prepared_started_race) = prepared_for_race else {
+        panic!("expected prepared fill");
+    };
+
+    let (_reviewer_launch_id, reviewer_sess) = seed_seat("reviewer", 2, &[]);
+    let started_race_err = match crate::launcher::execute(
+        *prepared_started_race,
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("expected settle re-check refusal when another launch started reviewer"),
+        Err(err) => err,
+    };
+    assert!(
+        started_race_err
+            .to_string()
+            .contains("another launch just started these seats; run the launch again"),
+        "{started_race_err:#}"
+    );
+
+    let mut end_rev = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from(reviewer_sess)),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    end_rev.worktree_path = Some(wt_path.to_string_lossy().into_owned());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionEnd",
+            observation: &end_rev,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let prepared_for_ended_race =
+        prepare_layout(make_req(None), &mut RecordingInteraction::default())
+            .expect("second prepared fill before seat ends");
+    let Preparation::Prepared(prepared_ended_race) = prepared_for_ended_race else {
+        panic!("expected prepared fill");
+    };
+
+    for (sess, launch_id) in [
+        (coder_sess, None),
+        ("sess-planner".to_owned(), Some(planner_launch_id)),
+    ] {
+        let mut obs = crate::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(sess)),
+            crate::agents::LifecycleSignal::Ended,
+        );
+        obs.launch_id = launch_id;
+        obs.worktree_path = Some(wt_path.to_string_lossy().into_owned());
+        room.store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: &room.workspace.session_name,
+                agent_kind: AgentKind::new_unchecked("claude"),
+                event_name: "SessionEnd",
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    let ended_race_err = match crate::launcher::execute(
+        *prepared_ended_race,
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("expected settle re-check refusal when live seats ended"),
+        Err(err) => err,
+    };
+    assert!(
+        ended_race_err
+            .to_string()
+            .contains("a cohort member ended while this launch was starting; run the launch again"),
+        "{ended_race_err:#}"
+    );
+}
+
+#[test]
+fn partly_live_multi_provider_team_fill_checks_account_on_starting_seats_only() {
+    if !run_isolated(
+        "launcher::start_gate::tests::partly_live_multi_provider_team_fill_checks_account_on_starting_seats_only",
+        "RIMZ_TEST_PARTLY_LIVE_FILL_ACCOUNT",
+        &[],
+    ) {
+        return;
+    }
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let codex_work = room._dir.path().join("codex-work");
+    let claude_only = room._dir.path().join("claude-only");
+    std::fs::create_dir_all(&codex_work).unwrap();
+    std::fs::create_dir_all(&claude_only).unwrap();
+    let machine = room.write_config(&format!(
+        "[accounts.codex.work]\nhome = {:?}\n\n[accounts.claude.only_claude]\nhome = {:?}\n",
+        codex_work.display().to_string(),
+        claude_only.display().to_string()
+    ));
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("claude", "only_claude", &machine);
+    room.setup_provider("codex", "default", &machine);
+    room.setup_provider("codex", "work", &machine);
+
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "topic").unwrap();
+    std::fs::create_dir_all(&wt_path).unwrap();
+    room.trust_dir("claude", "default", &machine, &wt_path);
+    room.trust_dir("codex", "default", &machine, &wt_path);
+    room.trust_dir("codex", "work", &machine, &wt_path);
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt_path.to_string_lossy().into_owned(),
+    );
+    let seed_peer_seat = |kind: &str, ordinal: u32| {
+        let mut req = AgentLaunchRequest {
+            kind: AgentKind::new_unchecked(kind),
+            agent_id: AgentSessionId::from(format!("launch_{kind}_{ordinal}")),
+            name: AgentLaunchName::Explicit(format!("live-{kind}")),
+            login: LaunchLogin::Pinned(LoginName::default()),
+            launch: LaunchParams {
+                team: Some("peer".into()),
+                launch_ordinal: Some(ordinal),
+                lane: Some(lane.clone()),
+                ..Default::default()
+            },
+            prompt: None,
+            run_id: None,
+        };
+        req.launch.channel = Some("topic".into());
+        let batch = room
+            .store
+            .begin_agent_launch_batch(
+                &[req],
+                AgentLaunchScope {
+                    session_name: room.workspace.session_name.clone(),
+                    cwd: wt_path.clone(),
+                    branch: Some("topic".into()),
+                    description: None,
+                },
+            )
+            .unwrap();
+        let identity = &batch.identities()[0];
+        room.adopt_launch(
+            kind,
+            identity.launch_id(),
+            &format!("sess-{kind}"),
+            &wt_path,
+        );
+    };
+    seed_peer_seat("claude", 0);
+
+    let make_req = |account: Option<&str>, name: Option<&str>| LayoutRequest {
+        context: LaunchContext {
+            workspace: room.workspace.clone(),
+            store: room.store.clone(),
+            machine: machine.clone(),
+            mux: Some(crate::ids::MuxName::Tmux),
+            root: None,
+            channel: None,
+        },
+        launch: LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest {
+                    profile: Some("peer".into()),
+                    account: account.map(|a| a.parse().unwrap()),
+                    ..Default::default()
+                },
+                LaunchKnobs::default(),
+            ),
+            name: name.map(str::to_owned),
+            cohort: CohortRequest {
+                worktree: Some("topic".into()),
+                ..Default::default()
+            },
+            teams_scene: true,
+            ..Default::default()
+        },
+        cwd: None,
+        allow_in_place: false,
+        entry: RoomEntry::Live,
+        starter: Starter::Human,
+        automation: None,
+        leader_run: None,
+        workflow_scope: Default::default(),
+        skip_capacity: false,
+        workflow_base: None,
+        prior_middleware_hold: None,
+    };
+
+    let prepared = prepare_layout(
+        make_req(Some("work"), None),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("codex --account must pass when only codex is starting in peer");
+    let Preparation::Prepared(prepared) = prepared else {
+        panic!("expected prepared fill for peer");
+    };
+    let crate::launcher::execute::PreparedState::Layout(layout) = &prepared.state else {
+        panic!("expected prepared layout for peer fill");
+    };
+    let kinds: Vec<&str> = layout
+        .layout
+        .agent_cells()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert_eq!(kinds, vec!["codex"]);
+    assert_eq!(
+        layout.preflighted_logins,
+        vec!["work".parse::<LoginName>().unwrap()],
+        "starting codex seat must receive --account work"
+    );
+
+    let live_provider_err = match prepare_layout(
+        make_req(Some("only_claude"), None),
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("account belonging only to live claude seat must refuse"),
+        Err(err) => err,
+    };
+    assert_eq!(
+        live_provider_err.to_string(),
+        "unknown codex account `only_claude`; configured: default, work; run `rimz accounts add codex only_claude`"
+    );
+
+    let name_err = match prepare_layout(
+        make_req(None, Some("custom")),
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("--name on multi-seat team fill must still refuse"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{name_err:#}").contains("--name requires a layout with exactly one agent cell"),
+        "{name_err:#}"
+    );
+
+    seed_peer_seat("codex", 1);
+    let full_err = match prepare_layout(
+        make_req(Some("work"), None),
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("--account on fully live multi-provider peer must refuse"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{full_err:#}").contains("--account names one provider's account"),
+        "{full_err:#}"
+    );
+}
+
+#[test]
+fn plain_fully_live_team_launch_reports_member_ended_when_seat_exits_before_settle() {
+    if !run_isolated(
+        "launcher::start_gate::tests::plain_fully_live_team_launch_reports_member_ended_when_seat_exits_before_settle",
+        "RIMZ_TEST_PLAIN_LIVE_MEMBER_ENDED",
+        &[],
+    ) {
+        return;
+    }
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/claude_prof.md"),
+        "---\ndescription: Claude seat\nmodel: sonnet\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/forge.md"),
+        "---\ndescription: Two-seat team\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: claude_prof\n    owns: [Plan]\n  - role: coder\n    profile: claude_prof\n    owns: [Build]\nleader: planner\n---\nForge.\n",
+    )
+    .unwrap();
+    let machine = room.write_config("");
+    room.setup_provider("claude", "default", &machine);
+
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "full").unwrap();
+    std::fs::create_dir_all(&wt_path).unwrap();
+    room.trust_dir("claude", "default", &machine, &wt_path);
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt_path.to_string_lossy().into_owned(),
+    );
+    let seed_seat = |role: &str, ordinal: u32| {
+        let mut req = AgentLaunchRequest {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from(format!("launch_{role}")),
+            name: AgentLaunchName::Explicit(format!("live-{role}")),
+            login: LaunchLogin::Pinned(LoginName::default()),
+            launch: LaunchParams {
+                team: Some("forge".into()),
+                role: Some(role.into()),
+                profile: Some("claude".into()),
+                launch_ordinal: Some(ordinal),
+                lane: Some(lane.clone()),
+                ..Default::default()
+            },
+            prompt: None,
+            run_id: None,
+        };
+        req.launch.channel = Some("full".into());
+        let batch = room
+            .store
+            .begin_agent_launch_batch(
+                &[req],
+                AgentLaunchScope {
+                    session_name: room.workspace.session_name.clone(),
+                    cwd: wt_path.clone(),
+                    branch: Some("full".into()),
+                    description: None,
+                },
+            )
+            .unwrap();
+        let identity = &batch.identities()[0];
+        let sess = format!("sess-{role}");
+        room.adopt_launch("claude", identity.launch_id(), &sess, &wt_path);
+        (identity.launch_id().clone(), sess)
+    };
+    let (_planner_id, _planner_sess) = seed_seat("planner", 0);
+    let (coder_id, coder_sess) = seed_seat("coder", 1);
+
+    let prepared = prepare_layout(
+        LayoutRequest {
+            context: LaunchContext {
+                workspace: room.workspace.clone(),
+                store: room.store.clone(),
+                machine,
+                mux: Some(crate::ids::MuxName::Tmux),
+                root: None,
+                channel: None,
+            },
+            launch: LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("forge"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("full".into()),
+                    ..Default::default()
+                },
+                teams_scene: true,
+                ..Default::default()
+            },
+            cwd: None,
+            allow_in_place: false,
+            entry: RoomEntry::Live,
+            starter: Starter::Human,
+            automation: None,
+            leader_run: None,
+            workflow_scope: Default::default(),
+            skip_capacity: false,
+            workflow_base: None,
+            prior_middleware_hold: None,
+        },
+        &mut RecordingInteraction::default(),
+    )
+    .expect("plain human launch onto fully live lane must prepare");
+    let Preparation::Prepared(prepared) = prepared else {
+        panic!("expected prepared launch");
+    };
+
+    let mut obs = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from(coder_sess)),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    obs.launch_id = Some(coder_id);
+    obs.worktree_path = Some(wt_path.to_string_lossy().into_owned());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionEnd",
+            observation: &obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let err = match crate::launcher::execute(*prepared, &mut RecordingInteraction::default()) {
+        Ok(_) => panic!("expected settle refusal when member ended before settle"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string()
+            .contains("a cohort member ended while this launch was starting; run the launch again"),
+        "{err:#}"
+    );
 }

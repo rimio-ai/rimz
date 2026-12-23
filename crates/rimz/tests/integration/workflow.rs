@@ -2166,8 +2166,11 @@ fn hand_started_workflow_team_seat_step_does_not_readd_to_live_team() {
         serde_json::Value::Null,
         "hand-started workflow step must not re-add a seat to a live team: {result:#}"
     );
-    // The launcher's refusal reaches the script as a step that never started.
-    assert_eq!(result["cause"], "died", "{result:#}");
+    assert_eq!(result["cause"], "invalid", "{result:#}");
+    assert_eq!(
+        result["reason"], "a cohort is already live in this checkout; nothing launched",
+        "{result:#}"
+    );
     let launches: Vec<_> = env
         .store()
         .read_events()
@@ -2186,6 +2189,211 @@ fn hand_started_workflow_team_seat_step_does_not_readd_to_live_team() {
         !trace.contains("new-pane") && !trace.contains("new-tab"),
         "refused workflow step must not open a mux pane or tab:\n{trace}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_team_step_on_live_or_starting_lane_refuses_without_delivering_message() {
+    use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use rimz::store::event::{AgentLaunchState, EventEnvelope, EventKind};
+
+    for scenario in ["partly_live", "fully_live", "starting"] {
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+
+        env.install_agent_hooks("claude");
+        crate::common::trust_claude_project(&env, &env.project_root);
+        fs::write(
+            env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        let workspace = env.resolve_workspace(&env.project_root);
+        env.store().record_workspace(&workspace).unwrap();
+        crate::common::write_definition(
+            &env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\ntools: []",
+            "",
+        );
+        crate::common::write_definition(
+            &env,
+            "teams",
+            "forge",
+            "layout: lead,coder\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+             worker, owns: [Build]}\n  - {role: coder, profile: worker}",
+            "Complete the work.",
+        );
+
+        let wt_new = command(&env, &["worktree", "new", "topic"]);
+        assert!(wt_new.status.success(), "{scenario}: {}", text(&wt_new));
+        let worktree =
+            rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic").unwrap();
+        let worktree = fs::canonicalize(&worktree).unwrap_or(worktree);
+        crate::common::trust_claude_project(&env, &worktree);
+        let lane = rimz::worktree::own_lane(&env.project_root, &worktree);
+
+        let seed_live = |id: &str, name: &str, role: &str, pane: &str| {
+            let obs = AgentLifecycleObservation {
+                agent_name: Some(name.to_owned()),
+                pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+                runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                    rimz::pane::RuntimeOwnerKind::Agent,
+                    id,
+                    env.agent_owner_pid(),
+                    None,
+                )),
+                worktree_path: Some(worktree.display().to_string()),
+                launch: LaunchParams {
+                    lane: Some(lane.clone()),
+                    team: Some("forge".to_owned()),
+                    role: Some(role.to_owned()),
+                    ..Default::default()
+                },
+                ..AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered)
+            };
+            env.store()
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    "claude",
+                    "SessionStart",
+                    &obs,
+                ))
+                .unwrap();
+        };
+
+        match scenario {
+            "partly_live" => {
+                seed_live("lead-sess", "lead-pet", "lead", "zellij:terminal_3");
+            }
+            "fully_live" => {
+                seed_live("lead-sess", "lead-pet", "lead", "zellij:terminal_3");
+                seed_live("coder-sess", "coder-pet", "coder", "zellij:terminal_4");
+            }
+            "starting" => {
+                let mut req = rimz::store::writer::AgentLaunchRequest {
+                    login: rimz::store::writer::LaunchLogin::RoomDefault,
+                    kind: rimz::ids::AgentKind::new_unchecked("claude"),
+                    agent_id: rimz::ids::AgentSessionId::from("launch_starting_lead"),
+                    name: rimz::store::writer::AgentLaunchName::Explicit("lead-pet".into()),
+                    launch: LaunchParams {
+                        lane: Some(lane.clone()),
+                        team: Some("forge".to_owned()),
+                        role: Some("lead".to_owned()),
+                        launch_ordinal: Some(0),
+                        ..Default::default()
+                    },
+                    run_id: None,
+                    prompt: None,
+                };
+                req.launch.checkout = Some(worktree.display().to_string());
+                let _ = env
+                    .store()
+                    .begin_agent_launch_batch(
+                        &[req],
+                        rimz::store::writer::AgentLaunchScope {
+                            session_name: workspace.session_name.clone(),
+                            cwd: worktree.clone(),
+                            branch: Some("topic".into()),
+                            description: None,
+                        },
+                    )
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let launches_before = env
+            .store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind(),
+                    EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting
+                )
+            })
+            .count();
+
+        let shim = crate::common::write_env_dump_shim(&env, "claude");
+        let shell = crate::common::write_fake_login_shell(&env, "workflow-team-shell", &[]);
+        let mux_log = env.home_root.join(format!("workflow-team-{scenario}.log"));
+
+        install(
+            &env,
+            "team-step",
+            "try {\n\
+               await team({ team: 'forge', worktree: 'topic', prompt: 'workflow brief' })\n\
+               return { unexpected: true }\n\
+             } catch (e) {\n\
+               return { cause: e.cause, reason: e.reason }\n\
+             }",
+        );
+
+        let started = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "run", "team-step"])
+            .env("PATH", crate::common::path_with_front(&shim))
+            .env("SHELL", &shell)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &mux_log)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{scenario}: {}", text(&started));
+        let id = String::from_utf8_lossy(&started.stdout)
+            .split_whitespace()
+            .find(|word| word.starts_with("wf_"))
+            .unwrap_or_else(|| panic!("the receipt names the run: {}", text(&started)))
+            .to_owned();
+
+        let (code, waited) = wait(&env, &id, "60s");
+        let shown = show(&env, &id);
+        assert_eq!(code, Some(0), "{scenario}: {waited}\n{shown:#}");
+        let result = &shown["record"]["ended"]["ending"]["result"];
+        assert_eq!(
+            result["unexpected"],
+            serde_json::Value::Null,
+            "{scenario}: {result:#}"
+        );
+        assert_eq!(result["cause"], "invalid", "{scenario}: {result:#}");
+        assert_eq!(
+            result["reason"], "a cohort is already live in this checkout; nothing launched",
+            "{scenario}: {result:#}"
+        );
+        let launches_after = env
+            .store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind(),
+                    EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting
+                )
+            })
+            .count();
+        assert_eq!(
+            launches_after, launches_before,
+            "{scenario}: must launch nothing"
+        );
+        assert!(
+            env.store().list_messages().unwrap().is_empty(),
+            "{scenario}: workflow team step must deliver no message to the live cohort"
+        );
+        let trace = fs::read_to_string(&mux_log).unwrap_or_default();
+        assert!(
+            !trace.contains("new-pane") && !trace.contains("new-tab"),
+            "{scenario}: must open no mux pane or tab:\n{trace}"
+        );
+    }
 }
 
 fn install_repo_workflow(root: &Path, name: &str, script: &str) {

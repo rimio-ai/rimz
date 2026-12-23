@@ -1367,11 +1367,22 @@ pub(super) struct TeamRestorePlan {
 /// Why explicit cohort resume cannot proceed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CohortResumeErr {
-    NothingToResume { spec: String },
-    SessionNotResumable { label: String },
-    MembersStillLive { labels: Vec<String> },
-    MembersForeignNamespace { labels: Vec<String> },
-    MultipleAccountKinds { kinds: Vec<AgentKind> },
+    NothingToResume {
+        spec: String,
+    },
+    SessionNotResumable {
+        label: String,
+    },
+    MembersStillLive {
+        labels: Vec<String>,
+        checkout: Option<PathBuf>,
+    },
+    MembersForeignNamespace {
+        labels: Vec<String>,
+    },
+    MultipleAccountKinds {
+        kinds: Vec<AgentKind>,
+    },
     Login(RelaunchLoginErr),
 }
 
@@ -3850,13 +3861,32 @@ fn plan_cohort_members(
     let mut foreign = Vec::new();
     for agent in matches.iter().flatten().copied() {
         match row_blocking_liveness(agents, &holders, agent, &liveness) {
-            RowBlocking::Live => live.push(cohort_agent_label(agent)),
+            RowBlocking::Live => live.push(agent),
             RowBlocking::ForeignNamespace => foreign.push(cohort_agent_label(agent)),
             RowBlocking::None => {}
         }
     }
     if !live.is_empty() {
-        return Err(CohortResumeErr::MembersStillLive { labels: live });
+        let checkout = live
+            .iter()
+            .copied()
+            .min_by(|left, right| {
+                newest_cmp(
+                    left.last_activity,
+                    left.agent_id.as_str(),
+                    right.last_activity,
+                    right.agent_id.as_str(),
+                )
+            })
+            .filter(|agent| {
+                agent
+                    .lane
+                    .as_ref()
+                    .is_some_and(|lane| lane.home() == crate::ids::LaneHome::Worktree)
+            })
+            .and_then(|agent| agent.lane_path().map(PathBuf::from));
+        let labels = live.into_iter().map(cohort_agent_label).collect();
+        return Err(CohortResumeErr::MembersStillLive { labels, checkout });
     }
     if !foreign.is_empty() {
         return Err(CohortResumeErr::MembersForeignNamespace { labels: foreign });
@@ -4619,7 +4649,7 @@ fn inspect_hold(
     }));
     if let Some(member) = members
         .iter()
-        .filter(|agent| cohort_member_is_present(agent))
+        .filter(|agent| cohort_member_is_present(agent, &crate::store::runtime::agent_liveness))
         .max_by_key(|agent| agent.last_activity)
     {
         return Some(TeamHold {
@@ -4639,29 +4669,183 @@ fn inspect_hold(
     })
 }
 
-/// Inspect prior worktree members before a fresh cohort launch.
-pub fn inspect_cohort_relaunch(
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SeatHolder<'a> {
+    Live(&'a AgentState),
+    Starting(&'a AgentState),
+    Missing,
+}
+
+impl SeatHolder<'_> {
+    pub(crate) fn is_held(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        matches!(self, Self::Starting(_))
+    }
+}
+
+fn is_active_starting<'a>(
+    agents: impl IntoIterator<Item = &'a AgentState>,
+    agent: &AgentState,
+    now: Timestamp,
+) -> bool {
+    agent.parent_agent_id.is_none()
+        && !agent.agent_id.is_empty()
+        && agent.is_starting(now)
+        && !agents.into_iter().any(|other| {
+            other.launch_key() == agent.launch_key() && other.stands() && other.epoch >= agent.epoch
+        })
+}
+
+fn cohort_member_is_present(
+    agent: &AgentState,
+    liveness: &impl Fn(&AgentState) -> AgentLiveness,
+) -> bool {
+    if agent.ended_at.is_some() {
+        return false;
+    }
+    match liveness(agent) {
+        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace => true,
+        AgentLiveness::Unknown => agent.pane.is_some(),
+        AgentLiveness::Dead => false,
+    }
+}
+
+fn is_live_seat_candidate(
+    holders: &crate::agents::state::LaunchHolders<'_>,
+    agent: &AgentState,
+    liveness: &impl Fn(&AgentState) -> AgentLiveness,
+) -> bool {
+    agent.parent_agent_id.is_none()
+        && !agent.agent_id.is_empty()
+        && !agent.session_over()
+        && !holders.replaced(agent)
+        && cohort_member_is_present(agent, liveness)
+        && (agent.stands()
+            || matches!(
+                liveness(agent),
+                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+            ))
+}
+
+pub(crate) fn team_seat_holders<'a, 'k>(
+    agents: impl IntoIterator<Item = &'a AgentState> + Clone,
+    worktree: &Path,
+    team: &str,
+    keys: impl IntoIterator<Item = (Option<&'k str>, Option<u32>)>,
+    now: Timestamp,
+    liveness: &impl Fn(&AgentState) -> AgentLiveness,
+) -> Vec<SeatHolder<'a>> {
+    let target = crate::utils::path::normalize_path_lexical(worktree);
+    let holders = crate::agents::state::LaunchHolders::new(agents.clone());
+    let in_team_lane = |agent: &AgentState| {
+        agent.team.as_deref() == Some(team)
+            && agent.lane_path().is_some_and(|path| {
+                crate::utils::path::normalize_path_lexical(Path::new(path)) == target
+            })
+    };
+    let live_candidates: Vec<&'a AgentState> = agents
+        .clone()
+        .into_iter()
+        .filter(|agent| in_team_lane(agent) && is_live_seat_candidate(&holders, agent, liveness))
+        .collect();
+    let live: Vec<&'a AgentState> =
+        crate::address::launch_occupants(live_candidates.iter().copied())
+            .into_iter()
+            .filter(|agent| cohort_member_is_present(agent, liveness))
+            .collect();
+    let live_ids: HashSet<&AgentSessionId> = live.iter().map(|agent| &agent.agent_id).collect();
+    let mut starting: Vec<&'a AgentState> = agents
+        .clone()
+        .into_iter()
+        .filter(|agent| {
+            in_team_lane(agent)
+                && !live_ids.contains(&agent.agent_id)
+                && is_active_starting(agents.clone(), agent, now)
+        })
+        .collect();
+    starting.sort_by(|left, right| {
+        newest_cmp(
+            left.last_activity,
+            left.agent_id.as_str(),
+            right.last_activity,
+            right.agent_id.as_str(),
+        )
+    });
+    fn newest_by_ordinal<'a>(
+        pool: &[&'a AgentState],
+        ordinal: Option<u32>,
+    ) -> Option<&'a AgentState> {
+        let ordinal = ordinal?;
+        pool.iter()
+            .copied()
+            .filter(|agent| agent.role.is_none() && agent.launch_ordinal == Some(ordinal))
+            .min_by(|left, right| {
+                newest_cmp(
+                    left.last_activity,
+                    left.agent_id.as_str(),
+                    right.last_activity,
+                    right.agent_id.as_str(),
+                )
+            })
+    }
+
+    keys.into_iter()
+        .map(|(role, ordinal)| match role {
+            Some(role) => {
+                if let Some(member) = crate::address::role_holders(live.iter().copied(), role)
+                    .into_iter()
+                    .next()
+                {
+                    SeatHolder::Live(member)
+                } else if let Some(member) = starting
+                    .iter()
+                    .copied()
+                    .find(|agent| agent.role.as_deref() == Some(role))
+                {
+                    SeatHolder::Starting(member)
+                } else {
+                    SeatHolder::Missing
+                }
+            }
+            None => {
+                if let Some(member) = newest_by_ordinal(&live, ordinal) {
+                    SeatHolder::Live(member)
+                } else if let Some(member) = newest_by_ordinal(&starting, ordinal) {
+                    SeatHolder::Starting(member)
+                } else {
+                    SeatHolder::Missing
+                }
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn inspect_cohort_relaunch_at(
     agents: &[AgentState],
     worktree: &Path,
     cells: &[CohortCell],
     team: Option<&str>,
     leader_index: Option<usize>,
+    now: Timestamp,
 ) -> CohortRelaunchState {
     let target = crate::utils::path::normalize_path_lexical(worktree);
     let holders = crate::agents::state::LaunchHolders::new(agents);
+    let liveness = &crate::store::runtime::agent_liveness;
+    let in_lane = |agent: &AgentState| {
+        agent.lane_path().is_some_and(|path| {
+            crate::utils::path::normalize_path_lexical(Path::new(path)) == target
+        })
+    };
     let candidates = agents
         .iter()
         .filter(|agent| {
-            !holders.replaced(agent)
-                && cohort_admits(
-                    agents,
-                    &holders,
-                    agent,
-                    crate::store::runtime::agent_liveness,
-                )
-                && agent.lane_path().is_some_and(|path| {
-                    crate::utils::path::normalize_path_lexical(Path::new(path)) == target
-                })
+            in_lane(agent)
+                && !holders.replaced(agent)
+                && (cohort_admits(agents, &holders, agent, liveness)
+                    || (team.is_some() && is_live_seat_candidate(&holders, agent, liveness)))
         })
         .collect::<Vec<_>>();
     let members = match team {
@@ -4674,16 +4858,38 @@ pub fn inspect_cohort_relaunch(
             .flatten()
             .collect(),
     };
-    if members.is_empty() {
-        return CohortRelaunchState::Absent;
-    }
-
-    let present = members
+    let mut present = members
         .iter()
         .copied()
-        .filter(|agent| cohort_member_is_present(agent))
+        .filter(|agent| cohort_member_is_present(agent, liveness))
         .collect::<Vec<_>>();
+    if let Some(team) = team {
+        let live_ids: HashSet<&AgentSessionId> =
+            present.iter().map(|agent| &agent.agent_id).collect();
+        let mut starting_present = agents
+            .iter()
+            .filter(|agent| {
+                in_lane(agent)
+                    && agent.team.as_deref() == Some(team)
+                    && !live_ids.contains(&agent.agent_id)
+                    && is_active_starting(agents, agent, now)
+            })
+            .collect::<Vec<_>>();
+        starting_present.sort_by(|left, right| {
+            newest_cmp(
+                left.last_activity,
+                left.agent_id.as_str(),
+                right.last_activity,
+                right.agent_id.as_str(),
+            )
+        });
+        present.extend(starting_present);
+    }
+
     if present.is_empty() {
+        if members.is_empty() {
+            return CohortRelaunchState::Absent;
+        }
         let channel = members
             .iter()
             .min_by(|left, right| {
@@ -4699,21 +4905,27 @@ pub fn inspect_cohort_relaunch(
     }
     let leader = leader_index.and_then(|index| {
         let member = match (team, cells.get(index).and_then(|cell| cell.role.as_deref())) {
-            (Some(_), Some(role)) => crate::address::role_holders(present.iter().copied(), role)
-                .into_iter()
-                .next(),
+            (Some(_), Some(role)) => crate::address::role_holders(
+                present
+                    .iter()
+                    .copied()
+                    .filter(|agent| cohort_member_is_present(agent, liveness)),
+                role,
+            )
+            .into_iter()
+            .next(),
             _ => match_cohort(&candidates, cells, team)
                 .get(index)
                 .copied()
                 .flatten(),
         };
         member
-            .filter(|agent| cohort_member_is_present(agent))
+            .filter(|agent| cohort_member_is_present(agent, liveness))
             .map(|agent| agent.agent_id.clone())
     });
     let focus = present
         .iter()
-        .filter(|agent| agent.pane.is_some())
+        .filter(|agent| cohort_member_is_present(agent, liveness) && agent.pane.is_some())
         .max_by(|left, right| left.last_activity.cmp(&right.last_activity))
         .map(|agent| (agent.kind.clone(), agent.launch_key().clone()));
     CohortRelaunchState::Present {
@@ -4723,15 +4935,22 @@ pub fn inspect_cohort_relaunch(
     }
 }
 
-fn cohort_member_is_present(agent: &AgentState) -> bool {
-    if agent.ended_at.is_some() {
-        return false;
-    }
-    match crate::store::runtime::agent_liveness(agent) {
-        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace => true,
-        AgentLiveness::Unknown => agent.pane.is_some(),
-        AgentLiveness::Dead => false,
-    }
+#[cfg(test)]
+fn inspect_cohort_relaunch(
+    agents: &[AgentState],
+    worktree: &Path,
+    cells: &[CohortCell],
+    team: Option<&str>,
+    leader_index: Option<usize>,
+) -> CohortRelaunchState {
+    inspect_cohort_relaunch_at(
+        agents,
+        worktree,
+        cells,
+        team,
+        leader_index,
+        Timestamp::now(),
+    )
 }
 
 fn match_team_cohort<'a>(

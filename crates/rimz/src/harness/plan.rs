@@ -3021,8 +3021,11 @@ pub fn launch_identity_requests(
         if resume.is_some_and(|plan| matches!(plan.seeds[index], CohortSeed::Resume(_))) {
             continue;
         }
-        let launch_ordinal = (team.is_some() || inline_launch_group.is_some())
-            .then(|| index_to_launch_ordinal(index));
+        let launch_ordinal = (team.is_some() || inline_launch_group.is_some()).then(|| {
+            cell.launch
+                .launch_ordinal
+                .unwrap_or_else(|| index_to_launch_ordinal(index))
+        });
         let name = if agent_count == 1 && index == 0 {
             match explicit_name {
                 Some(name) => {

@@ -102,7 +102,7 @@ upward-dependencies = [
     # caller passes no root, so an empty-dir launch and its trust probe agree.
     "worktree",
 ]
-surface-budget = 1575
+surface-budget = 1576
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -263,7 +263,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1617
+surface-budget = 1621
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -283,7 +283,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 301
+surface-budget = 304
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -308,7 +308,7 @@ upward-dependencies = [
     "launcher::agent_pane",
     "sidebar::produce",
 ]
-surface-budget = 95
+surface-budget = 96
 
 [[module]]
 path = "crates/rimz/src/mux"
@@ -405,7 +405,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 728
+surface-budget = 729
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -744,7 +744,6 @@ allowed-dependencies = [
     "disk::paths",
     "harness::ancestry",
     "harness::fleet",
-    "harness::lanes",
     "harness::plan",
     "harness::resume_preflight",
     "harness::scratch",
@@ -761,7 +760,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 88
+surface-budget = 92
 
 [[module]]
 path = "crates/rimz/src/harness/launch.rs"
