@@ -2948,7 +2948,7 @@ fn clear_way_for_split_refuses_an_absent_or_floating_pane_before_hiding_anything
 
 #[cfg(unix)]
 #[test]
-fn reveal_pane_treats_an_already_focused_pane_as_revealed() {
+fn revealing_or_focusing_an_already_focused_pane_succeeds() {
     let pane = PaneId::from_parts(crate::MuxName::Zellij, "terminal_7");
     for (case, exit, stderr, revealed) in [
         ("focused", "0", "", true),
@@ -2962,11 +2962,16 @@ fn reveal_pane_treats_an_already_focused_pane_as_revealed() {
         ("failed", "1", "boom\n", false),
     ] {
         let (temp, shim) = split_clearance_shim(&[("exit", exit), ("stderr", stderr)]);
-        let result = ZellijBackend::with_program_for_test(&shim).reveal_pane("rimz-test", &pane);
-        assert_eq!(result.is_ok(), revealed, "{case}: {result:?}");
+        let backend = ZellijBackend::with_program_for_test(&shim);
+        for result in [
+            backend.reveal_pane("rimz-test", &pane),
+            backend.focus_pane(&pane, Some("rimz-test")),
+        ] {
+            assert_eq!(result.is_ok(), revealed, "{case}: {result:?}");
+        }
         assert_eq!(
-            shim_log(&temp).trim(),
-            "--session rimz-test action focus-pane-id terminal_7",
+            shim_log(&temp).lines().collect::<Vec<_>>(),
+            ["--session rimz-test action focus-pane-id terminal_7"; 2],
             "{case}"
         );
     }

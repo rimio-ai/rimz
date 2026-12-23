@@ -1508,10 +1508,7 @@ impl MuxBackend for ZellijBackend {
     }
 
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {
-        let target = zellij_action_target(pane)?;
-        let session = self.resolve_session(session)?;
-        let spec = self.zellij_action(&session).arg("focus-pane-id");
-        spec.arg(target).run().map(|_| ())
+        self.reveal_pane(&self.resolve_session(session)?, pane)
     }
 
     fn focus_pane_from(
