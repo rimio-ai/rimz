@@ -19,57 +19,158 @@ use super::{paths, session};
 
 const USD_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct UsageFile {
-    pub session_id: Option<String>,
-    pub updated_at: Option<String>,
-    pub session: Option<UsageTotals>,
-    pub turns: Vec<UsageTurn>,
+    session_id: Option<String>,
+    updated_at: Option<String>,
+    session: Option<UsageTotals>,
+    turns: Vec<UsageTurn>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct UsageTotals {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_read_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub total_tokens: u64,
-    pub primary_model_id: Option<String>,
+#[derive(Clone, Copy, Default)]
+struct UsageTokens {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: u64,
+    cache_creation_tokens: u64,
+    reasoning_tokens: u64,
+    total_tokens: u64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct UsageTurn {
-    pub turn_number: u64,
-    pub ended_at: Option<String>,
-    pub turn_id: Option<String>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_read_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub total_tokens: u64,
-    pub primary_model_id: Option<String>,
-    pub cost_usd_ticks: Option<i64>,
-    pub cost_is_partial: bool,
-    pub usage_is_incomplete: bool,
-    pub model_usage: BTreeMap<String, ModelUsage>,
+impl UsageTokens {
+    fn add(&mut self, other: Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_read_tokens = self
+            .cached_read_tokens
+            .saturating_add(other.cached_read_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(other.cache_creation_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+    }
+
+    fn exceeds(self, whole: Self) -> bool {
+        self.input_tokens > whole.input_tokens
+            || self.cached_read_tokens > whole.cached_read_tokens
+            || self.cache_creation_tokens > whole.cache_creation_tokens
+            || self.output_tokens > whole.output_tokens
+    }
+
+    fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(other.output_tokens),
+            cached_read_tokens: self
+                .cached_read_tokens
+                .saturating_sub(other.cached_read_tokens),
+            cache_creation_tokens: self
+                .cache_creation_tokens
+                .saturating_sub(other.cache_creation_tokens),
+            ..Self::default()
+        }
+    }
+
+    fn is_zero(self) -> bool {
+        self.input_tokens == 0
+            && self.cached_read_tokens == 0
+            && self.cache_creation_tokens == 0
+            && self.output_tokens == 0
+    }
+
+    fn token_split(self) -> TokenSplit {
+        let uncached_input = self
+            .input_tokens
+            .saturating_sub(self.cached_read_tokens)
+            .saturating_sub(self.cache_creation_tokens);
+        TokenSplit::new(uncached_input, self.output_tokens)
+            .cached(self.cache_creation_tokens, self.cached_read_tokens)
+    }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct ModelUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_read_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub total_tokens: u64,
-    pub cost_usd_ticks: Option<i64>,
-    pub cost_is_partial: bool,
+struct UsageTotals {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: u64,
+    cache_creation_tokens: u64,
+    reasoning_tokens: u64,
+    total_tokens: u64,
+    primary_model_id: Option<String>,
+}
+
+impl UsageTotals {
+    fn tokens(&self) -> UsageTokens {
+        UsageTokens {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cached_read_tokens: self.cached_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            total_tokens: self.total_tokens,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct UsageTurn {
+    turn_number: u64,
+    ended_at: Option<String>,
+    turn_id: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: u64,
+    cache_creation_tokens: u64,
+    reasoning_tokens: u64,
+    total_tokens: u64,
+    primary_model_id: Option<String>,
+    cost_usd_ticks: Option<i64>,
+    cost_is_partial: bool,
+    usage_is_incomplete: bool,
+    model_usage: BTreeMap<String, ModelUsage>,
+}
+
+impl UsageTurn {
+    fn tokens(&self) -> UsageTokens {
+        UsageTokens {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cached_read_tokens: self.cached_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            total_tokens: self.total_tokens,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ModelUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: u64,
+    cache_creation_tokens: u64,
+    reasoning_tokens: u64,
+    total_tokens: u64,
+    cost_usd_ticks: Option<i64>,
+    cost_is_partial: bool,
+}
+
+impl ModelUsage {
+    fn tokens(&self) -> UsageTokens {
+        UsageTokens {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cached_read_tokens: self.cached_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            total_tokens: self.total_tokens,
+        }
+    }
 }
 
 /// Parse Grok 2.0.x spend from either `$GROK_HOME/agent-host/sessions/<id>/usage.json`
@@ -136,15 +237,7 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
     };
 
     let session_dir = usage_path.parent();
-    let fallback_session_id = session_dir
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str());
-    let session_id = usage_file
-        .session_id
-        .as_deref()
-        .and_then(non_empty_trimmed)
-        .or_else(|| fallback_session_id.map(ToOwned::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned());
+    let session_id = resolve_session_id(&usage_file, session_dir, None);
 
     let origin = session_dir
         .and_then(|dir| session::read_meta(dir, &session_id))
@@ -176,6 +269,25 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         update: SpendUpdate::Replace,
         read_error: None,
     }
+}
+
+fn resolve_session_id(
+    usage_file: &UsageFile,
+    session_dir: Option<&Path>,
+    hint: Option<&str>,
+) -> String {
+    usage_file
+        .session_id
+        .as_deref()
+        .and_then(non_empty_trimmed)
+        .or_else(|| hint.and_then(non_empty_trimmed))
+        .or_else(|| {
+            session_dir
+                .and_then(Path::file_name)
+                .and_then(|value| value.to_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 fn anchored_cursor(len: usize) -> SpendCursor {
@@ -245,20 +357,8 @@ pub(super) fn session_usage(
     let inherited_turn_ids = session_dir
         .map(|dir| inherited_fork_turn_ids(dir, session_id))
         .unwrap_or_default();
-    let (
-        input_tokens,
-        output_tokens,
-        cached_read_tokens,
-        cache_creation_tokens,
-        reasoning_tokens,
-        total_tokens,
-    ) = if !inherited_turn_ids.is_empty() || usage.session.is_none() {
-        let mut input = 0_u64;
-        let mut output = 0_u64;
-        let mut cache_read = 0_u64;
-        let mut cache_creation = 0_u64;
-        let mut reasoning = 0_u64;
-        let mut total = 0_u64;
+    let totals = if !inherited_turn_ids.is_empty() || usage.session.is_none() {
+        let mut folded = UsageTokens::default();
         for turn in &usage.turns {
             if turn.usage_is_incomplete || is_zero_turn(turn) {
                 continue;
@@ -271,47 +371,30 @@ pub(super) fn session_usage(
             {
                 continue;
             }
-            input = input.saturating_add(turn.input_tokens);
-            output = output.saturating_add(turn.output_tokens);
-            cache_read = cache_read.saturating_add(turn.cached_read_tokens);
-            cache_creation = cache_creation.saturating_add(turn.cache_creation_tokens);
-            reasoning = reasoning.saturating_add(turn.reasoning_tokens);
-            total = total.saturating_add(turn.total_tokens);
+            folded.add(turn.tokens());
         }
-        (input, output, cache_read, cache_creation, reasoning, total)
+        folded
     } else {
-        let totals = usage.session.as_ref()?;
-        (
-            totals.input_tokens,
-            totals.output_tokens,
-            totals.cached_read_tokens,
-            totals.cache_creation_tokens,
-            totals.reasoning_tokens,
-            totals.total_tokens,
-        )
+        usage.session.as_ref()?.tokens()
     };
-    if input_tokens == 0
-        && output_tokens == 0
-        && cached_read_tokens == 0
-        && cache_creation_tokens == 0
-        && total_tokens == 0
-    {
+    if totals.is_zero() && totals.total_tokens == 0 {
         return None;
     }
-    let uncached_input = input_tokens
-        .saturating_sub(cached_read_tokens)
-        .saturating_sub(cache_creation_tokens);
+    let split = totals.token_split();
     let (output_tokens, thinking_tokens) =
-        if reasoning_tokens > 0 && reasoning_tokens <= output_tokens {
-            (output_tokens - reasoning_tokens, Some(reasoning_tokens))
+        if totals.reasoning_tokens > 0 && totals.reasoning_tokens <= totals.output_tokens {
+            (
+                totals.output_tokens - totals.reasoning_tokens,
+                Some(totals.reasoning_tokens),
+            )
         } else {
-            (output_tokens, None)
+            (totals.output_tokens, None)
         };
     Some(AgentSessionUsage {
-        input_tokens: Some(uncached_input),
+        input_tokens: Some(split.input),
         output_tokens: Some(output_tokens),
-        cache_creation_input_tokens: (cache_creation_tokens > 0).then_some(cache_creation_tokens),
-        cache_read_input_tokens: (cached_read_tokens > 0).then_some(cached_read_tokens),
+        cache_creation_input_tokens: (split.cache_write > 0).then_some(split.cache_write),
+        cache_read_input_tokens: (split.cache_read > 0).then_some(split.cache_read),
         thinking_tokens,
     })
 }
@@ -371,24 +454,11 @@ pub(super) fn session_turns(
     let Some((usage_path, _)) = resolve_usage_input(path) else {
         return crate::agents::turns::session_turns(messages, entries, session_id, session_open);
     };
-    let Ok(bytes) = std::fs::read(&usage_path) else {
-        return crate::agents::turns::session_turns(messages, &[], session_id, session_open);
-    };
-    let Ok(usage_file) = serde_json::from_slice::<UsageFile>(&bytes) else {
-        return crate::agents::turns::session_turns(messages, &[], session_id, session_open);
-    };
-
     let session_dir = usage_path.parent();
-    let fallback_session_id = session_dir
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str());
-    let effective_session_id = usage_file
-        .session_id
-        .as_deref()
-        .and_then(non_empty_trimmed)
-        .or_else(|| non_empty_trimmed(session_id))
-        .or_else(|| fallback_session_id.map(ToOwned::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned());
+    let Some(usage_file) = session_dir.and_then(read_usage) else {
+        return crate::agents::turns::session_turns(messages, &[], session_id, session_open);
+    };
+    let effective_session_id = resolve_session_id(&usage_file, session_dir, Some(session_id));
 
     if is_subagent_session(session_dir, &effective_session_id)
         || is_subagent_session(session_dir, session_id)
@@ -623,10 +693,7 @@ fn inherited_fork_turn_ids(session_dir: &Path, session_id: &str) -> HashSet<Stri
 }
 
 fn is_zero_turn(turn: &UsageTurn) -> bool {
-    turn.input_tokens == 0
-        && turn.output_tokens == 0
-        && turn.cached_read_tokens == 0
-        && turn.cache_creation_tokens == 0
+    turn.tokens().is_zero()
         && turn.total_tokens == 0
         && turn.cost_usd_ticks.is_none_or(|ticks| ticks == 0)
 }
@@ -683,54 +750,43 @@ fn exact_entries(
     timestamp: u64,
     aggregate_ticks: i64,
 ) -> Vec<CachedEntry> {
-    let whole = Totals::from_turn(turn);
-    if turn.model_usage.is_empty() {
-        return vec![entry(
+    let whole = turn.tokens();
+    let aggregate = |model: Option<&str>| {
+        vec![entry(
             session_id,
             turn_id,
-            turn.primary_model_id.as_deref(),
+            model,
             timestamp,
             whole,
             ticks_to_usd(aggregate_ticks),
-        )];
+        )]
+    };
+    if turn.model_usage.is_empty() {
+        return aggregate(turn.primary_model_id.as_deref());
     }
 
     let mut entries = Vec::new();
-    let mut attributed = Totals::default();
+    let mut attributed = UsageTokens::default();
     let mut attributed_ticks = 0_i64;
     for (model, model_usage) in &turn.model_usage {
         let Some(cost_ticks) = trusted_model_ticks(model_usage) else {
-            return vec![entry(
-                session_id,
-                turn_id,
-                None,
-                timestamp,
-                whole,
-                ticks_to_usd(aggregate_ticks),
-            )];
+            return aggregate(None);
         };
-        attributed.add(model_usage);
+        attributed.add(model_usage.tokens());
         attributed_ticks = attributed_ticks.saturating_add(cost_ticks);
         entries.push(entry(
             session_id,
             turn_id,
             Some(model),
             timestamp,
-            Totals::from_model(model_usage),
+            model_usage.tokens(),
             ticks_to_usd(cost_ticks),
         ));
     }
-    if attributed.exceeds(&whole) || attributed_ticks > aggregate_ticks {
-        return vec![entry(
-            session_id,
-            turn_id,
-            None,
-            timestamp,
-            whole,
-            ticks_to_usd(aggregate_ticks),
-        )];
+    if attributed.exceeds(whole) || attributed_ticks > aggregate_ticks {
+        return aggregate(None);
     }
-    let residual = whole.saturating_sub(&attributed);
+    let residual = whole.saturating_sub(attributed);
     let residual_ticks = aggregate_ticks.saturating_sub(attributed_ticks);
     if !residual.is_zero() || residual_ticks > 0 || entries.is_empty() {
         entries.push(entry(
@@ -753,7 +809,7 @@ fn estimated_entries(
     prices: &PriceBook,
     unknown_models: &mut BTreeMap<String, u64>,
 ) -> Vec<CachedEntry> {
-    let whole = Totals::from_turn(turn);
+    let whole = turn.tokens();
     if turn.model_usage.is_empty() {
         let Some(model) = turn.primary_model_id.as_deref().and_then(non_empty_trimmed) else {
             return Vec::new();
@@ -787,26 +843,25 @@ fn estimated_entries(
     }
 
     let mut entries = Vec::new();
-    let mut attributed = Totals::default();
+    let mut attributed = UsageTokens::default();
     for (model, model_usage) in &turn.model_usage {
-        let totals = Totals::from_model(model_usage);
-        attributed.add(model_usage);
+        attributed.add(model_usage.tokens());
         if let Some(entry) = estimated_entry(
             session_id,
             turn_id,
             model,
             timestamp,
-            totals,
+            model_usage.tokens(),
             prices,
             unknown_models,
         ) {
             entries.push(entry);
         }
     }
-    if attributed.exceeds(&whole) {
+    if attributed.exceeds(whole) {
         return Vec::new();
     }
-    let residual = whole.saturating_sub(&attributed);
+    let residual = whole.saturating_sub(attributed);
     if !residual.is_zero() {
         entries.push(entry(session_id, turn_id, None, timestamp, residual, 0.0));
     }
@@ -819,18 +874,18 @@ fn estimated_entry(
     turn_id: &str,
     model: &str,
     timestamp: u64,
-    totals: Totals,
+    tokens: UsageTokens,
     prices: &PriceBook,
     unknown_models: &mut BTreeMap<String, u64>,
 ) -> Option<CachedEntry> {
-    let split = token_split(&totals);
+    let split = tokens.token_split();
     let cost_usd = price_split(prices, model, split, timestamp, unknown_models)?;
     Some(entry(
         session_id,
         turn_id,
         Some(model),
         timestamp,
-        totals,
+        tokens,
         cost_usd,
     ))
 }
@@ -841,73 +896,16 @@ fn trusted_model_ticks(usage: &ModelUsage) -> Option<i64> {
         .filter(|ticks| *ticks >= 0)
 }
 
-#[derive(Clone, Copy, Default)]
-struct Totals {
-    input: u64,
-    cache_read: u64,
-    cache_creation: u64,
-    output: u64,
-}
-
-impl Totals {
-    fn from_turn(turn: &UsageTurn) -> Self {
-        Self {
-            input: turn.input_tokens,
-            cache_read: turn.cached_read_tokens,
-            cache_creation: turn.cache_creation_tokens,
-            output: turn.output_tokens,
-        }
-    }
-
-    fn from_model(usage: &ModelUsage) -> Self {
-        Self {
-            input: usage.input_tokens,
-            cache_read: usage.cached_read_tokens,
-            cache_creation: usage.cache_creation_tokens,
-            output: usage.output_tokens,
-        }
-    }
-
-    fn add(&mut self, usage: &ModelUsage) {
-        self.input = self.input.saturating_add(usage.input_tokens);
-        self.cache_read = self.cache_read.saturating_add(usage.cached_read_tokens);
-        self.cache_creation = self
-            .cache_creation
-            .saturating_add(usage.cache_creation_tokens);
-        self.output = self.output.saturating_add(usage.output_tokens);
-    }
-
-    fn exceeds(&self, whole: &Self) -> bool {
-        self.input > whole.input
-            || self.cache_read > whole.cache_read
-            || self.cache_creation > whole.cache_creation
-            || self.output > whole.output
-    }
-
-    fn saturating_sub(&self, other: &Self) -> Self {
-        Self {
-            input: self.input.saturating_sub(other.input),
-            cache_read: self.cache_read.saturating_sub(other.cache_read),
-            cache_creation: self.cache_creation.saturating_sub(other.cache_creation),
-            output: self.output.saturating_sub(other.output),
-        }
-    }
-
-    fn is_zero(&self) -> bool {
-        self.input == 0 && self.cache_read == 0 && self.cache_creation == 0 && self.output == 0
-    }
-}
-
 fn entry(
     session_id: &str,
     turn_id: &str,
     model: Option<&str>,
     ts_secs: u64,
-    totals: Totals,
+    tokens: UsageTokens,
     cost_usd: f64,
 ) -> CachedEntry {
     let model_key = model.unwrap_or("aggregate");
-    let split = token_split(&totals);
+    let split = tokens.token_split();
     CachedEntry {
         // Session-free key lets `SidechainDedup` deduplicate fork-copied rows
         // across `usage.json` files even when the parent session file is gone.
@@ -916,16 +914,6 @@ fn entry(
         model: model.map(Into::into),
         ..CachedEntry::new(ts_secs, cost_usd, &split)
     }
-}
-
-fn token_split(totals: &Totals) -> TokenSplit {
-    // In `usage.json`, `inputTokens` includes both `cachedReadTokens` and
-    // `cacheCreationTokens`. Subtract both so cached tokens are never billed twice.
-    let uncached_input = totals
-        .input
-        .saturating_sub(totals.cache_read)
-        .saturating_sub(totals.cache_creation);
-    TokenSplit::new(uncached_input, totals.output).cached(totals.cache_creation, totals.cache_read)
 }
 
 fn ticks_to_usd(ticks: i64) -> f64 {
