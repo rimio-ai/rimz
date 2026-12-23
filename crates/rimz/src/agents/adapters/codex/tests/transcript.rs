@@ -385,7 +385,6 @@ fn local_context_reads_model_catalog_limits_with_tolerant_fallbacks() {
             let config_dir = tempfile::tempdir().unwrap();
             let config_path = config_dir.path().join("config.toml");
             std::fs::write(&config_path, config).unwrap();
-            // The override owns config only; a decoy catalog beside it must not win.
             std::fs::write(
                 config_dir.path().join("models_cache.json"),
                 r#"{"models":[{"slug":"gpt-6.1-sol","max_context_window":1}]}"#,
@@ -727,8 +726,6 @@ fn rollout_tail_without_its_last_usage_keeps_model_but_reports_unknown_tokens() 
 fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     let dir = tempfile::tempdir().unwrap();
 
-    // Codex reports token usage only in the rollout JSONL. A full `token_count`
-    // event carries the model, latest-call split, and model context window.
     let full = dir.path().join("rollout-session.jsonl");
     std::fs::write(
         &full,
@@ -765,13 +762,10 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     assert_eq!(usage.effort, None);
     assert_eq!(usage.reading, None);
 
-    // An unreadable rollout is unknown, not zero — the gauge stays hidden.
     let usage = usage_from_transcript(Path::new("/nonexistent/path/rollout.jsonl"));
     assert_eq!(usage.context_window, None);
     assert_eq!(usage.reading, None);
 
-    // An older `last_token_usage` carrying only input + total leaves the
-    // cached/output sides unknown rather than zero.
     let older = dir.path().join("older.jsonl");
     std::fs::write(
         &older,
@@ -1087,10 +1081,6 @@ fn turn_error_detector_maps_known_error_shapes() {
     );
     assert_eq!(error.label.as_deref(), Some("You've hit your usage limit"));
 
-    // Generated from `codex app-server generate-json-schema --out …`:
-    // ErrorNotification carries `error.message` plus `error.codexErrorInfo`.
-    // The rollout wrapper still supplies the timestamp RimZ needs for
-    // self-clear projection.
     let schema_notification = json!({
         "timestamp": "2026-06-11T07:18:00.000Z",
         "error": {
@@ -1366,9 +1356,6 @@ fn turn_error_detector_self_clears_only_on_newer_live_clocked_records() {
 
 #[test]
 fn turn_complete_detector_marks_clean_completion_but_skips_errored_and_superseded() {
-    // A Codex `/review` closes on a clean `task_complete` that fires no `Stop`
-    // hook — the success twin of the dead-turn detector. The tail mirrors a real
-    // review session ending on a clean `task_complete`.
     let task_started = json!({"timestamp":"2026-06-14T05:51:39.805Z","type":"event_msg","payload":{"type":"task_started"}});
     let user_message = json!({"timestamp":"2026-06-14T05:51:40.861Z","type":"event_msg","payload":{"type":"user_message","message":"/review"}});
     let exited = json!({"timestamp":"2026-06-14T05:59:49.267Z","type":"event_msg","payload":{"type":"exited_review_mode"}});
@@ -1386,9 +1373,6 @@ fn turn_complete_detector_marks_clean_completion_but_skips_errored_and_supersede
         "a clean task_complete at the tail marks the turn done"
     );
 
-    // An errored `task_complete` is a death owned by `detect_turn_error`, and an
-    // empty `error` (`null`/`false`/`""`/`{}`) is too ambiguous to claim success
-    // over — only a record with no `error` field at all can settle.
     let errored = json!({
         "timestamp": "2026-06-14T05:59:49.268Z",
         "type": "event_msg",
@@ -1421,7 +1405,6 @@ fn turn_complete_detector_marks_clean_completion_but_skips_errored_and_supersede
         );
     }
 
-    // A fresh turn already underway after a prior completion is not at rest.
     let complete = json!({
         "timestamp": "2026-06-14T05:59:49.268Z",
         "type": "event_msg",
@@ -1547,10 +1530,6 @@ fn transcript_refresh_stamps_plan_marker_instead_of_completion() {
 
 #[test]
 fn turn_interrupted_detector_marks_resting_abort_and_self_clears() {
-    // Esc and `/clear` of a running Codex turn leave a resting
-    // `turn_aborted` tail without a Stop hook or error. Any abort reason counts; the
-    // "resting at the tail" filter is what keeps steer/replaced aborts from
-    // sticking once the next turn starts.
     let interrupted = json!({
         "timestamp": "2026-07-07T14:12:00.000Z",
         "type": "event_msg",
@@ -2216,7 +2195,6 @@ fn refresh_transcript_context_heals_unchanged_unpriced_rollout() {
     let stat = first.transcript_stat.unwrap();
     let fold = first.spend_fold.into_set().unwrap();
 
-    // Table learns the model with no new rollout bytes.
     crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
     let healed = refresh_path(&path, Some(&stat), Some(&fold), &prices)
         .expect("unchanged unpriced rollout heals on book change");
@@ -2236,7 +2214,6 @@ fn refresh_transcript_context_heals_unchanged_unpriced_rollout() {
     assert!(refresh_path(&path, Some(&stat), Some(&healed_fold), &prices).is_none());
     assert_eq!(crate::agents::pricing::testkit::book_loads(), loads);
 
-    // Absent table (embedded-snapshot fallback, fingerprint None) -> first seeded table.
     let fallback_prices = dir.path().join("fallback.v1.sqlite");
     crate::agents::pricing::testkit::reset_cached_book();
     let initial = refresh_path(&path, None, None, &fallback_prices).expect("initial fallback");
@@ -2317,8 +2294,6 @@ fn refresh_transcript_context_skips_unchanged_unpriced_rollout_under_unchanged_b
         assert!(refresh.is_none());
     }
 
-    // A rebuilt table that still misses the model replays once to store the new
-    // fingerprint, then returns None on subsequent unchanged refreshes.
     crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
     let replayed = tick_at(&mut record, t2).expect("new book fingerprint replays once");
     assert_eq!(replayed.context.cost, FieldPatch::Keep);
@@ -2334,9 +2309,6 @@ fn refresh_transcript_context_skips_unchanged_unpriced_rollout_under_unchanged_b
         assert!(refresh.is_none());
     }
 
-    // Simultaneous unanswered open permission ask + unpriced fold:
-    // unchanged book with no settle still returns None; changed book heals the fold
-    // while keeping tail-derived fields and permission_settle untouched.
     let since: jiff::Timestamp = PERMISSION_ASK.parse().unwrap();
     let login_env = BTreeMap::new();
     let with_permission_at = |record: &mut crate::agents::context::record::AgentContextRecord,
@@ -2427,7 +2399,6 @@ fn refresh_transcript_context_book_only_reprice_keeps_tail_derived_fields() {
     );
     record.apply_local_refresh(CodexAdapter.spec(), first, t1);
 
-    // Pane confirmation refines the turn death at the same timestamp.
     let refined_at: jiff::Timestamp = "2026-07-03T12:55:00.000Z".parse().unwrap();
     let mut refined = AgentTurnError::classified(
         refined_at,
@@ -2438,8 +2409,6 @@ fn refresh_transcript_context_book_only_reprice_keeps_tail_derived_fields() {
     record.context.turn_error = Some(refined.clone());
     let marked_fold = record.spend_fold.clone().unwrap();
 
-    // Reseed with the model while the rollout stat is unchanged: only cost and
-    // spend_fold may be patched so pane-confirmed turn death is never reverted.
     crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
     let healed = refresh_path(
         &path,
@@ -2481,9 +2450,6 @@ fn refresh_transcript_context_book_only_reprice_keeps_tail_derived_fields() {
             < 1e-12
     );
 
-    // On an unchanged stat, a spend read error on the book-only reprice path
-    // returns None instead of republishing on every tick. A directory stats
-    // cleanly via metadata() while reads fail deterministically with EISDIR.
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let dir_stat = crate::agents::TranscriptStat::from_path(&path).unwrap();
@@ -2579,14 +2545,11 @@ fn refresh_prices_each_request_before_cumulative_input_crosses_long_tier() {
 
 #[test]
 fn find_session_transcript_walks_codex_date_hierarchy() {
-    // Codex shards canonical rollout filenames under `YYYY/MM/DD/`; the
-    // locator walks that hierarchy regardless of how deep the shard is.
     let dir = tempfile::tempdir().unwrap();
     let day_dir = dir.path().join("2026").join("05").join("26");
     std::fs::create_dir_all(&day_dir).unwrap();
     let expected = day_dir.join("rollout-2026-05-26T21-57-38-sess-abc.jsonl");
     std::fs::write(&expected, "{}\n").unwrap();
-    // A noise file for a different session in the same day must not match.
     std::fs::write(day_dir.join("rollout-other-sess.jsonl"), "{}\n").unwrap();
 
     let found = find_session_transcript_under(dir.path(), "sess-abc").unwrap();
@@ -2680,7 +2643,6 @@ fn session_origin_reads_only_rollout_head_lineage() {
             session_lineage(Some(&direct), "fork", &env),
             Some((SessionOrigin::Forked, Some("fresh".into())))
         );
-        // Mismatched direct path falls back to session_id lookup.
         assert_eq!(
             session_lineage(Some(&direct), "fresh", &env),
             Some((SessionOrigin::Fresh, None))
@@ -2886,9 +2848,6 @@ fn a_failed_read_is_reread_on_the_next_tick() {
         r#"{"gpt-5":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.0}}"#,
     );
 
-    // A directory at the prior transcript path stats cleanly via metadata()
-    // while both tail and spend reads fail deterministically with EISDIR even
-    // as uid 0.
     std::fs::create_dir(&path).unwrap();
     let failed = refresh_path(&path, None, None, &prices).unwrap();
     assert!(failed.transcript_stat.is_none());
@@ -3003,10 +2962,6 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
     assert!((fold_a.total_usd - 0.012).abs() < 1e-9);
     assert_eq!(record_totals(&record), Some(expected_totals.clone()));
 
-    // Switch from A to an unreadable B; a directory at B stats cleanly via
-    // metadata() while both tail and spend reads fail deterministically with
-    // EISDIR even as uid 0. The fold must reset instead of binding A's byte
-    // offset and dollars to B's path.
     std::fs::remove_file(&path_a).unwrap();
     std::fs::create_dir(&path_b).unwrap();
 
@@ -3023,8 +2978,6 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
         "fold reset keeps prior cumulative session totals"
     );
 
-    // Once B becomes readable on the next tick, it folds from byte 0 with only
-    // B's cost.
     std::fs::remove_dir(&path_b).unwrap();
     std::fs::write(&path_b, rollout_body(1_000, 500)).unwrap();
     let refresh_b_ok = refresh(None, &record).unwrap();
