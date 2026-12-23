@@ -379,10 +379,8 @@ fn is_owned_plugin_mcp(bytes: &[u8]) -> bool {
 /// Whether `bytes` defines an enabled RimZ `mcpServers.tools` entry (`rimz mcp serve
 /// --launch-env`), tolerating extra keys and version skew behind an owned manifest.
 fn plugin_mcp_installed(bytes: &[u8]) -> bool {
-    parse_plugin_mcp_server(bytes, false).is_some_and(|server| {
-        server.get("disabled") != Some(&Value::Bool(true))
-            && server.get("enabled") != Some(&Value::Bool(false))
-    })
+    parse_plugin_mcp_server(bytes, false)
+        .is_some_and(|server| !super::budget::entry_disabled(&server))
 }
 
 /// The plugin's files, the manifest last so agy never discovers a manifest whose
@@ -495,7 +493,7 @@ fn not_owned(dir: &Path) -> AgentErr {
     }
 }
 
-fn regular_file_bytes(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn regular_file_bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::symlink_metadata(path)
         .is_ok_and(|metadata| metadata.is_file())
         .then(|| std::fs::read(path).ok())
