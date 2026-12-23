@@ -114,7 +114,7 @@ surface-budget = 8
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/antigravity"
-# Folder trust follows a linked worktree to its primary checkout.
+# Folder trust reads a linked worktree's primary checkout, and the Git read rule its common directory.
 upward-dependencies = ["worktree"]
 surface-budget = 1
 
@@ -2513,7 +2513,7 @@ reason = "Test-only constructor for non-evaluated MiddlewareStamp records whose 
 [[verdict]]
 kind = "item"
 key = "agents::transcript_fs::read_transcript_tail"
-reason = "The three tail readers stay separate: read_transcript_tail serves 20 production call sites across 12 adapter files that want only text, read_transcript_tail_with_status serves 7 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 20 callers pay for one (pass r1-017)."
+reason = "The three tail readers stay separate: read_transcript_tail serves 19 production call sites across 12 adapter files that want only text, read_transcript_tail_with_status serves 6 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 19 callers pay for one (pass r1-017, counts from r1-022)."
 
 [[verdict]]
 kind = "item"
