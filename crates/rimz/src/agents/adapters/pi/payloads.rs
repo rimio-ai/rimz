@@ -11,10 +11,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::super::context::{CacheWriteRetention, RateLimitWindow, WindowSource};
+use super::super::context::{CacheWriteRetention, RateLimitWindow, WindowSource, clamp_pct};
 
 /// Pi's compaction cause, added to extension events in 0.79.10.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum PiCompactionReason {
     Manual,
@@ -35,7 +35,7 @@ impl PiCompactionReason {
 }
 
 /// The flattened payload the RimZ pi extension posts for every event.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct PiHookPayload {
     /// Every event: stable session identity supplied by the RimZ extension.
     pub session_id: Option<String>,
@@ -121,7 +121,6 @@ where
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
-#[derive(Debug)]
 pub(super) struct PiRateLimitWindow {
     used_percentage: Option<u8>,
     resets_at: Option<Timestamp>,
@@ -143,9 +142,13 @@ impl PiRateLimitWindow {
 
     fn from_value(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
-        let used_percentage = field(object, "used_percentage", "usedPercent")
-            .and_then(value_f64)
-            .map(|value| value.round().clamp(0.0, 100.0) as u8);
+        let used_percentage = clamp_pct(field(object, "used_percentage", "usedPercent").and_then(
+            |value| match value {
+                Value::Number(number) => number.as_f64(),
+                Value::String(raw) => raw.trim().parse::<f64>().ok(),
+                _ => None,
+            },
+        ));
         let resets_at = field(object, "resets_at", "resetsAt").and_then(timestamp_from_value);
         let duration_mins = field(object, "duration_mins", "durationMins")
             .and_then(Value::as_u64)
@@ -185,15 +188,6 @@ fn field<'a>(
     alias: &str,
 ) -> Option<&'a Value> {
     object.get(canonical).or_else(|| object.get(alias))
-}
-
-fn value_f64(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(raw) => raw.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|value| value.is_finite())
 }
 
 fn timestamp_from_value(value: &Value) -> Option<Timestamp> {

@@ -279,7 +279,6 @@ const PI_MANAGED_SOURCE: ManagedSource = ManagedSource::new(
     pi_extension_path,
 );
 
-#[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct PiAdapter;
 
 const DEFINITIONS: crate::agents::definition::DefinitionSpec =
@@ -531,10 +530,13 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
     }
 
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        spend::pi_config_dir_from(
-            env.get("PI_CODING_AGENT_DIR").map(String::as_str),
-            env.get("HOME").map(Path::new),
-        )
+        env.get("PI_CODING_AGENT_DIR")
+            .filter(|configured| !configured.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env.get("HOME")
+                    .map(|home| Path::new(home).join(".pi/agent"))
+            })
     }
 
     fn manual_skill(&self) -> ManualSkill {

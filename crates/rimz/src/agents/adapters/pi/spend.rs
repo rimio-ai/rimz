@@ -190,13 +190,6 @@ pub(super) fn pi_session_roots(login_env: &BTreeMap<String, String>) -> Vec<Path
     roots
 }
 
-pub(super) fn pi_config_dir_from(configured: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
-    configured
-        .filter(|configured| !configured.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|home| home.join(".pi/agent")))
-}
-
 // ── Parser ────────────────────────────────────────────────────────────────────
 
 /// Parse a Pi JSONL file into `CachedEntry` values, resuming from `resume` when
@@ -281,12 +274,9 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
             .saturating_add(output)
             .saturating_add(cache_write)
             .saturating_add(cache_read);
-        output =
-            output.saturating_add(usage.total_tokens.unwrap_or(0).saturating_sub(known_tokens));
-        let token_total = input
-            .saturating_add(output)
-            .saturating_add(cache_write)
-            .saturating_add(cache_read);
+        let total_tokens = usage.total_tokens.unwrap_or(0);
+        output = output.saturating_add(total_tokens.saturating_sub(known_tokens));
+        let token_total = known_tokens.max(total_tokens);
         let direct_cost = usage
             .cost
             .as_ref()
@@ -312,7 +302,10 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         let mut cached = CachedEntry {
             model: model.map(|model| model.as_str().into()),
             timing,
-            dedup_key: pi_entry_dedup_key(entry.id.as_deref(), ts),
+            dedup_key: entry
+                .id
+                .as_deref()
+                .map(|id| format!("pi:{}:{id}:{ts}", id.len()).into_boxed_str()),
             ..CachedEntry::new(ts_secs, cost, &split)
         };
         // Pi's durable session shape records each call once on the assistant
@@ -338,12 +331,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         update: SpendUpdate::Extend,
         read_error: None,
     }
-}
-
-fn pi_entry_dedup_key(id: Option<&str>, timestamp: &str) -> Option<Box<str>> {
-    let id = id.map(str::trim).filter(|id| !id.is_empty())?;
-    let timestamp = timestamp.trim();
-    Some(format!("pi:{}:{id}:{timestamp}", id.len()).into_boxed_str())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

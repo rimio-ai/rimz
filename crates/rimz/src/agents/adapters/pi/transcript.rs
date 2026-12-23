@@ -38,11 +38,10 @@ pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
                 _ => return None,
             };
             let visible = visible_text(message.content.as_ref()?)?;
-            let text = match role {
-                TranscriptRole::User | TranscriptRole::Steering => {
-                    sanitize_user_prompt(Some(&visible))?
-                }
-                TranscriptRole::Assistant => visible,
+            let text = if role == TranscriptRole::User {
+                sanitize_user_prompt(Some(&visible))?
+            } else {
+                visible
             };
             Some(TranscriptMessage {
                 role,
