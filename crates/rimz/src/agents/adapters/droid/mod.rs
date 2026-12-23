@@ -23,7 +23,6 @@ use serde_json::Value;
 use self::install::{MANAGED_SOURCE, droid_settings_path};
 use self::payloads::{
     DroidNotification, DroidNotificationType, parse_notification, parse_session_start,
-    parse_user_prompt_submit,
 };
 #[cfg(test)]
 use super::AgentHookClass;
@@ -40,7 +39,7 @@ use super::{
     LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalTokenPatch,
     RefreshTrigger, Result, SanitizedPrompt, SessionOrigin, TranscriptMessage, TranscriptPage,
     TranscriptPosition, TurnSettle, TurnSettleOutcome, optional_payload_string,
-    read_transcript_lines, sanitize_user_prompt,
+    read_transcript_lines,
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
@@ -341,9 +340,9 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
             AgentLifecycleObservation::new(agent_id.as_deref().map(AgentSessionId::from), signal)
                 .with_worktree_from_payload(payload);
         if event_name == "UserPromptSubmit" {
-            let prompt = parse_user_prompt_submit(payload).prompt;
-            observation.task = sanitize_user_prompt(prompt.as_deref());
-            observation.prompt = SanitizedPrompt::new(prompt.as_deref());
+            let prompt = SanitizedPrompt::new(payload.get("prompt").and_then(Value::as_str));
+            observation.task = prompt.as_deref().map(str::to_owned);
+            observation.prompt = prompt;
         }
         // The handoff successor's transcript must not repoint the compacted row.
         observation.transcript_path = compacted_id
@@ -458,29 +457,30 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
             refresh.telemetry.session_usage.as_ref(),
             &prices,
         );
-        let tokens = if let Some(compacted_at) = refresh.telemetry.compacted_at {
-            let mut tokens = AgentTokenUsage::cleared(compacted_at);
-            tokens.context_window_size = context_window_size;
-            tokens.session_usage = refresh.telemetry.session_usage;
-            Some(tokens)
-        } else if let Some(call) = refresh.telemetry.current_call {
-            let observed_at = refresh
-                .telemetry
-                .last_call_observed_at
-                .unwrap_or_else(jiff::Timestamp::now);
-            let mut tokens =
-                AgentTokenUsage::from_reading(ContextReading::from_call(call, observed_at));
-            tokens.context_window_size = context_window_size;
-            tokens.session_usage = refresh.telemetry.session_usage;
-            Some(tokens)
-        } else if context_window_size.is_some() || refresh.telemetry.session_usage.is_some() {
-            let mut tokens = AgentTokenUsage::default();
-            tokens.context_window_size = context_window_size;
-            tokens.session_usage = refresh.telemetry.session_usage;
-            Some(tokens)
-        } else {
-            None
-        };
+        let tokens = match (
+            refresh.telemetry.compacted_at,
+            refresh.telemetry.current_call,
+        ) {
+            (Some(compacted_at), _) => Some(AgentTokenUsage::cleared(compacted_at)),
+            (None, Some(call)) => {
+                let observed_at = refresh
+                    .telemetry
+                    .last_call_observed_at
+                    .unwrap_or_else(jiff::Timestamp::now);
+                Some(AgentTokenUsage::from_reading(ContextReading::from_call(
+                    call,
+                    observed_at,
+                )))
+            }
+            (None, None) => (context_window_size.is_some()
+                || refresh.telemetry.session_usage.is_some())
+            .then(AgentTokenUsage::default),
+        }
+        .map(|tokens| {
+            tokens
+                .with_context_window(context_window_size)
+                .with_session_usage(refresh.telemetry.session_usage)
+        });
         Some(LocalContextRefresh {
             context: LocalContextPatch {
                 model_id: resolved.model_id.map_or(FieldPatch::Clear, FieldPatch::Set),
