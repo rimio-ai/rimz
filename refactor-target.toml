@@ -192,7 +192,7 @@ surface-budget = 15
 
 [[module]]
 path = "crates/rimz/src/agents/spending"
-surface-budget = 139
+surface-budget = 138
 
 [[module]]
 path = "crates/rimz/src/bin"
@@ -1558,7 +1558,7 @@ reason = "Shared read model for providers, stats, budget and sidebar; not a dupl
 [[verdict]]
 kind = "item"
 key = "agents::spending::service::request"
-reason = "Election, Busy, namespace/version validation and the direct-vs-framed paths implement 1d1e3506d and 33d98dc72; the impossible retry/coordination error arms are exhaustiveness, not behaviour (pass 13)."
+reason = "Election, Busy, namespace/version validation and the direct-vs-framed paths implement 1d1e3506d and 33d98dc72; the election's unreachable shared-result arm is exhaustiveness, not behaviour (pass 13)."
 
 [[verdict]]
 kind = "item"
