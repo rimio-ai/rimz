@@ -409,6 +409,31 @@ pub(crate) fn reexec_target_for_workspace(
     }
 }
 
+pub fn wake_reexec_target(workspace_id: &crate::ids::WorkspaceId) -> PathBuf {
+    crate::utils::env::process::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let builds = crate::disk::paths::builds_dir();
+            resolve_wake_target(exe, &builds, || recorded_reexec_target(workspace_id))
+        })
+        .unwrap_or_else(crate::proc::rimz_exe)
+}
+
+fn resolve_wake_target(
+    exe: PathBuf,
+    builds: &Path,
+    recorded: impl FnOnce() -> WorkspaceReexecTarget,
+) -> Option<PathBuf> {
+    let staged = exe.starts_with(builds)
+        || builds
+            .canonicalize()
+            .is_ok_and(|builds| exe.starts_with(builds));
+    if staged && let WorkspaceReexecTarget::Verified(target) = recorded() {
+        return Some(target.path);
+    }
+    resolve_reexec_target(exe)
+}
+
 /// Resolve the on-disk binary that should be executed after the current image
 /// may have been replaced by an atomic install.
 pub fn current_reexec_target() -> Option<PathBuf> {

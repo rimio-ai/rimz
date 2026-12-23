@@ -2033,7 +2033,7 @@ pub(super) fn reexec_hibernate_hold(
 ) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
 
-    let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
+    let binary = rimz::reload::wake_reexec_target(&request.workspace_id);
     let mut argv = rimz::harness::launch::hibernate_hold_argv(&binary, runtime, request)
         .context("encoding hibernation hold launch")?;
     if let Some(sock) = control_sock.as_mut() {

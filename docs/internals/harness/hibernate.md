@@ -27,7 +27,7 @@ An entry whose wrapper is dead describes a pane nobody holds. `reconcile_at` dro
 
 **Every failure returns to the hold.** Stopping the provider is the one step that cannot be undone. From then on, a wake that fails at any point ends in a hold again: same pane, same session, queued messages untouched. Because of this a refused wake is a state to show, never an agent to recover.
 
-**The installed binary does the whole wake.** On a wake the hold executes the target of `crates/rimz/src/reload.rs::current_reexec_target` with its own request file, before it reads configuration, profiles, or the store. That image starts as a hold, then builds the launch with `crates/rimz/src/launcher/relaunch.rs::build_relaunch`. An agent asleep since an older release thus wakes on the current code and the current profile, and the hand-over between releases is one small file, `crates/rimz/src/harness/launch.rs::HibernateHoldRequest`. Keep it small: each release must take over panes that an older one left asleep.
+**The current binary does the whole wake.** On a wake the hold executes the target of `crates/rimz/src/reload.rs::wake_reexec_target` with its own request file, before it reads configuration, profiles, or the agent's row. That is the installed binary, or, for a wrapper that runs from a staged build, the build its room's record names. That image starts as a hold, then builds the launch with `crates/rimz/src/launcher/relaunch.rs::build_relaunch`. An agent asleep since an older release thus wakes on the current code and the current profile, and the hand-over between releases is one small file, `crates/rimz/src/harness/launch.rs::HibernateHoldRequest`. Keep it small: each release must take over panes that an older one left asleep.
 
 An older release may still send:
 
