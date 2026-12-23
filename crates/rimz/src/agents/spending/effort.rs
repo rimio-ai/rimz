@@ -10,7 +10,7 @@ use crate::agents::{AgentState, TranscriptStat, find_definition};
 use crate::ids::{AgentKind, LoginName};
 
 use super::aggregate::{SidechainDedup, subagent_child_id};
-use super::{CachedEntry, PriceBook, session_entries};
+use super::{CachedEntry, PriceBook, ResponseTiming, session_entries};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffortTokens {
@@ -21,13 +21,6 @@ pub struct EffortTokens {
 }
 
 impl EffortTokens {
-    pub fn absorb_entry(&mut self, entry: &CachedEntry) {
-        self.input = self.input.saturating_add(entry.input);
-        self.output = self.output.saturating_add(entry.output);
-        self.cache_write = self.cache_write.saturating_add(entry.cache_write);
-        self.cache_read = self.cache_read.saturating_add(entry.cache_read);
-    }
-
     pub fn add_assign(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
@@ -63,6 +56,25 @@ impl SlotEffort {
 
     pub fn tokens_per_sec(&self) -> Option<u64> {
         super::aggregate::tokens_per_sec(self.timed_ms, self.timed_output)
+    }
+}
+
+impl From<&CachedEntry> for SlotEffort {
+    fn from(entry: &CachedEntry) -> Self {
+        let timing = entry.timing.unwrap_or(ResponseTiming { ms: 0, output: 0 });
+        Self {
+            fast: entry.fast,
+            tokens: EffortTokens {
+                input: entry.input,
+                output: entry.output,
+                cache_write: entry.cache_write,
+                cache_read: entry.cache_read,
+            },
+            cost_usd: (entry.cost_usd.is_finite() && entry.cost_usd > 0.0)
+                .then_some(entry.cost_usd),
+            timed_ms: timing.ms,
+            timed_output: timing.output,
+        }
     }
 }
 
@@ -239,34 +251,24 @@ fn fold_tagged_entries<'a>(
     }
     let mut breakdown = SlotEffortBreakdown::default();
     for (entry, subagent) in deduped.into_counted() {
-        absorb_entry(&mut breakdown.total, entry);
-        absorb_entry(
-            breakdown
-                .models
-                .entry(entry.model.as_deref().map(str::to_owned))
-                .or_default(),
-            entry,
-        );
+        let effort = SlotEffort::from(entry);
+        breakdown.total.add_assign(effort);
+        breakdown
+            .models
+            .entry(entry.model.as_deref().map(str::to_owned))
+            .or_default()
+            .add_assign(effort);
         if let Some(child_id) = subagent {
-            absorb_entry(breakdown.subagents.entry(child_id).or_default(), entry);
+            breakdown
+                .subagents
+                .entry(child_id)
+                .or_default()
+                .add_assign(effort);
         } else {
             breakdown.own_fast |= entry.fast;
         }
     }
     breakdown
-}
-
-fn absorb_entry(effort: &mut SlotEffort, entry: &CachedEntry) {
-    effort.fast |= entry.fast;
-    effort.tokens.absorb_entry(entry);
-    effort.cost_usd = sum_optional_cost(
-        effort.cost_usd,
-        (entry.cost_usd.is_finite() && entry.cost_usd > 0.0).then_some(entry.cost_usd),
-    );
-    if let Some(timing) = entry.timing {
-        effort.timed_ms = effort.timed_ms.saturating_add(timing.ms);
-        effort.timed_output = effort.timed_output.saturating_add(timing.output);
-    }
 }
 
 pub fn sum_optional_cost(total: Option<f64>, value: Option<f64>) -> Option<f64> {
@@ -280,7 +282,7 @@ pub fn sum_optional_cost(total: Option<f64>, value: Option<f64>) -> Option<f64> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ResponseTiming, SpendWindow};
+    use super::super::SpendWindow;
     use super::*;
 
     #[test]
