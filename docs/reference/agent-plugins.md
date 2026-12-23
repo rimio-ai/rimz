@@ -53,14 +53,12 @@ rimz agents check mybot --replay ./events.jsonl
 | `--spend-file <PATH>` | Runs the spend probe on this transcript. Without it, the spend probe is reported `skipped`. |
 | `--replay <JSONL>` | Parses each nonblank line as one envelope and steps it through RimZ's agent state machine, without touching any room. |
 
-The report names the manifest, counts the [coverage](#coverage-and-doctor) the manifest derives (19 concerns, then 11 lifecycle signals), and runs each declared probe. The account and version probes run without a flag. This run used the manifest from [Manifest](#manifest) with the scaffold's stub probes. The stderr warning lines for undeclared events are left out:
+The report names and validates the manifest and runs each declared probe. The account and version probes run without a flag. This run used the manifest from [Manifest](#manifest) with the scaffold's stub probes. The stderr warning lines for undeclared events are left out:
 
 ```console
 $ rimz agents check mybot --spend-file sess.jsonl --replay events.jsonl
 plugin `mybot`
 manifest: valid (/home/me/.rimz/agents.d/mybot/agent.toml)
-coverage: 5 wired, 1 partial, 13 unsupported
-lifecycle: 4 native, 1 derived, 6 absent
 probes:
   spend: ok (present, executable; ./probes/spend) — 0 entries
   account: ok (present, executable; ./probes/account) — canonical account response

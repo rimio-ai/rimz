@@ -46,16 +46,6 @@ fn render_report(report: &PluginCheckReport) -> Result<()> {
     if let Some(warning) = &report.warning {
         writeln!(out, "warning: {warning}")?;
     }
-    writeln!(
-        out,
-        "coverage: {} wired, {} partial, {} unsupported",
-        report.coverage.primary, report.coverage.partial, report.coverage.absent
-    )?;
-    writeln!(
-        out,
-        "lifecycle: {} native, {} derived, {} absent",
-        report.lifecycle.primary, report.lifecycle.partial, report.lifecycle.absent
-    )?;
     if report.probes.is_empty() {
         writeln!(out, "probes: none declared")?;
     } else {
