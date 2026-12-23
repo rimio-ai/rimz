@@ -56,6 +56,10 @@ pub(super) fn describe(
     }
 }
 
+pub(super) fn has_words(tail: Option<&str>, cols: Option<usize>) -> bool {
+    tail.is_some_and(|tail| last_words(&lines_since_waking(tail, cols)).is_some())
+}
+
 fn lines_since_waking(tail: &str, cols: Option<usize>) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut wraps = false;
@@ -124,6 +128,19 @@ mod tests {
             describe(&format!("an old frame\n{WAKING}"), Some(80)),
             "Claude (secondary) exited with code 1 before resuming"
         );
+    }
+
+    #[test]
+    fn a_screen_has_words_once_the_provider_has_written_some() {
+        for (screen, drawn) in [
+            ("", false),
+            ("rimz: alias fast resolves to o4-mini\n\n", false),
+            ("login expired\n", true),
+        ] {
+            let tail = format!("an old frame\n{WAKING}{screen}");
+            assert_eq!(has_words(Some(&tail), Some(80)), drawn, "{screen:?}");
+        }
+        assert!(!has_words(None, Some(80)));
     }
 
     #[test]

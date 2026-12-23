@@ -20,6 +20,7 @@ use supervisor::ExecOutcome;
 const PARK_STRAND_POLL: Duration = Duration::from_secs(5);
 const PARENT_RECEIPT_POLL: Duration = Duration::from_secs(1);
 const HOOK_DRAIN_WAIT: Duration = Duration::from_secs(30);
+const REFUSAL_DRAW_WAIT: Duration = Duration::from_secs(1);
 const AGENT_ENDED_EVENT: &str = "rimz.agent-ended";
 const AGENT_RESUMED_EVENT: &str = "rimz.agent-resumed";
 
@@ -3719,7 +3720,14 @@ fn hold_after_refused_resume(
     if !refused {
         return None;
     }
-    let tail = capture_own_failure_tail(&hold.session_name, globals).map(|(_, tail)| tail);
+    let cols = stdout_winsize().map(|(cols, _)| usize::from(cols));
+    let read = || capture_own_failure_tail(&hold.session_name, globals).map(|(_, tail)| tail);
+    let mut tail = read();
+    let drawn_by = Instant::now() + REFUSAL_DRAW_WAIT;
+    while !refusal::has_words(tail.as_deref(), cols) && Instant::now() < drawn_by {
+        std::thread::sleep(CHILD_WAIT_POLL);
+        tail = read();
+    }
     terminal.restore();
     let error = refusal::describe(
         &refusal::actor(
@@ -3728,7 +3736,7 @@ fn hold_after_refused_resume(
             &crate::cli::machine_config().accounts,
         ),
         tail.as_deref(),
-        stdout_winsize().map(|(cols, _)| usize::from(cols)),
+        cols,
         status,
     );
     rimz::harness::hibernate::refuse_wake(&mut hold, error, jiff::Timestamp::now());
