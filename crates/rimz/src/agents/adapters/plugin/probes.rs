@@ -12,6 +12,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tracing::warn;
 
+use super::check::ProbeCheckStatus;
 use crate::agents::account::{AccountProbe, AccountProbeError};
 use crate::agents::spending::{CachedEntry, SpendCursor, SpendParse, SpendUpdate};
 use crate::agents::{
@@ -61,230 +62,299 @@ struct AccountResponse {
     rate_limit_windows: Option<Vec<RateLimitWindow>>,
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum ProbeCheck {
-    Passed(String),
-    Failed(String),
+impl AccountResponse {
+    fn is_logged_out(&self) -> bool {
+        self.logged_out
+            || (self.plan.is_none()
+                && self.account_id.is_none()
+                && self.rate_limit_windows.is_none())
+    }
 }
 
-pub(super) fn spend(
-    kind: &str,
-    plugin_dir: &Path,
-    argv: &[String],
-    path: &Path,
-    resume: Option<&SpendCursor>,
-) -> SpendParse {
-    let request = SpendRequest {
-        file: path,
-        cursor: resume.and_then(SpendCursor::state),
-    };
-    let Some(output) = run_json(kind, "spend", plugin_dir, argv, Some(&request)) else {
-        return SpendParse {
-            read_error: Some(std::io::ErrorKind::Other),
-            ..SpendParse::default()
+pub(super) struct Probe<'a> {
+    kind: &'a str,
+    plugin_dir: &'a Path,
+    argv: &'a [String],
+}
+
+impl<'a> Probe<'a> {
+    pub(super) const fn new(kind: &'a str, plugin_dir: &'a Path, argv: &'a [String]) -> Self {
+        Self {
+            kind,
+            plugin_dir,
+            argv,
+        }
+    }
+
+    pub(super) fn spend(&self, path: &Path, resume: Option<&SpendCursor>) -> SpendParse {
+        let request = SpendRequest {
+            file: path,
+            cursor: resume.and_then(SpendCursor::state),
         };
-    };
-    let response: SpendResponse = match serde_json::from_slice(&output) {
-        Ok(response) => response,
-        Err(err) => {
-            warn!(kind, error = %err, "agent plugin spend probe returned invalid JSON");
+        let Some(output) = self.run_json("spend", Some(&request)) else {
             return SpendParse {
-                read_error: Some(std::io::ErrorKind::InvalidData),
+                read_error: Some(std::io::ErrorKind::Other),
                 ..SpendParse::default()
             };
-        }
-    };
-    let entries = response
-        .entries
-        .into_iter()
-        .filter_map(|entry| {
-            let ts_secs = crate::agents::spending::iso_to_unix_secs(&entry.timestamp)?;
-            let cost_usd = entry
-                .cost_usd
-                .filter(|cost| cost.is_finite())
-                .unwrap_or(0.0);
-            // A plugin reports its own dollars; the canonical wire carries no
-            // cache tier or priority signal, so the split stays flat.
-            let split = TokenSplit::new(
-                entry.input_tokens.unwrap_or(0),
-                entry.output_tokens.unwrap_or(0),
-            )
-            .cached(
-                entry.cache_write.unwrap_or(0),
-                entry.cache_read.unwrap_or(0),
-            );
-            Some(CachedEntry {
-                thread_id: entry.thread_id.map(String::into_boxed_str),
-                model: entry.model.as_deref().map(Into::into),
-                ..CachedEntry::new(ts_secs, cost_usd, &split)
+        };
+        let response: SpendResponse = match serde_json::from_slice(&output) {
+            Ok(response) => response,
+            Err(err) => {
+                warn!(
+                    kind = self.kind,
+                    error = %err,
+                    "agent plugin spend probe returned invalid JSON"
+                );
+                return SpendParse {
+                    read_error: Some(std::io::ErrorKind::InvalidData),
+                    ..SpendParse::default()
+                };
+            }
+        };
+        let entries = response
+            .entries
+            .into_iter()
+            .filter_map(|entry| {
+                let ts_secs = crate::agents::spending::iso_to_unix_secs(&entry.timestamp)?;
+                let cost_usd = entry
+                    .cost_usd
+                    .filter(|cost| cost.is_finite())
+                    .unwrap_or(0.0);
+                // A plugin reports its own dollars; the canonical wire carries no
+                // cache tier or priority signal, so the split stays flat.
+                let split = TokenSplit::new(
+                    entry.input_tokens.unwrap_or(0),
+                    entry.output_tokens.unwrap_or(0),
+                )
+                .cached(
+                    entry.cache_write.unwrap_or(0),
+                    entry.cache_read.unwrap_or(0),
+                );
+                Some(CachedEntry {
+                    thread_id: entry.thread_id.map(String::into_boxed_str),
+                    model: entry.model.as_deref().map(Into::into),
+                    ..CachedEntry::new(ts_secs, cost_usd, &split)
+                })
             })
-        })
-        .collect();
-    let offset = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    SpendParse {
-        entries,
-        origin: response.origin,
-        cursor: match response.cursor {
-            Some(state) => SpendCursor::with_state(offset, &state),
-            None => SpendCursor::new(offset),
-        },
-        unknown_models: Default::default(),
-        update: SpendUpdate::Extend,
-        read_error: None,
+            .collect();
+        let offset = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        SpendParse {
+            entries,
+            origin: response.origin,
+            cursor: match response.cursor {
+                Some(state) => SpendCursor::with_state(offset, &state),
+                None => SpendCursor::new(offset),
+            },
+            unknown_models: Default::default(),
+            update: SpendUpdate::Extend,
+            read_error: None,
+        }
     }
-}
 
-pub(super) fn account(kind: &str, plugin_dir: &Path, argv: &[String]) -> AccountProbe {
-    let response = match account_response(kind, plugin_dir, argv) {
-        Ok(response) => response,
-        Err(cause) => return AccountProbe::Unavailable(cause),
-    };
-    if response.logged_out {
-        return AccountProbe::LoggedOut;
-    }
-    if response.plan.is_none()
-        && response.account_id.is_none()
-        && response.rate_limit_windows.is_none()
-    {
-        return AccountProbe::LoggedOut;
-    }
-    AccountProbe::Found(AgentAccount {
-        plan: response.plan,
-        account_key: response.account_id.clone(),
-        account_id: response.account_id,
-        ..AgentAccount::default()
-    })
-}
-
-pub(super) fn account_usage(kind: &str, plugin_dir: &Path, argv: &[String]) -> AccountUsageProbe {
-    let observed_at = Timestamp::now();
-    let Ok(response) = account_response(kind, plugin_dir, argv) else {
-        return AccountUsageProbe::Failed(Default::default());
-    };
-    let identity = crate::agents::AccountUsageIdentity {
-        account_key: response.account_id.clone(),
-        ..Default::default()
-    };
-    if response.logged_out
-        || (response.plan.is_none()
-            && response.account_id.is_none()
-            && response.rate_limit_windows.is_none())
-    {
-        return AccountUsageProbe::NoCredentials(identity);
-    }
-    AccountUsageProbe::Found {
-        identity,
-        snapshot: AccountUsageSnapshot {
-            rate_limits: response
-                .rate_limit_windows
-                .map(|windows| AgentRateLimits { windows }.stamped_at(observed_at)),
+    pub(super) fn account(&self) -> AccountProbe {
+        let response = match self.account_response() {
+            Ok(response) => response,
+            Err(cause) => return AccountProbe::Unavailable(cause),
+        };
+        if response.is_logged_out() {
+            return AccountProbe::LoggedOut;
+        }
+        AccountProbe::Found(AgentAccount {
             plan: response.plan,
-            ..AccountUsageSnapshot::default()
-        },
+            account_key: response.account_id.clone(),
+            account_id: response.account_id,
+            ..AgentAccount::default()
+        })
     }
-}
 
-pub(super) fn version(kind: &str, plugin_dir: &Path, argv: &[String]) -> Option<String> {
-    let output = run_json::<Value>(kind, "version", plugin_dir, argv, None)?;
-    String::from_utf8(output)
-        .ok()?
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-pub(super) fn check_spend(
-    kind: &str,
-    plugin_dir: &Path,
-    argv: &[String],
-    path: &Path,
-) -> ProbeCheck {
-    let request = SpendRequest {
-        file: path,
-        cursor: None,
-    };
-    let output = match run_json_diagnostic(kind, "spend", plugin_dir, argv, Some(&request)) {
-        Ok(output) => output,
-        Err(error) => return ProbeCheck::Failed(error.to_string()),
-    };
-    let response: SpendResponse = match serde_json::from_slice(&output) {
-        Ok(response) => response,
-        Err(error) => return ProbeCheck::Failed(format!("invalid JSON response: {error}")),
-    };
-    if let Some(entry) = response
-        .entries
-        .iter()
-        .find(|entry| crate::agents::spending::iso_to_unix_secs(&entry.timestamp).is_none())
-    {
-        return ProbeCheck::Failed(format!(
-            "entry timestamp is not RFC 3339: {}",
-            entry.timestamp
-        ));
+    pub(super) fn account_usage(&self) -> AccountUsageProbe {
+        let observed_at = Timestamp::now();
+        let Ok(response) = self.account_response() else {
+            return AccountUsageProbe::Failed(Default::default());
+        };
+        let identity = crate::agents::AccountUsageIdentity {
+            account_key: response.account_id.clone(),
+            ..Default::default()
+        };
+        if response.is_logged_out() {
+            return AccountUsageProbe::NoCredentials(identity);
+        }
+        AccountUsageProbe::Found {
+            identity,
+            snapshot: AccountUsageSnapshot {
+                rate_limits: response
+                    .rate_limit_windows
+                    .map(|windows| AgentRateLimits { windows }.stamped_at(observed_at)),
+                plan: response.plan,
+                ..AccountUsageSnapshot::default()
+            },
+        }
     }
-    ProbeCheck::Passed(format!("{} entries", response.entries.len()))
-}
 
-pub(super) fn check_account(kind: &str, plugin_dir: &Path, argv: &[String]) -> ProbeCheck {
-    let output = match run_json_diagnostic::<Value>(kind, "account", plugin_dir, argv, None) {
-        Ok(output) => output,
-        Err(error) => return ProbeCheck::Failed(error.to_string()),
-    };
-    match serde_json::from_slice::<AccountResponse>(&output) {
-        Ok(_) => ProbeCheck::Passed("canonical account response".into()),
-        Err(error) => ProbeCheck::Failed(format!("invalid JSON response: {error}")),
+    pub(super) fn version(&self) -> Option<String> {
+        self.run_json("version", None)
+            .and_then(first_non_empty_line)
     }
-}
 
-pub(super) fn check_version(kind: &str, plugin_dir: &Path, argv: &[String]) -> ProbeCheck {
-    let output = match run_json_diagnostic::<Value>(kind, "version", plugin_dir, argv, None) {
-        Ok(output) => output,
-        Err(error) => return ProbeCheck::Failed(error.to_string()),
-    };
-    match String::from_utf8(output).ok().and_then(|output| {
-        output
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-    }) {
-        Some(version) => ProbeCheck::Passed(version),
-        None => ProbeCheck::Failed("response has no non-empty UTF-8 line".into()),
+    pub(super) fn check_spend(&self, path: &Path) -> ProbeCheckStatus {
+        let request = SpendRequest {
+            file: path,
+            cursor: None,
+        };
+        let output = match self.run_json_diagnostic(Some(&request)) {
+            Ok(output) => output,
+            Err(error) => return ProbeCheckStatus::Failed(error.to_string()),
+        };
+        let response: SpendResponse = match serde_json::from_slice(&output) {
+            Ok(response) => response,
+            Err(error) => {
+                return ProbeCheckStatus::Failed(format!("invalid JSON response: {error}"));
+            }
+        };
+        if let Some(entry) = response
+            .entries
+            .iter()
+            .find(|entry| crate::agents::spending::iso_to_unix_secs(&entry.timestamp).is_none())
+        {
+            return ProbeCheckStatus::Failed(format!(
+                "entry timestamp is not RFC 3339: {}",
+                entry.timestamp
+            ));
+        }
+        ProbeCheckStatus::Passed(format!("{} entries", response.entries.len()))
     }
-}
 
-fn account_response(
-    kind: &str,
-    plugin_dir: &Path,
-    argv: &[String],
-) -> Result<AccountResponse, AccountProbeError> {
-    let output =
-        run_json_diagnostic::<Value>(kind, "account", plugin_dir, argv, None).map_err(|error| {
-            warn!(kind, error = %error, "agent plugin account probe failed");
+    pub(super) fn check_account(&self) -> ProbeCheckStatus {
+        let output = match self.run_json_diagnostic(None) {
+            Ok(output) => output,
+            Err(error) => return ProbeCheckStatus::Failed(error.to_string()),
+        };
+        match serde_json::from_slice::<AccountResponse>(&output) {
+            Ok(_) => ProbeCheckStatus::Passed("canonical account response".into()),
+            Err(error) => ProbeCheckStatus::Failed(format!("invalid JSON response: {error}")),
+        }
+    }
+
+    pub(super) fn check_version(&self) -> ProbeCheckStatus {
+        let output = match self.run_json_diagnostic(None) {
+            Ok(output) => output,
+            Err(error) => return ProbeCheckStatus::Failed(error.to_string()),
+        };
+        match first_non_empty_line(output) {
+            Some(version) => ProbeCheckStatus::Passed(version),
+            None => ProbeCheckStatus::Failed("response has no non-empty UTF-8 line".into()),
+        }
+    }
+
+    fn account_response(&self) -> Result<AccountResponse, AccountProbeError> {
+        let output = self.run_json_diagnostic(None).map_err(|error| {
+            warn!(kind = self.kind, error = %error, "agent plugin account probe failed");
             error.cause
         })?;
-    match serde_json::from_slice(&output) {
-        Ok(response) => Ok(response),
-        Err(err) => {
-            warn!(kind, error = %err, "agent plugin account probe returned invalid JSON");
-            Err(AccountProbeError::UnparseableOutput)
+        match serde_json::from_slice(&output) {
+            Ok(response) => Ok(response),
+            Err(err) => {
+                warn!(
+                    kind = self.kind,
+                    error = %err,
+                    "agent plugin account probe returned invalid JSON"
+                );
+                Err(AccountProbeError::UnparseableOutput)
+            }
         }
     }
-}
 
-fn run_json<T: Serialize>(
-    kind: &str,
-    probe: &str,
-    plugin_dir: &Path,
-    argv: &[String],
-    request: Option<&T>,
-) -> Option<Vec<u8>> {
-    match run_json_diagnostic(kind, probe, plugin_dir, argv, request) {
-        Ok(output) => Some(output),
-        Err(error) => {
-            warn!(kind, probe, error = %error, "agent plugin probe failed");
-            None
+    fn run_json(&self, probe: &str, request: Option<&SpendRequest<'_>>) -> Option<Vec<u8>> {
+        match self.run_json_diagnostic(request) {
+            Ok(output) => Some(output),
+            Err(error) => {
+                warn!(kind = self.kind, probe, error = %error, "agent plugin probe failed");
+                None
+            }
         }
+    }
+
+    fn run_json_diagnostic(
+        &self,
+        request: Option<&SpendRequest<'_>>,
+    ) -> Result<Vec<u8>, ProbeFailure> {
+        let Some(executable_arg) = self.argv.first() else {
+            return Err(ProbeFailure {
+                cause: AccountProbeError::SpawnFailed,
+                detail: "probe command is empty".into(),
+            });
+        };
+        let executable = resolve_executable(self.plugin_dir, executable_arg);
+        let mut command = crate::child_process::command(&executable);
+        command
+            .args(&self.argv[1..])
+            .current_dir(self.plugin_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|error| ProbeFailure {
+            cause: AccountProbeError::SpawnFailed,
+            detail: format!("did not start: {error}"),
+        })?;
+        let mut stdin = child.stdin.take();
+        let request_failed = request.is_some_and(|request| {
+            let Some(stdin) = stdin.as_mut() else {
+                return true;
+            };
+            serde_json::to_writer(&mut *stdin, request).is_err() || stdin.write_all(b"\n").is_err()
+        });
+        drop(stdin);
+        if request_failed {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ProbeFailure {
+                cause: AccountProbeError::SourceUnavailable,
+                detail: "request write failed".into(),
+            });
+        }
+        let stdout = child.stdout.take().map(|pipe| drain(pipe, MAX_STDOUT));
+        let stderr = child.stderr.take().map(|pipe| drain(pipe, MAX_STDERR));
+        let deadline = Instant::now() + PROBE_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProbeFailure {
+                        cause: AccountProbeError::TimedOut,
+                        detail: "timed out after 3 seconds".into(),
+                    });
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProbeFailure {
+                        cause: AccountProbeError::SourceUnavailable,
+                        detail: format!("wait failed: {err}"),
+                    });
+                }
+            }
+        };
+        let stdout = join(stdout);
+        let stderr = join(stderr);
+        if !status.success() {
+            return Err(ProbeFailure {
+                cause: AccountProbeError::ExitNonZero(status.code()),
+                detail: format!(
+                    "exited with {status}: {}",
+                    String::from_utf8_lossy(&stderr).trim()
+                ),
+            });
+        }
+        if stdout.len() as u64 > MAX_STDOUT {
+            return Err(ProbeFailure {
+                cause: AccountProbeError::UnparseableOutput,
+                detail: "output exceeded 1 MiB".into(),
+            });
+        }
+        Ok(stdout)
     }
 }
 
@@ -295,90 +365,13 @@ struct ProbeFailure {
     detail: String,
 }
 
-fn run_json_diagnostic<T: Serialize>(
-    _kind: &str,
-    _probe: &str,
-    plugin_dir: &Path,
-    argv: &[String],
-    request: Option<&T>,
-) -> Result<Vec<u8>, ProbeFailure> {
-    let Some(executable_arg) = argv.first() else {
-        return Err(ProbeFailure {
-            cause: AccountProbeError::SpawnFailed,
-            detail: "probe command is empty".into(),
-        });
-    };
-    let executable = resolve_executable(plugin_dir, executable_arg);
-    let mut command = crate::child_process::command(&executable);
-    command
-        .args(&argv[1..])
-        .current_dir(plugin_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| ProbeFailure {
-        cause: AccountProbeError::SpawnFailed,
-        detail: format!("did not start: {error}"),
-    })?;
-    let mut stdin = child.stdin.take();
-    let request_failed = request.is_some_and(|request| {
-        let Some(stdin) = stdin.as_mut() else {
-            return true;
-        };
-        serde_json::to_writer(&mut *stdin, request).is_err() || stdin.write_all(b"\n").is_err()
-    });
-    drop(stdin);
-    if request_failed {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(ProbeFailure {
-            cause: AccountProbeError::SourceUnavailable,
-            detail: "request write failed".into(),
-        });
-    }
-    let stdout = child.stdout.take().map(|pipe| drain(pipe, MAX_STDOUT));
-    let stderr = child.stderr.take().map(|pipe| drain(pipe, MAX_STDERR));
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ProbeFailure {
-                    cause: AccountProbeError::TimedOut,
-                    detail: "timed out after 3 seconds".into(),
-                });
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ProbeFailure {
-                    cause: AccountProbeError::SourceUnavailable,
-                    detail: format!("wait failed: {err}"),
-                });
-            }
-        }
-    };
-    let stdout = join(stdout);
-    let stderr = join(stderr);
-    if !status.success() {
-        return Err(ProbeFailure {
-            cause: AccountProbeError::ExitNonZero(status.code()),
-            detail: format!(
-                "exited with {status}: {}",
-                String::from_utf8_lossy(&stderr).trim()
-            ),
-        });
-    }
-    if stdout.len() as u64 > MAX_STDOUT {
-        return Err(ProbeFailure {
-            cause: AccountProbeError::UnparseableOutput,
-            detail: "output exceeded 1 MiB".into(),
-        });
-    }
-    Ok(stdout)
+fn first_non_empty_line(output: Vec<u8>) -> Option<String> {
+    String::from_utf8(output)
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(super) fn resolve_executable(plugin_dir: &Path, executable: &str) -> PathBuf {
@@ -434,7 +427,8 @@ mod tests {
             )
             .into(),
         ];
-        let AccountUsageProbe::Found { snapshot, .. } = account_usage("testbot", dir.path(), &argv)
+        let AccountUsageProbe::Found { snapshot, .. } =
+            Probe::new("testbot", dir.path(), &argv).account_usage()
         else {
             panic!("expected account probe windows");
         };
@@ -479,7 +473,9 @@ mod tests {
                 AccountProbeError::TimedOut,
             ),
         ] {
-            let AccountProbe::Unavailable(cause) = account("testbot", dir.path(), &argv) else {
+            let AccountProbe::Unavailable(cause) =
+                Probe::new("testbot", dir.path(), &argv).account()
+            else {
                 panic!("failed probe must retain its cause");
             };
             assert_eq!(cause, expected);
@@ -499,13 +495,8 @@ mod tests {
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
         let transcript = dir.path().join("session.jsonl");
         fs::write(&transcript, "one\n").unwrap();
-        let parsed = spend(
-            "testbot",
-            dir.path(),
-            &["./spend".into()],
-            &transcript,
-            None,
-        );
+        let parsed =
+            Probe::new("testbot", dir.path(), &["./spend".into()]).spend(&transcript, None);
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.entries[0].cost_usd, 0.5);
         assert_eq!(parsed.cursor.offset, 4);
@@ -535,13 +526,8 @@ mod tests {
         let transcript = dir.path().join("session.jsonl");
         fs::write(&transcript, "one\n").unwrap();
         let resume = SpendCursor::with_state(0, &serde_json::json!({"z":2,"a":1}));
-        let parsed = spend(
-            "testbot",
-            dir.path(),
-            &["./spend".into()],
-            &transcript,
-            Some(&resume),
-        );
+        let parsed = Probe::new("testbot", dir.path(), &["./spend".into()])
+            .spend(&transcript, Some(&resume));
         assert_eq!(
             serde_json::to_string(&parsed.cursor).unwrap(),
             r#"{"o":4,"s":{"a":1,"z":2}}"#
@@ -565,13 +551,8 @@ mod tests {
         ] {
             fs::write(&probe, format!("#!/bin/sh\ncat >/dev/null\n{script}\n")).unwrap();
             fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
-            let parsed = spend(
-                "testbot",
-                dir.path(),
-                &["./spend".into()],
-                &transcript,
-                None,
-            );
+            let parsed =
+                Probe::new("testbot", dir.path(), &["./spend".into()]).spend(&transcript, None);
             assert_eq!(parsed.read_error, error, "{script}");
         }
     }
@@ -588,7 +569,8 @@ mod tests {
         .unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
         let argv = vec!["./account".to_owned()];
-        let AccountProbe::Found(account) = account("testbot", dir.path(), &argv) else {
+        let probe = Probe::new("testbot", dir.path(), &argv);
+        let AccountProbe::Found(account) = probe.account() else {
             panic!("account probe should find login");
         };
         assert_eq!(account.plan.as_deref(), Some("pro"));
@@ -597,7 +579,7 @@ mod tests {
 
         let AccountUsageProbe::Found {
             snapshot: usage, ..
-        } = account_usage("testbot", dir.path(), &argv)
+        } = probe.account_usage()
         else {
             panic!("account usage probe should find windows");
         };

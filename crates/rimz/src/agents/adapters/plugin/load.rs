@@ -184,39 +184,35 @@ fn push_error(
 }
 
 fn valid_diagnostic(path: &Path, plugin_dir: &Path, manifest: &PluginManifest) -> PluginDiagnostic {
-    let probes = [
-        ("spend", manifest.probes.spend.as_ref()),
-        ("account", manifest.probes.account.as_ref()),
-        ("version", manifest.probes.version.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(name, argv)| {
-        let argv = argv?;
-        let executable = resolve_executable(plugin_dir, &argv[0]);
-        let resolved = if executable.components().count() > 1 || executable.is_absolute() {
-            Some(executable)
-        } else {
-            crate::utils::env::which(&executable).ok()
-        };
-        let present = resolved.as_ref().is_some_and(|path| path.is_file());
-        #[cfg(unix)]
-        let executable_bit = resolved
-            .as_ref()
-            .and_then(|path| fs::metadata(path).ok())
-            .is_some_and(|meta| {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
-            });
-        #[cfg(not(unix))]
-        let executable_bit = present;
-        Some(ProbeDiagnostic {
-            name,
-            command: argv.join(" "),
-            present,
-            executable: executable_bit,
+    let probes = manifest
+        .probes
+        .declared()
+        .map(|(kind, argv)| {
+            let executable = resolve_executable(plugin_dir, &argv[0]);
+            let resolved = if executable.components().count() > 1 || executable.is_absolute() {
+                Some(executable)
+            } else {
+                crate::utils::env::which(&executable).ok()
+            };
+            let present = resolved.as_ref().is_some_and(|path| path.is_file());
+            #[cfg(unix)]
+            let executable_bit = resolved
+                .as_ref()
+                .and_then(|path| fs::metadata(path).ok())
+                .is_some_and(|meta| {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o111 != 0
+                });
+            #[cfg(not(unix))]
+            let executable_bit = present;
+            ProbeDiagnostic {
+                name: kind.name(),
+                command: argv.join(" "),
+                present,
+                executable: executable_bit,
+            }
         })
-    })
-    .collect();
+        .collect();
 
     PluginDiagnostic {
         kind: manifest.kind.clone(),

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::PluginAdapter;
 use super::load::load_from_root;
-use super::probes::{self, ProbeCheck};
+use super::manifest::ProbeKind;
 use super::protocol::{CanonicalEvent, Envelope};
 use crate::agents::capabilities::{
     ContextCapability as _, CoreCapability as _, HookCapability as _,
@@ -142,67 +142,27 @@ fn check_probes(
     diagnostic: &super::PluginDiagnostic,
     spend_file: Option<&Path>,
 ) -> Vec<ProbeCheckReport> {
-    diagnostic
+    adapter
+        .manifest
         .probes
-        .iter()
-        .map(|probe| {
+        .declared()
+        .zip(&diagnostic.probes)
+        .map(|((kind, argv), probe)| {
             let status = if !probe.present {
                 ProbeCheckStatus::Failed("executable is missing".into())
             } else if !probe.executable {
                 ProbeCheckStatus::Failed("file is not executable".into())
             } else {
-                match probe.name {
-                    "spend" => match spend_file {
-                        Some(path) if !path.is_file() => ProbeCheckStatus::Failed(format!(
-                            "spend file does not exist: {}",
-                            path.display()
-                        )),
-                        Some(path) => adapter
-                            .manifest
-                            .probes
-                            .spend
-                            .as_ref()
-                            .map(|argv| {
-                                probes::check_spend(
-                                    adapter.spec.kind,
-                                    adapter.plugin_dir,
-                                    argv,
-                                    path,
-                                )
-                            })
-                            .map(probe_status)
-                            .unwrap_or_else(|| {
-                                ProbeCheckStatus::Failed("probe declaration disappeared".into())
-                            }),
-                        None => {
-                            ProbeCheckStatus::Skipped("pass --spend-file <path> to dry-run".into())
-                        }
-                    },
-                    "account" => adapter
-                        .manifest
-                        .probes
-                        .account
-                        .as_ref()
-                        .map(|argv| {
-                            probes::check_account(adapter.spec.kind, adapter.plugin_dir, argv)
-                        })
-                        .map(probe_status)
-                        .unwrap_or_else(|| {
-                            ProbeCheckStatus::Failed("probe declaration disappeared".into())
-                        }),
-                    "version" => adapter
-                        .manifest
-                        .probes
-                        .version
-                        .as_ref()
-                        .map(|argv| {
-                            probes::check_version(adapter.spec.kind, adapter.plugin_dir, argv)
-                        })
-                        .map(probe_status)
-                        .unwrap_or_else(|| {
-                            ProbeCheckStatus::Failed("probe declaration disappeared".into())
-                        }),
-                    name => ProbeCheckStatus::Failed(format!("unknown probe `{name}`")),
+                match (kind, spend_file) {
+                    (ProbeKind::Spend, None) => {
+                        ProbeCheckStatus::Skipped("pass --spend-file <path> to dry-run".into())
+                    }
+                    (ProbeKind::Spend, Some(path)) if !path.is_file() => ProbeCheckStatus::Failed(
+                        format!("spend file does not exist: {}", path.display()),
+                    ),
+                    (ProbeKind::Spend, Some(path)) => adapter.probe(argv).check_spend(path),
+                    (ProbeKind::Account, _) => adapter.probe(argv).check_account(),
+                    (ProbeKind::Version, _) => adapter.probe(argv).check_version(),
                 }
             };
             ProbeCheckReport {
@@ -214,13 +174,6 @@ fn check_probes(
             }
         })
         .collect()
-}
-
-fn probe_status(check: ProbeCheck) -> ProbeCheckStatus {
-    match check {
-        ProbeCheck::Passed(detail) => ProbeCheckStatus::Passed(detail),
-        ProbeCheck::Failed(error) => ProbeCheckStatus::Failed(error),
-    }
 }
 
 fn replay(adapter: &PluginAdapter, path: &Path) -> Result<ReplayCheckReport, String> {

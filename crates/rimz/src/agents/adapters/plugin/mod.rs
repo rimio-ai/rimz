@@ -262,7 +262,7 @@ impl crate::agents::capabilities::LaunchCapability for PluginAdapter {
 
     fn probe_version(&self) -> Option<String> {
         let argv = self.manifest.probes.version.as_deref()?;
-        probes::version(self.spec.kind, self.plugin_dir, argv)
+        self.probe(argv).version()
     }
 
     fn launch_command(&self, extra_args: &[String], prompt: Option<&str>) -> Option<Vec<String>> {
@@ -305,7 +305,7 @@ impl crate::agents::capabilities::AccountCapability for PluginAdapter {
         let Some(argv) = self.manifest.probes.account.as_deref() else {
             return AccountProbe::LoggedOut;
         };
-        probes::account(self.spec.kind, self.plugin_dir, argv)
+        self.probe(argv).account()
     }
 
     fn probe_account_usage(
@@ -315,7 +315,7 @@ impl crate::agents::capabilities::AccountCapability for PluginAdapter {
         let Some(argv) = self.manifest.probes.account.as_deref() else {
             return super::AccountUsageProbe::Unsupported;
         };
-        probes::account_usage(self.spec.kind, self.plugin_dir, argv)
+        self.probe(argv).account_usage()
     }
 }
 
@@ -350,11 +350,15 @@ impl crate::agents::capabilities::SpendingCapability for PluginAdapter {
         let Some(argv) = self.manifest.probes.spend.as_deref() else {
             return SpendParse::default();
         };
-        probes::spend(self.spec.kind, self.plugin_dir, argv, path, resume)
+        self.probe(argv).spend(path, resume)
     }
 }
 
 impl PluginAdapter {
+    fn probe<'a>(&self, argv: &'a [String]) -> probes::Probe<'a> {
+        probes::Probe::new(self.spec.kind, self.plugin_dir, argv)
+    }
+
     fn transcript_sources(&self) -> Vec<super::spending::SpendingSource> {
         self.manifest
             .transcripts
