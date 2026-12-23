@@ -139,10 +139,13 @@ pub(super) fn fold(
             .into_iter()
             .chain(Some(second))
             .min();
-        if !aggregate::within_widest_window(second, now_secs) {
+        if !aggregate::within_widest_window(second, now_secs) || second < window_starts.year {
             continue;
         }
         for (kind, session, credit) in record.credits() {
+            if credit == EffortWindow::default() {
+                continue;
+            }
             let Some(role) = index
                 .roles
                 .get(kind)
@@ -602,5 +605,95 @@ mod tests {
         );
         assert!(future.exists(), "future-dated segment must not be removed");
         assert_eq!(loaded_sessions(), vec!["next-day".to_owned()]);
+    }
+
+    #[test]
+    fn fold_omits_zero_role_entries_for_records_before_year_window_or_without_credit() {
+        use super::super::session_roles::{self, SessionRole, SessionRoleRecord};
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let now: Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
+        let now_secs = now.as_second() as u64;
+        let window_starts = super::super::WindowStarts::new(now_secs, "UTC");
+        let stale = Timestamp::from_second((window_starts.year - 1) as i64).unwrap();
+        let year_start = Timestamp::from_second(window_starts.year as i64).unwrap();
+        assert!(aggregate::within_widest_window(
+            stale.as_second() as u64,
+            now_secs
+        ));
+
+        let kind = AgentKind::new_unchecked("claude");
+        for (session, profile) in [
+            ("stale-only", "stale"),
+            ("zero-only", "zero"),
+            ("year-start", "boundary"),
+        ] {
+            session_roles::record(
+                &paths,
+                &SessionRoleRecord {
+                    kind: kind.clone(),
+                    session: session.into(),
+                    at: now,
+                    role: SessionRole::Subagent {
+                        profile: profile.into(),
+                        owner: None,
+                    },
+                },
+            )
+            .unwrap();
+        }
+        segment_fixture(
+            &paths,
+            stale,
+            &[SessionEffortRecord {
+                kind: kind.clone(),
+                session: "stale-only".into(),
+                at: stale,
+                event: SessionEffortEvent::Active { active_ms: 500 },
+            }],
+        );
+        segment_fixture(
+            &paths,
+            year_start,
+            &[SessionEffortRecord {
+                kind: kind.clone(),
+                session: "year-start".into(),
+                at: year_start,
+                event: SessionEffortEvent::Active { active_ms: 42 },
+            }],
+        );
+        segment_fixture(
+            &paths,
+            now,
+            &[SessionEffortRecord {
+                kind,
+                session: "zero-only".into(),
+                at: now,
+                event: SessionEffortEvent::Active { active_ms: 0 },
+            }],
+        );
+
+        let index = session_roles::load_history(&paths.spending_history, now_secs);
+        let roles = super::super::tests::roll_up_history(
+            &index,
+            now_secs,
+            &super::super::HeadlineSpec {
+                timezone: Some("UTC".into()),
+                ..Default::default()
+            },
+        )
+        .roles;
+
+        assert_eq!(roles.effort_since_secs, Some(window_starts.year - 1));
+        assert!(
+            !roles.subagents.contains_key("stale"),
+            "effort before window_starts.year must not create an all-zero role entry"
+        );
+        assert!(
+            !roles.subagents.contains_key("zero"),
+            "zero-credit effort must not create an all-zero role entry"
+        );
+        assert_eq!(roles.subagents["boundary"].effort.year.active_ms, 42);
     }
 }
