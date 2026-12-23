@@ -803,6 +803,44 @@ fn stowed_history_links_are_found_even_through_a_symlinked_user_home() {
 }
 
 #[test]
+fn stale_links_by_any_spelling_of_the_native_home_are_unlinked() {
+    for symlinked_native in [false, true] {
+        let mut home = Fixture::stowed();
+        let real = home.user.canonicalize().unwrap();
+        let mut real_native = real.join(".codex");
+        if symlinked_native {
+            real_native = real.join("dotfiles/codex");
+            symlink("dotfiles/codex", real.join(".codex")).unwrap();
+        }
+        fs::create_dir_all(real_native.join("older-sessions")).unwrap();
+        let alias = real.join("alias");
+        symlink(&real, &alias).unwrap();
+        home.named = alias.join(".rimz/accounts/codex/work");
+        home.native = alias.join(".codex");
+        home.user = alias;
+        for (name, link) in [
+            ("by-home", PathBuf::from("../../../../../.codex/./missing")),
+            ("by-real-home", real.join(".codex/older-sessions")),
+            ("by-real-native", real_native.join("missing")),
+            ("elsewhere", real.join(".codex-other/missing")),
+        ] {
+            symlink(link, home.named.join(name)).unwrap();
+        }
+        let report = home.run(false);
+        assert_eq!(
+            report.unlinked,
+            ["by-home", "by-real-home", "by-real-native"],
+            "native home symlinked: {symlinked_native}"
+        );
+        assert!(
+            fs::symlink_metadata(home.named.join("elsewhere"))
+                .unwrap()
+                .is_symlink()
+        );
+    }
+}
+
+#[test]
 fn a_handmade_stowed_history_link_is_read_from_the_real_account_home() {
     let home = Fixture::stowed();
     fs::create_dir_all(home.native.join("older-sessions")).unwrap();
