@@ -62,6 +62,29 @@ fn hibernating_entry(
     }
 }
 
+#[test]
+fn a_wake_refused_between_the_two_reads_reads_as_rest() {
+    let (_dir, store, agent, _policy) = decision_fixture();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let refused = hibernating_entry(
+        agent.kind,
+        agent.agent_id,
+        pane.clone(),
+        jiff::Timestamp::from_second(1_200).unwrap(),
+        0,
+    );
+    let (entries, pending) = read_rest_and_wake_with(
+        &pane,
+        || crate::store::hibernate::read(store.paths()),
+        || {
+            crate::store::hibernate::record(store.paths(), refused.clone()).unwrap();
+            None
+        },
+    );
+    assert_eq!(entries, [refused]);
+    assert_eq!(pending, None);
+}
+
 struct TestRun(crate::store::run::RunRecord);
 
 impl TestRun {

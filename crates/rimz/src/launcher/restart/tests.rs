@@ -1,4 +1,5 @@
 use super::*;
+use crate::harness::hibernate::read_wake_pending;
 
 #[test]
 fn restarting_peer_fails_only_its_open_turn() {
