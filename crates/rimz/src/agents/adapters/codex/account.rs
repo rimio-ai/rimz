@@ -15,37 +15,31 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::account::{AccountProbe, AccountProbeError};
+use crate::agents::account::{AccountProbe, AccountProbeError, WindowSpan};
 use crate::agents::capabilities::LaunchCapability;
-use crate::agents::context::{
-    AgentAccount, AgentRateLimits, RateLimitWindow, RateLimitWindowScope, WindowSource,
-};
+use crate::agents::context::{AgentAccount, AgentRateLimits, RateLimitWindow, WindowSource};
 use crate::agents::payload::non_empty_trimmed;
 use crate::agents::{AccountUsageSnapshot, ExtraCredits};
 
-const FIVE_HOUR_MINS: u32 = 5 * 60;
-
 /// Transport-neutral input for one Codex/OpenAI rate-limit row.
 #[derive(Debug)]
-pub(crate) struct UsageWindow {
-    pub(crate) used_percentage: Option<f64>,
-    pub(crate) resets_at: Option<jiff::Timestamp>,
-    pub(crate) duration_mins: Option<u32>,
-    pub(crate) scope: Option<RateLimitWindowScope>,
-    pub(crate) source: WindowSource,
+pub(super) struct UsageWindow {
+    pub(super) used_percentage: Option<f64>,
+    pub(super) resets_at: Option<jiff::Timestamp>,
+    pub(super) duration_mins: Option<u32>,
 }
 
 /// Transport-neutral input for Codex paid credits.
 #[derive(Debug)]
-pub(crate) struct UsageCredits {
-    pub(crate) has_credits: Option<bool>,
-    pub(crate) unlimited: Option<bool>,
-    pub(crate) overage_limit_reached: Option<bool>,
-    pub(crate) balance: Option<f64>,
+pub(super) struct UsageCredits {
+    pub(super) has_credits: Option<bool>,
+    pub(super) unlimited: Option<bool>,
+    pub(super) overage_limit_reached: Option<bool>,
+    pub(super) balance: Option<f64>,
 }
 
 /// Normalize Codex/OpenAI account usage after transport-specific parsing.
-pub(crate) fn normalize_usage(
+pub(super) fn normalize_usage(
     plan: Option<String>,
     windows: impl IntoIterator<Item = UsageWindow>,
     credits: Option<UsageCredits>,
@@ -58,27 +52,23 @@ pub(crate) fn normalize_usage(
                 .map(|value| value.round().clamp(0.0, 100.0) as u8),
             resets_at: window.resets_at,
             duration_mins: window.duration_mins,
-            scope: window.scope,
-            source: window.source,
+            source: WindowSource::Authoritative,
             ..Default::default()
         })
         .filter(|window| {
             window.used_percentage.is_some()
                 || window.resets_at.is_some()
                 || window.duration_mins.is_some()
-                || window.scope.is_some()
         })
         .collect();
-    let completes_five_hour = windows.iter().any(|window| {
-        window.scope.is_none() && window.duration_mins.is_some() && window.source.is_authoritative()
-    });
-    if completes_five_hour
+    let five_hour_mins = WindowSpan::FiveHour.minutes();
+    if windows.iter().any(|window| window.duration_mins.is_some())
         && !windows
             .iter()
-            .any(|window| window.scope.is_none() && window.duration_mins == Some(FIVE_HOUR_MINS))
+            .any(|window| window.duration_mins == Some(five_hour_mins))
     {
         windows.push(RateLimitWindow {
-            duration_mins: Some(FIVE_HOUR_MINS),
+            duration_mins: Some(five_hour_mins),
             source: WindowSource::Authoritative,
             lifted: true,
             ..Default::default()
@@ -98,7 +88,7 @@ pub(crate) fn normalize_usage(
 /// not an upstream protocol guarantee.
 const CREDITS_PER_USD: f64 = 25.0;
 
-pub(crate) fn normalize_credits(credits: UsageCredits) -> Option<ExtraCredits> {
+pub(super) fn normalize_credits(credits: UsageCredits) -> Option<ExtraCredits> {
     if credits.overage_limit_reached == Some(true) {
         return Some(ExtraCredits::known(None, Some(0.0), None));
     }
@@ -115,9 +105,9 @@ pub(crate) fn normalize_credits(credits: UsageCredits) -> Option<ExtraCredits> {
     (credits.has_credits == Some(false)).then_some(ExtraCredits::Disabled)
 }
 
-pub(crate) fn parse_balance(value: &Value) -> Option<f64> {
+pub(super) fn parse_balance(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(value) => value.as_f64().filter(|value| value.is_finite()),
+        Value::Number(value) => value.as_f64(),
         Value::String(value) => value.trim().parse::<f64>().ok(),
         _ => None,
     }
@@ -129,7 +119,7 @@ pub(crate) fn parse_balance(value: &Value) -> Option<f64> {
 /// fall back to `codex login status` when credentials live in the OS keyring.
 /// A readable file remains authoritative; an unexpected file IO error is the
 /// transient `Unavailable` arm.
-pub(crate) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
+pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
     let Some(home) = super::CodexAdapter.config_home(login_env) else {
         return AccountProbe::LoggedOut;
     };
@@ -490,8 +480,6 @@ mod tests {
                 used_percentage: Some(120.0),
                 resets_at: None,
                 duration_mins: Some(43_800),
-                scope: None,
-                source: WindowSource::Authoritative,
             }],
             Some(UsageCredits {
                 has_credits: Some(false),
@@ -520,41 +508,22 @@ mod tests {
                 used_percentage: Some(42.0),
                 resets_at: None,
                 duration_mins: Some(300),
-                scope: None,
-                source: WindowSource::Authoritative,
             }],
             None,
         );
         assert_eq!(real.rate_limits.unwrap().windows.len(), 1);
 
-        for window in [
-            UsageWindow {
-                used_percentage: Some(42.0),
-                resets_at: None,
-                duration_mins: Some(10_080),
-                scope: None,
-                source: WindowSource::BestEffort,
-            },
-            UsageWindow {
+        let undated = normalize_usage(
+            None,
+            [UsageWindow {
                 used_percentage: Some(42.0),
                 resets_at: None,
                 duration_mins: None,
-                scope: Some(RateLimitWindowScope {
-                    id: "named".to_owned(),
-                    label: "Named".to_owned(),
-                }),
-                source: WindowSource::Authoritative,
-            },
-        ] {
-            let usage = normalize_usage(None, [window], None);
-            assert!(
-                usage
-                    .rate_limits
-                    .unwrap()
-                    .windows
-                    .iter()
-                    .all(|row| !row.lifted)
-            );
-        }
+            }],
+            None,
+        );
+        let windows = undated.rate_limits.unwrap().windows;
+        assert_eq!(windows.len(), 1);
+        assert!(windows.iter().all(|row| !row.lifted));
     }
 }

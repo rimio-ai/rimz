@@ -29,6 +29,22 @@ enum TrustLevel {
     Untrusted,
 }
 
+pub(super) fn find_project_root<'a, S: AsRef<str>>(
+    cwd: &'a Path,
+    markers: &[S],
+) -> Option<&'a Path> {
+    cwd.ancestors().find(|ancestor| {
+        markers.iter().any(|marker| {
+            let marker = marker.as_ref();
+            let path = ancestor.join(marker);
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            marker != ".git" || !metadata.is_dir() || path.join("HEAD").metadata().is_ok()
+        })
+    })
+}
+
 pub(super) fn trust_gap_at(config: &Path, cwd: &Path, repo_root: Option<&Path>) -> FolderTrust {
     let parsed = (|| {
         let original = crate::agents::folder_trust::read_trust_file(config)?;
@@ -55,23 +71,10 @@ pub(super) fn trust_gap_at(config: &Path, cwd: &Path, repo_root: Option<&Path>) 
             });
         }
     };
-    let default_markers = [".git".to_owned()];
-    let markers = trust
-        .project_root_markers
-        .as_deref()
-        .unwrap_or(&default_markers);
-    let find_root = |markers: &[String]| {
-        cwd.ancestors().find(|ancestor| {
-            markers.iter().any(|marker| {
-                let path = ancestor.join(marker);
-                let Ok(metadata) = path.metadata() else {
-                    return false;
-                };
-                marker != ".git" || !metadata.is_dir() || path.join("HEAD").metadata().is_ok()
-            })
-        })
-    };
-    let project_root = find_root(markers);
+    let project_root = trust.project_root_markers.as_deref().map_or_else(
+        || find_project_root(cwd, &[".git"]),
+        |markers| find_project_root(cwd, markers),
+    );
 
     for candidate in [Some(cwd), project_root, repo_root].into_iter().flatten() {
         let canonical = candidate.canonicalize().ok();
@@ -92,7 +95,7 @@ pub(super) fn trust_gap_at(config: &Path, cwd: &Path, repo_root: Option<&Path>) 
         }
     }
 
-    if project_root.is_none() && find_root(&default_markers).is_none() {
+    if project_root.is_none() && find_project_root(cwd, &[".git"]).is_none() {
         return FolderTrust::Decided;
     }
     let key = repo_root.unwrap_or(project_root.unwrap_or(cwd));

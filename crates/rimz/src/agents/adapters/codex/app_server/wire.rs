@@ -10,7 +10,6 @@ use serde_json::Value;
 use crate::agents::adapters::codex::account::{
     UsageCredits, UsageWindow, normalize_credits, normalize_usage, parse_balance,
 };
-use crate::agents::context::WindowSource;
 use crate::agents::{AccountUsageSnapshot, RedeemEffect, ResetCredits, non_empty_trimmed};
 
 use super::transport::AppServerErr;
@@ -269,8 +268,6 @@ pub(super) fn collect_usage(parsed: RateLimitsResponse) -> AccountUsageSnapshot 
                 duration_mins: window
                     .window_duration_mins
                     .and_then(|mins| u32::try_from(mins).ok()),
-                scope: None,
-                source: WindowSource::Authoritative,
             }),
         None,
     );

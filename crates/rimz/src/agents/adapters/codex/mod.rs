@@ -480,32 +480,13 @@ fn project_permission_layers(
     profile: &toml::Table,
     markers: Option<toml::Value>,
 ) -> Vec<toml::Table> {
-    let default_markers = vec![toml::Value::String(".git".into())];
-    let markers = markers
+    let configured: Option<Vec<&str>> = markers
         .as_ref()
         .and_then(toml::Value::as_array)
-        .unwrap_or(&default_markers);
-    let root = cwd
-        .ancestors()
-        .find(|dir| {
-            markers
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .any(|marker| {
-                    let path = dir.join(marker);
-                    path.exists()
-                        && (marker != ".git" || !path.is_dir() || path.join("HEAD").exists())
-                })
-        })
+        .map(|items| items.iter().filter_map(toml::Value::as_str).collect());
+    let root = project_trust::find_project_root(cwd, configured.as_deref().unwrap_or(&[".git"]))
         .unwrap_or(cwd);
-    // Codex skips a `.git` folder without `HEAD` here too, such as the empty stub a killed Codex
-    // sandbox leaves behind; a `.git` file (a linked worktree) still counts.
-    let main_root = main_root.or_else(|| {
-        cwd.ancestors().find(|dir| {
-            let git = dir.join(".git");
-            git.exists() && (!git.is_dir() || git.join("HEAD").exists())
-        })
-    });
+    let main_root = main_root.or_else(|| project_trust::find_project_root(cwd, &[".git"]));
     let mut dirs = cwd
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
