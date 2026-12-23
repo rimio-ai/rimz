@@ -12,18 +12,18 @@ use crate::agents::payload::decode_or_default;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct DroidSessionStart {
-    pub source: SessionSource,
+pub(super) struct DroidSessionStart {
+    pub(super) source: SessionSource,
     /// Parent session: the session a `/handoff` successor replaced on
     /// `source: compact`, a fork parent otherwise. Absent before Droid added
     /// the field.
-    pub previous_session_id: Option<String>,
+    pub(super) previous_session_id: Option<String>,
 }
 
 impl DroidSessionStart {
     /// The session a compaction close belongs to when a `/handoff` successor
     /// rotated the id; in-place compaction keeps it and fires no close.
-    pub fn compacted_session_id(&self) -> Option<&str> {
+    pub(super) fn compacted_session_id(&self) -> Option<&str> {
         if self.source != SessionSource::Compact {
             return None;
         }
@@ -36,16 +36,16 @@ impl DroidSessionStart {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct DroidNotification {
-    pub message: Option<String>,
-    pub notification_type: Option<DroidNotificationType>,
+pub(super) struct DroidNotification {
+    pub(super) message: Option<String>,
+    pub(super) notification_type: Option<DroidNotificationType>,
 }
 
 /// Droid's `Notification.notification_type`. Releases before the field, and
 /// values RimZ does not route (`auth_success`), stay silent enrichment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DroidNotificationType {
+pub(super) enum DroidNotificationType {
     /// Tool confirmation batch, including the spec-mode exit plan approval.
     PermissionPrompt,
     /// `AskUser` questions.
@@ -57,7 +57,7 @@ pub enum DroidNotificationType {
 }
 
 impl DroidNotification {
-    pub fn ask_kind(&self) -> Option<AskKind> {
+    pub(super) fn ask_kind(&self) -> Option<AskKind> {
         match self.notification_type? {
             DroidNotificationType::PermissionPrompt => Some(AskKind::Permission),
             DroidNotificationType::ElicitationDialog => Some(AskKind::Question),
@@ -66,23 +66,13 @@ impl DroidNotification {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct DroidUserPromptSubmit {
-    pub prompt: Option<String>,
+pub(super) fn parse_session_start(payload: &Value) -> DroidSessionStart {
+    decode_or_default(payload)
 }
 
-macro_rules! parse_fn {
-    ($name:ident, $ty:ty) => {
-        pub fn $name(payload: &Value) -> $ty {
-            decode_or_default(payload)
-        }
-    };
+pub(super) fn parse_notification(payload: &Value) -> DroidNotification {
+    decode_or_default(payload)
 }
-
-parse_fn!(parse_session_start, DroidSessionStart);
-parse_fn!(parse_user_prompt_submit, DroidUserPromptSubmit);
-parse_fn!(parse_notification, DroidNotification);
 
 #[cfg(test)]
 mod tests {
@@ -101,12 +91,16 @@ mod tests {
             parse_session_start(&json!([])).source,
             SessionSource::Startup
         );
-        assert_eq!(
-            parse_user_prompt_submit(&json!({"prompt": "ship it"}))
-                .prompt
-                .as_deref(),
-            Some("ship it")
-        );
+        let submitted = crate::agents::capabilities::HookCapability::decode_hook(
+            &super::super::DroidAdapter,
+            "UserPromptSubmit",
+            &json!({"prompt": "ship it"}),
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let submitted = submitted.lifecycle().unwrap();
+        assert_eq!(submitted.prompt.as_deref(), Some("ship it"));
+        assert_eq!(submitted.task.as_deref(), Some("ship it"));
 
         let compact = parse_session_start(&json!({
             "source": "compact",
