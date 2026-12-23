@@ -520,7 +520,7 @@ const KEEP_RULES: &[KeepRule] = &[
         "claude",
         KeepChannel::Transcript,
         &["message", "usage"],
-        "crates/rimz/src/agents/adapters/claude/spend.rs::parse_claude_spend_with_retention",
+        "crates/rimz/src/agents/adapters/claude/spend.rs::parse",
     ),
     keep_exact(
         "claude",

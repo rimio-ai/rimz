@@ -1272,7 +1272,7 @@ reason = "Claude's config home (ClaudeAdapter::config_home, first CLAUDE_CONFIG_
 [[verdict]]
 kind = "item"
 key = "agents::adapters::claude::subagent_cost::advance_cursor"
-reason = "The child fold keeps the stored SubagentUsageCursor shape, filters by agent_id, hides cost on any unpriced request and records last_call on unpriceable ones; 1060e82e8 shared the only common pieces with parse_claude_spend (pass 27a)."
+reason = "The child fold keeps the stored SubagentUsageCursor shape, filters by agent_id, hides cost on any unpriced request and records last_call on unpriceable ones; 1060e82e8 shared the only common pieces with spend::parse (pass 27a)."
 
 [[verdict]]
 kind = "item"
@@ -1381,7 +1381,7 @@ reason = "An IO-budgeted sequence: uncapped account-confined named probes, stabl
 
 [[verdict]]
 kind = "item"
-key = "agents::adapters::claude::spend::parse_claude_spend_with_retention"
+key = "agents::adapters::claude::spend::parse"
 reason = "One ordered fold over each line: mode-dependent consumption, parent and advisor gating, root cache retention and response timing (per-read request maximum, last accepted root write, fixed message start) are separate rules; pricing already has one home (pass 33g)."
 
 [[verdict]]

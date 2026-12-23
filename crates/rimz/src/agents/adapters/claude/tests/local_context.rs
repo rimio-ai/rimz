@@ -964,8 +964,11 @@ fn pricing_fingerprint_change_replays_on_append_without_disturbing_unchanged_sta
     let first = refresh(&path, None, None).unwrap();
     let stat = first.transcript_stat.unwrap();
     let mut stale = first.spend_fold.into_set().unwrap();
-    let mut state: super::super::spend::ClaudeSpendState = stale.cursor.state_as();
-    state.pricing_fingerprint = Some("stale-managed-pricing".to_owned());
+    let mut state = stale
+        .cursor
+        .state_as::<Option<serde_json::Value>>()
+        .unwrap();
+    state["pricing_fingerprint"] = json!("stale-managed-pricing");
     let anchor = stale.cursor.anchor;
     stale.cursor = crate::agents::spending::SpendCursor::with_state(stale.cursor.offset, &state);
     stale.cursor.anchor = anchor;
@@ -1006,8 +1009,11 @@ fn pricing_fingerprint_change_with_failed_read_preserves_markers_and_prior_fold(
     assert!(first.context.last_cache_write.as_set().is_some());
     let stat = first.transcript_stat.unwrap();
     let mut stale = first.spend_fold.into_set().unwrap();
-    let mut state: super::super::spend::ClaudeSpendState = stale.cursor.state_as();
-    state.pricing_fingerprint = Some("stale-managed-pricing".to_owned());
+    let mut state = stale
+        .cursor
+        .state_as::<Option<serde_json::Value>>()
+        .unwrap();
+    state["pricing_fingerprint"] = json!("stale-managed-pricing");
     let anchor = stale.cursor.anchor;
     stale.cursor = crate::agents::spending::SpendCursor::with_state(stale.cursor.offset, &state);
     stale.cursor.anchor = anchor;

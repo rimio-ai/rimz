@@ -73,9 +73,9 @@ pub(super) struct ClaudeEntry {
     #[serde(
         rename = "isApiErrorMessage",
         default,
-        deserialize_with = "reject_null_any"
+        deserialize_with = "reject_null"
     )]
-    _is_api_error_message: (),
+    _is_api_error_message: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Default, Deserialize)]
@@ -150,7 +150,6 @@ pub(super) struct ClaudeUsage {
     #[serde(default, deserialize_with = "lenient_opt_u64")]
     cache_read_input_tokens: Option<u64>,
     pub(super) speed: Option<String>,
-    #[serde(default)]
     cache_creation: Option<CacheCreation>,
     /// Separately billed nested calls such as Claude's advisor model. The
     /// top-level usage remains attributable to the main model.
@@ -158,7 +157,7 @@ pub(super) struct ClaudeUsage {
     pub(super) iterations: Vec<ClaudeUsageIteration>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 pub(super) struct ClaudeUsageIteration {
     #[serde(rename = "type")]
     pub(super) kind: String,
@@ -167,12 +166,12 @@ pub(super) struct ClaudeUsageIteration {
     pub(super) usage: ClaudeUsage,
 }
 
-#[derive(Default, Deserialize)]
-pub(super) struct CacheCreation {
-    #[serde(default, deserialize_with = "lenient_u64")]
-    ephemeral_5m_input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_u64")]
-    ephemeral_1h_input_tokens: u64,
+#[derive(Deserialize)]
+struct CacheCreation {
+    #[serde(default, deserialize_with = "lenient_opt_u64")]
+    ephemeral_5m_input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_opt_u64")]
+    ephemeral_1h_input_tokens: Option<u64>,
 }
 
 /// Deserialize a present field, failing on an explicit `null`; pair it with
@@ -187,16 +186,6 @@ where
         .ok_or_else(|| serde::de::Error::custom("unsupported null field"))
 }
 
-/// [`reject_null`] for a field whose value is otherwise unused.
-fn reject_null_any<'de, D>(deserializer: D) -> Result<(), D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<serde::de::IgnoredAny>::deserialize(deserializer)?
-        .map(drop)
-        .ok_or_else(|| serde::de::Error::custom("unsupported null field"))
-}
-
 /// Deserialize a token count leniently: a mistyped value (float, string, `null`,
 /// or negative) becomes `None` rather than failing the whole record, so one odd
 /// field never drops an otherwise-valid usage entry. Mirrors ccusage's lenient
@@ -207,15 +196,6 @@ where
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.as_ref().and_then(serde_json::Value::as_u64))
-}
-
-/// [`lenient_opt_u64`] for a non-optional count field, defaulting a mistyped or
-/// absent value to `0`.
-fn lenient_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(lenient_opt_u64(deserializer)?.unwrap_or(0))
 }
 
 // ── Path helpers ──────────────────────────────────────────────────────────────
@@ -328,19 +308,18 @@ pub(super) fn priced_entry(line: &[u8]) -> Option<ClaudeEntry> {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct ClaudeSpendState {
-    pub(super) pricing_fingerprint: Option<String>,
+struct ClaudeSpendState {
+    pricing_fingerprint: Option<String>,
     latest_user_ms: Option<u64>,
     current_message: Option<ClaudeResponseStart>,
-    #[serde(default, skip_serializing_if = "MainRequests::is_empty")]
+    #[serde(skip_serializing_if = "MainRequests::is_empty")]
     main_requests: MainRequests,
 }
 
 #[derive(Deserialize)]
 struct BorrowedStr<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct ClaudePricingFingerprint<'a> {
     #[serde(borrow)]
     pricing_fingerprint: Option<BorrowedStr<'a>>,
@@ -360,7 +339,7 @@ pub(super) fn cursor_pricing_fingerprint(
 /// no answer has reached yet, and the latest before it. Claude records a request before
 /// refusing it for a usage limit, so a limit-class error entry takes the pending record back,
 /// even when the error lands in a later parse than its record.
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct MainRequests {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ran: Option<jiff::Timestamp>,
@@ -370,7 +349,7 @@ struct MainRequests {
 
 impl MainRequests {
     fn is_empty(&self) -> bool {
-        *self == Self::default()
+        self.ran.is_none() && self.pending.is_none()
     }
 
     /// The latest request by timestamp, since a record can be appended before the input that
@@ -412,31 +391,6 @@ struct ClaudeInput {
     timestamp: Option<String>,
     #[serde(rename = "isSidechain")]
     is_sidechain: Option<bool>,
-}
-
-/// Parse a Claude JSONL file into raw `CachedEntry` values, resuming from
-/// the cursor's offset and timing state (`None` = the whole file). The latest
-/// user timestamp and the in-flight message's fixed start survive suffix parses.
-///
-/// ### Fast pre-filter
-/// Usage lines are priced; top-level user lines advance the latest input
-/// timestamp, except sidechain (`isSidechain: true`) lines, which are skipped.
-/// Other lines are skipped before deserialization.
-/// Lines carrying `null` at a non-nullable schema path fail deserialization.
-///
-/// ### Dedup lives downstream
-/// Entries are returned raw, duplicates and sidechain replays included. Batch
-/// consumers apply the shared `(message.id, requestId)` policy in the fleet
-/// walk, seat fold, or per-session selector; live folds retain a
-/// contiguous-duplicate window. A suffix parse checks its content anchor;
-/// a mismatch resets timing state and reports a rewrite for the consumer to merge.
-pub fn parse_claude_spend(
-    path: &Path,
-    resume: Option<&SpendCursor>,
-    prices: &PriceBook,
-    pricing_fingerprint: Option<String>,
-) -> SpendParse {
-    parse_claude_spend_with_retention(path, resume, prices, pricing_fingerprint, false).0
 }
 
 /// What a suffix parse saw of the main conversation's cache: the latest write tier and, when
@@ -490,7 +444,7 @@ fn main_api_error_class(line: &[u8]) -> Option<TurnErrorClass> {
     })
 }
 
-pub(super) fn parse_claude_spend_with_retention(
+pub(super) fn parse(
     path: &Path,
     resume: Option<&SpendCursor>,
     prices: &PriceBook,
@@ -681,10 +635,10 @@ pub(super) fn parse_claude_spend_with_retention(
 
 fn cache_write_retention(usage: &ClaudeUsage) -> Option<CacheWriteRetention> {
     if let Some(split) = &usage.cache_creation {
-        if split.ephemeral_5m_input_tokens > 0 {
+        if split.ephemeral_5m_input_tokens.unwrap_or(0) > 0 {
             return Some(CacheWriteRetention::FiveMinutes);
         }
-        if split.ephemeral_1h_input_tokens > 0 {
+        if split.ephemeral_1h_input_tokens.unwrap_or(0) > 0 {
             return Some(CacheWriteRetention::OneHour);
         }
     }
@@ -743,8 +697,8 @@ pub(super) fn request_split(usage: &ClaudeUsage) -> TokenSplit {
         .as_ref()
         .map(|breakdown| {
             (
-                breakdown.ephemeral_5m_input_tokens,
-                breakdown.ephemeral_1h_input_tokens,
+                breakdown.ephemeral_5m_input_tokens.unwrap_or(0),
+                breakdown.ephemeral_1h_input_tokens.unwrap_or(0),
             )
         })
         .unwrap_or((usage.cache_creation_input_tokens.unwrap_or(0), 0));

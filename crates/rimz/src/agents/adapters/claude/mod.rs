@@ -1655,7 +1655,7 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
         prices: &PriceBook,
     ) -> crate::agents::spending::SpendParse {
         let (prices, pricing_fingerprint) = managed_pricing::overlay_with_fingerprint(prices);
-        spend::parse_claude_spend(path, resume, &prices, pricing_fingerprint)
+        spend::parse(path, resume, &prices, pricing_fingerprint, false).0
     }
 }
 

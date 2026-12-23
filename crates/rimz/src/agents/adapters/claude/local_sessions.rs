@@ -65,20 +65,20 @@ struct ClaudeSessionRecord {
     is_sidechain: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 struct DiscoveryKey {
     config_dirs: Vec<PathBuf>,
     workspaces: Vec<PathBuf>,
     project_dir_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct PaneDiscoveryKey {
     config_dirs: Vec<PathBuf>,
     project_dir_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct CatalogEntry {
     config_dir: PathBuf,
     workspace: PathBuf,
@@ -515,7 +515,7 @@ fn collect_catalog(
 }
 
 #[cfg(test)]
-pub(super) fn discover_under(config_dir: &Path, workspace: &Path) -> Vec<LocalSessionObservation> {
+fn discover_under(config_dir: &Path, workspace: &Path) -> Vec<LocalSessionObservation> {
     let key = DiscoveryKey {
         config_dirs: vec![config_dir.to_path_buf()],
         workspaces: normalized_workspace_inputs(&[workspace]),
@@ -652,20 +652,12 @@ fn tail_timestamp(path: &Path) -> Option<Timestamp> {
 }
 
 fn file_mtime(path: &Path) -> Option<Timestamp> {
-    let since_epoch = metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    Timestamp::new(
-        i64::try_from(since_epoch.as_secs()).ok()?,
-        since_epoch.subsec_nanos() as i32,
-    )
-    .ok()
+    Timestamp::try_from(metadata(path).ok()?.modified().ok()?)
+        .ok()
+        .filter(|&ts| ts >= Timestamp::UNIX_EPOCH)
 }
 
-pub(super) fn project_directory_name(workspace: &Path) -> String {
+fn project_directory_name(workspace: &Path) -> String {
     workspace
         .as_os_str()
         .as_encoded_bytes()

@@ -7,9 +7,9 @@ use jiff::Timestamp;
 use crate::agents::AgentUsageSummary;
 use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::agents::context::{PricedRequest, SubagentUsageCursor};
-use crate::agents::pricing::{PriceBook, TokenSplit};
+use crate::agents::pricing::PriceBook;
 use crate::agents::spending::{SplitPrice, lookup_split_price, should_replace_usage_duplicate};
-use crate::agents::transcript_fs::try_read_anchored_transcript;
+use crate::agents::transcript_fs::{bytes_contains, try_read_anchored_transcript};
 
 use super::spend::{ClaudeEntry, ClaudeUsage, priced_entry, request_split};
 use super::subagents::subagents_dir;
@@ -29,7 +29,6 @@ pub(super) fn advance_cursor(
         return None;
     }
     let path = subagents_dir(parent_transcript)?.join(filename);
-    let len = std::fs::metadata(&path).ok()?.len();
     let transcript_path = path.to_string_lossy().into_owned();
     let pricing_changed =
         prior.is_some_and(|cursor| cursor.book_fingerprint.as_deref() != book_fingerprint);
@@ -45,11 +44,7 @@ pub(super) fn advance_cursor(
         last_request: None,
     };
     let mut cursor = prior
-        .filter(|cursor| {
-            cursor.transcript_path == fresh.transcript_path
-                && cursor.offset <= len
-                && !pricing_changed
-        })
+        .filter(|cursor| cursor.transcript_path == fresh.transcript_path && !pricing_changed)
         .cloned()
         .unwrap_or_else(|| fresh.clone());
 
@@ -75,7 +70,7 @@ pub(super) fn advance_cursor(
             .message
             .model
             .as_deref()
-            .filter(|model| !model.is_empty() && !model.starts_with('<'))
+            .filter(|model| !model.starts_with('<'))
             && cursor.model.as_deref() != Some(model)
         {
             cursor.model = Some(model.to_owned());
@@ -89,10 +84,7 @@ pub(super) fn advance_cursor(
 }
 
 fn is_child_compact_boundary(line: &[u8], child_id: &str) -> bool {
-    if !line
-        .windows(b"compact_boundary".len())
-        .any(|window| window == b"compact_boundary")
-    {
+    if !bytes_contains(line, b"compact_boundary") {
         return false;
     }
     #[derive(serde::Deserialize)]
@@ -166,17 +158,12 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
         request.has_speed |= advisor.has_speed;
     }
 
-    let key = entry
-        .message
-        .id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .map(|message_id| {
-            format!(
-                "{message_id}\0{}",
-                entry.request_id.as_deref().unwrap_or_default()
-            )
-        });
+    let key = entry.message.id.as_deref().map(|message_id| {
+        format!(
+            "{message_id}\0{}",
+            entry.request_id.as_deref().unwrap_or_default()
+        )
+    });
     let Some(key) = key else {
         cursor.cost_usd += request.cost_usd;
         cursor.last_request = None;
@@ -240,18 +227,14 @@ fn price_usage(
     };
     Some(PricedUsage {
         cost_usd,
-        token_total: token_total(split),
+        token_total: split
+            .input
+            .saturating_add(split.output)
+            .saturating_add(split.cache_write)
+            .saturating_add(split.cache_write_1h)
+            .saturating_add(split.cache_read),
         has_speed: usage.speed.is_some(),
     })
-}
-
-fn token_total(split: TokenSplit) -> u64 {
-    split
-        .input
-        .saturating_add(split.output)
-        .saturating_add(split.cache_write)
-        .saturating_add(split.cache_write_1h)
-        .saturating_add(split.cache_read)
 }
 
 #[cfg(test)]
