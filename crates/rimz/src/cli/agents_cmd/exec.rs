@@ -3436,21 +3436,25 @@ fn exec_woken_agent(
         automatic,
     });
     let binary = rimz::reload::wake_reexec_target(&request.workspace_id);
-    let argv = rimz::harness::launch::exec_argv(&binary, runtime, &exec_request)
-        .context("encoding resumed exec request")?;
-    control_sock.defuse_unlink();
-    let error = Command::new(&argv[0])
-        .args(&argv[1..])
-        .current_dir(&built.cwd)
-        .exec();
-    control_sock.cancel_handoff();
+    let error = match rimz::harness::launch::exec_argv(&binary, runtime, &exec_request) {
+        Ok(argv) => {
+            control_sock.defuse_unlink();
+            let error = Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(&built.cwd)
+                .exec();
+            control_sock.cancel_handoff();
+            anyhow::Error::new(error).context(format!("re-execing resumed {}", request.kind))
+        }
+        Err(error) => anyhow::Error::new(error).context("encoding resumed exec request"),
+    };
     if let Some(fresh) = &built.fresh
         && let Ok(identity) = fresh.batch.single_identity()
         && let Err(error) = store.abort_agent_swap(identity, fresh.batch.scope())
     {
         tracing::debug!(%error, "could not release the fresh session's reservation");
     }
-    Err(error).with_context(|| format!("re-execing resumed {}", request.kind))
+    Err(error)
 }
 
 #[cfg(unix)]
