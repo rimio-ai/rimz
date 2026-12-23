@@ -715,14 +715,13 @@ fn fresh_publication_derives_other_rooms_without_fleet_folds() {
     );
 
     let raw = read_spending_cache(&runtimes[0].shared_spending_cursor_path());
-    let counted = super::super::dedup_cached_entries(&files, &raw).into_counted();
+    let counted = super::super::CountedRows::new(&files, &raw);
     for ((project, runtime), result) in projects.iter().zip(&runtimes).zip(results) {
         let scope = SpendScope::from_roots(Some(project), &[]);
         let walked = super::super::aggregate_counted_rollups(
             &files,
             &raw,
             &counted,
-            &super::super::contested_session_locations(&files, &raw),
             Some(&scope),
             super::super::HeadlineContext {
                 user_inputs: &[],
@@ -880,7 +879,7 @@ fn fresh_publication_derives_other_rooms_without_reopening_user_inputs() {
             );
             let user_inputs = ledger.refresh();
             let raw = read_spending_cache(&fixture.runtimes[0].shared_spending_cursor_path());
-            let counted = super::super::dedup_cached_entries(&fixture.files, &raw).into_counted();
+            let counted = super::super::CountedRows::new(&fixture.files, &raw);
             for ((project, runtime), result) in
                 fixture.projects.iter().zip(&fixture.runtimes).zip(results)
             {
@@ -890,7 +889,6 @@ fn fresh_publication_derives_other_rooms_without_reopening_user_inputs() {
                     &fixture.files,
                     &raw,
                     &counted,
-                    &super::super::contested_session_locations(&fixture.files, &raw),
                     Some(&scope),
                     super::super::HeadlineContext {
                         user_inputs: &user_inputs,
@@ -2392,7 +2390,7 @@ fn fresh_publication_derives_other_rooms_without_rediscovering() {
     );
 
     let raw = read_spending_cache(&fixture.runtimes[0].shared_spending_cursor_path());
-    let counted = super::super::dedup_cached_entries(&fixture.files, &raw).into_counted();
+    let counted = super::super::CountedRows::new(&fixture.files, &raw);
     for ((project, runtime), result) in fixture.projects.iter().zip(&fixture.runtimes).zip(results)
     {
         let scope = SpendScope::from_roots(Some(project), &[]);
@@ -2400,7 +2398,6 @@ fn fresh_publication_derives_other_rooms_without_rediscovering() {
             &fixture.files,
             &raw,
             &counted,
-            &super::super::contested_session_locations(&fixture.files, &raw),
             Some(&scope),
             super::super::HeadlineContext {
                 user_inputs: &[],

@@ -154,7 +154,7 @@ fn room_spend_slice_matches_trunk_bit_for_bit() {
         kind: crate::ids::AgentKind::new_unchecked("claude"),
         origin: origin.map(Path::to_path_buf),
     });
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let dir = TempDir::new().unwrap();
     let cache_path = dir.path().join("spending.json");
     write_spending_cache(&cache_path, &cache);
@@ -173,7 +173,6 @@ fn room_spend_slice_matches_trunk_bit_for_bit() {
             &files,
             &cache,
             &counted,
-            &contested_session_locations(&files, &cache),
             Some(&scope),
             HeadlineContext {
                 user_inputs: &inputs,
@@ -755,8 +754,7 @@ fn fleet_and_scoped_rollups_match_bit_for_bit() {
         kind: AgentKind::new_unchecked("claude"),
         origin: origin.map(Path::to_path_buf),
     });
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
-    let contested = contested_session_locations(&files, &cache);
+    let counted = CountedRows::new(&files, &cache);
     let cache_path = dir.path().join("spending.json");
     write_spending_cache(&cache_path, &cache);
     let mut walker = SpendingWalker::new();
@@ -774,7 +772,6 @@ fn fleet_and_scoped_rollups_match_bit_for_bit() {
             &files,
             &cache,
             &counted,
-            &contested,
             Some(&scope),
             HeadlineContext {
                 user_inputs: active_inputs,

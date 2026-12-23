@@ -1,7 +1,10 @@
 //! Window aggregation, scoped tallies, and cross-file deduplication for spending walks.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, hash_map::DefaultHasher};
+use std::collections::{
+    BTreeMap,
+    hash_map::{DefaultHasher, Entry},
+};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -323,11 +326,10 @@ impl<'a, K: Ord> KeyedWindows<'a, K> {
     }
 }
 
-pub(crate) fn aggregate_counted_rollups(
+pub(super) fn aggregate_counted_rollups(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
-    counted: &[impl CountedPayload],
-    contested: &[CountedLocation],
+    rows: &CountedRows,
     workspace: Option<&SpendScope>,
     headline: HeadlineContext<'_>,
     history: HistoryContext<'_>,
@@ -346,8 +348,13 @@ pub(crate) fn aggregate_counted_rollups(
         roles: history_roles,
         spend: recorded,
     } = history;
-    let workspace = workspace.filter(|scope| !scope.is_empty());
-    let cutoffs = CountedCutoffs::from_events(counted, user_inputs, now_secs, spec);
+    let table = indexed_files(files, cache);
+    let counted = rows
+        .winners
+        .iter()
+        .map(|location| resolve_counted(&table, *location))
+        .collect::<Vec<_>>();
+    let cutoffs = CountedCutoffs::from_events(&counted, user_inputs, now_secs, spec);
     let mut spending = Spending::default();
     let day_cutoff_secs = local_day_start_secs(now_secs, spec.timezone.as_deref())
         .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400));
@@ -378,16 +385,14 @@ pub(crate) fn aggregate_counted_rollups(
     let window_starts = WindowStarts::new(now_secs, &timezone);
     let fleet_rows = counted
         .iter()
-        .filter(|row| {
-            recorded.is_none_or(|index| !index.replaces(row.login(), row.entry().ts_secs))
-        })
-        .map(borrowed_counted)
+        .copied()
+        .filter(|row| recorded.is_none_or(|index| !index.replaces(row.login, row.entry.ts_secs)))
         .chain(
             recorded
                 .into_iter()
                 .flat_map(|index| &index.rows)
-                .filter(|row| within_widest_window(row.entry().ts_secs, now_secs))
-                .map(borrowed_counted),
+                .map(|row| row.counted())
+                .filter(|row| within_widest_window(row.entry.ts_secs, now_secs)),
         );
     let day_boundaries = if history_roles.is_some() {
         fleet_rows
@@ -526,8 +531,7 @@ pub(crate) fn aggregate_counted_rollups(
 
     add_spending_sessions(
         &mut spending,
-        files,
-        cache,
+        &table,
         now_secs,
         cutoffs.total,
         window_starts,
@@ -548,47 +552,10 @@ pub(crate) fn aggregate_counted_rollups(
         super::session_effort::fold(index, &mut roles, now_secs, window_starts);
     }
 
-    let workspace = workspace.map_or_else(
-        || ScopedSpending {
-            day_cutoff_secs,
-            ..Default::default()
-        },
-        |scope| {
-            let selected = counted
-                .iter()
-                .filter(|row| row.origin().is_some_and(|origin| scope.contains(origin)))
-                .map(borrowed_counted);
-            let table = indexed_files(files, cache);
-            let scoped_files = table
-                .iter()
-                .flatten()
-                .filter(|file| {
-                    file.cache
-                        .origin_path
-                        .as_deref()
-                        .is_some_and(|origin| scope.contains(origin))
-                })
-                .map(IndexedFile::scoped);
-            let originless_files = table
-                .iter()
-                .flatten()
-                .filter(|file| file.cache.origin_path.is_none())
-                .map(IndexedFile::scoped);
-            aggregate_scoped_rollups(
-                selected,
-                scoped_files,
-                originless_files,
-                &contested_session_keys(&table, contested),
-                scope,
-                headline,
-            )
-        },
-    );
-
     SpendingWalkResult {
         session_start_secs: cutoffs.session_start_secs,
         spending,
-        workspace,
+        workspace: aggregate_scoped_rollups(&table, rows, workspace, headline),
         provider_day: provider_day.finish(str::to_owned),
         login_day: login_day.finish(LoginKey::clone),
         day_cutoff_secs,
@@ -624,24 +591,15 @@ pub(crate) fn aggregate_counted_rollups(
     }
 }
 
-#[derive(Clone, Copy)]
-struct ScopedFile<'a> {
-    kind: &'static str,
-    session_key: SessionKey<'a>,
-    cache: &'a FileCacheEntry,
-}
-
 /// A file without an origin is in no scope, so its rows stay out of the
 /// scope's figures, yet a live card in scope may run on its session (an
 /// Antigravity transcript names no folder). Its spend from before the day
 /// cutoff becomes that session's live baseline, and its spend from before the
 /// headline cutoff its headline baseline, so the card adds only each window's.
-fn aggregate_scoped_rollups<'a>(
-    counted: impl Iterator<Item = Counted<'a>> + Clone,
-    files: impl Iterator<Item = ScopedFile<'a>>,
-    originless: impl Iterator<Item = ScopedFile<'a>>,
-    contested: &FastHashSet<SessionKey<'a>>,
-    scope: &SpendScope,
+fn aggregate_scoped_rollups(
+    table: &[Option<IndexedFile<'_>>],
+    rows: &CountedRows,
+    scope: Option<&SpendScope>,
     headline: HeadlineContext<'_>,
 ) -> ScopedSpending {
     let HeadlineContext {
@@ -651,12 +609,30 @@ fn aggregate_scoped_rollups<'a>(
     } = headline;
     let day_cutoff_secs = local_day_start_secs(now_secs, spec.timezone.as_deref())
         .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400));
-    if scope.is_empty() {
+    let Some(scope) = scope.filter(|scope| !scope.is_empty()) else {
         return ScopedSpending {
             day_cutoff_secs,
             ..Default::default()
         };
-    }
+    };
+    let in_scope = table
+        .iter()
+        .map(|file| {
+            file.as_ref()
+                .and_then(|file| file.cache.origin_path.as_deref())
+                .is_some_and(|origin| scope.contains(origin))
+        })
+        .collect::<Vec<_>>();
+    let counted = rows
+        .winners
+        .iter()
+        .filter(|location| in_scope[location.file_index])
+        .map(|location| resolve_counted(table, *location));
+    let contested = &rows
+        .contested
+        .iter()
+        .map(|location| resolve_counted(table, *location).session_key)
+        .collect::<FastHashSet<_>>();
     let cutoff = uniform_headline_cutoff(spec, now_secs).unwrap_or_else(|| {
         let prompts = user_inputs.iter().filter_map(|record| {
             record
@@ -696,7 +672,10 @@ fn aggregate_scoped_rollups<'a>(
     }
     add_scoped_sessions(
         &mut tally,
-        files,
+        table
+            .iter()
+            .zip(&in_scope)
+            .filter_map(|(file, in_scope)| file.as_ref().filter(|_| *in_scope)),
         contested,
         &mut session_totals,
         now_secs,
@@ -709,6 +688,10 @@ fn aggregate_scoped_rollups<'a>(
         .map(|(session, (_, usd))| (session.materialize(), usd))
         .collect();
     let mut headline_live_baselines = BTreeMap::new();
+    let originless = table
+        .iter()
+        .flatten()
+        .filter(|file| file.cache.origin_path.is_none());
     for (session, before) in originless_session_spend(originless, day_cutoff_secs, cutoff, now_secs)
     {
         if live_baselines.contains_key(&session) {
@@ -739,7 +722,7 @@ struct CountedCutoffs {
 
 impl CountedCutoffs {
     fn from_events(
-        counted: &[impl CountedPayload],
+        counted: &[Counted<'_>],
         user_inputs: &[UserInputRecord],
         now_secs: u64,
         spec: &HeadlineSpec,
@@ -750,7 +733,7 @@ impl CountedCutoffs {
 
         let session_start = burst_cutoff(
             prompts,
-            counted.iter().map(|row| row.entry().ts_secs),
+            counted.iter().map(|row| row.entry.ts_secs),
             now_secs,
         );
         let uniform = uniform_headline_cutoff(spec, now_secs);
@@ -770,38 +753,28 @@ impl CountedCutoffs {
 /// regardless of which file a duplicated turn was kept in.
 fn add_spending_sessions<'a>(
     spending: &mut Spending,
-    files: &'a [SpendingFile],
-    cache: &'a SpendingDiskCache,
+    table: &[Option<IndexedFile<'a>>],
     now_secs: u64,
     headline_cutoff: u64,
     window_starts: WindowStarts,
     recorded: Option<&'a super::closed_days::SpendIndex>,
 ) {
     let mut threads = FastHashMap::<SessionKey<'a>, (&'static str, u64)>::with_capacity_and_hasher(
-        files.len(),
+        table.len(),
         foldhash::fast::RandomState::default(),
     );
     let mut login_threads =
         FastHashMap::<(&'a LoginKey, SessionKey<'a>), u64>::with_capacity_and_hasher(
-            files.len(),
+            table.len(),
             foldhash::fast::RandomState::default(),
         );
-    for SpendingFile {
-        adapter,
-        login,
-        path: file,
-        ..
-    } in files
-    {
-        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
-            continue;
-        };
-        let file_key = file_session_key(adapter, file);
-        for entry in &cached_file.entries {
+    for file in table.iter().flatten() {
+        let login = &file.file.login;
+        for entry in &file.cache.entries {
             if recorded.is_some_and(|index| index.replaces(login, entry.ts_secs)) {
                 continue;
             }
-            let session = session_key(adapter.spec().kind, file_key, entry);
+            let session = file.session_key(entry);
             login_threads
                 .entry((login, session))
                 .and_modify(|ts| *ts = (*ts).max(entry.ts_secs))
@@ -809,26 +782,31 @@ fn add_spending_sessions<'a>(
             threads
                 .entry(session)
                 .and_modify(|(_, ts)| *ts = (*ts).max(entry.ts_secs))
-                .or_insert((adapter.spec().kind, entry.ts_secs));
+                .or_insert((file.kind(), entry.ts_secs));
         }
     }
     for row in recorded
         .into_iter()
         .flat_map(|index| index.rows.iter().chain(&index.sessions))
     {
-        let ts = row.entry().ts_secs;
-        if !within_widest_window(ts, now_secs) {
+        let Counted {
+            login,
+            kind,
+            session_key,
+            entry: CachedEntry { ts_secs, .. },
+            ..
+        } = row.counted();
+        if !within_widest_window(*ts_secs, now_secs) {
             continue;
         }
-        let session = row.session_key();
         login_threads
-            .entry((row.login(), session))
-            .and_modify(|youngest| *youngest = (*youngest).max(ts))
-            .or_insert(ts);
+            .entry((login, session_key))
+            .and_modify(|youngest| *youngest = (*youngest).max(*ts_secs))
+            .or_insert(*ts_secs);
         threads
-            .entry(session)
-            .and_modify(|(_, youngest)| *youngest = (*youngest).max(ts))
-            .or_insert((row.kind(), ts));
+            .entry(session_key)
+            .and_modify(|(_, youngest)| *youngest = (*youngest).max(*ts_secs))
+            .or_insert((kind, *ts_secs));
     }
     for (provider, youngest) in threads.values() {
         bump_sessions(
@@ -868,12 +846,12 @@ struct OriginlessBaseline {
 /// once each. A session whose youngest row is past the raw retain window is
 /// left out, as the scoped baselines leave theirs.
 fn originless_session_spend<'a>(
-    files: impl Iterator<Item = ScopedFile<'a>>,
+    files: impl Iterator<Item = &'a IndexedFile<'a>>,
     day_cutoff_secs: u64,
     headline_cutoff_secs: u64,
     now_secs: u64,
 ) -> impl Iterator<Item = (String, OriginlessBaseline)> {
-    let mut sessions = FastHashMap::<SessionKey<'a>, SidechainDedup<&'a CachedEntry>>::default();
+    let mut sessions = FastHashMap::<SessionKey<'a>, SidechainDedup<'a, ()>>::default();
     for file in files {
         for entry in file
             .cache
@@ -881,13 +859,15 @@ fn originless_session_spend<'a>(
             .iter()
             .filter(|entry| within_widest_window(entry.ts_secs, now_secs))
         {
-            let session = session_key(file.kind, file.session_key, entry);
-            sessions.entry(session).or_default().insert(entry);
+            sessions
+                .entry(file.session_key(entry))
+                .or_default()
+                .insert(entry, ());
         }
     }
     sessions.into_iter().filter_map(move |(session, deduped)| {
         let mut baseline = OriginlessBaseline::default();
-        for entry in deduped.into_counted() {
+        for (entry, ()) in deduped.into_counted() {
             baseline.youngest_secs = baseline.youngest_secs.max(entry.ts_secs);
             if entry.ts_secs < day_cutoff_secs {
                 baseline.day += entry.cost_usd;
@@ -903,7 +883,7 @@ fn originless_session_spend<'a>(
 
 fn add_scoped_sessions<'a>(
     tally: &mut SpendTally,
-    files: impl Iterator<Item = ScopedFile<'a>>,
+    files: impl Iterator<Item = &'a IndexedFile<'a>>,
     contested: &FastHashSet<SessionKey<'a>>,
     session_totals: &mut FastHashMap<SessionKey<'a>, (u64, f64)>,
     now_secs: u64,
@@ -911,17 +891,19 @@ fn add_scoped_sessions<'a>(
     window_starts: WindowStarts,
 ) {
     let mut threads = FastHashMap::<SessionKey<'a>, u64>::default();
-    let mut deduped_sessions =
-        FastHashMap::<SessionKey<'a>, SidechainDedup<&'a CachedEntry>>::default();
+    let mut deduped_sessions = FastHashMap::<SessionKey<'a>, SidechainDedup<'a, ()>>::default();
     for file in files {
         for entry in &file.cache.entries {
-            let session = session_key(file.kind, file.session_key, entry);
+            let session = file.session_key(entry);
             threads
                 .entry(session)
                 .and_modify(|ts| *ts = (*ts).max(entry.ts_secs))
                 .or_insert(entry.ts_secs);
             if contested.contains(&session) {
-                deduped_sessions.entry(session).or_default().insert(entry);
+                deduped_sessions
+                    .entry(session)
+                    .or_default()
+                    .insert(entry, ());
             }
         }
     }
@@ -932,8 +914,8 @@ fn add_scoped_sessions<'a>(
         if let Some(total) = deduped
             .into_counted()
             .into_iter()
-            .filter(|entry| within_widest_window(entry.ts_secs, now_secs))
-            .map(|entry| (entry.ts_secs, entry.cost_usd))
+            .filter(|(entry, ())| within_widest_window(entry.ts_secs, now_secs))
+            .map(|(entry, ())| (entry.ts_secs, entry.cost_usd))
             .reduce(|(youngest, usd), (ts, cost)| (youngest.max(ts), usd + cost))
         {
             session_totals.insert(session, total);
@@ -1032,93 +1014,67 @@ pub(crate) fn normalized_absolute_path(path: &Path) -> Option<PathBuf> {
     normalized.is_absolute().then_some(normalized)
 }
 
-pub(crate) trait DedupPayload {
-    fn entry(&self) -> &CachedEntry;
+pub(crate) struct SidechainDedup<'a, T> {
+    by_message: FastHashMap<(&'a str, Option<&'a str>), (&'a CachedEntry, T)>,
+    by_provider_key: FastHashMap<&'a str, (&'a CachedEntry, T)>,
+    main_chain_messages: FastHashSet<&'a str>,
+    keyless: Vec<(&'a CachedEntry, T)>,
 }
 
-impl DedupPayload for &CachedEntry {
-    fn entry(&self) -> &CachedEntry {
-        self
-    }
-}
-
-pub(crate) trait CountedPayload: DedupPayload {
-    fn login(&self) -> &LoginKey;
-    fn kind(&self) -> &'static str;
-    fn origin(&self) -> Option<&Path>;
-    fn session_key(&self) -> SessionKey<'_>;
-}
-
-pub(crate) struct SidechainDedup<P> {
-    by_exact_key: FastHashMap<(Box<str>, Option<Box<str>>), P>,
-    by_provider_key: FastHashMap<Box<str>, P>,
-    msg_has_non_sidechain: FastHashMap<Box<str>, bool>,
-    free: Vec<P>,
-}
-
-impl<P> Default for SidechainDedup<P> {
+impl<T> Default for SidechainDedup<'_, T> {
     fn default() -> Self {
         Self {
-            by_exact_key: FastHashMap::default(),
+            by_message: FastHashMap::default(),
             by_provider_key: FastHashMap::default(),
-            msg_has_non_sidechain: FastHashMap::default(),
-            free: Vec::new(),
+            main_chain_messages: FastHashSet::default(),
+            keyless: Vec::new(),
         }
     }
 }
 
-impl<P: DedupPayload> SidechainDedup<P> {
-    pub(crate) fn insert(&mut self, payload: P) {
-        let Some(msg_id) = payload.entry().message_id.clone() else {
-            if let Some(key) = payload.entry().dedup_key.clone() {
-                self.by_provider_key.entry(key).or_insert(payload);
-                return;
+impl<'a, T> SidechainDedup<'a, T> {
+    pub(crate) fn insert(&mut self, entry: &'a CachedEntry, tag: T) {
+        let Some(message_id) = entry.message_id.as_deref() else {
+            match entry.dedup_key.as_deref() {
+                Some(key) => {
+                    self.by_provider_key.entry(key).or_insert((entry, tag));
+                }
+                None => self.keyless.push((entry, tag)),
             }
-            self.free.push(payload);
             return;
         };
-        let request_id = payload.entry().request_id.clone();
-        let is_sidechain = payload.entry().is_sidechain;
-        let has_non_sidechain = self
-            .msg_has_non_sidechain
-            .entry(msg_id.clone())
-            .or_insert(false);
-        if !is_sidechain {
-            *has_non_sidechain = true;
+        if !entry.is_sidechain {
+            self.main_chain_messages.insert(message_id);
         }
-        let exact_key = (msg_id, request_id);
-        match self.by_exact_key.entry(exact_key) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                if should_replace_duplicate(payload.entry(), entry.get().entry()) {
-                    entry.insert(payload);
+        match self
+            .by_message
+            .entry((message_id, entry.request_id.as_deref()))
+        {
+            Entry::Occupied(mut kept) => {
+                if should_replace_duplicate(entry, kept.get().0) {
+                    kept.insert((entry, tag));
                 }
             }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(payload);
+            Entry::Vacant(slot) => {
+                slot.insert((entry, tag));
             }
         }
     }
 
-    pub(crate) fn into_counted(self) -> Vec<P> {
-        let mut counted = Vec::new();
-        let mut keyed = self.by_exact_key.into_iter().collect::<Vec<_>>();
-        keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
-        for ((msg_id, _), payload) in keyed {
-            let is_sidechain_replay = payload.entry().is_sidechain
-                && self
-                    .msg_has_non_sidechain
-                    .get(msg_id.as_ref())
-                    .copied()
-                    .unwrap_or(false);
-            if !is_sidechain_replay {
-                counted.push(payload);
-            }
-        }
-        let mut provider_keyed = self.by_provider_key.into_iter().collect::<Vec<_>>();
-        provider_keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
-        counted.extend(provider_keyed.into_iter().map(|(_, payload)| payload));
-        counted.extend(self.free);
-        counted
+    pub(crate) fn into_counted(self) -> Vec<(&'a CachedEntry, T)> {
+        let mut by_message = self.by_message.into_iter().collect::<Vec<_>>();
+        by_message.sort_unstable_by_key(|(key, _)| *key);
+        let mut by_provider_key = self.by_provider_key.into_iter().collect::<Vec<_>>();
+        by_provider_key.sort_unstable_by_key(|(key, _)| *key);
+        by_message
+            .into_iter()
+            .filter(|((message_id, _), (entry, _))| {
+                !entry.is_sidechain || !self.main_chain_messages.contains(message_id)
+            })
+            .map(|(_, counted)| counted)
+            .chain(by_provider_key.into_iter().map(|(_, counted)| counted))
+            .chain(self.keyless)
+            .collect()
     }
 }
 
@@ -1189,45 +1145,12 @@ impl SessionKey<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Counted<'a> {
-    login: &'a LoginKey,
-    kind: &'static str,
-    origin: Option<&'a Path>,
-    session_key: SessionKey<'a>,
-    entry: &'a CachedEntry,
-}
-
-fn borrowed_counted(row: &impl CountedPayload) -> Counted<'_> {
-    Counted {
-        login: row.login(),
-        kind: row.kind(),
-        origin: row.origin(),
-        session_key: row.session_key(),
-        entry: row.entry(),
-    }
-}
-
-impl DedupPayload for Counted<'_> {
-    fn entry(&self) -> &CachedEntry {
-        self.entry
-    }
-}
-
-impl CountedPayload for Counted<'_> {
-    fn login(&self) -> &LoginKey {
-        self.login
-    }
-    fn kind(&self) -> &'static str {
-        self.kind
-    }
-
-    fn origin(&self) -> Option<&Path> {
-        self.origin
-    }
-
-    fn session_key(&self) -> SessionKey<'_> {
-        self.session_key
-    }
+pub(super) struct Counted<'a> {
+    pub(super) login: &'a LoginKey,
+    pub(super) kind: &'static str,
+    pub(super) origin: Option<&'a Path>,
+    pub(super) session_key: SessionKey<'a>,
+    pub(super) entry: &'a CachedEntry,
 }
 
 /// Exact position of a cached row in the file table keyed by the walker's
@@ -1238,9 +1161,19 @@ pub(crate) struct CountedLocation {
     pub(crate) entry_index: usize,
 }
 
-struct LocatedCounted<'a> {
-    location: CountedLocation,
-    entry: &'a CachedEntry,
+#[derive(Clone, Debug)]
+pub(super) struct CountedRows {
+    pub(super) winners: Box<[CountedLocation]>,
+    pub(super) contested: Box<[CountedLocation]>,
+}
+
+impl CountedRows {
+    pub(super) fn new(files: &[SpendingFile], cache: &SpendingDiskCache) -> Self {
+        Self {
+            winners: dedup_cached_entry_locations(files, cache),
+            contested: contested_session_locations(&indexed_files(files, cache)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -1249,19 +1182,15 @@ enum DedupComponent<'a> {
     Provider(&'a str),
 }
 
-pub(super) fn contested_session_locations(
-    files: &[SpendingFile],
-    cache: &SpendingDiskCache,
-) -> Vec<CountedLocation> {
+fn contested_session_locations(table: &[Option<IndexedFile<'_>>]) -> Box<[CountedLocation]> {
     let mut owners =
         FastHashMap::<DedupComponent<'_>, (SessionKey<'_>, CountedLocation)>::default();
     let mut contested = FastHashMap::default();
-    for (file_index, file) in files.iter().enumerate() {
-        let Some(cached) = cache.files.get(file.path.to_string_lossy().as_ref()) else {
+    for (file_index, file) in table.iter().enumerate() {
+        let Some(file) = file else {
             continue;
         };
-        let file_key = file_session_key(file.adapter, &file.path);
-        for (entry_index, entry) in cached.entries.iter().enumerate() {
+        for (entry_index, entry) in file.cache.entries.iter().enumerate() {
             let Some(component) = entry
                 .message_id
                 .as_deref()
@@ -1270,7 +1199,7 @@ pub(super) fn contested_session_locations(
             else {
                 continue;
             };
-            let session = session_key(file.adapter.spec().kind, file_key, entry);
+            let session = file.session_key(entry);
             let location = CountedLocation {
                 file_index,
                 entry_index,
@@ -1286,156 +1215,71 @@ pub(super) fn contested_session_locations(
     contested.into_values().collect()
 }
 
-fn contested_session_keys<'a>(
-    table: &[Option<IndexedFile<'a>>],
-    locations: &[CountedLocation],
-) -> FastHashSet<SessionKey<'a>> {
-    if locations.is_empty() {
-        return FastHashSet::default();
-    }
-    locations
-        .iter()
-        .map(|location| {
-            let (file, entry) = resolve_location(table, *location);
-            session_key(file.file.adapter.spec().kind, file.session_key, entry)
-        })
-        .collect()
-}
-
-impl DedupPayload for LocatedCounted<'_> {
-    fn entry(&self) -> &CachedEntry {
-        self.entry
-    }
-}
-
-pub(crate) fn dedup_cached_entries<'a>(
-    files: &'a [SpendingFile],
-    cache: &'a SpendingDiskCache,
-) -> SidechainDedup<Counted<'a>> {
-    let mut deduped = SidechainDedup::default();
-    for SpendingFile {
-        adapter,
-        path: file,
-        login,
-    } in files
-    {
-        let kind = adapter.spec().kind;
-        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
-            continue;
-        };
-        let file_key = file_session_key(adapter, file);
-        for entry in &cached_file.entries {
-            deduped.insert(Counted {
-                login,
-                kind,
-                origin: cached_file.origin_path.as_deref(),
-                session_key: session_key(kind, file_key, entry),
-                entry,
-            });
-        }
-    }
-    deduped
-}
-
-pub(crate) fn dedup_cached_entry_locations(
+pub(super) fn dedup_cached_entry_locations(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
-) -> Vec<CountedLocation> {
+) -> Box<[CountedLocation]> {
     let mut deduped = SidechainDedup::default();
     for (file_index, SpendingFile { path: file, .. }) in files.iter().enumerate() {
         let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
             continue;
         };
         for (entry_index, entry) in cached_file.entries.iter().enumerate() {
-            deduped.insert(LocatedCounted {
-                location: CountedLocation {
+            deduped.insert(
+                entry,
+                CountedLocation {
                     file_index,
                     entry_index,
                 },
-                entry,
-            });
+            );
         }
     }
     deduped
         .into_counted()
         .into_iter()
-        .map(|counted| counted.location)
+        .map(|(_, location)| location)
         .collect()
 }
 
-pub(crate) fn indexed_counted_entries<'a>(
+pub(super) fn indexed_counted_entries<'a>(
     files: &'a [SpendingFile],
     cache: &'a SpendingDiskCache,
     locations: &[CountedLocation],
 ) -> Vec<Counted<'a>> {
     let table = indexed_files(files, cache);
-    let mut counted = Vec::with_capacity(locations.len());
-    counted.extend(
-        locations
-            .iter()
-            .filter_map(|location| resolve_counted(&table, *location)),
-    );
-    counted
+    locations
+        .iter()
+        .map(|location| resolve_counted(&table, *location))
+        .collect()
 }
 
 pub(super) fn aggregate_scoped_locations(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
-    locations: &[CountedLocation],
-    contested: &[CountedLocation],
+    rows: &CountedRows,
     scope: &SpendScope,
     headline: HeadlineContext<'_>,
 ) -> CachedScopedSpending {
-    let mut table = indexed_files(files, cache);
-    let has_discovered_file = table.iter().any(Option::is_some);
-    for file in table.iter_mut().flatten() {
-        file.selected = file
-            .cache
-            .origin_path
-            .as_deref()
-            .is_some_and(|origin| scope.contains(origin));
-    }
-    let contested = contested_session_keys(&table, contested);
-    let counted = locations
-        .iter()
-        .filter_map(|location| resolve_counted(&table, *location));
-    let scoped_files = table
-        .iter()
-        .flatten()
-        .filter(|file| file.selected)
-        .map(IndexedFile::scoped);
-    let originless_files = table
-        .iter()
-        .flatten()
-        .filter(|file| file.cache.origin_path.is_none())
-        .map(IndexedFile::scoped);
+    let table = indexed_files(files, cache);
     CachedScopedSpending {
-        has_discovered_file,
-        scoped: aggregate_scoped_rollups(
-            counted,
-            scoped_files,
-            originless_files,
-            &contested,
-            scope,
-            headline,
-        ),
+        has_discovered_file: table.iter().any(Option::is_some),
+        scoped: aggregate_scoped_rollups(&table, rows, Some(scope), headline),
     }
 }
 
 struct IndexedFile<'a> {
     file: &'a SpendingFile,
-    session_key: SessionKey<'a>,
+    file_key: SessionKey<'a>,
     cache: &'a FileCacheEntry,
-    selected: bool,
 }
 
 impl<'a> IndexedFile<'a> {
-    fn scoped(&self) -> ScopedFile<'a> {
-        ScopedFile {
-            kind: self.file.adapter.spec().kind,
-            session_key: self.session_key,
-            cache: self.cache,
-        }
+    fn kind(&self) -> &'static str {
+        self.file.adapter.spec().kind
+    }
+
+    fn session_key(&self, entry: &'a CachedEntry) -> SessionKey<'a> {
+        session_key(self.kind(), self.file_key, entry)
     }
 }
 
@@ -1451,57 +1295,35 @@ fn indexed_files<'a>(
                 .get(file.path.to_string_lossy().as_ref())
                 .map(|cached| IndexedFile {
                     file,
-                    session_key: file_session_key(file.adapter, &file.path),
+                    file_key: file_session_key(file.adapter, &file.path),
                     cache: cached,
-                    selected: true,
                 })
         })
         .collect()
 }
 
-fn resolve_file<'a, 't>(
-    table: &'t [Option<IndexedFile<'a>>],
-    file_index: usize,
-) -> &'t IndexedFile<'a> {
-    // Memo locations are keyed by the exact file signature and cache generation.
-    table
-        .get(file_index)
-        .and_then(Option::as_ref)
-        .expect("counted location must resolve under its memo key")
-}
-
-fn resolve_entry<'a>(file: &IndexedFile<'a>, entry_index: usize) -> &'a CachedEntry {
-    // Memo locations are keyed by the exact file signature and cache generation.
-    file.cache
-        .entries
-        .get(entry_index)
-        .expect("counted entry must resolve under its memo key")
-}
-
-fn resolve_location<'a, 't>(
-    table: &'t [Option<IndexedFile<'a>>],
-    location: CountedLocation,
-) -> (&'t IndexedFile<'a>, &'a CachedEntry) {
-    let file = resolve_file(table, location.file_index);
-    (file, resolve_entry(file, location.entry_index))
-}
-
 fn resolve_counted<'a>(
     table: &[Option<IndexedFile<'a>>],
     location: CountedLocation,
-) -> Option<Counted<'a>> {
-    let file = resolve_file(table, location.file_index);
-    if !file.selected {
-        return None;
-    }
-    let entry = resolve_entry(file, location.entry_index);
-    Some(Counted {
+) -> Counted<'a> {
+    // Memo locations are keyed by the exact file signature and cache generation.
+    let file = table
+        .get(location.file_index)
+        .and_then(Option::as_ref)
+        .expect("counted location must resolve under its memo key");
+    // Memo locations are keyed by the exact file signature and cache generation.
+    let entry = file
+        .cache
+        .entries
+        .get(location.entry_index)
+        .expect("counted entry must resolve under its memo key");
+    Counted {
         login: &file.file.login,
-        kind: file.file.adapter.spec().kind,
+        kind: file.kind(),
         origin: file.cache.origin_path.as_deref(),
-        session_key: session_key(file.file.adapter.spec().kind, file.session_key, entry),
+        session_key: file.session_key(entry),
         entry,
-    })
+    }
 }
 
 fn uniform_headline_cutoff(spec: &HeadlineSpec, now_secs: u64) -> Option<u64> {

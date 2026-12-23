@@ -21,13 +21,12 @@ fn utc_month_publication_counts_raw_and_compacted_pool_spend() {
         ..Default::default()
     };
     let files = vec![spending_file(claude_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let now = second("2026-10-26T12:00:00Z");
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -65,7 +64,7 @@ fn session_start_is_machine_wide_and_independent_of_headline_mode() {
         )]),
         ..Default::default()
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let prompts = [user_input(
         NOW_SECS - 100,
         "claude",
@@ -87,7 +86,6 @@ fn session_start_is_machine_wide_and_independent_of_headline_mode() {
                 &files,
                 &cache,
                 &counted,
-                &contested_session_locations(&files, &cache),
                 Some(&scope),
                 HeadlineContext {
                     user_inputs: inputs,
@@ -130,12 +128,11 @@ fn history_days_follow_published_zone_including_rolled_rows() {
         ..Default::default()
     };
     let files = vec![spending_file(opencode_adapter(), file)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -261,13 +258,12 @@ fn local_day_windows_conserve_chart_dollars_and_session_edges_across_dst() {
         ..Default::default()
     };
     let files = vec![spending_file(opencode_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let scope = SpendScope::from_roots(Some(Path::new("/project")), &[]);
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         Some(&scope),
         HeadlineContext {
             user_inputs: &[],
@@ -371,12 +367,11 @@ fn hourly_chart_cells_use_wall_clock_hours_and_only_recent_raw_rows() {
             ..Default::default()
         };
         let files = vec![spending_file(opencode_adapter(), path)];
-        let counted = dedup_cached_entries(&files, &cache).into_counted();
+        let counted = CountedRows::new(&files, &cache);
         let result = aggregate_counted_rollups(
             &files,
             &cache,
             &counted,
-            &contested_session_locations(&files, &cache),
             None,
             HeadlineContext {
                 user_inputs: &[],
@@ -457,12 +452,11 @@ fn chart_cells_conserve_local_days_and_seven_day_blocks_with_bounded_history() {
         ..Default::default()
     };
     let files = vec![spending_file(opencode_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -540,7 +534,6 @@ fn chart_cells_conserve_local_days_and_seven_day_blocks_with_bounded_history() {
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -591,13 +584,11 @@ fn model_identity_uses_year_spend_then_tokens_then_kind() {
             ]),
             ..Default::default()
         };
-        let locations = dedup_cached_entry_locations(&files, &cache);
-        let counted = indexed_counted_entries(&files, &cache, &locations);
+        let counted = CountedRows::new(&files, &cache);
         let result = aggregate_counted_rollups(
             &files,
             &cache,
             &counted,
-            &contested_session_locations(&files, &cache),
             None,
             HeadlineContext {
                 user_inputs: &[],
@@ -763,13 +754,16 @@ fn effort_uses_spend_windows_and_shared_placement_without_requiring_spend() {
         files: HashMap::from([cached_file(&transcript, entries)]),
         ..Default::default()
     };
-    let result = aggregate_walk_publish(
+    let result = aggregate_counted_rollups(
         &files,
         &cache,
-        &[],
-        NOW_SECS,
+        &CountedRows::new(&files, &cache),
         None,
-        &spec,
+        HeadlineContext {
+            user_inputs: &[],
+            now_secs: NOW_SECS,
+            spec: &spec,
+        },
         HistoryContext {
             roles: Some(&history),
             ..Default::default()
@@ -982,13 +976,11 @@ fn roles_join_native_sessions_after_dedup_and_conserve_every_window() {
             },
         },
     ]));
-    let locations = dedup_cached_entry_locations(&files, &cache);
-    let counted = indexed_counted_entries(&files, &cache, &locations);
+    let counted = CountedRows::new(&files, &cache);
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -1106,7 +1098,6 @@ fn roles_join_native_sessions_after_dedup_and_conserve_every_window() {
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -1165,13 +1156,11 @@ fn owned_subagents_credit_resolved_solo_profiles_without_legacy_splitting() {
         ])],
         ..Default::default()
     };
-    let locations = dedup_cached_entry_locations(&files, &cache);
-    let counted = indexed_counted_entries(&files, &cache, &locations);
+    let counted = CountedRows::new(&files, &cache);
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &[],
         None,
         HeadlineContext {
             user_inputs: &[],
@@ -1232,7 +1221,7 @@ fn codex_revision_spend_joins_the_threads_role_and_counts_one_session() {
             .collect(),
         ..Default::default()
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     for (role, pointer) in [
         (
             serde_json::json!({"role":"agent", "profile":"solo"}),
@@ -1271,7 +1260,6 @@ fn codex_revision_spend_joins_the_threads_role_and_counts_one_session() {
             &files,
             &cache,
             &counted,
-            &contested_session_locations(&files, &cache),
             None,
             HeadlineContext {
                 user_inputs: &[],
@@ -1383,7 +1371,7 @@ fn token_windows_and_native_sessions_populate_public_tallies() {
         ..Default::default()
     };
     let files: Vec<SpendingFile> = vec![spending_file(opencode_adapter(), native_file)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
     assert_eq!(spending.total.headline.sessions, 1);
     assert_eq!(spending.total.week.sessions, 2);
@@ -1415,46 +1403,40 @@ fn claude_sessions_in_one_project_populate_every_session_tally() {
         mode: SpendWindowMode::Trailing24h,
         timezone: Some("UTC".into()),
     };
-    let locations = dedup_cached_entry_locations(&files, &cache);
-    for counted in [
-        dedup_cached_entries(&files, &cache).into_counted(),
-        indexed_counted_entries(&files, &cache, &locations),
+    let counted = CountedRows::new(&files, &cache);
+    let result = aggregate_counted_rollups(
+        &files,
+        &cache,
+        &counted,
+        Some(&scope),
+        HeadlineContext {
+            user_inputs: &[],
+            now_secs: NOW_SECS,
+            spec: &spec,
+        },
+        Default::default(),
+    );
+    let login = &files[0].login;
+    for tally in [
+        &result.spending.total,
+        &result.spending.by_provider["claude"],
+        &result.spending.by_login[login],
+        &result.workspace.tally,
     ] {
-        let result = aggregate_counted_rollups(
-            &files,
-            &cache,
-            &counted,
-            &contested_session_locations(&files, &cache),
-            Some(&scope),
-            HeadlineContext {
-                user_inputs: &[],
-                now_secs: NOW_SECS,
-                spec: &spec,
-            },
-            Default::default(),
-        );
-        let login = &files[0].login;
-        for tally in [
-            &result.spending.total,
-            &result.spending.by_provider["claude"],
-            &result.spending.by_login[login],
-            &result.workspace.tally,
+        for window in [
+            &tally.headline,
+            &tally.day,
+            &tally.week,
+            &tally.month,
+            &tally.year,
         ] {
-            for window in [
-                &tally.headline,
-                &tally.day,
-                &tally.week,
-                &tally.month,
-                &tally.year,
-            ] {
-                assert_eq!(window.sessions, 2);
-            }
+            assert_eq!(window.sessions, 2);
         }
-        assert_eq!(result.login_day[login].sessions, 2);
-        assert_eq!(result.login_month[login].sessions, 2);
-        assert_eq!(result.provider_day["claude"].sessions, 2);
-        assert_eq!(result.workspace.day.sessions, 2);
     }
+    assert_eq!(result.login_day[login].sessions, 2);
+    assert_eq!(result.login_month[login].sessions, 2);
+    assert_eq!(result.provider_day["claude"].sessions, 2);
+    assert_eq!(result.workspace.day.sessions, 2);
 }
 
 #[test]
@@ -1583,7 +1565,7 @@ fn tool_calls_populate_each_trailing_window_and_provider_tally() {
         ..Default::default()
     };
     let files = vec![spending_file(opencode_adapter(), file)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
 
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
 
@@ -1629,7 +1611,7 @@ fn headline_cutoffs_are_global_and_scoped() {
         mode: SpendWindowMode::Today,
         timezone: Some("UTC".to_owned()),
     };
-    let counted = dedup_cached_entries(&files, &today_cache).into_counted();
+    let counted = CountedRows::new(&files, &today_cache);
     let global = aggregate_spending(&files, &today_cache, &counted, NOW_SECS, &today_spec);
     let scoped = compute_scoped_tally(
         &files,
@@ -1734,9 +1716,8 @@ fn local_day_rollups_ignore_headline_mode_and_publish_live_baselines() {
         ],
     );
     cache.files.insert(key, value);
-    let locations = dedup_cached_entry_locations(&files, &cache);
-    let counted = indexed_counted_entries(&files, &cache, &locations);
-    let user_inputs = user_inputs_from_counted(&counted);
+    let counted = CountedRows::new(&files, &cache);
+    let user_inputs = user_inputs_from_cache(&files, &cache);
     let scope = SpendScope::from_roots(Some(&project), &[]);
     let spec = HeadlineSpec {
         mode: SpendWindowMode::Session,
@@ -1746,7 +1727,6 @@ fn local_day_rollups_ignore_headline_mode_and_publish_live_baselines() {
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         Some(&scope),
         HeadlineContext {
             user_inputs: &user_inputs,
@@ -1991,9 +1971,12 @@ fn contested_sessions_only_flag_components_shared_across_owners() {
                 .collect(),
             ..Default::default()
         };
-        let locations = aggregate::contested_session_locations(&files, &cache);
-        let counted = indexed_counted_entries(&files, &cache, &locations);
-        let mut actual: Vec<_> = counted.iter().map(CountedPayload::session_key).collect();
+        let counted = CountedRows::new(&files, &cache);
+        let mut actual: Vec<_> =
+            aggregate::indexed_counted_entries(&files, &cache, &counted.contested)
+                .iter()
+                .map(|counted| counted.session_key)
+                .collect();
         actual.sort_unstable();
         let expected: Vec<_> = expected
             .into_iter()
@@ -2211,7 +2194,7 @@ fn priced_entries_bridge_but_never_open_a_session() {
         mode: SpendWindowMode::Session,
         timezone: None,
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let empty = aggregate_spending_with_user_inputs(&files, &cache, &counted, &[], NOW_SECS, &spec);
     let separated_prompts = [
         user_input(NOW_SECS - 9 * HOUR, "claude", None),
@@ -2248,7 +2231,7 @@ fn session_burst_resets_at_an_exact_activity_gap() {
         )]),
         ..Default::default()
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let prompts = [
         user_input(NOW_SECS - 10 * HOUR, "claude", None),
         user_input(NOW_SECS, "claude", None),
@@ -2335,7 +2318,7 @@ fn autonomous_spend_inside_user_prompt_burst_counts() {
         mode: SpendWindowMode::Session,
         timezone: None,
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let prompts = [
         user_input(NOW_SECS - HOUR, "claude", None),
         user_input(NOW_SECS, "claude", None),
@@ -2370,7 +2353,7 @@ fn provider_headlines_share_the_machine_global_burst() {
         ]),
         ..Default::default()
     };
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let prompts = [
         user_input(NOW_SECS, "claude", None),
         user_input(NOW_SECS - 6 * HOUR, "codex", None),
@@ -2615,8 +2598,8 @@ fn claude_duplicate_dedup_keeps_the_richest_main_thread_record() {
         .map(|path| spending_file(claude_adapter(), path))
         .collect::<Vec<_>>();
 
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
-    assert_eq!(counted.len(), 1);
+    let counted = CountedRows::new(&files, &cache);
+    assert_eq!(counted.winners.len(), 1);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
     assert_eq!(spending.total.headline.input, 20);
     assert_eq!(spending.total.headline.usd, 4.0);
@@ -2934,7 +2917,7 @@ fn timed_windows_use_ratio_of_sums() {
         ..Default::default()
     };
     let files = vec![spending_file(claude_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
     assert_eq!(spending.total.year.tokens_per_sec(), Some(67));
     assert_eq!(SpendWindow::default().tokens_per_sec(), None);
@@ -2970,9 +2953,10 @@ fn duplicate_timing_breaks_only_usage_ties_in_both_folds() {
         ..Default::default()
     };
     let files = vec![spending_file(claude_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
-    assert_eq!(counted.len(), 1);
-    assert_eq!(aggregate::DedupPayload::entry(&counted[0]), &latest);
+    let counted = CountedRows::new(&files, &cache);
+    assert_eq!(counted.winners.len(), 1);
+    let winners = aggregate::indexed_counted_entries(&files, &cache, &counted.winners);
+    assert_eq!(winners[0].entry, &latest);
     let mut richer = latest.clone();
     richer.has_speed = true;
     richer.timing = None;
@@ -2990,14 +2974,13 @@ fn absent_role_history_disables_history_outputs_but_keeps_the_chart_clock() {
         ..Default::default()
     };
     let files = vec![spending_file(claude_adapter(), path)];
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let roles = super::super::session_roles::RoleIndex::default();
     let fold = |roles| {
         aggregate_counted_rollups(
             &files,
             &cache,
             &counted,
-            &contested_session_locations(&files, &cache),
             None,
             HeadlineContext {
                 user_inputs: &[],
@@ -3049,13 +3032,16 @@ fn keyed_day_and_month_windows_count_only_the_dedup_winners_session() {
         .iter()
         .map(|path| spending_file(claude_adapter(), path.clone()))
         .collect::<Vec<_>>();
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
-    assert_eq!(counted.len(), 1, "the copied event dedups to one winner");
+    let counted = CountedRows::new(&files, &cache);
+    assert_eq!(
+        counted.winners.len(),
+        1,
+        "the copied event dedups to one winner"
+    );
     let result = aggregate_counted_rollups(
         &files,
         &cache,
         &counted,
-        &contested_session_locations(&files, &cache),
         None,
         HeadlineContext {
             user_inputs: &[],

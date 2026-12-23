@@ -81,13 +81,12 @@ fn compute_spending_with_origins_and_scope(
             before_compact: &mut |_, _, _, _| {},
         },
     );
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    let user_inputs = user_inputs_from_counted(&counted);
+    let counted = CountedRows::new(files, cache);
+    let user_inputs = user_inputs_from_cache(files, cache);
     let aggregate = aggregate_counted_rollups(
         files,
         cache,
         &counted,
-        &contested_session_locations(files, cache),
         scope,
         HeadlineContext {
             user_inputs: &user_inputs,
@@ -106,18 +105,18 @@ fn compute_spending_with_origins_and_scope(
 fn aggregate_spending(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
-    counted: &[impl CountedPayload],
+    counted: &CountedRows,
     now_secs: u64,
     spec: &HeadlineSpec,
 ) -> Spending {
-    let user_inputs = user_inputs_from_counted(counted);
+    let user_inputs = user_inputs_from_cache(files, cache);
     aggregate_spending_with_user_inputs(files, cache, counted, &user_inputs, now_secs, spec)
 }
 
 fn aggregate_spending_with_user_inputs(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
-    counted: &[impl CountedPayload],
+    counted: &CountedRows,
     user_inputs: &[user_input::UserInputRecord],
     now_secs: u64,
     spec: &HeadlineSpec,
@@ -126,7 +125,6 @@ fn aggregate_spending_with_user_inputs(
         files,
         cache,
         counted,
-        &contested_session_locations(files, cache),
         None,
         HeadlineContext {
             user_inputs,
@@ -138,39 +136,34 @@ fn aggregate_spending_with_user_inputs(
     .spending
 }
 
-fn user_inputs_from_counted(counted: &[impl CountedPayload]) -> Vec<user_input::UserInputRecord> {
-    counted
-        .iter()
-        .filter_map(|counted| {
-            Some(user_input::UserInputRecord {
-                at: jiff::Timestamp::from_second(i64::try_from(counted.entry().ts_secs).ok()?)
-                    .ok()?,
-                kind: crate::ids::AgentKind::new_unchecked(counted.kind()),
-                origin: counted.origin().map(Path::to_path_buf),
-            })
-        })
-        .collect()
-}
-
 fn user_inputs_from_cache(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
 ) -> Vec<user_input::UserInputRecord> {
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    user_inputs_from_counted(&counted)
+    let counted = CountedRows::new(files, cache);
+    aggregate::indexed_counted_entries(files, cache, &counted.winners)
+        .into_iter()
+        .filter_map(|counted| {
+            Some(user_input::UserInputRecord {
+                at: jiff::Timestamp::from_second(i64::try_from(counted.entry.ts_secs).ok()?)
+                    .ok()?,
+                kind: crate::ids::AgentKind::new_unchecked(counted.kind),
+                origin: counted.origin.map(Path::to_path_buf),
+            })
+        })
+        .collect()
 }
 
 fn compute_daily_spend(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
 ) -> BTreeMap<i64, DaySpend> {
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    let user_inputs = user_inputs_from_counted(&counted);
+    let counted = CountedRows::new(files, cache);
+    let user_inputs = user_inputs_from_cache(files, cache);
     aggregate_counted_rollups(
         files,
         cache,
         &counted,
-        &contested_session_locations(files, cache),
         None,
         HeadlineContext {
             user_inputs: &user_inputs,
@@ -193,13 +186,12 @@ fn compute_model_breakdown(
     cache: &SpendingDiskCache,
     now_secs: u64,
 ) -> BTreeMap<String, SpendTally> {
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    let user_inputs = user_inputs_from_counted(&counted);
+    let counted = CountedRows::new(files, cache);
+    let user_inputs = user_inputs_from_cache(files, cache);
     aggregate_counted_rollups(
         files,
         cache,
         &counted,
-        &contested_session_locations(files, cache),
         None,
         HeadlineContext {
             user_inputs: &user_inputs,
@@ -217,6 +209,29 @@ fn compute_model_breakdown(
     .collect()
 }
 
+pub(super) fn roll_up_history(
+    roles: &session_roles::RoleIndex,
+    now_secs: u64,
+    spec: &HeadlineSpec,
+) -> SpendingWalkResult {
+    let cache = SpendingDiskCache::default();
+    aggregate_counted_rollups(
+        &[],
+        &cache,
+        &CountedRows::new(&[], &cache),
+        None,
+        HeadlineContext {
+            user_inputs: &[],
+            now_secs,
+            spec,
+        },
+        HistoryContext {
+            roles: Some(roles),
+            ..Default::default()
+        },
+    )
+}
+
 fn compute_scoped_tally(
     files: &[SpendingFile],
     cache: &SpendingDiskCache,
@@ -224,9 +239,33 @@ fn compute_scoped_tally(
     now_secs: u64,
     spec: &HeadlineSpec,
 ) -> SpendTally {
-    let counted = dedup_cached_entries(files, cache).into_counted();
-    let user_inputs = user_inputs_from_counted(&counted);
+    let user_inputs = user_inputs_from_cache(files, cache);
     compute_scoped_spending_checked(files, cache, &user_inputs, scope, now_secs, spec).tally
+}
+
+fn compute_scoped_spending(
+    files: &[SpendingFile],
+    cache: &SpendingDiskCache,
+    user_inputs: &[user_input::UserInputRecord],
+    scope: &SpendScope,
+    now_secs: u64,
+    spec: &HeadlineSpec,
+) -> ScopedSpending {
+    if scope.is_empty() {
+        return ScopedSpending::default();
+    }
+    aggregate_scoped_locations(
+        files,
+        cache,
+        &CountedRows::new(files, cache),
+        scope,
+        HeadlineContext {
+            user_inputs,
+            now_secs,
+            spec,
+        },
+    )
+    .scoped
 }
 
 pub(super) fn compute_scoped_spending_checked(
@@ -241,12 +280,11 @@ pub(super) fn compute_scoped_spending_checked(
     if scope.is_empty() {
         return scoped;
     }
-    let counted = dedup_cached_entries(files, cache).into_counted();
+    let counted = CountedRows::new(files, cache);
     let walked = aggregate_counted_rollups(
         files,
         cache,
         &counted,
-        &contested_session_locations(files, cache),
         Some(scope),
         HeadlineContext {
             user_inputs,

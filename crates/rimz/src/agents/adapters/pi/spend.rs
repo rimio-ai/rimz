@@ -645,11 +645,11 @@ mod tests {
 
         let mut dedup = crate::agents::spending::SidechainDedup::default();
         for entry in parent_entries.iter().chain(fork_entries.iter()) {
-            dedup.insert(entry);
+            dedup.insert(entry, ());
         }
         let counted = dedup.into_counted();
         assert_eq!(counted.len(), 6);
-        let total_cost: f64 = counted.iter().map(|entry| entry.cost_usd).sum();
+        let total_cost: f64 = counted.iter().map(|(entry, ())| entry.cost_usd).sum();
         assert!((total_cost - 2.10).abs() < 1e-9, "got {total_cost}");
 
         let distinct_path = dir.path().join("distinct.jsonl");
@@ -669,7 +669,7 @@ mod tests {
         let mut distinct_dedup = crate::agents::spending::SidechainDedup::default();
         for entry in &distinct_entries {
             assert!(entry.dedup_key.is_some());
-            distinct_dedup.insert(entry);
+            distinct_dedup.insert(entry, ());
         }
         assert_eq!(distinct_dedup.into_counted().len(), 6);
 
@@ -688,7 +688,7 @@ mod tests {
         let mut keyless_dedup = crate::agents::spending::SidechainDedup::default();
         for entry in &keyless_entries {
             assert_eq!(entry.dedup_key, None);
-            keyless_dedup.insert(entry);
+            keyless_dedup.insert(entry, ());
         }
         assert_eq!(keyless_dedup.into_counted().len(), 4);
     }

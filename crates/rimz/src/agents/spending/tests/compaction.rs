@@ -244,7 +244,7 @@ fn cache_compaction_rolls_old_entries_losslessly_and_is_idempotent() {
         spending_file(claude_adapter(), other_file.clone()),
     ];
     let scope = SpendScope::from_roots(Some(&project), &[]);
-    let before_counted = dedup_cached_entries(&files, &cache).into_counted();
+    let before_counted = CountedRows::new(&files, &cache);
     let before_spending = aggregate_spending(
         &files,
         &cache,
@@ -275,7 +275,7 @@ fn cache_compaction_rolls_old_entries_losslessly_and_is_idempotent() {
     assert_eq!(rolled.len(), 2);
     assert!(rolled.iter().all(|entry| entry.fast));
 
-    let after_counted = dedup_cached_entries(&files, &cache).into_counted();
+    let after_counted = CountedRows::new(&files, &cache);
     assert_eq!(
         aggregate_spending(
             &files,
@@ -373,7 +373,7 @@ fn cache_compaction_handles_sidechain_replay_edges() {
     ];
 
     assert!(compact_spending_cache(&mut cache, &files, NOW_SECS));
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
 
     assert_eq!(spending.total.year.usd, 1.0);
@@ -422,7 +422,7 @@ fn cache_compaction_handles_sidechain_replay_edges() {
     let files: Vec<SpendingFile> = vec![spending_file(claude_adapter(), file.clone())];
 
     assert!(!compact_spending_cache(&mut cache, &files, NOW_SECS));
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
 
     assert_eq!(spending.total.year.usd, 1.0);
@@ -585,7 +585,7 @@ fn cache_compaction_preserves_old_native_thread_sessions() {
     let files: Vec<SpendingFile> = vec![spending_file(opencode_adapter(), file)];
 
     assert!(compact_spending_cache(&mut cache, &files, NOW_SECS));
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
 
     assert_eq!(spending.total.year.sessions, 2);
@@ -639,7 +639,7 @@ fn cache_compaction_keeps_old_raw_row_when_another_present_file_holds_in_window_
         cache.files[&subagent.to_string_lossy().into_owned()].entries,
         vec![recent_copy]
     );
-    let counted = dedup_cached_entries(&files, &cache).into_counted();
+    let counted = CountedRows::new(&files, &cache);
     let spending = aggregate_spending(&files, &cache, &counted, NOW_SECS, &HeadlineSpec::default());
     assert_eq!(spending.total.year.usd, 3.0);
 

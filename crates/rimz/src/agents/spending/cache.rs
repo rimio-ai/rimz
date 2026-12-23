@@ -18,8 +18,8 @@ use crate::agents::TranscriptStat;
 use crate::agents::pricing::TokenSplit;
 
 use super::aggregate::{
-    DedupPayload, SessionKey, SidechainDedup, cold_parse_out_of_window, file_session_key,
-    session_key, within_raw_retain_window, within_widest_window,
+    SessionKey, SidechainDedup, cold_parse_out_of_window, file_session_key, session_key,
+    within_raw_retain_window, within_widest_window,
 };
 
 /// Bumped whenever the cached parse shape *or values* change, so an upgrade
@@ -841,16 +841,16 @@ fn plan_old_raw_compaction(
         for (entry_index, entry) in cached_file.entries.iter().enumerate() {
             if old_raw_entry_is_ready(entry, now_secs, &old_messages, &old_provider_keys) {
                 ready_entries.insert((file_index, entry_index));
-                deduped.insert(CompactionSourceEntry { file_index, entry });
+                deduped.insert(entry, file_index);
             }
         }
     }
     let mut rolled_by_file = FastHashMap::<usize, BTreeMap<RollupKey, CachedEntry>>::default();
-    for source in deduped.into_counted() {
-        if within_widest_window(source.entry.ts_secs, now_secs) {
+    for (entry, file_index) in deduped.into_counted() {
+        if within_widest_window(entry.ts_secs, now_secs) {
             merge_rollup(
-                rolled_by_file.entry(source.file_index).or_default(),
-                rolled_entry_from(source.entry),
+                rolled_by_file.entry(file_index).or_default(),
+                rolled_entry_from(entry),
             );
         }
     }
@@ -892,17 +892,6 @@ impl RollupKey {
             model: entry.model.clone(),
             thread_id: entry.thread_id.clone(),
         }
-    }
-}
-
-struct CompactionSourceEntry<'a> {
-    file_index: usize,
-    entry: &'a CachedEntry,
-}
-
-impl DedupPayload for CompactionSourceEntry<'_> {
-    fn entry(&self) -> &CachedEntry {
-        self.entry
     }
 }
 
