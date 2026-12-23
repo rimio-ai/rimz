@@ -971,10 +971,32 @@ fn a_wake_is_proved_by_a_reported_start_or_by_a_silent_provider_that_stays() {
             std::time::Duration::from_secs(secs),
         )
     };
-    stamp_wake_resumed(&runtime, &entry.pane_id, &claude, &entry.agent_id, stamped);
+    let launch = AgentSessionId::from("launch_fresh");
+    let stamp = || {
+        stamp_wake_resumed(
+            &runtime,
+            &entry.pane_id,
+            &claude,
+            &entry.agent_id,
+            Some(&launch),
+            stamped,
+        );
+    };
+    stamp();
     assert!(!proved(&claude, 5) && !proved(&claude, 100));
-    clear_wake_pending_for_agent(&runtime, &claude, &entry.agent_id, stamped);
+    clear_wake_pending_for_agent(&runtime, &claude, &entry.agent_id, None, stamped);
     assert!(proved(&claude, 5));
+    stamp();
+    let new_session = AgentSessionId::from("new-session");
+    for (at, launch) in [
+        (stamped - std::time::Duration::from_secs(1), Some(&launch)),
+        (stamped, None),
+    ] {
+        clear_wake_pending_for_agent(&runtime, &claude, &new_session, launch, at);
+        assert!(!proved(&claude, 5), "not the start of the woken launch");
+    }
+    clear_wake_pending_for_agent(&runtime, &claude, &new_session, Some(&launch), stamped);
+    assert!(proved(&claude, 5), "a fresh session of the woken launch");
     assert!(!proved(&claude, 120), "an expired marker proves nothing");
     assert!(!proved(&codex, 5) && proved(&codex, 61));
 }

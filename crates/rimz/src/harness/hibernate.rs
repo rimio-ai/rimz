@@ -976,7 +976,7 @@ pub(crate) fn project_hibernation(
             && entry.is_none()
             && agent_pane_id(agent, agent_panes).is_some_and(|pane| {
                 active_wake_pending(runtime, pane, Some(agent), now).is_some_and(|pending| {
-                    pending.kind == agent.kind && pending.agent_id == agent.agent_id
+                    pending.names(&agent.kind, &agent.agent_id, Some(agent.launch_key()))
                 })
             });
         (hibernation, stopping || resuming)
@@ -1026,6 +1026,8 @@ const WAKE_PENDING_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_s
 pub(crate) struct WakePending {
     pub(crate) kind: AgentKind,
     pub(crate) agent_id: AgentSessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launch: Option<AgentSessionId>,
     pub(crate) pane_id: PaneId,
     pub(crate) requested_at: jiff::Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1038,6 +1040,26 @@ pub(crate) struct WakePending {
     pub(crate) automatic: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) restart: Option<crate::agents::state::RestartOrder>,
+}
+
+impl WakePending {
+    fn names(
+        &self,
+        kind: &AgentKind,
+        agent_id: &AgentSessionId,
+        launch: Option<&AgentSessionId>,
+    ) -> bool {
+        (self.kind == *kind && self.agent_id == *agent_id)
+            || (self.launch.is_some() && self.launch.as_ref() == launch)
+    }
+
+    pub(crate) fn started(&self, agent: &AgentState) -> bool {
+        !agent.agent_id.is_provisional()
+            && agent.resumed_at.is_none()
+            && self
+                .stamped_at
+                .is_some_and(|stamped_at| agent.last_seen >= stamped_at)
+    }
 }
 
 fn wake_pending_dir(runtime: &crate::RuntimePaths) -> PathBuf {
@@ -1065,6 +1087,7 @@ pub fn record_wake_pending(
     let pending = WakePending {
         kind: kind.clone(),
         agent_id: agent_id.clone(),
+        launch: None,
         pane_id: pane.clone(),
         requested_at: jiff::Timestamp::now(),
         stamped_at: None,
@@ -1084,6 +1107,7 @@ pub fn stamp_wake_resumed(
     pane: &PaneId,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
+    launch: Option<&AgentSessionId>,
     stamped_at: jiff::Timestamp,
 ) {
     let existing = read_wake_pending(runtime, pane);
@@ -1091,6 +1115,7 @@ pub fn stamp_wake_resumed(
     let pending = WakePending {
         kind: kind.clone(),
         agent_id: agent_id.clone(),
+        launch: launch.cloned(),
         pane_id: pane.clone(),
         requested_at: existing
             .as_ref()
@@ -1167,6 +1192,7 @@ pub fn clear_wake_pending_for_agent(
     runtime: &crate::RuntimePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
+    launch: Option<&AgentSessionId>,
     at: jiff::Timestamp,
 ) {
     let dir = wake_pending_dir(runtime);
@@ -1181,8 +1207,7 @@ pub fn clear_wake_pending_for_agent(
         let Ok(pending) = serde_json::from_slice::<WakePending>(&bytes) else {
             continue;
         };
-        if pending.kind == *kind
-            && pending.agent_id == *agent_id
+        if pending.names(kind, agent_id, launch)
             && pending.stamped_at.is_some_and(|stamped| at >= stamped)
         {
             let _ = std::fs::remove_file(&path);
@@ -1283,7 +1308,7 @@ fn wake_pending_is_active(
             if agent.ended_at.is_some() {
                 return false;
             }
-            if agent.resumed_at.is_none() && agent.last_seen >= stamped_at {
+            if pending.started(agent) {
                 return false;
             }
         }
@@ -1381,7 +1406,7 @@ fn prune_stale_wake_pending_with(
     }
 }
 
-pub(crate) fn active_wake_pending(
+fn active_wake_pending(
     runtime: &crate::RuntimePaths,
     pane: &PaneId,
     agent: Option<&AgentState>,

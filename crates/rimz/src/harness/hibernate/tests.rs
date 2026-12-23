@@ -3940,6 +3940,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
     let stale_marker = WakePending {
         kind: agent_stale.kind.clone(),
         agent_id: agent_stale.agent_id.clone(),
+        launch: None,
         pane_id: pane_stale.clone(),
         requested_at: now - WAKE_PENDING_HOLD_LIMIT - std::time::Duration::from_secs(60),
         stamped_at: None,
@@ -3951,6 +3952,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
     let active_marker = WakePending {
         kind: agent_active.kind.clone(),
         agent_id: agent_active.agent_id.clone(),
+        launch: None,
         pane_id: pane_active.clone(),
         requested_at: now,
         stamped_at: None,
@@ -4006,6 +4008,62 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
 }
 
 #[test]
+fn a_wake_into_a_fresh_session_reads_as_waking_until_that_session_registers() {
+    let (_dir, store, base_agent, _config) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let now = jiff::Timestamp::now();
+    let stamped_at = now - std::time::Duration::from_secs(5);
+    let pane: PaneId = "tmux:%90".parse().unwrap();
+    let launch = AgentSessionId::from("launch_woken");
+    stamp_wake_resumed(
+        runtime,
+        &pane,
+        &base_agent.kind,
+        &"sess-lost".into(),
+        Some(&launch),
+        stamped_at,
+    );
+
+    let mut reserved = base_agent;
+    reserved.agent_id = "launch_fresh".into();
+    reserved.launch_id = Some(launch.clone());
+    reserved.launch_bound = true;
+    reserved.pane = Some(crate::pane::PaneRef::from_id(pane.clone()));
+    reserved.resumed_at = None;
+    reserved.last_seen = now;
+    let mut registered = reserved.clone();
+    registered.agent_id = "sess-new".into();
+
+    for (row, waking) in [(reserved, true), (registered, false)] {
+        let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+            store.paths().workspace_id.clone(),
+            vec![row.clone()],
+            now,
+        );
+        project_hibernation(&mut snapshot, store.paths(), runtime);
+        assert_eq!(
+            snapshot.agents[0].hibernation_transition, waking,
+            "{}",
+            row.agent_id
+        );
+        assert_eq!(
+            pane_hibernate_state(store.paths(), runtime, &pane, Some(&row), now)
+                == PaneHibernateState::Resuming,
+            waking,
+            "{}",
+            row.agent_id
+        );
+        prune_stale_wake_pending(runtime, &snapshot.agents, &snapshot.agent_panes, now);
+        assert_eq!(
+            read_wake_pending(runtime, &pane).is_some(),
+            waking,
+            "{}",
+            row.agent_id
+        );
+    }
+}
+
+#[test]
 fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
     let (_dir, store, base_agent, _config) = decision_fixture();
     let runtime = store.runtime_paths();
@@ -4036,6 +4094,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
     let active_marker = WakePending {
         kind: live_same_session.kind.clone(),
         agent_id: live_same_session.agent_id.clone(),
+        launch: None,
         pane_id: pane_active.clone(),
         requested_at: stamped_at,
         stamped_at: Some(stamped_at),
@@ -4047,6 +4106,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
     let stale_replaced_marker = WakePending {
         kind: replacement_occupant.kind.clone(),
         agent_id: "sess-old".into(),
+        launch: None,
         pane_id: pane_replaced.clone(),
         requested_at: stamped_at,
         stamped_at: Some(stamped_at),
@@ -4123,6 +4183,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
     let resumed_marker = WakePending {
         kind: resumed_via_agent_panes.kind.clone(),
         agent_id: resumed_via_agent_panes.agent_id.clone(),
+        launch: None,
         pane_id: pane_resumed.clone(),
         requested_at: stamped_at,
         stamped_at: Some(stamped_at),
@@ -4134,6 +4195,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
     let rebound_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
         agent_id: live_via_agent_panes.agent_id.clone(),
+        launch: None,
         pane_id: pane_rebound.clone(),
         requested_at: stamped_at,
         stamped_at: Some(stamped_at),
@@ -4217,6 +4279,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
     let stale_race_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
         agent_id: live_via_agent_panes.agent_id.clone(),
+        launch: None,
         pane_id: pane_race.clone(),
         requested_at: now - WAKE_PENDING_HOLD_LIMIT - std::time::Duration::from_secs(60),
         stamped_at: None,

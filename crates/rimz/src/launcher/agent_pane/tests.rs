@@ -271,6 +271,7 @@ fn a_lazy_kinds_wait_outlasts_the_delivery_window_after_its_resume_stamp() {
     let pending = |kind: &AgentKind, stamped_at| crate::harness::hibernate::WakePending {
         kind: kind.clone(),
         agent_id: AgentSessionId::from("sess-1"),
+        launch: None,
         pane_id: pane_id.clone(),
         requested_at: started,
         stamped_at,
@@ -325,6 +326,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
     let mut pending = crate::harness::hibernate::WakePending {
         kind: kind.clone(),
         agent_id: agent_id.clone(),
+        launch: None,
         pane_id: pane_id.clone(),
         requested_at: t1,
         stamped_at: None,
@@ -343,7 +345,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&agent),
             &pane_id,
             &kind,
-            &agent_id,
             t1,
             |_, _| true,
         ),
@@ -363,7 +364,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&agent),
             &pane_id,
             &kind,
-            &agent_id,
             t2 + std::time::Duration::from_secs(10),
             |_, _| true,
         ),
@@ -382,7 +382,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&stale),
             &pane_id,
             &kind,
-            &agent_id,
             t2,
             |_, _| true,
         ),
@@ -400,11 +399,27 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&agent),
             &pane_id,
             &kind,
-            &agent_id,
             t3,
             |_, _| true,
         ),
         WakeReadiness::Ready
+    );
+
+    let mut provisional = agent.clone();
+    provisional.agent_id = "launch_fresh".into();
+    provisional.launch_bound = true;
+    assert_eq!(
+        evaluate_wake_readiness(
+            &[],
+            Some(&pending),
+            Some(&provisional),
+            &pane_id,
+            &kind,
+            t3,
+            |_, _| true,
+        ),
+        WakeReadiness::Waiting,
+        "a row whose session has not registered has no provider yet"
     );
 
     let failed_entry = crate::store::hibernate::Entry {
@@ -436,16 +451,9 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         (landed, WakeReadiness::Hibernating),
     ] {
         assert_eq!(
-            evaluate_wake_readiness(
-                &[entry],
-                None,
-                Some(&agent),
-                &pane_id,
-                &kind,
-                &agent_id,
-                t3,
-                |_, _| true,
-            ),
+            evaluate_wake_readiness(&[entry], None, Some(&agent), &pane_id, &kind, t3, |_, _| {
+                true
+            },),
             readiness
         );
     }
@@ -456,7 +464,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&agent),
             &pane_id,
             &kind,
-            &agent_id,
             t3,
             |_, _| true,
         ),
@@ -472,7 +479,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&stale),
             &pane_id,
             &kind,
-            &agent_id,
             t2,
             |_, _| false,
         ),
@@ -489,7 +495,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&ended),
             &pane_id,
             &kind,
-            &agent_id,
             t2,
             |_, _| true,
         ),
@@ -505,6 +510,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
     let lazy_pending = crate::harness::hibernate::WakePending {
         kind: lazy_kind.clone(),
         agent_id: lazy_agent.agent_id.clone(),
+        launch: None,
         pane_id: pane_id.clone(),
         requested_at: t1,
         stamped_at: Some(t2),
@@ -520,7 +526,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&lazy_agent),
             &pane_id,
             &lazy_kind,
-            &lazy_agent.agent_id,
             t2,
             |_, _| true,
         ),
@@ -533,7 +538,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
             Some(&lazy_agent),
             &pane_id,
             &lazy_kind,
-            &lazy_agent.agent_id,
             t2 + crate::store::message::MessageBody::Prompt.delivery_window(),
             |_, _| true,
         ),

@@ -230,6 +230,7 @@ struct ShimOptions {
     own_binary: bool,
     retried: bool,
     restarts_itself: bool,
+    new_session_when_fresh: bool,
 }
 
 const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
@@ -252,10 +253,15 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     } else {
         "claude 2.0.0"
     };
-    let resumed = match kind_name {
+    let native_resume = match kind_name {
         "pi" => "printf '%s ' \"$@\" | grep -q -- '--session'",
         "codex" => "[ \"${1:-}\" = resume ]",
         _ => "printf '%s ' \"$@\" | grep -q -- '--resume'",
+    };
+    let resumed = if opts.new_session_when_fresh {
+        "[ -n \"$again\" ]"
+    } else {
+        native_resume
     };
     let env = Env::new();
     init_repo(&env.project_root);
@@ -343,8 +349,10 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         }
     } else if opts.busy_after_start {
         format!(
-            "printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n",
+            "if ! {resumed}; then\n\
+               printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
+             fi\n",
             transcript.display(),
             worktree.display(),
             rimz_bin.display(),
@@ -454,6 +462,24 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         early_input_log.display(),
         ready.display(),
     );
+    let script = if opts.new_session_when_fresh {
+        script.replace(&session_id, "'\"$sid\"'").replacen(
+            "#!/bin/bash\n",
+            &format!(
+                "#!/bin/bash\n\
+                     sid={session_id}\n\
+                     again=\n\
+                     if [ -s \"{}\" ]; then\n\
+                       again=1\n\
+                       {native_resume} || sid=fresh-sess\n\
+                     fi\n",
+                starts_log.display()
+            ),
+            1,
+        )
+    } else {
+        script
+    };
     std::fs::write(&shim, script).unwrap();
     chmod_executable(&shim);
 
@@ -2308,6 +2334,81 @@ fn pane_send_to_hibernating_pane_waits_for_readiness_and_refuses_on_failure_or_t
         early.is_empty(),
         "timed-out pane send must not write bytes into the unready pane: {early:?}"
     );
+}
+
+#[test]
+fn pane_send_to_an_agent_whose_conversation_is_gone_waits_for_its_new_provider() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        resume_start_delay_ms: 800,
+        read_inbox: true,
+        new_session_when_fresh: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let send = |text: &str| {
+        fx.rimz()
+            .args(["--mux", "tmux", "pane", "send", &fx.handle, "--enter", text])
+            .bounded_output()
+            .expect("pane send")
+    };
+    let typed = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    fx.hibernate();
+    std::fs::remove_file(fx.env.home_root.join("hibernate-transcript.jsonl")).unwrap();
+
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+    let refused = send("must-not-write");
+    assert!(!refused.status.success(), "{refused:?}");
+    let words = String::from_utf8_lossy(&refused.stderr);
+    assert!(words.contains(REFUSAL), "{words}");
+    assert_eq!(fx.refusals(), 1);
+    fx.assert_stays_asleep("a refused pane send");
+    assert_eq!(start_count(&fx.starts_log), 2);
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    let sent = send("fresh-ping");
+    assert!(sent.status.success(), "{sent:?}");
+    wait_until("the new provider's input", || {
+        !typed(&fx.inbox_log).is_empty()
+    });
+    assert_eq!(typed(&fx.inbox_log), "fresh-ping\n");
+    assert_eq!(typed(&fx.early_input_log), "");
+    let starts = typed(&fx.starts_log);
+    assert_eq!(starts.lines().count(), 3, "{starts}");
+    assert!(!starts.contains("--resume"), "{starts}");
+}
+
+#[test]
+fn a_message_reaches_the_new_session_of_an_agent_whose_conversation_is_gone() {
+    for kind in ["claude", "codex"] {
+        let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+            kind: Some(kind),
+            complete_turn: true,
+            resume_start_delay_ms: 800,
+            read_inbox: true,
+            retried: true,
+            new_session_when_fresh: true,
+            ..Default::default()
+        }) else {
+            return;
+        };
+        fx.hibernate();
+        std::fs::remove_file(fx.env.home_root.join("hibernate-transcript.jsonl")).unwrap();
+        let typed = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        fx.rimz()
+            .args(["--mux", "tmux", "message", &fx.handle, "fresh-payload"])
+            .assert_success_within_timeout("message an agent whose conversation is gone");
+        wait_until("the message to arrive", || {
+            fx.screen().contains("fresh-payload")
+        });
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(typed(&fx.early_input_log), "", "{kind}");
+        if kind == "claude" {
+            assert_eq!(typed(&fx.inbox_log).matches("fresh-payload").count(), 1);
+        }
+        assert_eq!(start_count(&fx.starts_log), 2, "{kind}");
+    }
 }
 
 #[test]

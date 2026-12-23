@@ -558,23 +558,24 @@ fn launch_and_supervise(
             AGENT_RESUMED_EVENT,
             "agent resume start stamp",
         );
-        if request.hibernate_wake.is_some()
-            && let Some(pane) = rimz::mux::ambient_pane_id()
-            && let Ok(store) = invocation.store()
-        {
-            rimz::harness::hibernate::stamp_wake_resumed(
-                store.runtime_paths(),
-                &pane,
-                &target.0,
-                &target.1,
-                jiff::Timestamp::now(),
-            );
-        }
-    } else if request.hibernate_wake.is_some()
+    }
+    if let Some((kind, session)) = woken_session(request)
         && let Some(pane) = rimz::mux::ambient_pane_id()
         && let Ok(store) = invocation.store()
     {
-        rimz::harness::hibernate::clear_wake_pending(store.runtime_paths(), &pane);
+        rimz::harness::hibernate::stamp_wake_resumed(
+            store.runtime_paths(),
+            &pane,
+            &kind,
+            &session,
+            request
+                .identity
+                .launch_id
+                .as_deref()
+                .map(AgentSessionId::from)
+                .as_ref(),
+            jiff::Timestamp::now(),
+        );
     }
     // Settled before the provider starts, after the stamp revived the card: a continue handed to
     // the provider on its command line is in flight before the provider can submit it.
@@ -1975,6 +1976,13 @@ fn exec_attach_target(
         | rimz::harness::launch::ExecAction::Pick { .. }
         | rimz::harness::launch::ExecAction::Fork { .. } => None,
     }
+}
+
+fn woken_session(
+    request: &rimz::harness::launch::ExecRequest,
+) -> Option<(AgentKind, AgentSessionId)> {
+    let wake = request.hibernate_wake.as_ref()?;
+    exec_attach_target(request).or_else(|| Some((request.kind.clone(), wake.session.clone()?)))
 }
 
 /// Whether a later swap of `launch` stood past `epoch`: the wrapper at
@@ -3662,8 +3670,7 @@ fn woken_hold_request(
     invocation: &ExecInvocationContext<'_>,
 ) -> Option<rimz::harness::launch::HibernateHoldRequest> {
     let ctx = request.hibernate_wake.as_ref()?;
-    let (kind, agent_id) = exec_attach_target(request)
-        .or_else(|| Some((request.kind.clone(), ctx.session.clone()?)))?;
+    let (kind, agent_id) = woken_session(request)?;
     let identity = &request.identity;
     Some(rimz::harness::launch::HibernateHoldRequest {
         workspace_id: invocation.workspace.workspace_id.clone(),

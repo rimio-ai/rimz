@@ -181,6 +181,7 @@ impl Room {
                 &self.pane,
                 kind,
                 agent_id,
+                None,
                 jiff::Timestamp::now() - ago,
             );
         }
@@ -299,10 +300,7 @@ fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
             }
             None
         });
-        (
-            room.restart().wait(&order, pane, 0),
-            provider.join().unwrap(),
-        )
+        (room.restart().wait(&order, pane), provider.join().unwrap())
     });
     assert!(
         matches!(outcome, Ok(RestartOutcome::Started)),
