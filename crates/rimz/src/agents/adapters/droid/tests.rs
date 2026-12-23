@@ -939,3 +939,14 @@ fn local_refresh_drops_stale_last_call_across_compaction_state_and_recovers() {
         )),
     );
 }
+
+#[test]
+fn parse_spend_reports_read_error_for_unreadable_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sess.settings.json");
+    std::fs::create_dir(&path).unwrap();
+
+    let parsed = DroidAdapter.parse_spend(&path, None, &crate::agents::PriceBook::default());
+    assert_eq!(parsed.read_error, Some(std::io::ErrorKind::IsADirectory));
+    assert!(parsed.entries.is_empty());
+}
