@@ -215,7 +215,7 @@ The statusline's `metrics.models` counters give the card a live session cost (`S
 
 ## Known gaps
 
-Run `rimz coverage` for the current wired, partial, and unsupported matrix. These are the gaps with a reason worth recording.
+Run `rimz coverage --wiring` for the support grids. These are the gaps with a reason worth recording.
 
 - **The managed-launch guard misses some overrides.** [Managed launches](#managed-launches) lists the flags and files `resolve_managed_launch` does not see. A launch that uses one can be gated on another account's windows.
 - **The runtime sidecar is unread.** Hooks bind the session to the pane through the hook process and `RIMZ_AGENT_PID`. Qwen's `<session>.runtime.json` could establish that binding before the first hook and recover it after hook gaps. Reading it needs a shared adapter-owned pane and session attribution seam with descendant-process and pid-reuse checks. Qwen's live session registry (`qwen sessions ps`) has the same problem. Both wait for that seam rather than a Qwen-only binding path.

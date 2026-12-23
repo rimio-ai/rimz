@@ -8,7 +8,7 @@ RimZ supports OpenCode 2 only. `crates/rimz/src/agents/adapters/opencode/mod.rs:
 
 | File | Owns |
 | --- | --- |
-| `crates/rimz/src/agents/adapters/opencode/mod.rs` | The `static AgentSpec` (`OPENCODE_DESCRIPTOR`), the declared coverage, the hook catalog (`OPENCODE_HOOKS`), `decode_hook`, the managed install, system-prompt delivery and native delegation denial in one env hook, and `context_window_for` |
+| `crates/rimz/src/agents/adapters/opencode/mod.rs` | The `static AgentSpec` (`OPENCODE_DESCRIPTOR`), the hook catalog (`OPENCODE_HOOKS`), `decode_hook`, the managed install, system-prompt delivery and native delegation denial in one env hook, and `context_window_for` |
 | `crates/rimz/src/agents/adapters/opencode/index.ts` | The server half: activation, root and child classification, the event mapping, the gauge, launch reminders, serialized feeds, and cleanup |
 | `crates/rimz/src/agents/adapters/opencode/tui.ts` | The shared-service client half: route and tab sampling, snapshots, native events and asks, usage hydration, and serialized feeds |
 | `crates/rimz/src/agents/adapters/opencode/payloads.rs` | `OpencodeHookPayload`, the typed envelope, and its tolerant parse |
@@ -306,7 +306,7 @@ The spend cache stamps one origin per database file, either an origin override f
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the declared integration grid.
+`rimz coverage --wiring` prints the support grids.
 
 - Plain full-TUI shared-service clients need OpenCode's 2.1.4 TUI API and `service.restart` command. Explicit `--server` clients remain silent; a renamed command makes the client half inert. A disabled service uses the server half instead.
 - Mini on the shared service has no client integration and stays a process row. Use `opencode mini --standalone`, or OpenCode's machine-wide `opencode service set disabled true` (undo: `opencode service unset disabled`); RimZ never sets that preference. On a private server, Yolo may show mini's permission footer for a frame before `permission.replied` clears it, unlike the full TUI's autoaccept. Its footer keys differ; attention routing takes the user to that native pane, and `rimz answer` remains unsupported for all OpenCode sessions.
@@ -317,7 +317,7 @@ The spend cache stamps one origin per database file, either an origin override f
 - Off-screen turn cost lags until that conversation's next on-screen turn end. Equal focus stamps fall back to ordinary ownership order; a backward wall-clock step can delay takeover.
 
 - Native answering, background parking, background shells, and remote control are unsupported.
-- Idle attention is partial: OpenCode has no idle notification, so RimZ reconstructs it from turn boundaries, native asks, and the stall window.
+- OpenCode has no idle notification hook, so RimZ tracks resting attention from turn boundaries, native asks, and the stall window.
 - Plan mode at launch and fork is unsupported. Effort requires a model-selection step; missing-model launches and effort-only resumes warn as [above](#model-selection). System-prompt replacement has the [agent-selection, managed-settings, and artifact-retention limits](#replacement-limits) above.
 - RimZ does not read `OPENCODE_DB`, and it skips channel databases whose names contain a `.`, which OpenCode allows ([reference](../../externals/agent-adapter/opencode-reference.md#opencode-2-storage-and-credentials)).
 - Workspace-scoped spend reads one origin for the whole shared database.

@@ -6,7 +6,7 @@ Factory Droid reports its lifecycle through native command hooks in `~/.factory/
 
 | Module | Owns |
 | --- | --- |
-| `mod.rs` | `DROID_DESCRIPTOR` (the `static AgentSpec`), the coverage declarations, the hook catalog `DROID_HOOKS`, the hook command, `DroidAdapter::decode_hook`, `DroidAdapter::hook_ingress`, and `DroidAdapter::local_context_refresh` |
+| `mod.rs` | `DROID_DESCRIPTOR` (the `static AgentSpec`), the hook catalog `DROID_HOOKS`, the hook command, `DroidAdapter::decode_hook`, `DroidAdapter::hook_ingress`, and `DroidAdapter::local_context_refresh` |
 | `payloads.rs` | the typed `SessionStart`, `UserPromptSubmit`, and `Notification` payloads, with `DroidSessionStart::compacted_session_id` and `DroidNotification::ask_kind` |
 | `process.rs` | `hook_process_disposition`, which tells the stock TUI from its internal worker |
 | `install.rs` | `MANAGED_SOURCE`, the `settings.json` hook merge, and `droid_settings_path` |
@@ -172,7 +172,7 @@ The value has `Session` coverage, because the counters are cumulative for the ro
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the declared wired, partial, and unsupported grid ([declared coverage](./adapter.md#declared-coverage)). These gaps have a reason worth recording.
+`rimz coverage --wiring` prints the concern and lifecycle grids ([support grids](./adapter.md#support-grids)). These gaps have a reason worth recording.
 
 - The adapter stays on the stock interactive pane. RimZ does not speak the worker's JSON-RPC transport. A direct supervised `droid exec` integration could add keyed permission and question requests with answers, structured model and effort updates, failed outcomes, and identified mission workers. It needs a process-lifecycle and ask-answer path larger than this adapter.
 - Launch-time model and effort selection waits on the same work. `AgentDefinition` has no typed renderer or ownership contract for a provider settings file that mixes several launch fields, which interactive `--settings <path>` would need.

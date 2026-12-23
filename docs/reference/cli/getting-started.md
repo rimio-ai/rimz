@@ -301,4 +301,4 @@ The LSP startup checks use the current checkout's effective configuration and ro
 
 `--clear` stamps the workspace, so records written before that moment stay out of this and every later report. The diagnostic files, server logs, and event log stay on disk. It fails when the current directory does not resolve to a workspace.
 
-How to read each section and fix what it flags is the [troubleshooting guide](../../guide/troubleshooting.md#start-with-rimz-doctor). Static adapter coverage is a separate command, [`rimz coverage`](./maintenance.md#check-adapter-coverage).
+How to read each section and fix what it flags is the [troubleshooting guide](../../guide/troubleshooting.md#start-with-rimz-doctor). Adapter coverage is a separate command, [`rimz coverage`](./maintenance.md#check-adapter-coverage).

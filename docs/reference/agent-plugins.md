@@ -172,7 +172,7 @@ account = ["./probes/account"]
 version = ["mybot", "--version"]
 ```
 
-Keys are kebab-case. RimZ ignores keys it does not recognise in every table, so a misspelled key such as `native_ask_ui` has no effect and raises no error. `rimz agents check` shows the coverage the manifest actually derives.
+Keys are kebab-case. RimZ ignores keys it does not recognise in every table, so a misspelled key such as `native_ask_ui` has no effect and raises no error. `rimz agents check` validates the manifest and runs its declared probes.
 
 ### Top-level keys
 
@@ -200,10 +200,10 @@ Every key defaults to `false`.
 | Key | Meaning |
 | --- | --- |
 | `native-ask-ui` | The agent shows its own permission, plan, and question prompts. RimZ records `awaiting_input` as a waiting agent only when this is `true`. When `false`, those events change nothing. |
-| `subagents` | The agent runs child agents. The subagent coverage claim needs this plus `subagent_start` and `subagent_end` in `emits`. |
+| `subagents` | The agent runs child agents. Child cards follow the `subagent_start` and `subagent_end` events whatever this is set to. |
 | `registers-lazily` | The agent can be running before its first `session_start` arrives, so RimZ binds a late session to its pane by working directory. |
 | `reports-start-on-resume` | A resume fires `session_start` under the resumed session id before the first prompt. A message to a resumed subagent then waits for that event instead of one delivery window, and fails at its deadline without it. Leave it `false` unless the agent does this. |
-| `context-usage` | Claims a context gauge in coverage. Emitting `context` claims it too. |
+| `context-usage` | Enables live context tracking when the shim sends context figures on lifecycle events instead of dedicated `context` events. Emitting `context` enables live context tracking too. |
 | `background-tasks` | Accepted and has no effect. |
 
 ### `[tools]`
@@ -301,7 +301,7 @@ A `context` event also accepts the optional fields of RimZ's [`AgentContext`](..
 
 ### Dropped envelopes
 
-RimZ drops an envelope without an error, changing nothing, when a field has the wrong type (such as `"errored": "yes"`), `awaiting_input` has no valid `ask`, `subagent_end` pairs disagreeing `errored` and `outcome` values, `protocol` is not 1, or `hook_event_name` differs from the shim's `--event`. An event name outside the vocabulary is also ignored. An event that is valid but missing from `emits` is processed, and RimZ logs a warning once per event. Add it to `emits` so coverage stays accurate. `rimz agents check --replay` shows each of these decisions.
+RimZ drops an envelope without an error, changing nothing, when a field has the wrong type (such as `"errored": "yes"`), `awaiting_input` has no valid `ask`, `subagent_end` pairs disagreeing `errored` and `outcome` values, `protocol` is not 1, or `hook_event_name` differs from the shim's `--event`. An event name outside the vocabulary is also ignored. An event that is valid but missing from `emits` is processed, and RimZ logs a warning once per event. Add it to `emits` so runtime capabilities derived from the manifest match what the shim sends. `rimz agents check --replay` shows each of these decisions.
 
 ## Shim contract
 
@@ -401,20 +401,13 @@ The version probe gets empty stdin. Its first non-empty stdout line, trimmed, is
 
 ## Coverage and doctor
 
-`rimz coverage` lists every valid plugin after the built-in agents, with claims derived from the manifest. Run `rimz agents check` for the counts. The [agent support](./agent-support.md) page defines what each claim means.
+`rimz coverage` lists every valid plugin after the built-in agents with `?` in every cell (`untested: plugin adapter` in JSON), because plugins are not graded against the built-in sample corpus. The manifest's `emits`, `[capabilities]`, and `[probes]` instead determine which runtime capabilities RimZ enables for the plugin:
 
-| Claim | Wired when |
-| --- | --- |
-| Turn lifecycle | `emits` has `session_start`, `turn_start`, and `turn_end` |
-| Permission, plan approval, question | `emits` has `awaiting_input` and `native-ask-ui = true` |
-| Compaction | `emits` has `compaction_start` and `compaction_end` |
-| Subagents | `subagents = true` and `emits` has `subagent_start` and `subagent_end` |
-| Session end | `emits` has `session_end` |
-| Context usage | `context-usage = true`, or `emits` has `context` |
-| Realtime cost, rich context | `emits` has `context` |
-| Account spend | a spend probe is declared |
-| Idle notification | always partial, derived from `turn_end` |
-| Answering prompts, hook install, remote control, tool statistics, launch reminders, background parking, background shells | never |
+- `session_start`, `turn_start`, and `turn_end` in `emits` mark turn lifecycle ready (required for message parking, supervised runs, loops, and workflows); `turn_start` alone is required for `rimz message` delivery and `rimz agents compact`.
+- `awaiting_input` in `emits` with `native-ask-ui = true` records waiting asks.
+- `compaction_end` in `emits` makes RimZ count a compaction as finished only when that event reports it. Without it, an open compaction also counts as finished at the agent's next lifecycle event. `compaction_start` and `compaction_end` together, with `compact-command`, `turn_start`, and live context tracking, allow [smart compaction](../guide/configuration.md#smart-compaction) when a message is about to reach the resting agent.
+- `context` in `emits` (or `context-usage = true`) enables live context tracking; `context` in `emits` also enables live cost reconciliation.
+- A declared `spend` probe marks authoritative account spend available (enabling account budget caps); a declared `account` probe enables account login and usage reads.
 
 `rimz doctor` prints an `AGENT PLUGINS` section when any `agents.d/*/agent.toml` exists. Its columns are `AGENT`, `STATUS`, `MANIFEST`, and `DETAIL`, with one row per manifest:
 
@@ -435,5 +428,5 @@ An invalid bundle under `agents.d` is skipped: `rimz start` warns, records every
 ## See also
 
 - [Agent control CLI: register a third-party kind](./cli/agents.md#register-a-third-party-kind): where `register` and `check` sit among the `rimz agents` verbs.
-- [Agent support](./agent-support.md): the capability and wiring matrices plugins appear in.
+- [Agent support](./agent-support.md): the feature, wiring, and lifecycle grids plugins appear in.
 - [Agent plugin internals](../internals/agents/plugin.md): how RimZ loads bundles, decodes envelopes, and runs probes.

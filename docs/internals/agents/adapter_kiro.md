@@ -10,7 +10,7 @@ The minimum supported release is Kiro CLI 2.31.0 (`install::MIN_SUPPORTED_CLI`).
 
 | File | Owns |
 | --- | --- |
-| [`agents/adapters/kiro/mod.rs`](../../../crates/rimz/src/agents/adapters/kiro/mod.rs) | The `static AgentSpec` (`KIRO_DESCRIPTOR`), the declared coverage, the hook catalog (`KIRO_HOOKS`), the managed source (`KIRO_MANAGED_SOURCE`), hook decoding (`KiroAdapter::decode_hook`), and the capability impls |
+| [`agents/adapters/kiro/mod.rs`](../../../crates/rimz/src/agents/adapters/kiro/mod.rs) | The `static AgentSpec` (`KIRO_DESCRIPTOR`), the hook catalog (`KIRO_HOOKS`), the managed source (`KIRO_MANAGED_SOURCE`), hook decoding (`KiroAdapter::decode_hook`), and the capability impls |
 | [`agents/adapters/kiro/hooks.json`](../../../crates/rimz/src/agents/adapters/kiro/hooks.json) | The hook file RimZ installs, embedded as `HOOK_SOURCE` |
 | [`agents/adapters/kiro/install.rs`](../../../crates/rimz/src/agents/adapters/kiro/install.rs) | Home and hook-path resolution, the version gate, reclaiming the unmarked file, install, preview, and uninstall |
 | [`agents/adapters/kiro/session.rs`](../../../crates/rimz/src/agents/adapters/kiro/session.rs) | Store validation, the discovery cache, exact session lookup, the transcript fold, the context refresh, the resume-id parser, and the `Stop` final reply |
@@ -155,7 +155,7 @@ A pending wait is a pane-only native wait. It is never a routable RimZ ask, and 
 
 ## Account and balance
 
-RimZ implements no Kiro account probe: `AccountCapability` is empty, and the declared reason is that the `whoami` schema and the credit ledger are unpublished. No login identity, plan, or rate-limit window reaches the provider dashboard.
+RimZ implements no Kiro account probe: `AccountCapability` is empty because the `whoami` schema and the credit ledger are unpublished. No login identity, plan, or rate-limit window reaches the provider dashboard.
 
 ## Cost
 
@@ -163,7 +163,7 @@ Kiro meters credits ([reference](../../externals/agent-adapter/kiro-reference.md
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the current wired, partial, and unsupported grid. These gaps have a reason worth recording:
+`rimz coverage --wiring` prints the support grids. These gaps have a reason worth recording:
 
 - Errored and cancelled turns fire no hook. The context refresh settles a cancellation as `Interrupted` and records a failed turn as a `Failed` turn error. Both release `agents wait` once a sidebar tick or a hook runs the refresh. Supervised runs read only durable run records, so both outcomes wait out the run's deadline. A refused turn fires `Stop`, so its hook outcome is a success while the card folds to failed.
 - Kiro CLI older than 2.31.0 gets no hooks: install refuses and the detected-agents install skips Kiro. A managed file written before a downgrade still counts as installed, though, and the hook preflight does not check the version.

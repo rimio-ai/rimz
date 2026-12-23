@@ -6,7 +6,7 @@ Amp exposes no command-hook, statusline, or interactive RPC protocol, so RimZ ow
 
 | Module | Owns |
 | --- | --- |
-| `mod.rs` | `AMP_DESCRIPTOR` (the `static AgentSpec`), the coverage declarations, the hook catalog `AMP_HOOKS`, `AmpAdapter::decode_hook`, the plugin path (`amp_plugin_path`, `amp_config_home`), and `parse_amp_version` |
+| `mod.rs` | `AMP_DESCRIPTOR` (the `static AgentSpec`), the hook catalog `AMP_HOOKS`, `AmpAdapter::decode_hook`, the plugin path (`amp_plugin_path`, `amp_config_home`), and `parse_amp_version` |
 | `plugin.ts` | the plugin RimZ installs, embedded as `PLUGIN_SOURCE` |
 | `payloads.rs` | `AmpHookPayload`, the typed envelope, decoded tolerantly |
 | `account.rs` | the secret-safe credential presence probe |
@@ -54,7 +54,7 @@ Every `tool_result` is a `ToolUsed` whose effect is at least `Mutating`, whateve
 
 ### Events Amp lacks
 
-Amp has no session-end, notification, compaction, or interactive subagent event. Pane liveness plus the rollup reaper derive the end stamp, and the `rimz exec` wrapper reports a lost multiplexer session. Turn end, `awaiting-approval`, and the stall window cover the attention-bearing part of idle. `rimz coverage --wiring` prints the full declared grid ([declared coverage](./adapter.md#declared-coverage)).
+Amp has no session-end, notification, compaction, or interactive subagent event. Pane liveness plus the rollup reaper derive the end stamp, and the `rimz exec` wrapper reports a lost multiplexer session. Turn end, `awaiting-approval`, and the stall window cover the attention-bearing part of idle. `rimz coverage --wiring` prints the support grids ([support grids](./adapter.md#support-grids)).
 
 ### Install
 
@@ -124,12 +124,12 @@ Amp has no cost source RimZ reads. `amp usage` and thread usage print human-read
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the declared concern grid. Each gap below waits on an Amp signal that is not stable and machine-readable, or on a RimZ seam that does not exist yet.
+`rimz coverage --wiring` prints the concern and lifecycle grids. Each gap below waits on an Amp signal that is not stable and machine-readable, or on a RimZ seam that does not exist yet.
 
 - Tokens, context, cost, and history have no source. The supervised stream JSON (`amp -x --stream-json`) carries per-response `usage` and `max_tokens`, but RimZ does not launch it, so supervised runs carry no tokens or cost.
 - The context window has no divisor. `amp plugins show-agent-options --json` lists each model's `contextWindow`, but RimZ does not read it, and a built-in mode does not name its backing model.
 - The plugin's per-thread maps (`gauges`, `states`, `subscribedThreads`, `registeredThreads`) never shrink. Amp fires no thread-closed event, so a long-lived `amp --no-tui` runner keeps an entry for every thread it hosts. A cleanup needs such an event or a periodic prune against `amp.threads`.
-- Permission coverage is declared wired but depends on another policy surface opening `awaiting-approval`: a plugin `tool.call` handler or an `amp.permissions` rule with an `ask` action. The default posture asks nothing, and whether a permission rule's `ask` enters that state like a plugin dialog is unverified ([amp-reference.md, item 3](../../externals/agent-adapter/amp-reference.md#undocumented-behaviour)).
+- Permission observation depends on another policy surface opening `awaiting-approval`: a plugin `tool.call` handler or an `amp.permissions` rule with an `ask` action. The default posture asks nothing, and whether a permission rule's `ask` enters that state like a plugin dialog is unverified ([amp-reference.md, item 3](../../externals/agent-adapter/amp-reference.md#undocumented-behaviour)).
 - Permission presets have no rendering. A faithful `ask` or `plan` posture needs an adapter-owned prompt transform or a conditional policy in the managed plugin, since Amp has no CLI flag for either.
 - Supervised threads stay unarchived, so they accumulate in `amp threads list` until the user archives them.
 - Rich context is unsupported: credits and workspace billing, built-in subagent identity, permission detail and resolution, compaction brackets, and remote-control readiness. Amp does publish a paginated in-process transcript API, and a future transport can page `PluginThread.messages({ full: true })` inside the adapter.

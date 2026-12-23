@@ -147,7 +147,7 @@ Named logins are refused. `HERMES_HOME` is the declared config-home key, so the 
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the current wired, partial, and unsupported grid. These gaps have a reason worth recording:
+`rimz coverage --wiring` prints the support grids. These gaps have a reason worth recording:
 
 - Only the default profile is wired. Install targets `<home>/config.yaml`, and a `hermes -p NAME` session runs no RimZ hook.
 - The memory `write_approval` prompt emits no human-input bracket, and the reference has not checked the secret, vault, and confirmation panels. Those waits never reach the card.

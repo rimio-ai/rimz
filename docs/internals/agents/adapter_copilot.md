@@ -67,7 +67,7 @@ A `permissionRequest` with a key opens a keyed ask. While it is open, a tool edg
 
 ### Compaction
 
-Copilot has no post-compaction hook. `preCompact` opens the bracket, and the shared state machine closes it on the next lifecycle signal, with the display window as the backstop for a missed edge. The descriptor declares compaction partial for that reason.
+Copilot has no post-compaction hook. `preCompact` opens the bracket, and the shared state machine closes it on the next lifecycle signal, with the display window as the backstop for a missed edge.
 
 ### Subagents
 
@@ -247,11 +247,11 @@ Historical spend (`crates/rimz/src/agents/adapters/copilot/spend.rs::parse`) rea
 - A shutdown whose token delta is zero emits no entry, even when credits grew. The credit baseline still advances.
 - A cursor that has token baselines but no credit baseline prices its next delta from tokens, since its first credit delta would replay the whole total.
 
-A finalized session's cached entries keep their dollars until a `SPENDING_CACHE_VERSION` bump forces a cold reprice (`agents/spending/cache.rs`). A session cached with token-priced dollars keeps them, so `rimz stats` can show metered and estimated Copilot rows side by side. The descriptor declares account spend partial: shutdown credits give session dollars, and no account dollar ledger exists.
+A finalized session's cached entries keep their dollars until a `SPENDING_CACHE_VERSION` bump forces a cold reprice (`agents/spending/cache.rs`). A session cached with token-priced dollars keeps them, so `rimz stats` can show metered and estimated Copilot rows side by side. `Capabilities::authoritative_account_spend` stays `false` because shutdown credits give session dollars and no account dollar ledger exists.
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the current wired, partial, and unsupported grid from `COPILOT_COVERAGE`. The gaps below are the ones whose reason the grid does not carry.
+`rimz coverage --wiring` prints the support grids. The gaps below are the ones whose reason the grids do not carry.
 
 - The settings probe is incomplete. It reads the three files in [Settings checks](#settings-checks), and not managed settings, organization-targeted Assisted defaults, environment variables, flags, or `.claude/settings*.json`.
 - Contradictory profiles stay contradictory. Raw `--plan`, `--autopilot`, or `--mode` arguments beside an ask profile are not reconciled beyond the existing permission-vector stripping.

@@ -7,7 +7,7 @@ OMP (Oh My Pi) is a fork of Pi with its own executable, `omp`, and its own home,
 | File | Owns |
 | --- | --- |
 | [`crates/rimz/src/agents/adapters/omp/extension.ts`](../../../crates/rimz/src/agents/adapters/omp/extension.ts) | The in-process extension: handlers, envelope assembly, ordered helper delivery, launch reminders, response-header windows |
-| [`crates/rimz/src/agents/adapters/omp/mod.rs`](../../../crates/rimz/src/agents/adapters/omp/mod.rs) | `OMP_DESCRIPTOR` (launch argv, tool sets, coverage), the `OMP_HOOKS` catalog, `OmpAdapter::decode_hook`, install through `OMP_SOURCE`, the relocation preflight, spend discovery |
+| [`crates/rimz/src/agents/adapters/omp/mod.rs`](../../../crates/rimz/src/agents/adapters/omp/mod.rs) | `OMP_DESCRIPTOR` (launch argv, tool sets, capabilities), the `OMP_HOOKS` catalog, `OmpAdapter::decode_hook`, install through `OMP_SOURCE`, the relocation preflight, spend discovery |
 | [`crates/rimz/src/agents/adapters/omp/payloads.rs`](../../../crates/rimz/src/agents/adapters/omp/payloads.rs) | Envelope fields, ask questions, the context observation and its rate-limit windows |
 | [`crates/rimz/src/agents/adapters/omp/transcript.rs`](../../../crates/rimz/src/agents/adapters/omp/transcript.rs) | The visible conversation projection |
 | [`crates/rimz/src/agents/adapters/omp/spend.rs`](../../../crates/rimz/src/agents/adapters/omp/spend.rs) | Main-session JSONL accounting |
@@ -54,7 +54,7 @@ Launch reminders arrive in `RIMZ_LAUNCH_REMINDERS`, the `SystemTextChannel::Exte
 
 Every neutral reply is empty stdout. The catalog marks `tool_call` and `tool_approval_requested` as blocking because the native ask blocks OMP. That classification describes OMP's wait: RimZ never answers or denies through either hook.
 
-`rimz coverage --wiring` prints 10 Wired, 3 Partial, and 6 Unsupported concerns from `OMP_DESCRIPTOR.coverage`. Turn lifecycle is wired, but the user-facing state capability is Partial: an `agent_end` without `willContinue` does not prove that OMP's background work has settled (see [Known gaps](#known-gaps)). No native event reports child agents. `lost` derives from the exec wrapper, as for every adapter. A pane follows its latest registered session (`FollowLatest`, [instances.md](./instances.md#same-pane-ownership)).
+`rimz coverage --wiring` prints the support grids. An `agent_end` without `willContinue` does not prove that OMP's background work has settled (see [Known gaps](#known-gaps)). No native event reports child agents. `lost` derives from the exec wrapper, as for every adapter. A pane follows its latest registered session (`FollowLatest`, [instances.md](./instances.md#same-pane-ownership)).
 
 | Tool set | Tools | Feeds |
 | --- | --- | --- |

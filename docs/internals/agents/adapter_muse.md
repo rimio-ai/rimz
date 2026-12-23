@@ -2,13 +2,13 @@
 
 > Read [model.md](./model.md) for the provider-neutral agent model and [adapter.md](./adapter.md) for the integration layer every adapter implements. The upstream protocol and the 1.4.9 captures are in [muse-reference.md](../../externals/agent-adapter/muse-reference.md#149-capture), and the user-facing limits are in [agent-support.md](../../reference/agent-support.md#muse).
 
-Muse Code is a built-in adapter, `crates/rimz/src/agents/adapters/muse/mod.rs::MuseAdapter`, with its spec in `crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_DESCRIPTOR`. Managed command hooks are its only source: they carry the turn lifecycle, tool activity, tool approvals, and session endings. RimZ reads no transcript, context, account, or spend for Muse. Of the nineteen integration concerns, `turn_lifecycle`, `permission`, `session_end`, and `hook_install` are wired, and the rest are unsupported. The user-facing verdicts are Full state, Partial ask, and Unsupported live, history, account, and subagents.
+Muse Code is a built-in adapter, `crates/rimz/src/agents/adapters/muse/mod.rs::MuseAdapter`, with its spec in `crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_DESCRIPTOR`. Managed command hooks are its only source: they carry the turn lifecycle, tool activity, tool approvals, and session endings. RimZ reads no transcript, context, account, spend, compaction, or subagent surface for Muse.
 
 The evidence is thin. Muse Code 1.4.9 is both the floor and the only version captured, and every capture ran Muse's offline `echo` provider, which echoes the prompt and calls no tools. A model tool call, a native approval, a model failure, a model-spawned child, compaction, and real usage have never been observed, so the mappings for them rest on the documented payload shapes ([1.4.9 capture](../../externals/agent-adapter/muse-reference.md#149-capture)).
 
 | File | Owns |
 | --- | --- |
-| `mod.rs` | the spec, the coverage verdicts, the hook catalog `MUSE_HOOKS`, the child-thread ingress filter, and hook decoding |
+| `mod.rs` | the spec, the hook catalog `MUSE_HOOKS`, the child-thread ingress filter, and hook decoding |
 | `payloads.rs` | the consumed fields of the hook envelope (`HookPayload`) |
 | `install.rs` | the two-file install, the version floor `MIN_SUPPORTED_CLI`, and the env passthrough list `passthrough_names` |
 | `tests.rs` | unit tests for all of the above |

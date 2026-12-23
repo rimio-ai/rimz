@@ -4,7 +4,7 @@ These commands inspect, upgrade, repair, clean up, and remove RimZ. Which ones w
 
 | Command | Reaches | Writes | Asks first |
 | --- | --- | --- | --- |
-| [`coverage`](#check-adapter-coverage) | Nothing: embedded support report and static adapter declarations | Nothing | No |
+| [`coverage`](#check-adapter-coverage) | Nothing: embedded support report and loaded plugin manifests | Nothing | No |
 | [`workspace resolve`](#resolve-a-workspace) | One path | Nothing | No |
 | [`workspace migrate`](#move-a-store-after-the-project-moves) | One workspace store | Moves and rewrites the store | No |
 | [`workspace rotate-events`](#rotate-the-event-log) | The current workspace | Archives the event log, prunes old archives | No |
@@ -24,7 +24,7 @@ These commands inspect, upgrade, repair, clean up, and remove RimZ. Which ones w
 rimz coverage [--wiring] [--json]
 ```
 
-`rimz coverage` prints each built-in adapter's tested support level and area progress from the embedded support report, followed by what RimZ can observe for each agent from the adapters' own declarations. It needs no room and writes nothing. The default report leads with `SUPPORT LEVELS` (agent kind, newest tested upstream version or `none`, support level, and `supplied/applicable` counts across the eight catalog areas), lists any `not yet Usable` adapters with their missing Usable elements and outcomes under `MISSING FOR USABLE`, and then prints `WHAT EACH AGENT GIVES YOU` with an agent per row and the six user capabilities as columns:
+`rimz coverage` prints each built-in adapter's tested support level, area progress, and feature grid from the embedded support report. It needs no room and writes nothing. The default report leads with `SUPPORT LEVELS` (agent kind, newest tested upstream version or `none`, support level, and `supplied/applicable` counts across the eight catalog areas), lists any `not yet Usable` adapters with their missing Usable elements and outcomes under `MISSING FOR USABLE`, and then prints `WHAT EACH AGENT GIVES YOU` across three groups (`Observability`, `Sessions and usage`, and `Control`), with an agent per row and each group's features as columns:
 
 ```console
 $ rimz coverage
@@ -81,14 +81,14 @@ Launch configuration    ◐ available: launch_settings.model, launch_settings.re
 
 An adapter is `Usable` when it supplies all eight Usable elements (`state.turn_starts`, `state.turn_ends`, `asks.permission_waiting`, `asks.question_waiting`, `live_figures.context_fill`, `deliver.interrupt`, `deliver.send_now`, and `deliver.queue`). An observation is supplied when a replayed sample at the tested version observes it, and an action when the adapter has a verified way to send it. An adapter is `Full` when it is `Usable` and no applicable element is untested. `applicable` leaves out only elements that do not apply to the adapter, so an unsupported element counts against progress without blocking `Full`.
 
-Under each grid, `DETAIL` repeats every cell for every agent with its reason: what a full cell covers, what a partial cell shows and where it stops, and why an unsupported cell is empty. `SUPPORT LEVELS` and `MISSING FOR USABLE` cover built-in adapters; valid [agent plugins](../agent-plugins.md) appear after the built-in agents in the capability and wiring grids. What each capability and mark means for your work is in [agent support](../agent-support.md).
+Under each grid, `DETAIL` lists only `◐`, `✗`, and `–` cells (omitting `●` and `?`, and omitting agents whose cells in that grid are all `●` or `?`), naming the proven, available, untested, unsupported, or no-surface essentials behind each mark. `SUPPORT LEVELS` and `MISSING FOR USABLE` cover built-in adapters; valid [agent plugins](../agent-plugins.md) follow the built-ins in every grid with `?` in every cell (`untested: plugin adapter` in JSON). What each feature and mark means for your work is in [agent support](../agent-support.md).
 
 | Flag | Effect |
 | --- | --- |
-| `--wiring` | Add two mechanism grids after the capability grid, each with its own `DETAIL`: `WIRING — INTEGRATION CONCERNS` (legend `✓ wired`, `! partial`, `✗ unsupported`) and `WIRING — LIFECYCLE HOOKS` (legend `✓ native`, `! derived`, `✗ absent`). |
-| `--json` | Print one JSON document instead. `adapters` (built-in support levels and area progress) and `capabilities` are always present; `coverage` (concerns) and `hooks_matrix` (lifecycle hooks) appear only with `--wiring`. |
+| `--wiring` | Add two mechanism grids after the feature grid, each with its own `DETAIL` and the same five-mark legend: `WIRING — INTEGRATION CONCERNS` (17 concerns, with an action-report and typed-fact note for `answer`, `remind`, `install`, `spend`, and `remote`) and `WIRING — LIFECYCLE HOOKS` (10 signals). |
+| `--json` | Print one JSON document instead. `adapters` (built-in support levels and area progress), `features` (13 grouped feature rows), and `capabilities` (6 legacy rows) are always present; `coverage` (17 concerns) and `hooks_matrix` (10 lifecycle signals) appear only with `--wiring`. |
 
-Each entry in `adapters` is `{"kind", "tested_version", "level", "missing", "progress"}`, in report order for built-in adapters only: `kind` is the adapter kind id, `tested_version` is the newest tested version string or `null`, `level` is `not_yet_usable`, `usable`, or `full`, `missing` is an array of `{"id", "outcome"}` (`untested` or `unsupported`, empty when `usable` or `full`), and `progress` maps each of the eight areas (`state`, `live_figures`, `history`, `account`, `asks`, `subagents`, `control`, `launch`) to `{"supplied", "applicable"}`. Each JSON matrix is `{"agents": [...], "rows": [...]}`. A row is one capability, concern, or signal: `{"label", "cells"}`, with one cell per entry in `agents`, in the same order. A cell is `{"state", "detail"}`, where `state` is `ok`, `partial`, or `absent`.
+Each entry in `adapters` is `{"kind", "tested_version", "level", "missing", "progress"}`, in report order for built-in adapters only: `kind` is the adapter kind id, `tested_version` is the newest tested version string or `null`, `level` is `not_yet_usable`, `usable`, or `full`, `missing` is an array of `{"id", "outcome"}` (`untested` or `unsupported`, empty when `usable` or `full`), and `progress` maps each of the eight areas (`state`, `live_figures`, `history`, `account`, `asks`, `subagents`, `control`, `launch`) to `{"supplied", "applicable"}`. Each JSON matrix is `{"agents": [...], "rows": [...]}`. A row is one feature, capability, concern, or signal: `{"label", "cells"}` (with `"group"` included on `features` rows and omitted on the other matrices), with one cell per entry in `agents` in the same order. A cell is `{"state", "detail"}`, where `state` is `ok`, `partial`, `absent`, `untested`, or `not_applicable` and `detail` is always non-empty. Loaded plugins follow built-ins in `agents` with `state: "untested"` and `detail: "untested: plugin adapter"`.
 
 ## Resolve a workspace
 

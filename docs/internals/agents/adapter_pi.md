@@ -6,7 +6,7 @@ Pi's only integration surface is in-process TypeScript extensions ([pi-reference
 
 | Module | Owns |
 | --- | --- |
-| `mod.rs` | `PI_DESCRIPTOR` (the `static AgentSpec`), the coverage declarations, the hook catalog `PI_HOOKS`, `PiAdapter::decode_hook`, `pi_observed_context`, and the install path `pi_extension_path` |
+| `mod.rs` | `PI_DESCRIPTOR` (the `static AgentSpec`), the hook catalog `PI_HOOKS`, `PiAdapter::decode_hook`, `pi_observed_context`, and the install path `pi_extension_path` |
 | [`extension.ts`](../../../crates/rimz/src/agents/adapters/pi/extension.ts) | the extension RimZ installs, embedded as `EXTENSION_SOURCE` |
 | `payloads.rs` | `PiHookPayload`, the typed envelope, with its tolerant `parse_payload`, `PiCompactionReason`, and `agent_end_errored` |
 | `ask.rs` | questionnaire questions, native answers, and the `rimz answer` key plan |
@@ -356,16 +356,16 @@ Historical tool statistics count the `toolCall` blocks inside the assistant entr
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the declared concern grid ([adapter.md](./adapter.md#declared-coverage)). The gaps below have a reason worth recording.
+`rimz coverage --wiring` prints the support grids ([adapter.md](./adapter.md#support-grids)). The gaps below have a reason worth recording.
 
 - Shared accounts read the same sessions through the `sessions/` link, so the newest session drives backing-provider selection for every shared account. Another account's session can change the displayed provider, and a new session moves all their inputs stamps. Pi sessions do not record which account wrote them.
 - An exported `PI_CODING_AGENT_SESSION_DIR` overrides every account's session root regardless of history mode. Spend discovery deduplicates identical paths with named logins first, so those sessions can be attributed to a standalone pool instead of the default pool. Pi's `settings.json` can also set `sessionDir`, but RimZ does not read that setting for spend discovery.
 - Pi has no native tool-permission policy or questionnaire. A permission-gate extension's dialog raises a generic question wait on Pi 0.84.4 and later, with no permission kind. `rimz answer --text` types the text and presses Enter in the dialog ([Answering](#answering)); no run against a live `select` or `confirm` dialog confirms what that does.
-- Subagents stay partial: nicobailon foreground children stay invisible until the user lists the extension path for them, and a reused child row keeps its first verdict.
+- Subagent limits: nicobailon foreground children stay invisible until the user lists the extension path for them, and a reused child row keeps its first verdict.
 - Launch reminders and fast each need an extension that implements them: `pi --no-extensions` runs without either, and an older extension can lack one or both. Fast also needs Pi 0.57.0 or newer; missing or stale extensions never refuse a launch, and `rimz start` offers to refresh a changed managed extension.
 - A project not allowed the requested tier gets OpenAI's 400 on each request. RimZ does not retry without the tier; relaunch with `--no-fast` to drop the request.
 - Pi prices fast usage only when the response reports the tier; an omitted tier or `default` stays at the standard price. Pi stores no delivered tier on assistant messages, so RimZ's token-fallback pricing and per-turn fast marks in `rimz agents attribution` do not count Pi turns as fast.
-- Idle stays partial because the shared concern also covers an idle-timeout notification nudge, which Pi does not expose. Pi's own `agent_settled` boundary is wired.
+- Pi has no idle-timeout notification hook; Pi's own `agent_settled` boundary closes each turn.
 - A run whose setup fails after `before_agent_start` may never fire `agent_settled` ([pi-reference.md](../../externals/agent-adapter/pi-reference.md#extension-events)), and RimZ then receives no turn end for it.
-- Background tasks, background shells, and remote control are unsupported. Pi has no native background-task signal and no remote-control surface.
+- Pi has no native background-task or background-shell surface (`bg` and `bgsh` read `–`) and no remote-control surface (`remote` reads `✗`).
 - Older Pi releases lose features instead of failing. Without `getBranch()` there is no resume hydration, before 0.80.4 the turn ends at `agent_end`, and before 0.84.4 extension dialogs raise no wait.
