@@ -1,5 +1,3 @@
-//! Validated Kiro CLI v3 local-session discovery and transcript projection.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -234,8 +232,6 @@ enum TurnState {
 }
 
 impl TurnState {
-    /// `session.json` `status` is `in_progress` while a turn runs and one of
-    /// `waiting_on_user`, `idle`, `completed`, or `failed` once it closes.
     fn from_metadata_status(status: Option<&str>) -> Self {
         match status {
             Some("in_progress") => Self::Running(TurnPhase::Reasoning),
@@ -244,8 +240,6 @@ impl TurnState {
         }
     }
 
-    /// The engine closes every turn from its stop reason: `cancelled` aborts,
-    /// `refusal` and `error` fail, and any other reason succeeds.
     fn from_stop_reason(stop_reason: &str, at: Timestamp) -> Self {
         match stop_reason {
             "cancelled" => Self::Interrupted(at),
@@ -714,10 +708,6 @@ pub(super) fn transcript_for_session(
     transcript_for_session_under(&super::KiroAdapter.config_home(login_env)?, session_id)
 }
 
-/// The reply that closed the latest turn: the last `Say` record, when no user
-/// prompt follows it. Kiro writes the turn's assistant records before it runs
-/// the `Stop` hook. The bounded tail keeps the hook's cost flat as the
-/// session grows.
 pub(super) fn last_reply(session_id: &str, login_env: &BTreeMap<String, String>) -> Option<String> {
     let path = transcript_for_session(session_id, login_env)?;
     last_reply_in(&read_transcript_tail(&path)?)
