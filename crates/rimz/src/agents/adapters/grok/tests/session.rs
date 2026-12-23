@@ -40,11 +40,14 @@ fn sidecars_and_wal_sqlite_context_window_parse_without_contending() {
 
     assert_eq!(read_model(&session_dir).as_deref(), Some("grok-4.7"));
     assert_eq!(read_effort_state(&session_dir), Some(None));
-    assert_eq!(read_effort(&session_dir), None);
+    assert_eq!(read_effort_state(&session_dir).flatten(), None);
     assert_eq!(read_fork_parent(&session_dir).as_deref(), Some("parent-1"));
 
     fs::write(session_dir.join("grok-session-effort"), "grok-4.6\nhigh\n").unwrap();
-    assert_eq!(read_effort(&session_dir).as_deref(), Some("high"));
+    assert_eq!(
+        read_effort_state(&session_dir).flatten().as_deref(),
+        Some("high")
+    );
 
     // Keep WAL writer connection open so tables sit in the uncheckpointed WAL.
     let _writer = write_wal_turn_model_db(

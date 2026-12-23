@@ -298,7 +298,6 @@ const KNOWN_EVENTS: &[&str] = &[
     "PermissionDenied",
 ];
 
-#[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct GrokAdapter;
 
 impl crate::agents::capabilities::CoreCapability for GrokAdapter {
@@ -634,7 +633,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 AgentTurnError::classified(
                     Timestamp::now(),
                     label,
-                    turn_error_verdict(&canonical, parsed.error.as_deref()),
+                    turn_error_verdict(parsed.error.as_deref()),
                 )
             }),
         );
@@ -654,16 +653,12 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         });
         let raw_permission_mode = (!is_child)
             .then(|| {
-                parsed
-                    .permission_mode
-                    .as_deref()
-                    .and_then(non_empty_trimmed)
-                    .or_else(|| {
-                        payload
-                            .get("permission_mode")
-                            .and_then(Value::as_str)
-                            .and_then(non_empty_trimmed)
-                    })
+                parsed.permission_mode.clone().or_else(|| {
+                    payload
+                        .get("permission_mode")
+                        .and_then(Value::as_str)
+                        .and_then(non_empty_trimmed)
+                })
             })
             .flatten();
         let permission_mode_observed = raw_permission_mode.is_some();
@@ -770,7 +765,10 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 .as_deref()
                 .and_then(session::read_model)
                 .or_else(|| parsed.model_id.clone());
-            observation.launch.effort = session_dir.as_deref().and_then(session::read_effort);
+            observation.launch.effort = session_dir
+                .as_deref()
+                .and_then(session::read_effort_state)
+                .flatten();
             observation.description = meta.as_ref().and_then(session::SessionMeta::title);
         }
         let root_turn_end = matches!(canonical.as_str(), "Stop" | "StopFailure" | "StopCancelled")
@@ -803,10 +801,10 @@ impl crate::agents::capabilities::InstallationCapability for GrokAdapter {
     fn folder_trust(
         &self,
         cwd: &Path,
-        repo_root: Option<&Path>,
+        _repo_root: Option<&Path>,
         login_env: &BTreeMap<String, String>,
     ) -> Option<crate::agents::FolderTrust> {
-        Some(folder_trust::folder_trust(cwd, repo_root, login_env))
+        Some(folder_trust::folder_trust(cwd, login_env))
     }
 
     fn folder_trust_covers_children(&self) -> bool {
@@ -1021,14 +1019,13 @@ fn notification_ask(payload: &payloads::HookPayload) -> Option<AskKind> {
     }
 }
 
-fn turn_error_verdict(event_name: &str, error: Option<&str>) -> Option<TurnErrorClass> {
-    match (event_name, error) {
-        ("StopFailure", Some("rate_limit")) => Some(TurnErrorClass::PausedRateLimit),
-        ("StopFailure", Some("server_error")) => Some(TurnErrorClass::PausedOverloaded),
-        (
-            "StopFailure",
-            Some("authentication_failed" | "invalid_request" | "max_output_tokens"),
-        ) => Some(TurnErrorClass::Failed),
+fn turn_error_verdict(error: Option<&str>) -> Option<TurnErrorClass> {
+    match error {
+        Some("rate_limit") => Some(TurnErrorClass::PausedRateLimit),
+        Some("server_error") => Some(TurnErrorClass::PausedOverloaded),
+        Some("authentication_failed" | "invalid_request" | "max_output_tokens") => {
+            Some(TurnErrorClass::Failed)
+        }
         _ => None,
     }
 }

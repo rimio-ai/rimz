@@ -9,42 +9,42 @@ use serde_json::Value;
 
 use crate::agents::hook_types::BackgroundTask;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct HookPayload {
-    pub session_id: Option<String>,
-    pub cwd: Option<String>,
-    pub workspace_root: Option<String>,
+    pub(super) session_id: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) workspace_root: Option<String>,
     /// RFC 3339 dispatch timestamp on the hook wire.
-    pub timestamp: Option<String>,
-    pub transcript_path: Option<String>,
-    pub prompt_id: Option<String>,
-    #[serde(deserialize_with = "deserialize_optional_string")]
-    pub permission_mode: Option<String>,
-    pub source: Option<String>,
-    pub model_id: Option<String>,
-    pub agent_type: Option<String>,
-    pub prompt: Option<String>,
-    pub tool_name: Option<String>,
-    pub tool_use_id: Option<String>,
-    pub notification_type: Option<String>,
-    pub message: Option<String>,
-    pub title: Option<String>,
-    pub error: Option<String>,
-    pub error_details: Option<String>,
-    pub reason: Option<String>,
-    pub cancelled_by: Option<String>,
-    pub last_assistant_message: Option<String>,
-    pub subagent_id: Option<String>,
-    pub subagent_type: Option<String>,
-    pub description: Option<String>,
+    pub(super) timestamp: Option<String>,
+    pub(super) transcript_path: Option<String>,
+    pub(super) prompt_id: Option<String>,
+    #[serde(deserialize_with = "crate::agents::transcript_fs::deserialize_optional_string_lossy")]
+    pub(super) permission_mode: Option<String>,
+    pub(super) source: Option<String>,
+    pub(super) model_id: Option<String>,
+    pub(super) agent_type: Option<String>,
+    pub(super) prompt: Option<String>,
+    pub(super) tool_name: Option<String>,
+    pub(super) tool_use_id: Option<String>,
+    pub(super) notification_type: Option<String>,
+    pub(super) message: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) error_details: Option<String>,
+    pub(super) reason: Option<String>,
+    pub(super) cancelled_by: Option<String>,
+    pub(super) last_assistant_message: Option<String>,
+    pub(super) subagent_id: Option<String>,
+    pub(super) subagent_type: Option<String>,
+    pub(super) description: Option<String>,
     /// In-flight background tasks on a `Stop` payload (`None` when absent,
     /// distinct from `Some([])` when Grok reports an empty list).
     #[serde(deserialize_with = "deserialize_background_tasks")]
-    pub background_tasks: Option<Vec<BackgroundTask>>,
+    pub(super) background_tasks: Option<Vec<BackgroundTask>>,
     /// Scheduled session crons on a `Stop` payload (doc-derived shape).
     #[serde(deserialize_with = "deserialize_session_crons")]
-    pub session_crons: Option<Vec<Value>>,
+    pub(super) session_crons: Option<Vec<Value>>,
 }
 
 pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissionMode> {
@@ -68,7 +68,7 @@ pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndRe
 }
 
 impl HookPayload {
-    pub(super) fn live_mode(&self) -> Option<crate::agents::LivePermissionMode> {
+    fn live_mode(&self) -> Option<crate::agents::LivePermissionMode> {
         decode_live_mode(self.permission_mode.as_deref()?)
     }
 
@@ -99,14 +99,6 @@ fn str_field(value: &Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
-}
-
-fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(value.as_str().map(ToOwned::to_owned))
 }
 
 fn deserialize_background_tasks<'de, D>(

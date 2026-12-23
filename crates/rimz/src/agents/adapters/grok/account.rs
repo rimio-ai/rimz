@@ -282,27 +282,17 @@ pub(super) fn select_session(
 /// Metadata-only stamp over the auth store path and env-level auth flags.
 /// Reads no file contents and hashes no raw secret values.
 pub(super) fn inputs_stamp(login_env: &BTreeMap<String, String>) -> Option<u64> {
-    Some(inputs_stamp_from(
-        super::paths::auth_path(login_env).as_deref(),
-        env_var_present(login_env, "XAI_API_KEY"),
-        env_var_present(login_env, "GROK_CODE_XAI_API_KEY"),
-        api_key_auth_disabled(
-            login_env
-                .get("GROK_DISABLE_API_KEY_AUTH")
-                .map(String::as_str),
-        ),
-    ))
-}
-
-fn inputs_stamp_from(
-    auth: Option<&Path>,
-    xai_api_key_present: bool,
-    grok_code_api_key_present: bool,
-    disable_api_keys: bool,
-) -> u64 {
+    let auth = super::paths::auth_path(login_env);
+    let xai_api_key_present = env_var_present(login_env, "XAI_API_KEY");
+    let grok_code_api_key_present = env_var_present(login_env, "GROK_CODE_XAI_API_KEY");
+    let disable_api_keys = api_key_auth_disabled(
+        login_env
+            .get("GROK_DISABLE_API_KEY_AUTH")
+            .map(String::as_str),
+    );
     let mut hasher = Sha256::new();
     hasher.update(INPUTS_STAMP_DOMAIN);
-    match auth {
+    match auth.as_deref() {
         Some(path) => {
             hasher.update([1]);
             let bytes = path.as_os_str().as_encoded_bytes();
@@ -332,7 +322,7 @@ fn inputs_stamp_from(
     let digest = hasher.finalize();
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&digest[..8]);
-    u64::from_le_bytes(bytes)
+    Some(u64::from_le_bytes(bytes))
 }
 
 fn probe_at(

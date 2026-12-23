@@ -105,7 +105,7 @@ fn strip_leading_timestamp(raw: &str) -> (Option<Timestamp>, &str) {
 /// Parse a user-message `<timestamp>` tag: RFC 3339 / ISO-8601 first, then
 /// Grok 2.0.6's `Intl.DateTimeFormat` local form such as
 /// `Tuesday, Dec 1, 2026, 9:10 AM (UTC-6)` or `Wednesday, Dec 2, 2026, 12:00 AM (UTC)`.
-pub(super) fn parse_user_timestamp(raw: &str) -> Option<Timestamp> {
+fn parse_user_timestamp(raw: &str) -> Option<Timestamp> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

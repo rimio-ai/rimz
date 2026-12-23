@@ -27,15 +27,15 @@ use super::paths;
 
 const MAX_DISCOVERED_SESSIONS: usize = 512;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct SessionMeta {
-    pub session_id: Option<String>,
-    pub created_at_ms: Option<i64>,
-    pub updated_at_ms: Option<i64>,
-    pub title: Option<String>,
-    pub is_archived: bool,
-    pub workspace_paths: Vec<PathBuf>,
+    session_id: Option<String>,
+    created_at_ms: Option<i64>,
+    updated_at_ms: Option<i64>,
+    title: Option<String>,
+    is_archived: bool,
+    workspace_paths: Vec<PathBuf>,
 }
 
 impl SessionMeta {
@@ -87,10 +87,6 @@ pub(super) fn read_effort_state(session_dir: &Path) -> Option<Option<String>> {
     let text = fs::read_to_string(session_dir.join("grok-session-effort")).ok()?;
     let effort = text.lines().nth(1).and_then(non_empty_trimmed);
     Some(effort)
-}
-
-pub(super) fn read_effort(session_dir: &Path) -> Option<String> {
-    read_effort_state(session_dir).flatten()
 }
 
 /// Read the plain-text parent session id from `grok-fork`.
@@ -182,7 +178,7 @@ fn parse_turn_model_context_window(raw: &str) -> Option<u64> {
         .and_then(|value| parse_window_value(&value))
 }
 
-pub(super) fn parse_window_value(raw: &str) -> Option<u64> {
+fn parse_window_value(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -256,13 +252,13 @@ pub(super) fn combined_stat(
 
 // ── FullScan local session discovery ─────────────────────────────────────────
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DiscoveryKey {
     home: PathBuf,
     workspaces: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SessionCandidate {
     session_id: String,
     session_dir: PathBuf,
@@ -272,7 +268,7 @@ struct SessionCandidate {
 }
 
 impl SessionCandidate {
-    fn dependencies(&self) -> Vec<PathBuf> {
+    fn dependencies(&self) -> StampedPaths {
         let mut deps = vec![
             self.session_dir.clone(),
             self.session_dir.join("meta.json"),
@@ -289,7 +285,7 @@ impl SessionCandidate {
                 );
             }
         }
-        deps
+        StampedPaths::exact(deps)
     }
 }
 
@@ -418,7 +414,7 @@ impl GrokDiscoverySnapshot {
                     projects_dir: projects_dir.clone(),
                     workspaces: key.workspaces.clone(),
                 };
-                let deps = candidate_dependencies(&candidate);
+                let deps = candidate.dependencies();
                 let parsed = candidates.refresh(candidate.clone(), deps, true, |_| {
                     parse_candidate(&candidate)
                 });
@@ -455,7 +451,7 @@ impl GrokDiscoverySnapshot {
         let mut observations = Vec::new();
         let mut invalidated = false;
         for candidate in catalog {
-            let deps = candidate_dependencies(&candidate);
+            let deps = candidate.dependencies();
             let result = self
                 .candidates
                 .refresh(candidate.clone(), deps, forced, |_| {
@@ -476,10 +472,6 @@ impl GrokDiscoverySnapshot {
         }
         (observations, invalidated)
     }
-}
-
-fn candidate_dependencies(candidate: &SessionCandidate) -> StampedPaths {
-    StampedPaths::exact(candidate.dependencies())
 }
 
 fn parse_candidate(candidate: &SessionCandidate) -> ParsedCandidate {

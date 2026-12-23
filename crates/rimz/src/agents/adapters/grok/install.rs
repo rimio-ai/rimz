@@ -66,8 +66,20 @@ fn resolve_paths(env: &BTreeMap<String, String>) -> Result<Paths> {
     let hooks = super::paths::hooks_path(env)?;
     let config = super::paths::config_path(env)?;
     let rimz_home = crate::disk::paths::rimz_home();
-    let state = super::paths::statusline_record_path(&config, env, &rimz_home)?;
-    let mcp_state = super::paths::mcp_record_path(&config, env, &rimz_home)?;
+    let state = super::paths::config_record_path(
+        &config,
+        env,
+        &rimz_home,
+        "grok-statusline.toml",
+        "rimz-statusline.toml",
+    )?;
+    let mcp_state = super::paths::config_record_path(
+        &config,
+        env,
+        &rimz_home,
+        "grok-mcp-server.toml",
+        "rimz-mcp-server.toml",
+    )?;
     Ok(Paths {
         hooks,
         config,
@@ -310,12 +322,8 @@ fn refuse_install(env: &BTreeMap<String, String>) -> Result<()> {
 
 fn version_blocker(login_env: &BTreeMap<String, String>) -> Option<String> {
     let binary = super::paths::locate_binary(login_env)?;
-    version_blocker_at(&binary)
-}
-
-fn version_blocker_at(path: &Path) -> Option<String> {
     let agent = crate::agents::find_definition("grok")?;
-    crate::agents::version::check_launch_version_floor(agent, path)
+    crate::agents::version::check_launch_version_floor(agent, &binary)
         .err()
         .map(|error| error.to_string())
 }
