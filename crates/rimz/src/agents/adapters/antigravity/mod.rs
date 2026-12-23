@@ -300,7 +300,10 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         program: Some("agy"),
         fixed_args: &[],
         prompt: super::PromptStyle::Flag("--prompt-interactive"),
-        resume: None,
+        resume: Some(super::SessionCommand {
+            before_id: &["agy", "--conversation"],
+            after_id: &[],
+        }),
         fork: None,
         permission: super::LaunchPermissionArgs {
             ask: &ASK_SETTINGS,
@@ -804,10 +807,6 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
 
     fn probe_version(&self) -> Option<String> {
         None
-    }
-
-    fn supports_resume(&self) -> bool {
-        true
     }
 
     fn resumes_session(&self, session_id: &str) -> bool {
