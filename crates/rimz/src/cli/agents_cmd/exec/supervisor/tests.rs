@@ -2221,6 +2221,22 @@ fn only_a_retried_automatic_wake_is_a_recovery() {
             "automatic {automatic}, refusals {refusals:?}"
         );
     }
-    let recovery = WakeRecovery::of(&request(true, Some(2))).expect("a retried automatic wake");
-    assert_eq!((recovery.refusals, recovery.label.as_str()), (2, "@claude"));
+    let resumed = request(true, Some(2));
+    let mut fresh = resumed.clone();
+    fresh.action = rimz::harness::launch::ExecAction::Launch {
+        prompt: None,
+        extra_args: Vec::new(),
+    };
+    fresh.hibernate_wake.as_mut().unwrap().session = Some("sess-1".into());
+    for request in [resumed, fresh] {
+        let recovery = WakeRecovery::of(&request).expect("a retried automatic wake");
+        assert_eq!(
+            (
+                recovery.refusals,
+                recovery.label.as_str(),
+                recovery.agent_id.as_str()
+            ),
+            (2, "@claude", "sess-1")
+        );
+    }
 }

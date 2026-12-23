@@ -58,7 +58,7 @@ Nothing schedules a retry. Whoever wants the agent asks again: the sidebar host 
 
 The refusal is display only. The card, the rest screen, `rimz agents show`, and the message receipt give the reason and the next time from `wake_error` and `wake_retry`. The agent's status does not change, since that would also move its card, notify, and settle waits.
 
-An automatic wake that works after a refusal is an assist (`crates/rimz/src/harness/assist_log.rs::Assist::WakeRecovery`), written once `wake_proved` holds: a provider that reports its start on a resume must have done so, and any other must have stayed up.
+An automatic wake that works after a refusal is an assist (`crates/rimz/src/harness/assist_log.rs::Assist::WakeRecovery`), written once `wake_proved` holds: a provider that reports its start on a resume must have done so, and any other must have stayed up. A wake into a fresh session counts under the session that slept.
 
 ## Restart in place
 
