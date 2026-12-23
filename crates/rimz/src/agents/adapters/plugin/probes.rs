@@ -280,11 +280,12 @@ impl<'a> Probe<'a> {
                 detail: "probe command is empty".into(),
             });
         };
-        let executable = resolve_executable(self.plugin_dir, executable_arg);
+        let plugin_dir = resolve_dir(self.plugin_dir);
+        let executable = resolve_executable(&plugin_dir, executable_arg);
         let mut command = crate::child_process::command(&executable);
         command
             .args(&self.argv[1..])
-            .current_dir(self.plugin_dir)
+            .current_dir(&plugin_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -370,10 +371,14 @@ fn first_non_empty_line(output: Vec<u8>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+pub(super) fn resolve_dir(path: &Path) -> PathBuf {
+    crate::utils::env::absolute_path(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 pub(super) fn resolve_executable(plugin_dir: &Path, executable: &str) -> PathBuf {
     let path = Path::new(executable);
     if path.components().count() > 1 {
-        plugin_dir.join(path)
+        resolve_dir(&plugin_dir.join(path))
     } else {
         path.to_path_buf()
     }
@@ -581,5 +586,33 @@ mod tests {
             serde_json::to_value(window).unwrap()["amount"],
             serde_json::json!({"used": 42, "limit": 100})
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn relative_plugin_dir_runs_bundle_probe_without_double_resolving() {
+        let dir = TempDir::new().unwrap();
+        let probes_dir = dir.path().join("probes");
+        fs::create_dir(&probes_dir).unwrap();
+        let version_probe = probes_dir.join("version");
+        fs::write(&version_probe, "#!/bin/sh\nprintf '1.2.3\\n'\n").unwrap();
+        fs::set_permissions(&version_probe, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cwd = std::env::current_dir().unwrap();
+        let up_depth = cwd
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .count();
+        let mut rel_dir = PathBuf::new();
+        for _ in 0..up_depth {
+            rel_dir.push("..");
+        }
+        rel_dir.push(dir.path().strip_prefix("/").unwrap());
+        assert!(!rel_dir.is_absolute());
+
+        let argv = vec!["./probes/version".to_owned()];
+        let probe = Probe::new("testbot", &rel_dir, &argv);
+        assert_eq!(probe.version().as_deref(), Some("1.2.3"));
+        assert!(resolve_executable(&rel_dir, "./probes/version").is_absolute());
     }
 }
