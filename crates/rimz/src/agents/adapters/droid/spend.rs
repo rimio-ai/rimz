@@ -72,7 +72,15 @@ fn price_exact_model(
     if split == TokenSplit::default() {
         return None;
     }
-    Some((split, price.cost_of(split)))
+    Some((
+        split,
+        price.session_cost(
+            split.input,
+            split.output,
+            split.cache_write,
+            split.cache_read,
+        ),
+    ))
 }
 
 pub(super) fn live_cost(
@@ -133,6 +141,57 @@ mod tests {
         );
         assert!((entry.cost_usd - 0.244).abs() < 1e-12);
         assert_eq!(entry.thread_id.as_deref(), Some("sess-1"));
+    }
+
+    #[test]
+    fn cumulative_session_totals_price_at_base_rates_above_long_context_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess-long.settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "model":"tiered-model",
+              "tokenUsage":{
+                "inputTokens":300000,
+                "outputTokens":10000,
+                "cacheCreationTokens":20000,
+                "cacheReadTokens":50000,
+                "thinkingTokens":5000
+              }
+            }"#,
+        )
+        .unwrap();
+        let prices = PriceBook::from_litellm_json(
+            r#"{
+              "tiered-model":{
+                "input_cost_per_token":0.000001,
+                "input_cost_per_token_above_200k_tokens":0.000002,
+                "output_cost_per_token":0.00001,
+                "output_cost_per_token_above_200k_tokens":0.00002,
+                "cache_creation_input_token_cost":0.00000125,
+                "cache_creation_input_token_cost_above_200k_tokens":0.0000025,
+                "cache_read_input_token_cost":0.0000001,
+                "cache_read_input_token_cost_above_200k_tokens":0.0000002
+              }
+            }"#,
+        );
+
+        let expected = 300_000.0 * 1e-6 + 15_000.0 * 1e-5 + 20_000.0 * 1.25e-6 + 50_000.0 * 1e-7;
+        let parsed = parse(&path, &prices);
+        assert!((parsed.entries[0].cost_usd - expected).abs() < 1e-12);
+
+        let usage = AgentSessionUsage {
+            input_tokens: Some(300_000),
+            output_tokens: Some(10_000),
+            cache_creation_input_tokens: Some(20_000),
+            cache_read_input_tokens: Some(50_000),
+            thinking_tokens: Some(5_000),
+        };
+        let live = live_cost(Some("tiered-model"), Some(&usage), &prices)
+            .unwrap()
+            .total_cost_usd
+            .unwrap();
+        assert!((live - expected).abs() < 1e-12);
     }
 
     #[test]
