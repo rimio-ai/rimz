@@ -140,6 +140,15 @@ impl Envelope {
         event_name: &str,
         payload: &serde_json::Value,
     ) -> Result<Self, EnvelopeParseError> {
+        let payload_event = match payload.get("hook_event_name") {
+            Some(serde_json::Value::String(name)) => Some(name.as_str()),
+            Some(_) => {
+                return Err(EnvelopeParseError::InvalidJson(
+                    "invalid type: expected a string for `hook_event_name`".into(),
+                ));
+            }
+            None => None,
+        };
         let envelope: Self = Self::deserialize(payload)
             .map_err(|error| EnvelopeParseError::InvalidJson(error.to_string()))?;
         if envelope.protocol != PROTOCOL_VERSION {
@@ -147,10 +156,11 @@ impl Envelope {
                 found: envelope.protocol,
             });
         }
-        let payload_event = payload
-            .get("hook_event_name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_else(|| envelope.event.name());
+        let Some(payload_event) = payload_event else {
+            return Err(EnvelopeParseError::InvalidJson(
+                "missing field `hook_event_name`".into(),
+            ));
+        };
         if payload_event != event_name {
             return Err(EnvelopeParseError::EventNameMismatch {
                 expected: event_name.to_owned(),
@@ -170,23 +180,6 @@ impl Envelope {
 }
 
 impl CanonicalEvent {
-    const fn name(&self) -> &'static str {
-        match self {
-            Self::SessionStart => "session_start",
-            Self::TurnStart { .. } => "turn_start",
-            Self::TurnEnd { .. } => "turn_end",
-            Self::ToolUse { .. } => "tool_use",
-            Self::AwaitingInput { .. } => "awaiting_input",
-            Self::CompactionStart => "compaction_start",
-            Self::CompactionEnd { .. } => "compaction_end",
-            Self::SubagentStart => "subagent_start",
-            Self::SubagentEnd { .. } => "subagent_end",
-            Self::SessionEnd => "session_end",
-            Self::Context => "context",
-            Self::Unknown => "unknown",
-        }
-    }
-
     pub(super) fn normalize(&self, tools: &ToolClassification) -> NormalizedCanonicalEvent {
         match self {
             Self::SessionStart => NormalizedCanonicalEvent::lifecycle(LifecycleSignal::Registered),
@@ -386,6 +379,17 @@ mod tests {
                 found: "turn_end".into(),
             }
         );
+        for (event_name, index) in [("session_start", 0), ("session_end", 9)] {
+            let err = Envelope::parse_diagnostic(
+                event_name,
+                &json!({ "protocol": 1, "hook_event_name": index }),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, EnvelopeParseError::InvalidJson(_)),
+                "numeric hook_event_name {index} for {event_name} must fail: {err:?}"
+            );
+        }
     }
 
     #[test]
