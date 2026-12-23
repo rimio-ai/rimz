@@ -1061,7 +1061,6 @@ fn roles_join_native_sessions_after_dedup_and_conserve_every_window() {
         |t| &t.month,
         |t| &t.year,
     ];
-    // The remainder is the ownerless subagent's $7, plus the unrecorded $5 a year back.
     for (window, (expected_sessions, expected_remainder)) in
         windows
             .into_iter()
@@ -1080,7 +1079,8 @@ fn roles_join_native_sessions_after_dedup_and_conserve_every_window() {
         assert!(sum.usd <= window(&result.spending.total).usd);
         assert_eq!(
             window(&result.spending.total).usd - sum.usd,
-            expected_remainder
+            expected_remainder,
+            "remainder must equal ownerless subagent ($7), plus unrecorded year-old spend ($5) in the year window"
         );
         let subagents_usd: f64 = result
             .roles

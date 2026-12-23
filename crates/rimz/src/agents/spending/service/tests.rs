@@ -346,9 +346,7 @@ fn walk_panic_replies_internal_and_resets_walker() {
     let fulfil = |walker: &mut SpendingWalker| {
         assert!(!busy.swap(true, Ordering::AcqRel));
         let (client, server) = UnixStream::pair().unwrap();
-        // The walker never reads the request, so its end stays open until the client has written
-        // it: a client that starts after the reply would otherwise write to a closed peer.
-        let _open = server.try_clone().unwrap();
+        let _keep_peer_open_until_client_writes = server.try_clone().unwrap();
         std::thread::scope(|scope| {
             let client = scope.spawn(|| transact(client, &request));
             fulfil_request(
@@ -407,12 +405,12 @@ fn sequential_requests_reuse_service_and_walker_threads() {
     )
     .unwrap();
     assert!((first.workspace.tally.year.usd - 2.5).abs() < 1e-9);
-    // A scoped parse worker can outlive its scope by a moment, so let the first walk's threads
-    // settle.
-    let settled = std::time::Instant::now() + Duration::from_secs(30);
+    let parse_worker_exit_deadline = std::time::Instant::now() + Duration::from_secs(30);
     let after_first = loop {
         let threads = threads();
-        if threads.len() == before.len() + 2 || std::time::Instant::now() >= settled {
+        if threads.len() == before.len() + 2
+            || std::time::Instant::now() >= parse_worker_exit_deadline
+        {
             break threads;
         }
         std::thread::yield_now();
@@ -435,9 +433,7 @@ fn sequential_requests_reuse_service_and_walker_threads() {
     for _ in 0..4 {
         std::fs::remove_file(runtime.shared_provider_spending_path()).unwrap();
         assert!(super::super::engine::fresh_publication(&runtime, &service_request).is_none());
-        // The reply reaches the client before the walker releases its claim, so only these later
-        // requests wait out Busy.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let claim_release_deadline = std::time::Instant::now() + Duration::from_secs(30);
         let caches = loop {
             match request(
                 &runtime,
@@ -447,7 +443,9 @@ fn sequential_requests_reuse_service_and_walker_threads() {
                 Err(SpendingServiceClientError::Service(SpendingServiceFailure {
                     code: SpendingServiceErrorCode::Busy,
                     ..
-                })) if std::time::Instant::now() < deadline => std::thread::yield_now(),
+                })) if std::time::Instant::now() < claim_release_deadline => {
+                    std::thread::yield_now()
+                }
                 reply => break reply.unwrap(),
             }
         };
