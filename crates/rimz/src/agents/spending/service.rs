@@ -131,7 +131,6 @@ impl SpendingServiceRequest {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn workspace(
         workspace_id: WorkspaceId,
         project_root: Option<PathBuf>,
@@ -141,17 +140,12 @@ impl SpendingServiceRequest {
         headline: HeadlineSpec,
     ) -> Self {
         Self {
-            protocol_version: SPENDING_SERVICE_PROTOCOL_VERSION,
-            cache_version: SPENDING_CACHE_VERSION,
-            provider_version: PROVIDER_SPENDING_VERSION,
-            workspace_version: WORKSPACE_SPENDING_VERSION,
-            namespace: None,
             workspace_id: Some(workspace_id),
             project_root,
             worktree_roots,
             worktree_home,
             origin_overrides,
-            headline,
+            ..Self::global(headline)
         }
     }
 
@@ -351,7 +345,6 @@ pub fn request(
     request: SpendingServiceRequest,
     startup: SpendingServiceStartup,
 ) -> Result<SpendingCaches> {
-    request.validate_versions()?;
     let mut request = request.normalize_inputs()?;
     let own_workspace = request
         .workspace_id
@@ -362,37 +355,21 @@ pub fn request(
     }
     let namespace = SpendingServiceNamespace::for_runtime(runtime);
     request.namespace = Some(namespace.clone());
-    let mut last_error = None;
-    let attempts = if startup == SpendingServiceStartup::HostEligible {
-        2
-    } else {
-        1
-    };
-    for attempt in 0..attempts {
-        match connect_or_start(runtime, &namespace, startup)
+    let send = |attempt: usize| {
+        connect_or_start(runtime, &namespace, startup)
             .and_then(|stream| transact(stream, &request))
-        {
-            Ok(caches) => return Ok(caches),
-            Err(error) => {
+            .inspect_err(|error| {
                 tracing::debug!(attempt, error = %error, "spending service request failed");
-                let retryable = request_error_is_retryable(&error);
-                if startup == SpendingServiceStartup::OneShot {
-                    return if retryable {
-                        direct_fallback(runtime, &request)
-                    } else {
-                        Err(error)
-                    };
-                }
-                if !retryable {
-                    return Err(error);
-                }
-                last_error = Some(error);
-            }
-        }
+            })
+    };
+    match send(0) {
+        Ok(caches) => Ok(caches),
+        Err(error) if !request_error_is_retryable(&error) => Err(error),
+        Err(_) => match startup {
+            SpendingServiceStartup::OneShot => direct_fallback(runtime, &request),
+            SpendingServiceStartup::HostEligible => send(1),
+        },
     }
-    Err(last_error.unwrap_or_else(|| {
-        SpendingServiceClientError::Protocol("spending service retry produced no result".to_owned())
-    }))
 }
 
 fn direct_fallback(
@@ -496,25 +473,28 @@ fn connect_or_start(
             }
             let listener = UnixListener::bind(&socket)?;
             std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+            let server_socket = socket.clone();
             let server_runtime = runtime.clone();
             let server_namespace = namespace.clone();
             std::thread::Builder::new()
                 .name("rimz-spending-service".to_owned())
-                .spawn(move || serve(listener, owner, server_runtime, server_namespace))?;
+                .spawn(move || {
+                    serve(
+                        listener,
+                        owner,
+                        server_socket,
+                        server_runtime,
+                        server_namespace,
+                    )
+                })?;
             tracing::debug!(socket = %socket.display(), "elected spending service owner");
         }
         crate::disk::single_flight::Coordination::ContentionTimeout => {}
-        crate::disk::single_flight::Coordination::Unavailable => {
+        crate::disk::single_flight::Coordination::Unavailable
+        | crate::disk::single_flight::Coordination::Shared(()) => {
             return Err(SpendingServiceFailure::new(
                 SpendingServiceErrorCode::Unavailable,
                 "spending service owner lock unavailable",
-            )
-            .into());
-        }
-        crate::disk::single_flight::Coordination::Shared(()) => {
-            return Err(SpendingServiceFailure::new(
-                SpendingServiceErrorCode::Internal,
-                "spending service election returned an unexpected shared value",
             )
             .into());
         }
@@ -536,16 +516,10 @@ fn connect_or_start(
 fn serve(
     listener: UnixListener,
     _owner: crate::disk::single_flight::ProducerGuard,
+    socket: PathBuf,
     runtime: RuntimePaths,
     namespace: SpendingServiceNamespace,
 ) {
-    let socket = runtime.shared_spending_service_socket_path(
-        SPENDING_SERVICE_PROTOCOL_VERSION,
-        SPENDING_CACHE_VERSION,
-        PROVIDER_SPENDING_VERSION,
-        WORKSPACE_SPENDING_VERSION,
-        namespace.as_str(),
-    );
     let _socket_guard = crate::sock::SocketGuard::new(socket);
     let busy = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -596,132 +570,110 @@ struct AdmittedRequest {
     _claim: WalkerClaim,
 }
 
+fn read_admitted_request(
+    stream: UnixStream,
+    owner_runtime: &RuntimePaths,
+    owner_namespace: &SpendingServiceNamespace,
+) -> std::result::Result<(RuntimePaths, SpendingServiceRequest), SpendingServiceFailure> {
+    let request = read_json_line::<SpendingServiceRequest>(&mut BufReader::new(stream))
+        .map_err(|error| {
+            SpendingServiceFailure::new(SpendingServiceErrorCode::InvalidRequest, error.to_string())
+        })?
+        .validate(owner_namespace)?;
+    let runtime = match request.workspace_id.clone() {
+        Some(workspace_id) => {
+            owner_runtime
+                .for_sibling_workspace(workspace_id)
+                .map_err(|error| {
+                    SpendingServiceFailure::new(
+                        SpendingServiceErrorCode::Internal,
+                        error.to_string(),
+                    )
+                })?
+        }
+        None => owner_runtime.clone(),
+    };
+    Ok((runtime, request))
+}
+
 fn admit_connection(
     stream: UnixStream,
     owner_runtime: &RuntimePaths,
     owner_namespace: &SpendingServiceNamespace,
     sender: &SyncSender<AdmittedRequest>,
     busy: &Arc<AtomicBool>,
-) -> Result<()> {
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(CONNECTION_READ_TIMEOUT))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     let mut writer = stream.try_clone()?;
-    let request = match read_json_line::<SpendingServiceRequest>(&mut BufReader::new(stream)) {
-        Ok(request) => match request.validate(owner_namespace) {
-            Ok(request) => request,
-            Err(error) => {
-                write_json_line(&mut writer, &SpendingServiceFrame::Error(error))?;
-                return Ok(());
+    let frame = match read_admitted_request(stream, owner_runtime, owner_namespace) {
+        Err(error) => SpendingServiceFrame::Error(error),
+        Ok((runtime, request)) => {
+            if let Some(caches) = super::engine::fresh_publication(&runtime, &request) {
+                SpendingServiceFrame::Complete(Box::new(caches))
+            } else if busy
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                SpendingServiceFrame::Error(SpendingServiceFailure::new(
+                    SpendingServiceErrorCode::Busy,
+                    "spending service refresh already in progress",
+                ))
+            } else {
+                let admitted = AdmittedRequest {
+                    stream: writer,
+                    runtime,
+                    request,
+                    _claim: WalkerClaim(Arc::clone(busy)),
+                };
+                // One claimed job fits in the single slot, independent of receiver readiness.
+                let Err(error) = sender.send(admitted) else {
+                    return Ok(());
+                };
+                writer = error.0.stream;
+                SpendingServiceFrame::Error(SpendingServiceFailure::new(
+                    SpendingServiceErrorCode::Unavailable,
+                    "spending service walker unavailable",
+                ))
             }
-        },
-        Err(error) => {
-            let failure = SpendingServiceFailure::new(
-                SpendingServiceErrorCode::InvalidRequest,
-                error.to_string(),
-            );
-            write_json_line(&mut writer, &SpendingServiceFrame::Error(failure))?;
-            return Ok(());
         }
     };
-    let runtime = match request.workspace_id.clone() {
-        Some(workspace_id) => match owner_runtime.for_sibling_workspace(workspace_id) {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                write_json_line(
-                    &mut writer,
-                    &SpendingServiceFrame::Error(SpendingServiceFailure::new(
-                        SpendingServiceErrorCode::Internal,
-                        error.to_string(),
-                    )),
-                )?;
-                return Ok(());
-            }
-        },
-        None => owner_runtime.clone(),
-    };
-    if let Some(caches) = super::engine::fresh_publication(&runtime, &request) {
-        write_json_line(
-            &mut writer,
-            &SpendingServiceFrame::Complete(Box::new(caches)),
-        )?;
-        return Ok(());
-    }
-
-    if busy
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        write_json_line(
-            &mut writer,
-            &SpendingServiceFrame::Error(SpendingServiceFailure::new(
-                SpendingServiceErrorCode::Busy,
-                "spending service refresh already in progress",
-            )),
-        )?;
-        return Ok(());
-    }
-    let admitted = AdmittedRequest {
-        stream: writer,
-        runtime,
-        request,
-        _claim: WalkerClaim(Arc::clone(busy)),
-    };
-    // One claimed job fits in the single slot, independent of receiver readiness.
-    if let Err(error) = sender.send(admitted) {
-        let mut admitted = error.0;
-        write_json_line(
-            &mut admitted.stream,
-            &SpendingServiceFrame::Error(SpendingServiceFailure::new(
-                SpendingServiceErrorCode::Unavailable,
-                "spending service walker unavailable",
-            )),
-        )?;
-    }
-    Ok(())
+    write_json_line(&mut writer, &frame)
 }
 
-fn fulfil_request(admitted: AdmittedRequest, walker: &mut SpendingWalker) -> Result<()> {
+fn fulfil_request(admitted: AdmittedRequest, walker: &mut SpendingWalker) -> std::io::Result<()> {
     let AdmittedRequest {
         stream: mut writer,
         runtime,
         request,
         _claim,
     } = admitted;
-    if request.workspace_id.is_some()
+    let frame = if request.workspace_id.is_some()
         && let Err(error) = runtime.ensure_workspace_root()
     {
-        write_json_line(
-            &mut writer,
-            &SpendingServiceFrame::Error(SpendingServiceFailure::new(
-                SpendingServiceErrorCode::Unavailable,
-                error.to_string(),
-            )),
-        )?;
-        return Ok(());
-    }
-
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut ignore_progress = |_| {};
-        super::engine::serve_request(walker, &runtime, &request, &mut ignore_progress)
-    }));
-    match result {
-        Ok(caches) => {
-            tracing::debug!("spending service request complete");
-            write_json_line(
-                &mut writer,
-                &SpendingServiceFrame::Complete(Box::new(caches)),
-            )?;
+        SpendingServiceFrame::Error(SpendingServiceFailure::new(
+            SpendingServiceErrorCode::Unavailable,
+            error.to_string(),
+        ))
+    } else {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut ignore_progress = |_| {};
+            super::engine::serve_request(walker, &runtime, &request, &mut ignore_progress)
+        })) {
+            Ok(caches) => {
+                tracing::debug!("spending service request complete");
+                SpendingServiceFrame::Complete(Box::new(caches))
+            }
+            Err(_) => {
+                *walker = SpendingWalker::new();
+                SpendingServiceFrame::Error(SpendingServiceFailure::new(
+                    SpendingServiceErrorCode::Internal,
+                    "spending service refresh panicked",
+                ))
+            }
         }
-        Err(_) => {
-            *walker = SpendingWalker::new();
-            let failure = SpendingServiceFailure::new(
-                SpendingServiceErrorCode::Internal,
-                "spending service refresh panicked",
-            );
-            write_json_line(&mut writer, &SpendingServiceFrame::Error(failure))?;
-        }
-    }
-    Ok(())
+    };
+    write_json_line(&mut writer, &frame)
 }
 
 fn write_json_line(writer: impl Write, value: &impl Serialize) -> std::io::Result<()> {
