@@ -6,7 +6,6 @@
 //! no durable asks, error outcome, subagent identity, or account surface.
 
 mod config;
-mod install;
 mod payloads;
 mod process;
 mod spend;
@@ -20,7 +19,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use self::install::{MANAGED_SOURCE, droid_settings_path};
 use self::payloads::{
     DroidNotification, DroidNotificationType, parse_notification, parse_session_start,
 };
@@ -43,6 +41,9 @@ use super::{
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
+use crate::agents::agent_config_path_in;
+use crate::agents::managed_json_hooks::{ManagedJsonHookSpec, SyncEncoding};
+use crate::agents::managed_source::ManagedSource;
 use crate::ids::AgentSessionId;
 
 static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
@@ -189,6 +190,28 @@ const DROID_HOOKS: &[HookEventSpec] = &[
 ];
 const RIMZ_HOOK_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source droid";
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source droid";
+
+static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
+    agent: "droid",
+    catalog: DROID_HOOKS,
+    command: RIMZ_HOOK_COMMAND,
+    legacy_command_marker: RIMZ_HOOK_MARKER,
+    timeout: DROID_HOOK_TIMEOUT_SECS,
+    sync: SyncEncoding::None,
+    status_line: None,
+    retired_status_lines: &[],
+};
+
+static MANAGED_SOURCE: ManagedSource = ManagedSource::json(&SPEC, droid_settings_path);
+
+fn droid_settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    agent_config_path_in(
+        "droid",
+        "RIMZ_DROID_SETTINGS",
+        Path::new(".factory/settings.json"),
+        login_env,
+    )
+}
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct DroidAdapter;
