@@ -170,7 +170,7 @@ fn empty_dir_inside_linked_worktree_is_keyed_and_trusted_by_the_main_checkout() 
     )
     .unwrap();
     let agent_dir = root.join("room/calm-fox");
-    fs::create_dir_all(&agent_dir).unwrap();
+    fs::create_dir_all(agent_dir.join(".git")).unwrap();
     for kind in ["claude", "codex"] {
         assert_eq!(
             verdict_at(&root, &AgentKind::new_unchecked(kind), &env),

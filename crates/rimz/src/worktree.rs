@@ -2174,10 +2174,14 @@ pub(crate) fn read_marker_from_checkout_metadata(path: &Path) -> Result<Option<W
     Ok(value)
 }
 
-/// Resolves the checkout holding `cwd`, the nearest ancestor with a `.git` entry. `None` for a
-/// primary checkout, a directory outside git, or metadata that cannot be read. Never spawns git.
+/// Resolves the checkout holding `cwd`, the nearest ancestor with a `.git` file or a `.git`
+/// directory that holds `HEAD`. `None` for a primary checkout, a directory outside git, or
+/// metadata that cannot be read. Never spawns git.
 pub(crate) fn linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
-    let checkout = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    let checkout = cwd.ancestors().find(|dir| {
+        let dot_git = dir.join(".git");
+        dot_git.is_file() || dot_git.join("HEAD").exists()
+    })?;
     let git_dir = match git_admin_dir_from_checkout_metadata(checkout) {
         Ok(Some(path)) => path,
         Ok(None) => return None,
