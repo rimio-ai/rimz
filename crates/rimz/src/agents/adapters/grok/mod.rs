@@ -613,19 +613,19 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 .with_worktree(worktree_path.clone()),
         );
         decoded.set_turn_error(
-            match canonical.as_str() {
-                "StopFailure" => parsed.error_details.as_deref().or(parsed.error.as_deref()),
-                _ => None,
-            }
-            .map(|raw_label| {
-                let label = non_empty_trimmed(raw_label)
-                    .map(|label| label.chars().take(160).collect::<String>());
-                AgentTurnError::classified(
-                    Timestamp::now(),
-                    label,
-                    turn_error_verdict(parsed.error.as_deref()),
-                )
-            }),
+            (canonical == "StopFailure")
+                .then(|| {
+                    let label = parsed
+                        .error_details
+                        .as_deref()
+                        .and_then(non_empty_trimmed)
+                        .or_else(|| parsed.error.as_deref().and_then(non_empty_trimmed))
+                        .map(|label| label.chars().take(160).collect::<String>());
+                    let verdict = turn_error_verdict(parsed.error.as_deref().map(str::trim));
+                    (label.is_some() || verdict.is_some())
+                        .then(|| AgentTurnError::classified(Timestamp::now(), label, verdict))
+                })
+                .flatten(),
         );
         let root_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
         let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);

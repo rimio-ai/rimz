@@ -1036,6 +1036,45 @@ fn turn_end_reports_settle_the_turn_through_the_state_machine() {
 }
 
 #[test]
+fn stop_failure_blank_error_details_falls_back_to_error_and_trims_verdict() {
+    let adapter = GrokAdapter;
+
+    let rate_limit = hook_output(
+        &adapter,
+        "StopFailure",
+        &json!({"sessionId":"s1","error":"rate_limit","errorDetails":"   "}),
+    );
+    let err = rate_limit.turn_error().cloned().unwrap();
+    assert_eq!(err.label.as_deref(), Some("rate_limit"));
+    assert_eq!(err.class, TurnErrorClass::PausedRateLimit);
+
+    let overloaded = hook_output(
+        &adapter,
+        "StopFailure",
+        &json!({"sessionId":"s1","error":"Overloaded","errorDetails":""}),
+    );
+    let err = overloaded.turn_error().cloned().unwrap();
+    assert_eq!(err.label.as_deref(), Some("Overloaded"));
+    assert_eq!(err.class, TurnErrorClass::PausedOverloaded);
+
+    let padded = hook_output(
+        &adapter,
+        "StopFailure",
+        &json!({"sessionId":"s1","error":"  rate_limit  ","errorDetails":"   "}),
+    );
+    let err = padded.turn_error().cloned().unwrap();
+    assert_eq!(err.label.as_deref(), Some("rate_limit"));
+    assert_eq!(err.class, TurnErrorClass::PausedRateLimit);
+
+    let both_blank = hook_output(
+        &adapter,
+        "StopFailure",
+        &json!({"sessionId":"s1","error":"   ","errorDetails":"   "}),
+    );
+    assert!(both_blank.turn_error().is_none());
+}
+
+#[test]
 fn child_session_hooks_resolve_the_child_without_claiming_a_parent() {
     let adapter = GrokAdapter;
     let gate = hook_lifecycle(
