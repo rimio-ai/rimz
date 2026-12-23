@@ -623,6 +623,7 @@ impl ModelEffort {
     pub fn may_refuse(&self, level: &str) -> bool {
         self.unlisted_levels_pass_through
             && !self.levels.iter().any(|entry| entry == level)
+            && !(level == "max" && self.max_runs_as.is_some())
             && self
                 .accepted_levels
                 .is_none_or(|accepted| accepted.contains(&level))
