@@ -989,6 +989,24 @@ fn same_home_through_symlink_refuses_without_changes() {
 }
 
 #[test]
+fn absent_homes_are_compared_through_their_existing_parents() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let alias = temp.path().join("alias");
+    symlink(&real, &alias).unwrap();
+    let native = real.join("native");
+    let same = [&native, &alias.join("native")].map(|named| {
+        matches!(
+            check_distinct_homes(named, &native),
+            Err(ShareErr::SameHome { .. })
+        )
+    });
+    assert_eq!(same, [true, true]);
+    check_distinct_homes(&alias.join("other"), &native).unwrap();
+}
+
+#[test]
 fn a_shared_account_links_history_neither_home_holds_yet() {
     for (kind, history) in [
         ("claude", &["projects"][..]),

@@ -345,17 +345,17 @@ fn is_unshared(adapter: &AgentDefinition, name: &str) -> bool {
 }
 
 pub fn check_distinct_homes(named_home: &Path, default_home: &Path) -> Result<(), ShareErr> {
-    let named_canonical = match named_home.canonicalize() {
-        Ok(home) => home,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io_err(named_home, error)),
-    };
-    match default_home.canonicalize() {
-        Ok(home) if home == named_canonical => Err(ShareErr::SameHome { home }),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_err(default_home, error)),
+    match resolve_home(default_home)? {
+        Some(home) if resolve_home(named_home)?.as_ref() == Some(&home) => {
+            Err(ShareErr::SameHome { home })
+        }
+        _ => Ok(()),
     }
+}
+
+fn resolve_home(home: &Path) -> Result<Option<PathBuf>, ShareErr> {
+    crate::disk::paths::canonicalize_existing_prefix(home)
+        .map_err(|(path, error)| io_err(&path, error))
 }
 
 pub fn reconcile(
