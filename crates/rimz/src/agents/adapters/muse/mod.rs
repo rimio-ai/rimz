@@ -1,5 +1,3 @@
-//! Muse Code 1.4.9 managed hooks and native turn lifecycle.
-
 mod install;
 mod payloads;
 #[cfg(test)]
@@ -151,10 +149,8 @@ const MUSE_HOOKS: &[HookEventSpec] = &[
         include_str!("fixtures/UserPromptSubmit.json"),
     )
     .progress(),
-    // Model-tool samples are documented-shape; captured user-shell samples are tested separately.
     HookEventSpec::lifecycle("PreToolUse", include_str!("fixtures/ModelPreToolUse.json"))
         .progress(),
-    // Documented-shape fixtures, not captured from a native approval or failure.
     HookEventSpec::blocking(
         "PermissionRequest",
         include_str!("fixtures/PermissionRequest.json"),
