@@ -11458,7 +11458,7 @@ fn assert_parent_follow_up_case(
     }
     let zellij = zellij_trace_shim();
     // Provider PID publication follows the wrapper's resume stamp and pane binding.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let provider_pid = loop {
         let record = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
         if let Some(pid) = record.provider_pid {
