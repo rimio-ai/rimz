@@ -97,9 +97,10 @@ impl ClaudeHook {
             "SessionStart" => Self::SessionStart {
                 source: match payload.get("source") {
                     None | Some(Value::Null) => SessionSource::Startup,
-                    Some(value) => {
+                    Some(value @ Value::String(_)) => {
                         SessionSource::deserialize(value).unwrap_or(SessionSource::Unknown)
                     }
+                    Some(_) => SessionSource::Unknown,
                 },
                 model: str_field(payload, "model"),
             },

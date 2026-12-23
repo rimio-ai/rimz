@@ -111,8 +111,8 @@ fn exit_outcome(
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct ClaudeAuthStatus {
     logged_in: Option<bool>,
     auth_method: Option<String>,
