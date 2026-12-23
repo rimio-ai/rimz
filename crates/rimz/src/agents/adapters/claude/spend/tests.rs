@@ -192,8 +192,6 @@ fn timing_filters_short_responses_and_leaves_advisor_calls_untimed() {
     }
 }
 
-/// An empty price book: the `costUSD`-bearing fixtures below never consult it,
-/// so spend is driven entirely by their logged cost.
 fn no_prices() -> PriceBook {
     PriceBook::from_litellm_json("{}")
 }
@@ -267,8 +265,6 @@ fn skips_lines_without_usage_object_and_captures_token_components() {
     let entries = parsed.entries;
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 0.5).abs() < 1e-9);
-    // The components are kept apart here; window aggregation folds
-    // cache-write into input/total downstream.
     assert_eq!(entries[0].input, 10);
     assert_eq!(entries[0].output, 5);
     assert_eq!(entries[0].cache_write, 3);
@@ -319,8 +315,6 @@ fn cwd_null_keeps_global_spend_with_unknown_origin() {
 
 #[test]
 fn prices_from_tokens_when_cost_usd_absent() {
-    // Current Claude transcripts carry no `costUSD`; cost is reconstructed
-    // from the token usage through the model table.
     let dir = TempDir::new().unwrap();
     let file = write_jsonl(
         dir.path(),
@@ -336,8 +330,6 @@ fn prices_from_tokens_when_cost_usd_absent() {
     );
     let entries = parse_spend(&file, &prices).entries;
     assert_eq!(entries.len(), 1);
-    // 100*3e-6 + 50*15e-6 + 200*3.75e-6 + 800*3e-7
-    //   = 3e-4 + 7.5e-4 + 7.5e-4 + 2.4e-4 = 2.04e-3
     assert!(
         (entries[0].cost_usd - 2.04e-3).abs() < 1e-12,
         "got {}",
@@ -524,17 +516,12 @@ fn unknown_model_tracking_records_priceable_names_only() {
 
 #[test]
 fn parse_is_raw_and_dedup_lives_downstream() {
-    // Downstream batch consumers and live folds own dedup, so an
-    // incremental suffix parse keeps every copy without earlier lines.
     let dir = TempDir::new().unwrap();
 
-    // Byte-identical exact-key duplicate: both kept.
     let line = claude_line("2026-01-01", 1.0, "msg-a", "req-a");
     let dup = write_jsonl(dir.path(), "dup.jsonl", &[&line, &line]);
     assert_eq!(parse_spend(&dup, &no_prices()).entries.len(), 2);
 
-    // Sidechain replay sharing a msg_id but a distinct req_id is a separate
-    // exact-key, so both ride through; cross-file suppression is downstream.
     let file = write_jsonl(
         dir.path(),
         "chat.jsonl",
@@ -576,8 +563,6 @@ fn invalid_or_unsupported_cost_lines_are_skipped() {
 
 #[test]
 fn nested_null_iteration_model_keeps_main_model_usage() {
-    // Current Claude Code logs `usage.iterations[].model: null` on the main
-    // response; only the schema's top-level `message.model` may reject it.
     let dir = TempDir::new().unwrap();
     let file = write_jsonl(
         dir.path(),
@@ -595,8 +580,6 @@ fn nested_null_iteration_model_keeps_main_model_usage() {
 
 #[test]
 fn lenient_token_fields_keep_entry_when_a_count_is_mistyped() {
-    // A token count logged as a string or float must not drop the whole
-    // entry: the mistyped field coerces to absent (0) and the rest prices.
     let dir = TempDir::new().unwrap();
     let file = write_jsonl(
         dir.path(),
@@ -684,5 +667,90 @@ fn empty_and_unmarked_lines_price_nothing() {
             .entries
             .len(),
         1
+    );
+}
+
+#[test]
+fn positive_cost_usd_overrides_the_price_book_through_parse_spend() {
+    let dir = TempDir::new().unwrap();
+    let prices = PriceBook::from_litellm_json(
+        r#"{"claude-test":{"input_cost_per_token":1.0,"output_cost_per_token":2.0}}"#,
+    );
+    let path = write_jsonl(
+        dir.path(),
+        "legacy.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:00.000Z","costUSD":0.42,"requestId":"req-1","message":{"id":"msg-1","model":"claude-test","usage":{"input_tokens":100,"output_tokens":50}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:01.000Z","costUSD":0.0,"requestId":"req-2","message":{"id":"msg-2","model":"claude-test","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:02.000Z","requestId":"req-3","message":{"id":"msg-3","model":"claude-test","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+        ],
+    );
+    let entries = ClaudeAdapter.parse_spend(&path, None, &prices).entries;
+    assert_eq!(entries.len(), 3);
+    assert!((entries[0].cost_usd - 0.42).abs() < 1e-12);
+    assert!((entries[1].cost_usd - 20.0).abs() < 1e-12);
+    assert!((entries[2].cost_usd - 20.0).abs() < 1e-12);
+}
+
+#[test]
+fn anchor_mismatch_resets_timing_state_and_reports_rewrite() {
+    let dir = TempDir::new().unwrap();
+    let path = write_jsonl(
+        dir.path(),
+        "rewrite.jsonl",
+        &[
+            r#"{"type":"user","timestamp":"2026-01-01T10:00:00.000Z","message":{"content":"prompt"}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:02.000Z","costUSD":1,"requestId":"req-1","message":{"id":"msg-1","usage":{"output_tokens":300}}}"#,
+        ],
+    );
+    let first = ClaudeAdapter.parse_spend(&path, None, &no_prices());
+    assert_eq!(
+        first.entries[0].timing,
+        Some(ResponseTiming {
+            ms: 2_000,
+            output: 300
+        })
+    );
+    assert!(first.cursor.anchor.is_some());
+
+    let rewritten = write_jsonl(
+        dir.path(),
+        "rewrite.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:03.000Z","costUSD":1,"requestId":"req-new-1","note":"longer replacement line one","message":{"id":"msg-new-1","usage":{"output_tokens":300}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:04.000Z","costUSD":1,"requestId":"req-new-2","note":"longer replacement line two","message":{"id":"msg-new-2","usage":{"output_tokens":300}}}"#,
+        ],
+    );
+    assert!(std::fs::metadata(&rewritten).unwrap().len() > first.cursor.offset);
+
+    let resumed = ClaudeAdapter.parse_spend(&rewritten, Some(&first.cursor), &no_prices());
+    let cold = ClaudeAdapter.parse_spend(&rewritten, None, &no_prices());
+    assert_eq!(resumed.update, SpendUpdate::Rewritten);
+    assert_eq!(resumed.entries.len(), 2);
+    assert_eq!(resumed.entries[0].timing, None);
+    assert_eq!(resumed.entries[1].timing, None);
+    assert_eq!(resumed.cursor, cold.cursor);
+}
+
+#[test]
+fn fleet_parse_spend_omits_main_requests_from_cursor() {
+    let dir = TempDir::new().unwrap();
+    let path = write_jsonl(
+        dir.path(),
+        "requests.jsonl",
+        &[
+            r#"{"type":"api-request","timestamp":"2026-01-01T10:00:00.000Z","querySource":"repl_main_thread"}"#,
+        ],
+    );
+    let fleet = ClaudeAdapter.parse_spend(&path, None, &no_prices());
+    let fleet_state = fleet.cursor.state_as::<serde_json::Value>();
+    assert!(fleet_state.get("main_requests").is_none());
+
+    let (local, tail) = parse(&path, None, &no_prices(), None, true);
+    let local_state = local.cursor.state_as::<serde_json::Value>();
+    assert!(local_state.get("main_requests").is_some());
+    assert_eq!(
+        tail.last_request_at,
+        Some(Some("2026-01-01T10:00:00.000Z".parse().unwrap()))
     );
 }

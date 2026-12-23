@@ -224,7 +224,6 @@ fn prices_cache_creation_tiers_and_advisor_iterations() {
 
     let cursor = advance(&parent, None);
 
-    // Main: 10*1.25 + 20*2 + 30*0.1 = 55.5. Advisor: 2*3 + 3*4 = 18.
     assert_eq!(cursor.display_cost(), Some(73.5));
 }
 

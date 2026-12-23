@@ -1,5 +1,3 @@
-//! Exact incremental cost fold for one Claude child transcript.
-
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -14,9 +12,6 @@ use crate::agents::transcript_fs::{bytes_contains, try_read_anchored_transcript}
 use super::spend::{ClaudeEntry, ClaudeUsage, priced_entry, request_split};
 use super::subagents::subagents_dir;
 
-/// Advance one child's cumulative cost through complete records appended since
-/// `prior`, restarting on a content-anchor mismatch. An unreadable child
-/// transcript returns `None` so the caller can retain its last published figure.
 pub(super) fn advance_cursor(
     parent_transcript: &Path,
     child_id: &str,
