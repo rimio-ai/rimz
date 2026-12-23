@@ -207,7 +207,7 @@ A fresh provider publication normally holds a state root to one publishing walk 
 | Caller | Fallback |
 | --- | --- |
 | live sidebar | serves compatible durable publications and retries on the next cache tick |
-| one-shot sidebar (`rimz sidebar snapshot`) | never elects an owner. Serves any current-version provider publication regardless of age, with the workspace tally from the sidecar matching its scope, else the sole surviving sidecar, else empty (`crates/rimz/src/agents/spending/engine.rs::current_publication`). Walks directly only when no such publication exists and no owner refused the request as busy or invalid (`crates/rimz/src/agents/spending/service.rs::request_error_is_retryable`). |
+| one-shot sidebar (`rimz sidebar snapshot`) | never elects an owner. Serves any current-version provider publication regardless of age, with an empty workspace tally when the request has no spend scope, or for a scoped request the sidecar matching its scope, else the sole surviving sidecar, else empty (`crates/rimz/src/agents/spending/engine.rs::current_publication`). Walks directly only when no such publication exists and no owner refused the request as busy or invalid (`crates/rimz/src/agents/spending/service.rs::request_error_is_retryable`). |
 | one-shot `rimz stats` | bypasses the service and walks directly when no current-version publication is from today's history day, so window breakdowns agree with Spend Today |
 | held `rimz stats` | uses the service with no local walker and falls back to any current-version publication on error |
 
