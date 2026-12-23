@@ -1182,3 +1182,26 @@ fn keychain_skip_follows_the_config_dir_that_config_home_resolves() {
     assert!(!names_config_dir(&env(" , ")));
     assert!(!names_config_dir(&BTreeMap::new()));
 }
+
+#[test]
+fn profile_fingerprint_and_account_key_match_pinned_hashes() {
+    assert_eq!(
+        super::super::account::profile_fingerprint(
+            "Work@example.test",
+            "00000000-0000-0000-0000-000000000001",
+        )
+        .as_deref(),
+        Some("8d9b2bd3324b481ad88a7b0f3a0340c93d26890952b86688d181385d69ee341d")
+    );
+    assert_eq!(
+        parse_account_key(
+            br#"{"claudeAiOauth":{"refreshToken":"refresh-one","accessToken":"access-one"}}"#,
+        )
+        .unwrap(),
+        "25ca07ce57f57f84fead1aa3d93864594bbc2a54cbf6d4c966291d18195cf80e"
+    );
+    assert_eq!(
+        parse_account_key(br#"{"claudeAiOauth":{"accessToken":"access-only"}}"#).unwrap(),
+        "c6ac29765e850e7e9d08758e8179df6143077aa1c007e4574b2982ee6c16a293"
+    );
+}

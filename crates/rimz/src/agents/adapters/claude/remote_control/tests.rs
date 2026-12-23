@@ -848,3 +848,13 @@ fn unknown_version_applies_only_version_independent_gates() {
         })
     );
 }
+
+#[test]
+fn endpoint_conflict_flags_slash_and_allows_blank_and_official_trailing_slash() {
+    let conflicts =
+        |url: &str| settings(json!({ "env": { "ANTHROPIC_BASE_URL": url } })).env_endpoint_conflict;
+    assert!(conflicts("/"));
+    assert!(!conflicts(""));
+    assert!(!conflicts("   "));
+    assert!(!conflicts("https://api.anthropic.com/"));
+}

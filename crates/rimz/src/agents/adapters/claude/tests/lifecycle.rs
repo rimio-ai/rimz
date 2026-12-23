@@ -2258,3 +2258,34 @@ fn session_end_decodes_known_reasons_and_drops_unknown() {
         assert_eq!(obs.end_reason, expected, "{payload}");
     }
 }
+
+#[test]
+fn trimmed_equal_agent_and_session_ids_stay_root_in_decode_and_sampling() {
+    for (session_id, agent_id) in [(" sess-1 ", "sess-1"), ("sess-1", " sess-1 ")] {
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "tool_name": "Read",
+            "tool_use_id": "repl_1",
+            "tool_response": { "content": "ok" },
+            "permission_mode": "plan",
+        });
+        let decoded = ClaudeAdapter
+            .decode_hook("PostToolUse", &payload, &BTreeMap::new())
+            .unwrap();
+        let obs = decoded.lifecycle().expect("root lifecycle");
+        assert_eq!(obs.agent_id.as_deref(), Some("sess-1"));
+        assert_eq!(obs.parent_agent_id, None);
+        assert_eq!(
+            decoded
+                .observed_context()
+                .and_then(|ctx| ctx.context.permission_mode),
+            Some(crate::agents::LivePermissionMode::Plan)
+        );
+        assert_eq!(
+            ClaudeAdapter.sampled_hook_class("PostToolUse", &payload),
+            Some("root:post".to_owned())
+        );
+    }
+}

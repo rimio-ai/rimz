@@ -708,3 +708,15 @@ fn malformed_folder_trust_is_not_rewritten() {
         assert_eq!(std::fs::read_to_string(&fixture.settings).unwrap(), raw);
     }
 }
+
+#[test]
+fn config_dir_forms_return_the_same_refusal() {
+    let fixture = Fixture::new();
+    let separate = fixture.blocker(&["--config-dir", "x"]).expect("refused");
+    let equals = fixture.blocker(&["--config-dir=x"]).expect("refused");
+    assert_eq!(separate.to_string(), equals.to_string());
+    assert_eq!(
+        separate.to_string(),
+        "Qoder's --config-dir selects a different hook home; remove --config-dir and use QODER_CONFIG_DIR instead"
+    );
+}

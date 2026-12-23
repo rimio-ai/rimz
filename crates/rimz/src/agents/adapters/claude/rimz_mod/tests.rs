@@ -817,3 +817,22 @@ fn transcript_tail_never_attaches_to_provider_figure_occupancy() {
     assert_eq!(reading.occupancy_tokens(), Some(20_003));
     assert_eq!(reading.call(), None);
 }
+
+#[test]
+fn mod_report_clamps_companion_percent_without_a_window() {
+    use crate::agents::capabilities::ContextCapability as _;
+
+    let report = super::super::ClaudeAdapter
+        .observe_mod_report(&json!({
+            "v": MOD_VERSION,
+            "event": "tool.call",
+            "session_id": "s",
+            "usage": { "context": { "tokens": 50_000, "percent": 140 } }
+        }))
+        .expect("mod report");
+    let tokens = report.context.tokens.expect("tokens");
+    assert_eq!(tokens.context_window_size, None);
+    let reading = tokens.reading().expect("reading");
+    assert_eq!(reading.occupancy_tokens(), Some(50_000));
+    assert_eq!(reading.companion_percent(), Some(100.0));
+}
