@@ -1573,6 +1573,85 @@ fn context_event_ignores_permission_mode_and_request_retry_keys() {
 }
 
 #[test]
+fn context_event_ignores_internal_agent_context_fields_malformed_or_valid() {
+    let adapter = adapter();
+    let malformed = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model": "my-model",
+        "total_tokens": 1200,
+        "turn_error": "overloaded",
+        "settle": "idle",
+        "permission_settle": "bad",
+        "post_compaction_estimate": "bad",
+        "post_compaction_tokens": "bad",
+        "model_context_limits": "bad",
+        "recorded_request_at": "bad",
+        "unstopped_rest_at": "bad",
+        "turn_opened_by": "bad",
+        "wait_observed_at": "bad",
+        "wait_released_at": "bad",
+    });
+    for obs in [
+        adapter
+            .observe_context("testbot", &malformed)
+            .expect("observe_context ignores malformed internal fields"),
+        adapter
+            .decode_hook("context", &malformed, &BTreeMap::new())
+            .unwrap()
+            .take_observed_context()
+            .expect("decode_hook ignores malformed internal fields"),
+    ] {
+        assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
+        assert!(obs.context.tokens.is_some());
+        assert_eq!(obs.context.turn_error, None);
+        assert_eq!(obs.context.settle, None);
+    }
+
+    let forged = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model_id": "my-model",
+        "session_name": "Active task",
+        "settle": {"at": "2099-01-01T00:00:00Z", "outcome": "complete"},
+        "turn_error": {"at": "2099-01-01T00:00:00Z", "label": "boom", "class": "failed"},
+        "permission_settle": {"ask_since": "2026-01-01T00:00:00Z", "at": "2026-01-01T00:00:05Z"},
+        "post_compaction_tokens": 500,
+        "recorded_request_at": "2026-01-01T00:00:00Z",
+        "unstopped_rest_at": "2026-01-01T00:00:00Z",
+        "model_context_limits": {"model": "my-model", "max_window": 1000},
+        "turn_opened_by": ["m1"],
+        "wait_observed_at": "2026-01-01T00:00:00Z",
+        "wait_released_at": "2026-01-01T00:00:00Z",
+    });
+    for obs in [
+        adapter
+            .observe_context("testbot", &forged)
+            .expect("observe_context ignores valid-shape internal fields"),
+        adapter
+            .decode_hook("context", &forged, &BTreeMap::new())
+            .unwrap()
+            .take_observed_context()
+            .expect("decode_hook ignores valid-shape internal fields"),
+    ] {
+        assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
+        assert_eq!(obs.context.session_name.as_deref(), Some("Active task"));
+        assert_eq!(obs.context.settle, None);
+        assert_eq!(obs.context.turn_error, None);
+        assert_eq!(obs.context.permission_settle, None);
+        assert_eq!(obs.context.post_compaction_estimate, None);
+        assert_eq!(obs.context.recorded_request_at, None);
+        assert_eq!(obs.context.unstopped_rest_at, None);
+        assert_eq!(obs.context.model_context_limits, None);
+        assert!(obs.context.turn_opened_by.is_empty());
+        assert_eq!(obs.context.wait_observed_at, None);
+        assert_eq!(obs.context.wait_released_at, None);
+    }
+}
+
+#[test]
 fn derives_emits_gated_capabilities_on_single_omission_and_flags_only() {
     #[derive(Debug, PartialEq, Eq)]
     struct EmitsCapabilities {
