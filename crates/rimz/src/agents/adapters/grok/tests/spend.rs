@@ -185,6 +185,121 @@ fn fork_excludes_parent_turns_and_dedup_key_is_session_free() {
 }
 
 #[test]
+fn fork_excludes_copied_parent_turns_without_turn_id() {
+    use crate::agents::capabilities::TranscriptCapability as _;
+    use crate::agents::turns::TurnOutcome;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("agent-host/sessions");
+    let parent_dir = sessions.join("parent-idless");
+    let fork_dir = sessions.join("fork-idless");
+    let fork_tpath = dir
+        .path()
+        .join("agent-host/projects/work/agent-transcripts/fork-idless/fork-idless.jsonl");
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    std::fs::create_dir_all(&fork_dir).unwrap();
+    std::fs::create_dir_all(fork_tpath.parent().unwrap()).unwrap();
+    std::fs::write(&fork_tpath, "").unwrap();
+
+    let mut t1 = turn_json(TurnFixture {
+        number: 1,
+        turn_id: "",
+        model: "grok-4.7",
+        input: 10_000,
+        cache_read: 2_000,
+        cache_create: 0,
+        output: 30,
+        ticks: Some(2_000_000_000),
+    });
+    t1.as_object_mut().unwrap().remove("turnId");
+    t1["endedAt"] = json!("2026-12-01T23:25:17Z");
+
+    let mut t2 = turn_json(TurnFixture {
+        number: 2,
+        turn_id: "",
+        model: "grok-4.7",
+        input: 12_000,
+        cache_read: 3_000,
+        cache_create: 0,
+        output: 40,
+        ticks: Some(3_000_000_000),
+    });
+    t2.as_object_mut().unwrap().remove("turnId");
+    t2["endedAt"] = json!("2026-12-01T23:30:34Z");
+
+    std::fs::write(
+        parent_dir.join("usage.json"),
+        usage_envelope("parent-idless", vec![t1.clone()]),
+    )
+    .unwrap();
+    std::fs::write(
+        fork_dir.join("usage.json"),
+        usage_envelope("fork-idless", vec![t1, t2]),
+    )
+    .unwrap();
+    std::fs::write(fork_dir.join("grok-fork"), "parent-idless").unwrap();
+
+    let prices = PriceBook::fixture();
+    let fork_parsed = parse(&fork_dir.join("usage.json"), None, &prices);
+    assert_eq!(fork_parsed.entries.len(), 1);
+    assert!((fork_parsed.entries[0].cost_usd - 0.3).abs() < 1e-12);
+
+    let fork_usage = read_usage(&fork_dir).unwrap();
+    assert_eq!(
+        cost_from_usage(&fork_dir, &fork_usage, "fork-idless", &prices)
+            .unwrap()
+            .total_cost_usd,
+        Some(0.3)
+    );
+    let usage = session_usage(Some(&fork_dir), &fork_usage, "fork-idless").unwrap();
+    assert_eq!(usage.input_tokens, Some(9_000));
+    assert_eq!(usage.cache_read_input_tokens, Some(3_000));
+    assert_eq!(usage.output_tokens, Some(40));
+
+    let messages = vec![
+        TranscriptMessage {
+            role: TranscriptRole::User,
+            text: "ancestor prompt".to_owned(),
+            at: Some("2026-12-01T23:25:00Z".parse().unwrap()),
+        },
+        TranscriptMessage {
+            role: TranscriptRole::Assistant,
+            text: "ancestor reply".to_owned(),
+            at: None,
+        },
+        TranscriptMessage {
+            role: TranscriptRole::User,
+            text: "fork prompt".to_owned(),
+            at: Some("2026-12-01T23:30:00Z".parse().unwrap()),
+        },
+        TranscriptMessage {
+            role: TranscriptRole::Assistant,
+            text: "fork reply".to_owned(),
+            at: None,
+        },
+    ];
+    let turns = super::super::GrokAdapter.session_turns(
+        &fork_tpath,
+        &messages,
+        &fork_parsed.entries,
+        "fork-idless",
+        false,
+        &prices,
+    );
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].cost_usd, None);
+    assert_eq!(turns[0].fresh_input, 0);
+    assert_eq!(turns[0].outcome, TurnOutcome::Done);
+    assert_eq!(turns[1].cost_usd, Some(0.3));
+    assert_eq!(turns[1].fresh_input, 9_000);
+    assert_eq!(turns[1].outcome, TurnOutcome::Done);
+
+    std::fs::remove_file(parent_dir.join("usage.json")).unwrap();
+    let without_parent = parse(&fork_dir.join("usage.json"), None, &prices);
+    assert_eq!(without_parent.entries.len(), 2);
+}
+
+#[test]
 fn subagent_compact_zero_and_incomplete_turns_are_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let agent_host = dir.path().join("agent-host");
