@@ -4019,6 +4019,23 @@ fn only_a_native_childs_first_invocation_reports_a_subagent_opener() {
 }
 
 #[test]
+fn child_first_pre_invocation_without_conversation_id_reports_subagent_opener() {
+    let output = hook_output(
+        &AntigravityAdapter,
+        "PreInvocation",
+        &json!({
+            "workspacePaths": ["/workspace/project"],
+            "transcriptPath": "/tmp/transcript_full.jsonl",
+            "invocationNum": 0,
+            "initialNumSteps": 0,
+            "lastUserInput": "",
+        }),
+    );
+    assert!(output.opens_native_subagent());
+    assert!(output.lifecycle().is_none());
+}
+
+#[test]
 fn statusline_reports_rest_scope_without_reading_transcript() {
     use crate::agents::hook_types::ProviderRest;
 
@@ -11450,6 +11467,78 @@ fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     assert_eq!(
         session::spawned_subagents(&parent, SESSION_ID, &workspace, &login).len(),
         2
+    );
+}
+
+fn subagent_login_fixture() -> (tempfile::TempDir, PathBuf, BTreeMap<String, String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    write_subagent_fixture(
+        dir.path(),
+        SESSION_ID,
+        include_str!("tests/fixtures/subagents_two_children.jsonl"),
+    );
+    for child in [CHILD_ALPHA, CHILD_BETA] {
+        write_transcript_named(
+            dir.path(),
+            child,
+            "transcript.jsonl",
+            include_str!("tests/fixtures/transcript_full.jsonl"),
+        );
+    }
+    let login_env = BTreeMap::from([(
+        session::HOME_ENV.to_owned(),
+        dir.path().display().to_string(),
+    )]);
+    (dir, workspace, login_env)
+}
+
+#[test]
+fn correlate_subagent_resolves_parent_transcript_from_login_env_when_omitted() {
+    let (_dir, workspace, login_env) = subagent_login_fixture();
+    let parent_id = AgentSessionId::from(SESSION_ID);
+    let child_id = AgentSessionId::from(CHILD_ALPHA);
+
+    let correlated = AntigravityAdapter
+        .correlate_subagent(SubagentCorrelationInput {
+            child_agent_id: &child_id,
+            child_workspace: Some(&workspace),
+            parent_agent_id: &parent_id,
+            parent_workspace: Some(&workspace),
+            parent_transcript_path: None,
+            login_env: &login_env,
+        })
+        .unwrap();
+    assert_eq!(correlated.agent_name.as_deref(), Some("summary_agent"));
+    assert_eq!(
+        correlated.role.as_deref(),
+        Some("Security Document Summarizer")
+    );
+    let expected_prompt = format!(
+        "Read the security policy in {}/SECURITY.md and provide a concise summary of the reporting process.",
+        workspace.display()
+    );
+    assert_eq!(correlated.prompt.as_deref(), Some(expected_prompt.as_str()));
+}
+
+#[test]
+fn spawned_subagents_resolves_parent_transcript_from_login_env_when_omitted() {
+    let (_dir, workspace, login_env) = subagent_login_fixture();
+    let parent_id = AgentSessionId::from(SESSION_ID);
+
+    let spawned = AntigravityAdapter.spawned_subagents(SubagentSpawnInput {
+        parent_agent_id: &parent_id,
+        parent_transcript_path: None,
+        parent_workspace: Some(&workspace),
+        login_env: &login_env,
+    });
+    assert_eq!(
+        spawned
+            .iter()
+            .map(|child| child.child_agent_id.as_str())
+            .collect::<Vec<_>>(),
+        [CHILD_ALPHA, CHILD_BETA]
     );
 }
 

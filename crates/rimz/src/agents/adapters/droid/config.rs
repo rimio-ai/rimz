@@ -582,4 +582,49 @@ mod tests {
             "a rejected legacy file is skipped without failing the folder"
         );
     }
+
+    #[test]
+    fn openai_placeholder_api_key_entry_is_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let user = root.path().join("user/settings.json");
+        let transcript = session(root.path(), &cwd);
+        write(
+            &user,
+            r#"{"customModels":[{"displayName":"Draft","model":"draft","provider":"openai","baseUrl":"https://d.invalid","apiKey":"YOUR_OPENAI_API_KEY"}]}"#,
+        );
+        assert!(resolve_custom_model("custom:Draft-0", &transcript, &user).is_none());
+    }
+
+    #[test]
+    fn invalid_json_legacy_config_is_skipped_and_current_catalogue_resolves() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let user = root.path().join("user/settings.json");
+        let transcript = session(root.path(), &cwd);
+        write(
+            &user,
+            r#"{"customModels":[{"displayName":"Current","model":"current","provider":"openai","baseUrl":"https://c.invalid"}]}"#,
+        );
+        write(&user.with_file_name("config.json"), "{ malformed");
+
+        let resolved = resolve_custom_model("custom:Current-0", &transcript, &user).unwrap();
+        assert_eq!(resolved.model_id, "current");
+    }
+
+    #[test]
+    fn empty_legacy_display_name_falls_back_to_model() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let user = root.path().join("user/settings.json");
+        let transcript = session(root.path(), &cwd);
+        write(
+            &user.with_file_name("config.json"),
+            r#"{"custom_models":[{"model_display_name":"","model":"legacy-model","provider":"openai","base_url":"https://l.invalid"}]}"#,
+        );
+
+        let resolved = resolve_custom_model("custom:legacy-model-0", &transcript, &user).unwrap();
+        assert_eq!(resolved.model_id, "legacy-model");
+        assert_eq!(resolved.display_name, "legacy-model");
+    }
 }

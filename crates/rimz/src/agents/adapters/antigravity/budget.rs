@@ -623,4 +623,90 @@ mod tests {
             );
         assert_eq!(budget.estimated_tokens, expected);
     }
+
+    #[test]
+    fn manual_first_skill_blocks_later_duplicate_name() {
+        let root = tempfile::tempdir().unwrap();
+        let gemini = root.path().join(".gemini");
+        let config = gemini.join("config");
+        let app_data = gemini.join("antigravity-cli");
+
+        std::fs::create_dir_all(app_data.join("skills/dup")).unwrap();
+        std::fs::write(
+            app_data.join("skills/dup/SKILL.md"),
+            "---\nname: dup\ndescription: first manual\ndisable-model-invocation: true\n---\nBody.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(config.join("skills/dup")).unwrap();
+        std::fs::write(
+            config.join("skills/dup/SKILL.md"),
+            "---\nname: dup\ndescription: later active\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let budget = estimate(&Roots {
+            config: &config,
+            app_data: Some(&app_data),
+            gemini: Some(&gemini),
+            workspace: None,
+        });
+        assert_eq!(budget.estimated_tokens, 0);
+    }
+
+    #[test]
+    fn disabled_first_workflow_blocks_later_duplicate_name() {
+        let root = tempfile::tempdir().unwrap();
+        let gemini = root.path().join(".gemini");
+        let config = gemini.join("config");
+
+        std::fs::create_dir_all(config.join("workflows")).unwrap();
+        std::fs::write(
+            config.join("workflows/dup.md"),
+            "---\nname: dup\ndescription: first disabled\ndisabled: true\n---\nBody.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(gemini.join("workflows")).unwrap();
+        std::fs::write(
+            gemini.join("workflows/dup.md"),
+            "---\nname: dup\ndescription: later active\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let budget = estimate(&Roots {
+            config: &config,
+            app_data: None,
+            gemini: Some(&gemini),
+            workspace: None,
+        });
+        assert_eq!(budget.estimated_tokens, 0);
+    }
+
+    #[test]
+    fn hidden_first_agent_blocks_later_duplicate_name() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".gemini/config");
+        let ws = root.path().join("ws");
+
+        std::fs::create_dir_all(ws.join(".agents/agents")).unwrap();
+        std::fs::write(
+            ws.join(".agents/agents/dup.md"),
+            "---\nname: dup\ndescription: first hidden\nhidden: true\n---\nBody.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(config.join("agents")).unwrap();
+        std::fs::write(
+            config.join("agents/dup.md"),
+            "---\nname: dup\ndescription: later active\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let budget = estimate(&Roots {
+            config: &config,
+            app_data: None,
+            gemini: None,
+            workspace: Some(&ws),
+        });
+        assert_eq!(budget.estimated_tokens, 0);
+        assert_eq!(budget.unhidden_rimz_agents, 0);
+    }
 }
