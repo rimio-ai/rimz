@@ -485,3 +485,74 @@ fn malformed_sibling_keeps_session_id_and_both_rate_limit_spellings() {
         assert_eq!(hook_windows[0].duration_mins, Some(300), "{key}");
     }
 }
+
+#[test]
+fn decode_hook_observes_session_name_cache_write_rate_limits_tokens_and_fast_only_payloads() {
+    use crate::agents::context::CacheWriteRetention;
+
+    let renamed = decode(
+        "session_info_changed",
+        &json!({"session_id": "sess-1", "session_name": "Parser cleanup"}),
+    );
+    assert_eq!(
+        renamed
+            .observed_context()
+            .and_then(|obs| obs.context.session_name.as_deref()),
+        Some("Parser cleanup")
+    );
+
+    let cache = decode(
+        "message_update",
+        &json!({"session_id": "sess-1", "last_cache_write": "5m"}),
+    );
+    assert_eq!(
+        cache
+            .observed_context()
+            .and_then(|obs| obs.context.last_cache_write),
+        Some(CacheWriteRetention::FiveMinutes)
+    );
+
+    let camel_limits = decode(
+        "after_provider_response",
+        &json!({
+            "session_id": "sess-1",
+            "rateLimits": [{"usedPercent": 40, "resetsAt": "2023-11-15T03:13:20Z", "durationMins": 300}]
+        }),
+    );
+    assert_eq!(
+        camel_limits
+            .observed_context()
+            .and_then(|obs| obs.context.rate_limits.as_ref())
+            .map(|limits| limits.windows.len()),
+        Some(1)
+    );
+
+    let tokens_only = decode(
+        "message_update",
+        &json!({"session_id": "sess-1", "input_tokens": 120}),
+    );
+    assert!(
+        tokens_only
+            .observed_context()
+            .and_then(|obs| obs.context.tokens.as_ref())
+            .is_some()
+    );
+
+    for fast in [true, false] {
+        let payload = json!({"session_id": "sess-1", "fast": fast});
+        assert_eq!(
+            PiAdapter
+                .observe_context("pi", &payload)
+                .and_then(|obs| obs.context.fast),
+            Some(fast),
+            "observe_context fast={fast}"
+        );
+        assert_eq!(
+            decode("model_select", &payload)
+                .observed_context()
+                .and_then(|obs| obs.context.fast),
+            Some(fast),
+            "decode_hook fast={fast}"
+        );
+    }
+}

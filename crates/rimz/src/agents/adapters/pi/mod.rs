@@ -28,7 +28,7 @@ use super::definition::{
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
 use super::managed_source::ManagedSource;
-use super::observation::{AgentUsageSummary, payload_has_context_observation};
+use super::observation::AgentUsageSummary;
 use super::pricing::PriceBook;
 use super::{
     AgentLifecycleObservation, AnswerActions, HookOutput, HookRouting, Result, SanitizedPrompt,
@@ -774,13 +774,11 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             return Ok(decoded);
         }
         let parsed = payloads::parse_payload(payload);
-        if payload_has_context_observation(payload) || event_name == "session_compact" {
-            decoded.set_observed_context(pi_observed_context_for_event(
-                self.spec().kind,
-                Some(event_name),
-                &parsed,
-            ));
-        }
+        decoded.set_observed_context(pi_observed_context_for_event(
+            self.spec().kind,
+            Some(event_name),
+            &parsed,
+        ));
 
         if event_name == "tool_call" && ask_kind.is_none() {
             let cwd = decoded.routing().worktree_path().map(str::to_owned);
@@ -1031,6 +1029,7 @@ fn pi_observed_context_for_event(
         && sub_provider.is_none()
         && parsed.session_name.is_none()
         && parsed.effort.is_none()
+        && parsed.fast.is_none()
         && parsed.last_cache_write.is_none()
         && tokens.is_none()
         && cost.is_none()
