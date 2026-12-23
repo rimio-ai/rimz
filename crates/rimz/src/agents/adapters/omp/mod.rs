@@ -90,7 +90,8 @@ impl HookCapability for OmpAdapter {
             Vec::new()
         };
         decoded.set_ask(questions, detail.clone());
-        decoded.set_observed_context(payloads::context_for_event("omp", Some(event), payload));
+        let context = payloads::context_for_event("omp", Some(event), &parsed, payload);
+        decoded.set_observed_context(context);
         let native_key = optional_payload_string(payload, &["tool_call_id"]);
         let signal = match event {
             "session_start" => Some(LifecycleSignal::Registered),
@@ -124,8 +125,7 @@ impl HookCapability for OmpAdapter {
                     detail,
                     native_key,
                     granted_mode: None,
-                    permission_tool: (event == "tool_approval_requested"
-                        && kind == AskKind::Permission)
+                    permission_tool: (event == "tool_approval_requested")
                         .then(|| crate::agent_activity::ToolUse::name_only(tool_name))
                         .flatten(),
                     plan_excerpt: None,
@@ -178,7 +178,7 @@ impl HookCapability for OmpAdapter {
                     observation.usage = observation::AgentUsageSummary::from_reading(reading)
                         .with_context_window(parsed.context_window);
                 }
-                payloads::OmpReading::Cleared(_) => {
+                payloads::OmpReading::Cleared => {
                     observation.usage = observation::AgentUsageSummary::cleared()
                         .with_context_window(parsed.context_window);
                 }
@@ -330,7 +330,8 @@ impl SpendingCapability for OmpAdapter {
 
 impl ContextCapability for OmpAdapter {
     fn observe_context(&self, source: &str, payload: &Value) -> Option<ContextObservation> {
-        payloads::context(source, payload)
+        let event = payload.get("hook_event_name").and_then(Value::as_str);
+        payloads::context_for_event(source, event, &payloads::parse(payload), payload)
     }
 }
 impl AccountCapability for OmpAdapter {}

@@ -9,7 +9,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/hermes/`](../../../crates
 | File | Owns |
 | --- | --- |
 | [`mod.rs`](../../../crates/rimz/src/agents/adapters/hermes/mod.rs) | the spec (`HERMES_SPEC`), the hook catalog (`HERMES_HOOKS`), hook decoding (`HermesAdapter::decode_hook`), the hook-trust strings, the version floor, and the config home |
-| [`install.rs`](../../../crates/rimz/src/agents/adapters/hermes/install.rs) | the `config.yaml` edit, install, preview, uninstall, detection, and the consent mirror (`HermesManagedIntegration`) |
+| [`install.rs`](../../../crates/rimz/src/agents/adapters/hermes/install.rs) | the `config.yaml` edit, install, preview, uninstall, detection, and the consent mirror (`HermesAdapter`) |
 | `tests.rs`, `install/tests.rs` | decoding and install tests |
 
 ## Launch and resume
@@ -77,7 +77,7 @@ The edit refuses, writes nothing, and names the by-hand fix (`config_refusal`) f
 
 ### The install blocker
 
-`HermesManagedIntegration::install_blocker` is any error `preview` returns: a Hermes older than 0.22.2 (where the human-input hooks do not exist), an unset `HOME`, an unreadable `config.yaml`, or a YAML refusal. An unreadable `hermes --version` does not block. A detected install (`rimz start`, `rimz setup`, bare `rimz hooks install`) skips a blocked Hermes with only a debug log, while `rimz hooks install hermes` reports the error ([adapter.md](./adapter.md#hook-install)).
+`HermesAdapter::install_blocker` is any error `preview` returns: a Hermes older than 0.22.2 (where the human-input hooks do not exist), an unset `HOME`, an unreadable `config.yaml`, or a YAML refusal. An unreadable `hermes --version` does not block. A detected install (`rimz start`, `rimz setup`, bare `rimz hooks install`) skips a blocked Hermes with only a debug log, while `rimz hooks install hermes` reports the error ([adapter.md](./adapter.md#hook-install)).
 
 ### Hook consent
 

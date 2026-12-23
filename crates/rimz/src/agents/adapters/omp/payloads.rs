@@ -13,23 +13,23 @@ use crate::transcript::{AskOption, AskQuestion};
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Payload {
-    pub session_id: Option<String>,
-    pub prompt: Option<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub stop_reason: Option<String>,
-    pub error_message: Option<String>,
-    pub last_assistant_message: Option<String>,
-    pub will_continue: Option<bool>,
-    pub context_window: Option<u64>,
-    pub total_tokens: Option<u64>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_write_input_tokens: Option<u64>,
-    pub context_is_estimate: Option<bool>,
-    pub aborted: Option<bool>,
-    pub skipped: Option<bool>,
+    pub(super) session_id: Option<String>,
+    pub(super) prompt: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) stop_reason: Option<String>,
+    pub(super) error_message: Option<String>,
+    pub(super) last_assistant_message: Option<String>,
+    pub(super) will_continue: Option<bool>,
+    pub(super) context_window: Option<u64>,
+    pub(super) total_tokens: Option<u64>,
+    pub(super) input_tokens: Option<u64>,
+    pub(super) output_tokens: Option<u64>,
+    pub(super) cache_read_input_tokens: Option<u64>,
+    pub(super) cache_write_input_tokens: Option<u64>,
+    pub(super) context_is_estimate: Option<bool>,
+    pub(super) aborted: Option<bool>,
+    pub(super) skipped: Option<bool>,
 }
 
 pub(super) fn parse(payload: &Value) -> Payload {
@@ -76,7 +76,7 @@ pub(super) fn questions(input: &Value) -> Vec<AskQuestion> {
 
 pub(super) enum OmpReading {
     Reading(ContextReading),
-    Cleared(jiff::Timestamp),
+    Cleared,
     None,
 }
 
@@ -111,7 +111,7 @@ pub(super) fn reading(
                 ContextReading::post_compaction_estimate(occ, observed_at)
                     .with_optional_companion_percent(companion),
             ),
-            None => OmpReading::Cleared(observed_at),
+            None => OmpReading::Cleared,
         };
     }
     match (occ, call) {
@@ -130,25 +130,20 @@ pub(super) fn reading(
     }
 }
 
-pub(super) fn context(source: &str, payload: &Value) -> Option<ContextObservation> {
-    let event = payload.get("hook_event_name").and_then(Value::as_str);
-    context_for_event(source, event, payload)
-}
-
 pub(super) fn context_for_event(
     source: &str,
     event: Option<&str>,
+    parsed: &Payload,
     payload: &Value,
 ) -> Option<ContextObservation> {
-    let parsed = parse(payload);
     let id = parsed.session_id.clone()?;
     let observed_at = jiff::Timestamp::now();
-    let tokens = match reading(&parsed, payload, event, observed_at) {
+    let tokens = match reading(parsed, payload, event, observed_at) {
         OmpReading::Reading(reading) => {
             Some(AgentTokenUsage::from_reading(reading).with_context_window(parsed.context_window))
         }
-        OmpReading::Cleared(at) => {
-            Some(AgentTokenUsage::cleared(at).with_context_window(parsed.context_window))
+        OmpReading::Cleared => {
+            Some(AgentTokenUsage::cleared(observed_at).with_context_window(parsed.context_window))
         }
         OmpReading::None => parsed
             .context_window
@@ -167,8 +162,8 @@ pub(super) fn context_for_event(
     ContextObservation::new(
         id,
         AgentContext {
-            model_id: parsed.model,
-            effort: parsed.effort,
+            model_id: parsed.model.clone(),
+            effort: parsed.effort.clone(),
             tokens,
             rate_limits: (!windows.is_empty()).then_some(AgentRateLimits { windows }),
             ..AgentContext::new(source, observed_at)

@@ -320,7 +320,7 @@ impl HookCapability for QoderAdapter {
                     .and_then(non_empty_trimmed),
             );
         }
-        if let Some(observation) = lifecycle(self.spec(), event, payload, &hook) {
+        if let Some(observation) = lifecycle(self.spec(), event, payload, &hook, ask) {
             decoded.attach_lifecycle(observation);
         }
         Ok(decoded)
@@ -332,6 +332,7 @@ fn lifecycle(
     event: &str,
     payload: &Value,
     hook: &QoderHook,
+    ask: Option<AskKind>,
 ) -> Option<AgentLifecycleObservation> {
     let signal = match event {
         "SessionStart" => hook.source.session_start_compaction_echo(),
@@ -354,9 +355,7 @@ fn lifecycle(
             turn_id: None,
         },
         "PermissionRequest" => {
-            let kind = spec
-                .blocking_tool_kind(hook.tool_name.as_deref())
-                .unwrap_or(AskKind::Permission);
+            let kind = ask?;
             let permission_tool = (kind == AskKind::Permission)
                 .then(|| crate::agent_activity::ToolUse::from_payload(payload))
                 .flatten();

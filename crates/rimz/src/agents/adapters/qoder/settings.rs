@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::agents::capabilities::{LaunchBlocker, LaunchCapability};
+use crate::agents::capabilities::LaunchBlocker;
 
 pub(super) fn hook_blocker(
     cwd: &Path,
@@ -21,21 +21,18 @@ pub(super) fn hook_blocker(
     }
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--" => break,
-            "-i" | "--prompt-interactive" => {
-                args.next();
-            }
-            "--config-dir" => return Some(config_dir_refusal()),
-            _ if arg.starts_with("--config-dir=") => return Some(config_dir_refusal()),
-            _ => {}
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg.as_str(), "-i" | "--prompt-interactive") {
+            args.next();
+        } else if arg == "--config-dir" || arg.starts_with("--config-dir=") {
+            return Some(LaunchBlocker(String::from(
+                "Qoder's --config-dir selects a different hook home; remove --config-dir and use QODER_CONFIG_DIR instead",
+            )));
         }
     }
-    let mut paths = super::QoderAdapter
-        .config_home(env)
-        .map(|home| home.join("settings.json"))
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut paths: Vec<_> = super::install::settings_path(env).into_iter().collect();
     paths.extend([
         cwd.join(".qoder/settings.json"),
         cwd.join(".qoder/settings.local.json"),
@@ -65,8 +62,4 @@ pub(super) fn hook_blocker(
         }
     }
     None
-}
-
-fn config_dir_refusal() -> LaunchBlocker {
-    LaunchBlocker("Qoder's --config-dir selects a different hook home; remove --config-dir and use QODER_CONFIG_DIR instead".into())
 }

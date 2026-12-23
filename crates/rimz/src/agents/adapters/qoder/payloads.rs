@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::agents::hook_types::{CompactTrigger, HookEventCommon, SessionSource};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct QoderHook {
     #[serde(flatten)]
@@ -22,7 +22,7 @@ pub(super) struct QoderHook {
     pub(super) error: QoderStopError,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum QoderStopError {
     RateLimit,

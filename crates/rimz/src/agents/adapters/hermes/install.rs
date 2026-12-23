@@ -17,40 +17,36 @@ const COMMAND: &str = "rimz hooks feed --source hermes";
 const OWNER: &str = "hooks feed --source hermes";
 pub(super) const MIN_VERSION: CliVersion = CliVersion::new(0, 22, 2);
 
-pub(super) static MANAGED_INTEGRATION: HermesManagedIntegration = HermesManagedIntegration;
-
-pub(super) struct HermesManagedIntegration;
-
 fn managed_entry() -> Value {
     json!({"command":COMMAND,"timeout":10})
 }
 
-fn outdated_files_at(path: &Path) -> Vec<PathBuf> {
-    let Ok((_, config)) = read_config(path) else {
-        return Vec::new();
-    };
-    let mut owned = super::super::managed_json_hooks::owned_hook_entries(&config.hooks, |entry| {
-        owned(entry).then(|| entry.clone())
-    });
-    owned.retain(|event, _| is_shell_hook_event(event));
-    let expected: Map<String, Value> = HERMES_HOOKS
-        .iter()
-        .map(|hook| (hook.event.to_owned(), json!([managed_entry()])))
-        .collect();
-    if !owned.is_empty() && owned != expected {
-        vec![path.to_path_buf()]
-    } else {
-        Vec::new()
-    }
-}
-
-impl ManagedIntegration for HermesManagedIntegration {
+impl ManagedIntegration for HermesAdapter {
     fn outdated_files(
         &self,
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Vec<PathBuf> {
-        config_path(env).map_or_else(|_| Vec::new(), |path| outdated_files_at(&path))
+        let Some((path, config)) = config_path(env)
+            .ok()
+            .and_then(|path| read_config(&path).ok().map(|(_, config)| (path, config)))
+        else {
+            return Vec::new();
+        };
+        let mut owned =
+            super::super::managed_json_hooks::owned_hook_entries(&config.hooks, |entry| {
+                owned(entry).then(|| entry.clone())
+            });
+        owned.retain(|event, _| is_shell_hook_event(event));
+        let expected: Map<String, Value> = HERMES_HOOKS
+            .iter()
+            .map(|hook| (hook.event.to_owned(), json!([managed_entry()])))
+            .collect();
+        if !owned.is_empty() && owned != expected {
+            vec![path]
+        } else {
+            Vec::new()
+        }
     }
 
     fn install(
@@ -58,7 +54,7 @@ impl ManagedIntegration for HermesManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        install_at(&config_path(env)?, installed_version())
+        install_at(&config_path(env)?, probe_cli_version("hermes"))
     }
 
     fn preview(
@@ -66,7 +62,7 @@ impl ManagedIntegration for HermesManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        preview_at(&config_path(env)?, installed_version())
+        preview_at(&config_path(env)?, probe_cli_version("hermes"))
     }
 
     fn uninstall(&self, env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
@@ -125,10 +121,6 @@ fn config_path(env: &BTreeMap<String, String>) -> Result<PathBuf> {
             agent: "hermes",
             reason: "$HOME is not set; cannot resolve ~/.hermes/config.yaml".into(),
         })
-}
-
-fn installed_version() -> Option<CliVersion> {
-    probe_cli_version("hermes")
 }
 
 fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {

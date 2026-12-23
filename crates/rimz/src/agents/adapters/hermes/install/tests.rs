@@ -6,7 +6,7 @@ use std::fs;
 fn wiring_inputs_include_the_hook_allowlist() {
     let env = BTreeMap::from([("HERMES_HOME".to_owned(), "/fixture/hermes".to_owned())]);
     assert_eq!(
-        HermesManagedIntegration.wiring_input_paths(HermesAdapter.spec(), &env),
+        ManagedIntegration::wiring_input_paths(&HermesAdapter, HermesAdapter.spec(), &env),
         vec![
             PathBuf::from("/fixture/hermes/config.yaml"),
             PathBuf::from("/fixture/hermes/shell-hooks-allowlist.json"),
