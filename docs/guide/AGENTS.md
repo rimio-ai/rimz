@@ -39,6 +39,7 @@ The left column is the word to use. A synonym for one of these is a bug, and a t
 | model tier | A capability level with an ordered list of models in machine config. |
 | park | An agent or run held rather than progressing: a crossed cap, a provider rate limit, spend limit, or overload, or a wake that never arrived. A message parks when it is held for the recipient's next turn boundary, the opposite of `--steer`. |
 | sleeping | An agent resting on a watch or a signal, including through a child. Never "parked". |
+| hibernating | An agent whose provider RimZ stopped to free memory, until someone wants it. Never "sleeping", which is a wait. |
 | reporting hooks | What `rimz hooks install` writes into an agent's own config. |
 | the run | What `rimz agents -p` or a scheduled task starts. |
 | channel, worktree | The two ways the fleet groups. Never "lane". |

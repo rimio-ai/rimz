@@ -143,7 +143,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `gc.tmp_floor_min` | a byte size (`B`, `KB`, `KiB`, `MB`, `MiB`, `GB`, `GiB`, or decimal `K`/`M`/`G`); default `10GiB` |
 | `remote.paste_max` | a byte size, as `gc.tmp_floor_min`; default `1GiB`, the largest total of one `rimz remote connect` upload |
 | `throttle.min-memory`, `throttle.min-disk` | a positive byte size, as `gc.tmp_floor_min`; unset by default; see [agent start limits](../../guide/configuration.md#agent-start-limits) |
-| `agents.hibernate.after` | `off` or a duration from `0s` through `30d` (`s`, `m`, `h`, `d`); default `6h`; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
+| `agents.hibernate.after` | `off` or a duration from `0s` through `30d` (`s`, `m`, `h`, `d`); default `6h`. How long an agent must be idle before it hibernates; `off` leaves only `rimz agents hibernate`, and `agents.hibernate.enabled = false` (default `true`) turns off both; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
 | `agents.startup-relaunch-wait` | a duration from `0s` through `24h` (`s`, `m`, `h`, `d`); default `3s`; see [startup relaunches](../../guide/configuration.md#startup-relaunches) |
 | `agents.auto-approve-delay` | a duration of at least `3m` (`s`, `m`, `h`, `d`); default `5m`; see [delayed auto-approve](../../guide/configuration.md#delayed-auto-approve) |
 
