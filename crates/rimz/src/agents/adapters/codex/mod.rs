@@ -1975,7 +1975,7 @@ impl crate::agents::capabilities::RuntimeControlCapability for CodexAdapter {
     }
 
     fn runtime_control_advisory(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
-        app_server::daemon::updater_skew(login_env).map(|skew| skew.to_string())
+        app_server::daemon::updater_skew(login_env)
     }
 
     fn runtime_control_writes_history(
