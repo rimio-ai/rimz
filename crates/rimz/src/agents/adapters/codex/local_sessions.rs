@@ -1,5 +1,3 @@
-//! Codex's active and archived rollout stores mapped into local observations.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -100,7 +98,6 @@ struct DiscoveryWork {
 
 thread_local! {
     static DISCOVERY: RefCell<CodexDiscoverySnapshot> = RefCell::new(CodexDiscoverySnapshot::default());
-    // Account entries expire after one discovery backstop without use.
     static PANE_DISCOVERY: RefCell<HashMap<PathBuf, (Instant, CodexPaneDiscovery)>> =
         RefCell::new(HashMap::new());
 }
@@ -108,7 +105,6 @@ thread_local! {
 #[derive(Default)]
 struct CodexPaneDiscovery {
     catalog: IncrementalCatalog<(Date, Timestamp), RolloutCandidate>,
-    // Learned heads survive demand changes until a fresh listing removes them.
     headers: StableValueCache<RolloutCandidate, Option<CodexRolloutHeader>>,
     locations: HashMap<AgentSessionId, NamedRollout>,
 }
@@ -189,9 +185,6 @@ impl CodexPaneDiscovery {
             self.catalog.refresh((today, since), now, |topology| {
                 enumerate_window_rollouts(home, since, today, topology, &mut self.headers)
             });
-            // Header creation is immutable. History needs no per-pass metadata;
-            // unfinished headers, all dated inside the window's folders, remain
-            // eligible for the next pass's validation.
             unread = self
                 .catalog
                 .entries()
@@ -367,9 +360,6 @@ impl CodexPaneDiscovery {
                 paths.push_back(twin);
             }
         }
-        // A path no hook named is a cache from the pass that first remembers it:
-        // a revert starts a newer file for the same id, which the backstop's
-        // bounded lookup picks up.
         let remembered = found
             .as_ref()
             .is_some_and(|(path, _, _)| location.hint.as_ref() != Some(path));
@@ -437,8 +427,6 @@ fn named_rollout_path(home: &Path, path: &Path, id: &AgentSessionId) -> Option<R
         .then_some(RolloutCandidate { path, active })
 }
 
-/// A thread's current revision has the greatest rollout file name, as in the
-/// full scan; an active file wins only over its archived twin of that name.
 fn revision_order(candidate: &RolloutCandidate) -> (Option<&str>, bool) {
     (rollout_filename(&candidate.path), candidate.active)
 }
@@ -562,10 +550,6 @@ impl CodexDiscoverySnapshot {
         observations
     }
 
-    /// Walk the ordered candidates, preferring an active rollout over its
-    /// archived twin of the same name and stopping at the examination bound.
-    /// Group revisions by the filename's thread id before reading headers;
-    /// the header's session id remains authoritative for each observation.
     fn fold_candidates(
         &mut self,
         key: &DiscoveryKey,
@@ -656,9 +640,6 @@ fn cached_header(
     (result, stamp)
 }
 
-/// Every rollout worth considering: each recent day directory under `sessions`,
-/// plus the archive filtered to the same cutoff. Stamps the directories it read
-/// so an unchanged topology skips the next walk.
 fn enumerate_rollouts(key: &DiscoveryKey, topology: &mut StampedPaths) -> Vec<RolloutCandidate> {
     let sessions = key.home.join("sessions");
     let archive = key.home.join("archived_sessions");
@@ -690,7 +671,6 @@ fn enumerate_rollouts(key: &DiscoveryKey, topology: &mut StampedPaths) -> Vec<Ro
     catalog
 }
 
-/// Regular files in `dir` whose names parse as a rollout.
 fn rollout_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     read_dir(dir)
         .into_iter()
@@ -824,9 +804,6 @@ pub(super) fn with_codex_sessions_root<T>(path: &Path, f: impl FnOnce() -> T) ->
     with_test_path(&TEST_CODEX_SESSIONS_ROOT, path, f)
 }
 
-/// Root directory holding Codex rollout JSONL files. Honours
-/// `RIMZ_CODEX_SESSIONS` so tests can point at a tempdir without touching the
-/// real `~/.codex/sessions/` tree.
 fn codex_sessions_root(login_env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(path) = TEST_CODEX_SESSIONS_ROOT
@@ -847,11 +824,6 @@ fn codex_sessions_root(login_env: &std::collections::BTreeMap<String, String>) -
         .map(|home| home.join("sessions"))
 }
 
-/// Locate the rollout JSONL for a Codex session by its `session_id`. Codex
-/// writes one file per session at
-/// `~/.codex/sessions/YYYY/MM/DD/rollout-*-{session_id}[_rollout_id].jsonl`,
-/// so the walk descends the date hierarchy newest-first, then checks the flat
-/// sibling `archived_sessions/` directory.
 pub(super) fn find_session_transcript(
     session_id: &str,
     login_env: &std::collections::BTreeMap<String, String>,
@@ -866,10 +838,6 @@ pub(super) fn find_session_transcript(
     })
 }
 
-/// Same active-tree or flat-directory walk as [`find_session_transcript`] but
-/// rooted at an explicit directory — kept separate so tests can pass a tempdir
-/// without setting `HOME` or `RIMZ_CODEX_SESSIONS` in-process. Bounded by a
-/// day-directory budget so a hook never stalls on a large active history.
 pub(super) fn find_session_transcript_under(root: &Path, session_id: &str) -> Option<PathBuf> {
     const DAY_BUDGET: usize = 16;
     if let Some(path) = newest_session_rollout_in(root, session_id) {

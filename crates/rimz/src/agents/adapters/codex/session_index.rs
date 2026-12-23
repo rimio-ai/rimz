@@ -1,17 +1,3 @@
-//! Codex's session-title index.
-//!
-//! Codex appends provisional and generated names to `session_index.jsonl`;
-//! the newest valid row for a session is authoritative.
-//!
-//! The sidebar looks a title up per live Codex session on every refresh, so
-//! the process keeps a bounded 32-home LRU cache of parsed id→name maps keyed
-//! by the full [`FileStamp`] (length, mtime, device, inode) taken before the
-//! read: an unchanged index costs one `stat` while retained. The stamp is
-//! sufficient for this file because every write that can change a title changes
-//! it: renames append and grow the file, and deleting a thread rewrites it
-//! without the thread's rows, which shrinks or replaces it. Account homes whose
-//! index is one file (symlinks to `~/.codex`) share one parse.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -31,13 +17,10 @@ struct IndexVersion {
     names: HashMap<String, String>,
 }
 
-/// Maximum number of Codex homes retained in memory. When full, inserting a
-/// new home evicts the least-recently-used entry by monotonic access tick.
 const MAX_CACHED_HOMES: usize = 32;
 
 #[derive(Default)]
 struct IndexCache {
-    /// Bounded to [`MAX_CACHED_HOMES`]; LRU eviction on new home insert.
     by_home: HashMap<PathBuf, (u64, Arc<IndexVersion>)>,
     tick: u64,
     #[cfg(test)]
@@ -272,8 +255,6 @@ mod tests {
         assert_eq!(cache.by_home.len(), MAX_CACHED_HOMES);
         assert_eq!(cache.parses, MAX_CACHED_HOMES);
 
-        // Touch home-0 so it becomes MRU and home-1 becomes LRU before
-        // inserting one more home past the cap.
         assert_eq!(
             cache.session_name(&homes[0], "a").as_deref(),
             Some("Title 0")
@@ -289,8 +270,6 @@ mod tests {
         let parses_after_insert = cache.parses;
         assert_eq!(parses_after_insert, MAX_CACHED_HOMES + 1);
 
-        // home-0 was touched and must still be retained without reparsing;
-        // home-1 was LRU and must have been evicted (re-query reparses).
         assert_eq!(
             cache.session_name(&homes[0], "a").as_deref(),
             Some("Title 0")

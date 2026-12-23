@@ -1,8 +1,3 @@
-//! Borrowed wire decoder for interactive Codex rollout JSONL.
-//!
-//! One lossy schema owner normalizes headers, visible messages, turn context,
-//! token usage, and terminal facts for transcript, discovery, and spend consumers.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -19,10 +14,6 @@ use crate::agents::{TranscriptMessage, TranscriptRole, non_empty_trimmed};
 
 const MAX_ROLLOUT_HEADER_BYTES: u64 = 1024 * 1024;
 
-/// Normalized identity and child metadata from a rollout's `session_meta`
-/// header. Hooks remain lifecycle authority; every field here is optional
-/// enrichment except `is_non_root`, which root discovery and exact-id lookup
-/// use to exclude child and internal threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CodexRolloutHeader {
     pub(super) session_id: Option<String>,
@@ -35,7 +26,6 @@ pub(super) struct CodexRolloutHeader {
     pub(super) agent_role: Option<String>,
 }
 
-/// Read and normalize one rollout header without scanning its body.
 pub(super) fn read_rollout_header(path: &Path) -> Option<CodexRolloutHeader> {
     #[cfg(any(test, feature = "testkit"))]
     crate::agents::local_session_cache::testkit::transcript_read();
@@ -82,7 +72,6 @@ pub(super) fn read_rollout_header(path: &Path) -> Option<CodexRolloutHeader> {
     })
 }
 
-/// Parse visible user and assistant messages from rollout JSONL.
 pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
     lines
         .lines()
@@ -103,8 +92,6 @@ pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
         .collect()
 }
 
-/// One decoded interactive rollout line. Valid unknown shapes produce
-/// [`RolloutKind::Other`] so consumers stay forward-compatible.
 pub(crate) struct RolloutRecord<'a> {
     pub(crate) timestamp: Option<CodexTimestamp<'a>>,
     pub(crate) kind: RolloutKind<'a>,
@@ -123,7 +110,6 @@ impl RolloutRecord<'_> {
         )
     }
 
-    /// Event timestamps historically accept only provider RFC-3339 strings.
     pub(crate) fn event_timestamp(&self) -> Option<Timestamp> {
         match self.timestamp.as_ref()? {
             CodexTimestamp::String(raw) => raw.trim().parse().ok(),
@@ -137,24 +123,15 @@ pub(crate) enum RolloutKind<'a> {
     TurnContext(CodexTurnContext<'a>),
     TokenCount(CodexTokenCount<'a>),
     TokenUsageRecord(Option<CodexRawUsage>),
-    /// `thread_settings_applied`, written at start, at resume, and on `/fast`:
-    /// whether its `service_tier` asks for priority serving (`priority`, or the
-    /// `fast` spelling). An absent or other tier is standard serving.
-    ThreadSettings {
-        priority: bool,
-    },
+    ThreadSettings { priority: bool },
     UserMessage,
     AgentMessage,
-    TaskStarted {
-        model_context_window: Option<u64>,
-    },
+    TaskStarted { model_context_window: Option<u64> },
     TurnAborted,
     TaskComplete(CodexTaskComplete<'a>),
     ItemCompleted(CodexItemCompleted<'a>),
     Compacted,
-    ConfigurationUpdate {
-        effort: Cow<'a, str>,
-    },
+    ConfigurationUpdate { effort: Cow<'a, str> },
     ToolCall(Cow<'a, str>),
     ModelItem,
     InputItem,
@@ -270,8 +247,6 @@ impl CodexUsageInfo<'_> {
     }
 }
 
-/// Decode one complete JSONL line without rejecting future entry or payload
-/// kinds. Malformed JSON remains absent so torn tail lines are skipped.
 pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
     let envelope = serde_json::from_slice::<RolloutEnvelope<'_>>(line).ok()?;
     if envelope.entry_type.as_deref() == Some("event_msg") {
@@ -768,7 +743,6 @@ impl<'de: 'a, 'a> Deserialize<'de> for RawField<'a> {
     }
 }
 
-/// Codex timestamps appear as ISO-8601 strings or Unix seconds/milliseconds.
 #[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum CodexTimestamp<'a> {
@@ -776,7 +750,6 @@ pub(crate) enum CodexTimestamp<'a> {
     Number(u64),
 }
 
-/// Raw token counts with aliases normalized at deserialization time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct CodexRawUsage {
     pub(crate) input_tokens: u64,

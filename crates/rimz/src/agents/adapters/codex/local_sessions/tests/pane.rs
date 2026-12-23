@@ -207,7 +207,6 @@ fn pane_warm_work_is_independent_of_history_for_settled_and_open_windows() {
     let mut expected = Vec::new();
     for history in [50, 500] {
         expected.push((history, false, vec![OWNER.to_owned()], (1, 0, 0)));
-        // Yesterday, today, tomorrow, and the flat archive are watched.
         expected.push((
             history,
             true,
@@ -868,8 +867,6 @@ fn pane_window_admits_only_the_owner_found_late() {
 
 #[test]
 fn pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock() {
-    // 1. Far-future clock: wall-clock `today` falls years before `since`, so
-    // `enumerate_window_rollouts` would skip every date folder unless `now` drives `today`.
     let future_temp = tempfile::tempdir().unwrap();
     let future: Timestamp = "2035-06-15T12:00:00Z".parse().unwrap();
     let future_dir = future_temp.path().join("sessions/2035/06/15");
@@ -889,7 +886,6 @@ fn pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock() {
             future_temp.path().display().to_string(),
         ),
     ]);
-    // Pane has an unfound own session and `fresh_since`, reaching `enumerate_window_rollouts`.
     let future_request = demand(&[(OWNER, None)], &[], Some(future));
     let found = super::super::super::CodexAdapter
         .discover_pane_sessions(&[future_request], &future_env, future)
@@ -897,8 +893,6 @@ fn pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock() {
     assert_eq!(ids(&found), [RECENT]);
     assert_eq!(found[0].transcript_path, expected_future);
 
-    // 2. Far-past clock: `enumerate_window_rollouts` bounds its date loop to `now`'s day rather
-    // than walking years of nonexistent date directories up to wall-clock today.
     let past_temp = tempfile::tempdir().unwrap();
     let past: Timestamp = "2019-06-15T12:00:00Z".parse().unwrap();
     let past_dir = past_temp.path().join("sessions/2019/06/15");

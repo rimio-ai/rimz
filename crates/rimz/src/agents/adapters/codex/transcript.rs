@@ -1,9 +1,3 @@
-//! Codex rollout transcript read path for local context refresh.
-//!
-//! This module locates session JSONL files, reads bounded tails, folds token usage, and enriches
-//! context/cost fields without touching the live app-server. Costs use the shared cached price
-//! book, so refreshed prices heal post-release models.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -86,15 +80,6 @@ pub(super) fn refresh_local_context(
     refresh
 }
 
-/// Refresh Codex's local transcript-derived context for one session, skipping the
-/// tail read when the stat and fold are current and no permission needs proof.
-/// When the stat is unchanged and only an unpriced live fold needs repricing under
-/// a new price book, skips the tail scan and patches only `cost` and `spend_fold`.
-///
-/// Any condition that lets a refresh past the unchanged-stat gate must return `None`
-/// when its read finds nothing new (every `Some` stamps `observed_at` and wakes the
-/// sidebar) and build from `LocalContextPatch::default()` without rescanning an
-/// unchanged tail, leaving untouched fields `Keep`.
 pub(super) fn refresh_transcript_context(
     ctx: &LocalContextRefreshCtx<'_>,
 ) -> Option<LocalContextRefresh> {
@@ -146,8 +131,6 @@ pub(super) fn refresh_transcript_context(
             .and_then(|since| permission_settle_from_tail(tail.as_deref()?, since));
         (tail, permission_settle)
     };
-    // On an unchanged rollout with no settle to publish, a reprice is the only work left: it
-    // patches the cost and the fold and leaves every tail-derived field as stored.
     let reprice_only = stat_unchanged && permission_settle.is_none();
     if reprice_only && !needs_reprice {
         return None;
@@ -237,7 +220,6 @@ pub(super) fn refresh_transcript_context(
     })
 }
 
-/// The card's cost from the live fold. A fold that totals nothing keeps the stored figure.
 fn live_cost_patch(fold: &LocalSpendFold) -> FieldPatch<AgentCost> {
     if fold.total_usd > 0.0 {
         FieldPatch::Set(AgentCost {
@@ -429,10 +411,6 @@ pub(super) fn observe_hook(
     }
 }
 
-/// Read a session's origin and fork predecessor from the first rollout line.
-/// `None` means unknown: the rollout was absent, unreadable, malformed, did not
-/// start with `session_meta`, or named a different session id than
-/// `session_id`, so callers keep every session.
 pub(super) fn session_lineage(
     transcript_path: Option<&Path>,
     session_id: &str,
@@ -464,11 +442,8 @@ pub(super) enum TranscriptReading {
     Cleared(Option<Timestamp>),
 }
 
-/// Context-window usage derived from a Codex rollout tail.
 #[derive(Default)]
 pub(super) struct TranscriptUsage {
-    /// The newest nonzero `model_context_window` reported by `task_started`
-    /// or `token_count` in the rollout tail, used for the card's window label.
     pub(super) context_window: Option<u64>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
@@ -599,13 +574,6 @@ impl TranscriptUsage {
     }
 }
 
-/// Derive context-window usage from the tail of a Codex rollout JSONL. Codex
-/// emits `task_started` with the window at turn start and `token_count` with
-/// `last_token_usage` (gauge) and the window after each model call. This reads
-/// a bounded tail and takes the newest usage and reported window independently.
-/// Best-effort: any IO or parse failure yields empty fields (enrichment, never
-/// correctness). Test-only: the refresh path reads the tail once for usage and
-/// turn-completion together.
 #[cfg(test)]
 pub(super) fn usage_from_transcript(path: &Path) -> TranscriptUsage {
     let Some(tail) = read_transcript_tail(path) else {
@@ -629,12 +597,6 @@ pub(super) struct PlanProposal {
     pub(super) at: Timestamp,
 }
 
-/// Detect a completed Codex planning turn resting on the client-side
-/// "Implement this plan?" selector. The authoritative evidence is a clean
-/// `task_complete` and a same-turn `item_completed` whose item is a non-empty
-/// `Plan`; `update_plan` tool calls use a different record shape and cannot
-/// match. Records after the completion clear the marker through the same live
-/// vocabulary as the other resting-turn detectors.
 #[cfg(test)]
 pub(super) fn detect_plan_proposed(tail: &str) -> Option<PlanProposal> {
     match scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).outcome {
@@ -700,17 +662,6 @@ fn terminal_outcome_from_record(record: &RolloutRecord<'_>) -> Option<Option<Res
     }
 }
 
-/// Detect a cleanly-completed Codex turn from the rollout tail. Codex closes a
-/// turn — including a `/review` turn that runs in review mode and fires no
-/// `Stop` hook — with an `event_msg`/`task_complete` payload. Returns that
-/// record's timestamp only when the session is at rest on a no-error completion
-/// whose `last_agent_message` is a non-empty string. A later
-/// `user_message`/`task_started` (a fresh turn already underway), an errored
-/// `task_complete` (owned by [`detect_turn_error`]), an ambiguous empty `error`
-/// (`null`/`false`/`""`/`{}`), or a message-less clean-looking completion yields
-/// `None`. The display-only success sibling of [`detect_turn_error`]; the
-/// projection compares the timestamp against the row's `last_activity`, so a
-/// stale completion never reclassifies fresh work.
 #[cfg(test)]
 pub(super) fn detect_turn_complete(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail) {
@@ -719,10 +670,6 @@ pub(super) fn detect_turn_complete(tail: &str) -> Option<Timestamp> {
     }
 }
 
-/// Detect a turn interrupted without a `Stop` hook from a resting rollout tail.
-/// Codex writes `event_msg`/`turn_aborted` for Esc and `/clear` of a running
-/// turn. Any abort reason counts when no error is present; an errored abort is
-/// a turn death. A later live record clears the resting marker.
 #[cfg(test)]
 pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail) {
@@ -747,10 +694,6 @@ pub(super) fn refine_turn_death_from_frame(error: &mut AgentTurnError, frame: &s
     error.class = warning.class;
 }
 
-/// Infer a generic messageless Codex turn death from the fused account budget
-/// when pane text cannot prove it. [`ProviderCapacity::latest_spent_window_reset`]
-/// is the same clock `resume_park` arms against, so the inferred pause class and
-/// auto-resume deadline cannot disagree.
 pub(super) fn infer_turn_death_from_spent_window(
     error: &mut AgentTurnError,
     capacity: Option<&ProviderCapacity>,
@@ -874,11 +817,6 @@ fn is_codex_input_prompt_text(text: &str) -> bool {
     text.starts_with('›')
 }
 
-/// Map Codex's error-kind vocabulary to a display class. The app-server schema
-/// names kinds in camelCase and the rollout writes the same vocabulary in
-/// snake_case, so both fold to one key. Upstream's `other` catch-all carries no
-/// verdict and falls through to the label, where a 503 or capacity message can
-/// still identify itself.
 fn class_from_codex_error_kind(kind: &str) -> Option<TurnErrorClass> {
     let key: String = kind
         .chars()
