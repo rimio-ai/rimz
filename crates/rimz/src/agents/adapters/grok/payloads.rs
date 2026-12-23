@@ -129,10 +129,9 @@ where
 }
 
 pub(super) fn notification_label(payload: &HookPayload) -> Option<&str> {
-    payload
-        .message
-        .as_deref()
-        .or(payload.title.as_deref())
+    [payload.message.as_deref(), payload.title.as_deref()]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .find(|value| !value.is_empty())
 }
