@@ -886,3 +886,104 @@ fn output_only_statusline_and_transcript_rows_do_not_become_measured_calls() {
     let call = obs.usage.reading_call().expect("earlier valid call");
     assert_eq!(call.input_tokens(), 300);
 }
+
+#[test]
+fn root_stop_over_overflowing_usage_stamps_model_and_default_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overflow.jsonl");
+    let earlier = json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-sonnet-4-6",
+            "usage": { "input_tokens": 100, "output_tokens": 10 }
+        }
+    });
+    let overflow = json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-opus-4-8",
+            "usage": {
+                "input_tokens": u64::MAX,
+                "cache_read_input_tokens": 10,
+                "output_tokens": 5
+            }
+        }
+    });
+    std::fs::write(&path, format!("{earlier}\n{overflow}\n")).unwrap();
+    let obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "Stop",
+        &json!({ "session_id": "sess-1", "transcript_path": path.to_str().unwrap() }),
+    );
+    assert_eq!(obs.launch.model.as_deref(), Some("claude-opus-4-8"));
+    assert_eq!(obs.usage, crate::agents::AgentUsageSummary::default());
+}
+
+#[test]
+fn subagent_compact_boundary_is_default_and_unsized_root_boundary_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let child_sized = dir.path().join("child-sized.jsonl");
+    std::fs::write(
+        &child_sized,
+        concat!(
+            r#"{"type":"assistant","isSidechain":true,"agentId":"child-1","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+            "\n",
+            r#"{"type":"system","isSidechain":true,"agentId":"child-1","subtype":"compact_boundary","compactMetadata":{"postTokens":5717}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let child_obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "SubagentStop",
+        &json!({
+            "session_id": "parent-sess",
+            "agent_id": "child-1",
+            "agent_type": "Explore",
+            "agent_transcript_path": child_sized.to_str().unwrap(),
+        }),
+    );
+    assert_eq!(child_obs.usage, crate::agents::AgentUsageSummary::default());
+
+    let child_unsized = dir.path().join("child-unsized.jsonl");
+    std::fs::write(
+        &child_unsized,
+        r#"{"type":"system","isSidechain":true,"agentId":"child-1","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}"#,
+    )
+    .unwrap();
+    let child_unsized_obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "SubagentStop",
+        &json!({
+            "session_id": "parent-sess",
+            "agent_id": "child-1",
+            "agent_type": "Explore",
+            "agent_transcript_path": child_unsized.to_str().unwrap(),
+        }),
+    );
+    assert_eq!(
+        child_unsized_obs.usage,
+        crate::agents::AgentUsageSummary::default()
+    );
+
+    let root_unsized = dir.path().join("root-unsized.jsonl");
+    std::fs::write(
+        &root_unsized,
+        concat!(
+            r#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":5000,"output_tokens":900}}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let root_obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "PostCompact",
+        &json!({
+            "session_id": "sess-1",
+            "transcript_path": root_unsized.to_str().unwrap(),
+        }),
+    );
+    assert_eq!(root_obs.usage, crate::agents::AgentUsageSummary::cleared());
+}

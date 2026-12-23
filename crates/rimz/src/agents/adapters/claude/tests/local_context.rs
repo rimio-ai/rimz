@@ -1050,3 +1050,27 @@ fn pricing_fingerprint_change_with_failed_read_preserves_markers_and_prior_fold(
         "{replayed:?}"
     );
 }
+
+#[test]
+fn post_compaction_overflowing_usage_clears_the_estimate() {
+    let boundary =
+        json!({ "subtype": "compact_boundary", "compactMetadata": {"postTokens": 14_786} });
+    let overflow = json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-opus-4-8",
+            "usage": {
+                "input_tokens": u64::MAX,
+                "cache_read_input_tokens": 10,
+                "output_tokens": 5
+            }
+        }
+    });
+    assert_eq!(
+        post_compaction_patch(&format!(
+            "{boundary}\n{}{overflow}\n",
+            "{\"tool\":true}\n".repeat(10_000)
+        )),
+        FieldPatch::Clear
+    );
+}

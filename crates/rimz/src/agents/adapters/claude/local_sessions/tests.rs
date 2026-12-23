@@ -504,3 +504,26 @@ fn conversation_presence_checks_override_and_flattened_buckets() {
         Some("short-name")
     ));
 }
+
+#[test]
+fn pre_epoch_mtime_without_timestamped_record_yields_no_activity_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("untimestamped.jsonl");
+    fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(tail_timestamp(&path), None);
+    assert_eq!(file_mtime(&path), None);
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(file_mtime(&path), Some(Timestamp::from_second(60).unwrap()));
+}
