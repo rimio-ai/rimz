@@ -11,7 +11,10 @@ pub(super) fn home_from(
     configured
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".grok")))
+        .or_else(|| {
+            home.filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".grok"))
+        })
 }
 
 fn home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -465,6 +468,19 @@ mod tests {
         assert!(
             matches!(missing, AgentErr::Install { agent: "grok", .. }),
             "missing home should fail with Install: {missing:?}"
+        );
+
+        let empty_home_env = BTreeMap::from([("HOME".to_owned(), String::new())]);
+        assert_eq!(
+            home_from(None, Some(std::ffi::OsStr::new(""))),
+            None,
+            "empty HOME must not produce a relative .grok home"
+        );
+        assert_eq!(super::super::GrokAdapter.config_home(&empty_home_env), None);
+        let empty_home = config_path(&empty_home_env).unwrap_err();
+        assert!(
+            matches!(empty_home, AgentErr::Install { agent: "grok", ref reason } if reason.contains("not set")),
+            "empty HOME should report unset home: {empty_home:?}"
         );
 
         let relative_env = BTreeMap::from([("GROK_HOME".to_owned(), "relative/grok".to_owned())]);
