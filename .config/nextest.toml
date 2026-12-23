@@ -51,6 +51,16 @@
 [profile.default]
 slow-timeout = { period = "120s", terminate-after = 3 }
 
+# A retried pass hides its failed attempts from the console summary, so every
+# profile inherits a JUnit report that records each failed attempt with its
+# output, and each test's duration. nextest writes it to
+# `target/nextest/<profile>/junit.xml` under the workspace root, whatever
+# `CARGO_TARGET_DIR` is. CI uploads it as an artifact.
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
 [test-groups]
 live-zellij = { max-threads = 2 }
 live-tmux = { max-threads = 4 }
@@ -133,13 +143,6 @@ test-group = 'gate-overlap-capped'
 filter = 'binary_id(=rimz::integration) & (test(=zellij_socket::terminal_stuck_room_resets_without_second_prompt) | test(=loop_schedule::loop_scheduled_one_shot_consumption_follows_preflight_boundary))'
 threads-required = "num-test-threads"
 
-# The gate tier keeps a JUnit report too, so CI records every gate test's
-# duration alongside its failures.
-[profile.gate.junit]
-path = "junit.xml"
-store-success-output = false
-store-failure-output = true
-
 # `live` runs both mux backends in one nextest process, letting tmux and Zellij
 # co-schedule in CI while each stays bounded by its per-backend group.
 # Together, `live` and `journey` are the exact complement of `gate`.
@@ -159,16 +162,6 @@ filter = 'package(rimz) & test(/wrapper_holds_(under_4_mib|host_budget_plus_bind
 success-output = "final"
 junit.store-success-output = true
 
-# A retried pass hides its failed attempts from the console summary, so the
-# retrying tiers keep a JUnit report that records every failed attempt with its
-# output, as `gate` does. nextest writes it to
-# `target/nextest/<profile>/junit.xml` under the workspace root, whatever
-# `CARGO_TARGET_DIR` is. CI uploads it as an artifact.
-[profile.live.junit]
-path = "junit.xml"
-store-success-output = false
-store-failure-output = true
-
 # CI runs `journey` as its own step after `live`; the deep mux smokes ride in
 # `live` so the per-backend groups bound their real-server load.
 [profile.journey]
@@ -176,8 +169,3 @@ default-filter = 'package(rimz) & test(/^journey::/) & not test(/^journey::deep:
 status-level = "retry"
 failure-output = "immediate-final"
 fail-fast = { max-fail = 3 }
-
-[profile.journey.junit]
-path = "junit.xml"
-store-success-output = false
-store-failure-output = true
