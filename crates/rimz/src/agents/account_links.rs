@@ -490,6 +490,11 @@ fn reconcile_homes(
             repeated,
         });
     }
+    let native_homes = [
+        Some(normalize_path_lexical(&real_home.join(&prefix))),
+        Some(default_home.clone()),
+        resolve_home(&default_home)?,
+    ];
     let mut stale = Vec::new();
     for name in in_account {
         let slot = named_home.join(&name);
@@ -497,8 +502,11 @@ fn reconcile_homes(
             continue;
         }
         let link = fs::read_link(&slot).map_err(|error| io_err(&slot, error))?;
-        if link.as_os_str() == prefix.join(&name).as_os_str()
-            || normalize_path_lexical(&real_home.join(&link)).starts_with(&default_home)
+        let link = normalize_path_lexical(&real_home.join(link));
+        if native_homes
+            .iter()
+            .flatten()
+            .any(|home| link.starts_with(home))
         {
             stale.push((name, slot));
         }
