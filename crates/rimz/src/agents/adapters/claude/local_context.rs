@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use super::spend::{ClaudeSpendState, claude_config_dirs_from, parse_claude_spend_with_retention};
 use super::statusline::{self, RestingTurnOutcome};
 use super::{
-    TranscriptUsageScope, TranscriptUsageSource, managed_pricing, read_transcript_tail_with_status,
+    TranscriptReading, TranscriptUsageScope, managed_pricing, read_transcript_tail_with_status,
     usage_from_tail_or_retry,
 };
 use crate::agents::context::reading::{ContextReading, Occupancy};
@@ -87,17 +87,17 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     Some(LocalContextRefresh {
         context: LocalContextPatch {
             fast: usage.fast.map_or(FieldPatch::Keep, FieldPatch::Set),
-            post_compaction_estimate: match usage.source {
-                TranscriptUsageSource::Boundary => {
-                    usage.total_tokens.map_or(FieldPatch::Clear, |tokens| {
-                        FieldPatch::Set(ContextReading::post_compaction_estimate(
-                            Occupancy::tokens(tokens),
-                            Timestamp::UNIX_EPOCH,
-                        ))
-                    })
+            post_compaction_estimate: match usage.reading {
+                TranscriptReading::Boundary(Some(tokens)) => {
+                    FieldPatch::Set(ContextReading::post_compaction_estimate(
+                        Occupancy::tokens(tokens),
+                        Timestamp::UNIX_EPOCH,
+                    ))
                 }
-                TranscriptUsageSource::Usage | TranscriptUsageSource::Fresh => FieldPatch::Clear,
-                TranscriptUsageSource::Unknown => FieldPatch::Keep,
+                TranscriptReading::Boundary(None)
+                | TranscriptReading::Call(_)
+                | TranscriptReading::Fresh => FieldPatch::Clear,
+                TranscriptReading::Unknown => FieldPatch::Keep,
             },
             last_cache_write: restartable_patch(tail.last_cache_write, restarted),
             recorded_request_at: match tail.last_request_at {

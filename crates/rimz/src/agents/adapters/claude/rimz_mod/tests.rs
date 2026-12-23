@@ -799,13 +799,13 @@ fn transcript_tail_never_attaches_to_provider_figure_occupancy() {
         ),
     ));
     let usage = super::super::TranscriptUsage {
+        reading: super::super::TranscriptReading::Call(CallSplit::new(
+            Some(3),
+            Some(0),
+            Some(20_000),
+            Some(9),
+        )),
         model: Some("claude-opus-5-5".to_owned()),
-        fresh_input_tokens: Some(3),
-        cache_write_input_tokens: Some(0),
-        cache_read_input_tokens: Some(20_000),
-        output_tokens: Some(9),
-        total_tokens: Some(20_012),
-        source: super::super::TranscriptUsageSource::Usage,
         fast: None,
     };
     fall_back_to_the_tail(&mut context, usage);

@@ -1965,58 +1965,29 @@ fn build_claude_observation(
             OccupancyMeasure::ProviderFigure,
             Timestamp::UNIX_EPOCH,
         ))
-    } else if observation.parent_agent_id.is_some() {
-        match usage.source {
-            TranscriptUsageSource::Usage => CallSplit::new(
-                usage.fresh_input_tokens,
-                usage.cache_write_input_tokens,
-                usage.cache_read_input_tokens,
-                usage.output_tokens,
-            )
-            .map(|call| {
-                super::AgentUsageSummary::from_reading(ContextReading::from_call(
-                    call,
-                    Timestamp::UNIX_EPOCH,
-                ))
-            })
-            .unwrap_or_default(),
-            TranscriptUsageSource::Boundary
-            | TranscriptUsageSource::Fresh
-            | TranscriptUsageSource::Unknown => super::AgentUsageSummary::default(),
-        }
     } else {
-        match usage.source {
-            TranscriptUsageSource::Usage => CallSplit::new(
-                usage.fresh_input_tokens,
-                usage.cache_write_input_tokens,
-                usage.cache_read_input_tokens,
-                usage.output_tokens,
-            )
-            .map(|call| {
-                super::AgentUsageSummary::from_reading(ContextReading::from_call(
-                    call,
+        match (observation.parent_agent_id.is_some(), usage.reading) {
+            (_, TranscriptReading::Call(Some(call))) => super::AgentUsageSummary::from_reading(
+                ContextReading::from_call(call, Timestamp::UNIX_EPOCH),
+            ),
+            (false, TranscriptReading::Boundary(Some(post))) => {
+                super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+                    Occupancy::tokens(post),
+                    OccupancyMeasure::ProviderFigure,
                     Timestamp::UNIX_EPOCH,
                 ))
-            })
-            .unwrap_or_default(),
-            TranscriptUsageSource::Boundary => match usage.total_tokens {
-                Some(post) => {
-                    super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
-                        Occupancy::tokens(post),
-                        OccupancyMeasure::ProviderFigure,
-                        Timestamp::UNIX_EPOCH,
-                    ))
-                }
-                None => super::AgentUsageSummary::cleared(),
-            },
-            TranscriptUsageSource::Fresh => {
+            }
+            (false, TranscriptReading::Boundary(None)) => super::AgentUsageSummary::cleared(),
+            (false, TranscriptReading::Fresh) => {
                 super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
                     Occupancy::tokens(0),
                     OccupancyMeasure::ProviderFigure,
                     Timestamp::UNIX_EPOCH,
                 ))
             }
-            TranscriptUsageSource::Unknown => super::AgentUsageSummary::default(),
+            (true, _) | (false, TranscriptReading::Call(None) | TranscriptReading::Unknown) => {
+                super::AgentUsageSummary::default()
+            }
         }
     }
     .with_context_window(context_window);
@@ -2228,20 +2199,9 @@ fn claude_background_scripts(
     }
 }
 
-/// Context-window usage derived from a Claude transcript tail. Carries the
-/// latest turn's token total (context-occupying input plus output), the gauge
-/// numerator the fold scales against the resolved window, plus the four
-/// components that total is summed from. Claude reports the split on every
-/// assistant record, so keeping it costs nothing and lets the card show where
-/// the window actually went (fresh input vs. cache reuse vs. output).
 #[derive(Default)]
 struct TranscriptUsage {
-    source: TranscriptUsageSource,
-    total_tokens: Option<u64>,
-    fresh_input_tokens: Option<u64>,
-    cache_read_input_tokens: Option<u64>,
-    cache_write_input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
+    reading: TranscriptReading,
     model: Option<String>,
     /// Whether the newest request ran in fast mode, from its `usage.speed`;
     /// `None` when that request names no speed.
@@ -2249,12 +2209,13 @@ struct TranscriptUsage {
 }
 
 #[derive(Default)]
-enum TranscriptUsageSource {
+#[cfg_attr(test, derive(Debug, PartialEq))]
+enum TranscriptReading {
     #[default]
     Unknown,
     Fresh,
-    Usage,
-    Boundary,
+    Call(Option<CallSplit>),
+    Boundary(Option<u64>),
 }
 
 /// The 1M-token context window when the model id carries the `[1m]` beta marker
@@ -2306,7 +2267,7 @@ fn usage_from_tail_or_retry(
     scope: TranscriptUsageScope<'_>,
 ) -> TranscriptUsage {
     let usage = usage_from_tail(&tail.text, scope, tail.whole_file);
-    if tail.whole_file || !matches!(usage.source, TranscriptUsageSource::Unknown) {
+    if tail.whole_file || !matches!(usage.reading, TranscriptReading::Unknown) {
         return usage;
     }
     read_transcript_tail_with_budget(path, COMPACTION_TAIL_BYTES)
@@ -2364,10 +2325,11 @@ fn usage_from_tail(
         // it records for the compacted window, or with no reading.
         if value.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
             return TranscriptUsage {
-                source: TranscriptUsageSource::Boundary,
-                total_tokens: value
-                    .pointer("/compactMetadata/postTokens")
-                    .and_then(Value::as_u64),
+                reading: TranscriptReading::Boundary(
+                    value
+                        .pointer("/compactMetadata/postTokens")
+                        .and_then(Value::as_u64),
+                ),
                 ..TranscriptUsage::default()
             };
         }
@@ -2379,13 +2341,10 @@ fn usage_from_tail(
         let fresh_input = field("input_tokens");
         let cache_read = field("cache_read_input_tokens");
         let cache_write = field("cache_creation_input_tokens");
-        let context_tokens = fresh_input
-            .saturating_add(cache_read)
-            .saturating_add(cache_write);
-        let output = field("output_tokens");
-        if context_tokens == 0 {
+        if fresh_input == 0 && cache_read == 0 && cache_write == 0 {
             continue;
         }
+        let output = field("output_tokens");
         let model = message
             .and_then(|m| m.get("model"))
             .and_then(Value::as_str)
@@ -2394,12 +2353,12 @@ fn usage_from_tail(
         // Raw tokens only: the window divisor is resolved downstream from the
         // folded window, which carries the `[1m]`-marked model's bump.
         return TranscriptUsage {
-            source: TranscriptUsageSource::Usage,
-            total_tokens: Some(context_tokens.saturating_add(output)),
-            fresh_input_tokens: Some(fresh_input),
-            cache_read_input_tokens: Some(cache_read),
-            cache_write_input_tokens: Some(cache_write),
-            output_tokens: Some(output),
+            reading: TranscriptReading::Call(CallSplit::new(
+                Some(fresh_input),
+                Some(cache_write),
+                Some(cache_read),
+                Some(output),
+            )),
             model,
             fast: usage
                 .get("speed")
@@ -2409,8 +2368,7 @@ fn usage_from_tail(
     }
     if whole_file {
         TranscriptUsage {
-            source: TranscriptUsageSource::Fresh,
-            total_tokens: Some(0),
+            reading: TranscriptReading::Fresh,
             ..TranscriptUsage::default()
         }
     } else {

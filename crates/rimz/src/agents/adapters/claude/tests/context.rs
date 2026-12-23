@@ -51,8 +51,7 @@ fn transcript_tail_reaches_a_compaction_boundary_beyond_64_kib() {
     std::fs::write(&path, format!("{boundary}\n{padding}")).unwrap();
 
     let usage = usage_from_transcript(&path, TranscriptUsageScope::Root);
-    assert_eq!(usage.total_tokens, Some(14_786));
-    assert_eq!(usage.fresh_input_tokens, None);
+    assert_eq!(usage.reading, TranscriptReading::Boundary(Some(14_786)));
 }
 
 #[test]
@@ -61,8 +60,8 @@ fn transcript_tail_reaches_byte_zero_without_usage_beyond_64_kib() {
     let path = dir.path().join("session.jsonl");
     std::fs::write(&path, "{\"tool\":true}\n".repeat(10_000)).unwrap();
     assert_eq!(
-        usage_from_transcript(&path, TranscriptUsageScope::Root).total_tokens,
-        Some(0)
+        usage_from_transcript(&path, TranscriptUsageScope::Root).reading,
+        TranscriptReading::Fresh
     );
 }
 
@@ -78,8 +77,8 @@ fn transcript_tail_stops_at_one_mib_without_a_reading() {
     )
     .unwrap();
     assert_eq!(
-        usage_from_transcript(&path, TranscriptUsageScope::Root).total_tokens,
-        None
+        usage_from_transcript(&path, TranscriptUsageScope::Root).reading,
+        TranscriptReading::Unknown
     );
 }
 
@@ -791,8 +790,8 @@ fn transcript_usage_filters_sidechains_saturates_sums_and_reads_child_sidechain(
     .join("\n");
     let u = usage_from_transcript_tail(&tail, None, true);
     assert_eq!(
-        (u.total_tokens, u.fresh_input_tokens),
-        (Some(330), Some(100))
+        u.reading,
+        TranscriptReading::Call(CallSplit::new(Some(100), Some(0), Some(200), Some(30)))
     );
     assert_eq!(u.model.as_deref(), Some("claude-opus-4-8"));
 
@@ -801,10 +800,8 @@ fn transcript_usage_filters_sidechains_saturates_sums_and_reads_child_sidechain(
         u64::MAX
     );
     let s = usage_from_transcript_tail(&max, None, true);
-    assert_eq!(
-        (s.total_tokens, s.fresh_input_tokens),
-        (Some(u64::MAX), Some(u64::MAX))
-    );
+    assert_eq!(s.reading, TranscriptReading::Call(None));
+    assert_eq!(s.model.as_deref(), Some("claude-opus-4-8"));
 
     let dir = tempfile::tempdir().unwrap();
     let child = dir.path().join("agent-c1.jsonl");
