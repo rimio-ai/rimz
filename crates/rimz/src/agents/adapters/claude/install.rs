@@ -1,6 +1,3 @@
-//! Claude `settings.json` hook and statusline integration, and the RimZ mod
-//! folder the same install writes and lists in the settings `env` block.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -31,13 +28,6 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
 
 pub(super) static MANAGED_SOURCE: ManagedSource = ManagedSource::json(&SPEC, claude_settings_path);
 
-/// The settings hooks and status lines of [`MANAGED_SOURCE`], plus the RimZ mod:
-/// install writes the mod folder before the settings entry that lists it, so
-/// the entry never names a folder that is not there. Uninstall removes the entry
-/// and leaves the folder, which every Claude account shares and which loads in
-/// no session once no settings list it; machine-wide `rimz uninstall` removes it.
-/// Under a managed policy that blocks the mod ([`mod_policy::blocker`]), install
-/// writes no folder and removes RimZ's own entry, keeping the hooks.
 pub(super) static MANAGED_INTEGRATION: ClaudeManagedIntegration = ClaudeManagedIntegration;
 
 pub(super) struct ClaudeManagedIntegration;
@@ -109,10 +99,6 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         SPEC.managed_artifacts_at(&settings, &[entry])
     }
 
-    /// The settings file when its owned hooks, status lines or mod entry differ
-    /// from what install writes, and, once the settings carry RimZ's
-    /// integration, each mod file that is missing or stale. Under a policy that
-    /// blocks the mod, a listed entry is the drift and the folder is none.
     fn outdated_files(
         &self,
         login_env: &BTreeMap<String, String>,

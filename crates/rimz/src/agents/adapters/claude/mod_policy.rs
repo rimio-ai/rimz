@@ -1,8 +1,3 @@
-//! Claude's managed policies that keep RimZ's mod from loading, read from the
-//! managed settings files Claude itself reads (`managed-settings.json`, then
-//! each `managed-settings.d/*.json` in name order, a later file's value for a
-//! key winning). A file that cannot be read or parsed sets nothing.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,17 +6,12 @@ use serde_json::Value;
 use super::managed_pricing::{managed_settings_files, managed_settings_root};
 use crate::agents::ModBlocker;
 
-/// Each key that keeps a person's mod from loading, and whether it also turns
-/// off settings hooks. The keys that do come first, so a policy that sets
-/// several is reported by one that says the hooks are off too.
 const BLOCKING_KEYS: [(&str, bool); 3] = [
     ("disableAllHooks", true),
     ("allowManagedHooksOnly", true),
     ("allowManagedModsOnly", false),
 ];
 
-/// The first of [`BLOCKING_KEYS`] the managed settings set to `true`, with the
-/// file whose value stands.
 pub(super) fn blocker(login_env: &BTreeMap<String, String>) -> Option<ModBlocker> {
     blocker_in(&root(login_env))
 }
@@ -54,9 +44,6 @@ fn blocker_in(root: &Path) -> Option<ModBlocker> {
     })
 }
 
-/// Claude's managed settings directory. Test builds re-root it under the
-/// machine root `RIMZ_TEST_GROK_POLICY_ROOT` names, as Grok's policy probe
-/// does, so the suite never reads the host's own policy.
 fn root(login_env: &BTreeMap<String, String>) -> PathBuf {
     let root = managed_settings_root();
     #[cfg(feature = "testkit")]

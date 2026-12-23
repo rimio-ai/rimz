@@ -142,10 +142,6 @@ fn unmanaged_user_subagent_status_line_survives_install_and_uninstall() {
 
 #[test]
 fn install_wraps_and_restores_user_status_line() {
-    // A command-object statusline (a real ccstatusline config) carries rendering
-    // options alongside the command. The siblings ride the managed object so the
-    // wrap stays visually faithful while installed, and the whole original — read
-    // back as the pass-through target — restores verbatim on uninstall.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(
@@ -173,7 +169,6 @@ fn install_wraps_and_restores_user_status_line() {
     assert_eq!(restored["statusLine"]["refreshInterval"], 10);
     assert!(restored["statusLine"].get("_rimz_managed").is_none());
 
-    // A bare-string statusline is captured whole the same way and restored.
     std::fs::write(&path, r#"{ "statusLine": "echo hi" }"#).unwrap();
     MANAGED_SOURCE.install_into(&path).unwrap();
     let parsed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -203,7 +198,6 @@ fn reinstall_does_not_double_wrap() {
     let second = std::fs::read_to_string(&path).unwrap();
     assert_eq!(first, second, "re-install must be byte-identical");
     let parsed: Value = serde_json::from_str(&second).unwrap();
-    // Still the user's command, not a nested RimZ wrapper.
     assert_eq!(
         parsed["statusLine"]["_rimz_wrapped"]["command"],
         "user-line"
@@ -217,10 +211,6 @@ fn reinstall_does_not_double_wrap() {
 
 #[test]
 fn recursive_status_line_wrap_is_repaired_on_install_and_dropped_on_uninstall() {
-    // A `_rimz_wrapped` that itself holds the RimZ command is a recursive wrap
-    // (a prior bug's residue): never a user command. Install discards the inner
-    // command but keeps the sibling rendering options; uninstall restores
-    // nothing rather than re-installing RimZ's own command.
     let dir = tempfile::tempdir().unwrap();
     let recursive = |extra: serde_json::Value| {
         let mut wrapped = serde_json::Map::new();

@@ -1,17 +1,3 @@
-//! RimZ's Claude Code mod: the embedded plugin folder hook install writes under
-//! the RimZ home, and the settings entry that loads it in every session.
-//!
-//! The folder's content is stable across RimZ releases and carries its own
-//! `MOD_VERSION`: every rewrite of an installed file prints a reload line in
-//! each open session of the account, so install writes only a file whose bytes
-//! differ. Claude also lays its own `.claude-plugin/types/` beside the files at
-//! load; only the files listed here are RimZ's, so only they count as drift.
-//!
-//! The mod reports through `rimz mod feed --source claude` with one envelope
-//! on stdin, `$.agent.list()` inside it as Claude returned it; [`observe`]
-//! maps that list onto the child sidecar fields here, so the mod stays a thin
-//! forwarder. An unknown field or event is a newer mod's and is ignored.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -39,8 +25,6 @@ const FILES: &[(&str, &str)] = &[
     ("hooks/rimz.ts", include_str!("rimz_mod/rimz.ts")),
 ];
 
-/// The settings entry that lists `dir` in `env.CLAUDE_CODE_PLUGIN_DIRS`, or,
-/// when not `wanted`, that install removes from it.
 pub(super) fn env_path(dir: &Path, wanted: bool) -> Result<ManagedEnvPath<'_>> {
     let path = dir.to_str().ok_or_else(|| AgentErr::Install {
         agent: "claude",
@@ -56,8 +40,6 @@ pub(super) fn env_path(dir: &Path, wanted: bool) -> Result<ManagedEnvPath<'_>> {
     })
 }
 
-/// Each mod file under `dir` whose content differs from the embedded one, with
-/// what is there now (`None` when missing).
 pub(super) fn previews(dir: &Path) -> Result<Vec<HookInstallFilePreview>> {
     let mut previews = Vec::new();
     for (relative, content) in FILES {
@@ -76,7 +58,6 @@ pub(super) fn previews(dir: &Path) -> Result<Vec<HookInstallFilePreview>> {
     Ok(previews)
 }
 
-/// Write each mod file whose content differs, reporting the files written.
 pub(super) fn write(dir: &Path) -> Result<Vec<HookInstallFileReport>> {
     let mut written = Vec::new();
     for preview in previews(dir)? {
@@ -89,8 +70,6 @@ pub(super) fn write(dir: &Path) -> Result<Vec<HookInstallFileReport>> {
     Ok(written)
 }
 
-/// Mod files missing, unreadable, or different from the embedded ones. Reads
-/// only.
 pub(super) fn outdated(dir: &Path) -> Vec<PathBuf> {
     FILES
         .iter()
@@ -102,7 +81,6 @@ pub(super) fn outdated(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The events the mod reports at.
 const EVENTS: &[&str] = &[
     "session.start",
     "agent.spawn",
@@ -111,8 +89,6 @@ const EVENTS: &[&str] = &[
     "turn.step",
 ];
 
-/// The envelope the mod writes. Every field but `v`, `event` and
-/// `session_id` may be absent.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Envelope {
@@ -123,19 +99,11 @@ struct Envelope {
     claude_version: Option<String>,
     agent_id: Option<String>,
     agents: Option<Vec<Value>>,
-    /// `$.session.usage()` as Claude answered it, read field by field.
     usage: Option<Value>,
-    /// `turn.complete`'s reason (`answer`, `aborted`, ...), kept as Claude
-    /// sent it so a reason of another shape drops alone.
     reason: Option<Value>,
-    /// A main-loop `turn.step`'s `result.usage`: the request's token split and
-    /// the model that answered it, by the id the API reports.
     step: Option<Value>,
 }
 
-/// One mod report, or `None` for an envelope not to act on. An agent entry
-/// without a usable id drops alone, and so does a usage field of a shape RimZ
-/// does not expect.
 pub(super) fn observe(payload: &Value) -> Option<ModReport> {
     observe_with(
         payload,
@@ -221,12 +189,6 @@ fn observe_with(
     Some(report)
 }
 
-/// `$.session.usage()` (`{context: {tokens?, window, percent?}, rateLimits:
-/// [{kind, percentUsed, resetsAt?}], cost: {usd}}`) as the session's sparse
-/// reading: the same engine figures the statusline carries as
-/// `total_input_tokens`, `context_window_size`, `used_percentage`, its rate
-/// windows and `total_cost_usd`. `resetsAt` is ISO text where the statusline
-/// sends epoch seconds.
 fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
     let context = usage.get("context");
     let number = |field: &str| context?.get(field)?.as_u64();
@@ -311,14 +273,9 @@ fn observe_step(step: &Value, context: &mut AgentContext) {
     tokens.write_reading(reading);
 }
 
-/// How many more times an `aborted` turn end reads the transcript for the
-/// interruption row, and how long it waits before each read: Claude reports
-/// the turn's end 45 to 100 ms before that row reaches the file.
 const ABORT_REREADS: u32 = 5;
 const ABORT_REREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The model and the correlated split of the tail's newest request, for a
-/// report whose own reading lacks them.
 fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsage) {
     if context.model_id.is_none() {
         context.model_id = usage.model;
