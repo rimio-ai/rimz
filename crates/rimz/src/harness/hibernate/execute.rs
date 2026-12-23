@@ -381,17 +381,6 @@ fn hibernate_stop_agent(
     )? {
         return Ok(HibernateOutcome::Refused(hold));
     }
-    let (entries, has_legacy) =
-        crate::store::hibernate::read_with_legacy(store.paths()).unwrap_or_default();
-    if has_legacy {
-        release_frozen::release_frozen(store.paths())?;
-    }
-    if entries
-        .iter()
-        .any(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id)
-    {
-        return Ok(HibernateOutcome::Refused(Hold::AlreadyHibernating));
-    }
     let entering = Entry {
         kind: fresh_agent.kind.clone(),
         agent_id: fresh_agent.agent_id.clone(),

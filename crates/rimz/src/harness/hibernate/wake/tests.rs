@@ -394,7 +394,7 @@ fn withdraw_pane_for_close_on_hibernating_entry_withdraws_without_nudging() {
     let entry = hibernating_entry("hibernating-2", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
 
-    let withdrawal = withdraw_pane_for_close_in(&paths, &pane).unwrap();
+    let withdrawal = withdraw_pane_for_close(&paths, &pane).unwrap();
     assert_eq!(withdrawal, PaneWithdrawal::Withdrawn(Box::new(entry)));
     assert!(hibernate::read(&paths).is_empty());
     let mut buf = [0u8; 8];
@@ -532,7 +532,7 @@ fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
 
     write_merge_base_record(&paths, &[("stripped-c", &pane)]);
     assert_eq!(
-        withdraw_pane_for_close_in(&paths, &pane).unwrap(),
+        withdraw_pane_for_close(&paths, &pane).unwrap(),
         PaneWithdrawal::NotHibernating
     );
     assert!(!hibernate::read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
@@ -556,7 +556,7 @@ fn a_replacements_withdrawal_is_undone_unless_its_bind_confirms_it() {
     let paths = crate::StatePaths::under(id, &dir.path().join("state")).unwrap();
     let entry = hibernating_entry("replaced", &"tmux:%34".parse().unwrap());
     let withdraw = || {
-        let withdrawal = withdraw_pane_for_close_in(&paths, &entry.pane_id).unwrap();
+        let withdrawal = withdraw_pane_for_close(&paths, &entry.pane_id).unwrap();
         assert!(hibernate::read(&paths).is_empty());
         assert!(is_pane_marked_closing(&paths, &entry.pane_id));
         ClosingWithdrawal::new(&paths, Some(withdrawal))

@@ -25,12 +25,11 @@ pub use release_frozen::{
     ReleaseFrozenErr, ReleaseReport, release_frozen, release_frozen_if_legacy,
 };
 mod wake;
+pub(crate) use wake::ensure_loaded_pane;
 pub use wake::{
     ClosingWithdrawal, PaneWithdrawal, ReconcileReport, WakeCause, Woken, reconcile_at,
     record_hold_wake, wake_pane, wake_pane_at, wake_request, withdraw_pane_for_close,
-    withdraw_pane_for_close_at,
 };
-pub(crate) use wake::{ensure_loaded_pane, withdraw_pane_for_close_in};
 pub(super) use wake::{reconcile_keeping_hibernating_at, withdraw_dead_hibernating_at};
 
 #[cfg(all(test, target_os = "linux"))]

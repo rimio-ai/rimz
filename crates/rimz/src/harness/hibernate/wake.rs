@@ -261,20 +261,6 @@ pub(crate) fn ensure_loaded_pane(store: &Store, pane: &PaneId) -> Result<bool, H
 }
 
 pub fn withdraw_pane_for_close(
-    store: &Store,
-    pane: &PaneId,
-) -> Result<PaneWithdrawal, HibernateErr> {
-    withdraw_pane_for_close_in(store.paths(), pane)
-}
-
-pub fn withdraw_pane_for_close_at(
-    paths: &crate::StatePaths,
-    pane: &PaneId,
-) -> Result<PaneWithdrawal, HibernateErr> {
-    withdraw_pane_for_close_in(paths, pane)
-}
-
-pub(crate) fn withdraw_pane_for_close_in(
     paths: &crate::StatePaths,
     pane: &PaneId,
 ) -> Result<PaneWithdrawal, HibernateErr> {
@@ -459,7 +445,7 @@ fn wake_with(
         }
     };
     let mut result = Woken::NotHibernating;
-    for mut entry in entries {
+    for entry in entries {
         clear_pane_closing(paths, pane);
         let woken_at = jiff::Timestamp::now();
         let wake_ms = started.elapsed().as_millis() as u64;
@@ -471,7 +457,6 @@ fn wake_with(
                 (woken_at.as_millisecond().max(0) as u64).saturating_sub(requested)
             }),
         };
-        entry.wake_error = None;
         record_wake(
             paths,
             &entry,
@@ -556,7 +541,7 @@ fn wake_workspace_unlocked(
     let wake_ms = started.elapsed().as_millis() as u64;
     let mut result = Woken::NotHibernating;
     let mut withdrawn = 0;
-    for mut entry in all_entries {
+    for entry in all_entries {
         if &entry.pane_id != pane {
             continue;
         }
@@ -581,7 +566,6 @@ fn wake_workspace_unlocked(
             cause.is_automatic(),
             entry.restart.clone(),
         );
-        entry.wake_error = None;
         record_wake(paths, &entry, "lock_timeout", wake_ms, None, None);
         withdrawn += usize::from(crate::store::hibernate::withdraw(
             paths,

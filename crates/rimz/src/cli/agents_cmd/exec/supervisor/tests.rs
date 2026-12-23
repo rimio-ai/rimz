@@ -1574,7 +1574,7 @@ mod hibernate_hold_tests {
         let pane_bg = pane.clone();
         let closer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            rimz::harness::hibernate::withdraw_pane_for_close_at(&paths_bg, &pane_bg).unwrap();
+            rimz::harness::hibernate::withdraw_pane_for_close(&paths_bg, &pane_bg).unwrap();
             std::thread::sleep(Duration::from_millis(120));
             signal_sent_bg.store(true, std::sync::atomic::Ordering::Release);
             let _ = sig_tx.write_all(b"x");

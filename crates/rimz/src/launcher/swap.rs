@@ -362,7 +362,7 @@ pub(super) fn release_replaced(
             "warning: the replaced session's idle stop and hibernation were not withdrawn: {err}"
         ));
     }
-    if let Err(err) = crate::harness::hibernate::withdraw_pane_for_close(store, old_pane) {
+    if let Err(err) = crate::harness::hibernate::withdraw_pane_for_close(store.paths(), old_pane) {
         let err = anyhow::Error::from(err);
         report(format!(
             "warning: the replaced session's pane {old_pane} was not withdrawn from hibernation: {err:#}"
