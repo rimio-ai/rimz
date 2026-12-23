@@ -1618,7 +1618,7 @@ impl WakeRecovery {
             .as_ref()
             .filter(|wake| wake.automatic)?;
         let refusals = wake.wake_retry?.refusals;
-        let (kind, agent_id) = exec_attach_target(request)?;
+        let (kind, agent_id) = woken_session(request)?;
         let handle = exec_card_handle(&request.identity)
             .or_else(|| request.identity.name.clone())
             .unwrap_or_else(|| kind.to_string());
