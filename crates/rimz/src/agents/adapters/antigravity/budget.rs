@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agents::{CustomizationBudget, jsonc};
 
-pub(super) const LIMIT_TOKENS: usize = 20_000;
-pub(super) const WARN_TOKENS: usize = 16_000;
+const LIMIT_TOKENS: usize = 20_000;
+const WARN_TOKENS: usize = 16_000;
 
 /// Roots `agy` scans for non-rule customizations.
 pub(super) struct Roots<'a> {
@@ -96,7 +96,7 @@ fn discover_plugins(roots: &Roots<'_>, disabled: &BTreeSet<String>) -> Vec<Enabl
     }
     for plugin_root in plugin_roots {
         for (dir_name, path) in sorted_entries(&plugin_root) {
-            if disabled.contains(&dir_name) || !is_dir(&path) || !seen.insert(dir_name.clone()) {
+            if disabled.contains(&dir_name) || !path.is_dir() || !seen.insert(dir_name.clone()) {
                 continue;
             }
             out.push(EnabledPlugin {
@@ -127,6 +127,42 @@ fn plugin_manifest_tokens(plugin: &EnabledPlugin) -> usize {
     estimate_tokens(name.len() + description.len())
 }
 
+fn markdown_file(name: &str, path: PathBuf) -> Option<(PathBuf, &str)> {
+    name.strip_suffix(".md").map(|stem| (path, stem))
+}
+
+fn walk_markdown<T>(
+    roots: impl IntoIterator<Item = (PathBuf, T)>,
+    entry_file: fn(&str, PathBuf) -> Option<(PathBuf, &str)>,
+    skip: fn(&Frontmatter) -> bool,
+    mut byte_len: impl FnMut(&T, &str, &Path, &str, &Frontmatter) -> usize,
+) -> usize {
+    let mut seen = BTreeSet::new();
+    let mut total = 0usize;
+    for (root, tag) in roots {
+        for (entry_name, entry_path) in sorted_entries(&root) {
+            let Some((file, fallback_name)) = entry_file(&entry_name, entry_path) else {
+                continue;
+            };
+            let Some(bytes) = super::install::regular_file_bytes(&file) else {
+                continue;
+            };
+            let fm = parse_frontmatter(&bytes).unwrap_or_default();
+            let name = fm
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(fallback_name);
+            if !seen.insert(name.to_owned()) || skip(&fm) {
+                continue;
+            }
+            let len = byte_len(&tag, &entry_name, &file, name, &fm);
+            total = total.saturating_add(estimate_tokens(len));
+        }
+    }
+    total
+}
+
 fn skills_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
     let mut skill_roots = Vec::new();
     if let Some(app_data) = roots.app_data {
@@ -136,41 +172,25 @@ fn skills_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
     if let Some(gemini) = roots.gemini {
         skill_roots.push(gemini.join("skills"));
     }
-    for plugin in plugins {
-        skill_roots.push(plugin.dir.join("skills"));
-    }
+    skill_roots.extend(plugins.iter().map(|plugin| plugin.dir.join("skills")));
     if let Some(ws) = roots.workspace {
-        for rel in [
-            ".agents/skills",
-            ".agent/skills",
-            "_agents/skills",
-            "_agent/skills",
-        ] {
-            skill_roots.push(ws.join(rel));
-        }
+        skill_roots.extend(
+            [
+                ".agents/skills",
+                ".agent/skills",
+                "_agents/skills",
+                "_agent/skills",
+            ]
+            .into_iter()
+            .map(|rel| ws.join(rel)),
+        );
     }
-
-    let mut seen = BTreeSet::new();
-    let mut total = 0usize;
-    for root in skill_roots {
-        for (dir_name, dir_path) in sorted_entries(&root) {
-            if !is_dir(&dir_path) {
-                continue;
-            }
-            let skill_md = dir_path.join("SKILL.md");
-            let Some(bytes) = read_regular(&skill_md) else {
-                continue;
-            };
-            let fm = parse_frontmatter(&bytes).unwrap_or_default();
-            let name = fm.name.filter(|name| !name.is_empty()).unwrap_or(dir_name);
-            if !seen.insert(name.clone()) || fm.disable_model_invocation {
-                continue;
-            }
-            let byte_len = skill_md.as_os_str().len() + name.len() + fm.description.len();
-            total = total.saturating_add(estimate_tokens(byte_len));
-        }
-    }
-    total
+    walk_markdown(
+        skill_roots.into_iter().map(|root| (root, ())),
+        |name, path| path.is_dir().then(|| (path.join("SKILL.md"), name)),
+        |fm| fm.disable_model_invocation,
+        |(), _, file, name, fm| file.as_os_str().len() + name.len() + fm.description.len(),
+    )
 }
 
 fn workflows_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
@@ -178,35 +198,16 @@ fn workflows_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
     if let Some(gemini) = roots.gemini {
         workflow_roots.push(gemini.join("workflows"));
     }
-    for plugin in plugins {
-        workflow_roots.push(plugin.dir.join("workflows"));
-    }
+    workflow_roots.extend(plugins.iter().map(|plugin| plugin.dir.join("workflows")));
     if let Some(ws) = roots.workspace {
         workflow_roots.push(ws.join(".agents/workflows"));
     }
-
-    let mut seen = BTreeSet::new();
-    let mut total = 0usize;
-    for root in workflow_roots {
-        for (file_name, path) in sorted_entries(&root) {
-            let Some(stem) = file_name.strip_suffix(".md") else {
-                continue;
-            };
-            let Some(bytes) = read_regular(&path) else {
-                continue;
-            };
-            let fm = parse_frontmatter(&bytes).unwrap_or_default();
-            let name = fm
-                .name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| stem.to_owned());
-            if !seen.insert(name.clone()) || fm.disabled {
-                continue;
-            }
-            total = total.saturating_add(estimate_tokens(name.len() + fm.description.len()));
-        }
-    }
-    total
+    walk_markdown(
+        workflow_roots.into_iter().map(|root| (root, ())),
+        markdown_file,
+        |fm| fm.disabled,
+        |(), _, _, name, fm| name.len() + fm.description.len(),
+    )
 }
 
 fn agents_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> (usize, usize) {
@@ -215,37 +216,24 @@ fn agents_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> (usize, usize)
         agent_roots.push((ws.join(".agents/agents"), false));
     }
     agent_roots.push((roots.config.join("agents"), false));
-    for plugin in plugins {
-        let is_rimz = plugin.dir_name == super::install::PLUGIN_NAME;
-        agent_roots.push((plugin.dir.join("agents"), is_rimz));
-    }
-
-    let mut seen = BTreeSet::new();
-    let mut total = 0usize;
+    agent_roots.extend(plugins.iter().map(|plugin| {
+        (
+            plugin.dir.join("agents"),
+            plugin.dir_name == super::install::PLUGIN_NAME,
+        )
+    }));
     let mut unhidden_rimz_agents = 0usize;
-    for (root, is_rimz_plugin) in agent_roots {
-        for (file_name, path) in sorted_entries(&root) {
-            let Some(stem) = file_name.strip_suffix(".md") else {
-                continue;
-            };
-            let Some(bytes) = read_regular(&path) else {
-                continue;
-            };
-            let fm = parse_frontmatter(&bytes).unwrap_or_default();
-            let name = fm
-                .name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| stem.to_owned());
-            if !seen.insert(name.clone()) || fm.hidden {
-                continue;
-            }
+    let total = walk_markdown(
+        agent_roots,
+        markdown_file,
+        |fm| fm.hidden,
+        |&is_rimz_plugin, file_name, file, name, fm| {
             if is_rimz_plugin && file_name.starts_with("rimz-") {
                 unhidden_rimz_agents += 1;
             }
-            let byte_len = name.len() + fm.description.len() + path.as_os_str().len();
-            total = total.saturating_add(estimate_tokens(byte_len));
-        }
-    }
+            name.len() + fm.description.len() + file.as_os_str().len()
+        },
+    );
     (total, unhidden_rimz_agents)
 }
 
@@ -277,7 +265,7 @@ fn mcp_tools_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
             let Some(stem) = file_name.strip_suffix(".json") else {
                 continue;
             };
-            let Some(bytes) = read_regular(&path) else {
+            let Some(bytes) = super::install::regular_file_bytes(&path) else {
                 continue;
             };
             let Ok(Value::Object(tool)) = serde_json::from_slice::<Value>(&bytes) else {
@@ -316,6 +304,11 @@ fn mcp_tools_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
     total
 }
 
+pub(super) fn entry_disabled(entry: &Map<String, Value>) -> bool {
+    entry.get("disabled") == Some(&Value::Bool(true))
+        || entry.get("enabled") == Some(&Value::Bool(false))
+}
+
 fn collect_mcp_config(
     path: &Path,
     plugin_prefix: Option<&str>,
@@ -339,8 +332,7 @@ fn collect_mcp_config(
             None => raw_name.clone(),
         };
         let entry = servers.entry(key).or_default();
-        entry.disabled = obj.get("disabled") == Some(&Value::Bool(true))
-            || obj.get("enabled") == Some(&Value::Bool(false));
+        entry.disabled = entry_disabled(obj);
         if let Some(tools) = obj.get("tools").and_then(Value::as_object) {
             for (tool_name, tool_cfg) in tools {
                 let Some(tool_obj) = tool_cfg.as_object() else {
@@ -349,9 +341,7 @@ fn collect_mcp_config(
                 if let Some(eager) = tool_obj.get("eager").and_then(Value::as_bool) {
                     entry.tool_eager.insert(tool_name.clone(), eager);
                 }
-                if tool_obj.get("disabled") == Some(&Value::Bool(true))
-                    || tool_obj.get("enabled") == Some(&Value::Bool(false))
-                {
+                if entry_disabled(tool_obj) {
                     entry.disabled_tools.insert(tool_name.clone());
                 } else {
                     entry.disabled_tools.remove(tool_name);
@@ -374,17 +364,6 @@ fn sorted_entries(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     out.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     out
-}
-
-fn is_dir(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
-}
-
-fn read_regular(path: &Path) -> Option<Vec<u8>> {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_file())
-        .then(|| std::fs::read(path).ok())
-        .flatten()
 }
 
 fn parse_frontmatter(bytes: &[u8]) -> Option<Frontmatter> {
