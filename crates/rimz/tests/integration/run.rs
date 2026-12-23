@@ -3161,35 +3161,47 @@ fn supervised_codex_saved_untrusted_refuses_before_launch() {
 #[cfg(unix)]
 #[test]
 fn subagent_home_checkout_refuses_claude_before_launch() {
-    assert_unattended_home_refusal("claude", true, false, false);
+    assert_unattended_home_refusal("claude", true, false, false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn subagent_empty_dir_beside_a_home_checkout_refuses_before_launch() {
+    assert_unattended_home_refusal("claude", true, false, false, true);
 }
 
 #[cfg(unix)]
 #[test]
 fn subagent_home_checkout_refuses_pi_before_launch() {
-    assert_unattended_home_refusal("pi", true, false, false);
+    assert_unattended_home_refusal("pi", true, false, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn subagent_explicit_home_cwd_refuses_before_launch() {
-    assert_unattended_home_refusal("claude", true, true, false);
+    assert_unattended_home_refusal("claude", true, true, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn subagent_fanout_home_checkout_refuses_before_launch() {
-    assert_unattended_home_refusal("claude", true, false, true);
+    assert_unattended_home_refusal("claude", true, false, true, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn supervised_home_cwd_refuses_before_launch() {
-    assert_unattended_home_refusal("claude", false, false, false);
+    assert_unattended_home_refusal("claude", false, false, false, false);
 }
 
 #[cfg(unix)]
-fn assert_unattended_home_refusal(kind: &str, subagent: bool, explicit_cwd: bool, fanout: bool) {
+fn assert_unattended_home_refusal(
+    kind: &str,
+    subagent: bool,
+    explicit_cwd: bool,
+    fanout: bool,
+    empty_dir: bool,
+) {
     let env = Env::new();
     env.install_agent_hooks(kind);
     let agent_bin = write_failing_agent_shim(&env, kind, 1);
@@ -3264,6 +3276,9 @@ fn assert_unattended_home_refusal(kind: &str, subagent: bool, explicit_cwd: bool
     }
     if explicit_cwd {
         command.arg("--cwd").arg(&env.home_root);
+    }
+    if empty_dir {
+        command.arg("--empty-dir");
     }
     let output = command
         .env("PATH", path_with_front(&agent_bin))
