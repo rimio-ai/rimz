@@ -13,11 +13,13 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::install::{codex_config_path, read_existing_table};
+use super::local_sessions::find_session_transcript;
+#[cfg(test)]
+use super::local_sessions::with_test_path;
 use super::rollout::{
     CodexTaskComplete, RolloutKind, RolloutRecord, decode_line, read_rollout_header,
 };
 use super::spend::{live_fast_mode, live_fold_needs_token_counter_backfill, resume_live_fold};
-use crate::agents::capabilities::LaunchCapability;
 use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
 use crate::agents::context::{
     AgentCost, AgentTokenUsage, AgentTurnError, ModelContextLimits, PermissionSettle,
@@ -419,37 +421,8 @@ pub(super) fn configured_config_path(
 static TEST_CODEX_CONFIG: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 
 #[cfg(test)]
-static TEST_CODEX_SESSIONS_ROOT: LazyLock<Mutex<Option<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-#[cfg(test)]
-fn with_test_path<T>(
-    slot: &'static LazyLock<Mutex<Option<PathBuf>>>,
-    path: &Path,
-    f: impl FnOnce() -> T,
-) -> T {
-    struct Guard(&'static LazyLock<Mutex<Option<PathBuf>>>, Option<PathBuf>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            *self.0.lock().expect("test path mutex is not poisoned") = self.1.take();
-        }
-    }
-    let prior = slot
-        .lock()
-        .expect("test path mutex is not poisoned")
-        .replace(path.to_path_buf());
-    let _guard = Guard(slot, prior);
-    f()
-}
-
-#[cfg(test)]
 pub(super) fn with_codex_config_path<T>(path: &Path, f: impl FnOnce() -> T) -> T {
     with_test_path(&TEST_CODEX_CONFIG, path, f)
-}
-
-#[cfg(test)]
-pub(super) fn with_codex_sessions_root<T>(path: &Path, f: impl FnOnce() -> T) -> T {
-    with_test_path(&TEST_CODEX_SESSIONS_ROOT, path, f)
 }
 
 pub(super) fn model_context_limits(
@@ -500,127 +473,6 @@ impl TranscriptUsage {
             None => CodexReading::None,
         }
     }
-}
-
-/// Root directory holding Codex rollout JSONL files. Honours
-/// `RIMZ_CODEX_SESSIONS` so tests can point at a tempdir without touching the
-/// real `~/.codex/sessions/` tree.
-fn codex_sessions_root(login_env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(path) = TEST_CODEX_SESSIONS_ROOT
-        .lock()
-        .expect("test sessions mutex is not poisoned")
-        .clone()
-    {
-        return Some(path);
-    }
-    if let Some(raw) = login_env
-        .get("RIMZ_CODEX_SESSIONS")
-        .filter(|v| !v.is_empty())
-    {
-        return Some(PathBuf::from(raw));
-    }
-    super::CodexAdapter
-        .config_home(login_env)
-        .map(|home| home.join("sessions"))
-}
-
-/// Locate the rollout JSONL for a Codex session by its `session_id`. Codex
-/// writes one file per session at
-/// `~/.codex/sessions/YYYY/MM/DD/rollout-*-{session_id}[_rollout_id].jsonl`,
-/// so the walk descends the date hierarchy newest-first, then checks the flat
-/// sibling `archived_sessions/` directory.
-pub(super) fn find_session_transcript(
-    session_id: &str,
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<PathBuf> {
-    let sessions = codex_sessions_root(login_env)?;
-    find_session_transcript_under(&sessions, session_id).or_else(|| {
-        if sessions.file_name().and_then(|name| name.to_str()) != Some("sessions") {
-            return None;
-        }
-        let archived = sessions.parent()?.join("archived_sessions");
-        find_session_transcript_under(&archived, session_id)
-    })
-}
-
-/// Same active-tree or flat-directory walk as [`find_session_transcript`] but
-/// rooted at an explicit directory — kept separate so tests can pass a tempdir
-/// without setting `HOME` or `RIMZ_CODEX_SESSIONS` in-process. Bounded by a
-/// day-directory budget so a hook never stalls on a large active history.
-pub(super) fn find_session_transcript_under(root: &Path, session_id: &str) -> Option<PathBuf> {
-    const DAY_BUDGET: usize = 16;
-    if let Some(path) = newest_session_rollout_in(root, session_id) {
-        return Some(path);
-    }
-    let mut budget = DAY_BUDGET;
-    for year in sorted_subdirs_desc(root) {
-        for month in sorted_subdirs_desc(&year) {
-            for day in sorted_subdirs_desc(&month) {
-                if budget == 0 {
-                    return None;
-                }
-                budget -= 1;
-                if let Some(path) = newest_session_rollout_in(&day, session_id) {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn newest_session_rollout_in(dir: &Path, session_id: &str) -> Option<PathBuf> {
-    crate::agents::local_session_cache::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            crate::agents::local_session_cache::entry_file_type(entry)
-                .is_ok_and(|file_type| file_type.is_file())
-        })
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            rollout_filename_matches_session(&name, session_id).then_some((name, entry.path()))
-        })
-        .max_by(|left, right| left.0.cmp(&right.0))
-        .map(|(_, path)| path)
-}
-
-pub(super) fn rollout_filename_matches_session(name: &str, session_id: &str) -> bool {
-    rollout_filename_session_id(name) == Some(session_id)
-}
-
-pub(super) fn rollout_filename_session_id(name: &str) -> Option<&str> {
-    let core = name
-        .strip_prefix("rollout-")
-        .and_then(|name| name.strip_suffix(".jsonl"))?;
-    if core.as_bytes().get(19) != Some(&b'-') {
-        return None;
-    }
-    let ids = core.get(20..)?;
-    let session_id = match ids.split_once('_') {
-        Some((session_id, rollout_id)) if !rollout_id.is_empty() => session_id,
-        Some(_) => return None,
-        None => ids,
-    };
-    (!session_id.is_empty()).then_some(session_id)
-}
-
-fn sorted_subdirs_desc(path: &Path) -> Vec<PathBuf> {
-    let Ok(read) = crate::agents::local_session_cache::read_dir(path) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<PathBuf> = read
-        .filter_map(|e| e.ok())
-        .filter(|entry| {
-            crate::agents::local_session_cache::entry_file_type(entry)
-                .is_ok_and(|kind| kind.is_dir())
-        })
-        .map(|e| e.path())
-        .collect();
-    entries.sort();
-    entries.reverse();
-    entries
 }
 
 /// Derive context-window usage from the tail of a Codex rollout JSONL. Codex
