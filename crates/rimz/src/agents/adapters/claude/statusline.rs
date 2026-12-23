@@ -1,12 +1,3 @@
-//! Structured parser for Claude Code's statusline JSON.
-//!
-//! Claude `exec`s its configured `statusLine` command on every render and pipes
-//! a rich JSON blob to its stdin (see `docs/internals/agents/adapter_claude.md`). This module
-//! reads that blob field by field and projects it onto the agent-agnostic
-//! [`AgentContext`]. Every field is optional and unknown keys are ignored, so a
-//! newer Claude that adds or drops a field still parses — enrichment is never
-//! correctness.
-
 use jiff::Timestamp;
 #[cfg(test)]
 use serde::Deserialize;
@@ -67,9 +58,6 @@ fn parse_rate_window(limits: &Map<String, Value>, kind: &str) -> Option<RateLimi
     rate_window(kind, map_f64(window, "used_percentage"), resets_at)
 }
 
-/// One of Claude's rate windows by its kind name (`five_hour`, `seven_day`,
-/// `spend_limit`), the name both the statusline and the mod's `rateLimits` use.
-/// An unknown kind is a newer Claude's and yields no window.
 pub(super) fn rate_window(
     kind: &str,
     used_percentage: Option<f64>,
@@ -98,15 +86,6 @@ pub(super) fn rate_window(
     })
 }
 
-/// Claude's verdict on one API-error turn from its structured fields.
-/// `StopFailure` and the transcript tail both carry Claude's `error` value, so
-/// both paths call this and cannot disagree whichever writes the marker last.
-/// Claude tags spend caps `rate_limit`/429 too, so a label naming a spend limit
-/// ([`names_spend_limit`](crate::agents::context::names_spend_limit), the Console
-/// usage cap excluded) gives no verdict and the text rule reads it; a subscription rejection fails
-/// without a resume park; otherwise `rate_limit`/429 pauses on the rate window
-/// whatever the text says ("You've reached your Fable limit"), and `overloaded`
-/// or `server_error` pauses as transient.
 pub(super) fn api_error_verdict(
     error: Option<&str>,
     status: Option<u64>,
@@ -141,10 +120,6 @@ pub(super) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
     }
 }
 
-/// Detect a turn interrupted without a `Stop` hook from Claude's transcript
-/// tail. Esc writes a `user` entry beginning with `[Request interrupted by
-/// user` for both ordinary and tool-use interruptions. The entry's timestamp
-/// anchors the same self-clear guard the display projection uses for Codex.
 #[cfg(test)]
 pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail, TranscriptScope::Root) {
@@ -153,27 +128,10 @@ pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     }
 }
 
-/// The root transcript's resting-turn outcome from its bounded tail.
-///
-/// Scanning newest-first, the first conversation-bearing entry — `type` of
-/// `assistant`/`user`, not a sidechain, carrying a parseable `timestamp` —
-/// decides: an `assistant` entry flagged `isApiErrorMessage: true` means the
-/// turn died on an API error (sharing [`api_error_verdict`] with `StopFailure`);
-/// a `user` entry beginning with `[Request interrupted by user` means Esc
-/// interrupted it; a `user` tool result flagged `toolDenialEndsTurn` means an
-/// auto-mode refusal ended it (see [`turn_ending_denial`]); anything else means
-/// the newest turn is alive or recovered (`None`). Non-conversation records
-/// (`system`, `file-history-snapshot`, `summary`), sidechain replay, and
-/// unparseable lines are passed over.
 pub(super) fn detect_resting_turn(tail: &str) -> Option<RestingTurnOutcome> {
     detect_resting_turn_outcome(tail, TranscriptScope::Root)
 }
 
-/// Prove from the transcript tail that the call `tool_use_id` resolved: the
-/// `user` entry carrying its `tool_result`. Claude writes one for a rejection
-/// as well as for a completion, so the block's presence is the whole test and
-/// no outcome is read from it. Sidechain replay is a child's call, never the
-/// root's, and a torn final record never reaches the tail.
 pub(super) fn tool_result_recorded(tail: &str, tool_use_id: &str) -> bool {
     tail.lines()
         .rev()
@@ -184,9 +142,6 @@ pub(super) fn tool_result_recorded(tail: &str, tool_use_id: &str) -> bool {
         })
 }
 
-/// Prove that one child transcript ended at Claude's interruption marker.
-/// Child records are sidechains by construction, so identity replaces the
-/// root scan's sidechain exclusion and keeps nested-child replay out.
 pub(super) fn detect_subagent_interrupted(tail: &str, agent_id: &str) -> bool {
     matches!(
         detect_resting_turn_outcome(tail, TranscriptScope::Subagent(agent_id)),
@@ -199,7 +154,6 @@ fn detect_resting_turn_outcome(
     scope: TranscriptScope<'_>,
 ) -> Option<RestingTurnOutcome> {
     let mut records = conversation_records(tail, scope);
-    // The first conversation-bearing, timestamped entry decides.
     let (value, at) = records.next()?;
     if denial_ends_turn(&value) {
         return Some(RestingTurnOutcome::Died(turn_ending_denial(
@@ -229,8 +183,6 @@ fn detect_resting_turn_outcome(
     None
 }
 
-/// The tail's in-scope `assistant`/`user` entries with their clocks,
-/// newest first. Everything else is passed over, never decisive.
 fn conversation_records<'a>(
     tail: &'a str,
     scope: TranscriptScope<'a>,
@@ -243,31 +195,18 @@ fn conversation_records<'a>(
         ) {
             return None;
         }
-        // A conversation entry with no clock cannot anchor the self-clear
-        // guard the projection runs against `last_activity`; keep scanning.
         let at = timestamp(&value)?;
         Some((value, at))
     })
 }
 
-/// The reason code Claude stamps on an auto-mode refusal whose safety check
-/// returned no verdict: an outage that clears by itself.
 const NO_VERDICT_REASON: &str = "classifier:auto-mode:no-verdict";
 
-/// A tool result Claude flagged as ending the turn: a refusal that stops the
-/// turn, or a sibling call's result written after that abort.
 fn denial_ends_turn(entry: &Value) -> bool {
     entry.get("type").and_then(Value::as_str) == Some("user")
         && entry.get("toolDenialEndsTurn").and_then(Value::as_bool) == Some(true)
 }
 
-/// The marker for a turn a refused tool call ended, stamped at the newest
-/// flagged result. Claude also flags the sibling results it writes after the
-/// abort and stamps each with its own call's `permissionDecision`, so the
-/// whole trailing run of flagged results is read: a no-verdict refusal
-/// anywhere in it pauses as an overloaded provider and labels the marker.
-/// Any other run fails, labelled by its oldest rejected result, the refusal
-/// that caused the abort.
 fn turn_ending_denial(
     newest: &Value,
     at: Timestamp,
@@ -296,8 +235,6 @@ fn turn_ending_denial(
     )
 }
 
-/// The first tool_result block's text, a flat string or its first text
-/// block, trimmed and capped.
 fn tool_result_label(entry: &Value) -> Option<String> {
     let result = entry
         .get("message")?
@@ -319,11 +256,6 @@ fn first_text_label(content: &Value) -> Option<String> {
     cap_turn_error_label(text)
 }
 
-/// Extract Claude's latest main-thread assistant message from a transcript
-/// tail. Sidechain entries are child-agent replay and ignored. A genuine user
-/// prompt bounds the walk; tool results and meta entries are mid-turn plumbing
-/// and skipped. A provider API error marker is decisive but not product output,
-/// so it returns `None` instead of walking back into an earlier turn.
 pub(super) fn last_assistant_message(tail: &str) -> Option<String> {
     for line in tail.lines().rev() {
         let Some(value) = conversation_entry(line, &TranscriptScope::Root) else {
@@ -388,9 +320,6 @@ fn conversation_entry(line: &str, scope: &TranscriptScope<'_>) -> Option<Value> 
     in_scope.then_some(value)
 }
 
-/// The error entry's text ("API Error: Overloaded"): the first text block of
-/// `message.content` (or a flat string), trimmed and capped. `None` when the
-/// shape is unfamiliar — the marker still escalates, just unlabeled.
 pub(super) fn turn_error_label(entry: &Value) -> Option<String> {
     first_text_label(entry.get("message")?.get("content")?)
 }
@@ -412,8 +341,6 @@ fn conversation_text(entry: &Value) -> Option<String> {
     }
 }
 
-/// Whether a `user` transcript entry carries a `tool_result` block (matching
-/// `tool_use_id` when given).
 fn has_tool_result(entry: &Value, tool_use_id: Option<&str>) -> bool {
     entry
         .get("message")

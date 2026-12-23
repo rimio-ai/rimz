@@ -1,5 +1,3 @@
-//! Unit tests for the Claude statusline parser and transcript scans.
-
 use super::*;
 use serde_json::json;
 
@@ -8,8 +6,6 @@ fn parse(value: serde_json::Value) -> AgentContext {
     payload.into_context("claude", Timestamp::from_second(1_700_000_000).unwrap())
 }
 
-/// The window stamped with `mins` minutes — Claude's two named wire windows
-/// map to fixed durations.
 fn window_by_mins(rate: &AgentRateLimits, mins: u32) -> &RateLimitWindow {
     rate.windows
         .iter()
@@ -74,8 +70,6 @@ fn full_payload_projects_every_field() {
     assert_eq!(cost.total_cost_usd, Some(0.01234));
     assert_eq!(cost.total_lines_added, Some(156));
 
-    // `total_input_tokens` / `total_output_tokens` ride the wire above but
-    // are not captured — `current_usage` carries the same window split.
     let tokens = ctx.tokens.unwrap();
     let reading = tokens.reading().unwrap();
     let fill = crate::agents::context::reading::ContextFill::from_reading(
@@ -110,7 +104,6 @@ fn full_payload_projects_every_field() {
     assert!(spend.source.is_best_effort());
     assert_eq!(spend.observed_at, Some(ctx.observed_at));
     let five = window_by_mins(&rate, WindowSpan::FiveHour.minutes());
-    // 23.5 rounds to 24.
     assert_eq!(five.used_percentage, Some(24));
     assert_eq!(five.resets_at, Timestamp::from_second(1738425600).ok());
     assert!(
@@ -281,8 +274,6 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
     assert!(ctx.rate_limits.is_none());
     assert!(ctx.pr.is_none());
 
-    // `current_usage` is null before the first API call in older Claude;
-    // the rest of the context window still projects.
     let ctx = parse(json!({
         "context_window": { "used_percentage": 12, "current_usage": null }
     }));
@@ -290,27 +281,22 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
     assert_eq!(tokens.reading_percent(), Some(12));
     assert!(tokens.reading_call().is_none());
 
-    // An all-null usage object carries nothing, so it collapses rather than
-    // serializing as `{}`.
     let ctx = parse(json!({
         "context_window": { "used_percentage": 5, "current_usage": {} }
     }));
     assert!(ctx.tokens.unwrap().reading_call().is_none());
 
-    // Newer Claude reports the same state as explicit zeros.
     let ctx = parse(json!({
         "context_window": { "used_percentage": 5, "current_usage": { "input_tokens": 0 } }
     }));
     assert!(ctx.tokens.unwrap().reading_call().is_none());
 
-    // A newer Claude that adds keys must still parse.
     let ctx = parse(json!({ "model": { "id": "m" }, "brand_new_field": { "x": 1 } }));
     assert_eq!(ctx.model_id.as_deref(), Some("m"));
 
     let ctx = parse(json!({ "context_window": { "used_percentage": 250 } }));
     assert_eq!(ctx.tokens.unwrap().reading_percent(), Some(100));
 
-    // i64::MIN is out of Timestamp's range; the reset drops, the pct stays.
     let ctx = parse(json!({
         "rate_limits": { "five_hour": { "used_percentage": 10, "resets_at": i64::MIN } }
     }));
@@ -338,9 +324,6 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
     );
 }
 
-/// The verbatim shape an API-error abort writes (observed live 2026-06-04):
-/// the flagged assistant entry, then a `system`/`turn_duration` record 4ms
-/// later, then nothing — and no `Stop` hook.
 const API_ERROR_ENTRY: &str = r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-06-04T02:56:32.919Z","message":{"role":"assistant","content":[{"type":"text","text":"API Error: Overloaded"}]}}"#;
 const TURN_DURATION_ENTRY: &str =
     r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-06-04T02:56:32.923Z"}"#;
@@ -349,8 +332,6 @@ const INTERRUPTED_ENTRY: &str = r#"{"type":"user","timestamp":"2026-06-04T03:01:
 
 #[test]
 fn verified_incident_shape_marks_turn_error() {
-    // The newer `turn_duration` record is a non-conversation entry: passed
-    // over, never decisive, so the flagged assistant entry decides.
     let tail = format!("{API_ERROR_ENTRY}\n{TURN_DURATION_ENTRY}\n");
     let error = detect_turn_error(&tail).expect("the dead turn is detected");
     assert_eq!(
@@ -368,8 +349,6 @@ fn interruption_sentinels_mark_the_turn_at_rest() {
         detect_turn_interrupted(INTERRUPTED_ENTRY),
         Some("2026-06-04T03:01:00Z".parse::<Timestamp>().unwrap())
     );
-    // Verbatim content-block shape observed in Claude's transcript JSONL;
-    // this is a text block, distinct from the Messages API wire shape.
     let tool_use = r#"{"type":"user","timestamp":"2026-06-04T03:02:00.000Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
     assert_eq!(
         detect_turn_interrupted(tool_use),
@@ -424,8 +403,6 @@ fn tool_result_scan_accepts_only_the_root_result_for_the_named_call() {
     let answered = result("toolu_ask", "");
     assert!(tool_result_recorded(&answered, "toolu_ask"));
 
-    // A sibling's result, and a child's replay of this call, both leave the
-    // root call open.
     assert!(!tool_result_recorded(
         &result("toolu_read", ""),
         "toolu_ask"
@@ -435,8 +412,6 @@ fn tool_result_scan_accepts_only_the_root_result_for_the_named_call() {
         "toolu_ask"
     ));
 
-    // The tail's torn leading record proves nothing, and the assistant entry
-    // that requested the call is not its result.
     let torn = format!("ser\":\"toolu_ask\"}}]}}}}\n{NORMAL_ASSISTANT_ENTRY}\n");
     assert!(!tool_result_recorded(&torn, "toolu_ask"));
     assert!(tool_result_recorded(
@@ -560,21 +535,14 @@ fn turn_error_scan_skips_recovered_sidechain_and_nonconversation_records() {
     let tail = format!("{NORMAL_ASSISTANT_ENTRY}\n");
     assert!(detect_turn_error(&tail).is_none());
 
-    // A normal conversation entry newer than the error means the session
-    // moved on (a resume, a rewind, a fresh prompt): alive, not dead.
     let tail = format!("{API_ERROR_ENTRY}\n{TURN_DURATION_ENTRY}\n{NORMAL_ASSISTANT_ENTRY}\n");
     assert!(detect_turn_error(&tail).is_none());
 
-    // Rewind/fork artifacts (`file-history-snapshot`, no timestamp) and
-    // `summary` records ride the tail; the scan passes over them to the
-    // newest conversation entry.
     let tail = format!(
         "{API_ERROR_ENTRY}\n{TURN_DURATION_ENTRY}\n{{\"type\":\"file-history-snapshot\"}}\n{{\"type\":\"summary\",\"summary\":\"t\"}}\n"
     );
     assert!(detect_turn_error(&tail).is_some());
 
-    // A subagent replay's API error is the child's problem; the parent's
-    // newest own entry (older, normal) decides.
     let sidechain = r#"{"type":"assistant","isSidechain":true,"isApiErrorMessage":true,"timestamp":"2026-06-04T03:01:00.000Z","message":{"content":[{"type":"text","text":"API Error: Overloaded"}]}}"#;
     let tail = format!("{NORMAL_ASSISTANT_ENTRY}\n{sidechain}\n");
     assert!(detect_turn_error(&tail).is_none());
@@ -660,13 +628,9 @@ fn parse_messages_reads_user_assistant_and_timestamps() {
 
 #[test]
 fn turn_error_scan_tolerates_truncated_unclocked_and_empty_tail() {
-    // The 64KB tail seek can split the first line mid-JSON; it fails to
-    // parse and is passed over.
     let tail = format!("age\":{{\"truncated\":true}}}}\n{API_ERROR_ENTRY}\n");
     assert!(detect_turn_error(&tail).is_some());
 
-    // No clock, no self-clear guard: the scan passes over it rather than
-    // emitting a marker the projection could never expire.
     let unclocked = r#"{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: Overloaded"}]}}"#;
     assert!(detect_turn_error(&format!("{unclocked}\n")).is_none());
 
@@ -683,7 +647,6 @@ fn turn_error_labels_are_capped_and_accept_flat_content() {
     let error = detect_turn_error(&entry).expect("detected");
     assert_eq!(error.label.unwrap().chars().count(), 200);
 
-    // Tolerate a flat-string `message.content` alongside the block array.
     let entry = r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-06-04T02:56:32.919Z","message":{"content":"API Error: Overloaded"}}"#;
     let error = detect_turn_error(entry).expect("detected");
     assert_eq!(error.label.as_deref(), Some("API Error: Overloaded"));
@@ -708,17 +671,12 @@ fn resting_turn_scan_trims_unicode_space_around_an_entry() {
     assert_eq!(detect_turn_interrupted(&tail), Some(at));
 }
 
-/// Claude Code 2.1.325's auto-mode no-verdict stop, as one session wrote it:
-/// the refused call's `tool_use`, a sibling Edit result that finished first,
-/// the refusal flagged `toolDenialEndsTurn`, then two `system` records and no
-/// `Stop` hook.
 const DENIED_TOOL_USE_ENTRY: &str = r#"{"parentUuid":"87362d7d-7ea5-4e6d-a440-3b7cdc3ee14a","isSidechain":false,"message":{"model":"claude-opus-5-5","id":"msg_011Ch6EHYGEZk9h1coW571f1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01D98sqyHPSkpV95NdnPxSP4","name":"Bash","input":{"command":"cargo xtask test","description":"Run the carried misfit cost unit test","timeout":600000},"caller":{"type":"direct"}}],"stop_reason":"tool_use"},"type":"assistant","uuid":"97e66d3d-18df-4988-b305-a65292fe2dec","timestamp":"2026-11-16T07:41:36.485Z","version":"2.1.325"}"#;
 const SIBLING_RESULT_ENTRY: &str = r#"{"parentUuid":"87362d7d-7ea5-4e6d-a440-3b7cdc3ee14a","isSidechain":false,"promptId":"508d46c3-d1a3-4900-b5b6-293ce96cbf00","type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_015H6TwEhN52TxNSapNzGGwD","type":"tool_result","content":"The file docs/guide/configuration.md has been updated successfully."}]},"uuid":"f2de0bf0-5d65-4af3-85aa-f8197fc6c916","timestamp":"2026-11-16T07:41:37.457Z","sourceToolAssistantUUID":"87362d7d-7ea5-4e6d-a440-3b7cdc3ee14a","permissionDecision":{"decision":"accept","source":"config","reasonType":"mode"},"version":"2.1.325"}"#;
 const NO_VERDICT_DENIAL_ENTRY: &str = r#"{"parentUuid":"97e66d3d-18df-4988-b305-a65292fe2dec","isSidechain":false,"promptId":"508d46c3-d1a3-4900-b5b6-293ce96cbf00","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Auto mode is unavailable: the server returned no safety verdict for 10 responses in a row, so Bash was not run and this turn has ended. Wait for the user's next message before doing anything further.","is_error":true,"tool_use_id":"toolu_01D98sqyHPSkpV95NdnPxSP4"}]},"uuid":"9dd14655-4773-4fe3-8258-81bb79f22987","timestamp":"2026-11-16T07:41:37.485Z","toolUseResult":"Error: Auto mode is unavailable: the server returned no safety verdict for 10 responses in a row, so Bash was not run and this turn has ended. Wait for the user's next message before doing anything further.","toolDenialKind":"automode-unavailable","toolDenialEndsTurn":true,"sourceToolAssistantUUID":"97e66d3d-18df-4988-b305-a65292fe2dec","permissionDecision":{"decision":"reject","source":"config","reasonType":"classifier","reasonCode":"classifier:auto-mode:no-verdict"},"version":"2.1.325"}"#;
 const AUTO_MODE_WARNING_ENTRY: &str = r#"{"parentUuid":"9dd14655-4773-4fe3-8258-81bb79f22987","isSidechain":false,"type":"system","subtype":"informational","content":"Auto mode is unavailable — the server returned no safety verdict for the last 10 responses, so Claude stopped. Send a message to try again, or switch out of auto mode.","isMeta":false,"timestamp":"2026-11-16T07:41:37.489Z","uuid":"b1128a68-efb9-471e-adb4-806ec85d682d","level":"warning","version":"2.1.325"}"#;
 const DENIAL_TURN_DURATION_ENTRY: &str = r#"{"parentUuid":"b1128a68-efb9-471e-adb4-806ec85d682d","isSidechain":false,"type":"system","subtype":"turn_duration","durationMs":417487,"messageCount":1293,"timestamp":"2026-11-16T07:41:37.495Z","uuid":"d260ae6b-b7cd-4adc-a806-48199e6c6b90","isMeta":false,"version":"2.1.325"}"#;
 
-/// The recorded stop's tail with the refusal record reshaped by `edit`.
 fn denial_tail(edit: impl FnOnce(&mut serde_json::Value)) -> String {
     let mut denial: serde_json::Value = serde_json::from_str(NO_VERDICT_DENIAL_ENTRY).unwrap();
     edit(&mut denial);
@@ -727,14 +685,10 @@ fn denial_tail(edit: impl FnOnce(&mut serde_json::Value)) -> String {
     )
 }
 
-/// A flagged result Claude writes for a sibling call after the abort, with
-/// no `permissionDecision` of its own.
 fn flagged_sibling(at: &str) -> String {
     flagged_sibling_decided(at, None)
 }
 
-/// The same result stamped with its own call's decision, as Claude stamps
-/// every result of a call it decided.
 fn flagged_sibling_decided(at: &str, decision: Option<serde_json::Value>) -> String {
     let mut sibling = json!({
         "type": "user", "isSidechain": false, "timestamp": at,
@@ -786,16 +740,12 @@ fn only_the_turn_ending_flag_makes_a_denial_a_stop() {
     assert!(detect_turn_error(&unflagged).is_none());
     let cleared = denial_tail(|denial| denial["toolDenialEndsTurn"] = json!(false));
     assert!(detect_turn_error(&cleared).is_none());
-    // The census's ordinary no-verdict denial: same kind and text, a turn
-    // that goes on.
     let continuing = denial_tail(|denial| {
         denial.as_object_mut().unwrap().remove("toolDenialEndsTurn");
         denial["permissionDecision"]["reasonCode"] = json!("classifier:auto-mode:unavailable");
     });
     assert!(detect_turn_error(&continuing).is_none());
 
-    // Neither the kind nor the text decides the class: a flagged refusal of
-    // another kind with the outage code pauses.
     let other_kind = denial_tail(|denial| {
         denial["toolDenialKind"] = json!("user-rejected");
         denial["message"]["content"][0]["content"] = json!("Rejected");
@@ -818,7 +768,6 @@ fn turn_ending_denial_is_found_inside_the_trailing_flagged_run() {
     );
     assert_eq!(error.label, no_verdict_label(), "the refusal labels it");
 
-    // A sibling's own decision, allowed or aborted, never decides the class.
     for decision in [
         json!({"decision": "accept", "source": "config", "reasonType": "mode"}),
         json!({"decision": "reject", "source": {"type": "user_abort"}}),
@@ -829,7 +778,6 @@ fn turn_ending_denial_is_found_inside_the_trailing_flagged_run() {
         assert_eq!(error.class, TurnErrorClass::PausedOverloaded);
         assert_eq!(error.label, no_verdict_label(), "the refusal labels it");
 
-        // Behind another refusal it fails, labelled by that refusal.
         let denied = denial_tail(|denial| {
             denial["permissionDecision"]["reasonCode"] = json!("classifier:auto-mode:denied");
         });
@@ -838,8 +786,6 @@ fn turn_ending_denial_is_found_inside_the_trailing_flagged_run() {
         assert_eq!(error.label, no_verdict_label(), "the refusal labels it");
     }
 
-    // A flagged run with no refusal in it fails, even when an outage refusal
-    // sits behind an unflagged record.
     let tail = format!(
         "{NO_VERDICT_DENIAL_ENTRY}\n{SIBLING_RESULT_ENTRY}\n{}\n",
         flagged_sibling("2026-11-16T07:41:38.000Z")

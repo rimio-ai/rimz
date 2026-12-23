@@ -1,12 +1,3 @@
-//! Direct Claude OAuth account usage, profile plans and manual reset-credit claims.
-//!
-//! Reads `.credentials.json` under the login's Claude config home and
-//! normalizes the provider usage endpoint's response into RimZ's
-//! account-window, paid-usage and identity-bound plan types. Probes are read-only; manual
-//! redemption prepares from usage and profile reads, then sends one claim
-//! without retries. It never refreshes or writes credentials; retry/backoff
-//! of reads and cache writes live in the CLI helper that calls this module.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
@@ -68,10 +59,6 @@ pub(in crate::agents) enum ClaudeOauthUsageErr {
 }
 
 impl crate::agents::credits::AccountUsageReportable for ClaudeOauthUsageErr {
-    /// Which fault this failure is: only a transient one reports off-box. Absent credentials, an
-    /// expired token, a missing usage scope, and a locally refused URL are
-    /// settled states, not faults; plain provider 401/403 is the same settled auth
-    /// verdict. Parse and other HTTP failures are.
     fn fault(&self) -> AccountUsageFault {
         if matches!(self, Self::NotEntitled { .. }) {
             return AccountUsageFault::NotEntitled;
@@ -288,8 +275,6 @@ impl ResetGrantWire {
     }
 }
 
-/// Reads a grant's display detail as absent when it is `null` or mistyped, so
-/// enrichment never fails the usage read that carries the windows.
 fn lenient<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -554,7 +539,6 @@ pub(super) fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Re
 }
 
 pub(super) fn parse_max_rate_limit_tier(bytes: &[u8]) -> Option<String> {
-    // Display metadata must not depend on the usage credential's token validity or schema.
     let root: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let oauth = root.get("claudeAiOauth")?.as_object()?;
     match oauth.get("subscriptionType") {
@@ -568,9 +552,6 @@ pub(super) fn parse_max_rate_limit_tier(bytes: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether `CLAUDE_CONFIG_DIR` names a directory, parsed as `config_home`
-/// parses it, so a value that resolves to `$HOME/.claude` (such as `","`)
-/// still reaches the keychain like an unset one.
 fn names_config_dir(login_env: &BTreeMap<String, String>) -> bool {
     super::remote_consent::configured_dir(login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str))
         .is_some()
