@@ -659,7 +659,7 @@ fn close_surplus_panes(
     close_surplus_panes_with(
         &paths,
         pane_ids,
-        |pane| match crate::harness::hibernate::withdraw_pane_for_close_at(&paths, pane) {
+        |pane| match crate::harness::hibernate::withdraw_pane_for_close(&paths, pane) {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, %pane, "could not withdraw hibernating surplus pane before closing");

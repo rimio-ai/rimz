@@ -1794,6 +1794,8 @@ fn supervise_child(
     let mut next_hibernate_check = Instant::now() + PARK_STRAND_POLL;
     let mut next_lease_check = Some(Instant::now());
     loop {
+        // Drain self-pipe and control socket before inspecting child/signal state so any
+        // arrival after this drain stays readable for the poll at the bottom of the loop.
         #[cfg(unix)]
         drain_unix_stream(&mut wake_rx);
         #[cfg(unix)]
@@ -1809,6 +1811,7 @@ fn supervise_child(
             let pending = observe_lease(now, Instant::now(), outcome);
             next_lease_check = pending.then(|| now + DRAINER_LEASE_POLL);
         }
+        // Reconnection and runtime publication may block; later decisions need a fresh clock.
         let now = Instant::now();
         #[cfg(unix)]
         let wait_result = child.try_wait_unix();
@@ -2032,6 +2035,8 @@ pub(super) fn reexec_hibernate_hold(
     if let Some(cwd) = request.cwd.as_deref().filter(|cwd| cwd.is_dir()) {
         command.current_dir(cwd);
     }
+    // Held across exec so a stop or pane close in the handoff stays pending
+    // until the hold image has registered its handlers and unblocks.
     let _signal_mask = rimz::child_process::CleanupSignalMask::block()?;
     if cleanup_signal_received() {
         nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM)?;
@@ -2059,6 +2064,7 @@ impl<'a> RawTtyGuard<'a> {
 
         let saved = tcgetattr(fd).context("reading hibernation hold tty attributes")?;
         let mut raw = saved.clone();
+        // Raw input with ISIG off so Ctrl-C / Ctrl-Z / Ctrl-D arrive as wake bytes.
         raw.local_flags
             .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG | LocalFlags::IEXTEN);
         raw.input_flags
@@ -2215,6 +2221,7 @@ pub(super) fn hold_loop_with(
             Err(err) => return Err(err).context("polling hibernation hold"),
         }
 
+        // Cleanup signals (SIGHUP / SIGTERM) always close without starting a provider.
         if fds[0].revents().is_some_and(|flags| {
             flags.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR)
         }) {

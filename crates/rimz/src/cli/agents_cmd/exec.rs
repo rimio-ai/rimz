@@ -2985,7 +2985,7 @@ pub(super) fn close_own_pane(globals: &GlobalFlags, session_name: &str) {
     let wake = (|| -> Result<()> {
         if let Some(room) = rimz::room::session::workspace_record_for_session(session_name)? {
             let paths = rimz::StatePaths::for_workspace(room.workspace_id)?;
-            rimz::harness::hibernate::withdraw_pane_for_close_at(&paths, &own)?;
+            rimz::harness::hibernate::withdraw_pane_for_close(&paths, &own)?;
         }
         Ok(())
     })();
@@ -3012,6 +3012,8 @@ fn exec_card_handle(identity: &rimz::harness::launch::ExecIdentity) -> Option<St
     )
 }
 
+/// Append the double terminal-mode reset around leaving the alternate screen so
+/// DEC private modes and the kitty keyboard stack are cleared on both screens.
 #[cfg(unix)]
 fn push_hold_terminal_mode_reset(buf: &mut Vec<u8>) {
     let reset = rimz::remote::tty::EMULATOR_RESET.as_bytes();
@@ -3054,6 +3056,9 @@ fn rest_in_hold(
         unrecorded = attach_and_record_hibernating(&paths, &runtime, &own_pane, &request);
     }
 
+    // Register signal and resize pipes before reading size and entering the
+    // alternate screen so setup failures never leave the screen altered and
+    // startup resizes are buffered immediately.
     let (sig_rx, sig_tx) = UnixStream::pair().context("creating hold signal pipe")?;
     sig_rx.set_nonblocking(true)?;
     sig_tx.set_nonblocking(true)?;
@@ -3167,6 +3172,9 @@ fn rest_in_hold(
                     .then(stdout_winsize)
                     .flatten()
                     .unwrap_or(last_size);
+                // The waking hand-off leaves the alternate screen and restores
+                // the cursor itself; disarm so a failure before re-entry does
+                // not emit a second leave sequence.
                 alt_screen.active = false;
                 if stdout_tty {
                     let _ = hold_screen::write_waking_frame(
@@ -3464,6 +3472,8 @@ fn fail_sleeping_run(
     }
 }
 
+/// Withdraw the hibernation entry of `kind`/`agent_id` only while it stands for `pane`: a
+/// replacement pane that carries the session on may hold an entry of its own.
 #[cfg(unix)]
 fn withdraw_pane_entry(
     paths: &rimz::StatePaths,
@@ -3561,6 +3571,11 @@ fn settle_closed_hibernate_hold(
     );
 }
 
+/// Whether a woken provider's unsuccessful exit failed its resume: the provider never reported
+/// after the wrapper's resume stamp, which lands just before the spawn. A kind that reports its
+/// start on resume (`resumed_provider_unreported`) failed whenever the stamp still stands; any
+/// other kind may report nothing until a prompt, so only its exit inside `CARD_EVIDENCE_WINDOW`
+/// of the stamp counts.
 #[cfg(unix)]
 fn resume_failed(agent: Option<&rimz::agents::AgentState>, now: jiff::Timestamp) -> bool {
     agent.is_none_or(|agent| {

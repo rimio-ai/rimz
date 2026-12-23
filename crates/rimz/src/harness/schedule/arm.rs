@@ -348,7 +348,7 @@ fn withdraw_hibernating_session(
         .filter(|entry| &entry.kind == kind && &entry.agent_id == session)
     {
         if let Err(error) =
-            crate::harness::hibernate::withdraw_pane_for_close_in(paths, &entry.pane_id)
+            crate::harness::hibernate::withdraw_pane_for_close(paths, &entry.pane_id)
         {
             tracing::warn!(%error, "retire: withdrawing hibernating session");
         }

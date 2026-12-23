@@ -365,7 +365,7 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
         &paths,
         std::slice::from_ref(&pane),
         |pane| {
-            crate::harness::hibernate::withdraw_pane_for_close_in(&paths, pane).unwrap();
+            crate::harness::hibernate::withdraw_pane_for_close(&paths, pane).unwrap();
             true
         },
         |_| {

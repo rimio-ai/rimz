@@ -5276,10 +5276,10 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
         if label == "open-waiting" {
             assert!(agent.is_awaiting_input(), "{label}");
         }
-        if label == "frozen" {
+        if label == "hibernating" {
             agent.hibernation = None;
-            assert_eq!(agent.effective_status(now), AgentStatus::Running, "thawed");
-            assert!(agent.holds_open_turn(), "thawed");
+            assert_eq!(agent.effective_status(now), AgentStatus::Running, "woken");
+            assert!(agent.holds_open_turn(), "woken");
         }
     }
 }

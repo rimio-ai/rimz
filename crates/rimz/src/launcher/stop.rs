@@ -917,8 +917,11 @@ impl Stopper<'_> {
                 .as_ref()
                 .is_none_or(|(closed, at)| closed != &pane_id || now >= *at + RECLOSE_AFTER)
             {
-                crate::harness::hibernate::withdraw_pane_for_close(self.room.store, &pane_id)
-                    .map_err(|err| format!("{err:#}"))?;
+                crate::harness::hibernate::withdraw_pane_for_close(
+                    self.room.store.paths(),
+                    &pane_id,
+                )
+                .map_err(|err| format!("{err:#}"))?;
                 if !self.fresh {
                     self.refresh()?;
                 } else if ending.holds_run {

@@ -366,7 +366,7 @@ pub(super) fn find_for_close(
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
         |pane| {
             withdrawn = Some(
-                crate::harness::hibernate::withdraw_pane_for_close(store, pane).map_err(
+                crate::harness::hibernate::withdraw_pane_for_close(store.paths(), pane).map_err(
                     |source| FindErr::Wake {
                         pane: pane.clone(),
                         source,

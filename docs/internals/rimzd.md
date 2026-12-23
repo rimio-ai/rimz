@@ -140,7 +140,7 @@ Explicit reopen runs through `reopen_daemon_view` with a `ReopenTarget`: `Dashbo
 
 ### Pane repair and placement
 
-When the view is present, closes run first, then spawns. Before closing a surplus pane, `close_surplus_panes` withdraws any hibernation entry (`harness::hibernate::withdraw_pane_for_close_at`). A withdrawal or close failure ends the pass with `Retry` before any spawn. Each spawn is then its own round trip: place one pane, wait for its marker to appear in a fresh listing (`SETTLE_ATTEMPTS`, 5 attempts, `SETTLE_POLL`, 100 ms apart), and plan the next placement from that listing. Each restored pane is an anchor for the next, so missing hosts come back side by side in specification order. A failed split or a pane that never settles ends the pass with `Retry`.
+When the view is present, closes run first, then spawns. Before closing a surplus pane, `close_surplus_panes` withdraws any hibernation entry (`harness::hibernate::withdraw_pane_for_close`). A withdrawal or close failure ends the pass with `Retry` before any spawn. Each spawn is then its own round trip: place one pane, wait for its marker to appear in a fresh listing (`SETTLE_ATTEMPTS`, 5 attempts, `SETTLE_POLL`, 100 ms apart), and plan the next placement from that listing. Each restored pane is an anchor for the next, so missing hosts come back side by side in specification order. A failed split or a pane that never settles ends the pass with `Retry`.
 
 Each repair split targets the anchor and direction chosen by `spawn_anchor` in specification order:
 

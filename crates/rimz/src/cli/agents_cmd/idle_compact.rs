@@ -69,6 +69,8 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         }
         Err(err) => return Err(err).context("checking idle-compaction eligibility"),
     }
+    // The decision is the session's, so a pane holding another session of its launch is no
+    // target either.
     let mut notices = Vec::new();
     let found = rimz::launcher::agent_pane::find_loaded(
         workspace,
