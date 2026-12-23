@@ -407,12 +407,37 @@ fn transcript_ask_user_projects_and_clears_a_native_wait() {
 
     let mut transcript = std::fs::read_to_string(&transcript_path).unwrap();
     transcript.push_str(
+        "{\"type\":\"status\",\"id\":\"note\",\"timestamp\":\"2026-07-14T15:13:58Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"status\"}]}}\n",
+    );
+    std::fs::write(&transcript_path, &transcript).unwrap();
+
+    let still_asking = transcript::telemetry(&transcript_path, Some(&asking.stat)).unwrap();
+    assert_eq!(
+        still_asking.telemetry.native_permission_wait,
+        Some("2026-07-14T15:13:55Z".parse().unwrap())
+    );
+
+    transcript.push_str(
         "{\"type\":\"message\",\"id\":\"answer\",\"parentId\":\"ask\",\"timestamp\":\"2026-07-14T15:14:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call-1\"}]}}\n",
+    );
+    std::fs::write(&transcript_path, &transcript).unwrap();
+
+    let answered = transcript::telemetry(&transcript_path, Some(&still_asking.stat)).unwrap();
+    assert!(answered.telemetry.native_permission_wait.is_none());
+
+    transcript.push_str(
+        "{\"type\":\"status\",\"id\":\"fake-ask\",\"timestamp\":\"2026-07-14T15:14:05Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call-2\",\"name\":\"AskUser\"}]}}\n",
     );
     std::fs::write(&transcript_path, transcript).unwrap();
 
-    let answered = transcript::telemetry(&transcript_path, Some(&asking.stat)).unwrap();
-    assert!(answered.telemetry.native_permission_wait.is_none());
+    let ignored_non_message =
+        transcript::telemetry(&transcript_path, Some(&answered.stat)).unwrap();
+    assert!(
+        ignored_non_message
+            .telemetry
+            .native_permission_wait
+            .is_none()
+    );
 }
 
 #[test]

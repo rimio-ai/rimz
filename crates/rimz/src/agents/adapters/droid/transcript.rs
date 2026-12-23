@@ -178,7 +178,6 @@ pub(super) fn parse_assistant_suffix(lines: &str) -> Vec<String> {
     lines
         .lines()
         .filter_map(parse_record)
-        .filter(|record| record.record_type.as_deref() == Some("message"))
         .filter(|record| visible_role(record) == Some(TranscriptRole::Assistant))
         .filter_map(|record| visible_text(&record))
         .collect()
@@ -197,8 +196,7 @@ pub(super) fn last_assistant_message(path: &Path) -> Option<String> {
         .rev()
         .filter_map(parse_record)
         .find(|record| {
-            record.record_type.as_deref() == Some("message")
-                && visible_role(record) == Some(TranscriptRole::Assistant)
+            visible_role(record) == Some(TranscriptRole::Assistant)
                 && visible_text(record).is_some()
         })
         .and_then(|record| visible_text(&record))
@@ -375,7 +373,6 @@ fn tail_projection(path: &Path) -> TailProjection {
                 .or_else(|| record.timestamp.as_deref().and_then(|raw| raw.parse().ok()));
         }
         if !found_assistant_identity
-            && record.record_type.as_deref() == Some("message")
             && role == Some(TranscriptRole::Assistant)
             && let Some(message) = record.message
         {
@@ -404,6 +401,9 @@ fn normalize_record(record: &Record) -> Option<TranscriptMessage> {
 }
 
 fn visible_role(record: &Record) -> Option<TranscriptRole> {
+    if record.record_type.as_deref() != Some("message") {
+        return None;
+    }
     let message = record.message.as_ref()?;
     if message.visibility.is_some() || message.hook_event_name.is_some() {
         return None;
