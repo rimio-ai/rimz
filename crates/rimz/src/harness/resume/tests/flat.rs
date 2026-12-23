@@ -909,6 +909,18 @@ fn resume_session_present_requires_a_redeemable_conversation() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_transcript_that_cannot_be_read_is_not_a_lost_conversation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let unreadable = dir.path().join("loop.jsonl");
+    std::os::unix::fs::symlink(&unreadable, &unreadable).expect("symlink loop");
+    assert!(resume_session_present(&AgentState {
+        transcript_path: Some(unreadable.to_string_lossy().into_owned()),
+        ..agent("claude", "a1", "/repo", 0)
+    }));
+}
+
 #[test]
 fn skips_an_undeclared_account_and_resumes_declared_sessions_on_their_own_accounts() {
     let personal = AgentState {

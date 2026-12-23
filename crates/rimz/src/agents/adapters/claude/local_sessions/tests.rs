@@ -197,6 +197,18 @@ fn conversation_presence_follows_the_workspace_the_resume_would_open() {
         &unwritten,
         workspace
     ));
+
+    #[cfg(unix)]
+    {
+        let unreadable = AgentSessionId::from("22222222-2222-4222-8222-222222222222");
+        let path = project.join(format!("{unreadable}.jsonl"));
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        assert!(conversation_present_under(
+            &config_dirs,
+            &unreadable,
+            workspace
+        ));
+    }
 }
 
 #[test]
