@@ -2203,7 +2203,7 @@ fn doctor_audit_does_not_turn_ended_failures_into_findings() {
     assert_eq!(child.status, rimz::agents::AgentStatus::Failed);
     let closing = |audit| {
         let mut command = env.rimz();
-        command.arg("doctor");
+        command.arg("doctor").env("RIMZ_TEST_DISK_SPACE", "100,100");
         if audit {
             command.arg("--audit");
         }
