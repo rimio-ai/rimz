@@ -102,7 +102,7 @@ upward-dependencies = [
     # caller passes no root, so an empty-dir launch and its trust probe agree.
     "worktree",
 ]
-surface-budget = 1582
+surface-budget = 1575
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -188,7 +188,7 @@ surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/plugin"
-surface-budget = 15
+surface-budget = 8
 
 [[module]]
 path = "crates/rimz/src/agents/spending"
