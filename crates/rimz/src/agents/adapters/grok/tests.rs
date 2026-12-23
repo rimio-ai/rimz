@@ -332,6 +332,20 @@ pub(super) fn classification_corpus() -> Vec<ClassificationSample> {
             "Notification",
         ),
         sample(
+            "Notification",
+            json!({"notificationType":"permission_prompt","message":"","title":"Tool permission requested"}),
+            AgentHookClass::AwaitingUser,
+            Some(AskKind::Permission),
+            "Notification",
+        ),
+        sample(
+            "notification",
+            json!({"notificationType":"permission_prompt","message":"   ","title":"Plan approval requested"}),
+            AgentHookClass::AwaitingUser,
+            Some(AskKind::PlanApproval),
+            "Notification",
+        ),
+        sample(
             "postToolUse",
             json!({"toolName":"run_terminal_command"}),
             AgentHookClass::Lifecycle,
