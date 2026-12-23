@@ -228,13 +228,7 @@ impl ManagedIntegration for AntigravityManagedIntegration {
                 workspace: workspace_root,
             }));
         }
-        let hooks = agent_config_path_in(
-            AGENT,
-            "RIMZ_ANTIGRAVITY_HOOKS",
-            Path::new(".gemini/config/hooks.json"),
-            login_env,
-        )
-        .ok()?;
+        let hooks = hooks_path_in(login_env).ok()?;
         let config = hooks.parent()?;
         let app_data = super::session::login_home(login_env);
         let gemini = super::session::env_path(login_env, "HOME").map(|home| home.join(".gemini"));
@@ -254,13 +248,14 @@ impl ManagedIntegration for AntigravityManagedIntegration {
 
 /// Why agy's `config.json` at `config` keeps the RimZ plugin off, if it does.
 fn disabled_reason(config: &Path) -> Option<String> {
-    let root: Value = jsonc::from_slice(&std::fs::read(config).ok()?).ok()?;
-    (root.pointer("/plugins/rimz/enabled") == Some(&Value::Bool(false))).then(|| {
-        format!(
-            "agy has the RimZ plugin disabled: `plugins.rimz.enabled` is false in {}",
-            config.display()
-        )
-    })
+    super::budget::disabled_plugin_names(config)
+        .contains(PLUGIN_NAME)
+        .then(|| {
+            format!(
+                "agy has the RimZ plugin disabled: `plugins.rimz.enabled` is false in {}",
+                config.display()
+            )
+        })
 }
 
 /// The RimZ plugin dir the launched agy reads, resolved from the launch env by the
@@ -269,13 +264,7 @@ pub(super) fn launch_plugin_dir(
     env: &BTreeMap<String, String>,
 ) -> std::result::Result<PathBuf, crate::agents::AgentFileRefusal> {
     let undeliverable = "so the system prompt cannot be delivered";
-    let hooks = crate::agents::agent_config_path_in(
-        AGENT,
-        "RIMZ_ANTIGRAVITY_HOOKS",
-        Path::new(".gemini/config/hooks.json"),
-        env,
-    )
-    .map_err(|error| crate::agents::AgentFileRefusal {
+    let hooks = hooks_path_in(env).map_err(|error| crate::agents::AgentFileRefusal {
         reason: format!("{error}, {undeliverable}"),
         fix: INSTALL_FIX.to_owned(),
     })?;
@@ -309,11 +298,20 @@ fn manifest_owned(dir: &Path) -> bool {
     std::fs::read(dir.join(MANIFEST)).is_ok_and(|bytes| manifest_is_owned(&bytes))
 }
 
-pub(super) fn hooks_path() -> Result<PathBuf> {
+fn hooks_path() -> Result<PathBuf> {
     agent_config_path(
         AGENT,
         "RIMZ_ANTIGRAVITY_HOOKS",
         Path::new(".gemini/config/hooks.json"),
+    )
+}
+
+fn hooks_path_in(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    agent_config_path_in(
+        AGENT,
+        "RIMZ_ANTIGRAVITY_HOOKS",
+        Path::new(".gemini/config/hooks.json"),
+        login_env,
     )
 }
 
@@ -545,7 +543,10 @@ fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
     if holds_owned_hook(&paths.hooks) {
         files.push(paths.hooks.clone());
     }
-    if STATUS_LINE.outdated_at(&paths.settings) || holds_saved_mcp_rule(&paths.settings) {
+    if STATUS_LINE.outdated_at(&paths.settings)
+        || settings_json::read_json_object(AGENT, &paths.settings)
+            .is_ok_and(|mut root| strip_allow_rule(&mut root))
+    {
         files.push(paths.settings.clone());
     }
     files
@@ -585,11 +586,7 @@ fn install(paths: &Paths) -> Result<HookInstallReport> {
         }
         files.push((file, original.is_some()));
     }
-    crate::agents::AgentFileMaintenance {
-        dir: plugin.join("agents"),
-        migrate_sibling: Some(super::agent_file::MIGRATE_LEGACY),
-    }
-    .apply();
+    super::agent_file::maintenance(&plugin).apply();
     if global.is_some() {
         files.push((paths.hooks.clone(), true));
     }
@@ -735,32 +732,19 @@ impl Settings {
     }
 }
 
-/// Whether `settings.json` still holds the saved `permissions.allow` rule earlier installs wrote.
-fn holds_saved_mcp_rule(path: &Path) -> bool {
-    let Ok(root) = settings_json::read_json_object(AGENT, path) else {
-        return false;
-    };
-    let rule = Value::from(super::mcp_allow_rule());
-    root.get("permissions")
-        .and_then(Value::as_object)
-        .and_then(|permissions| permissions.get("allow"))
-        .and_then(Value::as_array)
-        .is_some_and(|rules| rules.contains(&rule))
-}
-
 /// Removes the leftover saved `permissions.allow` rule for the plugin server's tools, keeping
 /// every other rule and dropping a container only that rule held. A `permissions` or `allow`
 /// value that is not a container is the user's and stays as it is.
-fn strip_allow_rule(root: &mut Map<String, Value>) {
+fn strip_allow_rule(root: &mut Map<String, Value>) -> bool {
     let rule = Value::from(super::mcp_allow_rule());
     let Some(Value::Object(permissions)) = root.get_mut("permissions") else {
-        return;
+        return false;
     };
     let Some(Value::Array(rules)) = permissions.get_mut("allow") else {
-        return;
+        return false;
     };
     if !rules.contains(&rule) {
-        return;
+        return false;
     }
     rules.retain(|held| *held != rule);
     if rules.is_empty() {
@@ -769,6 +753,7 @@ fn strip_allow_rule(root: &mut Map<String, Value>) {
     if permissions.is_empty() {
         root.remove("permissions");
     }
+    true
 }
 
 fn installed_event_names() -> Vec<String> {

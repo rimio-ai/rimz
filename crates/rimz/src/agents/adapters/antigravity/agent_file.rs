@@ -7,11 +7,15 @@
 //! file out of `<subagents>` and agy's customization token budget while `--agent <name>` still
 //! loads it (observed on agy 1.5.21; tool and MCP rules observed on agy 1.5.13-1.5.14).
 
+use std::path::Path;
+
 use sha2::{Digest, Sha256};
 
 use crate::agents::capabilities::McpLaunch;
 use crate::agents::tools::{ToolNotice, ToolSet};
-use crate::agents::{AgentFile, AgentFileInput, AgentFileRefusal, SiblingMigrator};
+use crate::agents::{
+    AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, SiblingMigrator,
+};
 
 /// The agent selection flag.
 pub(super) const AGENT_FLAG: &str = "--agent";
@@ -204,7 +208,14 @@ pub(super) fn plan(input: &AgentFileInput<'_>) -> Result<AgentFile, AgentFileRef
     })
 }
 
-pub(super) const MIGRATE_LEGACY: SiblingMigrator = SiblingMigrator {
+pub(super) fn maintenance(plugin: &Path) -> AgentFileMaintenance {
+    AgentFileMaintenance {
+        dir: plugin.join("agents"),
+        migrate_sibling: Some(MIGRATE_LEGACY),
+    }
+}
+
+const MIGRATE_LEGACY: SiblingMigrator = SiblingMigrator {
     skip_prefix: prefix_has_hidden,
     rewrite: hide_legacy,
 };

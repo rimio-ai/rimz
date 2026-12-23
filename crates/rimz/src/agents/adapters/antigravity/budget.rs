@@ -70,7 +70,7 @@ pub(super) fn estimate(roots: &Roots<'_>) -> CustomizationBudget {
     }
 }
 
-fn disabled_plugin_names(config_json: &Path) -> BTreeSet<String> {
+pub(super) fn disabled_plugin_names(config_json: &Path) -> BTreeSet<String> {
     let Ok(bytes) = std::fs::read(config_json) else {
         return BTreeSet::new();
     };
