@@ -15,16 +15,7 @@ use crate::agents::capabilities::{
 };
 use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 use crate::agents::lifecycle::PriorTurnIds;
-use crate::agents::{
-    AgentStatus, ConcernCoverage, HookCoverage, LifecycleSignal, LifecycleState, TurnPhase, step,
-};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PluginCheckSummary {
-    pub primary: usize,
-    pub partial: usize,
-    pub absent: usize,
-}
+use crate::agents::{AgentStatus, LifecycleSignal, LifecycleState, TurnPhase, step};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeCheckStatus {
@@ -73,8 +64,6 @@ pub struct PluginCheckReport {
     pub kind: String,
     pub manifest_path: PathBuf,
     pub warning: Option<String>,
-    pub coverage: PluginCheckSummary,
-    pub lifecycle: PluginCheckSummary,
     pub probes: Vec<ProbeCheckReport>,
     pub replay: Option<ReplayCheckReport>,
 }
@@ -131,29 +120,6 @@ pub fn check_from_root(
         .find(|diagnostic| diagnostic.valid && diagnostic.kind == kind)
         .ok_or_else(|| format!("agent plugin `{kind}` has no manifest diagnostic"))?;
 
-    let definition = adapter.spec();
-    let coverage = definition.coverage.iter().fold(
-        PluginCheckSummary::default(),
-        |mut summary, (_, coverage)| {
-            match coverage {
-                ConcernCoverage::Wired { .. } => summary.primary += 1,
-                ConcernCoverage::Partial { .. } => summary.partial += 1,
-                ConcernCoverage::Unsupported { .. } => summary.absent += 1,
-            }
-            summary
-        },
-    );
-    let lifecycle = definition.lifecycle_hooks.iter().fold(
-        PluginCheckSummary::default(),
-        |mut summary, (_, coverage)| {
-            match coverage {
-                HookCoverage::Native { .. } => summary.primary += 1,
-                HookCoverage::Derived { .. } => summary.partial += 1,
-                HookCoverage::Absent { .. } => summary.absent += 1,
-            }
-            summary
-        },
-    );
     let emblem = adapter.manifest.brand.emblem.as_deref().unwrap_or_default();
     let emblem_rows = emblem_from(emblem).len();
     let warning = (emblem_rows > EMBLEM_ROWS).then(|| {
@@ -166,8 +132,6 @@ pub fn check_from_root(
         kind: kind.to_owned(),
         manifest_path: diagnostic.path.clone(),
         warning,
-        coverage,
-        lifecycle,
         probes,
         replay,
     })
