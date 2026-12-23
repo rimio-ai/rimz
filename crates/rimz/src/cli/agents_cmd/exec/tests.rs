@@ -283,6 +283,39 @@ fn a_fresh_wake_that_cannot_be_written_releases_its_reservation() {
     assert!(reserved.session_over(), "{:?}", reserved.ended_at);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_restart_whose_wake_image_cannot_start_rests_with_its_order_tried() {
+    let room = RestingRoom::new();
+    let (paths, runtime) = (room.store.paths(), room.store.runtime_paths());
+    let pane = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    for (marker, carried) in [
+        (Some(restart_order(1, false)), None),
+        (None, Some(restart_order(1, false))),
+    ] {
+        let mut hold = room.hold(None);
+        hold.restart = carried;
+        rimz::harness::hibernate::record_wake_pending(
+            runtime,
+            &pane,
+            &hold.kind,
+            &hold.agent_id,
+            Some(std::process::id()),
+            None,
+            false,
+            marker,
+        );
+        let error = anyhow::anyhow!("Permission denied");
+        assert!(record_failed_wake(paths, runtime, &pane, &mut hold, &error).is_none());
+        assert_eq!(hold.restart, Some(restart_order(1, true)));
+        let [entry] = &rimz::store::hibernate::read(paths)[..] else {
+            panic!("one entry rests in the pane");
+        };
+        assert_eq!(entry.restart, Some(restart_order(1, true)));
+        assert_eq!(entry.wake_error.as_deref(), Some("Permission denied"));
+    }
+}
+
 /// A restart that asked for a continue gets one, and so does a team leader resumed
 /// while its board has no open stage, unless the stage re-wake stands in for it, the restart
 /// passed `--no-continue`, or the configured text is blank; any other resume gets none.

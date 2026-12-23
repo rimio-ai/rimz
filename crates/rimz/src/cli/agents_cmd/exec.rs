@@ -3260,6 +3260,8 @@ fn record_failed_wake(
     request: &mut rimz::harness::launch::HibernateHoldRequest,
     error: &anyhow::Error,
 ) -> Option<rimz::store::hibernate::Entry> {
+    let (_, ordered) = rimz::harness::hibernate::requested_wake(runtime, own_pane);
+    request.restart = ordered_wake(ordered, request.restart.take());
     rimz::harness::hibernate::refuse_wake(
         request,
         refusal::bounded(&format!("{error:#}")),
