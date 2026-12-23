@@ -261,8 +261,6 @@ fn copied_head_does_not_leak_response_timing_into_real_usage() {
     );
 }
 
-/// The line classifier feeding `parse_codex_session` — exercised here
-/// through the kind probe so each accepted/skipped shape stays pinned.
 fn token_line(line: &[u8]) -> bool {
     codex_line_kind(line).is_some()
 }
@@ -307,7 +305,6 @@ fn token_line_classifies_known_usage_shapes_only() {
 
 #[test]
 fn headless_usage_rejects_non_object_field() {
-    // CodexLogEntry.usage may be a boolean in malformed logs — skip gracefully.
     let s = r#"{"timestamp":"2026-01-01T00:00:00Z","usage":true}"#;
     let e: CodexLogEntry<'_> = serde_json::from_str(s).unwrap();
     assert!(e.usage.is_none());
@@ -463,13 +460,9 @@ fn unpriced_model_is_recorded_as_unknown() {
 
 #[test]
 fn codex_cached_input_bills_at_input_rate_without_explicit_cache_read_cost() {
-    // input_tokens counts the whole prompt; cached_tokens is the hit slice.
     let line = r#"{"model":"codex-test","timestamp":"2026-01-01T10:00:00.000Z","usage":{"input_tokens":200,"cached_tokens":80,"output_tokens":50}}"#;
     let (_dir, path) = write_session("cache-rate.jsonl", &[line]);
 
-    // No explicit cache-read rate: the cached slice bills at the full input
-    // rate, matching ccusage's Codex cost path (a model without a discounted
-    // cache-read rate does not discount cached tokens).
     let implicit = PriceBook::from_litellm_json(
         r#"{"codex-test": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}}"#,
     );
@@ -477,7 +470,6 @@ fn codex_cached_input_bills_at_input_rate_without_explicit_cache_read_cost() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].input, 120, "input is the uncached slice");
     assert_eq!(entries[0].cache_read, 80);
-    // (120 uncached + 80 cached) * input_rate + 50 * output_rate.
     let expected = 200.0 * 1e-6 + 50.0 * 2e-6;
     assert!(
         (entries[0].cost_usd - expected).abs() < 1e-15,
@@ -485,7 +477,6 @@ fn codex_cached_input_bills_at_input_rate_without_explicit_cache_read_cost() {
         entries[0].cost_usd
     );
 
-    // An explicit cache-read rate discounts the cached slice at that rate.
     let explicit = PriceBook::from_litellm_json(
         r#"{"codex-test": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
                             "cache_read_input_token_cost": 1e-7}}"#,
@@ -869,7 +860,6 @@ fn session_meta_cwd_stamps_origin_survives_resume_and_is_none_when_absent() {
     let cwd = "/home/user/code/rimz-worktrees/budget-reset";
     let meta = format!(r#"{{"type":"session_meta","payload":{{"id":"s","cwd":"{cwd}"}}}}"#);
 
-    // The rollout's session_meta cwd stamps each entry's durable origin.
     let (_dir, path) = write_session(
         "rollout.jsonl",
         &[
@@ -882,9 +872,6 @@ fn session_meta_cwd_stamps_origin_survives_resume_and_is_none_when_absent() {
     assert_eq!(parsed.entries.len(), 1);
     assert_eq!(parsed.origin.as_deref(), Some(Path::new(cwd)));
 
-    // The cwd rides the resume cursor's state: a first parse over the header-only
-    // prefix prices nothing yet, but a turn appended afterwards is still stamped
-    // without re-reading the header.
     let (_dir, path) = write_session(
         "resume.jsonl",
         &[
@@ -908,8 +895,6 @@ fn session_meta_cwd_stamps_origin_survives_resume_and_is_none_when_absent() {
         "the resume cursor carries the session cwd to entries appended after the header"
     );
 
-    // A headless rollout without session_meta leaves origin for the snapshot
-    // override to fill.
     let (_dir, path) = write_session(
         "headless.jsonl",
         &[
