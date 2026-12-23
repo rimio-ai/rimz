@@ -1246,6 +1246,7 @@ opus = { tier = "principal", effort = false }
     assert_eq!(opus.effort.default.as_deref(), Some("high"));
     assert_eq!(opus.effort.max_runs_as.as_deref(), Some("high"));
     assert!(opus.effort.may_refuse("xhigh"));
+    assert!(!opus.effort.may_refuse("max"));
 
     let nova = catalog.entry_for("nova").unwrap();
     assert_eq!(nova.provider.as_deref(), Some("claude"));
@@ -1259,6 +1260,7 @@ opus = { tier = "principal", effort = false }
     assert_eq!(sol.effort.default.as_deref(), Some("medium"));
     assert_eq!(sol.effort.max_runs_as.as_deref(), Some("medium"));
     assert!(sol.effort.may_refuse("high"));
+    assert!(!sol.effort.may_refuse("max"));
 
     let deepseek = catalog.entry_for("deepseek-v4.1-flash").unwrap();
     assert_eq!(deepseek.provider.as_deref(), Some("opencode"));
