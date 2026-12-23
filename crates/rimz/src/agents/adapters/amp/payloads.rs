@@ -1,5 +1,3 @@
-//! Typed payload for the RimZ-owned Amp plugin wire.
-
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
