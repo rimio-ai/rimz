@@ -575,8 +575,9 @@ fn conversation_present_under_with(
         project_directory_names_from(&workspace, project_dir_name)
             .into_iter()
             .any(|project| {
-                fs::metadata(config_dir.join("projects").join(project).join(&file))
-                    .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                !crate::utils::path::missing_or_empty(
+                    &config_dir.join("projects").join(project).join(&file),
+                )
             })
     })
 }

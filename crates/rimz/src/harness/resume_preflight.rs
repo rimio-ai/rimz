@@ -3,7 +3,7 @@
 //! `harness::hibernate::execute`, kept outside `harness::resume` so the
 //! sidebar's read-only import graph stays free of store-write modules.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::agents::{AgentState, find_definition};
 use crate::config::AccountsConfig;
@@ -129,8 +129,8 @@ pub fn relaunch_login(
 /// Claude and Codex stamp a `transcript_path` on their first `SessionStart`
 /// hook, before any prompt, so a never-answered session carries an id and a
 /// path to a file that was never written. When the record names a transcript,
-/// that file is the provider's own answer: require it to exist and be
-/// non-empty.
+/// that file is the provider's own answer: a missing or empty one is no
+/// conversation, and one that cannot be read still counts as one.
 ///
 /// A record can also reach resume planning with no stamped path — an id adopted
 /// from a command line or from local-session discovery, or a rollup that lost
@@ -146,7 +146,7 @@ pub fn resume_session_present(agent: &AgentState) -> bool {
         .as_deref()
         .filter(|path| !path.is_empty())
     {
-        return std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        return !crate::utils::path::missing_or_empty(Path::new(path));
     }
     // An undeclared account has no home to probe, so presence abstains.
     let Ok(login_env) = crate::agents::session_login_env(&agent.kind, agent.login.as_ref()) else {

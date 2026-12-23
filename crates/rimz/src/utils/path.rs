@@ -14,6 +14,13 @@ pub fn normalize_path_lexical(path: &Path) -> PathBuf {
     out
 }
 
+pub(crate) fn missing_or_empty(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => !meta.is_file() || meta.len() == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
