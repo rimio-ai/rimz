@@ -1,5 +1,5 @@
 use super::super::local_sessions::with_codex_sessions_root;
-use super::super::transcript::{refresh_local_context_under, with_codex_config_path};
+use super::super::transcript::{refresh_local_context, with_codex_config_path};
 use super::*;
 use crate::agents::SessionOrigin;
 use crate::agents::testkit::{hook_lifecycle, hook_observation, hook_output};
@@ -1087,7 +1087,7 @@ fn generated_session_title_reaches_activity_description_on_post_tool_refresh() {
         shared_pricing_cache_path: &pricing_cache_path,
     };
 
-    let refresh = refresh_local_context_under(&ctx, Some(dir.path())).unwrap();
+    let refresh = refresh_local_context(&ctx, Some(dir.path())).unwrap();
     assert_eq!(
         refresh.transcript_path.as_deref(),
         Some(transcript_path.as_str())
@@ -1118,7 +1118,7 @@ fn generated_session_title_reaches_activity_description_on_post_tool_refresh() {
         prior_model_context_limits_key: refresh.model_context_limits_key.as_ref(),
         ..ctx
     };
-    assert!(refresh_local_context_under(&unchanged_ctx, Some(dir.path())).is_none());
+    assert!(refresh_local_context(&unchanged_ctx, Some(dir.path())).is_none());
 }
 
 fn codex_post_tool_use(tool_name: &str, tool_input: Value, tool_response: Option<Value>) -> Value {

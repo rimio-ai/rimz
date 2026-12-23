@@ -12,7 +12,7 @@
 //!
 //! Realtime details split across two sources. Usage (the context window, raw
 //! token totals, token composition, and cost) is read from the rollout tail
-//! through [`transcript::refresh_transcript_context`], because the Codex app-server exposes
+//! through [`transcript::refresh_local_context`], because the Codex app-server exposes
 //! token usage only on a live, subscribing `thread/resume` — never read-only.
 //! The adapter emits raw tokens and the window, not a baked percentage; the
 //! snapshot fold derives the gauge percentage from them.
@@ -62,9 +62,8 @@ use self::payloads::CodexHook;
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::parse_messages;
 use self::transcript::{
-    CodexReading, TranscriptScanNeed, configured_identity, infer_turn_death_from_spent_window,
-    payload_reasoning_effort, refine_turn_death_from_frame, session_lineage,
-    turn_death_needs_pane_confirmation,
+    configured_identity, infer_turn_death_from_spent_window, payload_reasoning_effort,
+    refine_turn_death_from_frame, session_lineage, turn_death_needs_pane_confirmation,
 };
 use super::AskKind;
 use super::context::AgentContext;
@@ -77,7 +76,7 @@ use super::definition::{
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
-use super::observation::{AgentUsageSummary, SessionOrigin};
+use super::observation::SessionOrigin;
 use super::pricing::PriceBook;
 use super::{
     AccountUsageSnapshot, AgentLifecycleObservation, AgentTurnError, AnswerActions, HookOutput,
@@ -866,17 +865,7 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 .and_then(ask::submitted_prompt_answer),
             _ => None,
         });
-        let child_id = hook.distinct_child_id();
-        let turn_id = optional_payload_string(payload, &["turn_id"]);
-        let need = match (&hook, turn_id.as_deref()) {
-            (CodexHook::Stop(_), Some(turn_id)) => TranscriptScanNeed::StoppedTurn(turn_id),
-            (CodexHook::Stop(_) | CodexHook::SubagentStop(_), _) => {
-                TranscriptScanNeed::UsageAndOutcome
-            }
-            _ => TranscriptScanNeed::UsageOnly,
-        };
-        let transcript =
-            transcript::codex_transcript_observation(payload, child_id, need, login_env);
+        let transcript = transcript::observe_hook(&hook, payload, login_env);
         let questions = match &hook {
             CodexHook::PreToolUse(parsed) => parsed
                 .tool_name
@@ -886,19 +875,14 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 .unwrap_or_default(),
             CodexHook::Stop(_) => transcript
                 .plan_proposed
-                .as_ref()
-                .and_then(|plan| ask::plan_question(&plan.text))
+                .as_deref()
+                .and_then(ask::plan_question)
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
         decoded.set_ask(questions, None);
         if matches!(hook, CodexHook::Stop(_)) {
-            decoded.set_plan_body(
-                transcript
-                    .plan_proposed
-                    .as_ref()
-                    .map(|plan| plan.text.clone()),
-            );
+            decoded.set_plan_body(transcript.plan_proposed.clone());
         }
         if ask_kind.is_none()
             && let CodexHook::PreToolUse(pre) = &hook
@@ -1870,7 +1854,7 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
         {
             return None;
         }
-        transcript::refresh_local_context_under(ctx, self.config_home(ctx.login_env).as_deref())
+        transcript::refresh_local_context(ctx, self.config_home(ctx.login_env).as_deref())
     }
 }
 
@@ -2116,15 +2100,9 @@ fn build_codex_observation(
     signal: LifecycleSignal,
     agent_id: Option<crate::ids::AgentSessionId>,
     parent_agent_id: Option<crate::ids::AgentSessionId>,
-    transcript: transcript::CodexTranscriptObservation,
+    transcript: transcript::HookObservation,
     login_env: &BTreeMap<String, String>,
 ) -> AgentLifecycleObservation {
-    let header = transcript
-        .header
-        .as_ref()
-        .filter(|header| header.is_non_root);
-    let usage = transcript.usage;
-    let usage_effort = usage.effort.clone();
     let is_subagent = parent_agent_id.is_some();
     let mut observation =
         AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
@@ -2140,6 +2118,7 @@ fn build_codex_observation(
         };
     }
     if is_subagent {
+        let header = transcript.header.as_ref();
         let agent_type = hook
             .child()
             .and_then(|child| child.identity.agent_type.clone());
@@ -2183,20 +2162,13 @@ fn build_codex_observation(
         observation.prompt = None;
         observation.task = None;
     }
-    observation.transcript_path = transcript
-        .path
-        .map(|path| path.to_string_lossy().into_owned());
-    match usage.reading_update(Timestamp::UNIX_EPOCH) {
-        CodexReading::Reading(reading) => observation.usage.write_reading(reading),
-        CodexReading::Cleared(_) => observation.usage = AgentUsageSummary::cleared(),
-        CodexReading::None => {}
-    }
-    observation.usage.context_window = usage.context_window;
+    observation.transcript_path = transcript.path;
+    observation.usage = transcript.usage;
     let mut model = hook
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
-        .or(usage.model);
-    let mut effort = payload_reasoning_effort(payload).or(usage_effort);
+        .or(transcript.model);
+    let mut effort = payload_reasoning_effort(payload).or(transcript.effort);
     if is_subagent && (model.is_none() || effort.is_none()) {
         let (configured_model, configured_effort) = configured_identity(login_env);
         model = model.or(configured_model);

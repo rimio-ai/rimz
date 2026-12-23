@@ -16,6 +16,7 @@ use super::install::{codex_config_path, read_existing_table};
 use super::local_sessions::find_session_transcript;
 #[cfg(test)]
 use super::local_sessions::with_test_path;
+use super::payloads::CodexHook;
 use super::rollout::{
     CodexRolloutHeader, CodexTaskComplete, RolloutKind, RolloutRecord, decode_line,
     read_rollout_header,
@@ -23,19 +24,21 @@ use super::rollout::{
 use super::session_index;
 use super::spend::{live_fast_mode, live_fold_needs_token_counter_backfill, resume_live_fold};
 use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
+use crate::agents::context::record::ModelContextLimitsKey;
 use crate::agents::context::{
     AgentCost, AgentTokenUsage, AgentTurnError, ModelContextLimits, PermissionSettle,
     TurnErrorClass, TurnSettle, TurnSettleOutcome, cap_turn_error_label,
 };
+use crate::agents::observation::AgentUsageSummary;
 use crate::agents::pricing;
 use crate::agents::{
     FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalSpendFold,
-    LocalTokenPatch, ProviderCapacity, SessionOrigin, TranscriptStat, non_empty_trimmed,
-    optional_payload_string, read_transcript_tail,
+    LocalTokenPatch, ProviderCapacity, SessionOrigin, SubagentOutcome, TranscriptStat,
+    non_empty_trimmed, optional_payload_string, read_transcript_tail,
 };
 use crate::ids::AgentSessionId;
 
-pub(super) fn refresh_local_context_under(
+pub(super) fn refresh_local_context(
     ctx: &LocalContextRefreshCtx<'_>,
     codex_home: Option<&Path>,
 ) -> Option<LocalContextRefresh> {
@@ -52,13 +55,11 @@ pub(super) fn refresh_local_context_under(
         .or(ctx.model_hint);
     let catalog_path = codex_home.map(|home| home.join("models_cache.json"));
     let config_path = configured_config_path(ctx.login_env);
-    let limits_key = model.map(
-        |model| crate::agents::context::record::ModelContextLimitsKey {
-            model: model.to_owned(),
-            catalog: catalog_path.as_deref().and_then(TranscriptStat::from_path),
-            config: config_path.as_deref().and_then(TranscriptStat::from_path),
-        },
-    );
+    let limits_key = model.map(|model| ModelContextLimitsKey {
+        model: model.to_owned(),
+        catalog: catalog_path.as_deref().and_then(TranscriptStat::from_path),
+        config: config_path.as_deref().and_then(TranscriptStat::from_path),
+    });
     let limits_changed = limits_key
         .as_ref()
         .is_some_and(|key| Some(key) != ctx.prior_model_context_limits_key);
@@ -346,97 +347,82 @@ fn code_mode_status(output: &Value) -> Option<&str> {
     Some(status)
 }
 
-fn codex_transcript_path(payload: &Value, login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    optional_payload_string(payload, &["transcript_path"])
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .or_else(|| {
-            optional_payload_string(payload, &["session_id"])
-                .and_then(|id| find_session_transcript(&id, login_env))
-        })
-}
-
-struct CodexChildTranscript {
-    path: PathBuf,
-    validated_header: Option<CodexRolloutHeader>,
-}
-
-fn codex_child_transcript_path(
-    payload: &Value,
-    child_id: &str,
-    login_env: &BTreeMap<String, String>,
-) -> Option<CodexChildTranscript> {
-    optional_payload_string(payload, &["agent_transcript_path"])
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .map(|path| CodexChildTranscript {
-            path,
-            validated_header: None,
-        })
-        .or_else(|| {
-            let path = optional_payload_string(payload, &["transcript_path"])
-                .map(PathBuf::from)
-                .filter(|path| path.is_file())?;
-            let header = read_rollout_header(&path)?;
-            (header.session_id.as_deref() == Some(child_id)).then_some(CodexChildTranscript {
-                path,
-                validated_header: Some(header),
-            })
-        })
-        .or_else(|| {
-            find_session_transcript(child_id, login_env).map(|path| CodexChildTranscript {
-                path,
-                validated_header: None,
-            })
-        })
-}
-
-pub(super) struct CodexTranscriptObservation {
-    pub(super) path: Option<PathBuf>,
+pub(super) struct HookObservation {
+    pub(super) path: Option<String>,
     pub(super) header: Option<CodexRolloutHeader>,
-    pub(super) usage: TranscriptUsage,
+    pub(super) usage: AgentUsageSummary,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
     pub(super) turn_error: Option<AgentTurnError>,
-    pub(super) plan_proposed: Option<PlanProposal>,
-    pub(super) child_outcome: Option<crate::agents::SubagentOutcome>,
+    pub(super) plan_proposed: Option<String>,
+    pub(super) child_outcome: Option<SubagentOutcome>,
 }
 
-pub(super) fn codex_transcript_observation(
+pub(super) fn observe_hook(
+    hook: &CodexHook,
     payload: &Value,
-    child_id: Option<&str>,
-    need: TranscriptScanNeed<'_>,
     login_env: &BTreeMap<String, String>,
-) -> CodexTranscriptObservation {
+) -> HookObservation {
+    let child_id = hook.distinct_child_id();
+    let turn_id = optional_payload_string(payload, &["turn_id"]);
+    let need = match (hook, turn_id.as_deref()) {
+        (CodexHook::Stop(_), Some(turn_id)) => TranscriptScanNeed::StoppedTurn(turn_id),
+        (CodexHook::Stop(_) | CodexHook::SubagentStop(_), _) => TranscriptScanNeed::UsageAndOutcome,
+        _ => TranscriptScanNeed::UsageOnly,
+    };
+    let payload_file = |key| {
+        optional_payload_string(payload, &[key])
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+    };
     let (path, validated_header) = match child_id {
-        Some(child_id) => codex_child_transcript_path(payload, child_id, login_env)
-            .map(|transcript| (Some(transcript.path), transcript.validated_header))
+        Some(child_id) => payload_file("agent_transcript_path")
+            .map(|path| (Some(path), None))
+            .or_else(|| {
+                let path = payload_file("transcript_path")?;
+                let header = read_rollout_header(&path)?;
+                (header.session_id.as_deref() == Some(child_id))
+                    .then_some((Some(path), Some(header)))
+            })
+            .or_else(|| find_session_transcript(child_id, login_env).map(|path| (Some(path), None)))
             .unwrap_or_default(),
-        None => (codex_transcript_path(payload, login_env), None),
+        None => (
+            payload_file("transcript_path").or_else(|| {
+                optional_payload_string(payload, &["session_id"])
+                    .and_then(|id| find_session_transcript(&id, login_env))
+            }),
+            None,
+        ),
     };
     let header = child_id.and_then(|child_id| {
         let header = validated_header.or_else(|| path.as_deref().and_then(read_rollout_header))?;
-        (header.session_id.as_deref() == Some(child_id)).then_some(header)
+        (header.session_id.as_deref() == Some(child_id) && header.is_non_root).then_some(header)
     });
     let tail = path.as_deref().and_then(read_transcript_tail);
     let scan = tail
         .as_deref()
         .map(|tail| scan_transcript_tail(tail, need))
         .unwrap_or_default();
+    let usage = match scan.usage.reading_update(Timestamp::UNIX_EPOCH) {
+        CodexReading::Reading(reading) => AgentUsageSummary::from_reading(reading),
+        CodexReading::Cleared(_) => AgentUsageSummary::cleared(),
+        CodexReading::None => AgentUsageSummary::default(),
+    }
+    .with_context_window(scan.usage.context_window);
     let (child_outcome, plan_proposed) = match scan.outcome {
-        Some(RestingTurnOutcome::Interrupted(_)) => {
-            (Some(crate::agents::SubagentOutcome::Cancelled), None)
-        }
-        Some(RestingTurnOutcome::Complete(_)) => {
-            (Some(crate::agents::SubagentOutcome::Succeeded), None)
-        }
+        Some(RestingTurnOutcome::Interrupted(_)) => (Some(SubagentOutcome::Cancelled), None),
+        Some(RestingTurnOutcome::Complete(_)) => (Some(SubagentOutcome::Succeeded), None),
         Some(RestingTurnOutcome::PlanProposed(plan)) => {
-            (Some(crate::agents::SubagentOutcome::Succeeded), Some(plan))
+            (Some(SubagentOutcome::Succeeded), Some(plan.text))
         }
         Some(RestingTurnOutcome::Died(_)) | None => (None, None),
     };
-    CodexTranscriptObservation {
-        path,
+    HookObservation {
+        path: path.map(|path| path.to_string_lossy().into_owned()),
         header,
-        usage: scan.usage,
+        usage,
+        model: scan.usage.model,
+        effort: scan.usage.effort,
         turn_error: scan.raw_error,
         plan_proposed,
         child_outcome,
@@ -450,7 +436,7 @@ pub(super) fn codex_transcript_observation(
 pub(super) fn session_lineage(
     transcript_path: Option<&Path>,
     session_id: &str,
-    login_env: &std::collections::BTreeMap<String, String>,
+    login_env: &BTreeMap<String, String>,
 ) -> Option<(SessionOrigin, Option<AgentSessionId>)> {
     let matches_session = |header: &super::rollout::CodexRolloutHeader| {
         session_id.is_empty() || header.session_id.as_deref() == Some(session_id)
@@ -498,7 +484,7 @@ pub(super) enum CodexReading {
 pub(super) fn transcript_enrichment(
     usage: &TranscriptUsage,
     model_hint: Option<&str>,
-    login_env: &std::collections::BTreeMap<String, String>,
+    login_env: &BTreeMap<String, String>,
 ) -> (Option<AgentTokenUsage>, Option<String>) {
     let tokens = match usage.reading_update(Timestamp::now()) {
         CodexReading::Reading(reading) => {
@@ -525,7 +511,7 @@ pub(super) fn payload_reasoning_effort(payload: &Value) -> Option<String> {
 }
 
 pub(super) fn configured_identity(
-    login_env: &std::collections::BTreeMap<String, String>,
+    login_env: &BTreeMap<String, String>,
 ) -> (Option<String>, Option<String>) {
     let Some(table) =
         configured_config_path(login_env).and_then(|path| read_existing_table(&path).ok())
@@ -543,16 +529,12 @@ pub(super) fn configured_identity(
 }
 
 #[cfg(not(test))]
-pub(super) fn configured_config_path(
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<PathBuf> {
+fn configured_config_path(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     codex_config_path(login_env).ok()
 }
 
 #[cfg(test)]
-pub(super) fn configured_config_path(
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<PathBuf> {
+fn configured_config_path(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(path) = TEST_CODEX_CONFIG
         .lock()
         .expect("test config mutex is not poisoned")
@@ -574,7 +556,7 @@ pub(super) fn with_codex_config_path<T>(path: &Path, f: impl FnOnce() -> T) -> T
     with_test_path(&TEST_CODEX_CONFIG, path, f)
 }
 
-pub(super) fn model_context_limits(
+fn model_context_limits(
     model: &str,
     catalog_path: Option<&Path>,
     config_path: Option<&Path>,
