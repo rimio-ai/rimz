@@ -62,42 +62,37 @@ pub(super) fn queued_questions(
             .enumerate()
             .map(|(index, question)| crate::agents::QueuedQuestion {
                 ask_id: None,
-                native_key: serde_json::json!(["request_user_input_async", call_id, index])
+                native_key: serde_json::json!([REQUEST_USER_INPUT_ASYNC_TOOL, call_id, index])
                     .to_string(),
                 detail: question.title.lines().next().unwrap_or_default().to_owned(),
                 question: AskQuestion {
                     question: question.title,
-                    options: question
-                        .options
-                        .into_iter()
-                        .map(|label| AskOption {
-                            label,
-                            description: None,
-                            caution: None,
-                        })
-                        .collect(),
+                    options: question.options.into_iter().map(AskOption::from).collect(),
                     multi_select: false,
                     has_option_previews: false,
                 },
             })
             .collect(),
-        answered: Vec::new(),
-        clear_all: false,
+        ..Default::default()
     })
 }
 
-pub(super) fn answered_questions(prompt: &str) -> Option<crate::agents::AskQueueEdit> {
-    let body = prompt
+fn question_reply_body(prompt: &str) -> Option<&str> {
+    prompt
         .trim()
         .strip_prefix("<send_user_message_question_reply>")?
-        .strip_suffix("</send_user_message_question_reply>")?;
+        .strip_suffix("</send_user_message_question_reply>")
+}
+
+pub(super) fn answered_questions(prompt: &str) -> Option<crate::agents::AskQueueEdit> {
+    let body = question_reply_body(prompt)?;
     let replies: Vec<QuestionReply> = serde_json::from_str(body).unwrap_or_default();
     let answered = replies
         .into_iter()
         .filter_map(|reply| {
             let (tool, _call_id, _index): (String, String, usize) =
                 serde_json::from_str(&reply.question_item_id).ok()?;
-            (tool == "request_user_input_async").then_some(crate::agents::AnsweredQuestion {
+            (tool == REQUEST_USER_INPUT_ASYNC_TOOL).then_some(crate::agents::AnsweredQuestion {
                 ask_id: None,
                 native_key: reply.question_item_id,
                 answer: reply.answer,
@@ -105,9 +100,8 @@ pub(super) fn answered_questions(prompt: &str) -> Option<crate::agents::AskQueue
         })
         .collect();
     Some(crate::agents::AskQueueEdit {
-        queued: Vec::new(),
         answered,
-        clear_all: false,
+        ..Default::default()
     })
 }
 
@@ -155,16 +149,13 @@ pub(super) const ANSWER_ACTIONS: AnswerActions = AnswerActions {
     question: Some(plan_questions),
 };
 
-pub(super) fn answer_detail(
-    tool_name: &str,
-    tool_input: &Value,
-    tool_response: &Value,
-) -> Option<Vec<AskAnswer>> {
-    if tool_name != REQUEST_USER_INPUT_TOOL {
+pub(super) fn answer_detail(tool: &super::payloads::CodexPostToolUse) -> Option<Vec<AskAnswer>> {
+    if tool.tool_name.as_deref()? != REQUEST_USER_INPUT_TOOL {
         return None;
     }
-    let input = super::super::question::decode_with_header_fallback(tool_input)?;
-    let mut response: CodexQuestionResponse = serde_json::from_str(tool_response.as_str()?).ok()?;
+    let input = super::super::question::decode_with_header_fallback(tool.tool_input.as_ref()?)?;
+    let mut response: CodexQuestionResponse =
+        serde_json::from_str(tool.tool_response.as_ref()?.as_str()?).ok()?;
     let mut answers = Vec::new();
     for question in input {
         let Some(id) = question.native_id else {
@@ -198,7 +189,7 @@ pub(super) fn answer_detail(
 }
 
 pub(super) fn submitted_prompt_answer(prompt: &str) -> Option<Vec<AskAnswer>> {
-    if answered_questions(prompt).is_some() {
+    if question_reply_body(prompt).is_some() {
         return None;
     }
     let prompt = non_empty_trimmed(prompt)?;

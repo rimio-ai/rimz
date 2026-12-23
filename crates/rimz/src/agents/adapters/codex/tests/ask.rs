@@ -219,12 +219,15 @@ fn blocking_answer_reads_the_json_string_codex_sends() {
     assert_eq!(answers[1].question.as_deref(), Some("Notify users?"));
     assert_eq!(answers[1].chosen, vec!["Slack"]);
 
-    let input = &payload["tool_input"];
-    let noted = ask::answer_detail(
-        "request_user_input",
-        input,
-        &json!(r#"{"answers":{"path":{"answers":["Blue","user_note: gradual"]},"notify":{"answers":["user_note: Pager"]}}}"#),
-    )
+    let post = |tool_response: serde_json::Value| super::super::payloads::CodexPostToolUse {
+        tool_name: Some("request_user_input".to_owned()),
+        tool_input: Some(payload["tool_input"].clone()),
+        tool_response: Some(tool_response),
+        ..Default::default()
+    };
+    let noted = ask::answer_detail(&post(json!(
+        r#"{"answers":{"path":{"answers":["Blue","user_note: gradual"]},"notify":{"answers":["user_note: Pager"]}}}"#
+    )))
     .expect("noted answers");
     assert_eq!(
         (noted[0].chosen.as_slice(), noted[0].note.as_deref()),
@@ -241,7 +244,7 @@ fn blocking_answer_reads_the_json_string_codex_sends() {
         json!({"answers": {"path": {"answers": ["Blue"]}}}),
     ] {
         assert_eq!(
-            ask::answer_detail("request_user_input", input, &unanswered),
+            ask::answer_detail(&post(unanswered.clone())),
             None,
             "{unanswered}"
         );
