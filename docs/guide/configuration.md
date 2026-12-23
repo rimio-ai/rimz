@@ -1013,14 +1013,30 @@ Every launched agent carries three variables, so a script or skill inside the pa
 
 ### Agent hibernation
 
-Many idle agents can fill a machine's RAM. RimZ hibernates eligible idle agents by default on Linux and macOS by stopping the provider process in place while the thin exec wrapper holds the pane and resumes the exact session ID on the next wake or keypress. To change the threshold, edit `~/.rimz/config.toml`:
+Many idle agents can fill a machine's RAM. When you leave an agent alone for a few hours, RimZ hibernates it: the provider process stops, and the pane stays open with a rest screen that names the agent and says how to wake it. The conversation is the provider's own saved one, so the agent picks up where it left off. This is on by default on Linux and macOS.
+
+Only an agent with nothing under way hibernates. It is idle or done, nobody is looking at its pane, and it has no open question, no message waiting, and no wait or background command running. Subagents, agents on remote control, and agents [kept warm](#keep-warm) stay awake, and so does a CLI you started by hand, which has no RimZ process to keep its pane.
+
+To wake one, do whatever you would do with a running agent:
+
+- Press any key in its pane. It wakes at once, and the key itself is not typed into the agent.
+- Go to its pane or click its card. It wakes after about a second, so passing through a tab wakes nothing.
+- Message it. RimZ wakes it and delivers once the provider is ready. `rimz answer`, `rimz pane send`, and `rimz pane focus` wake it too.
+
+A wake starts the provider again, so it takes a few seconds, needs a working login, and may ask again for a permission you had allowed for the session. An agent you only looked at hibernates again about 10 seconds after you leave. One you messaged stays awake for the full idle time.
+
+When the provider refuses to start, for example because its login expired, the agent stays hibernated with its session and its queued messages. Its card leads with `!`, and the card and the pane give the provider's reason. Fix the cause and press a key in the pane to try again at once. RimZ also tries by itself after 1, 2, and 4 minutes, then every 8, but only while the agent has your focus or a message waiting. When the saved conversation is gone, the wake starts a fresh session in the same pane and says why.
+
+[`rimz agents restart`](./fleet.md#manage-a-running-room) works on a hibernating agent as well, and keeps the pane. `rimz agents show @coder` tells you how long an agent has been hibernating, how much memory that freed, and what the last wake was refused for.
+
+One setting decides how long an agent must be idle first:
 
 ```toml
 [agents.hibernate]
-after = "6h"
+after = "12h"
 ```
 
-The defaults are `enabled = true` and `after = "6h"`. `after` accepts `"off"` or CLI duration syntax from `0s` through `30d`. Set `after = "off"` to switch off automatic hibernation while keeping manual `rimz agents hibernate <target>` available; set `enabled = false` to switch off manual and automatic hibernation alike. An invalid `after` value warns at `rimz start`, appears as an error in `rimz doctor`, and disables automatic hibernation without failing the room. Navigating to a hibernating pane or clicking its card wakes it after about a second, or any keypress in its pane wakes and resumes it immediately; passing through does not wake it. A look without a new turn lets it hibernate again about 10 seconds after you leave; messages, answers, and commands naming a pane wake it at once and restart the full grace period. [Idle compaction](#idle-compaction), cache keepalive, and budget park skip hibernated agents without waking them. When the provider refuses to start, the agent keeps resting and its card and rest screen give the reason; RimZ tries again after 1, 2, 4, then every 8 minutes while the agent has your focus or a message waiting, and a key in its pane tries at once. When its conversation is gone, the wake starts a fresh session in the same pane and says why. `rimz agents show` reports the hibernation time and reclaimed memory, plus any wake error and the next try until a later successful wake. See [the sidebar lifecycle](./sidebar.md#the-agent-lifecycle) for eligibility and waking.
+Set it to `"off"` to hibernate agents only by hand, with `rimz agents hibernate @coder`. The [configuration reference](../reference/cli/config.md#how-the-value-is-parsed) has the default, the range, and the switch that turns off both. A value RimZ cannot read warns at `rimz start` and shows in `rimz doctor`, and nothing hibernates by itself until you fix it.
 
 ### Agent profiles, commands, and teams
 
