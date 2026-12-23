@@ -330,14 +330,6 @@ pub(super) fn settings_snapshot(
     }))
 }
 
-/// Absolute session cwd from the validated version-2 header. Settings sidecar
-/// inputs derive only their exact sibling JSONL for this bounded first-line read.
-#[cfg(test)]
-pub(super) fn session_cwd(path: &Path) -> Option<PathBuf> {
-    let transcript = transcript_path(path)?;
-    session_header(&transcript)?.cwd
-}
-
 struct SessionHeader {
     cwd: Option<PathBuf>,
 }
