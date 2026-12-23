@@ -1944,43 +1944,9 @@ fn refresh_local_context_under(
     refresh
 }
 
-fn redeem_reset_credit(
-    login_env: &BTreeMap<String, String>,
-) -> std::result::Result<super::account::ResetCreditOffer, String> {
-    let (credentials, base_url) =
-        oauth_usage::load_configured_credentials(login_env).map_err(|error| error.to_string())?;
-    let identity = credentials.account_usage_identity();
-    let usage = oauth_usage::fetch_usage_with_url(
-        &oauth_usage::usage_url(base_url.as_deref()),
-        &credentials,
-    )
-    .map_err(|error| error.to_string())?;
-    let (credits, details) = oauth_usage::fetch_reset_credit_state(
-        &oauth_usage::reset_credits_url(base_url.as_deref()),
-        &credentials,
-    )
-    .map_err(|error| error.to_string())?;
-    let capacity = usage
-        .rate_limits
-        .as_ref()
-        .map(|limits| super::ProviderCapacity::from_windows(limits.windows.clone()));
-    let credit_id = oauth_usage::select_reset_credit_id(&details).map(ToOwned::to_owned);
-    Ok(super::account::ResetCreditOffer::new(
-        capacity,
-        credits,
-        usage.extra_credits,
-        CodexResetCreditAction {
-            credentials,
-            base_url,
-            credit_id,
-            identity,
-        },
-    ))
-}
-
 impl crate::agents::capabilities::AccountCapability for CodexAdapter {
     fn reset_credit_redeemer(&self) -> Option<super::account::ResetCreditRedeemer> {
-        Some(redeem_reset_credit)
+        Some(oauth_usage::redeem_reset_credit)
     }
 
     fn probe_account(
@@ -2010,64 +1976,6 @@ impl crate::agents::capabilities::AccountCapability for CodexAdapter {
         )
         .and_then(|(identity, observation)| {
             observation.account_usage().map(|usage| (identity, usage))
-        })
-    }
-}
-
-struct CodexResetCreditAction {
-    credentials: oauth_usage::CodexOauthCredentials,
-    base_url: Option<String>,
-    credit_id: Option<String>,
-    identity: super::AccountUsageIdentity,
-}
-
-impl super::account::ResetCreditAction for CodexResetCreditAction {
-    fn consume(
-        self: Box<Self>,
-        request_id: &str,
-    ) -> std::result::Result<super::account::ResetCreditResult, String> {
-        let outcome = oauth_usage::consume_reset_credit(
-            &self.credentials,
-            self.base_url.as_deref(),
-            request_id,
-            self.credit_id.as_deref(),
-        )
-        .map_err(|error| error.to_string())?;
-        let code = match outcome.code {
-            oauth_usage::ConsumeCode::Reset => super::account::RedemptionCode::Reset,
-            oauth_usage::ConsumeCode::NothingToReset => {
-                super::account::RedemptionCode::NothingToReset
-            }
-            oauth_usage::ConsumeCode::NoCredit => super::account::RedemptionCode::NoCredit,
-            oauth_usage::ConsumeCode::AlreadyRedeemed => {
-                super::account::RedemptionCode::AlreadyRedeemed
-            }
-            oauth_usage::ConsumeCode::Unknown => super::account::RedemptionCode::Unknown,
-        };
-        let (refreshed, refresh_error) = if code == super::account::RedemptionCode::Reset {
-            match oauth_usage::fetch_usage_with_url(
-                &oauth_usage::usage_url(self.base_url.as_deref()),
-                &self.credentials,
-            ) {
-                Ok(mut snapshot) => {
-                    snapshot.reset_credits = oauth_usage::fetch_reset_credit_state(
-                        &oauth_usage::reset_credits_url(self.base_url.as_deref()),
-                        &self.credentials,
-                    )
-                    .ok()
-                    .map(|(credits, _)| credits);
-                    (Some((self.identity, snapshot)), None)
-                }
-                Err(error) => (None, Some(error.to_string())),
-            }
-        } else {
-            (None, None)
-        };
-        Ok(super::account::ResetCreditResult {
-            outcome: code,
-            windows_reset: outcome.windows_reset,
-            refreshed,
-            refresh_error,
         })
     }
 }
