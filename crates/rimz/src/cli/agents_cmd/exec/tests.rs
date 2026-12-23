@@ -240,12 +240,33 @@ fn a_replacement_that_comes_too_late_neither_attaches_nor_takes_the_run() {
         "{refused}"
     );
     assert_eq!(rimz::store::hibernate::read(paths), []);
+    let pane = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    let (_, order) = rimz::harness::hibernate::requested_wake(room.store.runtime_paths(), &pane);
+    assert_eq!(order, None);
     let rows = room.store.audit_rows().unwrap();
     let agent = rows
         .iter()
         .find(|row| row.agent_id == room.source.agent_id)
         .unwrap();
     assert_eq!(agent, &room.source, "the agent still runs in its old pane");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_keeps_its_restart_when_the_replaced_hold_rests_after_it() {
+    let room = RestingRoom::new();
+    let (paths, runtime) = (room.store.paths(), room.store.runtime_paths());
+    let pane = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    let mut hold = room.hold(None);
+    hold.restart = Some(restart_order(1, false));
+    attach_and_record_hibernating(paths, runtime, &pane, &mut hold).unwrap();
+
+    let mut replaced = room.hold(None);
+    let old_pane = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    record_hibernating_entry(paths, runtime, &old_pane, &mut replaced);
+
+    let (_, order) = rimz::harness::hibernate::requested_wake(runtime, &pane);
+    assert_eq!(order, Some(restart_order(1, false)));
 }
 
 #[cfg(unix)]
