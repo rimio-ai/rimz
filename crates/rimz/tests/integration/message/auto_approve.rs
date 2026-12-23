@@ -1984,6 +1984,7 @@ fn antigravity_auto_approve_presses_one_without_enter_and_ignores_non_auto_cycle
             turn_error_observed: false,
             request_retry_observed: false,
             permission_mode_observed: false,
+            session_name_observed: false,
         };
         rimz::store::agent_context::write_observation(
             &fixture.env.runtime_paths(),

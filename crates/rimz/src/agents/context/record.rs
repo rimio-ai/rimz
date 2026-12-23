@@ -530,6 +530,8 @@ impl AgentContextRecord {
             observation.request_retry_observed && observation.context.request_retry.is_none();
         let clear_permission_mode =
             observation.permission_mode_observed && observation.context.permission_mode.is_none();
+        let clear_session_name =
+            observation.session_name_observed && observation.context.session_name.is_none();
         let mut changed = self.merge_observed(kind, observation.context, observed_at);
         if clear_retry && self.context.request_retry.take().is_some() {
             self.context.source = kind.to_owned();
@@ -537,6 +539,11 @@ impl AgentContextRecord {
             changed = true;
         }
         if clear_permission_mode && self.context.permission_mode.take().is_some() {
+            self.context.source = kind.to_owned();
+            self.context.observed_at = self.context.observed_at.max(observed_at);
+            changed = true;
+        }
+        if clear_session_name && self.context.session_name.take().is_some() {
             self.context.source = kind.to_owned();
             self.context.observed_at = self.context.observed_at.max(observed_at);
             changed = true;

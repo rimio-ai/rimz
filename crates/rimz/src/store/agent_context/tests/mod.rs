@@ -572,6 +572,7 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             turn_error_observed: false,
             request_retry_observed: false,
             permission_mode_observed: false,
+            session_name_observed: false,
         }
     };
     let push = |observation: &ContextObservation, accept: bool| {
