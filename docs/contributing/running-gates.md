@@ -256,7 +256,7 @@ A base and head comparison on one target directory rebuilds RimZ at each switch 
 
 1. Commit the head tree, then build each tree once with `RIMZ_XTASK_TIMEOUT=60m cargo xtask perf --bench hotpath --no-run`: a fresh tree builds cold, past the default timeout. The build embeds the tree's git version (`crates/rimz/build.rs::emit_build_version`), so a commit after the build makes the next Cargo command rebuild it.
 2. Copy the binary that its `Executable` line names.
-3. Run the copies (`<copy> --bench <bench>`) in the order base, head, head, base.
+3. Run the copies (`<copy> --bench <bench> --sample-count 20`) in the order base, head, head, base. When a bench reads slower, alternate the two binaries for eight more runs before you call it a regression: the benches' own 3 to 10 samples do not separate a change from host load.
 
 Both builds must embed the same price book. A fresh worktree has no generated pricing snapshot and embeds an empty book ([Pricing](./model-upgrades.md#pricing-for-either-provider)), which drops the pricing load from `enrich_cached` and any bench that prices. Build both trees with `RIMZ_PRICING_JSON_PATH` set to one snapshot (the primary checkout's copy), and treat an allocation count that differs between base and head as a build mismatch until the diff explains it.
 
