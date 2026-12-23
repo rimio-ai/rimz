@@ -66,7 +66,7 @@ An automatic wake that works after a refusal is an assist (`crates/rimz/src/harn
 
 - **Every check runs before the stop** (`crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved`). After it there is no running agent to fall back to.
 - **The hold carries the order out, not the command.** That lets an agent restart itself, although its command dies with its provider. The command only watches (`crates/rimz/src/launcher/restart.rs::Restart::wait`), and puts the order back or starts the wake itself when an older wrapper or hold ignores it. A wake that starts the provider without the order has dropped it: the command puts it back once, and after a second drop gives the agent a replacement pane, as it does for an agent without a wrapper.
-- **An agent with no live wrapper** has nothing in its pane to become a hold. `Restart::replace_unwrapped` opens a pane that starts as a hold with the order, and closes the old pane only after that hold has bound.
+- **An agent with no live wrapper** has nothing in its pane to become a hold. `Restart::replace_unwrapped` opens a pane that starts as a hold with the order, and closes the old pane only after that hold has bound. That hold marks its pane as waking and never writes the session's one entry, which a replaced hold that comes to rest a moment later would overwrite.
 - **Molt still replaces the pane.** It starts a different session on another profile or provider from the agent's own turn, and the old session must stay usable until the new one binds. A restart resumes the agent's own session, or replaces one whose conversation is already gone, so there is nothing to keep.
 
 ## When an agent may hibernate

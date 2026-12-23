@@ -3089,7 +3089,9 @@ fn rest_in_hold(
         None => supervisor::ControlSocket::bind(&runtime, &own_pane)?,
     };
     let mut unrecorded = None;
+    let mut ordered = false;
     if request.attach_on_start && !wake {
+        ordered = has_untried_order(&request);
         match attach_and_record_hibernating(&paths, &runtime, &own_pane, &mut request) {
             Ok(entry) => unrecorded = entry,
             Err(error) => {
@@ -3156,49 +3158,53 @@ fn rest_in_hold(
     loop {
         let stdin = std::io::stdin();
         let tty = stdin.is_terminal().then(|| stdin.as_fd());
-        let exit = supervisor::hold_loop_with(
-            &paths,
-            &runtime,
-            &own_pane,
-            &request.kind,
-            &request.agent_id,
-            control_sock.socket(),
-            tty,
-            sig_rx.as_fd(),
-            Some(winch_rx.as_fd()),
-            Duration::from_secs(1),
-            &mut unrecorded,
-            &mut |resized, entry| {
-                if !stdout_tty {
-                    return;
-                }
-                let size = stdout_winsize().unwrap_or((0, 0));
-                let age = request
-                    .since
-                    .map(|ts| rimz::theme::fmt::age_short(ts, jiff::Timestamp::now()));
-                let next_try = crate::cli::render::minutes_until(
-                    entry
-                        .map_or(request.wake_retry, |entry| entry.wake_retry)
-                        .map(|retry| retry.next_at),
-                    jiff::Timestamp::now(),
-                );
-                let size_changed = size != last_size;
-                let text_changed = age != last_age || next_try != last_next_try;
-                last_size = size;
-                last_age = age.clone();
-                last_next_try = next_try.clone();
-                if (resized || size_changed || text_changed) && size.0 > 0 && size.1 > 0 {
-                    state.hibernated_age = age;
-                    state.next_try = next_try;
-                    let _ = hold_screen::write_rest_frame(
-                        &mut std::io::stdout().lock(),
-                        size,
-                        &state,
-                        &theme,
+        let exit = if std::mem::take(&mut ordered) {
+            supervisor::HoldExit::Resume
+        } else {
+            supervisor::hold_loop_with(
+                &paths,
+                &runtime,
+                &own_pane,
+                &request.kind,
+                &request.agent_id,
+                control_sock.socket(),
+                tty,
+                sig_rx.as_fd(),
+                Some(winch_rx.as_fd()),
+                Duration::from_secs(1),
+                &mut unrecorded,
+                &mut |resized, entry| {
+                    if !stdout_tty {
+                        return;
+                    }
+                    let size = stdout_winsize().unwrap_or((0, 0));
+                    let age = request
+                        .since
+                        .map(|ts| rimz::theme::fmt::age_short(ts, jiff::Timestamp::now()));
+                    let next_try = crate::cli::render::minutes_until(
+                        entry
+                            .map_or(request.wake_retry, |entry| entry.wake_retry)
+                            .map(|retry| retry.next_at),
+                        jiff::Timestamp::now(),
                     );
-                }
-            },
-        )?;
+                    let size_changed = size != last_size;
+                    let text_changed = age != last_age || next_try != last_next_try;
+                    last_size = size;
+                    last_age = age.clone();
+                    last_next_try = next_try.clone();
+                    if (resized || size_changed || text_changed) && size.0 > 0 && size.1 > 0 {
+                        state.hibernated_age = age;
+                        state.next_try = next_try;
+                        let _ = hold_screen::write_rest_frame(
+                            &mut std::io::stdout().lock(),
+                            size,
+                            &state,
+                            &theme,
+                        );
+                    }
+                },
+            )?
+        };
         match exit {
             supervisor::HoldExit::Close => {
                 drop(alt_screen);
@@ -3278,9 +3284,27 @@ fn record_hibernating_entry(
     own_pane: &rimz::ids::PaneId,
     request: &mut rimz::harness::launch::HibernateHoldRequest,
 ) -> Option<rimz::store::hibernate::Entry> {
-    let pid = std::process::id();
     rimz::harness::hibernate::clear_pane_closing(paths, own_pane);
-    let mut entry = rimz::store::hibernate::Entry {
+    let mut entry = resting_entry(own_pane, request);
+    let recorded = rimz::harness::hibernate::record_rest(paths, runtime, &mut entry);
+    request.restart = entry.restart.clone();
+    let error = recorded.err()?;
+    tracing::warn!(%error, "could not record the hibernating agent; its hold keeps trying");
+    Some(entry)
+}
+
+#[cfg(unix)]
+fn has_untried_order(request: &rimz::harness::launch::HibernateHoldRequest) -> bool {
+    request.restart.as_ref().is_some_and(|order| !order.tried)
+}
+
+#[cfg(unix)]
+fn resting_entry(
+    own_pane: &rimz::ids::PaneId,
+    request: &rimz::harness::launch::HibernateHoldRequest,
+) -> rimz::store::hibernate::Entry {
+    let pid = std::process::id();
+    rimz::store::hibernate::Entry {
         kind: request.kind.clone(),
         agent_id: request.agent_id.clone(),
         pane_id: own_pane.clone(),
@@ -3292,12 +3316,7 @@ fn record_hibernating_entry(
         stage: rimz::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(pid),
         wrapper_start: rimz::proc::process_start_token(pid),
-    };
-    let recorded = rimz::harness::hibernate::record_rest(paths, runtime, &mut entry);
-    request.restart = entry.restart.clone();
-    let error = recorded.err()?;
-    tracing::warn!(%error, "could not record the hibernating agent; its hold keeps trying");
-    Some(entry)
+    }
 }
 
 #[cfg(unix)]
@@ -3307,7 +3326,18 @@ fn attach_and_record_hibernating(
     own_pane: &rimz::ids::PaneId,
     request: &mut rimz::harness::launch::HibernateHoldRequest,
 ) -> Result<Option<rimz::store::hibernate::Entry>> {
-    let unrecorded = record_hibernating_entry(paths, runtime, own_pane, request);
+    let unrecorded = if has_untried_order(request) {
+        rimz::harness::hibernate::record_hold_wake(
+            paths,
+            runtime,
+            &resting_entry(own_pane, request),
+            rimz::harness::hibernate::WakeCause::Restart,
+            None,
+        );
+        None
+    } else {
+        record_hibernating_entry(paths, runtime, own_pane, request)
+    };
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
             .audit_rows()
@@ -3349,6 +3379,7 @@ fn attach_and_record_hibernating(
             }
             Err(error @ rimz::store::StoreErr::AgentLaunchIdentity(_)) => {
                 withdraw_pane_entry(paths, &request.kind, &request.agent_id, own_pane);
+                rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
                 return Err(error.into());
             }
             Err(error) => {
