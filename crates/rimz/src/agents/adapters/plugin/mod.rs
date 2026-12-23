@@ -192,17 +192,28 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
                 RootIdentity::ForeignChild => return Ok(decoded),
             }
         };
+        let trimmed_agent_id = envelope
+            .agent_id
+            .as_deref()
+            .and_then(super::non_empty_trimmed);
+        let trimmed_session_id = envelope
+            .session_id
+            .as_deref()
+            .and_then(super::non_empty_trimmed);
+        let worktree_path = payload
+            .get("worktree_path")
+            .and_then(Value::as_str)
+            .and_then(super::non_empty_trimmed)
+            .or_else(|| envelope.cwd.as_deref().and_then(super::non_empty_trimmed));
         decoded.set_policy(event.progress, event.session_ended);
         decoded.set_routing(
             HookRouting::split(
-                envelope
-                    .agent_id
-                    .clone()
-                    .or_else(|| envelope.session_id.clone())
+                trimmed_agent_id
+                    .or_else(|| trimmed_session_id.clone())
                     .map(Into::into),
-                envelope.session_id.clone().map(Into::into),
+                trimmed_session_id.map(Into::into),
             )
-            .with_worktree(envelope.cwd.clone()),
+            .with_worktree(worktree_path.clone()),
         );
         let ask_detail = event
             .questions
@@ -227,19 +238,26 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         let Some(signal) = event.signal else {
             return Ok(decoded);
         };
-        let mut observation =
-            AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
+        let mut observation = AgentLifecycleObservation::new(agent_id, signal);
         observation.parent_agent_id = parent_agent_id;
         observation.subagent_outcome = event.subagent_outcome;
         if let Some(wire) = envelope_token_wire(payload, &envelope) {
             observation.usage = wire.into_usage_summary();
         }
-        observation.launch.model = envelope.model;
-        observation.launch.effort = envelope.effort;
-        observation.transcript_path = envelope.transcript_path;
-        if observation.worktree_path.is_none() {
-            observation.worktree_path = envelope.cwd;
-        }
+        observation.launch.model = envelope.model.as_deref().and_then(super::non_empty_trimmed);
+        observation.launch.effort = envelope
+            .effort
+            .as_deref()
+            .and_then(super::non_empty_trimmed);
+        observation.transcript_path = envelope
+            .transcript_path
+            .as_deref()
+            .and_then(super::non_empty_trimmed);
+        observation.worktree_path = worktree_path;
+        observation.worktree_branch = payload
+            .get("worktree_branch")
+            .and_then(Value::as_str)
+            .and_then(super::non_empty_trimmed);
         if let Some(prompt) = SanitizedPrompt::new(event.prompt.as_deref()) {
             observation.task = Some((*prompt).to_owned());
             observation.prompt = Some(prompt);

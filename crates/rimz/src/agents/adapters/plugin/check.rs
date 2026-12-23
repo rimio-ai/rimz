@@ -8,9 +8,7 @@ use super::PluginAdapter;
 use super::load::load_from_root;
 use super::manifest::ProbeKind;
 use super::protocol::{CanonicalEvent, Envelope};
-use crate::agents::capabilities::{
-    ContextCapability as _, CoreCapability as _, HookCapability as _,
-};
+use crate::agents::capabilities::{CoreCapability as _, HookCapability as _};
 use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 use crate::agents::lifecycle::PriorTurnIds;
 use crate::agents::{AgentStatus, LifecycleSignal, LifecycleState, TurnPhase, step};
@@ -212,7 +210,7 @@ fn replay(adapter: &PluginAdapter, path: &Path) -> Result<ReplayCheckReport, Str
             .map_err(|error| error.to_string())?;
 
         if matches!(envelope.event, CanonicalEvent::Context) {
-            let Some(observation) = adapter.observe_context(adapter.spec.kind, &payload) else {
+            let Some(observation) = decoded.observed_context() else {
                 rejected += 1;
                 rows.push(rejected_row(
                     line_number,

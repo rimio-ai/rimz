@@ -2151,3 +2151,156 @@ fn context_observation_pins_pct_precedence_cap_and_rate_limits_stamping() {
             .is_none()
     );
 }
+
+#[test]
+fn blank_and_padded_envelope_fields_normalize_consistently_in_decode_and_replay() {
+    let adapter = adapter();
+
+    let blank_agent_context = adapter
+        .decode_hook(
+            "context",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "context",
+                "session_id": "root",
+                "agent_id": "",
+                "model": "m"
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        blank_agent_context.event_agent_id().map(|id| id.as_str()),
+        Some("root")
+    );
+    assert_eq!(
+        blank_agent_context.context_agent_id().map(|id| id.as_str()),
+        Some("root")
+    );
+    assert_eq!(
+        blank_agent_context
+            .observed_context()
+            .map(|obs| obs.agent_id.as_str()),
+        Some("root")
+    );
+
+    let blank_cwd = adapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "turn_start",
+                "session_id": "root",
+                "cwd": "   "
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(blank_cwd.worktree_path(), None);
+    assert_eq!(blank_cwd.lifecycle().unwrap().worktree_path, None);
+
+    let blank_session = adapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "turn_start",
+                "session_id": "   "
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(blank_session.event_agent_id(), None);
+    assert_eq!(blank_session.context_agent_id(), None);
+    assert_eq!(blank_session.lifecycle().unwrap().agent_id, None);
+
+    let blank_meta = adapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "turn_start",
+                "session_id": "root",
+                "model": "   ",
+                "effort": "",
+                "transcript_path": " ",
+                "worktree_branch": "   "
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    let meta_obs = blank_meta.lifecycle().unwrap();
+    assert_eq!(meta_obs.launch.model, None);
+    assert_eq!(meta_obs.launch.effort, None);
+    assert_eq!(meta_obs.transcript_path, None);
+    assert_eq!(meta_obs.worktree_branch, None);
+
+    let padded_branch = adapter
+        .decode_hook(
+            "session_start",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "session_start",
+                "session_id": "root",
+                "cwd": "/repo",
+                "worktree_branch": " feat/x "
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        padded_branch
+            .lifecycle()
+            .unwrap()
+            .worktree_branch
+            .as_deref(),
+        Some("feat/x")
+    );
+
+    let padded_context = adapter
+        .decode_hook(
+            "context",
+            &json!({
+                "protocol": 1,
+                "hook_event_name": "context",
+                "session_id": " root ",
+                "model": "m"
+            }),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        padded_context
+            .observed_context()
+            .map(|obs| obs.agent_id.as_str()),
+        Some("root")
+    );
+
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("testbot");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("README.md"), "setup").unwrap();
+    fs::write(
+        dir.join("agent.toml"),
+        crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+    )
+    .unwrap();
+    let replay_path = dir.join("padded-context.jsonl");
+    fs::write(
+        &replay_path,
+        concat!(
+            r#"{"protocol":1,"hook_event_name":"context","session_id":" root ","model":"m"}"#,
+            "\n",
+            r#"{"protocol":1,"hook_event_name":"context","session_id":"   ","model":"m"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let report = check_from_root(root.path(), "testbot", None, Some(&replay_path)).unwrap();
+    let replay = report.replay.unwrap();
+    assert_eq!(replay.rows.len(), 2);
+    assert_eq!(replay.rows[0].signal, "context");
+    assert_eq!(replay.rows[0].error, None);
+    assert_eq!(replay.rows[1].signal, "rejected");
+    assert_eq!(replay.rejected, 1);
+}
