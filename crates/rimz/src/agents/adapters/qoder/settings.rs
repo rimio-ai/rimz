@@ -1,5 +1,3 @@
-//! Read-only layered hook preconditions for Qoder launches.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
