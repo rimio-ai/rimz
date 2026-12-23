@@ -78,10 +78,7 @@ pub fn check_from_root(
     spend_file: Option<&Path>,
     replay_file: Option<&Path>,
 ) -> Result<PluginCheckReport, String> {
-    if super::super::registry::BUILTINS
-        .iter()
-        .any(|adapter| adapter.spec().kind == kind)
-    {
+    if super::super::registry::is_builtin_name(kind) {
         return Err(format!(
             "agent kind `{kind}` is built-in — nothing to check"
         ));
@@ -331,5 +328,24 @@ fn state_label(state: &LifecycleState) -> String {
         TurnPhase::Reasoning => format!("{status}/reasoning"),
         TurnPhase::Acting => format!("{status}/acting"),
         TurnPhase::Parked => format!("{status}/parked"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_from_root_refuses_builtin_kinds_aliases_and_variants() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["claude", "agy", "mcode", "opencode-mini"] {
+            let err = check_from_root(root.path(), name, None, None)
+                .err()
+                .expect("built-in name must refuse check");
+            assert_eq!(
+                err,
+                format!("agent kind `{name}` is built-in — nothing to check")
+            );
+        }
     }
 }

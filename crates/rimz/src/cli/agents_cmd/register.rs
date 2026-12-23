@@ -32,7 +32,7 @@ pub(super) fn run_register(args: RegisterArgs) -> Result<()> {
     if kind == "fallback" {
         bail!("kind `fallback` is reserved for harness.prompt_cache_ttl.fallback");
     }
-    if rimz::agents::all_definitions().any(|adapter| adapter.spec().kind == kind) {
+    if rimz::agents::find_runtime(kind).is_some() {
         bail!("agent kind `{kind}` is built in and cannot be registered as a plugin");
     }
     let target = rimz::agents::plugins::plugins_root().join(kind);

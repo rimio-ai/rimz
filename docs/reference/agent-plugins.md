@@ -26,7 +26,7 @@ edit agent.toml and README.md, then run `rimz agents register --check`
 
 The scaffold's `[probes]` entries are commented out, so the stub probes do nothing until you uncomment them. Until then, `rimz agents check` prints `probes: none declared`.
 
-`register` exits 1 and creates nothing for a kind that breaks the [kind rules](#top-level-keys), the reserved kind `fallback`, a built-in kind such as `claude`, a kind a valid bundle already uses, and a directory that already exists. `fallback` belongs to `[harness.prompt_cache_ttl]`.
+`register` exits 1 and creates nothing for a kind that breaks the [kind rules](#top-level-keys), the reserved kind `fallback`, a built-in kind, alias, or launch variant such as `claude`, `agy`, or `opencode-mini`, a kind a valid bundle already uses, and a directory that already exists. `fallback` belongs to `[harness.prompt_cache_ttl]`.
 
 `rimz agents register --check` validates every bundle under `agents.d` and creates nothing. It takes no kind. It prints `N agent plugin(s) valid`, or exits 1 listing each invalid manifest with its path and error:
 
@@ -92,7 +92,7 @@ A replay row's `SIGNAL` is one of these:
 
 Replay differs from a live room in two places. A live room drops the rejected envelopes without an error. And a live room records no waiting state for `awaiting_input` when the manifest sets `native-ask-ui = false`, while replay still shows `waiting` ([capabilities](#capabilities)).
 
-`check` exits 1 when any declared probe is missing, is not executable, or fails, when any replay row is rejected, or when the `--replay` file cannot be read. With a spend probe declared, a `--spend-file` that does not exist fails the spend probe. Without one, `--spend-file` is ignored. `check --spend-file` also fails a spend entry whose timestamp is not RFC 3339, which a live room skips. `check` refuses a built-in kind, a kind with no bundle, and an invalid manifest, printing the manifest error:
+`check` exits 1 when any declared probe is missing, is not executable, or fails, when any replay row is rejected, or when the `--replay` file cannot be read. With a spend probe declared, a `--spend-file` that does not exist fails the spend probe. Without one, `--spend-file` is ignored. `check --spend-file` also fails a spend entry whose timestamp is not RFC 3339, which a live room skips. `check` refuses a built-in kind, alias, or launch variant, a kind with no bundle, and an invalid manifest, printing the manifest error:
 
 ```console
 $ rimz agents check mybot
@@ -177,7 +177,7 @@ Keys are kebab-case. RimZ ignores keys it does not recognise in every table, so 
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `protocol` | yes | Must be `1`. |
-| `kind` | yes | The agent's name in `rimz agents <kind>`, profiles, and addresses. Lowercase letters, digits, and `-`, starting and ending with a letter or digit. Must equal the bundle directory name and differ from every built-in kind and every other plugin. `fallback` is reserved for prompt-cache configuration. |
+| `kind` | yes | The agent's name in `rimz agents <kind>`, profiles, and addresses. Lowercase letters, digits, and `-`, starting and ending with a letter or digit. Must equal the bundle directory name and differ from every built-in kind, alias, launch variant, and other plugin. `fallback` is reserved for prompt-cache configuration. |
 | `display-name` | yes | Name shown in the sidebar and reports. Must not be empty. |
 | `process-names` | yes | Process names RimZ matches to find the agent running in a pane. At least one, none blank, no duplicates. A name that a built-in agent also uses stays with the built-in agent, and a name that two plugins list goes to the plugin whose `kind` sorts first. |
 | `emits` | yes | The canonical events the shim sends, from [Events](#events). Must include `session_start`, which creates the session. No duplicates or unknown names. |
