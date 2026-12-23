@@ -69,11 +69,11 @@ fn recycle_command(binary_relative: &Path) -> String {
 /// the current managed binary. Codex's update loop can restart the shared
 /// app-server while this skew persists, disconnecting every attached client.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdaterSkew {
-    pub updater_pid: u32,
-    pub updater_exe: PathBuf,
-    pub managed_exe: PathBuf,
-    pub updater_exe_deleted: bool,
+struct UpdaterSkew {
+    updater_pid: u32,
+    updater_exe: PathBuf,
+    managed_exe: PathBuf,
+    updater_exe_deleted: bool,
     managed_bin_relative: PathBuf,
 }
 
@@ -132,7 +132,11 @@ pub fn readiness(
 
     if !enabled {
         RuntimeControlReadiness::Disabled
-    } else if managed_bin(login_env).is_some() {
+    } else if CodexAdapter
+        .config_home(login_env)
+        .and_then(|home| managed_bin_under(&home))
+        .is_some()
+    {
         RuntimeControlReadiness::Ready { host_argv: None }
     } else {
         RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
@@ -147,9 +151,9 @@ pub fn readiness(
 /// This is diagnostic only. A healthy but skewed daemon keeps serving until
 /// its next successful update pass or a user-scheduled provider bootstrap;
 /// RimZ does not choose the disruptive timing this warning exists to explain.
-pub fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<UpdaterSkew> {
+pub fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<String> {
     let home = CodexAdapter.config_home(login_env)?;
-    updater_skew_under(&home)
+    updater_skew_under(&home).map(|skew| skew.to_string())
 }
 
 /// The threads the app-server Codex recorded under this login's home holds
@@ -307,12 +311,13 @@ fn release_path(executable: &Path) -> &Path {
 
 /// Ensure the enabled per-user daemon once the managed binary resolves.
 pub fn ensure(enabled: bool, login_env: &BTreeMap<String, String>) {
-    let home = CodexAdapter.config_home(login_env);
-    let managed = home.as_deref().and_then(managed_bin_under);
-    if !should_ensure(enabled, managed.is_some()) {
+    if !enabled {
         return;
     }
-    let (Some(home), Some(bin)) = (home, managed) else {
+    let Some(home) = CodexAdapter.config_home(login_env) else {
+        return;
+    };
+    let Some(bin) = managed_bin_under(&home) else {
         return;
     };
     if recover_stale(&home) {
@@ -333,8 +338,8 @@ pub fn reconcile(enabled: bool, login_env: &BTreeMap<String, String>) -> Result<
     let Some(bin) = managed_bin_under(&home) else {
         return Ok(());
     };
-    let argv = command(&bin, enabled);
-    let Err(first_error) = run_command(&argv, enabled, &home, login_env) else {
+    let args = control_args(enabled);
+    let Err(first_error) = run_command(&bin, &args, enabled, &home, login_env) else {
         return Ok(());
     };
     match failed_command_retry(enabled, recover_stale(&home)) {
@@ -343,7 +348,7 @@ pub fn reconcile(enabled: bool, login_env: &BTreeMap<String, String>) -> Result<
                 action = action(enabled),
                 "recovered a stale Codex daemon updater after its app-server became a zombie",
             );
-            run_command(&argv, enabled, &home, login_env)
+            run_command(&bin, &args, enabled, &home, login_env)
         }
         FailedCommandRetry::AfterStartSettle => {
             tracing::warn!(
@@ -353,7 +358,7 @@ pub fn reconcile(enabled: bool, login_env: &BTreeMap<String, String>) -> Result<
                 "Codex remote-control start failed during daemon teardown; retrying after settle delay",
             );
             std::thread::sleep(START_RETRY_DELAY);
-            run_command(&argv, enabled, &home, login_env)
+            run_command(&bin, &args, enabled, &home, login_env)
         }
         FailedCommandRetry::None => Err(first_error),
     }
@@ -403,14 +408,13 @@ pub enum ControlError {
 }
 
 fn run_command(
-    argv: &[String],
+    program: &Path,
+    args: &[&str],
     enabled: bool,
     home: &Path,
     login_env: &BTreeMap<String, String>,
 ) -> Result<(), ControlError> {
-    let Some(mut command) = control_command(argv, home, login_env) else {
-        return Ok(());
-    };
+    let mut command = control_command(program, args, home, login_env);
     command.stdin(Stdio::null());
     let output =
         crate::proc::run_bounded_output(&mut command, CONTROL_TIMEOUT).map_err(|source| {
@@ -419,18 +423,17 @@ fn run_command(
                 source,
             }
         })?;
-    let program = PathBuf::from(&argv[0]);
     if output.timed_out {
         return Err(ControlError::Timeout {
             action: action(enabled),
-            program,
+            program: program.to_path_buf(),
             secs: CONTROL_TIMEOUT.as_secs(),
         });
     }
     if !output.status.success() {
         return Err(ControlError::Exit {
             action: action(enabled),
-            program,
+            program: program.to_path_buf(),
             status: output.status,
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
@@ -442,28 +445,24 @@ fn action(enabled: bool) -> &'static str {
     if enabled { "start" } else { "stop" }
 }
 
-fn command(bin: &Path, enabled: bool) -> Vec<String> {
-    vec![
-        bin.to_string_lossy().into_owned(),
-        "remote-control".to_owned(),
-        action(enabled).to_owned(),
-    ]
+fn control_args(enabled: bool) -> [&'static str; 2] {
+    ["remote-control", action(enabled)]
 }
 
 fn control_command(
-    argv: &[String],
+    program: &Path,
+    args: &[&str],
     home: &Path,
     login_env: &BTreeMap<String, String>,
-) -> Option<Command> {
-    let (program, args) = argv.split_first()?;
+) -> Command {
     let mut command = crate::child_process::command(program);
     configure_control_command(&mut command, args, home, login_env);
-    Some(command)
+    command
 }
 
 fn configure_control_command(
     command: &mut Command,
-    args: &[String],
+    args: &[&str],
     home: &Path,
     login_env: &BTreeMap<String, String>,
 ) {
@@ -472,14 +471,10 @@ fn configure_control_command(
 }
 
 fn spawn(bin: &Path, home: &Path, login_env: &BTreeMap<String, String>) {
-    let argv = command(bin, true);
-    let Some((program, args)) = argv.split_first() else {
-        return;
-    };
     if let Err(err) = crate::child_process::spawn_detached_reaped(
-        program,
+        bin,
         |cmd| {
-            configure_control_command(cmd, args, home, login_env);
+            configure_control_command(cmd, &control_args(true), home, login_env);
             Ok(())
         },
         "codex-daemon",
@@ -488,20 +483,11 @@ fn spawn(bin: &Path, home: &Path, login_env: &BTreeMap<String, String>) {
     }
 }
 
-/// Managed binary, preferring the dedicated package over the legacy package.
-fn managed_bin(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    managed_bin_under(&CodexAdapter.config_home(login_env)?)
-}
-
 fn managed_bin_under(home: &Path) -> Option<PathBuf> {
     NAMESPACES
         .iter()
         .find_map(|namespace| namespace.binary_relative(home))
         .map(|relative| home.join(relative))
-}
-
-fn should_ensure(enabled: bool, managed_present: bool) -> bool {
-    enabled && managed_present
 }
 
 /// PID, required `ps -o lstart` text, and optional native identity recorded by Codex.

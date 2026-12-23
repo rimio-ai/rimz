@@ -267,12 +267,49 @@ fn updater_skew_recycle_expands_the_managed_home_without_path_lookup() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn ensure_requires_toggle_and_standalone() {
-    assert!(!should_ensure(false, false));
-    assert!(!should_ensure(false, true));
-    assert!(!should_ensure(true, false));
-    assert!(should_ensure(true, true));
+fn ensure_requires_toggle_and_managed_install() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let env = BTreeMap::from([("CODEX_HOME".into(), home.path().display().to_string())]);
+    let before = crate::proc::testkit::spawn_count();
+    ensure(false, &env);
+    ensure(true, &env);
+    assert_eq!(crate::proc::testkit::spawn_count(), before);
+
+    let bin = home
+        .path()
+        .join("packages/app-server-daemon/current/bin/codex");
+    let marker = home.path().join("ensured");
+    std::fs::create_dir_all(bin.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}.tmp' && mv '{}.tmp' '{}'\n",
+            marker.display(),
+            marker.display(),
+            marker.display(),
+        ),
+    )
+    .expect("binary");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    ensure(false, &env);
+    assert_eq!(crate::proc::testkit::spawn_count(), before);
+
+    ensure(true, &env);
+    assert!(crate::proc::testkit::spawn_count() > before);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "enabled ensure did not run stub");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read marker"),
+        "remote-control start\n"
+    );
 }
 
 #[test]
@@ -329,23 +366,8 @@ fn updater_skew_requires_control_socket_and_valid_pid_record() {
 
 #[test]
 fn toggle_uses_symmetric_start_and_stop_commands() {
-    let bin = Path::new("/home/u/.codex/packages/standalone/current/codex");
-    assert_eq!(
-        command(bin, true),
-        vec![
-            bin.display().to_string(),
-            "remote-control".to_owned(),
-            "start".to_owned(),
-        ]
-    );
-    assert_eq!(
-        command(bin, false),
-        vec![
-            bin.display().to_string(),
-            "remote-control".to_owned(),
-            "stop".to_owned(),
-        ]
-    );
+    assert_eq!(control_args(true), ["remote-control", "start"]);
+    assert_eq!(control_args(false), ["remote-control", "stop"]);
     assert_eq!(action(true), "start");
     assert_eq!(action(false), "stop");
 }
@@ -376,8 +398,8 @@ fn commands_anchor_descendants_to_codex_home() {
         ("CODEX_SQLITE_HOME".to_owned(), "/home/u/base".to_owned()),
         ("HOME".to_owned(), "/home/u".to_owned()),
     ]);
-    for argv in [command(bin, true), command(bin, false)] {
-        let command = control_command(&argv, home, &login_env).expect("non-empty Codex command");
+    for args in [control_args(true), control_args(false)] {
+        let command = control_command(bin, &args, home, &login_env);
         assert_eq!(command.get_current_dir(), Some(home));
         assert_eq!(
             command.get_envs().collect::<Vec<_>>(),
@@ -390,18 +412,18 @@ fn commands_anchor_descendants_to_codex_home() {
                 (OsStr::new("HOME"), Some(OsStr::new("/home/u"))),
             ]
         );
-        assert_eq!(command.get_program(), argv[0].as_str());
+        assert_eq!(command.get_program(), bin.as_os_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            argv[1..].iter().map(OsStr::new).collect::<Vec<_>>()
+            args.iter().map(OsStr::new).collect::<Vec<_>>()
         );
     }
     let cleared = control_command(
-        &command(bin, true),
+        bin,
+        &control_args(true),
         home,
         &BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]),
-    )
-    .expect("non-empty Codex command");
+    );
     assert_eq!(
         cleared.get_envs().collect::<Vec<_>>(),
         vec![
@@ -416,17 +438,18 @@ fn commands_anchor_descendants_to_codex_home() {
 #[test]
 fn run_command_reports_exit_status_and_stderr() {
     let home = tempfile::tempdir().expect("tempdir");
-    let argv = [
-        "sh".to_owned(),
-        "-c".to_owned(),
-        "echo boom >&2; exit 3".to_owned(),
-    ];
     let Err(ControlError::Exit {
         action,
         status,
         stderr,
         ..
-    }) = run_command(&argv, true, home.path(), &BTreeMap::new())
+    }) = run_command(
+        Path::new("sh"),
+        &["-c", "echo boom >&2; exit 3"],
+        true,
+        home.path(),
+        &BTreeMap::new(),
+    )
     else {
         panic!("nonzero command should report its exit");
     };
@@ -434,7 +457,7 @@ fn run_command_reports_exit_status_and_stderr() {
     assert_eq!(status.code(), Some(3));
     assert_eq!(stderr, "boom");
 
-    assert!(run_command(&["true".to_owned()], false, home.path(), &BTreeMap::new()).is_ok());
+    assert!(run_command(Path::new("true"), &[], false, home.path(), &BTreeMap::new()).is_ok());
 }
 
 #[cfg(unix)]
