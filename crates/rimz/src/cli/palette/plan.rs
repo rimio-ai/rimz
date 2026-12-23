@@ -132,6 +132,12 @@ pub(super) struct PlanSeatTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PartialPlanInfo {
+    pub(super) starts_label: String,
+    pub(super) live_seats: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PlanSpec {
     Agent {
         explain_argv: Vec<String>,
@@ -139,6 +145,8 @@ pub(super) enum PlanSpec {
     Team {
         team: String,
         seats: Vec<PlanSeatTarget>,
+        starting_seats: usize,
+        partial: Option<PartialPlanInfo>,
     },
 }
 
@@ -168,7 +176,7 @@ impl PlanTarget {
     pub(super) fn explain_command(&self) -> String {
         match &self.spec {
             PlanSpec::Agent { explain_argv } => command_line(explain_argv),
-            PlanSpec::Team { team, seats } => {
+            PlanSpec::Team { team, seats, .. } => {
                 if seats.len() == 1 {
                     return command_line(&seats[0].explain_argv);
                 }
@@ -785,22 +793,49 @@ fn build_team_plan_lines(
     wide: bool,
     theme: &PaletteTheme,
 ) -> Vec<PlanLine> {
-    let (team, seats) = match &target.spec {
-        PlanSpec::Team { team, seats } => (team.as_str(), seats.as_slice()),
-        PlanSpec::Agent { .. } => (target.launch.summary.profile.as_str(), &[][..]),
+    let (team, seats, starting_seats, partial) = match &target.spec {
+        PlanSpec::Team {
+            team,
+            seats,
+            starting_seats,
+            partial,
+        } => (
+            team.as_str(),
+            seats.as_slice(),
+            *starting_seats,
+            partial.as_ref(),
+        ),
+        PlanSpec::Agent { .. } => (
+            target.launch.summary.profile.as_str(),
+            &[][..],
+            plans.len(),
+            None,
+        ),
     };
     let prompt_bytes = target.prompt_bytes;
     let mut lines = Vec::new();
-    let seat_count = plans.len();
-    let seat_noun = if seat_count == 1 { "seat" } else { "seats" };
-    let resolves_target = if seat_count == 1 { "it" } else { "each seat" };
-    let header_tail = if wide {
-        let explain_cmd = target.explain_command();
+    let header_tail = if let Some(partial) = partial {
+        let live_noun = if partial.live_seats == 1 {
+            "seat"
+        } else {
+            "seats"
+        };
         format!(
-            "{team} ({seat_count} {seat_noun}) · as `{explain_cmd}` resolves {resolves_target} now"
+            "{team} · {}, {} {live_noun} live",
+            partial.starts_label, partial.live_seats
         )
     } else {
-        format!("{team} · {seat_count} {seat_noun}")
+        let seat_count = starting_seats;
+        let seat_noun = if seat_count == 1 { "seat" } else { "seats" };
+        let resolves_target = if plans.len() == 1 { "it" } else { "each seat" };
+        if wide {
+            let explain_cmd = target.explain_command();
+            format!(
+                "{team} ({seat_count} {seat_noun}) · as `{explain_cmd}` resolves {resolves_target} now"
+            )
+        } else {
+            format!("{team} · {seat_count} {seat_noun}")
+        }
     };
     lines.push(PlanLine {
         segments: vec![

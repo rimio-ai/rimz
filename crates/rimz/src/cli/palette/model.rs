@@ -83,11 +83,11 @@ use super::mouse::{
 };
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
-    LaunchingVerb, NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest,
-    PreviewResult, PreviewState, PreviewTrigger, PreviewViewState, REVALIDATION_TIMEOUT,
-    ResolveInput, WORKTREE_CLASS_MAX_AGE, canonical_worktree_key, collect_live_team_lanes,
-    edit_touches_model_or_tier_flag, first_unseen_warning, format_revalidation_warning,
-    resolve_new_draft,
+    LaunchingVerb, LiveTeamLane, NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome,
+    PreviewRequest, PreviewResult, PreviewState, PreviewTrigger, PreviewViewState,
+    REVALIDATION_TIMEOUT, ResolveInput, WORKTREE_CLASS_MAX_AGE, canonical_worktree_key,
+    collect_live_team_lanes, edit_touches_model_or_tier_flag, find_live_team_lane,
+    first_unseen_warning, format_revalidation_warning, resolve_new_draft,
 };
 use super::output::{
     ActOutcome, ActRunningState, OutputKeyAction, OutputOrigin, OutputViewState,
@@ -97,7 +97,9 @@ use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
 };
-use super::plan::{ExplainChildOutcome, PlanSeatTarget, PlanSpec, PlanTarget, PlanViewState};
+use super::plan::{
+    ExplainChildOutcome, PartialPlanInfo, PlanSeatTarget, PlanSpec, PlanTarget, PlanViewState,
+};
 use super::prompt_editor::{
     PromptEditorState, PromptHistoryCursor, PromptHistoryId, PromptHistoryState, line_count_label,
     matching_history_indices, resolve_history_selected,
@@ -1737,6 +1739,13 @@ pub(super) fn room_roster_with_root_at(
         peers: addressable_agents(snapshot),
     };
     let cohorts = rimz::address::team_cohorts(snapshot.agents.iter());
+    let paned_row_ids: HashSet<&str> = snapshot
+        .worktree_groups
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .filter(|row| row.pane.is_some())
+        .map(|row| row.id.as_str())
+        .collect();
     let demotion = ParkDemotion::default();
     let mut cards = Vec::new();
     let mut groups = Vec::with_capacity(snapshot.worktree_groups.len());
@@ -1824,6 +1833,7 @@ pub(super) fn room_roster_with_root_at(
                     row,
                     &pane.pane_id,
                     &cohorts,
+                    &paned_row_ids,
                     &demotion,
                     now,
                     row_ordinal,
@@ -1887,6 +1897,7 @@ fn row_card(
     row: &SidebarRow,
     pane: &PaneId,
     cohorts: &[rimz::address::TeamCohort<'_>],
+    paned_row_ids: &HashSet<&str>,
     demotion: &ParkDemotion,
     now: Timestamp,
     ordinal: usize,
@@ -2147,7 +2158,7 @@ fn row_card(
         lane,
         checkout.as_deref(),
     );
-    let cohort = extract_card_cohort(agent_state, row, cohorts);
+    let cohort = extract_card_cohort(agent_state, row, cohorts, paned_row_ids, now);
     let team = agent_state
         .and_then(|state| state.team.clone())
         .or_else(|| card.and_then(|card| card.team.clone()))
@@ -5441,11 +5452,18 @@ impl PaletteState {
                     TeamDraftParse::Ready(parsed) => parsed,
                     TeamDraftParse::Pending(_) | TeamDraftParse::Error(_) => return None,
                 };
+                let live_lanes = collect_live_team_lanes(&self.cards, team);
+                let active_live_lane =
+                    find_live_team_lane(&live_lanes, parsed.slots().place.or(parsed.slots().lane));
                 let seats: Vec<PlanSeatTarget> = team
                     .seats
                     .iter()
-                    .filter(|seat| seat.previewable)
-                    .map(|seat| PlanSeatTarget {
+                    .enumerate()
+                    .filter(|(idx, seat)| {
+                        seat.is_role()
+                            && !active_live_lane.is_some_and(|lane| lane.seat_is_live(*idx))
+                    })
+                    .map(|(_, seat)| PlanSeatTarget {
                         role: seat.role.clone(),
                         is_leader: seat.is_leader,
                         explain_argv: parsed.seat_explain_argv(&seat.role),
@@ -5454,9 +5472,19 @@ impl PaletteState {
                 if seats.is_empty() {
                     return None;
                 }
+                let starting_seats =
+                    active_live_lane.map_or(team.seats.len(), LiveTeamLane::missing_seats);
+                let partial = active_live_lane.and_then(|lane| {
+                    lane.starts_label().map(|starts_label| PartialPlanInfo {
+                        starts_label,
+                        live_seats: lane.live_seats(),
+                    })
+                });
                 PlanSpec::Team {
                     team: team.name.clone(),
                     seats,
+                    starting_seats,
+                    partial,
                 }
             }
             SelectedNewRow::Recent { .. } | SelectedNewRow::Profile(_) => {
@@ -7135,6 +7163,81 @@ impl PaletteState {
                 }
             })
             .collect()
+    }
+
+    fn partly_live_lane_for_draft(
+        &self,
+        team: &Team,
+        draft: &NewDraftView,
+    ) -> Option<LiveTeamLane> {
+        let worktree = match &draft.summary.place {
+            Some(OwnedPlace::Worktree { name, .. }) if !name.is_empty() => Some(name.as_str()),
+            _ => None,
+        };
+        let live_lanes = collect_live_team_lanes(&self.cards, team);
+        find_live_team_lane(&live_lanes, worktree)
+            .filter(|lane| lane.is_partly_live())
+            .cloned()
+    }
+
+    pub(super) fn new_draft_targets_partly_live_lane(&self) -> bool {
+        if self.mode() != Mode::New
+            || !matches!(self.room_state, RoomState::Published)
+            || self.launch.ready().is_none()
+        {
+            return false;
+        }
+        let entries = self.entries();
+        let Some(SelectedNewRow::Team(team)) = self.selected_new_row(&entries) else {
+            return false;
+        };
+        let (draft, _) = self.resolve_new_draft_and_picker(&entries);
+        draft
+            .as_ref()
+            .and_then(|draft| self.partly_live_lane_for_draft(team, draft))
+            .is_some()
+    }
+
+    pub(super) fn partly_live_fresh_session_note(
+        &self,
+        team: &Team,
+        draft: Option<&NewDraftView>,
+    ) -> Option<String> {
+        let draft = draft?;
+        let lane = self.partly_live_lane_for_draft(team, draft)?;
+        let visible_closed = self.visible_closed_rows();
+        let reopenable: Vec<&str> = lane
+            .seats
+            .iter()
+            .filter(|seat| !seat.live && seat.is_role)
+            .map(|seat| seat.name.as_str())
+            .filter(|&role| {
+                visible_closed.iter().any(|row| {
+                    !row.is_child()
+                        && row.mute().is_none()
+                        && row.solo_fallback().is_none()
+                        && row.agent.team.as_deref() == Some(team.name.as_str())
+                        && row.agent.role.as_deref() == Some(role)
+                        && row.agent.worktree.as_deref() == Some(lane.name.as_str())
+                })
+            })
+            .collect();
+        match reopenable.as_slice() {
+            [] => None,
+            [only] => Some(format!(
+                "{only} starts with a fresh session. To reopen its closed one: Agents, a {} card, ⇥ actions, Continue.",
+                team.name
+            )),
+            [first, second] => Some(format!(
+                "{first} and {second} start with fresh sessions. To reopen their closed ones: Agents, a {} card, ⇥ actions, Continue.",
+                team.name
+            )),
+            [head @ .., last] => Some(format!(
+                "{} and {last} start with fresh sessions. To reopen their closed ones: Agents, a {} card, ⇥ actions, Continue.",
+                head.join(", "),
+                team.name
+            )),
+        }
     }
 
     pub(super) fn closed_by_session(&self, session: &str) -> Option<&ClosedRow> {

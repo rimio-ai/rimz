@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys            rimz-7552
+ + mixed -w palette-launch█                               1
+ BEST MATCH
+▶  mixed           team · coder/worker,worker       1 live
+
+
+
+
+
+
+
+
+
+
+ ⇥ starts 2 seats · palette-launch, 1 of 3 live · new tab
+ $ rimz teams launch mixed -w palette-launch       ⏎ launch

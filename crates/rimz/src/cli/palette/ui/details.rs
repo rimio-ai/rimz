@@ -35,7 +35,7 @@ use crate::cli::palette::model::{
 };
 use crate::cli::palette::mouse::{FormRowHit, FormRowTarget, FrameHits, StripHit};
 use crate::cli::palette::new_draft::{
-    FormRow, FormSegment, FormTone, NewDraftView, PreviewWarningsView,
+    DisplayRow, FormRow, FormSegment, FormTone, NewDraftView, PreviewWarningsView,
 };
 use crate::cli::palette::picker::PickerView;
 use crate::cli::palette::settings::{
@@ -255,6 +255,7 @@ impl PaneCursor {
             &row.segments,
             row.mark.as_deref(),
             row.mark_faint,
+            matches!(row.display, Some(DisplayRow::Seats | DisplayRow::MoreSeats)),
             active,
             theme,
         );
@@ -273,6 +274,7 @@ impl PaneCursor {
             &row.segments,
             row.mark.as_deref(),
             row.mark_faint,
+            false,
             active,
             theme,
         )
@@ -289,6 +291,7 @@ impl PaneCursor {
         raw_segments: &[FormSegment],
         mark: Option<&str>,
         mark_faint: bool,
+        keep_mark: bool,
         active: bool,
         theme: &PaletteTheme,
     ) -> Option<u16> {
@@ -308,10 +311,13 @@ impl PaneCursor {
         };
         let val_x = self.val_x();
         let val_w = self.val_width();
-        let left_w: usize = segments
+        let mut left_w: usize = segments
             .iter()
             .map(|seg| UnicodeWidthStr::width(seg.text))
             .sum();
+        if keep_mark && let Some(mark) = mark {
+            left_w = left_w.min(val_w.saturating_sub(UnicodeWidthStr::width(mark) + 2));
+        }
 
         if left_w <= val_w {
             self.write_kv_prefix(buf, active, label, theme);
@@ -2093,6 +2099,10 @@ fn render_new_details(
     }
 
     if let SelectedNewRow::Team(team) = &selected {
+        if let Some(note) = state.partly_live_fresh_session_note(team, new_draft) {
+            cur.rule(buf, theme);
+            cur.wrapped(buf, &note, theme.muted(), None);
+        }
         let live_count = state.live_team_count(&team.name);
         if live_count > 0 {
             cur.rule(buf, theme);

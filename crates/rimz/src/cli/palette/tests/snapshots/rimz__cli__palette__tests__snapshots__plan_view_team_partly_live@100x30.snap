@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
+ + forge -w palette-launch › plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ PLAN  forge · starts reviewer, 2 seats live
+
+ @reviewer  forge.reviewer
+   target        forge.reviewer                  harness       claude
+   account       claude@hooloovoo                isolation     host (machine policy)
+   profile       forge.reviewer ← built-in harness base claude
+   model         opus                            overrides     none
+   effort        high (profile reviewer)         mode          auto
+   fast          off (provider setting auto)     code-mode     on (built-in harness base claude)
+   auto-compact  272000 (machine default)        budget        no cap
+   cwd           /workspace/worktrees/palette-launch
+
+ COMMAND
+   program       claude
+   provider argv claude --model opus --effort high --autocompact 272000 --permission-mode auto --…
+   via           bash (56 values)
+
+ PROMPT  system prompt 10 KB · reminder 1.3 KB · no task prompt
+ SANDBOX  host
+
+
+
+
+
+                                                       where, open and prompt do not change a plan
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ rimz teams launch forge -w palette-launch                                     esc back  ⏎ launch

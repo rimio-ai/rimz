@@ -1,17 +1,20 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
+
+use jiff::Timestamp;
 
 use rimz::address::TeamCohort;
 use rimz::address::closed::{ClosedBlock, Reopen};
 use rimz::agents::AgentState;
 use rimz::config::{MachineConfig, effective};
-use rimz::harness::spec::resolve_team;
 use rimz::ids::{AskId, Lane};
 use rimz::store::snapshot::{SidebarRow, SidebarSnapshot, SidebarWorktreeGroup};
 use rimz::utils::path::normalize_path_lexical;
 
 use super::launch::{
-    ContinuePlan, ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
+    ContinuePlan, ContinueSeatStep, PendingLaunch, SeatMatch, resolve_team_seat_specs,
+    root_checkout_name, same_path,
 };
 use super::model::{
     Action, Candidate, ClosedRow, Effect, FooterCommand, RoomGroup, command_line,
@@ -105,6 +108,7 @@ pub(super) struct CardCohort {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SeatStatus {
     pub(super) name: String,
+    pub(super) is_role: bool,
     pub(super) live: bool,
 }
 
@@ -128,31 +132,34 @@ impl CardCohort {
         }
     }
 
-    pub(super) fn seat_statuses(&self, seats: &TeamSeats) -> Vec<SeatStatus> {
-        match seats {
-            TeamSeats::Roles(roles) => roles
-                .iter()
-                .map(|role| SeatStatus {
-                    name: role.clone(),
-                    live: self.live_roles.iter().any(|live| live == role),
-                })
-                .collect(),
-            TeamSeats::Cells(cells) => cells
-                .iter()
-                .enumerate()
-                .map(|(idx, name)| {
-                    let live = if self.live_ordinals.is_empty() {
-                        idx < self.live_count
-                    } else {
-                        self.live_ordinals.contains(&(idx as u32))
-                    };
-                    SeatStatus {
-                        name: name.clone(),
-                        live,
+    pub(super) fn seat_statuses(&self, seats: &[(&str, SeatMatch)]) -> Vec<SeatStatus> {
+        let role_is_live = |role: &str| self.live_roles.iter().any(|live| live == role);
+        let live_roles = seats
+            .iter()
+            .filter(|(name, matcher)| *matcher == SeatMatch::Role && role_is_live(name))
+            .count();
+        let mut unnumbered_live = self.live_count.saturating_sub(live_roles);
+        seats
+            .iter()
+            .map(|&(name, matcher)| {
+                let live = match matcher {
+                    SeatMatch::Role => role_is_live(name),
+                    SeatMatch::Plain(ordinal) if !self.live_ordinals.is_empty() => {
+                        self.live_ordinals.contains(&ordinal)
                     }
-                })
-                .collect(),
-        }
+                    SeatMatch::Plain(_) => {
+                        let live = unnumbered_live > 0;
+                        unnumbered_live = unnumbered_live.saturating_sub(1);
+                        live
+                    }
+                };
+                SeatStatus {
+                    name: name.to_owned(),
+                    is_role: matcher == SeatMatch::Role,
+                    live,
+                }
+            })
+            .collect()
     }
 }
 
@@ -160,6 +167,22 @@ impl CardCohort {
 pub(super) enum TeamSeats {
     Roles(Vec<String>),
     Cells(Vec<String>),
+}
+
+impl TeamSeats {
+    fn keys(&self) -> Vec<(&str, SeatMatch)> {
+        match self {
+            Self::Roles(roles) => roles
+                .iter()
+                .map(|role| (role.as_str(), SeatMatch::Role))
+                .collect(),
+            Self::Cells(cells) => cells
+                .iter()
+                .zip(0..)
+                .map(|(cell, ordinal)| (cell.as_str(), SeatMatch::Plain(ordinal)))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,7 +413,7 @@ pub(super) fn continue_status_for(
             team: cohort.team.clone(),
         },
         TeamSeatLoadState::Loaded(seats) => {
-            let statuses = cohort.seat_statuses(seats);
+            let statuses = cohort.seat_statuses(&seats.keys());
             let total = statuses.len();
             let mut live_seats = Vec::new();
             let mut closed_seats = Vec::new();
@@ -1147,7 +1170,7 @@ impl CardActionsState {
         let TeamSeatLoadState::Loaded(seats) = &self.team_load else {
             return None;
         };
-        Some(cohort.seat_statuses(seats))
+        Some(cohort.seat_statuses(&seats.keys()))
     }
 
     pub(super) fn continue_status(&self) -> Option<ContinueStatus> {
@@ -1198,7 +1221,7 @@ impl CardActionsState {
             let instance = cohort.instance_label();
             return match &self.team_load {
                 TeamSeatLoadState::Loaded(seats) => {
-                    let statuses = cohort.seat_statuses(seats);
+                    let statuses = cohort.seat_statuses(&seats.keys());
                     let closed_names: Vec<&str> = statuses
                         .iter()
                         .filter(|seat| !seat.live)
@@ -1331,55 +1354,59 @@ pub(super) fn classify_card_place(
     CardPlace::other_checkout(checkout.to_path_buf())
 }
 
+fn cohort_member_counts(
+    member: &AgentState,
+    paned_row_ids: &HashSet<&str>,
+    now: Timestamp,
+) -> bool {
+    if member.session_over() {
+        return false;
+    }
+    member.pane.is_some()
+        || paned_row_ids.contains(member.agent_id.as_str())
+        || member.is_starting(now)
+}
+
 pub(super) fn extract_card_cohort(
     agent: Option<&AgentState>,
     row: &SidebarRow,
     cohorts: &[TeamCohort<'_>],
+    paned_row_ids: &HashSet<&str>,
+    now: Timestamp,
 ) -> Option<CardCohort> {
     if let Some(agent) = agent {
         let instance = agent.team_instance()?;
         let team = instance.team().to_owned();
         let lane = instance.lane().map(ToString::to_string);
-        if let Some(cohort) = cohorts
+        let lone = [agent];
+        let members = cohorts
             .iter()
             .find(|cohort| cohort.instance == instance || cohort.contains(agent))
-        {
-            let mut live_roles = Vec::new();
-            let mut live_ordinals = Vec::new();
-            for member in &cohort.members {
-                if let Some(role) = member.role.as_deref()
-                    && !live_roles.iter().any(|existing| existing == role)
-                {
+            .map_or(&lone[..], |cohort| &cohort.members);
+        let mut live_roles = Vec::new();
+        let mut live_ordinals = Vec::new();
+        let mut live_count = 0usize;
+        for member in members {
+            if !cohort_member_counts(member, paned_row_ids, now) {
+                continue;
+            }
+            live_count += 1;
+            if let Some(role) = member.role.as_deref() {
+                if !live_roles.iter().any(|existing| existing == role) {
                     live_roles.push(role.to_owned());
                 }
-                if let Some(ordinal) = member.launch_ordinal
-                    && !live_ordinals.contains(&ordinal)
-                {
-                    live_ordinals.push(ordinal);
-                }
+            } else if let Some(ordinal) = member.launch_ordinal
+                && !live_ordinals.contains(&ordinal)
+            {
+                live_ordinals.push(ordinal);
             }
-            return Some(CardCohort {
-                team,
-                lane,
-                live_roles,
-                live_ordinals,
-                live_count: cohort.members.len(),
-            });
-        }
-        let mut live_roles = Vec::new();
-        if let Some(role) = agent.role.as_deref() {
-            live_roles.push(role.to_owned());
-        }
-        let mut live_ordinals = Vec::new();
-        if let Some(ordinal) = agent.launch_ordinal {
-            live_ordinals.push(ordinal);
         }
         return Some(CardCohort {
             team,
             lane,
             live_roles,
             live_ordinals,
-            live_count: usize::from(agent.ended_at.is_none()),
+            live_count,
         });
     }
     let team = row.as_agent().and_then(|card| card.team.as_deref())?;
@@ -1408,24 +1435,27 @@ pub(super) fn load_team_seats(project_root: &Path, team_name: &str) -> TeamSeatL
     let Some(team) = effective.teams.0.get(team_name) else {
         return TeamSeatLoadOutcome::NotDefined;
     };
-    if !team.roles.is_empty() {
-        return TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(
-            team.roles
-                .iter()
-                .map(|binding| binding.role.clone())
-                .collect(),
-        ));
-    }
-    match resolve_team(
+    match resolve_team_seat_specs(
         team_name,
+        team,
         &effective.teams,
         &effective.profiles,
         &machine.agents.commands,
     ) {
-        Ok(layout) => {
-            let cells = layout.agent_cells().map(layout_seat_label).collect();
-            TeamSeatLoadOutcome::Loaded(TeamSeats::Cells(cells))
+        Ok(specs) => {
+            let roles: Vec<String> = specs
+                .iter()
+                .filter(|seat| seat.is_role())
+                .map(|seat| seat.role.clone())
+                .collect();
+            if !roles.is_empty() {
+                TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(roles))
+            } else {
+                TeamSeatLoadOutcome::Loaded(TeamSeats::Cells(
+                    specs.into_iter().map(|seat| seat.role).collect(),
+                ))
+            }
         }
-        Err(error) => TeamSeatLoadOutcome::Failed(error.to_string()),
+        Err(error) => TeamSeatLoadOutcome::Failed(error),
     }
 }

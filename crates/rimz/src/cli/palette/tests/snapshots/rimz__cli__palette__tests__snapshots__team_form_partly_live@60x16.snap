@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys            rimz-7552
+ + forge -w palette-launch█                               1
+ BEST MATCH
+▶  forge           team · coder/scout,reviewer      5 live
+
+
+
+
+
+
+
+
+
+
+ ⇥ starts reviewer · palette-launch, 2 of 3 live · new tab
+ $ rimz teams launch forge -w palette-launch       ⏎ launch

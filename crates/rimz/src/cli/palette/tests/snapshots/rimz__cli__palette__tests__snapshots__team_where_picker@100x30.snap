@@ -5,14 +5,14 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
  + forge › where: █                                                                             112
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-▶  + new worktree     name generated · from trunk         │ forge · team
+   + new worktree     name generated · from trunk         │ forge · team
  ✓ main               room checkout, lane #forge          │ ~/.rimz/teams/forge.md
  FORGE RUNS HERE                                          │ ───────────────────────────────────────
-   palette-seams      live · focuses it                   │   seats   coder ★   fable · high
-   palette-launch     2 of 3 live · focuses it            │           scout     opus · high
-   engine-dedup       live · focuses it                   │           reviewer  opus · high
+   palette-seams      live · focuses it                   │   seats   coder ★   live
+▶  palette-launch     2 of 3 live · starts reviewer       │           scout     live
+   engine-dedup       1 of 3 live · starts 2 seats        │           reviewer  opus · high  starts
    ask-checks         live · focuses it                   │   account claude@hooloovoo     room pin
-   figure-checks      live · focuses it                   │ › where   new worktree, name generated
+   figure-checks      live · focuses it                   │ › where   palette-launch  2 of 3 live
  OTHER WORKTREES                                          │   open    new tab
    account-facts                                          │   prompt  none · goes to coder
    accounts-flake                                         │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    ci-testkit-split                                       │
    claude-account-home                                   ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz teams launch forge -w                                   ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel
+ $ rimz teams launch forge -w palette-launch                    ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

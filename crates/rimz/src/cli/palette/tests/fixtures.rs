@@ -181,6 +181,7 @@ pub(crate) fn run_isolated_test_case_with_env(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FixtureSize {
     L,
+    Popup,
     S,
     M,
     B80,
@@ -192,6 +193,7 @@ impl FixtureSize {
     pub(crate) const fn dimensions(self) -> (u16, u16) {
         match self {
             Self::L => (100, 30),
+            Self::Popup => (98, 22),
             Self::S => (60, 16),
             Self::M => (32, 8),
             Self::B80 => (80, 24),
@@ -203,6 +205,7 @@ impl FixtureSize {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::L => "100x30",
+            Self::Popup => "98x22",
             Self::S => "60x16",
             Self::M => "32x8",
             Self::B80 => "80x24",
@@ -214,6 +217,7 @@ impl FixtureSize {
     fn from_label(label: &str) -> Self {
         match label {
             "100x30" => Self::L,
+            "98x22" => Self::Popup,
             "60x16" => Self::S,
             "32x8" => Self::M,
             "80x24" => Self::B80,
@@ -1433,6 +1437,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_plan_view_team,
     },
     PaletteFixture {
+        name: "plan_view_team_partly_live",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_plan_view_team_partly_live,
+    },
+    PaletteFixture {
         name: "team_row",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
@@ -1445,8 +1455,26 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_team_form,
     },
     PaletteFixture {
+        name: "team_form_partly_live",
+        sizes: &[FixtureSize::L, FixtureSize::Popup, FixtureSize::S],
+        isolated_home: true,
+        build: build_team_form_partly_live,
+    },
+    PaletteFixture {
+        name: "team_form_partly_live_prompt",
+        sizes: &[FixtureSize::L, FixtureSize::Popup],
+        isolated_home: true,
+        build: build_team_form_partly_live_prompt,
+    },
+    PaletteFixture {
+        name: "team_form_mixed_partly_live",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_team_form_mixed_partly_live,
+    },
+    PaletteFixture {
         name: "team_where_picker",
-        sizes: &[FixtureSize::L],
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_team_where_picker,
     },
@@ -8181,7 +8209,7 @@ fn build_forge_live_lanes_snapshot() -> SidebarSnapshot {
     for (idx, (lane_name, roles)) in [
         ("palette-seams", &["coder", "scout", "reviewer"][..]),
         ("palette-launch", &["coder", "scout"][..]),
-        ("engine-dedup", &["coder", "scout", "reviewer"][..]),
+        ("engine-dedup", &["coder"][..]),
         ("ask-checks", &["coder", "scout", "reviewer"][..]),
         ("figure-checks", &["coder", "scout", "reviewer"][..]),
     ]
@@ -8294,8 +8322,166 @@ fn build_team_where_picker() -> PaletteState {
     type_chars(&mut state, "forge");
     run_fixture_team_preview(&mut state, &env);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
-    press_key(&mut state, KeyCode::Up, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     run_fixture_team_preview(&mut state, &env);
+    state
+}
+
+fn seed_closed_reviewer_in_palette_launch(state: &mut PaletteState) {
+    let snap = build_forge_live_lanes_snapshot();
+    let now = fixture_now();
+    let mut reviewer = closed_fixture_agent(
+        "rev-palette-launch-1",
+        "claude",
+        "reviewer",
+        "/workspace/worktrees/palette-launch",
+        "palette-launch",
+        "review palette launch diff",
+        inbox_hours_ago(now, 1),
+    );
+    reviewer.team = Some("forge".to_owned());
+    reviewer.role = Some("reviewer".to_owned());
+    reviewer.channel = Some("palette-launch".to_owned());
+    let rows = filter_closed_fixture(&snap, vec![reviewer], now, &[]);
+    state.set_closed_state(ClosedState::Ready(rows));
+}
+
+fn build_team_form_partly_live() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(false);
+    type_chars(&mut state, "forge -w palette-launch");
+    run_fixture_team_preview(&mut state, &env);
+    seed_closed_reviewer_in_palette_launch(&mut state);
+    state
+}
+
+fn build_team_form_partly_live_prompt() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(false);
+    type_chars(&mut state, "forge -w palette-launch 'check the error path'");
+    run_fixture_team_preview(&mut state, &env);
+    seed_closed_reviewer_in_palette_launch(&mut state);
+    state
+}
+
+fn build_team_form_mixed_partly_live() -> PaletteState {
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+    let agents_dir = rimz_home.join("agents");
+    let teams_dir = rimz_home.join("teams");
+    std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
+    std::fs::create_dir_all(&teams_dir).expect("create isolated teams dir");
+    std::fs::write(
+        agents_dir.join("worker.md"),
+        "---\ndescription: Worker fixture.\nharness: claude\nmodel: sonnet\neffort: high\nmode: auto\n---\nWork.\n",
+    )
+    .expect("write worker.md");
+    std::fs::write(
+        teams_dir.join("mixed.md"),
+        "---\ndescription: Mixed fixture team.\nlayout: 'coder/worker,worker'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Build]\n---\nMixed team.\n",
+    )
+    .expect("write mixed.md");
+    let (config, sources) =
+        MachineConfig::load_with_agent_spec_sources().expect("reload fixture config");
+    let effective =
+        rimz::config::effective::load(&config, &env.project).expect("reload fixture effective");
+    let teams = load_teams(&config, &sources, Some(&effective), fixture_now());
+
+    let mut setup = places8(seed_history6());
+    setup.teams = teams;
+    if let Some(trees) = setup.trees.as_mut()
+        && !trees.iter().any(|tree| tree.name == "palette-launch")
+    {
+        trees.push(Tree {
+            name: "palette-launch".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-launch"),
+            branch: "palette-launch".to_owned(),
+        });
+    }
+
+    let root = PathBuf::from("/workspace/main");
+    let root_lane: Lane = serde_json::from_value(serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+    }))
+    .expect("fixture trunk lane");
+    let (opener, opener_row) =
+        fixture_snapshot_agent("root-1", "level-kernel", &root, &root_lane, None, None, 1);
+    let wt = PathBuf::from("/workspace/worktrees/palette-launch");
+    let wt_lane: Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": wt.display().to_string(),
+    }))
+    .expect("fixture worktree lane");
+    let (coder, coder_row) = fixture_snapshot_agent(
+        "mixed-coder-0",
+        "coder",
+        &wt,
+        &wt_lane,
+        Some("mixed"),
+        Some("coder"),
+        10,
+    );
+    let mut snap = SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(&root),
+        vec![opener, coder],
+        fixture_now(),
+    )
+    .with_project_root(Some(root.clone()))
+    .with_worktree_roots(
+        vec![root.clone(), wt.clone()],
+        BTreeMap::from([(wt.clone(), "palette-launch".to_owned())]),
+    );
+    snap.worktree_groups = vec![
+        fixture_actions_group(
+            "root",
+            "root",
+            "worktree",
+            &root,
+            None,
+            true,
+            vec![opener_row],
+        ),
+        fixture_actions_group(
+            "channel:palette-launch",
+            "palette-launch",
+            "channel",
+            &wt,
+            Some("mixed"),
+            false,
+            vec![coder_row],
+        ),
+    ]
+    .into();
+
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(setup);
+    state.refresh(candidates(&snap), true);
+    type_chars(&mut state, "mixed -w palette-launch");
+    assert!(
+        state.preview_requests_needed().is_empty(),
+        "mixed team missing only plain cells must not request previews"
+    );
+    state
+}
+
+fn build_plan_view_team_partly_live() -> PaletteState {
+    let mut state = build_team_form_partly_live();
+    let t0 = Instant::now();
+    let _ = state
+        .open_plan_view(t0)
+        .expect("plan_view_team_partly_live must open plan view");
+    let mut plans: Vec<ExplainPlan> =
+        serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
+            .expect("plan_view_team explain JSON must deserialize");
+    let mut reviewer = plans.remove(2);
+    reviewer.cwd = "/workspace/worktrees/palette-launch".to_owned();
+    state.set_plan_loaded_team_for_test(vec![reviewer], t0);
     state
 }
 

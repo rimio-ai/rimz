@@ -1,0 +1,26 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys                                                  rimz-7552
+ + forge -w palette-launch█                                                                     1
+─────────────────────────────────────────────────────────┬────────────────────────────────────────
+ BEST MATCH                                              │ forge · team
+▶  forge           team · coder/scout,reviewer   5 live  │ ~/.rimz/teams/forge.md
+                                                         │ ──────────────────────────────────────
+                                                         │   seats   coder ★   live
+                                                         │           scout     live
+                                                         │           reviewer  opus · hi…  starts
+                                                         │   account claude@hooloovoo    room pin
+                                                         │   where   palette-launch  2 of 3 live
+                                                         │   open    new tab
+                                                         │   prompt  none · goes to coder
+                                                         │ ──────────────────────────────────────
+                                                         │ reviewer starts with a fresh session.
+                                                         │ To reopen its closed one: Agents, a
+                                                         │ forge card, ⇥ actions, Continue.
+                                                         │ ──────────────────────────────────────
+                                                         │ 5 live: #ask-checks #engine-dedup
+                                                         │ #figure-checks #palette-launch
+─────────────────────────────────────────────────────────┴────────────────────────────────────────
+ $ rimz teams launch forge -w palette-launch   ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  esc close
