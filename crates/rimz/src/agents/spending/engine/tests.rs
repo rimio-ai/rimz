@@ -1,10 +1,12 @@
 use crate::RuntimePaths;
+use crate::agents::spending::service::SpendingServiceRequest;
 use crate::agents::spending::{
     CachedEntry, FileCacheEntry, HeadlineSpec, PROVIDER_SPENDING_VERSION, ProviderSpendingCache,
-    SPENDING_STALE_GRACE, SPENDING_TTL, SpendCursor, SpendScope, SpendWindowMode, Spending,
-    SpendingWalker, override_discovered_spending_files_for_test, read_provider_spending_cache,
-    read_spending_cache, read_workspace_spending_cache, unix_secs_now, utc_date,
-    write_provider_spending_cache, write_spending_cache, write_workspace_spending_cache,
+    SPENDING_STALE_GRACE, SPENDING_TTL, SpendCursor, SpendProgress, SpendScope, SpendWindowMode,
+    Spending, SpendingDiskCache, SpendingWalker, WalkObserver as _, WalkRequest,
+    override_discovered_spending_files_for_test, read_provider_spending_cache, read_spending_cache,
+    read_workspace_spending_cache, unix_secs_now, utc_date, write_provider_spending_cache,
+    write_spending_cache, write_workspace_spending_cache,
 };
 use crate::disk::single_flight::{Coalesced, coalesce};
 use crate::ids::WorkspaceId;
@@ -14,8 +16,6 @@ use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-
-use super::workspace_cache_from_shared_entries;
 
 #[test]
 fn provider_freshness_expires_at_local_midnight_inside_ttl() {
@@ -153,24 +153,16 @@ fn walker_includes_effort_without_any_transcript_files() {
 
 #[test]
 fn checkpoint_publication_includes_effort_without_spend() {
-    use crate::agents::spending::WalkObserver;
     let (_dir, runtime, now_secs) = effort_fixture();
-    let mut progress = |_| {};
-    let spec = HeadlineSpec::default();
-    let mut observer = super::PublishingWalkObserver {
-        runtime: &runtime,
-        provider_path: runtime.shared_provider_spending_path(),
-        files: &[],
-        user_inputs: &[],
+    let request = service_request(&runtime, None, &HeadlineSpec::default());
+    publish_checkpoint(
+        &runtime,
+        &request,
+        &[],
+        Vec::new(),
         now_secs,
-        scope: None,
-        scope_hash: None,
-        spec: &spec,
-        progress: &mut progress,
-        accounts: Vec::new(),
-        closed_days: Default::default(),
-    };
-    observer.on_interval(&Default::default());
+        &Default::default(),
+    );
     let roles = serde_json::to_value(
         read_provider_spending_cache(&runtime.shared_provider_spending_path()).roles,
     )
@@ -202,10 +194,9 @@ fn empty_fleet_publication_includes_effort_and_maintains_old_segments() {
     )
     .unwrap();
     let request = service_request(&runtime, None, &HeadlineSpec::default());
-    let context = super::request_context(&request, true);
+    let context = super::RequestContext::new(&runtime, &request);
     let result = super::walk_fleet_spending_files(
         &mut SpendingWalker::new(),
-        &runtime,
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
@@ -269,13 +260,11 @@ fn closed_day_fixture() -> (tempfile::TempDir, RuntimePaths, SpendingWalker, u64
 
 #[test]
 fn empty_fleet_and_checkpoint_publications_include_closed_days() {
-    use crate::agents::spending::WalkObserver;
     let (_dir, runtime, mut walker, now_secs) = closed_day_fixture();
     let request = service_request(&runtime, None, &HeadlineSpec::default());
-    let context = super::request_context(&request, true);
+    let context = super::RequestContext::new(&runtime, &request);
     let result = super::walk_fleet_spending_files(
         &mut walker,
-        &runtime,
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
@@ -286,20 +275,14 @@ fn empty_fleet_and_checkpoint_publications_include_closed_days() {
     assert_eq!(result.provider.roles.subagents["fast"].tally.month.usd, 2.0);
     let provider_path = runtime.shared_provider_spending_path();
     write_provider_spending_cache(&provider_path, &ProviderSpendingCache::default());
-    let mut observer = super::PublishingWalkObserver {
-        runtime: &runtime,
-        provider_path: provider_path.clone(),
-        files: &[],
-        user_inputs: &[],
+    publish_checkpoint(
+        &runtime,
+        &request,
+        &[],
+        walker.discovery.history_accounts.clone(),
         now_secs,
-        scope: None,
-        scope_hash: None,
-        spec: &HeadlineSpec::default(),
-        progress: &mut |_| {},
-        accounts: walker.discovery.history_accounts.clone(),
-        closed_days: Default::default(),
-    };
-    observer.on_interval(&Default::default());
+        &Default::default(),
+    );
     assert_eq!(
         read_provider_spending_cache(&provider_path)
             .spending
@@ -324,8 +307,7 @@ fn authoritative_empty_fleet_replaces_a_nonzero_prior_publication() {
     let request = service_request(&runtime, None, &HeadlineSpec::default());
     let result = super::walk_fleet_spending_files(
         &mut walker,
-        &runtime,
-        &super::request_context(&request, true),
+        &super::RequestContext::new(&runtime, &request),
         super::FleetWalk::Publish,
         &mut |_| {},
         std::sync::Arc::from([]),
@@ -350,8 +332,7 @@ fn unscoped_walks_return_a_bare_stamped_workspace_cache() {
     let request = service_request(&runtime, None, &HeadlineSpec::default());
     let empty = super::walk_fleet_spending_files(
         &mut SpendingWalker::new(),
-        &runtime,
-        &super::request_context(&request, true),
+        &super::RequestContext::new(&runtime, &request),
         super::FleetWalk::Publish,
         &mut |_| {},
         std::sync::Arc::from([]),
@@ -413,10 +394,9 @@ fn empty_fleet_still_publishes_when_shared_maintenance_is_unavailable() {
         let bytes = serde_json::to_vec(&record).unwrap();
         std::fs::write(&old_path, &bytes).unwrap();
         let request = service_request(&runtime, None, &HeadlineSpec::default());
-        let context = super::request_context(&request, true);
+        let context = super::RequestContext::new(&runtime, &request);
         let result = super::walk_fleet_spending_files(
             &mut SpendingWalker::new(),
-            &runtime,
             &context,
             super::FleetWalk::Publish,
             &mut |_| {},
@@ -520,8 +500,8 @@ fn compute_fleet_spending_with_walker(
     spec: &HeadlineSpec,
 ) -> crate::agents::spending::SpendingCaches {
     let request = service_request(runtime, project_root, spec);
-    let context = super::request_context(&request, true);
-    super::compute_fleet_spending(walker, runtime, &context, &mut |_| {})
+    let context = super::RequestContext::new(runtime, &request);
+    super::compute_fleet_spending(walker, &context, true, &mut |_| {})
 }
 
 fn walk_fleet_spending(
@@ -531,11 +511,78 @@ fn walk_fleet_spending(
     spec: &HeadlineSpec,
     publish: bool,
 ) -> crate::agents::spending::SpendingCaches {
-    super::walk_request_for_test(
+    let request = service_request(runtime, project_root, spec);
+    walk_request(walker, runtime, &request, publish, &mut |_| {})
+}
+
+fn walk_request(
+    walker: &mut SpendingWalker,
+    runtime: &RuntimePaths,
+    request: &SpendingServiceRequest,
+    publish: bool,
+    progress: &mut dyn FnMut(SpendProgress),
+) -> crate::agents::spending::SpendingCaches {
+    let now_secs = unix_secs_now();
+    let files = walker.discover_spending_files(now_secs);
+    super::walk_fleet_spending_files(
         walker,
-        runtime,
-        &service_request(runtime, project_root, spec),
-        publish,
+        &super::RequestContext::new(runtime, request),
+        if publish {
+            super::FleetWalk::Publish
+        } else {
+            super::FleetWalk::Local
+        },
+        progress,
+        std::sync::Arc::from(files),
+        now_secs,
+    )
+}
+
+fn publish_checkpoint(
+    runtime: &RuntimePaths,
+    request: &SpendingServiceRequest,
+    files: &[super::super::SpendingFile],
+    accounts: Vec<super::super::discovery::HistoryAccount>,
+    now_secs: u64,
+    cache: &SpendingDiskCache,
+) {
+    let context = super::RequestContext::new(runtime, request);
+    super::PublishingWalkObserver {
+        context: &context,
+        walk: &WalkRequest {
+            history: &runtime.spending_history,
+            files,
+            prices: &Default::default(),
+            now_secs,
+            origin_overrides: &request.origin_overrides,
+            user_inputs: &[],
+            scope: Some(&context.scope),
+            spec: &request.headline,
+        },
+        progress: &mut |_| {},
+        accounts,
+        closed_days: Default::default(),
+    }
+    .on_interval(cache);
+}
+
+fn publish_scope_from_shared_entries(
+    walker: &mut SpendingWalker,
+    runtime: &RuntimePaths,
+    request: &SpendingServiceRequest,
+    provider: &ProviderSpendingCache,
+    files: &[super::super::SpendingFile],
+    now_secs: u64,
+) -> Option<crate::agents::spending::WorkspaceSpendingCache> {
+    let context = super::RequestContext::new(runtime, request);
+    super::workspace_cache_from_shared_entries(
+        walker,
+        &context,
+        context.scope_hash.as_deref().unwrap(),
+        provider,
+        files,
+        true,
+        now_secs,
     )
 }
 
@@ -543,8 +590,8 @@ fn service_request(
     runtime: &RuntimePaths,
     project_root: Option<&std::path::Path>,
     spec: &HeadlineSpec,
-) -> crate::agents::spending::service::SpendingServiceRequest {
-    crate::agents::spending::service::SpendingServiceRequest::workspace(
+) -> SpendingServiceRequest {
+    SpendingServiceRequest::workspace(
         runtime.workspace_id.clone(),
         project_root.map(std::path::Path::to_path_buf),
         Vec::new(),
@@ -1281,7 +1328,7 @@ fn publishing_walk_observer_checkpoints_workspace_live_baselines() {
                     ..crate::agents::TranscriptStat::default()
                 },
                 cursor: SpendCursor::default(),
-                origin_path: Some(project),
+                origin_path: Some(project.clone()),
                 entries: vec![CachedEntry {
                     ts_secs: now_secs,
                     cost_usd: 1.25,
@@ -1315,24 +1362,8 @@ fn publishing_walk_observer_checkpoints_workspace_live_baselines() {
         mode: SpendWindowMode::Today,
         timezone: Some("UTC".to_owned()),
     };
-    let provider_path = runtime.shared_provider_spending_path();
-    let user_inputs = Vec::new();
-    let mut progress = |_| {};
-    let mut observer = super::PublishingWalkObserver {
-        runtime: &runtime,
-        provider_path,
-        files: &files,
-        user_inputs: &user_inputs,
-        now_secs,
-        scope: Some(&scope),
-        scope_hash: Some(scope_hash.clone()),
-        spec: &spec,
-        progress: &mut progress,
-        accounts: Vec::new(),
-        closed_days: Default::default(),
-    };
-
-    crate::agents::spending::WalkObserver::on_interval(&mut observer, &raw);
+    let request = service_request(&runtime, Some(&project), &spec);
+    publish_checkpoint(&runtime, &request, &files, Vec::new(), now_secs, &raw);
 
     let workspace = read_workspace_spending_cache(&runtime.workspace_spending_path(&scope_hash));
     assert!((workspace.tally.headline.usd - 1.25).abs() < 1e-9);
@@ -1421,17 +1452,21 @@ fn workspace_cache_derives_from_shared_entries_while_global_lock_is_held() {
     );
     assert!(runtime.workspace_spending_path(stale_hash).exists());
 
-    let workspace = workspace_cache_from_shared_entries(
-        &mut SpendingWalker::new(),
+    let request = service_request(
         &runtime,
-        &provider,
-        &scope,
-        Some(&scope_hash),
-        &files,
+        Some(&project),
         &HeadlineSpec {
             mode: SpendWindowMode::Today,
             timezone: Some("UTC".to_owned()),
         },
+    );
+    let workspace = publish_scope_from_shared_entries(
+        &mut SpendingWalker::new(),
+        &runtime,
+        &request,
+        &provider,
+        &files,
+        now_secs,
     )
     .expect("workspace cache derives from the shared cursor cache");
 
@@ -1454,7 +1489,6 @@ fn workspace_cache_from_shared_entries_publishes_live_exclusions() {
         .expect("runtime paths");
     runtime.ensure_dirs().expect("runtime dirs");
     let scope = SpendScope::from_roots(Some(&project), &[]);
-    let scope_hash = scope.hash();
     let transcript = dir.path().join("claude.jsonl");
     let now_secs = unix_secs_now();
     let mut raw = read_spending_cache(&runtime.shared_spending_cursor_path());
@@ -1517,21 +1551,22 @@ fn workspace_cache_from_shared_entries_publishes_live_exclusions() {
         spending,
         ..ProviderSpendingCache::default()
     };
-    let workspace = workspace_cache_from_shared_entries(
+    let request = service_request(&runtime, Some(&project), &spec);
+    let workspace = publish_scope_from_shared_entries(
         &mut SpendingWalker::new(),
         &runtime,
+        &request,
         &provider,
-        &scope,
-        Some(&scope_hash),
         &files,
-        &spec,
+        now_secs,
     )
     .expect("workspace cache derives from the shared cursor cache");
 
     assert!((workspace.tally.headline.usd - 1.25).abs() < 1e-9);
     assert_eq!(workspace.headline_cutoff_secs, scoped.headline_cutoff_secs);
     assert_eq!(workspace.live_baselines, scoped.live_baselines);
-    let fresh = super::fresh_workspace_cache(&runtime, Some(&scope_hash), unix_now_ms())
+    let fresh = super::RequestContext::new(&runtime, &request)
+        .fresh_workspace(unix_now_ms())
         .expect("fresh workspace cache");
     assert_eq!(fresh, workspace);
 }
@@ -1544,7 +1579,6 @@ fn producer_missing_scope_applies_live_origin_before_reusing_warm_memo() {
         .expect("runtime paths");
     runtime.ensure_dirs().expect("runtime dirs");
     let scope = SpendScope::from_roots(Some(&project), &[]);
-    let scope_hash = scope.hash();
     let transcript = dir.path().join("claude.jsonl");
     std::fs::write(&transcript, b"").expect("transcript");
     let now_secs = unix_secs_now();
@@ -1594,17 +1628,14 @@ fn producer_missing_scope_applies_live_origin_before_reusing_warm_memo() {
         ..Default::default()
     };
     let mut walker = SpendingWalker::new();
-    let origin_overrides = HashMap::from([(transcript.clone(), project.clone())]);
-    let included = super::workspace_cache_from_shared_entries_inner(
+    let mut request = service_request(&runtime, Some(&project), &spec);
+    request.origin_overrides = HashMap::from([(transcript.clone(), project.clone())]);
+    let included = publish_scope_from_shared_entries(
         &mut walker,
         &runtime,
+        &request,
         &provider,
-        &scope,
-        Some(&scope_hash),
         &files,
-        &spec,
-        &origin_overrides,
-        true,
         now_secs,
     )
     .expect("producer derives the missing scope");
@@ -1662,7 +1693,7 @@ fn workspace_cache_from_shared_entries_serves_young_previous_regression() {
                 ..crate::agents::TranscriptStat::default()
             },
             cursor: SpendCursor::default(),
-            origin_path: Some(project),
+            origin_path: Some(project.clone()),
             entries: Vec::new(),
             unknown_models: BTreeMap::new(),
         },
@@ -1704,14 +1735,14 @@ fn workspace_cache_from_shared_entries_serves_young_previous_regression() {
     };
     write_workspace_spending_cache(&runtime.workspace_spending_path(&scope_hash), &prev);
 
-    let served = workspace_cache_from_shared_entries(
+    let request = service_request(&runtime, Some(&project), &spec);
+    let served = publish_scope_from_shared_entries(
         &mut SpendingWalker::new(),
         &runtime,
+        &request,
         &provider,
-        &scope,
-        Some(&scope_hash),
         &files,
-        &spec,
+        unix_secs_now(),
     )
     .expect("workspace cache derives from shared entries");
 
@@ -1724,14 +1755,13 @@ fn workspace_cache_from_shared_entries_serves_young_previous_regression() {
         ..prev
     };
     write_workspace_spending_cache(&runtime.workspace_spending_path(&scope_hash), &old);
-    let reset = workspace_cache_from_shared_entries(
+    let reset = publish_scope_from_shared_entries(
         &mut SpendingWalker::new(),
         &runtime,
+        &request,
         &provider,
-        &scope,
-        Some(&scope_hash),
         &files,
-        &spec,
+        unix_secs_now(),
     )
     .expect("workspace cache derives from shared entries");
 
@@ -1983,12 +2013,11 @@ fn fresh_walker_behind_the_publication_never_lowers_published_spend() {
     assert_eq!(published, 7.75);
 
     let request = service_request(&runtime, None, &spec);
-    let context = super::request_context(&request, true);
     let mut seen = Vec::new();
-    super::walk_fleet_spending_context(
+    walk_request(
         &mut SpendingWalker::new(),
         &runtime,
-        &context,
+        &request,
         true,
         &mut |_| seen.push(published_total_year_usd(&runtime)),
     );
@@ -2018,23 +2047,8 @@ fn checkpoint_one_claude_ten_codex(runtime: &RuntimePaths, project: &std::path::
         default_login_file("claude", &claude),
         default_login_file("codex", &codex),
     ];
-    let scope = SpendScope::from_roots(Some(project), &[]);
-    let spec = HeadlineSpec::default();
-    let mut progress = |_| {};
-    let mut observer = super::PublishingWalkObserver {
-        runtime,
-        provider_path: runtime.shared_provider_spending_path(),
-        files: &files,
-        user_inputs: &[],
-        now_secs,
-        scope: Some(&scope),
-        scope_hash: Some(scope.hash()),
-        spec: &spec,
-        progress: &mut progress,
-        accounts: Vec::new(),
-        closed_days: Default::default(),
-    };
-    crate::agents::spending::WalkObserver::on_interval(&mut observer, &raw);
+    let request = service_request(runtime, Some(project), &HeadlineSpec::default());
+    publish_checkpoint(runtime, &request, &files, Vec::new(), now_secs, &raw);
 }
 
 fn claude_only_publication(year_usd: f64) -> ProviderSpendingCache {
@@ -2254,10 +2268,9 @@ impl RebuildFixture {
         let mut walker = SpendingWalker::new();
         let files = Self::discover(&mut walker, &home, now_secs);
         let request = service_request(&runtime, None, &HeadlineSpec::default());
-        let context = super::request_context(&request, true);
+        let context = super::RequestContext::new(&runtime, &request);
         super::walk_fleet_spending_files(
             &mut walker,
-            &runtime,
             &context,
             super::FleetWalk::Publish,
             &mut |_| {},
@@ -2331,10 +2344,9 @@ fn scope_only_return_leaves_the_complete_reconciliation_for_a_publishing_walk() 
         "a scope-only answer must not consume the cadence"
     );
     let request = service_request(&fixture.runtime, None, &HeadlineSpec::default());
-    let context = super::request_context(&request, true);
+    let context = super::RequestContext::new(&fixture.runtime, &request);
     super::walk_fleet_spending_files(
         &mut fixture.walker,
-        &fixture.runtime,
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
@@ -2528,10 +2540,9 @@ fn reused_discovery_scope_only_leaves_complete_reconciliation_for_publishing_wal
     assert_eq!(discoveries.load(Ordering::Relaxed) - before_discoveries, 0);
     assert_eq!(fixture.walker.rebuild_checked_at, checked);
     let request = service_request(&fixture.runtime, None, &HeadlineSpec::default());
-    let context = super::request_context(&request, true);
+    let context = super::RequestContext::new(&fixture.runtime, &request);
     super::walk_fleet_spending_files(
         &mut fixture.walker,
-        &fixture.runtime,
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
@@ -2558,10 +2569,9 @@ fn pending_rebuild_finishes_with_the_new_dollars_in_the_durable_publication() {
     let checked = fixture.walker.rebuild_checked_at;
     let mut run = super::super::rebuild::RebuildRun::new(super::super::RebuildScope::Pending);
     let request = service_request(&fixture.runtime, None, &HeadlineSpec::default());
-    let context = super::request_context(&request, true);
+    let context = super::RequestContext::new(&fixture.runtime, &request);
     let result = super::walk_fleet_spending_files(
         &mut fixture.walker,
-        &fixture.runtime,
         &context,
         super::FleetWalk::Rebuild(&mut run),
         &mut |_| {},
