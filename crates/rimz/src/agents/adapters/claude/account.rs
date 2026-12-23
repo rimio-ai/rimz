@@ -12,21 +12,16 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::agents::account::{AccountProbe, AccountProbeError};
-use crate::agents::context::{AgentAccount, RateLimitWindow, RateLimitWindowScope, WindowSource};
+use crate::agents::context::{AgentAccount, RateLimitWindow, WindowSource};
 use crate::agents::payload::non_empty_trimmed;
 
-/// Claude's named subscription budget durations.
-pub(crate) const FIVE_HOUR_MINS: u32 = 5 * 60;
-pub(crate) const SEVEN_DAY_MINS: u32 = 7 * 24 * 60;
-
 /// Normalize one already-parsed Claude subscription window.
-pub(crate) fn budget_window(
+pub(super) fn budget_window(
     utilization: Option<f64>,
     resets_at: Option<jiff::Timestamp>,
-    duration_mins: u32,
+    duration_mins: Option<u32>,
     source: WindowSource,
 ) -> Option<RateLimitWindow> {
     let used_percentage = utilization.map(|value| {
@@ -40,26 +35,9 @@ pub(crate) fn budget_window(
     (used_percentage.is_some() || resets_at.is_some()).then_some(RateLimitWindow {
         used_percentage,
         resets_at,
-        duration_mins: Some(duration_mins),
+        duration_mins,
         source,
         ..Default::default()
-    })
-}
-
-/// Normalize a model-scoped window using the same rounding and omission rules as the parent budget.
-pub(crate) fn model_sub_cap_window(
-    display_name: &str,
-    utilization: Option<f64>,
-    resets_at: Option<jiff::Timestamp>,
-    duration_mins: u32,
-    source: WindowSource,
-) -> Option<RateLimitWindow> {
-    Some(RateLimitWindow {
-        scope: Some(RateLimitWindowScope {
-            id: format!("model:{}", display_name.to_ascii_lowercase()),
-            label: display_name.to_owned(),
-        }),
-        ..budget_window(utilization, resets_at, duration_mins, source)?
     })
 }
 
@@ -83,7 +61,7 @@ fn auth_status_command(login_env: &BTreeMap<String, String>) -> Command {
 /// stdout only — never inherits stdio — so it stays quiet in a TUI. A spawn
 /// failure or timeout is `Unavailable` (transient), not a logged-out account,
 /// so a missing-then-installed binary recovers on the short retry TTL.
-pub(crate) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
+pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
     let mut command = auth_status_command(login_env);
     let Ok(output) = crate::proc::run_bounded_output(
         &mut command,
@@ -107,9 +85,11 @@ pub(crate) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
 fn apply_credentials_metadata(account: &mut AgentAccount, bytes: &[u8]) {
     // The usage identity's owner, so a usage read of this login matches it.
     account.account_key = super::oauth_usage::parse_account_key(bytes).ok();
-    if account.plan.as_deref() == Some("max") {
-        let tier = super::oauth_usage::parse_max_rate_limit_tier(bytes);
-        refine_max_plan(account, tier.as_deref());
+    if account.plan.as_deref() == Some("max")
+        && let Some(plan) =
+            max_plan_for_tier(super::oauth_usage::parse_max_rate_limit_tier(bytes).as_deref())
+    {
+        account.plan = Some(plan.to_owned());
     }
 }
 
@@ -121,24 +101,14 @@ pub(super) fn max_plan_for_tier(rate_limit_tier: Option<&str>) -> Option<&'stati
     }
 }
 
-fn refine_max_plan(account: &mut AgentAccount, rate_limit_tier: Option<&str>) {
-    if account.plan.as_deref() == Some("max")
-        && let Some(plan) = max_plan_for_tier(rate_limit_tier)
-    {
-        account.plan = Some(plan.to_owned());
-    }
-}
-
 pub(super) fn profile_fingerprint(email: &str, organization: &str) -> Option<String> {
     let email = non_empty_trimmed(email)?.to_lowercase();
     let organization = non_empty_trimmed(organization)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"rimz/claude-profile-owner/v1");
-    hasher.update([0]);
-    hasher.update(email.as_bytes());
-    hasher.update([0]);
-    hasher.update(organization.as_bytes());
-    Some(hex::encode(hasher.finalize()))
+    Some(super::oauth_usage::hashed_pair(
+        b"rimz/claude-profile-owner/v1",
+        &email,
+        &organization,
+    ))
 }
 
 /// What one finished `claude auth status` run says. The CLI exits non-zero
@@ -159,8 +129,8 @@ fn exit_outcome(
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ClaudeAuthStatus {
     logged_in: Option<bool>,
     auth_method: Option<String>,
@@ -530,7 +500,11 @@ mod tests {
                 metered: Some(true),
                 ..Default::default()
             };
-            refine_max_plan(&mut account, tier);
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "claudeAiOauth": { "rateLimitTier": tier }
+            }))
+            .unwrap();
+            apply_credentials_metadata(&mut account, &bytes);
             assert_eq!(account.plan.as_deref(), expected, "{plan:?}: {tier:?}");
             assert_eq!(account.metered, Some(true));
         }
@@ -719,37 +693,26 @@ mod tests {
 
     #[test]
     fn budget_window_owns_clamping_omission_and_source() {
-        assert!(budget_window(None, None, FIVE_HOUR_MINS, WindowSource::BestEffort).is_none());
-        assert!(
-            model_sub_cap_window(
-                "Fable",
-                None,
-                None,
-                SEVEN_DAY_MINS,
-                WindowSource::Authoritative
-            )
-            .is_none()
-        );
+        use crate::agents::account::WindowSpan;
+        let five_hour = WindowSpan::FiveHour.minutes();
+        let seven_day = WindowSpan::SevenDay.minutes();
+        assert!(budget_window(None, None, Some(five_hour), WindowSource::BestEffort).is_none());
 
-        for utilization in [
-            None,
-            Some(-1.0),
-            Some(0.0),
-            Some(58.0),
-            Some(99.5),
-            Some(100.0),
-            Some(101.0),
+        for (utilization, expected_pct) in [
+            (None, None),
+            (Some(-1.0), Some(0)),
+            (Some(0.0), Some(0)),
+            (Some(58.0), Some(58)),
+            (Some(99.5), Some(99)),
+            (Some(100.0), Some(100)),
+            (Some(101.0), Some(100)),
         ] {
             for source in [WindowSource::BestEffort, WindowSource::Authoritative] {
                 let reset = Some("2026-07-06T12:00:00Z".parse().unwrap());
-                let parent = budget_window(utilization, reset, SEVEN_DAY_MINS, source).unwrap();
-                let sub_cap =
-                    model_sub_cap_window("Fable", utilization, reset, SEVEN_DAY_MINS, source)
-                        .unwrap();
-                assert_eq!(sub_cap.used_percentage, parent.used_percentage);
-                assert_eq!(sub_cap.resets_at, parent.resets_at);
-                assert_eq!(sub_cap.source, parent.source);
-                assert!(sub_cap.sub_cap_of(&parent));
+                let window = budget_window(utilization, reset, Some(seven_day), source).unwrap();
+                assert_eq!(window.used_percentage, expected_pct);
+                assert_eq!(window.resets_at, reset);
+                assert_eq!(window.source, source);
             }
         }
 
@@ -757,7 +720,7 @@ mod tests {
         let window = budget_window(
             Some(99.5),
             Some(reset),
-            SEVEN_DAY_MINS,
+            Some(seven_day),
             WindowSource::Authoritative,
         )
         .unwrap();
@@ -766,7 +729,7 @@ mod tests {
         assert_eq!(window.duration_mins, Some(10_080));
         assert!(window.source.is_authoritative());
         assert_eq!(
-            budget_window(Some(100.0), None, FIVE_HOUR_MINS, WindowSource::BestEffort)
+            budget_window(Some(100.0), None, Some(five_hour), WindowSource::BestEffort)
                 .unwrap()
                 .used_percentage,
             Some(100)

@@ -20,13 +20,14 @@ use sha2::{Digest, Sha256};
 
 use crate::utils::time::{format_local_timestamp, unix_now_ms};
 
-use crate::agents::account::file_mtime_ms;
 use crate::agents::account::{
     ProviderCapacity, RedeemHold, RedemptionCode, ResetCreditAction, ResetCreditOffer,
-    ResetCreditResult,
+    ResetCreditResult, WindowSpan, file_mtime_ms,
 };
 use crate::agents::capabilities::{AccountProfileProbe, LaunchCapability};
-use crate::agents::context::{AgentRateLimits, RateLimitWindow, WindowSource};
+use crate::agents::context::{
+    AgentRateLimits, RateLimitWindow, RateLimitWindowScope, WindowSource,
+};
 use crate::agents::credits::{
     AccountUsageFault, OAuthHttpErr, RedeemRefusal, oauth_http_get, oauth_http_get_once,
     oauth_http_post_json_once, trusted_usage_url, url_host,
@@ -43,7 +44,7 @@ const ACCOUNT_KEY_DOMAIN: &[u8] = b"rimz/claude-oauth-account-key/v1";
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ClaudeOauthUsageErr {
+pub(in crate::agents) enum ClaudeOauthUsageErr {
     #[error("claude OAuth credentials not found")]
     NoCredentials,
     #[error("claude OAuth token is expired")]
@@ -64,14 +65,6 @@ pub(crate) enum ClaudeOauthUsageErr {
     ProfileHttp { kind: HttpErrKind, host: String },
     #[error("claude OAuth profile organization.uuid is empty")]
     EmptyOrganization,
-    #[error(
-        "claude limit-reset claim outcome is unknown (HTTP {kind}, host {host}); check Claude's Settings > Usage before retrying"
-    )]
-    ClaimHttp { kind: HttpErrKind, host: String },
-    #[error(
-        "claude limit-reset claim outcome is unknown (invalid response: {0}); check Claude's Settings > Usage before retrying"
-    )]
-    ClaimResponse(serde_json::Error),
 }
 
 impl crate::agents::credits::AccountUsageReportable for ClaudeOauthUsageErr {
@@ -89,10 +82,8 @@ impl crate::agents::credits::AccountUsageReportable for ClaudeOauthUsageErr {
                 | Self::TokenExpired
                 | Self::MissingScope
                 | Self::UntrustedUsageUrl { .. }
-        ) || matches!(
-            self,
-            Self::Http { kind, .. } | Self::ProfileHttp { kind, .. } if kind.is_auth_rejected()
-        ) {
+        ) || matches!(self, Self::Http { kind, .. } if kind.is_auth_rejected())
+        {
             AccountUsageFault::NoCredentials
         } else {
             AccountUsageFault::Transient
@@ -109,23 +100,19 @@ pub(super) fn probe_profile(
     let Some(owner) = account.profile_fingerprint.as_deref() else {
         return AccountProfileProbe::NotAttempted;
     };
-    let read = || -> Result<String> {
-        let url = endpoint_url(&usage_url()?, &["api", "oauth", "profile"])?;
-        let credentials = load_credentials(login_env)?;
+    let read = || {
+        let url = endpoint_url(&usage_url().ok()?, &["api", "oauth", "profile"]).ok()?;
+        let credentials = load_credentials(login_env).ok()?;
         oauth_http_get_once(
             &url,
             &oauth_headers(&credentials.access_token),
             "claude: fetching OAuth account profile",
         )
-        .map_err(|error| ClaudeOauthUsageErr::ProfileHttp {
-            kind: error.kind,
-            host: error.host,
-        })
+        .ok()
     };
-    match read() {
-        Ok(body) => parse_profile_plan(&body, owner),
-        Err(_) => AccountProfileProbe::Failed,
-    }
+    read().map_or(AccountProfileProbe::Failed, |body| {
+        parse_profile_plan(&body, owner)
+    })
 }
 
 fn parse_profile_plan(body: &str, owner: &str) -> AccountProfileProbe {
@@ -226,20 +213,19 @@ fn endpoint_url(usage_url: &str, segments: &[&str]) -> Result<String> {
     Ok(url.into())
 }
 
-#[derive(Debug, Clone, PartialEq)]
 struct ClaudeOauthCredentials {
     access_token: String,
     account_key: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CredentialsFile {
     claude_ai_oauth: Option<ClaudeAiOauth>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ClaudeAiOauth {
     access_token: Option<String>,
     refresh_token: Option<String>,
@@ -247,7 +233,7 @@ struct ClaudeAiOauth {
     scopes: Option<Vec<String>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct UsageWire {
     five_hour: Option<WindowWire>,
@@ -257,7 +243,7 @@ struct UsageWire {
     cedar_ember: Option<LimitResetsWire>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct LimitResetsWire {
     eligible: bool,
@@ -268,7 +254,7 @@ struct LimitResetsWire {
     grants: Vec<ResetGrantWire>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct ResetGrantWire {
     id: Option<String>,
@@ -457,14 +443,16 @@ impl ResetCreditAction for ClaudeResetCreditAction {
             "claude: claiming a limit reset",
         )
         .map_err(|error| {
-            ClaudeOauthUsageErr::ClaimHttp {
-                kind: error.kind,
-                host: error.host,
-            }
-            .to_string()
+            format!(
+                "claude limit-reset claim outcome is unknown (HTTP {}, host {}); check Claude's Settings > Usage before retrying",
+                error.kind, error.host
+            )
         })?;
-        let claim: ClaimWire = serde_json::from_str(&response)
-            .map_err(|error| ClaudeOauthUsageErr::ClaimResponse(error).to_string())?;
+        let claim: ClaimWire = serde_json::from_str(&response).map_err(|error| {
+            format!(
+                "claude limit-reset claim outcome is unknown (invalid response: {error}); check Claude's Settings > Usage before retrying"
+            )
+        })?;
         let outcome = match claim.result {
             ClaimCode::Reset => RedemptionCode::Reset,
             ClaimCode::AlreadyUsed => RedemptionCode::AlreadyRedeemed,
@@ -490,8 +478,7 @@ impl ResetCreditAction for ClaudeResetCreditAction {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct LimitWire {
     kind: Option<String>,
     percent: Option<f64>,
@@ -499,15 +486,13 @@ struct LimitWire {
     scope: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct WindowWire {
     utilization: Option<f64>,
     resets_at: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct ExtraUsageWire {
     is_enabled: Option<bool>,
     used_credits: Option<f64>,
@@ -523,7 +508,7 @@ pub(super) fn probe_usage(
     {
         Ok((url, credentials)) => (
             crate::agents::AccountUsageIdentity {
-                account_key: Some(credentials.account_key.clone()),
+                account_key: Some(credentials.account_key),
                 credentials_stamp,
                 ..Default::default()
             },
@@ -550,8 +535,8 @@ fn load_credentials(login_env: &BTreeMap<String, String>) -> Result<ClaudeOauthC
     parse_credentials(&read_credentials_bytes(login_env)?)
 }
 
-pub(super) fn load_account_key(login_env: &BTreeMap<String, String>) -> Result<String> {
-    parse_account_key(&read_credentials_bytes(login_env)?)
+pub(super) fn load_account_key(login_env: &BTreeMap<String, String>) -> Option<String> {
+    parse_account_key(&read_credentials_bytes(login_env).ok()?).ok()
 }
 
 pub(super) fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Result<Vec<u8>> {
@@ -661,11 +646,14 @@ pub(super) fn parse_account_key(bytes: &[u8]) -> Result<String> {
 }
 
 fn oauth_account_key(oauth: &ClaudeAiOauth) -> Option<String> {
-    if let Some(refresh_token) = oauth.refresh_token.as_deref().and_then(non_empty_trimmed) {
-        return Some(account_key("refresh-token", &refresh_token));
-    }
-    let access_token = oauth.access_token.as_deref().and_then(non_empty_trimmed)?;
-    Some(account_key("access-token", &access_token))
+    let (kind, token) = match oauth.refresh_token.as_deref().and_then(non_empty_trimmed) {
+        Some(token) => ("refresh-token", token),
+        None => (
+            "access-token",
+            oauth.access_token.as_deref().and_then(non_empty_trimmed)?,
+        ),
+    };
+    Some(hashed_pair(ACCOUNT_KEY_DOMAIN, kind, &token))
 }
 
 fn fetch_usage_with_url(url: &str, access_token: &str) -> Result<AccountUsageSnapshot> {
@@ -678,13 +666,13 @@ fn fetch_usage_with_url(url: &str, access_token: &str) -> Result<AccountUsageSna
     Ok(snapshot)
 }
 
-fn account_key(secret_kind: &str, secret: &str) -> String {
+pub(super) fn hashed_pair(domain: &[u8], first: &str, second: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(ACCOUNT_KEY_DOMAIN);
+    hasher.update(domain);
     hasher.update([0]);
-    hasher.update(secret_kind.as_bytes());
+    hasher.update(first.as_bytes());
     hasher.update([0]);
-    hasher.update(secret.as_bytes());
+    hasher.update(second.as_bytes());
     hex::encode(hasher.finalize())
 }
 
@@ -742,29 +730,20 @@ fn classify_usage_http_error(error: OAuthHttpErr) -> ClaudeOauthUsageErr {
 }
 
 fn oauth_headers(token: &str) -> [(&'static str, String); 4] {
+    let version = crate::agents::version::probe_cli_version_with(
+        "claude",
+        crate::agents::version::conventional_cli_version,
+    );
     [
         ("Authorization", format!("Bearer {token}")),
         ("Accept", "application/json".to_owned()),
         ("anthropic-beta", "oauth-2025-04-20".to_owned()),
-        ("User-Agent", claude_code_user_agent()),
+        ("User-Agent", user_agent(version.as_deref())),
     ]
 }
 
-fn claude_code_user_agent() -> String {
-    claude_code_user_agent_from(
-        crate::agents::version::probe_cli_version_with(
-            "claude",
-            crate::agents::version::conventional_cli_version,
-        )
-        .as_deref(),
-    )
-}
-
-fn claude_code_user_agent_from(probed: Option<&str>) -> String {
-    user_agent(probed.unwrap_or(USER_AGENT_FALLBACK_VERSION))
-}
-
-fn user_agent(version: &str) -> String {
+fn user_agent(version: Option<&str>) -> String {
+    let version = version.unwrap_or(USER_AGENT_FALLBACK_VERSION);
     format!("claude-cli/{version} (external, cli)")
 }
 
@@ -803,15 +782,15 @@ fn collect_rate_limits(
     seven_day: Option<WindowWire>,
     limits: Vec<LimitWire>,
 ) -> Option<AgentRateLimits> {
-    let seven_day = window(seven_day, super::account::SEVEN_DAY_MINS);
+    let seven_day = window(seven_day, WindowSpan::SevenDay);
     let five_hour = match five_hour {
         None if seven_day.is_some() => Some(RateLimitWindow {
-            duration_mins: Some(super::account::FIVE_HOUR_MINS),
+            duration_mins: Some(WindowSpan::FiveHour.minutes()),
             source: WindowSource::Authoritative,
             lifted: true,
             ..Default::default()
         }),
-        field => window(field, super::account::FIVE_HOUR_MINS),
+        field => window(field, WindowSpan::FiveHour),
     };
     let mut windows: Vec<RateLimitWindow> = [five_hour, seven_day].into_iter().flatten().collect();
     windows.extend(limits.into_iter().filter_map(|limit| {
@@ -823,24 +802,29 @@ fn collect_rate_limits(
         if display_name.is_empty() {
             return None;
         }
-        super::account::model_sub_cap_window(
-            display_name,
-            limit.percent,
-            parse_reset(limit.resets_at.as_deref()),
-            super::account::SEVEN_DAY_MINS,
-            WindowSource::Authoritative,
-        )
+        Some(RateLimitWindow {
+            scope: Some(RateLimitWindowScope {
+                id: format!("model:{}", display_name.to_ascii_lowercase()),
+                label: display_name.to_owned(),
+            }),
+            ..super::account::budget_window(
+                limit.percent,
+                parse_reset(limit.resets_at.as_deref()),
+                Some(WindowSpan::SevenDay.minutes()),
+                WindowSource::Authoritative,
+            )?
+        })
     }));
     (!windows.is_empty()).then_some(AgentRateLimits { windows })
 }
 
-fn window(field: Option<WindowWire>, duration_mins: u32) -> Option<crate::agents::RateLimitWindow> {
+fn window(field: Option<WindowWire>, span: WindowSpan) -> Option<crate::agents::RateLimitWindow> {
     let field = field?;
     let resets_at = parse_reset(field.resets_at.as_deref());
     super::account::budget_window(
         field.utilization,
         resets_at,
-        duration_mins,
+        Some(span.minutes()),
         WindowSource::Authoritative,
     )
 }

@@ -1,6 +1,5 @@
 //! Unit tests for the Claude statusline parser and transcript scans.
 
-use super::super::account;
 use super::*;
 use serde_json::json;
 
@@ -110,7 +109,7 @@ fn full_payload_projects_every_field() {
     assert_eq!(spend.resets_at, Timestamp::from_second(1738857600).ok());
     assert!(spend.source.is_best_effort());
     assert_eq!(spend.observed_at, Some(ctx.observed_at));
-    let five = window_by_mins(&rate, account::FIVE_HOUR_MINS);
+    let five = window_by_mins(&rate, WindowSpan::FiveHour.minutes());
     // 23.5 rounds to 24.
     assert_eq!(five.used_percentage, Some(24));
     assert_eq!(five.resets_at, Timestamp::from_second(1738425600).ok());
@@ -124,7 +123,7 @@ fn full_payload_projects_every_field() {
         "into_context stamps the capture instant onto each window"
     );
     assert_eq!(
-        window_by_mins(&rate, account::SEVEN_DAY_MINS).used_percentage,
+        window_by_mins(&rate, WindowSpan::SevenDay.minutes()).used_percentage,
         Some(41)
     );
 
@@ -316,7 +315,7 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
         "rate_limits": { "five_hour": { "used_percentage": 10, "resets_at": i64::MIN } }
     }));
     let rate = ctx.rate_limits.unwrap();
-    let five = window_by_mins(&rate, account::FIVE_HOUR_MINS);
+    let five = window_by_mins(&rate, WindowSpan::FiveHour.minutes());
     assert_eq!(five.used_percentage, Some(10));
     assert!(five.resets_at.is_none());
 
@@ -328,12 +327,12 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
     }));
     let rate = ctx.rate_limits.unwrap();
     assert_eq!(
-        window_by_mins(&rate, account::FIVE_HOUR_MINS).used_percentage,
+        window_by_mins(&rate, WindowSpan::FiveHour.minutes()).used_percentage,
         Some(99),
         "99.5% used still leaves visible remaining budget"
     );
     assert_eq!(
-        window_by_mins(&rate, account::SEVEN_DAY_MINS).used_percentage,
+        window_by_mins(&rate, WindowSpan::SevenDay.minutes()).used_percentage,
         Some(100),
         "exactly 100% used remains exhausted"
     );
@@ -902,7 +901,7 @@ fn wrong_typed_fields_and_sections_drop_only_their_own_datum() {
     let w = &rate.windows[0];
     assert_eq!(
         (w.duration_mins, w.used_percentage, w.resets_at),
-        (Some(account::FIVE_HOUR_MINS), Some(25), None)
+        (Some(WindowSpan::FiveHour.minutes()), Some(25), None)
     );
     let pr = ctx.pr.unwrap();
     assert_eq!(

@@ -1289,7 +1289,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 is_stop.then_some(terminal_tail.as_ref()),
             );
             enrich_root_registration(&mut observation, &hook, || {
-                oauth_usage::load_account_key(login_env).ok()
+                oauth_usage::load_account_key(login_env)
             });
             decoded.attach_lifecycle(observation);
         }

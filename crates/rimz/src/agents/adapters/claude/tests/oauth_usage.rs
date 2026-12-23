@@ -338,7 +338,7 @@ fn usage_credentials_and_birth_key_share_one_secret_choice() {
             }
         }))
         .unwrap();
-        let expected = account_key(kind, secret);
+        let expected = hashed_pair(ACCOUNT_KEY_DOMAIN, kind, secret);
         assert_eq!(parse_credentials(&bytes).unwrap().account_key, expected);
         assert_eq!(parse_account_key(&bytes).unwrap(), expected);
     }
@@ -347,11 +347,11 @@ fn usage_credentials_and_birth_key_share_one_secret_choice() {
 #[test]
 fn user_agent_without_a_supplied_version_keeps_the_cli_product_shape() {
     assert_eq!(
-        claude_code_user_agent_from(None),
-        user_agent(USER_AGENT_FALLBACK_VERSION)
+        user_agent(None),
+        user_agent(Some(USER_AGENT_FALLBACK_VERSION))
     );
     assert_eq!(
-        claude_code_user_agent_from(Some("2.2.0")),
+        user_agent(Some("2.2.0")),
         "claude-cli/2.2.0 (external, cli)"
     );
 }
@@ -737,7 +737,7 @@ fn account_key_prefers_refresh_token_and_never_contains_credentials() {
     assert_ne!(first.account_key, switched.account_key);
     assert_eq!(
         access_only.account_key,
-        account_key("access-token", "access-only")
+        hashed_pair(ACCOUNT_KEY_DOMAIN, "access-token", "access-only")
     );
     for secret in ["access-one", "access-two", "refresh-one", "refresh-two"] {
         assert!(!first.account_key.contains(secret));
@@ -813,7 +813,7 @@ fn usage_response_maps_windows_and_extra_usage() {
     assert_eq!(windows.windows.len(), 3);
     assert_eq!(
         windows.windows[0].duration_mins,
-        Some(super::super::account::FIVE_HOUR_MINS)
+        Some(WindowSpan::FiveHour.minutes())
     );
     assert_eq!(windows.windows[0].used_percentage, Some(1));
     assert_eq!(
@@ -822,7 +822,7 @@ fn usage_response_maps_windows_and_extra_usage() {
     );
     assert_eq!(
         windows.windows[1].duration_mins,
-        Some(super::super::account::SEVEN_DAY_MINS)
+        Some(WindowSpan::SevenDay.minutes())
     );
     assert_eq!(windows.windows[1].used_percentage, Some(37));
     let sub_cap = &windows.windows[2];
@@ -1004,21 +1004,61 @@ fn usage_response_tolerates_verified_full_payload_shape() {
     assert_eq!(windows.windows.len(), 2);
     assert_eq!(
         windows.windows[0].duration_mins,
-        Some(super::super::account::FIVE_HOUR_MINS)
+        Some(WindowSpan::FiveHour.minutes())
     );
     assert_eq!(windows.windows[0].used_percentage, Some(13));
     assert_eq!(
         windows.windows[1].duration_mins,
-        Some(super::super::account::SEVEN_DAY_MINS)
+        Some(WindowSpan::SevenDay.minutes())
     );
     assert_eq!(windows.windows[1].used_percentage, Some(7));
     assert_eq!(usage.extra_credits, Some(ExtraCredits::Disabled));
 }
 
 #[test]
+fn model_sub_cap_shares_parent_clamping_omission_and_source() {
+    let empty = parse_usage_response(
+        r#"{"limits":[{"kind":"weekly_scoped","percent":null,"resets_at":null,"scope":{"model":{"display_name":"Fable"}}}]}"#,
+    )
+    .unwrap();
+    assert!(empty.rate_limits.is_none());
+
+    for utilization in [
+        None,
+        Some(-1.0),
+        Some(0.0),
+        Some(58.0),
+        Some(99.5),
+        Some(100.0),
+        Some(101.0),
+    ] {
+        let body = serde_json::json!({
+            "seven_day": { "utilization": utilization, "resets_at": "2026-07-06T12:00:00Z" },
+            "limits": [{
+                "kind": "weekly_scoped",
+                "percent": utilization,
+                "resets_at": "2026-07-06T12:00:00Z",
+                "scope": { "model": { "display_name": "Fable" } }
+            }]
+        });
+        let windows = parse_usage_response(&body.to_string())
+            .unwrap()
+            .rate_limits
+            .unwrap()
+            .windows;
+        let parent = &windows[1];
+        let sub_cap = &windows[2];
+        assert_eq!(sub_cap.used_percentage, parent.used_percentage);
+        assert_eq!(sub_cap.resets_at, parent.resets_at);
+        assert_eq!(sub_cap.source, parent.source);
+        assert!(sub_cap.sub_cap_of(parent));
+    }
+}
+
+#[test]
 fn user_agent_formats_the_claude_cli_product() {
     assert_eq!(
-        user_agent(USER_AGENT_FALLBACK_VERSION),
+        user_agent(Some(USER_AGENT_FALLBACK_VERSION)),
         "claude-cli/2.1.283 (external, cli)"
     );
 }

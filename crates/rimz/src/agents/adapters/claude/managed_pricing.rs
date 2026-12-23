@@ -15,13 +15,13 @@ const PER_MILLION: f64 = 1_000_000.0;
 const MAX_RATE_PER_MTOK: f64 = 10_000.0;
 const MAX_MULTIPLIER: f64 = 10.0;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Default)]
 struct ManagedPricing {
     multiplier: Option<f64>,
     overrides: BTreeMap<String, ManagedRates>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct ManagedRates {
     input: f64,
     output: f64,
@@ -29,14 +29,13 @@ struct ManagedRates {
     cache_write: f64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct FileStamp {
     path: PathBuf,
     modified: SystemTime,
     len: u64,
 }
 
-#[derive(Clone, Debug)]
 struct LoadedPricing {
     pricing: Option<ManagedPricing>,
     fingerprint: Option<String>,
@@ -174,27 +173,19 @@ impl ManagedPricingCache {
     }
 }
 
+#[cfg(target_os = "windows")]
+const DEFAULT_MANAGED_SETTINGS_ROOT: &str = r"C:\Program Files\ClaudeCode";
+#[cfg(target_os = "macos")]
+const DEFAULT_MANAGED_SETTINGS_ROOT: &str = "/Library/Application Support/ClaudeCode";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const DEFAULT_MANAGED_SETTINGS_ROOT: &str = "/etc/claude-code";
+
 pub(super) fn managed_settings_root() -> PathBuf {
     #[cfg(test)]
     if let Some(root) = crate::agents::pricing::managed_pricing_isolation::root_override() {
         return root;
     }
-    default_managed_settings_root()
-}
-
-#[cfg(target_os = "windows")]
-fn default_managed_settings_root() -> PathBuf {
-    PathBuf::from(r"C:\Program Files\ClaudeCode")
-}
-
-#[cfg(target_os = "macos")]
-fn default_managed_settings_root() -> PathBuf {
-    PathBuf::from("/Library/Application Support/ClaudeCode")
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn default_managed_settings_root() -> PathBuf {
-    PathBuf::from("/etc/claude-code")
+    PathBuf::from(DEFAULT_MANAGED_SETTINGS_ROOT)
 }
 
 pub(super) fn managed_settings_files(root: &Path) -> Vec<PathBuf> {
@@ -268,11 +259,11 @@ fn read_managed_pricing_with_stamps(
             merge_model_pricing(&mut pricing, &root);
         }
     }
-    (
-        pricing.has_effect().then_some(pricing),
-        read_stamps,
-        complete,
-    )
+    let has_effect = pricing
+        .multiplier
+        .is_some_and(|multiplier| multiplier != 1.0)
+        || !pricing.overrides.is_empty();
+    (has_effect.then_some(pricing), read_stamps, complete)
 }
 
 fn merge_model_pricing(pricing: &mut ManagedPricing, root: &Value) {
@@ -314,12 +305,6 @@ fn rate(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0 && *value <= MAX_RATE_PER_MTOK)
-}
-
-impl ManagedPricing {
-    fn has_effect(&self) -> bool {
-        self.multiplier.is_some_and(|multiplier| multiplier != 1.0) || !self.overrides.is_empty()
-    }
 }
 
 fn apply(book: &PriceBook, managed: &ManagedPricing) -> PriceBook {
