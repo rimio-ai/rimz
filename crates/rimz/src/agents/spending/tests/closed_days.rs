@@ -972,3 +972,78 @@ fn closed_day_rows_omit_zero_counters_and_false_flags() {
         ]
     );
 }
+
+#[test]
+fn stored_far_future_rows_stop_counting_on_next_walk_without_cache_bump() {
+    let dir = TempDir::new().unwrap();
+    let mut a = Fixture::new(dir.path(), "a");
+    let now = seconds("2026-06-30T12:00:00Z");
+    let transcript = a.path(SESSION);
+    std::fs::write(&transcript, "").unwrap();
+
+    let raw_future = row("2026-07-01T12:00:00Z", 42.0);
+    let mut rolled_future = row("2026-07-01T13:00:00Z", 11.0);
+    rolled_future.rolled = true;
+    a.seed(vec![(transcript.clone(), vec![raw_future, rolled_future])]);
+
+    let spend_path = a.runtime.spending_history.spend(2026);
+    std::fs::create_dir_all(spend_path.parent().unwrap()).unwrap();
+    let canonical_home = std::fs::canonicalize(&a.home).unwrap();
+    let root =
+        std::fs::canonicalize(a.runtime.spending_history.history_root.parent().unwrap()).unwrap();
+    let identity = canonical_home
+        .strip_prefix(&root)
+        .unwrap_or(&canonical_home);
+    let future_line = json!({
+        "kind": "claude",
+        "account": identity,
+        "day": "2026-07-02",
+        "rows": [
+            {
+                "session": {"native": "recorded-future"},
+                "ts": seconds("2026-07-02T14:00:00Z"),
+                "usd": 13.0,
+                "input": 25
+            },
+            {
+                "session": {"native": "recorded-session-only"},
+                "ts": seconds("2026-07-02T15:00:00Z")
+            }
+        ]
+    });
+    std::fs::write(&spend_path, format!("{future_line}\n")).unwrap();
+
+    let first = a.walk(now, true);
+    assert_eq!(first.spending.total.year.usd, 0.0);
+    assert_eq!(first.spending.total.year.tokens, 0);
+    assert_eq!(first.spending.total.year.sessions, 0);
+    assert!(first.days.is_empty());
+    assert!(first.models.is_empty());
+
+    let cached_after = read_spending_cache(&a.runtime.shared_spending_cursor_path());
+    assert_eq!(
+        cached_after.file(&transcript).unwrap().entries.len(),
+        2,
+        "compaction must retain stored future rows in spending.json while aggregation skips them"
+    );
+
+    let valid = row("2026-06-30T11:00:00Z", 1.5);
+    let mut microsecond = CachedEntry::new(1_750_000_000_000, 99.0, &Default::default());
+    microsecond.input = 150;
+    microsecond.model = Some("kimi-micros".into());
+    a.seed(vec![(transcript.clone(), vec![valid, microsecond])]);
+    a.walker = SpendingWalker::new();
+
+    let second = a.walk(now, true);
+    assert_eq!(second.spending.total.year.usd, 1.5);
+    assert_eq!(second.days.len(), 1);
+    assert_eq!(
+        second.models.keys().cloned().collect::<Vec<_>>(),
+        vec!["test-model".to_owned()]
+    );
+    let cached_second = read_spending_cache(&a.runtime.shared_spending_cursor_path());
+    let remaining = &cached_second.file(&transcript).unwrap().entries;
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0].ts_secs, seconds("2026-06-30T11:00:00Z"));
+    assert_eq!(remaining[1].ts_secs, 1_750_000_000_000);
+}

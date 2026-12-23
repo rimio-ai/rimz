@@ -18,7 +18,7 @@ use crate::disk::atomic;
 
 use super::aggregate::{
     SessionKey, SidechainDedup, cold_parse_out_of_window, file_session_key, session_key,
-    within_raw_retain_window, within_widest_window,
+    within_raw_retain_age, within_widest_window_age,
 };
 
 pub(crate) const SPENDING_CACHE_VERSION: u32 = 35;
@@ -505,7 +505,7 @@ pub(crate) fn compact_spending_cache(
         let mut retained_rollups = BTreeMap::<RollupKey, CachedEntry>::new();
         for (entry_index, entry) in cached_file.entries.drain(..).enumerate() {
             if entry.rolled {
-                if within_widest_window(entry.ts_secs, now_secs) {
+                if within_widest_window_age(entry.ts_secs, now_secs) {
                     merge_rollup(&mut retained_rollups, entry);
                 } else {
                     changed = true;
@@ -548,7 +548,7 @@ fn scan_file_for_compaction(entries: &[CachedEntry], now_secs: u64) -> (bool, bo
     let mut prev_rolled: Option<&CachedEntry> = None;
     for entry in entries {
         if entry.rolled {
-            if !within_widest_window(entry.ts_secs, now_secs)
+            if !within_widest_window_age(entry.ts_secs, now_secs)
                 || prev_rolled
                     .is_some_and(|prev| rollup_key_cmp(prev, entry) != std::cmp::Ordering::Less)
             {
@@ -559,7 +559,7 @@ fn scan_file_for_compaction(entries: &[CachedEntry], now_secs: u64) -> (bool, bo
             if prev_rolled.is_some() {
                 needs_rebuild = true;
             }
-            if !within_raw_retain_window(entry.ts_secs, now_secs) {
+            if !within_raw_retain_age(entry.ts_secs, now_secs) {
                 has_old_raw = true;
             }
         }
@@ -604,7 +604,7 @@ fn plan_old_raw_compaction(
         for entry in cached_file
             .entries
             .iter()
-            .filter(|entry| !entry.rolled && !within_raw_retain_window(entry.ts_secs, now_secs))
+            .filter(|entry| !entry.rolled && !within_raw_retain_age(entry.ts_secs, now_secs))
         {
             if let Some(message_id) = entry.message_id.as_deref() {
                 let session = session_key(adapter.spec().kind, file_session, entry);
@@ -630,7 +630,7 @@ fn plan_old_raw_compaction(
             for entry in cached_file
                 .entries
                 .iter()
-                .filter(|entry| !entry.rolled && within_raw_retain_window(entry.ts_secs, now_secs))
+                .filter(|entry| !entry.rolled && within_raw_retain_age(entry.ts_secs, now_secs))
             {
                 if let Some(message_id) = entry.message_id.as_deref()
                     && let Some(slot) = old_messages.get_mut(message_id)
@@ -653,7 +653,7 @@ fn plan_old_raw_compaction(
             for entry in file
                 .entries
                 .iter()
-                .filter(|entry| !entry.rolled && within_widest_window(entry.ts_secs, now_secs))
+                .filter(|entry| !entry.rolled && within_widest_window_age(entry.ts_secs, now_secs))
             {
                 if let Some(message_id) = entry.message_id.as_deref() {
                     if let Some(slot) = old_messages.get_mut(message_id) {
@@ -683,7 +683,7 @@ fn plan_old_raw_compaction(
     }
     let mut rolled_by_file = FastHashMap::<usize, BTreeMap<RollupKey, CachedEntry>>::default();
     for (entry, file_index) in deduped.into_counted() {
-        if within_widest_window(entry.ts_secs, now_secs) {
+        if within_widest_window_age(entry.ts_secs, now_secs) {
             merge_rollup(
                 rolled_by_file.entry(file_index).or_default(),
                 rolled_entry_from(entry),
@@ -702,7 +702,7 @@ fn old_raw_entry_is_ready(
     old_messages: &FastHashMap<&str, Option<SessionKey<'_>>>,
     old_provider_keys: &FastHashMap<&str, bool>,
 ) -> bool {
-    if entry.rolled || within_raw_retain_window(entry.ts_secs, now_secs) {
+    if entry.rolled || within_raw_retain_age(entry.ts_secs, now_secs) {
         return false;
     }
     if let Some(message_id) = entry.message_id.as_deref() {

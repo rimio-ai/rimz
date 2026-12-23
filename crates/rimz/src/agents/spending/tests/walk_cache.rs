@@ -1320,3 +1320,131 @@ fn claude_managed_pricing_change_reprices_unchanged_transcript_once() {
     assert_eq!(settled.stats.dedup_passes, 0);
     assert!((settled.spending.total.year.usd - 30.0).abs() < 1e-9);
 }
+
+#[test]
+fn temporarily_future_rows_survive_compaction_and_count_once_clock_catches_up() {
+    let dir = TempDir::new().unwrap();
+    let future_line = claude_line_ts(&iso_at(NOW_SECS + 600), 2.5, "msg-future", "req-future");
+    let file = write_jsonl(dir.path(), "clock-step.jsonl", &[&future_line]);
+    let files = [spending_file(claude_adapter(), file.clone())];
+    let cache_path = dir.path().join("spending.json");
+    let mut walker = SpendingWalker::new();
+
+    let first = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        PriceBook::default(),
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(first.stats.parse_jobs, 1);
+    assert_eq!(first.spending.total.year.usd, 0.0);
+    assert_eq!(first.spending.total.year.tokens, 0);
+    assert!(first.days.is_empty());
+
+    let mut reloaded = SpendingWalker::new();
+    let second = walk_spending!(
+        reloaded,
+        &cache_path,
+        &files,
+        PriceBook::default(),
+        NOW_SECS + 900,
+        &mut SilentWalk
+    );
+    assert_eq!(second.stats.parse_jobs, 0);
+    assert!((second.spending.total.year.usd - 2.5).abs() < 1e-9);
+    assert!((second.spending.total.day.usd - 2.5).abs() < 1e-9);
+    assert_eq!(second.spending.total.year.tokens, 15);
+    assert_eq!(second.days.len(), 1);
+
+    let rewritten_future = claude_line_ts(
+        &iso_at(NOW_SECS + 1_600),
+        4.0,
+        "msg-rewrite-future",
+        "req-rewrite-future",
+    );
+    write_jsonl(dir.path(), "clock-step.jsonl", &[&rewritten_future]);
+    let rewritten = walk_spending!(
+        reloaded,
+        &cache_path,
+        &files,
+        PriceBook::default(),
+        NOW_SECS + 900,
+        &mut SilentWalk
+    );
+    assert_eq!(rewritten.stats.parse_jobs, 1);
+    assert!((rewritten.spending.total.year.usd - 2.5).abs() < 1e-9);
+
+    let mut settled_walker = SpendingWalker::new();
+    let settled = walk_spending!(
+        settled_walker,
+        &cache_path,
+        &files,
+        PriceBook::default(),
+        NOW_SECS + 1_900,
+        &mut SilentWalk
+    );
+    assert_eq!(settled.stats.parse_jobs, 0);
+    assert!((settled.spending.total.year.usd - 6.5).abs() < 1e-9);
+    assert_eq!(settled.spending.total.year.tokens, 30);
+}
+
+#[test]
+fn far_future_row_does_not_hide_unpriced_model_from_chasing_or_healing() {
+    let dir = TempDir::new().unwrap();
+    let model = "mixed-future-unpriced-model";
+    let valid_line = format!(
+        r#"{{"timestamp":"{}","requestId":"req-valid","message":{{"id":"msg-valid","model":"{model}","usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#,
+        iso_at(NOW_SECS - 60)
+    );
+    let future_line = format!(
+        r#"{{"timestamp":"{}","requestId":"req-future","message":{{"id":"msg-future","model":"{model}","usage":{{"input_tokens":100,"output_tokens":50}}}}}}"#,
+        iso_at(NOW_SECS + 86_400)
+    );
+    let file = write_jsonl(dir.path(), "mixed.jsonl", &[&valid_line, &future_line]);
+    let key = file.to_string_lossy().into_owned();
+    let files = [spending_file(claude_adapter(), file)];
+    let mut cache = SpendingDiskCache::default();
+    let empty = PriceBook::from_litellm_json("{}");
+
+    let initial = compute_spending(&files, &mut cache, &empty, NOW_SECS);
+    assert_eq!(initial.total.year.usd, 0.0);
+    assert_eq!(initial.total.year.tokens, 15);
+    assert_eq!(
+        recorded_unknown_models(&files, &cache, NOW_SECS),
+        std::collections::BTreeSet::from([model.to_owned()])
+    );
+
+    let prices = PriceBook::from_litellm_json(
+        &serde_json::json!({model: {
+            "input_cost_per_token": 1.0,
+            "output_cost_per_token": 2.0,
+        }})
+        .to_string(),
+    );
+    assert!(super::super::refresh::has_healed_unknown(
+        &cache.files[&key],
+        &prices,
+        NOW_SECS
+    ));
+    let healed = compute_spending(&files, &mut cache, &prices, NOW_SECS);
+    assert!((healed.total.year.usd - 20.0).abs() < 1e-9);
+    assert_eq!(healed.total.year.tokens, 15);
+
+    cache
+        .files
+        .get_mut(&key)
+        .unwrap()
+        .unknown_models
+        .insert(model.to_owned(), 1_750_000_000_000);
+    assert_eq!(
+        recorded_unknown_models(&files, &cache, NOW_SECS),
+        std::collections::BTreeSet::from([model.to_owned()])
+    );
+    assert!(super::super::refresh::has_healed_unknown(
+        &cache.files[&key],
+        &prices,
+        NOW_SECS
+    ));
+}
