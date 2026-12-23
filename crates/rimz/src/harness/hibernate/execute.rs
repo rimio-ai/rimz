@@ -545,18 +545,28 @@ pub(crate) fn order_restart(
                     && entry.agent_id == agent.agent_id
                     && entry.pane_id == *pane
             });
-        if standing.as_ref().is_some_and(|entry| {
-            entry
-                .restart
-                .as_ref()
-                .is_some_and(|other| !other.tried && other.ordered_at != order.ordered_at)
-        }) {
+        let now = jiff::Timestamp::now();
+        let waking = standing
+            .is_none()
+            .then(|| active_wake_pending(runtime, pane, None, now))
+            .flatten();
+        let other =
+            |restart: &crate::agents::state::RestartOrder| restart.ordered_at != order.ordered_at;
+        let resting = standing
+            .as_ref()
+            .and_then(|entry| entry.restart.as_ref())
+            .is_some_and(|restart| !restart.tried && other(restart));
+        let starting = waking.as_ref().is_some_and(|pending| {
+            pending.restart.as_ref().is_some_and(other)
+                && !pending
+                    .stamped_at
+                    .is_some_and(|since| ran_without_report(&pending.kind, since, now))
+        });
+        if resting || starting {
             return Err(HibernateErr::RestartPending);
         }
         if !wrapper_control_socket_live(runtime, pane) {
-            let waking = standing.is_none()
-                && active_wake_pending(runtime, pane, None, jiff::Timestamp::now()).is_some();
-            if !waking {
+            if waking.is_none() {
                 return Ok(false);
             }
             if std::time::Instant::now() >= deadline {
@@ -593,18 +603,38 @@ pub(crate) fn order_restart(
                 wrapper_start: wrapper_pid.and_then(crate::proc::process_start_token),
             }
         });
+        let handed_over = order
+            .run
+            .as_ref()
+            .map(|run| {
+                let before = crate::harness::run::load(store.paths(), run)?;
+                crate::harness::run::hand_over(store.paths(), run, Some(pane.clone()))?;
+                Ok::<_, HibernateErr>(before)
+            })
+            .transpose()?;
+        let undo = || {
+            if let Some(before) = &handed_over {
+                let _ = crate::harness::run::hand_over(
+                    store.paths(),
+                    &before.run_id,
+                    before.handed_over_from.clone(),
+                );
+            }
+        };
         crate::store::hibernate::record(
             store.paths(),
             Entry {
                 restart: Some(order.clone()),
                 ..entry
             },
-        )?;
+        )
+        .inspect_err(|_| undo())?;
         if stops {
             clear_wake_pending(runtime, pane);
         }
         let nudged = nudge_wrapper_control_socket(runtime, pane, if stops { b'u' } else { b'w' });
         if stops && nudged.is_err() {
+            undo();
             crate::store::hibernate::withdraw(store.paths(), &agent.kind, &agent.agent_id)?;
             return Ok(false);
         }

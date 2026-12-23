@@ -124,7 +124,11 @@ pub(super) fn replace(
     );
     settle_placement(store, batch, identity, source, verb, placed, || {
         if let Some(run) = handover {
-            let _ = crate::harness::run::hand_over(store.paths(), &run.run_id, None);
+            let _ = crate::harness::run::hand_over(
+                store.paths(),
+                &run.run_id,
+                run.handed_over_from.clone(),
+            );
         }
     })
 }

@@ -1351,22 +1351,41 @@ fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
         runs.remove(0)
     };
     let restart = |args: &[&str]| {
-        rimz()
+        let mut command = rimz();
+        command
             .args(["agents", "restart", &pane.to_string()])
-            .args(args)
-            .bounded_output_within(Duration::from_secs(90))
-            .unwrap()
+            .args(args);
+        thread::spawn(move || {
+            command
+                .bounded_output_within(Duration::from_secs(90))
+                .unwrap()
+        })
     };
 
     seats.refuse(&session);
-    let refused = restart(&[]);
+    let refused = restart(&[]).join().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(seats.asleep(), [(session.clone(), pane.clone())]);
     thread::sleep(Duration::from_secs(5));
     assert!(!run().status.is_terminal(), "{:?}", run());
 
     seats.accept(&session);
-    let restarted = restart(&[]);
+    seats.hold_start(&session);
+    let first = restart(&[]);
+    seats.wait_for_seats("the restarted child to be starting", |_| {
+        seats.starts(&session) == 3
+    });
+    let stamped = run().handed_over_from;
+    let second = restart(&[]).join().unwrap();
+    assert!(!second.status.success(), "{second:?}");
+    let words = crate::backend::restart_room::words(&second);
+    assert!(
+        words.contains("the agent already has a restart starting"),
+        "{words}"
+    );
+    assert_eq!(run().handed_over_from, stamped);
+    seats.release_start(&session);
+    let restarted = first.join().unwrap();
     assert!(restarted.status.success(), "{restarted:?}");
     assert_eq!(seats.asleep(), []);
     assert_eq!(child().pane.unwrap().pane_id, pane);
@@ -1374,7 +1393,7 @@ fn a_child_restarted_in_the_middle_of_its_run_keeps_the_run_open() {
     assert!(!run().status.is_terminal(), "{:?}", run());
     assert_eq!(seats.starts(&session), 3);
 
-    let abandoned = restart(&["--no-continue"]);
+    let abandoned = restart(&["--no-continue"]).join().unwrap();
     assert!(abandoned.status.success(), "{abandoned:?}");
     let settled = run();
     assert_eq!(settled.status, rimz::store::run::RunStatus::Failed);
