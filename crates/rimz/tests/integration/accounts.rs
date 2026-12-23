@@ -3187,20 +3187,49 @@ fn list_reads_the_recorded_login_and_probes_an_ambiguous_record_again() {
     assert!(!table.contains("probe failed"), "{table}");
 }
 
-#[test]
-fn a_history_entry_on_another_filesystem_stays_in_the_account_home_and_out_of_the_pool() {
+fn foreign_filesystem_dir() -> Option<tempfile::TempDir> {
     use std::os::unix::fs::MetadataExt;
 
     let device = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
     let probe = Env::new();
     let home_device = device(&probe.home_root);
-    let Some(foreign) = ["/dev/shm", "/tmp", "/var/tmp"]
+    let dir = ["/dev/shm", "/tmp", "/var/tmp"]
         .into_iter()
         .map(std::path::Path::new)
         .filter(|root| device(root).is_some_and(|dev| Some(dev) != home_device))
-        .find_map(|root| tempfile::tempdir_in(root).ok())
-    else {
+        .find_map(|root| tempfile::tempdir_in(root).ok());
+    if dir.is_none() {
         crate::common::skip("no writable filesystem apart from the fixture HOME");
+    }
+    dir
+}
+
+#[test]
+fn a_skills_directory_on_another_filesystem_keeps_its_rimz_links() {
+    let Some(foreign) = foreign_filesystem_dir() else {
+        return;
+    };
+    let env = Env::new();
+    let home = foreign.path().join("work");
+    let skills = home.join("skills");
+    std::fs::create_dir_all(skills.join("user")).unwrap();
+    let owned = env.agents_home().join("skills/owned");
+    std::os::unix::fs::symlink(&owned, skills.join("owned")).unwrap();
+    let added = succeeded(&accounts(
+        &env,
+        &["add", "claude", "work", "--home", home.to_str().unwrap()],
+    ));
+    assert!(
+        added.contains(&format!("{} stays in the account home", skills.display())),
+        "{added}"
+    );
+    assert!(skills.join("user").is_dir());
+    assert_eq!(std::fs::read_link(skills.join("owned")).unwrap(), owned);
+}
+
+#[test]
+fn a_history_entry_on_another_filesystem_stays_in_the_account_home_and_out_of_the_pool() {
+    let Some(foreign) = foreign_filesystem_dir() else {
         return;
     };
 

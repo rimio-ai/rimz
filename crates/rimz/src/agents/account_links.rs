@@ -725,17 +725,6 @@ fn apply(
         if dirs.contains(&name.as_str()) && !matches!(action, Action::Move(_)) {
             fs::create_dir_all(&target).map_err(|error| io_err(&target, error))?;
         }
-        if let Action::Move(kind) | Action::SetAside(kind) = &action
-            && name == "skills"
-            && kind.is_dir()
-        {
-            skill_links::plan(
-                &slot,
-                &super::skills::SkillChain::from_home(&crate::disk::paths::agents_home()),
-                skill_links::Desired::None,
-            )
-            .and_then(|plan| skill_links::apply(&plan))?;
-        }
         match action {
             Action::Current => {
                 report.current.push(name);
@@ -748,7 +737,7 @@ fn apply(
                 report.linked.push(name);
                 continue;
             }
-            Action::Move(_) => {
+            Action::Move(kind) => {
                 fs::create_dir_all(default_home).map_err(|error| io_err(default_home, error))?;
                 match fs::rename(&slot, &target) {
                     Ok(()) => report.moved.push(name.clone()),
@@ -758,8 +747,10 @@ fn apply(
                     }
                     Err(error) => return Err(io_err(&slot, error)),
                 }
+                unlink_owned_skills(&name, &kind, &target)?;
             }
             Action::SetAside(kind) => {
+                unlink_owned_skills(&name, &kind, &slot)?;
                 if kind.is_file()
                     && let Some(note) =
                         adapter
@@ -797,6 +788,19 @@ fn apply(
             report.unlinked.push(name);
         }
     }
+    Ok(())
+}
+
+fn unlink_owned_skills(name: &str, kind: &fs::FileType, dir: &Path) -> Result<(), ShareErr> {
+    if name != "skills" || !kind.is_dir() {
+        return Ok(());
+    }
+    skill_links::plan(
+        dir,
+        &super::skills::SkillChain::from_home(&crate::disk::paths::agents_home()),
+        skill_links::Desired::None,
+    )
+    .and_then(|plan| skill_links::apply(&plan))?;
     Ok(())
 }
 
