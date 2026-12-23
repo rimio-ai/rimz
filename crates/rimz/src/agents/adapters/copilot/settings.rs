@@ -13,17 +13,6 @@ pub(super) fn read_jsonc_object(path: &Path) -> Option<Map<String, Value>> {
     value.as_object().cloned()
 }
 
-fn user_settings(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    env.get("RIMZ_COPILOT_SETTINGS")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            super::CopilotAdapter
-                .config_home(env)
-                .map(|home| home.join("settings.json"))
-        })
-}
-
 fn effective_setting(
     cwd: &Path,
     env: &BTreeMap<String, String>,
@@ -36,7 +25,7 @@ fn effective_setting(
     [
         Some(root.join(".github/copilot/settings.local.json")),
         Some(root.join(".github/copilot/settings.json")),
-        user_settings(env),
+        super::paths::settings_path(env).ok(),
     ]
     .into_iter()
     .flatten()
@@ -73,7 +62,7 @@ pub(super) fn ask_unenforced(
     if value.as_str()? == "manual" {
         return None;
     }
-    let fix = if user_settings(env).as_ref() == Some(&path) {
+    let fix = if super::paths::settings_path(env).is_ok_and(|user| user == path) {
         let default = env.get("HOME").map(|home| Path::new(home).join(".copilot"));
         let prefix = super::CopilotAdapter
             .config_home(env)
