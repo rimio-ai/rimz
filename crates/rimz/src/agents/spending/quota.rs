@@ -299,34 +299,27 @@ struct KnownReading {
 /// Derive quota reset and refill events from snapshots and redeems, ordered
 /// oldest first.
 pub fn derive_events(records: &[QuotaRecord]) -> Vec<QuotaEvent> {
-    let mut snapshots_by_id: BTreeMap<QuotaIdentity, Vec<&QuotaSnapshot>> = BTreeMap::new();
-    let mut redeems_by_id: BTreeMap<QuotaIdentity, Vec<&QuotaRedeem>> = BTreeMap::new();
+    let mut by_id: BTreeMap<QuotaIdentity, (Vec<&QuotaSnapshot>, Vec<&QuotaRedeem>)> =
+        BTreeMap::new();
     for record in records {
         match &record.body {
             QuotaRecordBody::Snapshot(snapshot) => {
-                snapshots_by_id
+                by_id
                     .entry(snapshot.identity.clone())
                     .or_default()
+                    .0
                     .push(snapshot);
             }
             QuotaRecordBody::Redeem(redeem) if redeem.reset_windows() => {
-                redeems_by_id
-                    .entry(redeem.identity())
-                    .or_default()
-                    .push(redeem);
+                by_id.entry(redeem.identity()).or_default().1.push(redeem);
             }
             QuotaRecordBody::Redeem(_) => {}
         }
     }
 
-    let mut identities: BTreeSet<QuotaIdentity> = snapshots_by_id.keys().cloned().collect();
-    identities.extend(redeems_by_id.keys().cloned());
-
     let mut events = Vec::new();
-    for identity in identities {
-        let mut snapshots = snapshots_by_id.remove(&identity).unwrap_or_default();
+    for (identity, (mut snapshots, mut redeems)) in by_id {
         snapshots.sort_by_key(|snapshot| snapshot.at);
-        let mut redeems = redeems_by_id.remove(&identity).unwrap_or_default();
         redeems.sort_by_key(|redeem| redeem.at);
         let mut bracketed = vec![false; redeems.len()];
 
@@ -408,11 +401,13 @@ pub fn derive_events(records: &[QuotaRecord]) -> Vec<QuotaEvent> {
     }
 
     events.sort_by(|a, b| {
-        a.at.cmp(&b.at)
-            .then_with(|| a.after.cmp(&b.after))
-            .then_with(|| a.identity.cmp(&b.identity))
-            .then_with(|| a.duration_mins.cmp(&b.duration_mins))
-            .then_with(|| a.kind.cmp(&b.kind))
+        (a.at, a.after, &a.identity, a.duration_mins, a.kind).cmp(&(
+            b.at,
+            b.after,
+            &b.identity,
+            b.duration_mins,
+            b.kind,
+        ))
     });
     events
 }
@@ -435,19 +430,12 @@ fn derive_transition(
     let (kind, early, percentage) = if reset_advanced || became_ready {
         let early = prior.resets_at.is_some_and(|reset| reset > curr.at);
         (QuotaEventKind::Reset, early, None)
+    } else if !reset_differs(prior.resets_at, curr.resets_at)
+        && prior.used >= curr.used.saturating_add(2)
+    {
+        (QuotaEventKind::Refill, false, Some(prior.used - curr.used))
     } else {
-        let reset_unmoved = match (prior.resets_at, curr.resets_at) {
-            (Some(prev_reset), Some(curr_reset)) => {
-                curr_reset.duration_since(prev_reset).abs() <= RESET_TOLERANCE
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        if reset_unmoved && prior.used >= curr.used.saturating_add(2) {
-            (QuotaEventKind::Refill, false, Some(prior.used - curr.used))
-        } else {
-            return None;
-        }
+        return None;
     };
 
     let matched_redeem = redeems
