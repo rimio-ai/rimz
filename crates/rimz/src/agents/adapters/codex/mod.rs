@@ -1643,7 +1643,7 @@ impl crate::agents::capabilities::SessionCapability for CodexAdapter {
     ) -> super::session::DaemonSessionEvidence {
         let pids = codex_daemon_pids();
         let loaded_session_ids = (!pids.is_empty())
-            .then(|| loaded_daemon_threads(login_env))
+            .then(|| app_server::loaded_daemon_threads(login_env))
             .flatten();
         super::session::DaemonSessionEvidence {
             pids,
@@ -2205,21 +2205,6 @@ fn refresh_app_server_enrichment(
             Timestamp::now(),
         )
     })
-}
-
-/// The thread ids the per-user Codex app-server daemon currently holds in memory,
-/// for the sidebar's daemon-mode ghost reap
-/// ([`crate::store::snapshot::SidebarSnapshot::reap_runtime`]).
-/// Connects to the daemon **specifically** — never a cold-spawn, whose empty set
-/// would mass-reap — and reads `thread/loaded/list`. `None` when there is no daemon
-/// to ask or its list cannot be trusted, which the caller reads as "unknown, keep
-/// all". Spawned out-of-band by the sidebar producer; read-only, best-effort.
-fn loaded_daemon_threads(
-    login_env: &BTreeMap<String, String>,
-) -> Option<std::collections::BTreeSet<String>> {
-    let mut client = CodexAppServer::connect_daemon(login_env)?;
-    let ids = client.loaded_threads().ok()?;
-    Some(ids.into_iter().collect())
 }
 
 #[cfg(test)]

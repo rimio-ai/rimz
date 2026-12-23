@@ -176,8 +176,7 @@ fn sessions_under(home: &Path, timeout: Duration) -> DaemonSessions {
         AppServerState::Unknown => return DaemonSessions::Unknown,
         AppServerState::Running => {}
     }
-    let loaded = super::CodexAppServer::connect_daemon_at(&control_socket(home), timeout)
-        .and_then(|mut client| client.loaded_threads().ok());
+    let loaded = super::loaded_daemon_threads_at(&control_socket(home), timeout);
     match loaded {
         None => DaemonSessions::Unknown,
         Some(ids) => {
