@@ -280,7 +280,7 @@ fn compute_fleet_spending(
     walk_fleet_spending_files(walker, context, mode, progress, files, now_secs)
 }
 
-pub fn current_provider_spending_cache(runtime: &RuntimePaths) -> ProviderSpendingCache {
+fn current_provider_spending_cache(runtime: &RuntimePaths) -> ProviderSpendingCache {
     let cache = read_provider_spending_cache(&runtime.shared_provider_spending_path());
     if cache.is_current_version() {
         cache
