@@ -618,4 +618,67 @@ mod tests {
             "a second compaction is a no-op"
         );
     }
+
+    #[test]
+    fn retention_boundary_and_future_segments_match_load_and_maintain() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let now: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
+        let now_secs = now.as_second() as u64;
+        let record_for = |at: &str, session: &str| SessionEffortRecord {
+            kind: AgentKind::new_unchecked("claude"),
+            session: session.into(),
+            at: at.parse().unwrap(),
+            event: SessionEffortEvent::Active { active_ms: 10 },
+        };
+        let at_cutoff = segment_fixture(
+            &paths,
+            "2025-05-30T12:00:00Z".parse().unwrap(),
+            &[record_for("2025-05-30T12:00:00Z", "at-cutoff")],
+        );
+        let next_day = segment_fixture(
+            &paths,
+            "2025-05-31T12:00:00Z".parse().unwrap(),
+            &[record_for("2025-05-31T12:00:00Z", "next-day")],
+        );
+        let future = segment_fixture(
+            &paths,
+            "2026-06-02T12:00:00Z".parse().unwrap(),
+            &[record_for("2026-06-02T12:00:00Z", "future")],
+        );
+
+        let loaded_sessions = || {
+            load(&paths.spending_history, now_secs)
+                .into_iter()
+                .flat_map(|records| {
+                    records
+                        .iter()
+                        .map(|record| record.session.as_str().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            loaded_sessions(),
+            vec!["next-day".to_owned()],
+            "only the segment after the 366-day cutoff may load"
+        );
+
+        let hold = super::super::history::try_maintain(&paths.spending_history)
+            .unwrap()
+            .unwrap();
+        maintain(&hold, now_secs).unwrap();
+
+        assert!(
+            !at_cutoff.exists(),
+            "segment ending exactly at the 366-day cutoff must be removed"
+        );
+        assert!(
+            next_day.exists(),
+            "segment on the day after the cutoff must stay"
+        );
+        assert!(future.exists(), "future-dated segment must not be removed");
+        assert_eq!(loaded_sessions(), vec!["next-day".to_owned()]);
+    }
 }

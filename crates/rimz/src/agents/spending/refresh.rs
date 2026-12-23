@@ -807,4 +807,53 @@ mod tests {
             "the newer companion keeps the logical source in window"
         );
     }
+
+    #[test]
+    fn dedup_chunk_keeps_first_seen_order_separates_key_spaces_and_picks_richest() {
+        let make = |ts_secs: u64,
+                    input: u64,
+                    message_id: Option<&str>,
+                    request_id: Option<&str>,
+                    dedup_key: Option<&str>| CachedEntry {
+            input,
+            message_id: message_id.map(Into::into),
+            request_id: request_id.map(Into::into),
+            dedup_key: dedup_key.map(Into::into),
+            ..entry(ts_secs)
+        };
+        let mut chunk = vec![
+            make(1, 1, None, None, None),
+            make(2, 10, Some("shared"), None, None),
+            make(3, 20, None, None, Some("shared")),
+            make(4, 30, Some("shared"), Some("req-1"), None),
+            make(5, 2, None, None, None),
+            make(6, 200, None, None, Some("shared")),
+            make(7, 100, Some("shared"), None, None),
+            make(8, 5, Some("shared"), None, None),
+            make(9, 15, None, None, Some("shared")),
+        ];
+        dedup_chunk(&mut chunk);
+        let actual: Vec<_> = chunk
+            .iter()
+            .map(|row| {
+                (
+                    row.ts_secs,
+                    row.input,
+                    row.message_id.as_deref(),
+                    row.request_id.as_deref(),
+                    row.dedup_key.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (1, 1, None, None, None),
+                (7, 100, Some("shared"), None, None),
+                (6, 200, None, None, Some("shared")),
+                (4, 30, Some("shared"), Some("req-1"), None),
+                (5, 2, None, None, None),
+            ]
+        );
+    }
 }
