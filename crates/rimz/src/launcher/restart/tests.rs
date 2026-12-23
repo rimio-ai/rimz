@@ -303,8 +303,46 @@ fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
         (room.restart().wait(&order, pane), provider.join().unwrap())
     });
     assert!(
-        matches!(outcome, Ok(RestartOutcome::Started)),
+        matches!(outcome, Ok(Some(RestartOutcome::Started))),
         "{outcome:?}"
     );
     assert_eq!(carried, Some(order));
+}
+
+#[test]
+fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
+    let room = Room::new("claude");
+    let _wrapper = room.wrapper();
+    let (store, pane) = (&room.store, &room.pane);
+    let order = order(None);
+    let rest = |restart| {
+        crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, restart))
+            .unwrap();
+    };
+    let drop_the_order = || {
+        crate::store::hibernate::withdraw(store.paths(), &room.agent.kind, &room.agent.agent_id)
+            .unwrap();
+        room.wake(None, Some(Duration::ZERO));
+    };
+    rest(Some(order.clone()));
+    let (outcome, stopped_again) = std::thread::scope(|scope| {
+        let wrapper = scope.spawn(|| {
+            drop_the_order();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                if let [entry] = &crate::store::hibernate::read(store.paths())[..]
+                    && entry.restart.as_ref() == Some(&order)
+                {
+                    let stage = entry.stage();
+                    drop_the_order();
+                    return Some(stage);
+                }
+                std::thread::sleep(AWAIT_POLL);
+            }
+            None
+        });
+        (room.restart().wait(&order, pane), wrapper.join().unwrap())
+    });
+    assert_eq!(stopped_again, Some(Stage::Stopping));
+    assert!(matches!(outcome, Ok(None)), "{outcome:?}");
 }

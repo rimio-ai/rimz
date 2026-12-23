@@ -65,7 +65,7 @@ An automatic wake that works after a refusal is an assist (`crates/rimz/src/harn
 `rimz agents restart` is a hibernation and a wake of the same pane, so a refused start costs nothing: the agent is asleep with everything it had. What a restart adds (another account, a continue, the run it carries) is a `crates/rimz/src/agents/state.rs::RestartOrder` on the entry, so a later wake, whoever starts it, still carries it out.
 
 - **Every check runs before the stop** (`crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved`). After it there is no running agent to fall back to.
-- **The hold carries the order out, not the command.** That lets an agent restart itself, although its command dies with its provider. The command only watches (`crates/rimz/src/launcher/restart.rs::Restart::wait`), and puts the order back or starts the wake itself when an older wrapper or hold ignores it.
+- **The hold carries the order out, not the command.** That lets an agent restart itself, although its command dies with its provider. The command only watches (`crates/rimz/src/launcher/restart.rs::Restart::wait`), and puts the order back or starts the wake itself when an older wrapper or hold ignores it. A wake that starts the provider without the order has dropped it: the command puts it back once, and after a second drop gives the agent a replacement pane, as it does for an agent without a wrapper.
 - **An agent with no live wrapper** has nothing in its pane to become a hold. `Restart::replace_unwrapped` opens a pane that starts as a hold with the order, and closes the old pane only after that hold has bound.
 - **Molt still replaces the pane.** It starts a different session on another profile or provider from the agent's own turn, and the old session must stay usable until the new one binds. A restart resumes the agent's own session, or replaces one whose conversation is already gone, so there is nothing to keep.
 
@@ -106,6 +106,7 @@ Once no supported upgrade starts from a release that froze, delete it whole, wit
 - A kind with no conversation check (`crates/rimz/src/harness/resume_preflight.rs::resume_session_present`) cannot be refused before the stop, so a lost conversation shows only at the wake.
 - The key that wakes an agent counts as typing in its pane, and so does the rest of a sentence, which can reach the provider without its first letters. A waiting message lands once `harness.typing_hold` ends.
 - A done card turns idle once a wake is tried, refused or not, because the wake is recorded as a resume.
+- An agent that an older release's room host launched runs from that release's staged build and wakes on it, not on the installed one. A restart moves it into a replacement pane on the current build.
 - An older wrapper drops a restart order. An agent that restarts itself under one stays asleep until its next wake, since no command is left to put the order back.
 - Going back to a release that does not know `--hibernate-hold` closes the panes of the agents asleep at that moment: it rejects the argument, so a key, a message, or a look ends the hold with no visible error. An agent awake under a newer wrapper loses its pane the same way when the older release hibernates it. The conversations and queued messages survive, and `rimz agents resume` reopens the sessions in new panes.
 

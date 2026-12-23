@@ -48,7 +48,16 @@ impl Restart<'_> {
     ) -> Result<RestartOutcome> {
         self.refuse_open_swap()?;
         let pane = self.order(order, report)?;
-        self.wait(order, &pane)
+        if let Some(outcome) = self.wait(order, &pane)? {
+            return Ok(outcome);
+        }
+        let pane = self.replace_unwrapped(order, report)?;
+        self.wait(order, &pane)?.with_context(|| {
+            format!(
+                "the wake of {} in pane {pane} did not carry the restart out",
+                swap::handle(self.agent)
+            )
+        })
     }
 
     fn refuse_open_swap(&self) -> Result<()> {
@@ -184,14 +193,18 @@ impl Restart<'_> {
         Ok(pane)
     }
 
-    fn wait(&self, order: &RestartOrder, pane: &PaneId) -> Result<RestartOutcome> {
+    fn wait(&self, order: &RestartOrder, pane: &PaneId) -> Result<Option<RestartOutcome>> {
         let runtime = self.store.runtime_paths();
         let kind = &self.agent.kind;
         let started = Instant::now();
         let mut resting: Option<Instant> = None;
         let mut waking: Option<Instant> = None;
-        let mut reordered = false;
         let mut nudged = false;
+        let mut given_again = false;
+        let mut give_again = || -> Result<bool> {
+            Ok(!std::mem::replace(&mut given_again, true)
+                && order_restart(self.store, self.agent, pane, order)?)
+        };
         loop {
             let (entries, pending) = read_rest_and_wake(self.store.paths(), runtime, pane);
             let entry = entries
@@ -205,15 +218,16 @@ impl Restart<'_> {
                     .filter(|standing| standing.ordered_at == order.ordered_at);
                 match (entry.stage(), ours) {
                     (_, Some(standing)) if standing.tried => {
-                        return Ok(RestartOutcome::Refused(Box::new(entry)));
+                        return Ok(Some(RestartOutcome::Refused(Box::new(entry))));
                     }
-                    (Stage::Hibernating, None) if entry.restart.is_some() || reordered => bail!(
+                    (Stage::Hibernating, None) if entry.restart.is_some() => bail!(
                         "the restart of {} was replaced while it was under way; run it again",
                         swap::handle(self.agent)
                     ),
                     (Stage::Hibernating, None) => {
-                        reordered = true;
-                        order_restart(self.store, self.agent, pane, order)?;
+                        if !give_again()? {
+                            return Ok(None);
+                        }
                     }
                     (Stage::Hibernating, Some(_)) => {
                         let since = *resting.get_or_insert_with(Instant::now);
@@ -245,11 +259,21 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     );
                 }
+                let carried = pending
+                    .restart
+                    .as_ref()
+                    .is_some_and(|standing| standing.ordered_at == order.ordered_at);
+                if pending.stamped_at.is_some() && !carried {
+                    if !give_again()? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 if pending
                     .stamped_at
                     .is_some_and(|since| ran_without_report(kind, since, jiff::Timestamp::now()))
                 {
-                    return Ok(RestartOutcome::Started);
+                    return Ok(Some(RestartOutcome::Started));
                 }
             } else {
                 if crate::agents::state::agent_end(
@@ -264,10 +288,10 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     );
                 }
-                return Ok(RestartOutcome::Started);
+                return Ok(Some(RestartOutcome::Started));
             }
             if since.elapsed() >= swap::swap_bind_wait() {
-                return Ok(RestartOutcome::Unreported { pane: pane.clone() });
+                return Ok(Some(RestartOutcome::Unreported { pane: pane.clone() }));
             }
             std::thread::sleep(AWAIT_POLL);
         }
