@@ -1896,7 +1896,6 @@ fn stamped_alias_resume_replays_the_recorded_session_model() {
             model: Some("gpt-6.1-astra".into()),
             ..agent("codex", "a1", "/repo", 1)
         }),
-        None,
         &Default::default(),
     )
     .unwrap();
@@ -1926,7 +1925,6 @@ fn stamped_alias_resume_replays_the_recorded_session_model() {
             model: Some("gpt-6.1-astra".into()),
             ..agent("codex", "a1", "/repo", 1)
         }),
-        None,
         &Default::default(),
     )
     .unwrap();

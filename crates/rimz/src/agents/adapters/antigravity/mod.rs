@@ -666,11 +666,7 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         Some(SystemTextChannel::AgentFile)
     }
 
-    fn resolve_model_alias(
-        &self,
-        request: ModelAliasRequest<'_>,
-        _source: Option<&mut dyn ModelCatalogSource>,
-    ) -> Option<ModelAliasResolution> {
+    fn resolve_model_alias(&self, request: ModelAliasRequest<'_>) -> Option<ModelAliasResolution> {
         if !self.is_model_alias(request.alias) {
             return None;
         }

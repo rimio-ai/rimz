@@ -519,7 +519,6 @@ fn prepare_exec_in(
             &runtime,
             &login,
             recorded_session.as_ref(),
-            None,
             ambient_env,
         )?;
         model_warnings = warnings;
@@ -619,7 +618,6 @@ pub(super) fn resolve_model(
     runtime: &RuntimePaths,
     login: &ProviderLogin,
     recorded_session: Option<&crate::agents::AgentState>,
-    source: Option<&mut dyn crate::agents::capabilities::ModelCatalogSource>,
     ambient_env: &BTreeMap<String, String>,
 ) -> Result<ModelResolution, LaunchPlanErr> {
     use crate::agents::{LaunchPreset, PresetField, capabilities::ModelAliasRequest};
@@ -704,16 +702,13 @@ pub(super) fn resolve_model(
             ));
         }
         pin.into_owned()
-    } else if let Some(resolved) = adapter.resolve_model_alias(
-        ModelAliasRequest {
-            alias,
-            effort: request.identity.params.effort.as_deref(),
-            login,
-            login_env: &login.env(ambient_env),
-            paths: runtime,
-        },
-        source,
-    ) {
+    } else if let Some(resolved) = adapter.resolve_model_alias(ModelAliasRequest {
+        alias,
+        effort: request.identity.params.effort.as_deref(),
+        login,
+        login_env: &login.env(ambient_env),
+        paths: runtime,
+    }) {
         warnings.extend(resolved.warnings);
         movement = resolved.movement;
         refresh_failure = resolved.refresh_failure.map(|reason| ModelRefreshFailure {

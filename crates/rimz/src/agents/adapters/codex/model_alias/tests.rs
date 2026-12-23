@@ -3,7 +3,9 @@ use crate::agents::ProviderLogin;
 use crate::agents::capabilities::*;
 use crate::ids::AgentKind;
 use crate::{RuntimePaths, WorkspaceId};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 fn catalog() -> Vec<ModelCatalogEntry> {
     [
@@ -48,22 +50,13 @@ fn pure_rule_uses_probe_families() {
     assert_eq!(warnings.len(), 1);
 }
 
+fn known_model(paths: &RuntimePaths, login: &LoginKey, id: &str) -> Option<bool> {
+    super::super::CodexAdapter.known_catalog_model(paths, login, id)
+}
+
 struct Source {
     entries: Option<Vec<ModelCatalogEntry>>,
     calls: usize,
-}
-
-impl ModelCatalogSource for Source {
-    fn fetch(
-        &mut self,
-        _: &RuntimePaths,
-        _: &BTreeMap<String, String>,
-    ) -> Result<Vec<ModelCatalogEntry>, ModelCatalogErr> {
-        self.calls += 1;
-        self.entries
-            .clone()
-            .ok_or_else(|| ModelCatalogErr::Unavailable("offline".into()))
-    }
 }
 
 struct Fixture {
@@ -88,18 +81,31 @@ impl Fixture {
         }
     }
 
-    fn resolve(&mut self, alias: &str, effort: Option<&str>) -> ModelAliasResolution {
-        super::super::CodexAdapter
-            .resolve_model_alias(
-                ModelAliasRequest {
+    fn try_resolve(&mut self, alias: &str, effort: Option<&str>) -> Option<ModelAliasResolution> {
+        let entries = self.source.entries.clone();
+        let calls = Rc::new(Cell::new(0usize));
+        let fetch_calls = calls.clone();
+        let result = with_catalog_source(
+            move || {
+                fetch_calls.set(fetch_calls.get() + 1);
+                entries.clone().ok_or_else(|| "offline".into())
+            },
+            || {
+                super::super::CodexAdapter.resolve_model_alias(ModelAliasRequest {
                     alias,
                     effort,
                     login: &self.login,
                     login_env: &self.env,
                     paths: &self.paths,
-                },
-                Some(&mut self.source),
-            )
+                })
+            },
+        );
+        self.source.calls += calls.get();
+        result
+    }
+
+    fn resolve(&mut self, alias: &str, effort: Option<&str>) -> ModelAliasResolution {
+        self.try_resolve(alias, effort)
             .expect("a baked alias resolves")
     }
 
@@ -323,36 +329,31 @@ fn lock_failure_warns_even_for_a_young_catalog_without_fetching() {
 
 #[test]
 fn failed_at_is_measured_after_the_fetch_returns() {
-    struct DelayedFailure(u64);
-    impl ModelCatalogSource for DelayedFailure {
-        fn fetch(
-            &mut self,
-            _: &RuntimePaths,
-            _: &BTreeMap<String, String>,
-        ) -> Result<Vec<ModelCatalogEntry>, ModelCatalogErr> {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            self.0 = unix_now_ms();
-            Err(ModelCatalogErr::Unavailable("offline".into()))
-        }
-    }
     let fixture = Fixture::new(None);
-    let mut source = DelayedFailure(0);
-    super::resolve(
-        ModelAliasRequest {
-            alias: "sol",
-            effort: None,
-            login: &fixture.login,
-            login_env: &fixture.env,
-            paths: &fixture.paths,
+    let finished_at = Rc::new(Cell::new(0u64));
+    let stamp = finished_at.clone();
+    with_catalog_source(
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stamp.set(unix_now_ms());
+            Err("offline".into())
         },
-        Some(&mut source),
-    )
-    .unwrap();
+        || {
+            super::resolve(ModelAliasRequest {
+                alias: "sol",
+                effort: None,
+                login: &fixture.login,
+                login_env: &fixture.env,
+                paths: &fixture.paths,
+            })
+            .unwrap()
+        },
+    );
     let failed_at = fixture.cache()["failed_at"].as_u64().unwrap();
+    let finished_at = finished_at.get();
     assert!(
-        failed_at >= source.0,
-        "failure stamped at {failed_at}, fetch finished at {}",
-        source.0
+        failed_at >= finished_at,
+        "failure stamped at {failed_at}, fetch finished at {finished_at}",
     );
 }
 
@@ -446,20 +447,7 @@ fn absent_family_uses_stale_family_before_baked() {
 fn pins_and_unknown_names_never_fetch() {
     let mut fixture = Fixture::new(Some(catalog()));
     for alias in ["gpt-6-sol", "unknown"] {
-        assert!(
-            super::super::CodexAdapter
-                .resolve_model_alias(
-                    ModelAliasRequest {
-                        alias,
-                        effort: None,
-                        login: &fixture.login,
-                        login_env: &fixture.env,
-                        paths: &fixture.paths
-                    },
-                    Some(&mut fixture.source)
-                )
-                .is_none()
-        );
+        assert!(fixture.try_resolve(alias, None).is_none());
     }
     assert_eq!(fixture.source.calls, 0);
     assert_eq!(
@@ -476,23 +464,26 @@ fn concurrent_resolutions_fetch_and_report_one_move() {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut source = Source {
-                        entries: Some(catalog()),
-                        calls: 0,
-                    };
-                    let result = super::super::CodexAdapter
-                        .resolve_model_alias(
-                            ModelAliasRequest {
-                                alias: "sol",
-                                effort: None,
-                                login: &fixture.login,
-                                login_env: &fixture.env,
-                                paths: &fixture.paths,
-                            },
-                            Some(&mut source),
-                        )
-                        .unwrap();
-                    (result, source.calls)
+                    let calls = Rc::new(Cell::new(0usize));
+                    let fetch_calls = calls.clone();
+                    let result = with_catalog_source(
+                        move || {
+                            fetch_calls.set(fetch_calls.get() + 1);
+                            Ok(catalog())
+                        },
+                        || {
+                            super::super::CodexAdapter
+                                .resolve_model_alias(ModelAliasRequest {
+                                    alias: "sol",
+                                    effort: None,
+                                    login: &fixture.login,
+                                    login_env: &fixture.env,
+                                    paths: &fixture.paths,
+                                })
+                                .unwrap()
+                        },
+                    );
+                    (result, calls.get())
                 })
             })
             .collect();
