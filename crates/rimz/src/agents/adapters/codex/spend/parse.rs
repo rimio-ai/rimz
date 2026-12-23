@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agents::account::file_mtime_ms;
+use crate::agents::pricing::PricingRates;
 use crate::agents::spending::{ResponseTiming, origin_path, response_timing};
 use crate::agents::transcript_fs::{
     bytes_contains, deserialize_optional_object_lossy, try_read_transcript_lines,
@@ -17,7 +19,7 @@ use crate::agents::transcript_fs::{
 
 use super::super::rollout::{
     CodexModelMetadata, CodexRateLimits, CodexRawUsage, CodexTimestamp, RolloutKind, RolloutRecord,
-    decode_line, first_model_hint, normalize_timestamp,
+    decode_line, first_model_hint, millis_to_rfc3339, normalize_timestamp,
 };
 
 /// A single Codex token-usage event, ready for pricing multiplication.
@@ -51,7 +53,7 @@ pub(super) struct CodexTokenEvent {
     /// priority serving; the event's basis supplies the Fast multiplier.
     pub(super) fast: bool,
     /// Plan burn or list price, read from this event's own `rate_limits`.
-    pub(super) basis: super::CodexPricingBasis,
+    pub(super) rates: PricingRates,
 }
 
 /// Headless / exec Codex log entry.
@@ -245,7 +247,7 @@ pub(super) fn parse_codex_session(
     let Some((content, next_offset)) = try_read_transcript_lines(path, from_offset)? else {
         return Ok((Vec::new(), from_offset));
     };
-    let fallback_timestamp = file_mtime_rfc3339(path);
+    let fallback_timestamp = millis_to_rfc3339(file_mtime_ms(path).unwrap_or(0));
     let mut out = Vec::new();
     if !state.replay_checked {
         state.replay_second = probe_replay(path);
@@ -533,7 +535,7 @@ fn push_usage(
         tool_calls: std::mem::take(&mut state.pending_tool_calls),
         timing,
         fast: state.fast.unwrap_or(false),
-        basis: super::CodexPricingBasis::from_snapshot(rate_limits),
+        rates: super::pricing_rates(rate_limits),
     });
 }
 
@@ -626,15 +628,4 @@ fn first_timestamp(
     normalize_timestamp(a)
         .or_else(|| normalize_timestamp(b))
         .or_else(|| normalize_timestamp(c))
-}
-
-fn file_mtime_rfc3339(path: &Path) -> String {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| {
-            super::super::rollout::millis_to_rfc3339(d.as_millis().min(u64::MAX as u128) as u64)
-        })
-        .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }

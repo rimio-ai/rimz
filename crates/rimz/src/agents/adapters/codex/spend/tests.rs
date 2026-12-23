@@ -549,11 +549,9 @@ fn dedup_key_separates_events_differing_only_in_reasoning_or_total() {
         tool_calls: BTreeMap::new(),
         timing: None,
         fast: false,
-        basis: CodexPricingBasis::List,
+        rates: PricingRates::List,
     };
-    let key = |event: &parse::CodexTokenEvent| {
-        codex_event_dedup_key(&event.timestamp, &event.model, event)
-    };
+    let key = codex_event_dedup_key;
 
     let mut diff_reasoning = base.clone();
     diff_reasoning.reasoning_output_tokens = 9;
