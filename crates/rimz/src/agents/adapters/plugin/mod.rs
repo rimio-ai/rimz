@@ -48,14 +48,8 @@ use super::{
 use super::{PresetArgMatcher, PresetField};
 use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 
-pub use check::{
-    PluginCheckReport, ProbeCheckReport, ProbeCheckStatus, ReplayCheckReport, ReplayFinalState,
-    ReplayRow, check_from_root,
-};
-pub use load::{
-    LoadedPlugins, PluginDiagnostic, PluginLoadError, ProbeDiagnostic, load_from_root, loaded,
-    plugins_root,
-};
+pub use check::{PluginCheckReport, ProbeCheckStatus, ReplayCheckReport, check_from_root};
+pub use load::{load_from_root, loaded, plugins_root};
 pub use manifest::valid_kind;
 
 struct PluginAdapter {
@@ -390,7 +384,7 @@ impl PluginAdapter {
 }
 
 fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path) -> AgentSpec {
-    let setup_doc = manifest::resolve_path(plugin_dir, &manifest.setup_doc);
+    let setup_doc = plugin_dir.join(&manifest.setup_doc);
     let hook_reason = leak_string(format!(
         "hook wiring is self-managed; see {}",
         setup_doc.display()
@@ -723,44 +717,13 @@ fn spending_source_for_pattern(
     plugin_dir: &Path,
     pattern: &str,
 ) -> Option<super::spending::SpendingSource> {
-    if let Some(rest) = pattern.strip_prefix("~/")
+    let (base, pattern) = if let Some(rest) = pattern.strip_prefix("~/")
         && let Some(home) = crate::utils::env::var_os("HOME")
     {
-        return spending_source_for_relative_pattern(PathBuf::from(home), rest);
-    }
-    let path = Path::new(pattern);
-    if path.is_absolute() {
-        spending_source_for_expanded_pattern(path)
+        (PathBuf::from(home), rest)
     } else {
-        spending_source_for_relative_pattern(plugin_dir.to_path_buf(), pattern)
-    }
-}
-
-fn spending_source_for_expanded_pattern(path: &Path) -> Option<super::spending::SpendingSource> {
-    let components = path.components().collect::<Vec<_>>();
-    let split = components
-        .iter()
-        .position(|component| glob_component_has_magic(&component.as_os_str().to_string_lossy()));
-    let Some(split) = split else {
-        return Some(super::spending::SpendingSource::exact(path));
+        (plugin_dir.to_path_buf(), pattern)
     };
-    let root = components[..split].iter().collect::<PathBuf>();
-    let relative = components[split..].iter().collect::<PathBuf>();
-    let root = if root.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        root
-    };
-    let relative = relative.to_str()?.to_owned();
-    super::spending::SpendingSource::tree(root, relative)
-        .into_iter()
-        .next()
-}
-
-fn spending_source_for_relative_pattern(
-    base: PathBuf,
-    pattern: &str,
-) -> Option<super::spending::SpendingSource> {
     let path = Path::new(pattern);
     let components = path.components().collect::<Vec<_>>();
     let split = components
