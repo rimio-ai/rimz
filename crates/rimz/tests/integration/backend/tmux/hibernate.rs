@@ -2760,7 +2760,9 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             "failed wake #{attempt} must show a single replacing error block:\n{err_screen}"
         );
         assert!(
-            err_screen.contains(&format!("Trying again in {attempt}m, or press any key.")),
+            err_screen.contains(&format!(
+                "Stay here to try again in {attempt}m, or press any key."
+            )),
             "failed wake #{attempt} missing retry hint:\n{err_screen}"
         );
         assert!(

@@ -1029,14 +1029,14 @@ When the provider refuses to start, for example because its login expired, the a
 
 [`rimz agents restart`](./fleet.md#manage-a-running-room) works on a hibernating agent as well, and keeps the pane. `rimz agents show @coder` tells you how long an agent has been hibernating, how much memory that freed, and what the last wake was refused for.
 
-One setting decides how long an agent must be idle first:
+One setting decides how long an agent must be idle first, `"6h"` by default:
 
 ```toml
 [agents.hibernate]
 after = "12h"
 ```
 
-Set it to `"off"` to hibernate agents only by hand, with `rimz agents hibernate @coder`. The [configuration reference](../reference/cli/config.md#how-the-value-is-parsed) has the default, the range, and the switch that turns off both. A value RimZ cannot read warns at `rimz start` and shows in `rimz doctor`, and nothing hibernates by itself until you fix it.
+Set it to `"off"` to hibernate agents only by hand, with `rimz agents hibernate @coder`. The [configuration reference](../reference/cli/config.md#how-the-value-is-parsed) has the range, and the switch that turns off both. A value RimZ cannot read warns at `rimz start` and shows in `rimz doctor`, and nothing hibernates by itself until you fix it.
 
 ### Agent profiles, commands, and teams
 

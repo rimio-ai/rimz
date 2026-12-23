@@ -981,7 +981,9 @@ fn activity_shows_hibernation_since_reclaimed_bytes_and_wake_error() {
         "{text}"
     );
     assert!(
-        text.contains(", wake failed: login expired, trying again in 2m"),
+        text.contains(
+            ", wake failed: login expired, next try in 2m if its pane has focus or a message waits"
+        ),
         "{text}"
     );
 }

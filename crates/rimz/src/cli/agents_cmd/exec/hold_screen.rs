@@ -101,6 +101,9 @@ impl HoldState {
             .filter(|value| !value.is_empty());
         let next_try =
             crate::cli::render::minutes_until(request.wake_retry.map(|retry| retry.next_at), now);
+        // Always point `rimz agents show` at this pane's id: it is unique,
+        // channel-agnostic, and never shadowed by a team seat sharing the
+        // agent's launch name as a role.
         let show_address = own_pane.to_string();
         Self {
             handle,
@@ -653,7 +656,10 @@ fn build_error_block(
     let max_rows = usize::from(rows);
     let retry_spans = match next_try {
         Some(wait) => vec![
-            span(format!("Trying again in {wait}, or "), Style::Muted),
+            span(
+                format!("Stay here to try again in {wait}, or "),
+                Style::Muted,
+            ),
             span("press any key.", Style::Body),
         ],
         None => vec![

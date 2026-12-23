@@ -474,10 +474,10 @@ fn a_refused_hold_says_when_it_tries_again_while_the_next_try_is_ahead() {
             .plain_text()
     };
     let cases = [
-        (1_000, "Trying again in 2m, or press any key."),
-        (1_059, "Trying again in 2m, or press any key."),
-        (1_060, "Trying again in 1m, or press any key."),
-        (1_119, "Trying again in 1m, or press any key."),
+        (1_000, "Stay here to try again in 2m, or press any key."),
+        (1_059, "Stay here to try again in 2m, or press any key."),
+        (1_060, "Stay here to try again in 1m, or press any key."),
+        (1_119, "Stay here to try again in 1m, or press any key."),
         (1_120, "Press any key to try again."),
     ];
     assert_eq!(cases.map(|(now, _)| hint(now)), cases.map(|(_, text)| text));

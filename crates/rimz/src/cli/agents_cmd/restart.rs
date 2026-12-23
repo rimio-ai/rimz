@@ -397,7 +397,7 @@ pub(in crate::cli) fn restart_resolved(
     if let RestartOutcome::Refused(entry) = &outcome {
         let next = entry.wake_retry.map_or_else(String::new, |retry| {
             format!(
-                ", and RimZ tries again {}",
+                ", and RimZ tries again {} if that pane has focus or a message waits",
                 render::rel_until(retry.next_at, jiff::Timestamp::now())
             )
         });
