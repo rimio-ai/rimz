@@ -48,9 +48,9 @@ pub use aggregate::{
 };
 pub(crate) use aggregate::{NO_BURST_CUTOFF, SESSION_GAP_SECS, live_session_keys, origin_path};
 #[cfg(test)]
-pub(crate) use aggregate::{RAW_RETAIN_SECS, cold_parse_out_of_window};
-#[cfg(test)]
-pub(crate) use aggregate::{SKIP_PARSE_MARGIN_SECS, WIDEST_SPEND_WINDOW_SECS};
+use aggregate::{
+    RAW_RETAIN_SECS, SKIP_PARSE_MARGIN_SECS, WIDEST_SPEND_WINDOW_SECS, cold_parse_out_of_window,
+};
 pub(in crate::agents) use cache::response_timing;
 use cache::{CacheStamp, SPENDING_CACHE_VERSION, cache_stamp};
 pub use cache::{
@@ -58,7 +58,7 @@ pub use cache::{
     SpendingDiskCache, ToolCounts, read_spending_cache, write_spending_cache,
 };
 #[cfg(test)]
-pub(crate) use cache::{compact_spending_cache, peek_cache_version};
+use cache::{compact_spending_cache, peek_cache_version};
 pub use discovery::{SpendingSource, SpendingSourceTree};
 pub use effort::{
     EffortParseMemo, EffortSessionRef, EffortTokens, SlotEffort, slot_effort,
@@ -72,7 +72,6 @@ pub(in crate::agents) fn subagent_child_id(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 pub(in crate::agents) use effort::slot_effort_breakdown_with_env;
-pub use engine::current_provider_spending_cache;
 pub use engine::rebuild_spending_history;
 #[doc(hidden)]
 pub use engine::refresh_global_spending_direct;
