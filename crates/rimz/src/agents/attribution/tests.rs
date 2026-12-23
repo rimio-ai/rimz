@@ -2025,7 +2025,7 @@ fn same_handle_sent_messages_credit_the_seat_registered_before_each_send() {
         sent.from = Some("@wise-route".to_owned());
         sent
     };
-    let transcript = [sent(50), sent(150), sent(160)];
+    let transcript = [sent(5), sent(50), sent(150), sent(160)];
     for seats in [
         [seat("first", 10), seat("second", 100)],
         [seat("second", 100), seat("first", 10)],

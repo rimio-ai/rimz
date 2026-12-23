@@ -739,12 +739,6 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
         let (base, explicit_label) = from
             .split_once('#')
             .map_or((from, None), |(base, label)| (base, Some(label)));
-        let registered_by_send = |member: &FoldedMember| {
-            member
-                .attribution
-                .registered_at
-                .filter(|registered| *registered <= entry.at)
-        };
         if let Some(member) = members
             .iter_mut()
             .filter(|member| {
@@ -761,10 +755,15 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
                     &member.attribution.kind,
                 ) == base
                     && same_lane
+                    && member
+                        .attribution
+                        .registered_at
+                        .is_none_or(|registered| registered <= entry.at)
             })
             .max_by(|left, right| {
-                registered_by_send(left)
-                    .cmp(&registered_by_send(right))
+                left.attribution
+                    .registered_at
+                    .cmp(&right.attribution.registered_at)
                     .then_with(|| member_order(&right.attribution, &left.attribution))
             })
         {
