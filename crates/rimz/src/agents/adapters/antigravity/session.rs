@@ -239,26 +239,87 @@ struct DiscoveredConversation {
 }
 
 #[derive(Default)]
-struct AntigravityDiscoverySnapshot {
-    catalog: IncrementalCatalog<DiscoveryKey, ConversationCandidate>,
-    conversations: StableValueCache<String, Option<DiscoveredConversation>>,
-    index: StableValueCache<(), BTreeMap<PathBuf, String>>,
+struct ConversationCache {
+    conversations: StableValueCache<String, Option<Arc<DiscoveredConversation>>>,
+    index: StableValueCache<(), Arc<BTreeMap<PathBuf, String>>>,
     #[cfg(test)]
-    work: DiscoveryWork,
+    index_parses: usize,
+    #[cfg(test)]
+    tail_folds: usize,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Default)]
-struct DiscoveryWork {
+impl ConversationCache {
+    fn refresh_conversation(
+        &mut self,
+        home: &Path,
+        candidate: &ConversationCandidate,
+        dependencies: StampedPaths,
+        forced: bool,
+    ) -> Option<Arc<DiscoveredConversation>> {
+        let result = self.conversations.refresh(
+            candidate.id.clone(),
+            dependencies,
+            forced,
+            |dependencies| {
+                candidate
+                    .selected_path(dependencies)
+                    .as_deref()
+                    .and_then(|path| discover_conversation(home, path, &candidate.id))
+                    .map(Arc::new)
+            },
+        );
+        #[cfg(test)]
+        if result.kind() != ValueRefreshKind::Cached {
+            self.tail_folds += 1;
+        }
+        result.into_current().flatten()
+    }
+
+    fn refresh_index(&mut self, home: &Path, forced: bool) -> Arc<BTreeMap<PathBuf, String>> {
+        let path = home.join("cache/last_conversations.json");
+        let result = self.index.refresh(
+            (),
+            StampedPaths::exact([path.clone()]),
+            forced,
+            |dependencies| Arc::new(read_last_conversations(&path, dependencies)),
+        );
+        #[cfg(test)]
+        if result.kind() != ValueRefreshKind::Cached {
+            self.index_parses += 1;
+        }
+        result.into_current().unwrap_or_default()
+    }
+
+    fn current_session_id<'a>(
+        index: &'a BTreeMap<PathBuf, String>,
+        workspace: &Path,
+    ) -> Option<&'a str> {
+        index
+            .get(workspace)
+            .filter(|id| valid_conversation_id(id))
+            .map(String::as_str)
+    }
+
+    fn sort_observations(observations: &mut [LocalSessionObservation]) {
+        observations.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.session_id.cmp(&right.session_id))
+        });
+    }
+}
+
+#[derive(Default)]
+struct AntigravityDiscoverySnapshot {
+    catalog: IncrementalCatalog<DiscoveryKey, ConversationCandidate>,
+    cache: ConversationCache,
+    #[cfg(test)]
     full_scans: usize,
-    index_parses: usize,
-    tail_folds: usize,
 }
 
 #[derive(Default)]
 struct AntigravityPaneDiscovery {
-    conversations: StableValueCache<String, Option<Arc<DiscoveredConversation>>>,
-    index: StableValueCache<(), Arc<BTreeMap<PathBuf, String>>>,
+    cache: ConversationCache,
     last_backstop: Option<Instant>,
 }
 
@@ -295,9 +356,9 @@ impl DiscoveryCacheHarness {
 
     pub(super) fn work(&self) -> (usize, usize, usize) {
         (
-            self.0.work.full_scans,
-            self.0.work.index_parses,
-            self.0.work.tail_folds,
+            self.0.full_scans,
+            self.0.cache.index_parses,
+            self.0.cache.tail_folds,
         )
     }
 }
@@ -380,23 +441,20 @@ impl AntigravityPaneDiscovery {
     ) -> Vec<LocalSessionObservation> {
         let brain_stamp = ProviderPathStamp::read(&home.join(BRAIN_DIR));
         if !brain_stamp.is_dir() {
-            self.conversations.retain(|_| false);
+            self.cache.conversations.retain(|_| false);
             self.last_backstop = None;
             return Vec::new();
         }
 
         let forced = full_scan_due(self.last_backstop, now);
-        let index = self.refresh_index(home, forced);
+        let index = self.cache.refresh_index(home, forced);
         let mut checked = HashMap::<String, Option<Arc<DiscoveredConversation>>>::new();
         let mut seen = HashSet::<(PathBuf, AgentSessionId)>::new();
         let mut observations = Vec::new();
 
         for demand in demands {
             let workspace = &demand.workspace;
-            let current = index
-                .get(workspace)
-                .filter(|id| valid_conversation_id(id))
-                .map(String::as_str);
+            let current = ConversationCache::current_session_id(&index, workspace);
 
             let mut workspace_observations = Vec::new();
             for session in demand
@@ -432,16 +490,14 @@ impl AntigravityPaneDiscovery {
                 }
             }
 
-            workspace_observations.sort_by(|left, right| {
-                left.created_at
-                    .cmp(&right.created_at)
-                    .then_with(|| left.session_id.cmp(&right.session_id))
-            });
+            ConversationCache::sort_observations(&mut workspace_observations);
             observations.extend(workspace_observations);
         }
 
         if forced {
-            self.conversations.retain(|id| checked.contains_key(id));
+            self.cache
+                .conversations
+                .retain(|id| checked.contains_key(id));
             self.last_backstop = Some(now);
         }
 
@@ -463,32 +519,11 @@ impl AntigravityPaneDiscovery {
         }
         let candidate = ConversationCandidate::from_id(home, id.to_owned());
         let dependencies = StampedPaths::exact(candidate.dependencies());
-        let result = self.conversations.refresh(
-            candidate.id.clone(),
-            dependencies,
-            forced,
-            |dependencies| {
-                candidate
-                    .selected_path(dependencies)
-                    .as_deref()
-                    .and_then(|path| discover_conversation(home, path, &candidate.id))
-                    .map(Arc::new)
-            },
-        );
-        let found = result.into_current().flatten();
+        let found = self
+            .cache
+            .refresh_conversation(home, &candidate, dependencies, forced);
         checked.insert(candidate.id, found.clone());
         found
-    }
-
-    fn refresh_index(&mut self, home: &Path, forced: bool) -> Arc<BTreeMap<PathBuf, String>> {
-        let path = home.join("cache/last_conversations.json");
-        let result = self.index.refresh(
-            (),
-            StampedPaths::exact([path.clone()]),
-            forced,
-            |dependencies| Arc::new(read_last_conversations(&path, dependencies)),
-        );
-        result.into_current().unwrap_or_default()
     }
 }
 
@@ -531,17 +566,18 @@ impl AntigravityDiscoverySnapshot {
         });
         #[cfg(test)]
         if forced {
-            self.work.full_scans += 1;
+            self.full_scans += 1;
         }
 
         let selected = self.select_candidates();
         let conversations = selected
             .into_iter()
             .filter_map(|(candidate, dependencies, _)| {
-                self.refresh_conversation(&key.home, candidate, dependencies, forced)
+                self.cache
+                    .refresh_conversation(&key.home, &candidate, dependencies, forced)
             })
             .collect::<Vec<_>>();
-        let index = self.refresh_index(&key.home, forced);
+        let index = self.cache.refresh_index(&key.home, forced);
 
         let catalog_ids = self
             .catalog
@@ -549,23 +585,18 @@ impl AntigravityDiscoverySnapshot {
             .iter()
             .map(|candidate| candidate.id.clone())
             .collect::<std::collections::HashSet<_>>();
-        self.conversations.retain(|id| catalog_ids.contains(id));
+        self.cache
+            .conversations
+            .retain(|id| catalog_ids.contains(id));
 
         let mut observations = Vec::new();
         for workspace in &key.workspaces {
-            let current = index
-                .get(workspace)
-                .filter(|id| valid_conversation_id(id))
-                .map(String::as_str);
+            let current = ConversationCache::current_session_id(&index, workspace);
             let mut workspace_observations = conversations
                 .iter()
                 .map(|conversation| materialize(conversation, workspace, current))
                 .collect::<Vec<_>>();
-            workspace_observations.sort_by(|left, right| {
-                left.created_at
-                    .cmp(&right.created_at)
-                    .then(left.session_id.cmp(&right.session_id))
-            });
+            ConversationCache::sort_observations(&mut workspace_observations);
             observations.extend(workspace_observations);
         }
         observations
@@ -597,44 +628,6 @@ impl AntigravityDiscoverySnapshot {
         });
         selected.truncate(MAX_DISCOVERED_SESSIONS);
         selected
-    }
-
-    fn refresh_conversation(
-        &mut self,
-        home: &Path,
-        candidate: ConversationCandidate,
-        dependencies: StampedPaths,
-        forced: bool,
-    ) -> Option<DiscoveredConversation> {
-        let id = candidate.id.clone();
-        let result = self
-            .conversations
-            .refresh(id, dependencies, forced, |dependencies| {
-                candidate
-                    .selected_path(dependencies)
-                    .as_deref()
-                    .and_then(|path| discover_conversation(home, path, &candidate.id))
-            });
-        #[cfg(test)]
-        if result.kind() != ValueRefreshKind::Cached {
-            self.work.tail_folds += 1;
-        }
-        result.into_current().flatten()
-    }
-
-    fn refresh_index(&mut self, home: &Path, forced: bool) -> BTreeMap<PathBuf, String> {
-        let path = home.join("cache/last_conversations.json");
-        let result = self.index.refresh(
-            (),
-            StampedPaths::exact([path.clone()]),
-            forced,
-            |dependencies| read_last_conversations(&path, dependencies),
-        );
-        #[cfg(test)]
-        if result.kind() != ValueRefreshKind::Cached {
-            self.work.index_parses += 1;
-        }
-        result.into_current().unwrap_or_default()
     }
 }
 
