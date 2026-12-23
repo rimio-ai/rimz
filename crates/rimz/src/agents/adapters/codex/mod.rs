@@ -1,30 +1,3 @@
-//! Codex hook adapter.
-//!
-//! Classifies `PermissionRequest` and blocking `PreToolUse` questions
-//! (`request_user_input`) onto Waiting, plus the lifecycle events
-//! (`SessionStart` registers idle, prompt/tool/compaction hooks advance their
-//! typed root or child, `SubagentStop` returns the child to idle, and `Stop`
-//! either raises a rollout-derived plan ask or completes the root turn);
-//! neutral hook output is empty stdout.
-//!
-//! Owns hook install / uninstall through a non-destructive merge into
-//! `$CODEX_HOME/config.toml` (`~/.codex` by default) using Codex's inline `[[hooks.Event]]` tables.
-//!
-//! Realtime details split across two sources. Usage (the context window, raw
-//! token totals, token composition, and cost) is read from the rollout tail
-//! through [`transcript::refresh_local_context`], because the Codex app-server exposes
-//! token usage only on a live, subscribing `thread/resume` — never read-only.
-//! The adapter emits raw tokens and the window, not a baked percentage; the
-//! snapshot fold derives the gauge percentage from them.
-//! The rollout head also feeds [`session_lineage`], which lets the sidebar reap a
-//! superseded same-pane session after `/clear` / `/new` without confusing a fork
-//! for a replacement.
-//! The local session index supplies Codex's automatic thread name inline.
-//! Remaining metadata Claude gets from its statusline (rate-limit windows,
-//! model display name, thread preview, version) comes from the app-server
-//! read-only methods, throttled by [`app_server_due`] and spawned out-of-band
-//! by `rimz agents refresh-context`.
-
 mod account;
 mod app_server;
 mod ask;
@@ -92,32 +65,14 @@ use super::{
     sanitize_user_prompt, stop_payload_errored,
 };
 
-/// Per-hook timeout written into the Codex config (seconds). Hooks append
-/// ingress and nudge the elected drainer; reply-bearing hooks wait within
-/// this budget.
-///
-/// This timeout and the installed handler fields are frozen by the hook-hash golden.
 const CODEX_HOOK_TIMEOUT_SECS: i64 = 2;
 
-/// Marker RimZ sets on every `codex app-server` it spawns for read-only
-/// enrichment (the cold-spawn in [`app_server`] and the warm [`broker`]). Such a
-/// server is not a user session, yet Codex still fires its configured lifecycle
-/// hooks (e.g. `SessionStart`) when it starts. Those hook children inherit this
-/// marker, and `rimz hooks feed` no-ops on it — which breaks the
-/// `refresh-context → cold-spawn app-server → SessionStart hook →
-/// context_refresh_spawn → refresh-context` recursion that would otherwise
-/// spawn unboundedly. Empty value means unset.
 const ENV_INTERNAL_APP_SERVER: &str = "RIMZ_CODEX_INTERNAL_APP_SERVER";
 
-/// True when the current process was spawned as a RimZ-internal enrichment
-/// `codex app-server` (the [`ENV_INTERNAL_APP_SERVER`] marker is present and
-/// non-empty). The hook entrypoint reads this to suppress re-entrant feeds.
 fn spawned_as_internal_app_server() -> bool {
     crate::utils::env::var_os(ENV_INTERNAL_APP_SERVER).is_some_and(|value| !value.is_empty())
 }
 
-/// Everything `const` about Codex, in one place. See [`AgentSpec`] for
-/// the spec-vs-trait split.
 static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
     tool_rules: crate::agents::skills::ToolRules::Unsupported,
     host_skills: crate::agents::skills::HostSkills::Switch {
@@ -188,10 +143,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             "local_shell",
         ],
         editing: &["apply_patch"],
-        // Codex's native blocking question tool is `request_user_input`.
-        // Local rollout corpus on 2026-06-14 (Codex 0.139.0) contained 37
-        // real function calls with this name and no `AskUserQuestion` or
-        // `ExitPlanMode` calls.
         blocking: &[("request_user_input", AskKind::Question)],
     },
     capabilities: Capabilities {
@@ -217,12 +168,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         transcript_tail_context: true,
         context_lags_compaction: false,
         lifecycle_reports_fill: true,
-        // Codex has no background-task parking.
-        // Codex fires no `SessionStart` on a plain CLI launch — it rides the
-        // first `UserPromptSubmit`. Managed panes run embedded (--no-daemon);
-        // a user-run `codex` may still be daemon-routed and arrive unstamped.
-        // The sidebar binds an instance to its pane by cwd before a session
-        // binds and renders a wired-but-unprompted pane as an idle agent.
         registers_lazily: true,
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::PerPane,
@@ -255,15 +200,11 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         },
     },
     default_context_window: None,
-    // Codex owns its native default; do not pin launches or guess idle identity.
     default_model: None,
-    // Codex commonly runs as a `node` bundle, so PID attribution accepts the
-    // launcher process name beside its own.
     process_names: &["codex", "node"],
     bin_names: &["codex"],
     bin_identity: None,
     extra_bin_dirs: &[],
-    // Codex logs one rollout file per session.
     thread_key: ThreadKey::PerFile,
     launch: super::LaunchSpec {
         long_cache_env: None,
@@ -283,8 +224,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             before_id: &["codex", "resume"],
             after_id: &["--no-daemon", "-c", "tui.question_esc_back=false"],
         }),
-        // `codex resume <SESSION_ID> [PROMPT]` submits the prompt as a user turn once the
-        // resumed session has attached and replayed its history.
         resume_prompt: super::PromptStyle::PositionalAfterDoubleDash,
         fork: Some(super::SessionCommand {
             before_id: &["codex", "fork"],
@@ -309,9 +248,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             yolo: &["--dangerously-bypass-approvals-and-sandbox"],
             plan: &[],
             default: Some(crate::agents::PermissionMode::Auto),
-            // Every spelling of the approval flags in rust-v0.163.0
-            // `codex-rs/tui/src/cli.rs` and `codex-rs/utils/cli/src/shared_options.rs`,
-            // clap aliases included.
             flags: &[
                 "--ask-for-approval",
                 "-a",
@@ -325,10 +261,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         max_turn_flag: None,
         presets: super::PresetMatchers {
-            // On is Code Mode Only: shell and apply_patch nest under `exec`, which
-            // stays top-level with `wait` and `request_user_input`. Off sets both
-            // features, so it wins over either saved in `config.toml`. A model whose
-            // catalog entry carries a `tool_mode` ignores both.
             code_mode: super::CodeModeSwitch::Args {
                 on: &["-c", "features.code_mode_only=true"],
                 off: &[
@@ -351,9 +283,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
                 flags: &["-c", "--config"],
                 key: "model_instructions_file",
             }),
-            // Core keeps the tier only with feature `fast_mode` on, and a user
-            // config may switch the feature off. Off selects the standard tier over a
-            // `service_tier` that `/fast` saved in `config.toml`.
             fast: super::FastSwitch::Args {
                 on: &["-c", "service_tier=fast", "-c", "features.fast_mode=true"],
                 off: &["-c", "service_tier=default"],
@@ -386,15 +315,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
     },
 };
 
-/// Installed events and classification policy — the single source of truth for
-/// which Codex events RimZ wires and with which matcher, mirroring the Claude
-/// adapter's catalog. `SessionStart` filters to its
-/// lifecycle subtypes; the per-call hooks match everything (`.*`); the
-/// turn-boundary events (`UserPromptSubmit`, `Stop`, `Interrupt`) carry no matcher.
-/// `UserPromptSubmit` is state signal — it moves the root agent to running and
-/// carries the task. The broad `PreToolUse`/`PostToolUse` hooks fire on every
-/// tool call; they keep the sidebar's enrichment current, with their payload
-/// content gated by `[privacy] payload_mode`.
 const CODEX_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle(
         "SessionStart",
@@ -452,20 +372,11 @@ const CODEX_HOOKS: &[HookEventSpec] = &[
     .with_matcher(".*"),
 ];
 
-/// Legacy config block written by older RimZ builds. Codex ignores this block;
-/// uninstall still removes it so users can clean up stale config.
 const RIMZ_BLOCK: &str = "rimz";
 const HOOKS_TABLE: &str = "hooks";
 
-/// The exact command every rimz-managed Codex hook runs. Identical across all
-/// events — the helper reads the event from the stdin payload's
-/// `hook_event_name`, so no `--event` flag is needed.
 const RIMZ_HOOK_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex";
 
-/// Stable substring identifying a rimz-owned hook command across every form an
-/// older build may have written (with `--event`, without `exec`). Used to
-/// reclaim legacy entries on install and uninstall, so duplicates never
-/// accumulate.
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source codex";
 
 #[derive(Clone, Debug, Default)]
@@ -596,8 +507,6 @@ fn host_skill_key(
     struct Metadata {
         name: Option<String>,
     }
-    // Frontmatter Codex cannot read leaves the skill unloadable there, so the
-    // directory name is a harmless key rather than a reason to refuse.
     let name = crate::config::definitions::frontmatter::split(&path, &text)
         .ok()
         .and_then(|(yaml, _)| serde_saphyr::from_str::<Option<Metadata>>(yaml).ok())
@@ -920,9 +829,6 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             if (root_identity_event || compact_continuation)
                 && let Some(agent_id) = observation.agent_id.as_ref()
             {
-                // Only an ephemeral fork starts with a null payload path; a
-                // persistent fork's path may still be flushing, so it also
-                // needs the payload null before it is quarantined for good.
                 let is_side =
                     observation.transcript_path.is_none() && hook.is_side_conversation_start();
                 let lineage = (!is_side || compact_continuation)
@@ -1000,9 +906,6 @@ impl crate::agents::capabilities::InstallationCapability for CodexAdapter {
 
 const SQLITE_HOME_ENV: &str = "CODEX_SQLITE_HOME";
 
-/// Give a Codex child the account it runs for: its home, its shared database
-/// home when configured, and `HOME` when supplied in `login_env`, scrubbing any
-/// inherited `CODEX_HOME` or `CODEX_SQLITE_HOME` first.
 fn forward_login_env(command: &mut std::process::Command, login_env: &BTreeMap<String, String>) {
     command
         .env_remove("CODEX_HOME")
@@ -1014,8 +917,6 @@ fn forward_login_env(command: &mut std::process::Command, login_env: &BTreeMap<S
 
 const MIN_MANAGED_LAUNCH: super::version::CliVersion = super::version::CliVersion::new(0, 163, 0);
 
-/// The account's `config.toml` and the profile file `--profile` selects, each
-/// read as a table; a missing file reads as empty.
 struct AccountConfig {
     path: Option<PathBuf>,
     base: Result<toml::Table>,
@@ -1038,8 +939,6 @@ impl AccountConfig {
     }
 }
 
-/// The profile a Codex argv selects, the last one winning: `--profile NAME`,
-/// `--profile=NAME`, `-p NAME`, or the attached `-pNAME`.
 fn selected_profile(extra_args: &[String]) -> Option<&str> {
     let mut selected = None;
     let mut args = extra_args.iter();
@@ -1057,8 +956,6 @@ fn selected_profile(extra_args: &[String]) -> Option<&str> {
     selected
 }
 
-/// The servers the account's config and the selected profile file define
-/// under `mcp_servers`.
 fn configured_servers(
     extra_args: &[String],
     login_env: &BTreeMap<String, String>,
@@ -1073,8 +970,6 @@ fn configured_servers(
     Ok(names)
 }
 
-/// `{ <name> = { enabled = false }, ... }` for each configured server that
-/// `mcps` does not name.
 fn unlisted_servers(
     mcps: &[crate::config::McpName],
     configured: &BTreeSet<String>,
@@ -1093,10 +988,6 @@ fn unlisted_servers(
     disabled
 }
 
-/// The override that switches RimZ's server off, when the one the arguments
-/// pass last on its `enabled` is false, given as `-c <kv>`, `--config <kv>`,
-/// or `--config=<kv>`. Codex applies overrides in argv order, and a table
-/// value replaces what earlier overrides set under its key.
 fn rimz_switched_off(args: &[String]) -> Option<(&str, &str)> {
     let server = format!("mcp_servers.{}", crate::mcp::catalog::SERVER_NAME);
     let mut switch = None;
@@ -1132,8 +1023,6 @@ fn rimz_switched_off(args: &[String]) -> Option<(&str, &str)> {
     switch
 }
 
-/// Codex's `omit_tools_from` for a load mode: always keeps a server's tools
-/// out of deferral, deferred restores Codex's default.
 fn omit_tools_from(mode: crate::mcp::catalog::LoadMode) -> toml_edit::Array {
     match mode {
         crate::mcp::catalog::LoadMode::Always => ["deferred"].into_iter().collect(),
@@ -1228,8 +1117,6 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         &["CODEX_HOME"]
     }
 
-    /// Codex's shared config, credentials, and control-socket home: a
-    /// non-empty `CODEX_HOME`, else `$HOME/.codex`.
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         if let Some(raw) = env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(raw));
@@ -1349,9 +1236,6 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
             match configured {
                 Ok(configured) => {
                     let disabled = unlisted_servers(listed, configured);
-                    // Before any dotted `mcp_servers.*` override: the table
-                    // form given after one drops the server that override
-                    // named.
                     if !disabled.is_empty() {
                         extra_args
                             .splice(0..0, ["-c".to_owned(), format!("mcp_servers={disabled}")]);
@@ -1404,9 +1288,6 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         }
         if let Some(server) = &launch.server {
             let mode = if server.grant { "approve" } else { "prompt" };
-            // Codex clears a server's environment down to `env_vars`, named
-            // before the login shell's startup files ran: the server takes the
-            // rest from its Codex parent.
             let args: toml_edit::Array = server
                 .args
                 .iter()
@@ -1582,8 +1463,6 @@ fn configure_room_permissions<'a>(
                 }
                 return;
             }
-            // Codex splits a `-c` key on `.` without unquoting, so only a
-            // bare TOML key addresses the user's profile; built-ins (`:`) are not bare.
             let bare_key = !profile.is_empty()
                 && profile
                     .chars()
@@ -1665,7 +1544,6 @@ impl crate::agents::capabilities::SessionCapability for CodexAdapter {
         Some(local_sessions::discover_panes(demand, login_env, now))
     }
 
-    /// `codex resume <id>` resolves the UUID to its rollout file and restores
     fn resumed_session_id_from_cmdline(&self, cmdline: &str) -> Option<crate::ids::AgentSessionId> {
         codex_resumed_session_id_from_cmdline(cmdline)
     }
@@ -1720,15 +1598,6 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
         ))
     }
 
-    /// Codex has no statusline, so app-server-owned metadata (rate-limit
-    /// windows, model display name, thread preview/name, version) refreshes
-    /// out-of-band on turn boundaries: `SessionStart` populates it early (rate
-    /// limits + model need no thread); `UserPromptSubmit`/`Stop` keep it
-    /// current. Per-tool events are excluded — an app-server spawn per tool call
-    /// is too frequent. Local transcript usage has its own stat-gated inline
-    /// refresh below, where the local session index also supplies the automatic
-    /// thread name.
-    /// Explicit card refresh also requests this helper; periodic passes read only local context.
     fn context_refresh_spawn(
         &self,
         trigger: RefreshTrigger<'_>,
@@ -1743,10 +1612,6 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
         Some(RefreshSpawn { args })
     }
 
-    /// Two sources in one pass: local context (rollout, title, model limits), and the
-    /// app-server's read-only enrichment (rate-limit windows, model display
-    /// name, thread name/preview, version) only when its own fields are stale.
-    /// The expensive app-server read is throttled by [`app_server_due`].
     fn refresh_session_context(
         &self,
         input: &SessionContextInput<'_>,
@@ -1918,9 +1783,6 @@ impl crate::agents::capabilities::SpendingCapability for CodexAdapter {
         find_session_transcript(session_id, login_env)
     }
 
-    /// Codex logs token counts, not dollars — each event is multiplied
-    /// through the price book. The resume cursor carries the cumulative-total
-    /// and tracked-model fold state, so a suffix parse subtracts exactly.
     fn parse_spend(
         &self,
         path: &Path,
@@ -2163,17 +2025,6 @@ fn build_codex_observation(
     observation
 }
 
-/// Read Codex's read-only realtime details from the app-server and project them
-/// onto an [`AgentContext`] for the session sidecar. Spawned out-of-band by
-/// `rimz agents refresh-context` (never inline in a hook). The app-server owns
-/// rate-limit windows, account plan, model display name, thread preview/name,
-/// and version.
-/// Transcript-derived tokens and cost are refreshed separately from the local
-/// rollout tail, so an unreachable app-server never suppresses them.
-///
-/// The reading comes with the identity of the credentials read before it. When
-/// `auth.json` moved during the read the reading is dropped whole, since the
-/// identity no longer says whose it is.
 fn refresh_app_server_enrichment(
     session_id: Option<&str>,
     model_hint: Option<&str>,

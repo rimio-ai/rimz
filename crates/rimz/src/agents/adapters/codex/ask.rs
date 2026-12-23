@@ -137,8 +137,6 @@ const PLAN_OFFER: DecisionOffer<PlanDecision> = DecisionOffer {
         ),
         caution: Some("switches from Plan mode to Default mode"),
     },
-    // Codex 0.144.3, verified 2026-07-13: the selector opens on
-    // "Yes, implement this plan" and Enter submits "Implement the plan."
     steps: &[StaticAnswerStep::Key(NamedKey::Enter)],
     pane_actions: "keep-planning, clear-context implementation, and refinement",
 };
@@ -172,7 +170,6 @@ pub(super) fn answer_detail(tool: &super::payloads::CodexPostToolUse) -> Option<
                 None => chosen.extend(non_empty_trimmed(answer)),
             }
         }
-        // A free-form question has no option, so its note is the answer.
         if chosen.is_empty() {
             chosen.extend(note.take());
         }
@@ -211,9 +208,8 @@ fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, Strin
         if answer.text().is_some() {
             return Err("free-text question answers require the Codex pane".to_owned());
         }
-        // QuestionAnswer guarantees a non-empty answer with at most one pick on
-        // a single-select question; multi-select and text were refused above.
         let [pick] = answer.picks() else {
+            // Multi-select and text exited above; single-select QuestionAnswer holds one pick.
             unreachable!("non-empty single-select answer without text has exactly one pick");
         };
         if matches!(
@@ -222,9 +218,6 @@ fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, Strin
         ) {
             return Err("custom free-text options require the Codex pane".to_owned());
         }
-        // Codex 0.144.3, verified 2026-07-13: each tab starts on option zero;
-        // Down selects by index and Enter commits, advances, and submits on the
-        // final question.
         steps.extend(std::iter::repeat_n(
             AnswerStep::Key(NamedKey::Down),
             pick.index(),
