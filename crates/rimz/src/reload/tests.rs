@@ -546,6 +546,42 @@ fn recorded_target_requires_the_recorded_digest() {
 }
 
 #[test]
+fn a_staged_wrapper_wakes_on_its_rooms_build_and_any_other_on_its_own() {
+    let home = tempfile::tempdir().unwrap();
+    let builds = crate::disk::paths::builds_dir_under(home.path());
+    let build = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("rimz");
+        std::fs::write(&path, dir.as_os_str().as_encoded_bytes()).unwrap();
+        path.canonicalize().unwrap()
+    };
+    let old = build(&builds.join("old"));
+    let new = build(&builds.join("new"));
+    let installed = build(&home.path().join("bin"));
+    let verified = || {
+        WorkspaceReexecTarget::Verified(StagedBuild {
+            path: new.clone(),
+            build: "new".to_owned(),
+        })
+    };
+    let wakes_on = |exe: &Path, recorded: &dyn Fn() -> WorkspaceReexecTarget| {
+        resolve_wake_target(exe.to_path_buf(), &builds, recorded)
+    };
+    assert_eq!(wakes_on(&old, &verified), Some(new.clone()));
+    assert_eq!(wakes_on(&installed, &verified), Some(installed.clone()));
+    for unusable in [
+        WorkspaceReexecTarget::Absent,
+        WorkspaceReexecTarget::Invalid,
+    ] {
+        assert_eq!(wakes_on(&old, &|| unusable.clone()), Some(old.clone()));
+    }
+    std::fs::remove_file(&old).unwrap();
+    let mut swept = old.into_os_string();
+    swept.push(" (deleted)");
+    assert_eq!(wakes_on(Path::new(&swept), &verified), Some(new.clone()));
+}
+
+#[test]
 fn born_recently_holds_inside_the_grace_and_for_clock_fuzz() {
     let now = jiff::Timestamp::from_second(1_000_000).unwrap();
     let grace = crate::sidebar::FRESH_PANE_GRACE;

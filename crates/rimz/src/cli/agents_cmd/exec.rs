@@ -3435,7 +3435,7 @@ fn exec_woken_agent(
         session,
         automatic,
     });
-    let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
+    let binary = rimz::reload::wake_reexec_target(&request.workspace_id);
     let argv = rimz::harness::launch::exec_argv(&binary, runtime, &exec_request)
         .context("encoding resumed exec request")?;
     control_sock.defuse_unlink();
