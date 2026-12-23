@@ -166,7 +166,7 @@ pub(crate) fn refresh_spending_cache(
 
 fn file_day_usage(cache: &SpendingDiskCache, file: &SpendingFile) -> BTreeMap<u64, (u64, f64)> {
     let mut totals = BTreeMap::<_, (u64, f64)>::new();
-    let Some(cached) = cache.files.get(file.path.to_string_lossy().as_ref()) else {
+    let Some(cached) = cache.file(&file.path) else {
         return totals;
     };
     for entry in &cached.entries {
@@ -476,8 +476,7 @@ pub fn recorded_unknown_models(
 ) -> BTreeSet<String> {
     let mut unknowns = BTreeSet::new();
     for SpendingFile { path: file, .. } in files {
-        let key = file.to_string_lossy();
-        if let Some(entry) = cache.files.get(key.as_ref()) {
+        if let Some(entry) = cache.file(file) {
             unknowns.extend(
                 entry
                     .unknown_models
