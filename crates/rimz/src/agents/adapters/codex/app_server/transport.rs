@@ -1,9 +1,3 @@
-//! JSON-RPC transport for the Codex app-server.
-//!
-//! This module owns binary/home resolution, process/socket framing, WebSocket
-//! daemon transport, request round trips, notifications, and the shared frame
-//! helpers used by the broker and read-only app-server client.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -21,11 +15,6 @@ use tungstenite::{Message, WebSocket};
 use crate::agents::adapters::codex::{CodexAdapter, oauth_usage};
 use crate::agents::capabilities::LaunchCapability;
 
-/// Names the `codex` binary for every codex process RimZ starts on its own
-/// behalf: the app-server (broker and cold spawn) and `login status`. Set and
-/// non-empty, codex counts as installed only when the value names an executable
-/// file, so tests point it at a stub or at a missing path. Unset or empty, the
-/// binary is the first `codex` on `PATH`. Agent launch does not read it.
 const CODEX_BIN_ENV: &str = "RIMZ_CODEX_BIN";
 pub(in crate::agents::adapters::codex) const MAX_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -53,13 +42,8 @@ pub(in crate::agents::adapters::codex) enum AppServerErr {
     },
 }
 
-/// Top-level member a broker adds on every child-produced response frame
-/// (result or error), naming the child that produced it.
 const SERVED_BY_MEMBER: &str = "rimzServedBy";
 
-/// The identity of a Codex app-server child: the canonical provider home it
-/// reads and the mtime of that home's `auth.json`. The home selects the account;
-/// the stamp catches credentials rewritten under the same home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::agents::adapters::codex) struct ServedBy {
     codex_home: PathBuf,
@@ -67,7 +51,6 @@ pub(in crate::agents::adapters::codex) struct ServedBy {
 }
 
 impl ServedBy {
-    /// `None` when the login has no home or the home cannot be canonicalized.
     pub(in crate::agents::adapters::codex) fn of(
         login_env: &BTreeMap<String, String>,
         auth_stamp: Option<u64>,
@@ -78,15 +61,12 @@ impl ServedBy {
         })
     }
 
-    /// The identity a client expects of a child serving `login_env`.
     pub(in crate::agents::adapters::codex) fn expected(
         login_env: &BTreeMap<String, String>,
     ) -> Option<Self> {
         Self::of(login_env, oauth_usage::credentials_stamp(login_env))
     }
 
-    /// The member's identity on a response frame. A missing or malformed member
-    /// is `None`; `authStamp` must be present, and `null` equals only `null`.
     fn from_frame(frame: &Value) -> Option<Self> {
         let member = frame.get(SERVED_BY_MEMBER)?;
         let auth_stamp = match member.get("authStamp")? {
@@ -105,9 +85,6 @@ impl ServedBy {
     }
 }
 
-/// One JSON-RPC round-trip surface. The production impl spawns `codex
-/// app-server`; tests feed canned responses so the mapping is exercised without
-/// a process.
 pub(in crate::agents::adapters::codex) trait JsonRpcTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AppServerErr>;
     fn notify_frame(&mut self, frame: &Value) -> Result<(), AppServerErr>;
@@ -129,10 +106,6 @@ pub(in crate::agents::adapters::codex) fn initialize(
     Ok(result)
 }
 
-/// Resolve the `codex` binary: explicit override, then `PATH`, then the bare
-/// name (which `Command` resolves against `PATH` at spawn). Shared with the
-/// broker ([`crate::agents::adapters::codex::broker`]) and the `login status`
-/// probe so all three resolve the same binary.
 pub(in crate::agents::adapters::codex) fn codex_bin() -> PathBuf {
     #[cfg(test)]
     if crate::proc::replay::is_active() {
@@ -148,8 +121,6 @@ fn codex_bin_from(configured: Option<OsString>) -> PathBuf {
     }
 }
 
-/// The binary `codex_bin` resolves, when it names an executable file. `None`
-/// is "codex is not installed": the room opens no broker pane.
 pub(in crate::agents) fn installed_codex_bin() -> Option<PathBuf> {
     installed_codex_bin_from(crate::utils::env::var_os(CODEX_BIN_ENV))
 }
@@ -161,11 +132,7 @@ fn installed_codex_bin_from(configured: Option<OsString>) -> Option<PathBuf> {
     crate::utils::env::which(named).ok()
 }
 
-/// Drain bounded newline frames, forwarding only responses so notifications
-/// cannot accumulate between requests.
 fn spawn_frame_reader<R: BufRead + Send + 'static>(reader: R) -> Receiver<Value> {
-    // Sequential requests normally leave at most one response pending; bound
-    // late responses from timed-out requests as well.
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
     std::thread::spawn(move || {
         let mut reader = reader;
@@ -193,7 +160,6 @@ fn spawn_frame_reader<R: BufRead + Send + 'static>(reader: R) -> Receiver<Value>
     rx
 }
 
-/// Write one newline-framed JSON-RPC frame and flush.
 pub(in crate::agents::adapters::codex) fn write_frame(
     writer: &mut dyn Write,
     frame: &Value,
@@ -212,9 +178,6 @@ fn remaining_budget(deadline: Instant) -> Result<Duration, AppServerErr> {
         .ok_or(AppServerErr::Timeout)
 }
 
-/// Wait for the response frame matching `id`, skipping late responses until
-/// `deadline`. With an `expected` identity, every response frame — success or
-/// error — must name it, else the read fails as [`AppServerErr::Unconfirmed`].
 fn recv_response(
     rx: &Receiver<Value>,
     deadline: Instant,
@@ -323,22 +286,12 @@ impl Write for FramedWriter {
     }
 }
 
-/// Newline-framed JSON-RPC over one byte stream, with a reader thread draining
-/// frames so each request can wait with its remaining deadline. Backs two
-/// sources: a spawned `codex` child (cold-spawn) and a [`UnixStream`] to the
-/// per-session broker ([`crate::agents::adapters::codex::broker`]). Only the
-/// child case owns a process to reap.
 pub(in crate::agents::adapters::codex) struct FramedTransport {
     writer: FramedWriter,
     rx: Receiver<Value>,
     next_id: i64,
     deadline: Instant,
-    /// The identity every response frame (result or error) must name; set for a
-    /// broker connection only.
     expected: Option<ServedBy>,
-    /// `Some` when we spawned a `codex` child — killed and reaped on drop. `None`
-    /// for a unix-socket connection (`Drop` calls `shutdown(Both)` so the broker
-    /// worker and cloned reader thread see immediate EOF).
     child: Option<Child>,
 }
 
@@ -349,9 +302,6 @@ fn app_server_command(bin: &Path, login_env: &BTreeMap<String, String>) -> Comma
     command
 }
 
-/// Open the socket within `total`. A full listen backlog blocks a plain
-/// `UnixStream::connect` past any budget, and Linux bounds that wait by the send
-/// timeout set before connecting.
 #[cfg(target_os = "linux")]
 fn connect_stream(path: &Path, total: Duration) -> Result<UnixStream, AppServerErr> {
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
@@ -388,8 +338,6 @@ fn connect_stream(path: &Path, total: Duration) -> Result<UnixStream, AppServerE
 }
 
 impl FramedTransport {
-    /// Spawn `bin app-server`, giving the handshake +
-    /// reads `total` wall-clock.
     pub(in crate::agents::adapters::codex) fn spawn(
         bin: &Path,
         total: Duration,
@@ -398,12 +346,7 @@ impl FramedTransport {
         let deadline = Instant::now() + total;
         crate::proc::testkit::count_spawn();
         let mut child = app_server_command(bin, login_env)
-            // Mark this as a RimZ-internal enrichment server so the lifecycle
-            // hooks it fires on startup no-op instead of spawning another
-            // `refresh-context` (which would cold-spawn another app-server …).
             .env(crate::agents::adapters::codex::ENV_INTERNAL_APP_SERVER, "1")
-            // stdin/stdout are the JSON-RPC channel; stderr is diagnostics we
-            // never want — null it (the fresh-stdio invariant for helpers).
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -433,8 +376,6 @@ impl FramedTransport {
     }
 
     pub(in crate::agents::adapters::codex) fn stop_child(&mut self) {
-        // Kill+reap a spawned child so no wedged server lingers. A unix-socket
-        // connection has no child; `Drop` shuts the socket down in both directions.
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -450,10 +391,6 @@ impl FramedTransport {
         }
     }
 
-    /// Connect to the per-session broker socket at `path`, giving the handshake +
-    /// reads `total` wall-clock. The broker is warm, so this is the fast path.
-    /// Every response frame must name `expected`, else the request fails as
-    /// [`AppServerErr::Unconfirmed`].
     pub(super) fn connect(
         path: &Path,
         total: Duration,
@@ -490,8 +427,6 @@ impl JsonRpcTransport for FramedTransport {
     }
 }
 
-/// WebSocket-framed JSON-RPC over the per-user Codex daemon's unix-domain
-/// control socket.
 pub(in crate::agents::adapters::codex) struct WsTransport {
     ws: WebSocket<UnixStream>,
     next_id: i64,
@@ -569,8 +504,6 @@ impl JsonRpcTransport for WsTransport {
 impl Drop for FramedTransport {
     fn drop(&mut self) {
         if let FramedWriter::Socket(stream) = &self.writer {
-            // Wake both the broker worker and the detached frame-reader thread
-            // with immediate EOF so a finished client never holds a worker slot.
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         self.stop_child();
@@ -790,9 +723,6 @@ mod tests {
         use std::io::Read;
 
         let (client, mut server) = UnixStream::pair().unwrap();
-        // The stalled server holds its end open until the client returns, so a
-        // timeout that fires late on a loaded machine still sees a silent peer
-        // rather than a hang-up.
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let handle = thread::spawn(move || {
             let mut buf = [0u8; 512];

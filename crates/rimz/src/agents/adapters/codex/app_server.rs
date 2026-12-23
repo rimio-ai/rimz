@@ -1,48 +1,3 @@
-//! Codex app-server JSON-RPC client — read-only realtime enrichment.
-//!
-//! Codex has no statusline, so its rich per-session context (the analogue of
-//! Claude's statusline `AgentContext`) is read from the official Codex
-//! app-server (`codex app-server`, JSON-RPC 2.0 over stdio). This client speaks
-//! only **read-only, non-interfering** methods — `initialize`/`initialized`,
-//! `account/rateLimits/read`, `model/list`, `thread/read`, `thread/list`, and
-//! `thread/loaded/list` — and never `thread/resume` or `turn/start` (which would
-//! rejoin/own the user's live Codex thread). It is the out-of-band producer
-//! behind `rimz agents refresh-context` and the daemon-mode liveness probe behind
-//! the sidebar cache refresher's TTL-gated ghost-session reap;
-//! disk_usage
-//! ([`crate::store::agent_context`]) and the snapshot fold-in are
-//! transport-agnostic, exactly as for Claude.
-//!
-//! Connection preference (warmest first): this session's broker
-//! ([`crate::agents::adapters::codex::broker`]) over its unix socket — a held, already
-//! handshaked `codex app-server` that amortizes the per-datapoint handshake;
-//! then the per-user daemon `codex remote-control start` brings up (managed by
-//! [`daemon`]), re-used over its WebSocket control socket; then a fresh
-//! cold-spawned `codex app-server`. The cold-spawn is
-//! always the final fallback, so enrichment never depends on either being up
-//! (headless / no-mux just cold-spawns). Set `RIMZ_CODEX_APP_SERVER_SOCK` to an
-//! empty value to drop the daemon from the order.
-//!
-//! A reading reaches a login's entry only from that login's Codex home. The
-//! broker reports the child that served each response and this client decides:
-//! every broker response frame (result or error) must name the canonical home
-//! and auth stamp of the login ([`ServedBy`]), or the whole attempt is discarded
-//! and the ladder goes on. An older broker never names its child, so it is
-//! skipped after `initialize`. The daemon socket is the login's own and the cold
-//! spawn runs under the login's env, so neither needs the check. Enrichment and
-//! the model catalog share the one ladder.
-//!
-//! Why no token gauge here: as of the pinned Codex app-server, token /
-//! context-window usage is exposed only on the live `thread/tokenUsage/updated`
-//! notification (requires a subscribing `thread/resume`), never on a read-only
-//! method. So the context gauge stays sourced from the rollout tail in
-//! [`crate::agents::adapters::codex`]; this client supplies what the app-server *does* expose
-//! read-only: rate-limit windows, paid/reset credits, model display name,
-//! thread preview/name, and version.
-//!
-//! Best-effort, never correctness: every failure maps to an omitted field or a
-//! `None` record — it never fails a hook or a turn.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -73,19 +28,10 @@ use wire::{
     thread_matches_session, thread_summary_from_raw,
 };
 
-/// Total wall-clock budget for one refresh (spawn + handshake + reads). The
-/// caller is a detached background helper with no user waiting, so this is
-/// generous enough for `model/list` to fetch its catalog, but bounded so a
-/// wedged app-server is killed rather than lingering.
 const APP_SERVER_DEADLINE: Duration = Duration::from_secs(6);
 
-/// Skip an app-server refresh when its owned fields were written recently, so
-/// two close turn boundaries (a quick `UserPromptSubmit` then `Stop`) do not
-/// each spawn an app-server. Transcript context is stat-gated separately and
-/// always gets a chance to merge.
 const REFRESH_THROTTLE_SECS: i64 = 20;
 
-/// Whether app-server-owned context fields need another refresh.
 pub(super) fn app_server_due(
     record: Option<&crate::agents::context::record::AgentContextRecord>,
 ) -> bool {
@@ -95,9 +41,6 @@ pub(super) fn app_server_due(
         .is_none_or(|observed_at| now - observed_at.as_second() >= REFRESH_THROTTLE_SECS)
 }
 
-/// Merge app-server-owned fields onto the record while preserving
-/// transcript-owned context. Pure over the record value: the caller owns the
-/// lock and the durable write.
 pub(super) fn merge_app_server_context(
     record: &mut crate::agents::context::record::AgentContextRecord,
     context: &AgentContext,
@@ -134,20 +77,13 @@ pub(super) fn merge_app_server_context(
     true
 }
 
-/// Default budget for warm unix-socket probes. A stale broker or daemon socket
-/// costs little before the cold-spawn fallback takes over; the sidebar's daemon
-/// ghost reap pays this only from the cache refresher, behind its own TTL.
 const DAEMON_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 
-/// Override for the daemon control socket. A path re-uses that daemon directly;
-/// an empty value forces the cold-spawn path (tests, opt-out).
 const CODEX_APP_SERVER_SOCK_ENV: &str = "RIMZ_CODEX_APP_SERVER_SOCK";
 const LOADED_THREADS_MAX_PAGES: usize = 16;
 
 pub(super) struct CodexAppServer<T: JsonRpcTransport> {
     transport: T,
-    /// The `userAgent` the server returned at `initialize`, e.g.
-    /// `"rimz/0.135.0 (Ubuntu ...)"` — its version token is the Codex version.
     user_agent: Option<String>,
 }
 
@@ -157,12 +93,6 @@ pub(super) struct AppServerObservation {
 }
 
 impl AppServerObservation {
-    /// Carry forward established `rate_limits` and `account` from `prior` when
-    /// `account/rateLimits/read` was not authoritatively read (e.g. a keyring
-    /// login meeting a draining child's `-32600`), so merging this observation
-    /// updates model, thread, and version fields without wiping prior windows
-    /// or plan. Leaves `account_usage` as `None` so [`Self::account_usage`]
-    /// still withholds stale realtime usage.
     pub(super) fn preserve_prior_rate_limits(
         &mut self,
         prior: Option<&crate::agents::context::record::AgentContextRecord>,
@@ -184,23 +114,13 @@ impl AppServerObservation {
     }
 }
 
-/// One way [`CodexAppServer::observe_login`] tries to reach an app-server, in
-/// preference order.
 #[derive(Debug)]
 enum ConnectAttempt {
-    /// Connect to the warm per-session broker over its unix socket — the fast
-    /// path, on the short probe budget.
     Broker(PathBuf),
-    /// Connect to the per-user daemon's WebSocket control socket.
     DaemonWs(PathBuf),
-    /// Spawn a `codex` invocation for the throwaway cold-spawn fallback.
     Spawn,
 }
 
-/// Run `read` against the first attempt that opens, handshakes, and reads
-/// whole. An attempt that fails at any step, including a broker response that
-/// does not confirm the login, is discarded with everything it returned. A
-/// `budget` of `None` stops the ladder.
 fn read_from_attempts<T: JsonRpcTransport, R>(
     attempts: Vec<ConnectAttempt>,
     mut budget: impl FnMut(&ConnectAttempt) -> Option<Duration>,
@@ -251,9 +171,6 @@ fn catalog_from_attempts<T: JsonRpcTransport>(
     )
 }
 
-/// `CodexAppServer::observe` on the first attempt that serves the login. Each
-/// attempt has its own budget: the short probe for a warm socket, the cold-spawn
-/// budget for a spawn.
 fn observe_from_attempts<T: JsonRpcTransport>(
     attempts: Vec<ConnectAttempt>,
     open: impl FnMut(&ConnectAttempt, Duration) -> Result<T, AppServerErr>,
@@ -291,8 +208,6 @@ pub(super) enum Transport {
 }
 
 impl Transport {
-    /// `expected` is the identity a broker must confirm; without one (the login's
-    /// home cannot be resolved) no broker attempt can be confirmed.
     fn open(
         attempt: &ConnectAttempt,
         bin: &Path,
@@ -332,11 +247,6 @@ impl JsonRpcTransport for Transport {
 }
 
 impl CodexAppServer<Transport> {
-    /// Observe the login through the warmest app-server that serves it: the
-    /// per-session broker socket first (only when it confirms the login), then
-    /// the per-user daemon control socket, then a fresh cold-spawned
-    /// `app-server`. `None` when none do (codex missing, not runnable, protocol
-    /// mismatch) — best-effort.
     pub(super) fn observe_login(
         broker_socket: Option<&Path>,
         login_env: &BTreeMap<String, String>,
@@ -395,8 +305,6 @@ fn loaded_daemon_threads_at(socket: &Path, timeout: Duration) -> Option<Vec<Stri
     client.loaded_threads().ok()
 }
 
-/// The attempts [`CodexAppServer::observe_login`] tries, in preference order, after
-/// resolving which sockets actually exist on disk.
 fn connect_attempts(
     broker_socket: Option<&Path>,
     login_env: &BTreeMap<String, String>,
@@ -409,11 +317,6 @@ fn connect_attempts(
     )
 }
 
-/// Pure core of [`connect_attempts`]: given a reachable per-session `broker`
-/// socket and/or per-user `daemon` socket (each present only when it exists on
-/// disk), order the attempts — broker (warm) first, then the daemon WebSocket,
-/// always followed by a cold-spawned `app-server` fallback so enrichment never
-/// depends on either being up.
 fn attempts_for(broker: Option<&Path>, daemon: Option<&Path>) -> Vec<ConnectAttempt> {
     let mut attempts = Vec::new();
     if let Some(broker) = broker {
@@ -426,9 +329,6 @@ fn attempts_for(broker: Option<&Path>, daemon: Option<&Path>) -> Vec<ConnectAtte
     attempts
 }
 
-/// The daemon control socket to prefer: an explicit `RIMZ_CODEX_APP_SERVER_SOCK`
-/// path, or the default `$CODEX_HOME/app-server-control/app-server-control.sock`
-/// (`~/.codex/...`). An empty override means "no daemon" — cold-spawn only.
 fn daemon_socket(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     match login_env.get(CODEX_APP_SERVER_SOCK_ENV) {
         Some(value) if value.is_empty() => None,
@@ -452,10 +352,6 @@ fn loaded_threads_timeout(login_env: &BTreeMap<String, String>) -> Duration {
     DAEMON_PROBE_DEADLINE
 }
 
-/// Tolerate server-side JSON-RPC and protocol/schema-drift errors on optional
-/// reads (model catalog lookup, thread summary) by yielding the type's default;
-/// transport, timeout, closed-stream, and unconfirmed-broker failures propagate
-/// so the connection ladder retries.
 fn best_effort<R: Default>(read: Result<R, AppServerErr>) -> Result<R, AppServerErr> {
     match read {
         Err(AppServerErr::JsonRpc { .. } | AppServerErr::Protocol(_)) => Ok(R::default()),
@@ -471,8 +367,6 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         }
     }
 
-    /// `initialize` then the `initialized` acknowledgement. Every other method
-    /// is rejected by the server until this completes.
     fn handshake(&mut self) -> Result<(), AppServerErr> {
         let result = transport::initialize(&mut self.transport, Some(json!({})))?;
         self.user_agent = result
@@ -498,9 +392,6 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         Ok(usage)
     }
 
-    /// Match the session's model `hint` (a raw model id from the lifecycle
-    /// observation) against the catalog, returning its display name. `None`
-    /// when there is no hint or no match — never a guess.
     fn matched_model(&mut self, hint: &str) -> Result<Option<MatchedModel>, AppServerErr> {
         let result = self
             .transport
@@ -556,10 +447,6 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         }
     }
 
-    /// Read the thread's short metadata without resuming or subscribing to it.
-    /// `thread/read` is direct by id; `thread/list` is the documented history UI
-    /// surface that reliably carries `preview`, so it fills any missing field.
-    /// Both reads are best-effort and read-only.
     fn thread_summary(&mut self, session_id: &str) -> Result<Option<ThreadSummary>, AppServerErr> {
         if session_id.is_empty() {
             return Ok(None);
@@ -621,15 +508,6 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             .and_then(thread_summary_from_raw))
     }
 
-    /// Read every read-only field the app-server exposes and project it onto an
-    /// [`AgentContext`]. Transport, timeout, closed-stream, and unconfirmed-broker
-    /// failures abort the attempt so the ladder retries. `account/rateLimits/read`
-    /// is also strict on protocol errors and aborts on JSON-RPC errors when
-    /// `expect_rate_limits` (active OAuth `auth.json`) is true; otherwise a
-    /// JSON-RPC error leaves `account_usage` as `None` so the caller preserves
-    /// prior windows/plan and still gets model, thread, and version. Optional
-    /// model and thread reads tolerate both JSON-RPC and protocol errors via
-    /// [`best_effort`]. Assumes [`Self::handshake`] already ran.
     fn observe(
         &mut self,
         session_id: Option<&str>,
@@ -687,13 +565,6 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         })
     }
 
-    /// The thread ids the connected app-server currently holds in memory
-    /// (`thread/loaded/list`). Read-only and non-interfering — it lists ids, never
-    /// resumes or owns a thread. This is the daemon-mode liveness signal: a daemon-
-    /// backed Codex session absent from this set is reapable even while the shared
-    /// daemon pid lives. A response with any unreadable entry or malformed cursor
-    /// is an error, not an empty or partial set, so a wire-shape drift degrades to
-    /// keep-all rather than mass-reap. Assumes [`Self::handshake`] already ran.
     fn loaded_threads(&mut self) -> Result<Vec<String>, AppServerErr> {
         let mut loaded = Vec::new();
         let mut cursor = None;

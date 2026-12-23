@@ -1,11 +1,3 @@
-//! Codex dedicated and legacy managed daemon lifecycle and stale recovery.
-//!
-//! Provider commands run from durable `CODEX_HOME`. Recovery signals only the
-//! updater whose PID records, process start times, ownership, executable, argv,
-//! and sole zombie child prove the known upstream stale-daemon shape.
-//! Each namespace keeps its app/updater records paired. Pending thread restore
-//! handoffs block history moves even when neither daemon is running.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
@@ -53,11 +45,7 @@ impl Namespace {
     }
 }
 
-/// Official managed installer surfaced by readiness guidance.
 const INSTALL_COMMAND: &str = "curl -fsSL https://chatgpt.com/codex/install.sh | sh";
-/// Provider lifecycle command that refreshes both the app-server and updater.
-/// Shell expansion preserves non-UTF-8 environment bytes and mirrors
-/// [`CodexAdapter::config_home`]'s empty-value fallback without trusting `codex` on PATH.
 fn recycle_command(binary_relative: &Path) -> String {
     format!(
         "cd ~; \"${{CODEX_HOME:-$HOME/.codex}}/{}\" app-server daemon bootstrap --remote-control",
@@ -65,9 +53,6 @@ fn recycle_command(binary_relative: &Path) -> String {
     )
 }
 
-/// A live managed updater still executes a different release from
-/// the current managed binary. Codex's update loop can restart the shared
-/// app-server while this skew persists, disconnecting every attached client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UpdaterSkew {
     updater_pid: u32,
@@ -145,22 +130,11 @@ pub(in super::super) fn readiness(
     }
 }
 
-/// Report a fully identified live updater whose executable differs from the
-/// managed release while the daemon control socket is present.
-///
-/// This is diagnostic only. A healthy but skewed daemon keeps serving until
-/// its next successful update pass or a user-scheduled provider bootstrap;
-/// RimZ does not choose the disruptive timing this warning exists to explain.
 pub(in super::super) fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<String> {
     let home = CodexAdapter.config_home(login_env)?;
     updater_skew_under(&home).map(|skew| skew.to_string())
 }
 
-/// The threads the app-server Codex recorded under this login's home holds
-/// loaded: the sessions whose history it appends by path. Read-only. An absent
-/// record or one whose process is confirmed dead is clear unless a pending
-/// restore handoff is present; an unreadable or malformed PID record fails
-/// closed as unknown without opening a socket.
 pub(in super::super) fn writes_history(login_env: &BTreeMap<String, String>) -> DaemonSessions {
     CodexAdapter
         .config_home(login_env)
@@ -169,8 +143,6 @@ pub(in super::super) fn writes_history(login_env: &BTreeMap<String, String>) -> 
         })
 }
 
-/// Asks the control socket under `home` alone: the socket override of the
-/// login env could name another account's daemon.
 fn sessions_under(home: &Path, timeout: Duration) -> DaemonSessions {
     if home.join("app-server-daemon/loaded-threads.json").exists() {
         return DaemonSessions::Unknown;
@@ -223,7 +195,6 @@ fn app_server_runs_under(home: &Path) -> bool {
     app_server_state(home) == AppServerState::Running
 }
 
-/// The daemon's control socket under a Codex home.
 pub(super) fn control_socket(home: &Path) -> PathBuf {
     home.join("app-server-control")
         .join("app-server-control.sock")
@@ -309,7 +280,6 @@ fn release_path(executable: &Path) -> &Path {
         .unwrap_or(executable)
 }
 
-/// Ensure the enabled per-user daemon once the managed binary resolves.
 pub(in super::super) fn ensure(enabled: bool, login_env: &BTreeMap<String, String>) {
     if !enabled {
         return;
@@ -328,9 +298,6 @@ pub(in super::super) fn ensure(enabled: bool, login_env: &BTreeMap<String, Strin
     spawn(&bin, &home, login_env);
 }
 
-/// Apply one synchronous start/stop transition, retrying once after a fully
-/// verified stale-updater recovery or, for start, after a provider teardown
-/// settle delay.
 pub(in super::super) fn reconcile(
     enabled: bool,
     login_env: &BTreeMap<String, String>,
@@ -493,7 +460,6 @@ fn managed_bin_under(home: &Path) -> Option<PathBuf> {
         .map(|relative| home.join(relative))
 }
 
-/// PID, required `ps -o lstart` text, and optional native identity recorded by Codex.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PidRecord {

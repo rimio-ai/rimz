@@ -360,9 +360,6 @@ fn admission_cap_drops_overflow_and_recovers() {
                 "overflow client past BROKER_WORKERS + BROKER_QUEUE_CAP must be dropped"
             );
         }
-        // Drain the FIFO accept queue through its tail socket before
-        // opening `fresh`, so `serve_listener` cannot see closed queued
-        // sockets still filling all `BROKER_QUEUE_CAP` slots.
         let mut tail = queued.pop().unwrap();
         queued.clear();
         overflow.clear();
