@@ -2,19 +2,22 @@
 //! walk feeding the enrichment spine's global `value_tally`, per-workspace
 //! `workspace_value_tally`, and per-provider dashboard folds.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::RuntimePaths;
-use crate::agents::spending::{
-    HeadlineSpec, ProviderSpendingCache, SESSION_GAP_SECS, SpendProgress, SpendScope,
-    SpendingCaches, WorkspaceSpendingCache, read_provider_spending_cache,
-};
-
+use crate::agents::pricing;
+use crate::disk::single_flight::{Coalesced, coalesce};
 use crate::utils::time::unix_now_ms;
 
-use super::{FleetWalk, SPENDING_STALE_GRACE, SpendingFile};
+use super::service::SpendingServiceRequest;
+use super::{
+    FleetWalk, HeadlineSpec, ProviderSpendingCache, SESSION_GAP_SECS, SPENDING_STALE_GRACE,
+    SilentWalk, SpendProgress, SpendScope, SpendTally, Spending, SpendingCaches, SpendingDiskCache,
+    SpendingFile, SpendingWalkResult, SpendingWalker, WalkObserver, WalkRequest,
+    WorkspaceSpendingCache, read_provider_spending_cache,
+};
 
 const SPENDING_WAIT_STEP: Duration = Duration::from_millis(20);
 const SPENDING_WAIT_STEPS: u32 = 15;
@@ -38,28 +41,20 @@ pub fn rebuild_spending_history(
         error => super::RebuildErr::ProducerLock(error),
     })?;
     drop(super::rebuild::maintenance(&runtime.spending_history)?);
-    let mut walker = super::SpendingWalker::new();
+    let mut walker = SpendingWalker::new();
     let now_secs = super::unix_secs_now();
     let files = walker.discover_spending_files(now_secs);
     if !walker.spending_discovery_is_authoritative() {
         return Err(super::RebuildErr::DiscoveryIncomplete);
     }
     let mut rebuild = super::rebuild::RebuildRun::new(scope);
-    let context = SpendingRequestContext {
-        project_root: None,
-        worktree_roots: &[],
-        worktree_home: None,
-        origin_overrides: HashMap::new(),
-        headline,
-        allow_local_fallback: false,
-    };
+    let request = SpendingServiceRequest::global(headline.clone());
     walk_fleet_spending_files(
         &mut walker,
-        runtime,
-        &context,
+        &RequestContext::new(runtime, &request),
         FleetWalk::Rebuild(&mut rebuild),
         progress,
-        std::sync::Arc::from(files),
+        Arc::from(files),
         now_secs,
     );
     rebuild.report
@@ -90,13 +85,13 @@ pub fn rebuild_spending_history(
 /// counts on the same footing, and the dashboard panel and fleet store read
 /// one provider's spend the same way regardless of which project it ran in.
 pub(super) fn serve_request(
-    walker: &mut crate::agents::spending::SpendingWalker,
+    walker: &mut SpendingWalker,
     runtime: &RuntimePaths,
-    request: &crate::agents::spending::service::SpendingServiceRequest,
+    request: &SpendingServiceRequest,
     progress: &mut dyn FnMut(SpendProgress),
 ) -> SpendingCaches {
-    let context = request_context(request, false);
-    compute_fleet_spending(walker, runtime, &context, progress)
+    let context = RequestContext::new(runtime, request);
+    compute_fleet_spending(walker, &context, false, progress)
 }
 
 /// The one-shot answer with no owner: the current-version provider
@@ -105,21 +100,14 @@ pub(super) fn serve_request(
 /// `None` means nothing usable was ever published and the caller must walk.
 pub(super) fn current_publication(
     runtime: &RuntimePaths,
-    request: &crate::agents::spending::service::SpendingServiceRequest,
+    request: &SpendingServiceRequest,
 ) -> Option<SpendingCaches> {
     let provider = super::cached_provider_spending(&runtime.shared_provider_spending_path());
     if !provider.is_current_version() {
         return None;
     }
-    let scope = SpendScope::for_workspace(
-        request.project_root.as_deref(),
-        &request.worktree_roots,
-        request.worktree_home.as_deref(),
-    );
-    let scope_hash = (!scope.is_empty()).then(|| scope.hash());
-    let workspace = scope_hash
-        .as_deref()
-        .and_then(|hash| exact_workspace_cache(runtime, hash))
+    let workspace = RequestContext::new(runtime, request)
+        .published_workspace()
         .or_else(|| sole_published_workspace_cache(runtime))
         .unwrap_or_default();
     Some(SpendingCaches {
@@ -130,10 +118,9 @@ pub(super) fn current_publication(
 
 pub(super) fn serve_direct(
     runtime: &RuntimePaths,
-    request: &crate::agents::spending::service::SpendingServiceRequest,
+    request: &SpendingServiceRequest,
 ) -> SpendingCaches {
-    let context = request_context(request, true);
-    serve_one_shot(runtime, &context, &mut |_| {})
+    serve_one_shot(runtime, request, &mut |_| {})
 }
 
 /// The sole current-version sidecar after a scope miss; twin of
@@ -158,24 +145,17 @@ pub fn refresh_global_spending_direct(
     headline: &HeadlineSpec,
     progress: &mut dyn FnMut(SpendProgress),
 ) -> ProviderSpendingCache {
-    let context = SpendingRequestContext {
-        project_root: None,
-        worktree_roots: &[],
-        worktree_home: None,
-        origin_overrides: HashMap::new(),
-        headline,
-        allow_local_fallback: true,
-    };
-    std::sync::Arc::unwrap_or_clone(serve_one_shot(runtime, &context, progress).provider)
+    let request = SpendingServiceRequest::global(headline.clone());
+    Arc::unwrap_or_clone(serve_one_shot(runtime, &request, progress).provider)
 }
 
 fn serve_one_shot(
     runtime: &RuntimePaths,
-    context: &SpendingRequestContext<'_>,
+    request: &SpendingServiceRequest,
     progress: &mut dyn FnMut(SpendProgress),
 ) -> SpendingCaches {
-    let mut walker = crate::agents::spending::SpendingWalker::new();
-    compute_fleet_spending(&mut walker, runtime, context, progress)
+    let context = RequestContext::new(runtime, request);
+    compute_fleet_spending(&mut SpendingWalker::new(), &context, true, progress)
 }
 
 /// Serve a fully fresh durable result without waiting for the warm walker. The
@@ -183,111 +163,142 @@ fn serve_one_shot(
 /// not queue behind an unrelated cold walk.
 pub(super) fn fresh_publication(
     runtime: &RuntimePaths,
-    request: &crate::agents::spending::service::SpendingServiceRequest,
+    request: &SpendingServiceRequest,
 ) -> Option<SpendingCaches> {
-    fresh_published_spending(
-        runtime,
-        request.project_root.as_deref(),
-        &request.worktree_roots,
-        request.worktree_home.as_deref(),
-    )
+    RequestContext::new(runtime, request).fresh_publication()
 }
 
-struct SpendingRequestContext<'a> {
-    project_root: Option<&'a std::path::Path>,
-    worktree_roots: &'a [PathBuf],
-    worktree_home: Option<&'a std::path::Path>,
-    origin_overrides: HashMap<PathBuf, PathBuf>,
-    headline: &'a crate::agents::spending::HeadlineSpec,
-    allow_local_fallback: bool,
+struct RequestContext<'a> {
+    runtime: &'a RuntimePaths,
+    request: &'a SpendingServiceRequest,
+    scope: SpendScope,
+    scope_hash: Option<String>,
 }
 
-fn request_context<'a>(
-    request: &'a crate::agents::spending::service::SpendingServiceRequest,
-    allow_local_fallback: bool,
-) -> SpendingRequestContext<'a> {
-    SpendingRequestContext {
-        project_root: request.project_root.as_deref(),
-        worktree_roots: &request.worktree_roots,
-        worktree_home: request.worktree_home.as_deref(),
-        origin_overrides: request.origin_overrides.clone(),
-        headline: &request.headline,
-        allow_local_fallback,
+impl<'a> RequestContext<'a> {
+    fn new(runtime: &'a RuntimePaths, request: &'a SpendingServiceRequest) -> Self {
+        let scope = SpendScope::for_workspace(
+            request.project_root.as_deref(),
+            &request.worktree_roots,
+            request.worktree_home.as_deref(),
+        );
+        let scope_hash = (!scope.is_empty()).then(|| scope.hash());
+        Self {
+            runtime,
+            request,
+            scope,
+            scope_hash,
+        }
+    }
+
+    fn fresh_publication(&self) -> Option<SpendingCaches> {
+        let now_ms = unix_now_ms();
+        let provider =
+            super::cached_provider_spending(&self.runtime.shared_provider_spending_path());
+        if !provider.is_fresh(now_ms) {
+            return None;
+        }
+        self.fresh_workspace(now_ms)
+            .map(|workspace| SpendingCaches {
+                provider,
+                workspace,
+            })
+    }
+
+    fn fresh_workspace(&self, now_ms: u64) -> Option<WorkspaceSpendingCache> {
+        let Some(scope_hash) = self.scope_hash.as_deref() else {
+            return Some(Default::default());
+        };
+        let path = self.runtime.workspace_spending_path(scope_hash);
+        let cache = super::publish::cached_workspace_spending(&path);
+        cache.is_fresh(now_ms, scope_hash).then(|| (*cache).clone())
+    }
+
+    fn publication_within_grace(&self) -> Option<SpendingCaches> {
+        let provider =
+            super::cached_provider_spending(&self.runtime.shared_provider_spending_path());
+        provider
+            .is_fresh_within(unix_now_ms(), SPENDING_STALE_GRACE)
+            .then(|| SpendingCaches {
+                provider,
+                workspace: self.published_workspace().unwrap_or_default(),
+            })
+    }
+
+    fn published_workspace(&self) -> Option<WorkspaceSpendingCache> {
+        let scope_hash = self.scope_hash.as_deref()?;
+        let path = self.runtime.workspace_spending_path(scope_hash);
+        let cache = super::read_workspace_spending_cache(&path);
+        (cache.is_current_version() && cache.scope_hash == scope_hash).then_some(cache)
+    }
+
+    fn caches(&self, result: SpendingWalkResult, refreshed_at_ms: u64) -> SpendingCaches {
+        let provider = ProviderSpendingCache::from_walk(&result, refreshed_at_ms).into();
+        let (scope_hash, scoped) = match self.scope_hash.as_deref() {
+            Some(scope_hash) => (scope_hash, result.workspace),
+            None => ("", Default::default()),
+        };
+        SpendingCaches {
+            provider,
+            workspace: WorkspaceSpendingCache::from_scoped(scope_hash, refreshed_at_ms, scoped),
+        }
+    }
+
+    fn publish(&self, caches: &SpendingCaches) -> bool {
+        let provider_written = super::write_provider_spending_cache(
+            &self.runtime.shared_provider_spending_path(),
+            &caches.provider,
+        );
+        if let Some(scope_hash) = self.scope_hash.as_deref() {
+            publish_workspace(self.runtime, scope_hash, &caches.workspace);
+        }
+        provider_written
     }
 }
 
 fn compute_fleet_spending(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    context: &SpendingRequestContext<'_>,
+    walker: &mut SpendingWalker,
+    context: &RequestContext<'_>,
+    allow_local_fallback: bool,
     progress: &mut dyn FnMut(SpendProgress),
 ) -> SpendingCaches {
-    let scope = SpendScope::for_workspace(
-        context.project_root,
-        context.worktree_roots,
-        context.worktree_home,
-    );
-    let scope_hash = (!scope.is_empty()).then(|| scope.hash());
-    let provider_path = runtime.shared_provider_spending_path();
-    // Fresh stamp: the published walk is young enough — serve it back with the
-    // same single small read a consumer tab pays.
-    if let Some(caches) = fresh_published_spending(
-        runtime,
-        context.project_root,
-        context.worktree_roots,
-        context.worktree_home,
-    ) {
+    if let Some(caches) = context.fresh_publication() {
         return caches;
     }
 
-    let _guard = match crate::disk::single_flight::coalesce(
+    let runtime = context.runtime;
+    let guard = match coalesce(
         &runtime.shared_spending_lock(),
         SPENDING_WAIT_STEP,
         SPENDING_WAIT_STEPS,
-        || {
-            fresh_published_spending(
-                runtime,
-                context.project_root,
-                context.worktree_roots,
-                context.worktree_home,
-            )
-        },
+        || context.fresh_publication(),
     ) {
-        crate::disk::single_flight::Coalesced::Shared(cache) => return cache,
-        crate::disk::single_flight::Coalesced::Produce(guard) => Some(guard),
-        crate::disk::single_flight::Coalesced::ProduceLocal => None,
+        Coalesced::Shared(caches) => return caches,
+        Coalesced::Produce(guard) => Some(guard),
+        Coalesced::ProduceLocal => None,
     };
-    let publish = _guard.is_some();
-    let provider = read_provider_spending_cache(&provider_path);
-    let now_secs = crate::agents::spending::unix_secs_now();
-    let mut discovered: Option<std::sync::Arc<[SpendingFile]>> = None;
+    let publish = guard.is_some();
+    let provider = read_provider_spending_cache(&runtime.shared_provider_spending_path());
+    let now_secs = super::unix_secs_now();
+    let mut discovered: Option<Arc<[SpendingFile]>> = None;
     if provider.is_fresh(unix_now_ms()) {
-        let Some(scope_hash) = scope_hash.as_deref() else {
+        let Some(scope_hash) = context.scope_hash.as_deref() else {
             return SpendingCaches {
                 provider: provider.into(),
                 workspace: Default::default(),
             };
         };
-        let scope_files = match walker.published_discovery_for(
+        let files = match walker.published_discovery_for(
             &runtime.shared_spending_cursor_path(),
             provider.refreshed_at_ms,
         ) {
             Some(files) => files,
-            None => std::sync::Arc::clone(discovered.insert(std::sync::Arc::from(
-                walker.discover_spending_files(now_secs),
-            ))),
+            None => {
+                Arc::clone(discovered.insert(Arc::from(walker.discover_spending_files(now_secs))))
+            }
         };
-        if let Some(workspace) = workspace_cache_from_shared_entries_inner(
-            walker,
-            runtime,
-            &provider,
-            &scope,
-            Some(scope_hash),
-            &scope_files,
-            context.headline,
-            &context.origin_overrides,
-            publish,
-            now_secs,
+        if let Some(workspace) = workspace_cache_from_shared_entries(
+            walker, context, scope_hash, &provider, &files, publish, now_secs,
         ) {
             return SpendingCaches {
                 provider: provider.into(),
@@ -295,58 +306,20 @@ fn compute_fleet_spending(
             };
         }
     }
-    if publish {
-        let files = discovered
-            .unwrap_or_else(|| std::sync::Arc::from(walker.discover_spending_files(now_secs)));
-        return walk_fleet_spending_files(
-            walker,
-            runtime,
-            context,
-            FleetWalk::Publish,
-            progress,
-            files,
-            now_secs,
-        );
-    }
-    served_within_grace(runtime, scope_hash.as_deref()).unwrap_or_else(|| {
-        if context.allow_local_fallback {
-            let files = discovered
-                .unwrap_or_else(|| std::sync::Arc::from(walker.discover_spending_files(now_secs)));
-            walk_fleet_spending_files(
-                walker,
-                runtime,
-                context,
-                FleetWalk::Local,
-                progress,
-                files,
-                now_secs,
-            )
-        } else {
-            SpendingCaches {
-                provider: current_provider_spending_cache(runtime).into(),
-                workspace: matching_workspace_cache(runtime, scope_hash.as_deref()),
-            }
-        }
-    })
-}
-
-fn fresh_published_spending(
-    runtime: &RuntimePaths,
-    project_root: Option<&std::path::Path>,
-    worktree_roots: &[PathBuf],
-    worktree_home: Option<&std::path::Path>,
-) -> Option<SpendingCaches> {
-    let now_ms = unix_now_ms();
-    let scope = SpendScope::for_workspace(project_root, worktree_roots, worktree_home);
-    let scope_hash = (!scope.is_empty()).then(|| scope.hash());
-    let provider = super::cached_provider_spending(&runtime.shared_provider_spending_path());
-    if !provider.is_fresh(now_ms) {
-        return None;
-    }
-    fresh_workspace_cache(runtime, scope_hash.as_deref(), now_ms).map(|workspace| SpendingCaches {
-        provider,
-        workspace,
-    })
+    let mode = if publish {
+        FleetWalk::Publish
+    } else if let Some(caches) = context.publication_within_grace() {
+        return caches;
+    } else if allow_local_fallback {
+        FleetWalk::Local
+    } else {
+        return SpendingCaches {
+            provider: current_provider_spending_cache(runtime).into(),
+            workspace: context.published_workspace().unwrap_or_default(),
+        };
+    };
+    let files = discovered.unwrap_or_else(|| Arc::from(walker.discover_spending_files(now_secs)));
+    walk_fleet_spending_files(walker, context, mode, progress, files, now_secs)
 }
 
 pub fn current_provider_spending_cache(runtime: &RuntimePaths) -> ProviderSpendingCache {
@@ -376,94 +349,35 @@ fn serve_prev_on_young_regression(
     }
 }
 
-#[cfg(test)]
-fn walk_fleet_spending_context(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    context: &SpendingRequestContext<'_>,
-    publish: bool,
-    progress: &mut dyn FnMut(SpendProgress),
-) -> crate::agents::spending::SpendingCaches {
-    let now_secs = crate::agents::spending::unix_secs_now();
-    let files = walker.discover_spending_files(now_secs);
-    let mode = if publish {
-        FleetWalk::Publish
-    } else {
-        FleetWalk::Local
-    };
-    walk_fleet_spending_files(
-        walker,
-        runtime,
-        context,
-        mode,
-        progress,
-        std::sync::Arc::from(files),
-        now_secs,
-    )
-}
-
-#[cfg(test)]
-fn walk_request_for_test(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    request: &crate::agents::spending::service::SpendingServiceRequest,
-    publish: bool,
-) -> SpendingCaches {
-    let context = SpendingRequestContext {
-        project_root: request.project_root.as_deref(),
-        worktree_roots: &request.worktree_roots,
-        worktree_home: request.worktree_home.as_deref(),
-        origin_overrides: request.origin_overrides.clone(),
-        headline: &request.headline,
-        allow_local_fallback: true,
-    };
-    walk_fleet_spending_context(walker, runtime, &context, publish, &mut |_| {})
-}
-
 fn walk_fleet_spending_files(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    context: &SpendingRequestContext<'_>,
+    walker: &mut SpendingWalker,
+    context: &RequestContext<'_>,
     mode: FleetWalk<'_>,
     progress: &mut dyn FnMut(SpendProgress),
-    files: std::sync::Arc<[SpendingFile]>,
+    files: Arc<[SpendingFile]>,
     now_secs: u64,
-) -> crate::agents::spending::SpendingCaches {
-    use crate::agents::pricing;
-    use crate::agents::spending::{
-        ProviderSpendingCache, SilentWalk, SpendProgress, SpendScope, SpendingCaches, WalkObserver,
-        WalkRequest, WorkspaceSpendingCache, read_provider_spending_cache,
-        write_provider_spending_cache,
-    };
-
+) -> SpendingCaches {
+    let runtime = context.runtime;
     let publish = !matches!(mode, FleetWalk::Local);
-
     if publish && let Err(error) = super::history::migrate(runtime, now_secs) {
         tracing::warn!(%error, "failed to migrate shared spending history");
     }
-    let provider_path = runtime.shared_provider_spending_path();
-    let scope = SpendScope::for_workspace(
-        context.project_root,
-        context.worktree_roots,
-        context.worktree_home,
-    );
-    let scope_hash = (!scope.is_empty()).then(|| scope.hash());
     progress(SpendProgress {
         finished_files: 0,
         total_files: files.len(),
     });
-    if files.is_empty() {
+    if files.is_empty() && !walker.spending_discovery_is_authoritative() {
         // A non-authoritative empty scan retains prior publications; an
         // authoritative empty index publishes recorded days without live rows.
-        let published = read_provider_spending_cache(&provider_path);
-        if !walker.spending_discovery_is_authoritative() && !published.spending.total.is_zero() {
+        let published = read_provider_spending_cache(&runtime.shared_provider_spending_path());
+        if !published.spending.total.is_zero() {
             walker.clear_published_discovery();
             let _maintenance = publish
                 .then(|| super::history::maintain(&runtime.spending_history, now_secs))
                 .flatten();
             return SpendingCaches {
                 provider: published.into(),
-                workspace: matching_workspace_cache(runtime, scope_hash.as_deref()),
+                workspace: context.published_workspace().unwrap_or_default(),
             };
         }
     }
@@ -483,28 +397,22 @@ fn walk_fleet_spending_files(
         pricing::cached_book(&runtime.shared_pricing_table_path())
     };
     let user_inputs = walker.user_inputs();
-    let req = WalkRequest {
+    let walk = WalkRequest {
         history: &runtime.spending_history,
         files: &files,
         prices: &prices,
         now_secs,
-        origin_overrides: &context.origin_overrides,
+        origin_overrides: &context.request.origin_overrides,
         user_inputs: user_inputs.as_slice(),
-        scope: Some(&scope),
-        spec: context.headline,
+        scope: Some(&context.scope),
+        spec: &context.request.headline,
     };
     let mut silent = SilentWalk;
     let mut publishing;
     let observer: &mut dyn WalkObserver = if publish && !files.is_empty() {
         publishing = PublishingWalkObserver {
-            runtime,
-            provider_path: provider_path.clone(),
-            files: &files,
-            user_inputs: user_inputs.as_slice(),
-            now_secs,
-            scope: Some(&scope),
-            scope_hash: scope_hash.clone(),
-            spec: context.headline,
+            context,
+            walk: &walk,
             progress,
             accounts: walker.discovery.history_accounts.clone(),
             closed_days: Default::default(),
@@ -513,30 +421,21 @@ fn walk_fleet_spending_files(
     } else {
         &mut silent
     };
-    let result = walker.walk_inner(&cache_path, &req, mode, observer);
+    let result = walker.walk_inner(&cache_path, &walk, mode, observer);
+    let stats = result.stats;
     let refreshed_at_ms = stamp_before.unwrap_or_else(unix_now_ms);
-    let provider = ProviderSpendingCache::from_walk(&result, refreshed_at_ms);
-    let workspace = match scope_hash.as_deref() {
-        Some(hash) => WorkspaceSpendingCache::from_scoped(hash, refreshed_at_ms, result.workspace),
-        None => WorkspaceSpendingCache::from_scoped("", refreshed_at_ms, Default::default()),
-    };
+    let caches = context.caches(result, refreshed_at_ms);
     if publish {
         // Stamp the empty result too: an agentless machine must not re-run
         // the (empty) discovery readdirs every tick.
-        if write_provider_spending_cache(&provider_path, &provider) {
+        if context.publish(&caches) {
             walker.remember_published_discovery(refreshed_at_ms, files);
         } else {
             walker.clear_published_discovery();
         }
-        if let Some(scope_hash) = scope_hash.as_deref() {
-            publish_workspace(runtime, scope_hash, &workspace);
-        }
     }
-    spawn_rebuild_if_requested(runtime, &result.stats);
-    SpendingCaches {
-        provider: provider.into(),
-        workspace,
-    }
+    spawn_rebuild_if_requested(runtime, &stats);
+    caches
 }
 
 fn spawn_rebuild_if_requested(runtime: &RuntimePaths, stats: &super::WalkStats) {
@@ -552,68 +451,61 @@ fn spawn_rebuild_if_requested(runtime: &RuntimePaths, stats: &super::WalkStats) 
 }
 
 struct PublishingWalkObserver<'a> {
-    runtime: &'a RuntimePaths,
-    provider_path: PathBuf,
-    files: &'a [SpendingFile],
-    user_inputs: &'a [crate::agents::spending::user_input::UserInputRecord],
-    now_secs: u64,
-    scope: Option<&'a crate::agents::spending::SpendScope>,
-    scope_hash: Option<String>,
-    spec: &'a crate::agents::spending::HeadlineSpec,
+    context: &'a RequestContext<'a>,
+    walk: &'a WalkRequest<'a>,
     progress: &'a mut dyn FnMut(SpendProgress),
     accounts: Vec<super::discovery::HistoryAccount>,
     closed_days: super::closed_days::ClosedDays,
 }
 
-impl crate::agents::spending::WalkObserver for PublishingWalkObserver<'_> {
+impl WalkObserver for PublishingWalkObserver<'_> {
     fn on_file(&mut self, progress: SpendProgress) {
         (self.progress)(progress);
     }
 
-    fn on_interval(&mut self, cache: &crate::agents::spending::SpendingDiskCache) {
-        let roles =
-            super::session_roles::load_history(&self.runtime.spending_history, self.now_secs);
-        let recorded = self
-            .closed_days
-            .load(&self.runtime.spending_history, &self.accounts)
-            .ok();
+    fn on_interval(&mut self, cache: &SpendingDiskCache) {
+        let WalkRequest {
+            history,
+            files,
+            now_secs,
+            user_inputs,
+            scope,
+            spec,
+            ..
+        } = *self.walk;
+        let roles = super::session_roles::load_history(history, now_secs);
+        let recorded = self.closed_days.load(history, &self.accounts).ok();
         let result = super::aggregate_counted_rollups(
-            self.files,
+            files,
             cache,
-            &super::CountedRows::new(self.files, cache),
-            self.scope,
+            &super::CountedRows::new(files, cache),
+            scope,
             super::HeadlineContext {
-                user_inputs: self.user_inputs,
-                now_secs: self.now_secs,
-                spec: self.spec,
+                user_inputs,
+                now_secs,
+                spec,
             },
             super::HistoryContext {
                 roles: Some(&roles),
                 spend: recorded,
             },
         );
-        let published = read_provider_spending_cache(&self.provider_path);
+        let published =
+            read_provider_spending_cache(&self.context.runtime.shared_provider_spending_path());
         if published.is_current_version()
             && lowers_published_year(&published.spending, &result.spending)
         {
             return;
         }
         let published_scoped_year = self
-            .scope_hash
-            .as_deref()
-            .and_then(|scope_hash| exact_workspace_cache(self.runtime, scope_hash))
+            .context
+            .published_workspace()
             .map_or(0.0, |workspace| workspace.tally.year.usd);
         if published_scoped_year > result.workspace.tally.year.usd {
             return;
         }
-        let refreshed_at_ms = unix_now_ms();
-        let provider = ProviderSpendingCache::from_walk(&result, refreshed_at_ms);
-        crate::agents::spending::write_provider_spending_cache(&self.provider_path, &provider);
-        if let Some(scope_hash) = self.scope_hash.as_deref() {
-            let workspace =
-                WorkspaceSpendingCache::from_scoped(scope_hash, refreshed_at_ms, result.workspace);
-            publish_workspace(self.runtime, scope_hash, &workspace);
-        }
+        self.context
+            .publish(&self.context.caches(result, unix_now_ms()));
     }
 }
 
@@ -621,13 +513,10 @@ impl crate::agents::spending::WalkObserver for PublishingWalkObserver<'_> {
 /// login figure. `year` is the widest window, so a row the partial has not
 /// reached yet lowers it. Only a finished walk may lower a published figure: a
 /// fresh walker resumes from a cursor file that can trail the publication.
-fn lowers_published_year(
-    published: &crate::agents::spending::Spending,
-    partial: &crate::agents::spending::Spending,
-) -> bool {
+fn lowers_published_year(published: &Spending, partial: &Spending) -> bool {
     fn lowers<K: Ord>(
-        published: &BTreeMap<K, crate::agents::SpendTally>,
-        partial: &BTreeMap<K, crate::agents::SpendTally>,
+        published: &BTreeMap<K, SpendTally>,
+        partial: &BTreeMap<K, SpendTally>,
     ) -> bool {
         published.iter().any(|(key, tally)| {
             tally.year.usd > partial.get(key).map_or(0.0, |tally| tally.year.usd)
@@ -638,88 +527,47 @@ fn lowers_published_year(
         || lowers(&published.by_login, &partial.by_login)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "scope derivation keeps caller-validated paths, publication policy, and warm owner explicit"
-)]
-fn workspace_cache_from_shared_entries_inner(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    provider: &crate::agents::spending::ProviderSpendingCache,
-    scope: &crate::agents::spending::SpendScope,
-    scope_hash: Option<&str>,
+fn workspace_cache_from_shared_entries(
+    walker: &mut SpendingWalker,
+    context: &RequestContext<'_>,
+    scope_hash: &str,
+    provider: &ProviderSpendingCache,
     files: &[SpendingFile],
-    spec: &crate::agents::spending::HeadlineSpec,
-    origin_overrides: &HashMap<PathBuf, PathBuf>,
     publish: bool,
     now_secs: u64,
-) -> Option<crate::agents::spending::WorkspaceSpendingCache> {
-    let Some(scope_hash) = scope_hash else {
-        return Some(Default::default());
-    };
+) -> Option<WorkspaceSpendingCache> {
+    let cursor_path = context.runtime.shared_spending_cursor_path();
     walker.apply_origin_overrides(
-        &runtime.shared_spending_cursor_path(),
-        origin_overrides,
+        &cursor_path,
+        &context.request.origin_overrides,
         publish,
         now_secs,
     );
     let user_inputs = walker.user_inputs();
     let cached = walker.scoped_from_cache(
-        &runtime.shared_spending_cursor_path(),
+        &cursor_path,
         files,
         user_inputs.as_slice(),
-        scope,
+        &context.scope,
         now_secs,
-        spec,
+        &context.request.headline,
     );
     if !provider.spending.total.is_zero() && !cached.has_discovered_file {
         return None;
     }
-    let workspace =
-        WorkspaceSpendingCache::from_scoped(scope_hash, provider.refreshed_at_ms, cached.scoped);
     let workspace = serve_prev_on_young_regression(
-        matching_workspace_cache(runtime, Some(scope_hash)),
-        workspace,
+        context.published_workspace().unwrap_or_default(),
+        WorkspaceSpendingCache::from_scoped(scope_hash, provider.refreshed_at_ms, cached.scoped),
         unix_now_ms(),
     );
-    if workspace.refreshed_at_ms != provider.refreshed_at_ms {
-        return Some(workspace);
-    }
-    if publish {
-        publish_workspace(runtime, scope_hash, &workspace);
+    if publish && workspace.refreshed_at_ms == provider.refreshed_at_ms {
+        publish_workspace(context.runtime, scope_hash, &workspace);
     }
     Some(workspace)
 }
 
-#[cfg(test)]
-fn workspace_cache_from_shared_entries(
-    walker: &mut crate::agents::spending::SpendingWalker,
-    runtime: &RuntimePaths,
-    provider: &crate::agents::spending::ProviderSpendingCache,
-    scope: &crate::agents::spending::SpendScope,
-    scope_hash: Option<&str>,
-    files: &[SpendingFile],
-    spec: &crate::agents::spending::HeadlineSpec,
-) -> Option<crate::agents::spending::WorkspaceSpendingCache> {
-    workspace_cache_from_shared_entries_inner(
-        walker,
-        runtime,
-        provider,
-        scope,
-        scope_hash,
-        files,
-        spec,
-        &HashMap::new(),
-        true,
-        crate::agents::spending::unix_secs_now(),
-    )
-}
-
 fn publish_workspace(runtime: &RuntimePaths, scope_hash: &str, cache: &WorkspaceSpendingCache) {
-    crate::agents::spending::write_workspace_spending_cache(
-        &runtime.workspace_spending_path(scope_hash),
-        cache,
-    );
+    super::write_workspace_spending_cache(&runtime.workspace_spending_path(scope_hash), cache);
     prune_workspace_spending_siblings(runtime, scope_hash);
 }
 
@@ -730,52 +578,6 @@ fn prune_workspace_spending_siblings(runtime: &RuntimePaths, current_scope_hash:
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-fn fresh_workspace_cache(
-    runtime: &RuntimePaths,
-    scope_hash: Option<&str>,
-    now_ms: u64,
-) -> Option<crate::agents::spending::WorkspaceSpendingCache> {
-    let Some(scope_hash) = scope_hash else {
-        return Some(Default::default());
-    };
-    let cache =
-        super::publish::cached_workspace_spending(&runtime.workspace_spending_path(scope_hash));
-    cache.is_fresh(now_ms, scope_hash).then(|| (*cache).clone())
-}
-
-fn matching_workspace_cache(
-    runtime: &RuntimePaths,
-    scope_hash: Option<&str>,
-) -> crate::agents::spending::WorkspaceSpendingCache {
-    scope_hash
-        .and_then(|scope_hash| exact_workspace_cache(runtime, scope_hash))
-        .unwrap_or_default()
-}
-
-fn exact_workspace_cache(
-    runtime: &RuntimePaths,
-    scope_hash: &str,
-) -> Option<crate::agents::spending::WorkspaceSpendingCache> {
-    let cache = crate::agents::spending::read_workspace_spending_cache(
-        &runtime.workspace_spending_path(scope_hash),
-    );
-    (cache.is_current_version() && cache.scope_hash == scope_hash).then_some(cache)
-}
-
-fn served_within_grace(
-    runtime: &RuntimePaths,
-    scope_hash: Option<&str>,
-) -> Option<crate::agents::spending::SpendingCaches> {
-    let provider = super::cached_provider_spending(&runtime.shared_provider_spending_path());
-    if !provider.is_fresh_within(unix_now_ms(), SPENDING_STALE_GRACE) {
-        return None;
-    }
-    Some(crate::agents::spending::SpendingCaches {
-        provider,
-        workspace: matching_workspace_cache(runtime, scope_hash),
-    })
 }
 
 #[cfg(test)]
