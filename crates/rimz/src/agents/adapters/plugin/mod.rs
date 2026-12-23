@@ -1,9 +1,3 @@
-//! Process-backed third-party agent adapters.
-//!
-//! A machine-tier manifest supplies static spec and launch data. The
-//! agent's own shim translates native events to [`protocol`] JSON, while
-//! optional bounded executables provide pull-only enrichment.
-
 mod check;
 mod load;
 mod manifest;
@@ -59,8 +53,6 @@ struct PluginAdapter {
 }
 
 fn build_adapter(manifest: PluginManifest, plugin_dir: PathBuf) -> &'static PluginAdapter {
-    // ponytail: process-lifetime plugin config is leaked once; move registry
-    // APIs to owned Arcs if live manifest reload becomes a product feature.
     let manifest = Box::leak(Box::new(manifest));
     let plugin_dir = Box::leak(plugin_dir.into_boxed_path());
     let spec = Box::leak(Box::new(build_descriptor(manifest, plugin_dir)));
@@ -767,8 +759,6 @@ fn leak_slice<T>(values: Vec<T>) -> &'static [T] {
     Box::leak(values.into_boxed_slice())
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::InstallationCapability for PluginAdapter {}
 impl crate::agents::capabilities::RuntimeControlCapability for PluginAdapter {}
 impl crate::agents::capabilities::SessionCapability for PluginAdapter {}

@@ -1,5 +1,3 @@
-//! Plugin-author conformance checks over manifests, probes, and envelope replays.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

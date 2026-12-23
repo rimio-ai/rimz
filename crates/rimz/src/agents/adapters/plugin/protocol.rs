@@ -1,5 +1,3 @@
-//! Versioned canonical JSON envelope spoken by agent plugin shims.
-
 use serde::Deserialize;
 
 use crate::agents::definition::ToolClassification;

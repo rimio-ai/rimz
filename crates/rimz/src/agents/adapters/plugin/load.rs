@@ -1,5 +1,3 @@
-//! Machine-tier plugin discovery and one-shot registry loading.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
