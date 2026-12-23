@@ -4,7 +4,7 @@
 //! context/cost fields without touching the live app-server. Costs use the shared cached price
 //! book, so refreshed prices heal post-release models.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::{LazyLock, Mutex};
@@ -17,8 +17,10 @@ use super::local_sessions::find_session_transcript;
 #[cfg(test)]
 use super::local_sessions::with_test_path;
 use super::rollout::{
-    CodexTaskComplete, RolloutKind, RolloutRecord, decode_line, read_rollout_header,
+    CodexRolloutHeader, CodexTaskComplete, RolloutKind, RolloutRecord, decode_line,
+    read_rollout_header,
 };
+use super::session_index;
 use super::spend::{live_fast_mode, live_fold_needs_token_counter_backfill, resume_live_fold};
 use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
 use crate::agents::context::{
@@ -32,6 +34,56 @@ use crate::agents::{
     optional_payload_string, read_transcript_tail,
 };
 use crate::ids::AgentSessionId;
+
+pub(super) fn refresh_local_context_under(
+    ctx: &LocalContextRefreshCtx<'_>,
+    codex_home: Option<&Path>,
+) -> Option<LocalContextRefresh> {
+    let mut refresh = refresh_transcript_context(ctx);
+    let session_name = codex_home
+        .and_then(|home| session_index::session_name_under(home, ctx.agent_id))
+        .filter(|name| Some(name.as_str()) != ctx.prior_session_name);
+    let model = refresh
+        .as_ref()
+        .and_then(|refresh| match &refresh.context.model_id {
+            FieldPatch::Set(model) => Some(model.as_str()),
+            _ => None,
+        })
+        .or(ctx.model_hint);
+    let catalog_path = codex_home.map(|home| home.join("models_cache.json"));
+    let config_path = configured_config_path(ctx.login_env);
+    let limits_key = model.map(
+        |model| crate::agents::context::record::ModelContextLimitsKey {
+            model: model.to_owned(),
+            catalog: catalog_path.as_deref().and_then(TranscriptStat::from_path),
+            config: config_path.as_deref().and_then(TranscriptStat::from_path),
+        },
+    );
+    let limits_changed = limits_key
+        .as_ref()
+        .is_some_and(|key| Some(key) != ctx.prior_model_context_limits_key);
+    if refresh.is_none() && session_name.is_none() && !limits_changed {
+        return None;
+    }
+    let enriched = refresh.get_or_insert_with(|| LocalContextRefresh {
+        transcript_path: ctx.prior_transcript_path.map(str::to_owned),
+        transcript_stat: ctx.prior_transcript_stat.copied(),
+        ..LocalContextRefresh::default()
+    });
+    if let Some(session_name) = session_name {
+        enriched.context.session_name = FieldPatch::Set(session_name);
+    }
+    if let Some(key) = limits_key.as_ref().filter(|_| limits_changed) {
+        enriched.context.model_context_limits = FieldPatch::Set(model_context_limits(
+            &key.model,
+            catalog_path.as_deref(),
+            config_path.as_deref(),
+        ));
+    }
+    enriched.model_context_limits_key =
+        limits_key.or_else(|| ctx.prior_model_context_limits_key.cloned());
+    refresh
+}
 
 /// Refresh Codex's local transcript-derived context for one session, skipping the
 /// tail read when the stat and fold are current and no permission needs proof.
@@ -292,6 +344,103 @@ fn code_mode_status(output: &Value) -> Option<&str> {
         return None;
     }
     Some(status)
+}
+
+fn codex_transcript_path(payload: &Value, login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    optional_payload_string(payload, &["transcript_path"])
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            optional_payload_string(payload, &["session_id"])
+                .and_then(|id| find_session_transcript(&id, login_env))
+        })
+}
+
+struct CodexChildTranscript {
+    path: PathBuf,
+    validated_header: Option<CodexRolloutHeader>,
+}
+
+fn codex_child_transcript_path(
+    payload: &Value,
+    child_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Option<CodexChildTranscript> {
+    optional_payload_string(payload, &["agent_transcript_path"])
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .map(|path| CodexChildTranscript {
+            path,
+            validated_header: None,
+        })
+        .or_else(|| {
+            let path = optional_payload_string(payload, &["transcript_path"])
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())?;
+            let header = read_rollout_header(&path)?;
+            (header.session_id.as_deref() == Some(child_id)).then_some(CodexChildTranscript {
+                path,
+                validated_header: Some(header),
+            })
+        })
+        .or_else(|| {
+            find_session_transcript(child_id, login_env).map(|path| CodexChildTranscript {
+                path,
+                validated_header: None,
+            })
+        })
+}
+
+pub(super) struct CodexTranscriptObservation {
+    pub(super) path: Option<PathBuf>,
+    pub(super) header: Option<CodexRolloutHeader>,
+    pub(super) usage: TranscriptUsage,
+    pub(super) turn_error: Option<AgentTurnError>,
+    pub(super) plan_proposed: Option<PlanProposal>,
+    pub(super) child_outcome: Option<crate::agents::SubagentOutcome>,
+}
+
+pub(super) fn codex_transcript_observation(
+    payload: &Value,
+    child_id: Option<&str>,
+    need: TranscriptScanNeed<'_>,
+    login_env: &BTreeMap<String, String>,
+) -> CodexTranscriptObservation {
+    let (path, validated_header) = match child_id {
+        Some(child_id) => codex_child_transcript_path(payload, child_id, login_env)
+            .map(|transcript| (Some(transcript.path), transcript.validated_header))
+            .unwrap_or_default(),
+        None => (codex_transcript_path(payload, login_env), None),
+    };
+    let header = child_id.and_then(|child_id| {
+        let header = validated_header.or_else(|| path.as_deref().and_then(read_rollout_header))?;
+        (header.session_id.as_deref() == Some(child_id)).then_some(header)
+    });
+    let tail = path.as_deref().and_then(read_transcript_tail);
+    let scan = tail
+        .as_deref()
+        .map(|tail| scan_transcript_tail(tail, need))
+        .unwrap_or_default();
+    let (child_outcome, plan_proposed) = match scan.outcome {
+        Some(RestingTurnOutcome::Interrupted(_)) => {
+            (Some(crate::agents::SubagentOutcome::Cancelled), None)
+        }
+        Some(RestingTurnOutcome::Complete(_)) => {
+            (Some(crate::agents::SubagentOutcome::Succeeded), None)
+        }
+        Some(RestingTurnOutcome::PlanProposed(plan)) => {
+            (Some(crate::agents::SubagentOutcome::Succeeded), Some(plan))
+        }
+        Some(RestingTurnOutcome::Died(_)) | None => (None, None),
+    };
+    CodexTranscriptObservation {
+        path,
+        header,
+        usage: scan.usage,
+        turn_error: scan.raw_error,
+        plan_proposed,
+        child_outcome,
+    }
 }
 
 /// Read a session's origin and fork predecessor from the first rollout line.
