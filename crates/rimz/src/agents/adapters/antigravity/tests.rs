@@ -9768,6 +9768,14 @@ fn launch_resume_permissions_and_model_preset_match_agy() {
             .unwrap(),
         ["agy", "--sandbox", "--prompt-interactive", "review"]
     );
+    let resume = AntigravityAdapter
+        .spec()
+        .launch
+        .resume
+        .expect("antigravity declares launch.resume");
+    assert_eq!(resume.before_id, ["agy", "--conversation"]);
+    assert!(resume.after_id.is_empty());
+    assert!(AntigravityAdapter.supports_resume());
     assert_eq!(
         AntigravityAdapter
             .resume_command(SESSION_ID, Path::new("/workspace/project"))

@@ -3594,3 +3594,15 @@ fn added_model_entry_infers_harness_in_definitions_and_flag_overrides() {
             .is_ok()
     );
 }
+
+#[test]
+fn validate_picker_advises_exact_resume_for_antigravity() {
+    let layout = crate::harness::spec::LayoutSpec::single(crate::harness::spec::Cell::agent(
+        AgentKind::new_unchecked("antigravity"),
+    ));
+    let error = validate_picker(&layout, None).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "antigravity has no session picker; use --resume=<id> for an exact session, or --continue for a cohort"
+    );
+}
