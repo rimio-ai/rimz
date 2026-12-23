@@ -49,7 +49,6 @@ fn every_stop_failure_ends_the_turn_errored_with_its_class() {
             PausedSpendLimit,
         ),
         ("api_error", "API Error: Server Error", PausedOverloaded),
-        // The Console usage cap is no spend limit, so its structured verdict stands.
         (
             "billing_error",
             "You have reached your specified API usage limits. Raise your spend limit in the \
@@ -623,8 +622,6 @@ fn tool_signals_carry_the_call_id_as_the_native_key() {
     }
 
     for (event, payload, expected) in [
-        // One call's Pre and Post share the id, so the ask and its completion
-        // edge carry the same key.
         (
             "PreToolUse",
             json!({
@@ -672,7 +669,6 @@ fn tool_signals_carry_the_call_id_as_the_native_key() {
             }),
             Some("toolu_read"),
         ),
-        // A build that omits the id, or sends it empty, degrades to keyless.
         (
             "PostToolUse",
             json!({ "session_id": "sess-1", "tool_name": "Read" }),
@@ -688,8 +684,6 @@ fn tool_signals_carry_the_call_id_as_the_native_key() {
             }),
             None,
         ),
-        // `PermissionRequest` has no id on the wire; a stray one never keys it,
-        // because its clearing edge is the approved tool's own `PostToolUse`.
         (
             "PermissionRequest",
             json!({
@@ -967,9 +961,6 @@ fn background_shell_reports_follow_launch_stop_and_notification() {
     );
 }
 
-/// The dispatch-mode capture, in hook order: a quick script settles inside its
-/// turn, a long one outlives it and posts its result after that turn's `Stop`,
-/// and the settle starts a turn whose `Stop` lists no task.
 #[test]
 fn background_script_reports_replay_the_captured_repl_sequence() {
     let report = |event: &str, payload: serde_json::Value| {
@@ -1101,8 +1092,6 @@ fn background_script_reports_replay_the_captured_repl_sequence() {
         "a subagent's script targets its child row, which lists no scripts"
     );
 
-    // A script blocked on its own AskUserQuestion: the ask reports no script
-    // change and flags itself as raised inside a script.
     let asking =
         json!({ "code": "await tools.AskUserQuestion({})", "description": "ask the user" });
     let question = json!({ "questions": [{ "question": "Ship it?", "options": [] }] });
@@ -1306,9 +1295,6 @@ fn claude_post_tool_use(tool_name: &str, tool_input: Value, tool_response: Optio
     payload
 }
 
-/// Synthetic values in the key shapes Claude sends: one payload per kept tool,
-/// a presence-only tool, a large `Read` and `Edit`, `Bash` in its three
-/// response shapes, and a response that is absent and one that is null.
 fn claude_guard_payloads() -> Vec<Value> {
     let body = "fn main() {}\n".repeat(2_000);
     let read = |response| {
@@ -1639,8 +1625,6 @@ fn sampled_hook_class_matches_nested_tool_edges_only() {
     );
     assert_ne!(c_child_post, c_read_post, "child row differs from root row");
 
-    // Every sampled payload must decode to ToolUsed with no side-effect fields,
-    // and every sampled PostToolUse must keep the same class after queueing.
     for (event, payload) in [
         ("PreToolUse", &read_pre),
         ("PostToolUse", &read_post),
@@ -1668,7 +1652,6 @@ fn sampled_hook_class_matches_nested_tool_edges_only() {
         }
     }
 
-    // Classless cases that must never be sampled.
     let direct_read_post = nested("PostToolUse", "Read", "toolu_1", Some(json!({"text": "x"})));
     let ask_pre = nested("PreToolUse", "AskUserQuestion", "repl_ask", None);
     let ask_post = nested(

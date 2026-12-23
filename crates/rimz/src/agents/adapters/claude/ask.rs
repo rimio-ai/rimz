@@ -118,8 +118,6 @@ fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, Strin
 }
 
 fn ask_user_question_answer(tool_response: &Value) -> Option<Vec<AskAnswer>> {
-    // Claude Code has not documented this PostToolUse shape yet
-    // (anthropics/claude-code#12605); refine these fields as the wire settles.
     value_text(tool_response)
         .map(single_answer)
         .or_else(|| answers_map_detail(tool_response))

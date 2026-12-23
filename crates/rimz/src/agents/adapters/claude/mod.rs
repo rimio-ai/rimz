@@ -1,22 +1,3 @@
-//! Claude Code hook adapter.
-//!
-//! Classifies the blocking events (`PermissionRequest`, `PreToolUse:
-//! ExitPlanMode`, `PreToolUse: AskUserQuestion`) and the lifecycle events
-//! (`SessionStart` registers idle, `UserPromptSubmit` moves to running with
-//! the prompt as task, `Stop` completes the turn — success, or failed on an
-//! error signal, or back to running when `background_tasks` or `session_crons`
-//! still has work pending, `SessionEnd` exits, `Notification` silent);
-//! renders the Claude-shaped `hookSpecificOutput` / `updatedInput` decision
-//! payload and the silent neutral fallback. Context budget is read from the
-//! transcript tail.
-//!
-//! Owns hook install / uninstall through a non-destructive merge into
-//! `~/.claude/settings.json` under per-matcher `_rimz_managed` markers. The
-//! `PermissionRequest` blocking hook is marked `_rimz_sync = true`; an existing
-//! async marker on it is a hard install error (see [`CLAUDE_HOOKS`] and
-//! `docs/internals/agents/adapter_claude.md`). The `PreToolUse` blocking sub-events ride the
-//! broad `PreToolUse` hook and self-classify from `tool_name`.
-
 mod account;
 mod ask;
 mod folder_trust;
@@ -86,8 +67,6 @@ const fn plan_capacity(
     PlanCapacity { key, tiers, units }
 }
 
-/// Everything `const` about Claude Code, in one place. See
-/// [`AgentSpec`] for the spec-vs-trait split.
 static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     tool_rules: crate::agents::skills::ToolRules::Settings {
         translate: |rule| Some(rule.to_string()),
@@ -162,10 +141,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         transcript_tail_context: false,
         context_lags_compaction: false,
         lifecycle_reports_fill: true,
-        // Claude stamps a live pane on every session, so it opts out of the
-        // lazy dead-stamp rebind. A genuinely paneless session can still be
-        // recovered by cwd, and a pane with no session, such as the login
-        // screen before SessionStart, is idle-synthesized like any wired agent.
         registers_lazily: false,
         reports_start_on_resume: true,
         local_session_discovery: LocalSessionDiscovery::PerPane,
@@ -177,7 +152,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             pane_sessions: true,
             background_sessions: true,
         },
-        // `api-request` transcript lines, written from Claude Code 2.1.300 on.
         request_start_record: RequestStartRecord::Recorded {
             since: Some(CliVersion::new(2, 1, 300)),
         },
@@ -243,7 +217,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
                 tools: &["REPL", "Poll"],
                 without_tools: &[],
                 env: Some(("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "1")),
-                // Removing the variable is not off: settings `env` can still supply it.
                 off_env: Some(("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0")),
                 off_exclude: None,
             },
@@ -285,11 +258,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     },
 };
 
-/// Claude's fast switch: the documented `fastMode` settings key, rendered as an
-/// inline settings member and merged into the launch's one `--settings` by the
-/// process compiler, since Claude honours only the last `--settings`.
 const CLAUDE_FAST_SETTINGS: &str = r#"{"fastMode":true}"#;
-/// Claude's off switch: a flag-level `fastMode: false` outranks a saved `/fast`.
 const CLAUDE_FAST_OFF_SETTINGS: &str = r#"{"fastMode":false}"#;
 
 fn system_prompt_snapshot_args(version: Option<CliVersion>) -> Vec<String> {
@@ -301,23 +270,8 @@ fn system_prompt_snapshot_args(version: Option<CliVersion>) -> Vec<String> {
     }
 }
 
-/// Per-hook timeout written into the Claude config (seconds). Hooks append
-/// ingress and nudge the elected drainer; reply-bearing hooks wait within
-/// this budget.
 const CLAUDE_HOOK_TIMEOUT_SECS: u64 = 2;
 
-/// Installed events and classification policy. RimZ installs every event as a
-/// single broad hook with no matcher: the helper classifies
-/// each call from the payload's `tool_name`, so `PreToolUse: ExitPlanMode` and
-/// `PreToolUse: AskUserQuestion` still route to their blocking ask kinds off
-/// the broad `PreToolUse` hook. A dedicated `ExitPlanMode|AskUserQuestion`
-/// matcher would only double-fire — Claude runs every matching matcher group,
-/// and the broad entry already matches those tools. The broad
-/// `PreToolUse`/`PostToolUse` hooks also keep the sidebar's enrichment current.
-/// The matcher field stays explicit because the reclaim path still reasons
-/// about on-disk matchers left by users or older builds. Every sample payload
-/// mirrors the shipped wire, so the `PreToolUse` and `PostToolUse` entries
-/// carry the `tool_use_id` that keys their signals.
 const CLAUDE_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle(
         "SessionStart",
@@ -352,9 +306,6 @@ const CLAUDE_HOOKS: &[HookEventSpec] = &[
         r#"{"session_id":"sess-1","tool_name":"Edit","tool_use_id":"toolu_edit"}"#,
     )
     .progress(),
-    // Subagent lifecycle (Claude Code's Task-tool children, parity with Codex's
-    // threads): `SubagentStart` registers a child row keyed by its `agent_id`,
-    // `SubagentStop` returns it to idle. Both carry the parent root `session_id`.
     HookEventSpec::lifecycle(
         "SubagentStart",
         r#"{"session_id":"sess-parent","agent_id":"child-1","subagent_type":"Explore"}"#,
@@ -365,9 +316,6 @@ const CLAUDE_HOOKS: &[HookEventSpec] = &[
         r#"{"session_id":"sess-parent","agent_id":"child-1","agent_type":"Explore"}"#,
     )
     .progress(),
-    // Fires around context compaction (manual `/compact` or auto). Pre opens
-    // the transient compacting head; Post carries the trigger bit when present,
-    // while SessionStart(source=compact) is the reliable triggerless closer.
     HookEventSpec::lifecycle("PreCompact", r#"{"session_id":"sess-1"}"#),
     HookEventSpec::lifecycle(
         "PostCompact",
@@ -375,25 +323,11 @@ const CLAUDE_HOOKS: &[HookEventSpec] = &[
     ),
 ];
 
-/// The exact command every rimz-managed Claude hook runs. Identical across all
-/// events — the helper reads the event from the stdin payload's
-/// `hook_event_name`, so no `--event` flag is needed.
 const RIMZ_HOOK_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source claude";
 
-/// Stable substring identifying a rimz-owned hook command across every form an
-/// older build may have written (with `--event`, without `exec`). Used to
-/// reclaim legacy and unmarked entries on install and uninstall, so duplicates
-/// never accumulate.
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source claude";
 
-/// The statusline command RimZ installs. Fixed (no per-user content) so the
-/// install stays idempotent and snapshot-stable; the wrapped original lives
-/// under the shared managed wrapper marker, not embedded in this string.
 const STATUS_LINE_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude";
-/// Stable substring identifying RimZ's own statusline reader across command
-/// variants, including retired `subagentStatusLine` entries written by older
-/// installs. A statusline command matching this marker is never a user command
-/// to wrap or restore.
 const RIMZ_STATUS_LINE_MARKER: &str = "rimz statusline feed --source claude";
 
 const fn status_line_spec(
@@ -410,14 +344,9 @@ const fn status_line_spec(
     }
 }
 
-/// The session statusline: the rich per-render JSON blob Claude pipes for the
-/// whole conversation.
 const STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec =
     status_line_spec(&["statusLine"], STATUS_LINE_COMMAND);
 
-/// Retired per-child statusline spec: stripped on install and uninstall so
-/// leftover RimZ-managed entries are removed and any wrapped user command is
-/// restored.
 const SUBAGENT_STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec = status_line_spec(
     &["subagentStatusLine"],
     "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude --subagent",
@@ -496,11 +425,6 @@ fn render_host_skills(
 use crate::agents::ROUTINE_RIMZ_PREFIXES;
 use crate::agents::launch_settings::{merge_settings, union_settings_array};
 
-/// Adds `ToolSearch` once to the first `--tools` list, the one RimZ rendered from `bases`:
-/// without it Claude turns tool search off and loads every MCP tool up front, whatever load mode
-/// the server marks.
-///
-/// A list that already names it stays as written.
 fn keep_tool_search(args: &mut [String], bases: &[String]) {
     if bases.iter().any(|base| base == "ToolSearch") {
         return;
@@ -521,8 +445,6 @@ fn render_definition_tools(
     tools: &crate::agents::ToolSet,
     extra: &[&str],
 ) -> std::result::Result<Vec<String>, crate::agents::ToolErr> {
-    // Claude reads `default` as its whole built-in tool set, a set no grant, contest, or review
-    // can read by name, so RimZ refuses it.
     if let Some(preset) = tools
         .bases()
         .iter()
@@ -562,10 +484,6 @@ fn render_definition_tools(
     Ok(args)
 }
 
-/// The server-level `alwaysLoad` for RimZ's `--mcp-config` entry: the mark on
-/// `rimz`, except that a deferred server stays unset while a capability is
-/// marked always or loads up front by default, since a server-level `false`
-/// overrides a tool's own `true`.
 fn server_always_load(launch: &crate::agents::capabilities::McpLaunch<'_>) -> Option<bool> {
     let entries = launch.mcps?;
     let always = crate::mcp::catalog::LoadMode::Always;
@@ -914,7 +832,6 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
             steps.push(Step::Bool("idleCompaction", false, false));
         }
         if request.enable_native_auto_continue {
-            // Read from the Claude Code 2.1.329 binary, not a published setting.
             steps.push(Step::Bool("autoContinueAtUsageLimit", true, false));
         }
         if let Some(on) = request.fast {
@@ -1051,16 +968,12 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
             }
             let config =
                 serde_json::json!({"mcpServers": {crate::mcp::catalog::SERVER_NAME: entry}});
-            // `--mcp-config` takes several values, so it goes last: only the
-            // `--` before the prompt, or a flag, can follow it, never a
-            // passthrough positional.
             extra_args.extend(["--mcp-config".to_owned(), config.to_string()]);
         }
         Ok((Vec::new(), unapplied))
     }
 
     fn native_auto_continue_grace(&self) -> Option<std::time::Duration> {
-        // Claude Code 2.1.329 fires at its reset plus 30 to 90 s of jitter on a 30 s tick.
         Some(std::time::Duration::from_secs(5 * 60))
     }
 
@@ -1232,9 +1145,6 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             Some(LifecycleSignal::AwaitingInput { kind, .. }) => Some(*kind),
             _ => None,
         };
-        // Cursor can execute Claude-compatible third-party hook commands with
-        // Cursor-shaped payloads. Drop those before they can double-record or
-        // be misparsed; `cursor_version` is Cursor's common-input discriminator.
         let mut decoded = if is_cursor {
             HookOutput::new(super::ClassifiedHook {
                 class: AgentHookClass::Unknown,
@@ -1359,10 +1269,6 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         native_key: &str,
         _login_env: &BTreeMap<String, String>,
     ) -> bool {
-        // Every hook payload carries `transcript_path`, so the proof is one
-        // bounded tail read on the event that would otherwise be ignored as a
-        // sibling or hold the ask through a parked end. A missing or unreadable
-        // transcript proves nothing.
         transcript_tail_from_payload(payload)
             .is_some_and(|tail| statusline::tool_result_recorded(&tail, native_key))
     }
@@ -1640,10 +1546,6 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
         }
     }
 
-    /// Current Claude transcripts log no `costUSD`, so each turn is priced
-    /// from its `message.usage` through the book; an older transcript's
-    /// positive `costUSD` is used verbatim. The cursor carries timing and the
-    /// managed-pricing fingerprint across incremental parses.
     fn parse_spend(
         &self,
         path: &Path,
@@ -1692,13 +1594,6 @@ fn map_claude_lifecycle_signal(
     turn_error: Option<&AgentTurnError>,
     is_cursor: bool,
 ) -> Option<LifecycleSignal> {
-    // Claude stamps the same `tool_use_id` on a call's `PreToolUse` and
-    // `PostToolUse`, and a distinct one per parallel call, so it is the native
-    // key that keeps an open ask alive across a sibling tool's edge. A build
-    // that omits it degrades to the keyless behaviour. `PermissionRequest` has
-    // no id on the wire and stays keyless on purpose: its clearing edge is the
-    // approved tool's keyed `PostToolUse`, which the sibling guard admits
-    // because the guard needs the *open ask* to be keyed.
     let awaiting =
         |kind, native_key, granted_mode, permission_tool| LifecycleSignal::AwaitingInput {
             extra_questions: 0,
@@ -1715,8 +1610,6 @@ fn map_claude_lifecycle_signal(
         ClaudeHook::SessionStart { source, .. } => Some(source.session_start_compaction_echo()),
         ClaudeHook::UserPromptSubmit { .. } => Some(LifecycleSignal::TurnStarted { turn_id: None }),
         ClaudeHook::SubagentStart { .. } => Some(LifecycleSignal::SubagentStarted),
-        // The published SubagentStop payload has no outcome or exit-code
-        // field, so close the bracket without inventing an error state.
         ClaudeHook::SubagentStop { .. } => {
             Some(LifecycleSignal::SubagentStopped { errored: false })
         }
@@ -1729,7 +1622,6 @@ fn map_claude_lifecycle_signal(
                 || stop.has_session_crons,
             turn_id: None,
         }),
-        // The run fold decides whether the errored end holds the run open on a pausing class.
         ClaudeHook::StopFailure { .. } => turn_error.map(|_| LifecycleSignal::TurnEnded {
             errored: true,
             parked_on_background: false,
@@ -1849,11 +1741,6 @@ fn build_claude_observation(
 ) -> AgentLifecycleObservation {
     let transcript_path = optional_payload_string(payload, &["session_id"])
         .and_then(|_| optional_payload_string(payload, &["transcript_path"]));
-    // A subagent payload carries both transcripts: `transcript_path` is the
-    // parent's and `agent_transcript_path` is the child's. Reading the parent's
-    // for a child would stamp the parent's newest model and token total onto the
-    // child's row, so a child sources usage from its own transcript alone —
-    // absent that, usage stays unknown rather than borrowed.
     let usage = match hook {
         ClaudeHook::SubagentStop {
             agent_transcript_path,
@@ -1884,15 +1771,9 @@ fn build_claude_observation(
     }
     .or_else(|| optional_payload_string(payload, &["model"]))
     .or(usage.model);
-    // Assert a window only when the `[1m]` marker is actually present; a
-    // marker-less hook leaves it `None` so the established window carries
-    // forward. The gauge percentage is derived downstream from the folded
-    // window, never baked here against a guessed denominator.
     let context_window = extended_context_window(model.as_deref());
     let mut observation =
         AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
-    // Shells belong to the root session: a subagent's hooks target its child
-    // row, and the parent's `Stop` lists every shell the session runs.
     if parent_agent_id.is_none() {
         if let ClaudeHook::SessionEnd { reason } = hook {
             observation.end_reason = *reason;
@@ -1900,8 +1781,6 @@ fn build_claude_observation(
         let now = Timestamp::now();
         observation.background_shells = claude_background_shells(hook, now);
         observation.background_scripts = claude_background_scripts(payload, hook, now);
-        // A call a script makes carries a `repl_` key, and nothing in the payload
-        // names the script, so an ask it opens holds every listed script.
         observation.script_ask = matches!(
             &observation.signal,
             LifecycleSignal::AwaitingInput { native_key: Some(key), .. } if key.starts_with("repl_")
@@ -2053,10 +1932,6 @@ fn claude_effort(payload: &Value, hook: &ClaudeHook) -> Option<String> {
     .or_else(|| optional_payload_string(payload, &["thinking_level"]))
 }
 
-/// What a root hook proves about the session's background shells: a Bash
-/// launch that returned a `backgroundTaskId` (explicit `run_in_background` or
-/// an auto-backgrounded timeout), a `Stop` task list, or a task-notification
-/// prompt for tasks that stopped running.
 fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<BackgroundShellReport> {
     match hook {
         ClaudeHook::PostToolUse(post) => {
@@ -2103,14 +1978,6 @@ fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<Backgro
     }
 }
 
-/// What a root hook proves about the session's code-mode scripts, keyed by the
-/// `REPL` call's `tool_use_id`: its `PreToolUse` starts one, and its
-/// `PostToolUse`, which Claude sends when the script settles (after the turn's
-/// `Stop` when the script outlived it), finishes it. A `Stop` task list with no
-/// pending script task (`code`, or `shell` without a `command`) proves none runs;
-/// one that still lists a script leaves the list alone, since its task id
-/// matches no `tool_use_id`. The commands a script runs fire their own `Bash`
-/// hooks, which report nothing here.
 const SCRIPT_TOOL: &str = "REPL";
 
 fn is_script_task(task: &BackgroundTask) -> bool {
@@ -2163,8 +2030,6 @@ fn claude_background_scripts(
 struct TranscriptUsage {
     reading: TranscriptReading,
     model: Option<String>,
-    /// Whether the newest request ran in fast mode, from its `usage.speed`;
-    /// `None` when that request names no speed.
     fast: Option<bool>,
 }
 
@@ -2178,14 +2043,6 @@ enum TranscriptReading {
     Boundary(Option<u64>),
 }
 
-/// The 1M-token context window when the model id carries the `[1m]` beta marker
-/// (`claude-opus-4-8[1m]`), else `None` — a bare id is *unknown*, not 200k. The
-/// marker rides only the hook payload's `model` field (the transcript always
-/// writes the bare id), so a marker-less hook cannot distinguish a true 200k
-/// model from a 1M model whose payload dropped the marker. Returning `None`
-/// lets the caller resolve the exact price-book row when available. The
-/// statusline window outranks the lifecycle window; the 200k spec default is
-/// the final fallback when neither reports a window.
 fn extended_context_window(model: Option<&str>) -> Option<u64> {
     const EXTENDED: u64 = 1_000_000;
     model
@@ -2193,7 +2050,6 @@ fn extended_context_window(model: Option<&str>) -> Option<u64> {
         .map(|_| EXTENDED)
 }
 
-/// The wider retry's budget: every observed boundary-to-usage gap fits within 1 MiB.
 const COMPACTION_TAIL_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -2203,10 +2059,6 @@ enum TranscriptUsageScope<'a> {
     SubagentFile(Option<&'a str>),
 }
 
-/// Derive context-window usage from the tail of a Claude transcript JSONL.
-/// Reads a bounded tail and takes the most recent assistant `message.usage`,
-/// or the newer `compact_boundary` record's post-compaction size, retrying once
-/// at 1 MiB if neither is in the default tail.
 fn usage_from_transcript(path: &Path, scope: TranscriptUsageScope<'_>) -> TranscriptUsage {
     read_transcript_tail_with_status(path)
         .map(|tail| usage_from_tail_or_retry(path, &tail, scope))
@@ -2245,8 +2097,6 @@ fn usage_from_tail(
     scope: TranscriptUsageScope<'_>,
     whole_file: bool,
 ) -> TranscriptUsage {
-    // Newest-first: the last assistant usage record wins. A truncated leading
-    // line from the tail seek simply fails to parse and is skipped.
     for line in text.lines().rev() {
         let line = line.trim();
         if line.is_empty() {
@@ -2272,9 +2122,6 @@ fn usage_from_tail(
         if !in_scope {
             continue;
         }
-        // Every usage record older than a compaction boundary was measured
-        // before the compaction, so the boundary ends the walk with the size
-        // it records for the compacted window, or with no reading.
         if value.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
             return TranscriptUsage {
                 reading: TranscriptReading::Boundary(
@@ -2302,8 +2149,6 @@ fn usage_from_tail(
             .and_then(Value::as_str)
             .filter(|model| !model.is_empty())
             .map(ToOwned::to_owned);
-        // Raw tokens only: the window divisor is resolved downstream from the
-        // folded window, which carries the `[1m]`-marked model's bump.
         return TranscriptUsage {
             reading: TranscriptReading::Call(CallSplit::new(
                 Some(fresh_input),
