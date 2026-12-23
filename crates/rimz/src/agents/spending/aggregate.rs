@@ -104,8 +104,8 @@ impl SpendWindow {
     /// Fold one priced entry's spend and token split into the window. `input`
     /// includes cache-write at the window level, so `tokens` stays
     /// `input + output` for the `◇` total; cache-read rides its own field.
-    fn add(&mut self, usd: f64, entry: &CachedEntry) {
-        self.usd += usd;
+    fn add(&mut self, entry: &CachedEntry) {
+        self.usd += entry.cost_usd;
         self.tokens += entry.input + entry.cache_write + entry.output;
         self.input += entry.input + entry.cache_write;
         self.output += entry.output;
@@ -311,7 +311,7 @@ struct KeyedWindows<'a, K>(BTreeMap<K, (SpendWindow, FastHashSet<SessionKey<'a>>
 impl<'a, K: Ord> KeyedWindows<'a, K> {
     fn add(&mut self, key: K, entry: &CachedEntry, session: SessionKey<'a>) {
         let (window, sessions) = self.0.entry(key).or_default();
-        window.add(entry.cost_usd, entry);
+        window.add(entry);
         sessions.insert(session);
     }
 
@@ -356,8 +356,7 @@ pub(super) fn aggregate_counted_rollups(
         .collect::<Vec<_>>();
     let cutoffs = CountedCutoffs::from_events(&counted, user_inputs, now_secs, spec);
     let mut spending = Spending::default();
-    let day_cutoff_secs = local_day_start_secs(now_secs, spec.timezone.as_deref())
-        .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400));
+    let day_cutoff_secs = day_cutoff_secs(now_secs, spec);
     let mut provider_day = KeyedWindows::<&'static str>(BTreeMap::new());
     let mut login_day = KeyedWindows::<&LoginKey>(BTreeMap::new());
     let month_cutoff_secs = utc_month_start_secs(now_secs).unwrap_or_default();
@@ -382,7 +381,15 @@ pub(super) fn aggregate_counted_rollups(
         .map_or((now_secs / 3_600 % 24) as i8, |now| {
             zone.to_datetime(now).hour()
         });
-    let window_starts = WindowStarts::new(now_secs, &timezone);
+    let windows = TallyWindows {
+        now_secs,
+        headline_cutoff: cutoffs.total,
+        starts: WindowStarts::new(now_secs, &timezone),
+    };
+    let model_windows = TallyWindows {
+        headline_cutoff: u64::MAX,
+        ..windows
+    };
     let fleet_rows = counted
         .iter()
         .copied()
@@ -413,24 +420,18 @@ pub(super) fn aggregate_counted_rollups(
     for counted in fleet_rows {
         let provider = counted.kind;
         let entry = counted.entry;
-        accum(
-            &mut spending.total,
-            entry,
-            now_secs,
-            cutoffs.total,
-            window_starts,
-        );
+        windows.add_entry(&mut spending.total, entry);
         with_borrowed_entry(
             &mut spending.by_login,
             counted.login,
             LoginKey::clone,
-            |tally| accum(tally, entry, now_secs, cutoffs.total, window_starts),
+            |tally| windows.add_entry(tally, entry),
         );
         with_borrowed_entry(
             &mut spending.by_provider,
             provider,
             str::to_owned,
-            |tally| accum(tally, entry, now_secs, cutoffs.total, window_starts),
+            |tally| windows.add_entry(tally, entry),
         );
         if entry.ts_secs >= day_cutoff_secs && within_widest_window(entry.ts_secs, now_secs) {
             login_day.add(counted.login, entry, counted.session_key);
@@ -470,10 +471,10 @@ pub(super) fn aggregate_counted_rollups(
                 }
             }
             let (tally, producers) = models.entry(model).or_default();
-            accum(tally, entry, now_secs, u64::MAX, window_starts);
+            model_windows.add_entry(tally, entry);
             let producer = producers.entry(provider).or_default();
             if within_widest_window(entry.ts_secs, now_secs) {
-                producer.add(entry.cost_usd, entry);
+                producer.add(entry);
             }
             if let Some(index) = joined_roles {
                 let session = counted.session_key;
@@ -492,36 +493,18 @@ pub(super) fn aggregate_counted_rollups(
                     .and_modify(|youngest: &mut u64| *youngest = (*youngest).max(entry.ts_secs))
                     .or_insert(entry.ts_secs);
                 roles.with_entry(placement, |role_tally| {
-                    accum(
-                        &mut role_tally.tally,
-                        entry,
-                        now_secs,
-                        cutoffs.total,
-                        window_starts,
-                    );
+                    windows.add_entry(&mut role_tally.tally, entry);
                 });
                 match role.owner_placement() {
                     Some(owner) => roles.with_entry(owner, |owner_tally| {
-                        accum(
-                            &mut owner_tally.tally,
-                            entry,
-                            now_secs,
-                            cutoffs.total,
-                            window_starts,
-                        );
+                        windows.add_entry(&mut owner_tally.tally, entry);
                     }),
                     None if matches!(
                         placement,
                         super::session_roles::Placement::Subagent { .. }
                     ) =>
                     {
-                        accum(
-                            &mut roles.ownerless_subagents,
-                            entry,
-                            now_secs,
-                            cutoffs.total,
-                            window_starts,
-                        );
+                        windows.add_entry(&mut roles.ownerless_subagents, entry);
                     }
                     None => {}
                 }
@@ -529,27 +512,14 @@ pub(super) fn aggregate_counted_rollups(
         }
     }
 
-    add_spending_sessions(
-        &mut spending,
-        &table,
-        now_secs,
-        cutoffs.total,
-        window_starts,
-        recorded,
-    );
+    add_spending_sessions(&mut spending, &table, windows, recorded);
     for ((placement, _), youngest) in role_sessions {
         roles.with_entry(placement, |role_tally| {
-            bump_sessions(
-                &mut role_tally.tally,
-                youngest,
-                now_secs,
-                cutoffs.total,
-                window_starts,
-            );
+            windows.add_session(&mut role_tally.tally, youngest);
         });
     }
     if let Some(index) = history_roles {
-        super::session_effort::fold(index, &mut roles, now_secs, window_starts);
+        super::session_effort::fold(index, &mut roles, now_secs, windows.starts);
     }
 
     SpendingWalkResult {
@@ -607,8 +577,7 @@ fn aggregate_scoped_rollups(
         now_secs,
         spec,
     } = headline;
-    let day_cutoff_secs = local_day_start_secs(now_secs, spec.timezone.as_deref())
-        .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400));
+    let day_cutoff_secs = day_cutoff_secs(now_secs, spec);
     let Some(scope) = scope.filter(|scope| !scope.is_empty()) else {
         return ScopedSpending {
             day_cutoff_secs,
@@ -648,16 +617,20 @@ fn aggregate_scoped_rollups(
         )
     });
     let (_, timezone) = history_zone(crate::config::resolve_time_zone(spec.timezone.as_deref()));
-    let window_starts = WindowStarts::new(now_secs, &timezone);
+    let windows = TallyWindows {
+        now_secs,
+        headline_cutoff: cutoff,
+        starts: WindowStarts::new(now_secs, &timezone),
+    };
     let mut tally = SpendTally::default();
     let mut day = SpendWindow::default();
     let mut day_sessions = FastHashSet::default();
     let mut session_totals = FastHashMap::<SessionKey<'_>, (u64, f64)>::default();
     for row in counted {
         let entry = row.entry;
-        accum(&mut tally, entry, now_secs, cutoff, window_starts);
+        windows.add_entry(&mut tally, entry);
         if entry.ts_secs >= day_cutoff_secs && within_widest_window(entry.ts_secs, now_secs) {
-            day.add(entry.cost_usd, entry);
+            day.add(entry);
             day_sessions.insert(row.session_key);
         }
         if within_widest_window(entry.ts_secs, now_secs) && !contested.contains(&row.session_key) {
@@ -678,9 +651,7 @@ fn aggregate_scoped_rollups(
             .filter_map(|(file, in_scope)| file.as_ref().filter(|_| *in_scope)),
         contested,
         &mut session_totals,
-        now_secs,
-        cutoff,
-        window_starts,
+        windows,
     );
     let mut live_baselines: BTreeMap<String, f64> = session_totals
         .into_iter()
@@ -754,9 +725,7 @@ impl CountedCutoffs {
 fn add_spending_sessions<'a>(
     spending: &mut Spending,
     table: &[Option<IndexedFile<'a>>],
-    now_secs: u64,
-    headline_cutoff: u64,
-    window_starts: WindowStarts,
+    windows: TallyWindows,
     recorded: Option<&'a super::closed_days::SpendIndex>,
 ) {
     let mut threads = FastHashMap::<SessionKey<'a>, (&'static str, u64)>::with_capacity_and_hasher(
@@ -796,7 +765,7 @@ fn add_spending_sessions<'a>(
             entry: CachedEntry { ts_secs, .. },
             ..
         } = row.counted();
-        if !within_widest_window(*ts_secs, now_secs) {
+        if !within_widest_window(*ts_secs, windows.now_secs) {
             continue;
         }
         login_threads
@@ -809,23 +778,17 @@ fn add_spending_sessions<'a>(
             .or_insert((kind, *ts_secs));
     }
     for (provider, youngest) in threads.values() {
-        bump_sessions(
-            &mut spending.total,
-            *youngest,
-            now_secs,
-            headline_cutoff,
-            window_starts,
-        );
+        windows.add_session(&mut spending.total, *youngest);
         with_borrowed_entry(
             &mut spending.by_provider,
             *provider,
             str::to_owned,
-            |tally| bump_sessions(tally, *youngest, now_secs, headline_cutoff, window_starts),
+            |tally| windows.add_session(tally, *youngest),
         );
     }
     for ((login, _), youngest) in login_threads {
         with_borrowed_entry(&mut spending.by_login, login, LoginKey::clone, |tally| {
-            bump_sessions(tally, youngest, now_secs, headline_cutoff, window_starts);
+            windows.add_session(tally, youngest);
         });
     }
 }
@@ -886,9 +849,7 @@ fn add_scoped_sessions<'a>(
     files: impl Iterator<Item = &'a IndexedFile<'a>>,
     contested: &FastHashSet<SessionKey<'a>>,
     session_totals: &mut FastHashMap<SessionKey<'a>, (u64, f64)>,
-    now_secs: u64,
-    headline_cutoff: u64,
-    window_starts: WindowStarts,
+    windows: TallyWindows,
 ) {
     let mut threads = FastHashMap::<SessionKey<'a>, u64>::default();
     let mut deduped_sessions = FastHashMap::<SessionKey<'a>, SidechainDedup<'a, ()>>::default();
@@ -908,13 +869,13 @@ fn add_scoped_sessions<'a>(
         }
     }
     for youngest in threads.values() {
-        bump_sessions(tally, *youngest, now_secs, headline_cutoff, window_starts);
+        windows.add_session(tally, *youngest);
     }
     for (session, deduped) in deduped_sessions {
         if let Some(total) = deduped
             .into_counted()
             .into_iter()
-            .filter(|(entry, ())| within_widest_window(entry.ts_secs, now_secs))
+            .filter(|(entry, ())| within_widest_window(entry.ts_secs, windows.now_secs))
             .map(|(entry, ())| (entry.ts_secs, entry.cost_usd))
             .reduce(|(youngest, usd), (ts, cost)| (youngest.max(ts), usd + cost))
         {
@@ -1329,12 +1290,14 @@ fn resolve_counted<'a>(
 fn uniform_headline_cutoff(spec: &HeadlineSpec, now_secs: u64) -> Option<u64> {
     match spec.mode {
         SpendWindowMode::Trailing24h => Some(trailing_window_cutoff(now_secs, 86_400)),
-        SpendWindowMode::Today => Some(
-            local_day_start_secs(now_secs, spec.timezone.as_deref())
-                .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400)),
-        ),
+        SpendWindowMode::Today => Some(day_cutoff_secs(now_secs, spec)),
         SpendWindowMode::Session => None,
     }
+}
+
+fn day_cutoff_secs(now_secs: u64, spec: &HeadlineSpec) -> u64 {
+    local_day_start_secs(now_secs, spec.timezone.as_deref())
+        .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400))
 }
 
 fn trailing_window_cutoff(now_secs: u64, span_secs: u64) -> u64 {
@@ -1432,62 +1395,39 @@ fn burst_cutoff(
     oldest_prompt.unwrap_or(NO_BURST_CUTOFF)
 }
 
-fn accum(
-    tally: &mut SpendTally,
-    entry: &CachedEntry,
+#[derive(Clone, Copy)]
+struct TallyWindows {
     now_secs: u64,
     headline_cutoff: u64,
-    window_starts: WindowStarts,
-) {
-    let usd = entry.cost_usd;
-    // Store-window bucketing compares inclusive history-zone local-day starts.
-    // The configured headline window is independent and may be calendar-day or session scoped.
-    if !within_widest_window(entry.ts_secs, now_secs) {
-        return;
-    }
-    if entry.ts_secs >= window_starts.year {
-        tally.year.add(usd, entry);
-    }
-    if entry.ts_secs >= window_starts.month {
-        tally.month.add(usd, entry);
-    }
-    if entry.ts_secs >= window_starts.week {
-        tally.week.add(usd, entry);
-    }
-    if entry.ts_secs >= window_starts.day {
-        tally.day.add(usd, entry);
-    }
-    if entry.ts_secs >= headline_cutoff {
-        tally.headline.add(usd, entry);
-    }
+    starts: WindowStarts,
 }
 
-/// Count one session (thread) toward each store window its youngest
-/// entry still falls within, plus the configured headline window.
-fn bump_sessions(
-    tally: &mut SpendTally,
-    youngest_ts: u64,
-    now_secs: u64,
-    headline_cutoff: u64,
-    window_starts: WindowStarts,
-) {
-    if !within_widest_window(youngest_ts, now_secs) {
-        return;
+impl TallyWindows {
+    fn add_entry(self, tally: &mut SpendTally, entry: &CachedEntry) {
+        self.reached(tally, entry.ts_secs)
+            .for_each(|window| window.add(entry));
     }
-    if youngest_ts >= window_starts.year {
-        tally.year.sessions += 1;
+
+    fn add_session(self, tally: &mut SpendTally, youngest_secs: u64) {
+        self.reached(tally, youngest_secs)
+            .for_each(|window| window.sessions += 1);
     }
-    if youngest_ts >= window_starts.month {
-        tally.month.sessions += 1;
-    }
-    if youngest_ts >= window_starts.week {
-        tally.week.sessions += 1;
-    }
-    if youngest_ts >= window_starts.day {
-        tally.day.sessions += 1;
-    }
-    if youngest_ts >= headline_cutoff {
-        tally.headline.sessions += 1;
+
+    fn reached(
+        self,
+        tally: &mut SpendTally,
+        ts_secs: u64,
+    ) -> impl Iterator<Item = &mut SpendWindow> {
+        let live = within_widest_window(ts_secs, self.now_secs);
+        [
+            (&mut tally.year, self.starts.year),
+            (&mut tally.month, self.starts.month),
+            (&mut tally.week, self.starts.week),
+            (&mut tally.day, self.starts.day),
+            (&mut tally.headline, self.headline_cutoff),
+        ]
+        .into_iter()
+        .filter_map(move |(window, start)| (live && ts_secs >= start).then_some(window))
     }
 }
 
