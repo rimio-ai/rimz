@@ -128,7 +128,7 @@ surface-budget = 10
 path = "crates/rimz/src/agents/adapters/claude"
 # Folder trust follows a linked worktree to its primary checkout.
 upward-dependencies = ["worktree"]
-surface-budget = 5
+surface-budget = 4
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/copilot"
@@ -1186,8 +1186,8 @@ reason = "Mirrors MessageStatus::is_terminal on purpose: the event method names 
 
 [[verdict]]
 kind = "shape"
-key = "attach_lifecycle+decode_catalog_hook+set_routing+spec"
-reason = "Each adapter's decode_hook is provider policy over the shared HookOutput and catalog API; its divergences are pinned fixes (pass 2; re-keyed pass 21c)."
+key = "attach_lifecycle+decode_catalog_hook+set_final_message+set_routing+spec"
+reason = "Each adapter's decode_hook is provider policy over the shared HookOutput and catalog API; its divergences are pinned fixes (pass 2; re-keyed pass r1-021)."
 
 [[verdict]]
 kind = "shape"
@@ -1196,8 +1196,8 @@ reason = "The map tracks unknown models; pricing, CachedEntry, deduplication, an
 
 [[verdict]]
 kind = "shape"
-key = "auto_flag+blocking_tool_kind+optional_payload_string+session_start_signal+tool_effect"
-reason = "The callees live once in AgentSpec, payload, SessionSource, and CompactTrigger; the three mappers retain fix-pinned per-event provider policy (pass 2; re-keyed pass 33a)."
+key = "auto_flag+awaiting+blocking_tool_kind+optional_payload_string+session_start_compaction_echo+stop_payload_errored+tool_effect"
+reason = "The callees live once in AgentSpec, payload, SessionSource, and CompactTrigger; the claude and codex mappers each match their own hook enum and keep per-event provider policy: the native ask key, granted mode, Cursor exception and background parking for Claude, and turn ids, proposed plans and interrupts for Codex (pass 2; re-keyed pass r1-021)."
 
 [[verdict]]
 kind = "guard"
@@ -2512,7 +2512,7 @@ reason = "Test-only constructor for non-evaluated MiddlewareStamp records whose 
 [[verdict]]
 kind = "item"
 key = "agents::transcript_fs::read_transcript_tail"
-reason = "The three tail readers stay separate: read_transcript_tail serves 19 production call sites across 12 adapter files that want only text, read_transcript_tail_with_status serves 6 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 19 callers pay for one (pass r1-017, counts from r1-022)."
+reason = "The three tail readers stay separate: read_transcript_tail serves 19 production call sites across 13 adapter files that want only text, read_transcript_tail_with_status serves 6 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 19 callers pay for one (pass r1-017, counts from r1-021 and r1-022)."
 
 [[verdict]]
 kind = "item"
@@ -2533,3 +2533,13 @@ reason = "Keeps its linked and current lists (37d3ca77ce) though no production c
 kind = "item"
 key = "agents::account::AccountUsageKey::deserialize_map"
 reason = "Named only inside the serde deserialize_with attribute strings on RateLimitsCache::entries and CreditsCache::scoped (1a54dcd0b9), which SCIP cannot trace; live, since it drops a key it cannot parse instead of refusing the whole cache (pass r1-013)."
+
+[[verdict]]
+kind = "shape"
+key = "Vec::new+contains+to_vec"
+reason = "Atlas groups five functions on vector calls alone. The claude, grok and pi render_definition_tools each write their provider's own flags and outcome: Claude refuses its default preset and unknown agent types, Grok drops names outside its accepted list, and Pi maps names to its own and adds --no-tools and --no-skills. The two cli::palette functions fold numbered key families into labels (pass r1-021)."
+
+[[verdict]]
+kind = "shape"
+key = "AnswerStep::Key+AnswerStep::Paste+AnswerStep::Text+Vec::new+index+items+picks+question+std::iter::repeat_n+text"
+reason = "The claude and pi plan_questions plan keys for two different dialogs: Claude picks by option number and confirms a review screen, Pi moves a cursor down the list; they share only their QuestionAnswers input and the AnswerStep vocabulary (pass r1-021)."
