@@ -248,6 +248,41 @@ fn a_replacement_that_comes_too_late_neither_attaches_nor_takes_the_run() {
     assert_eq!(agent, &room.source, "the agent still runs in its old pane");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fresh_wake_that_cannot_be_written_releases_its_reservation() {
+    let room = RestingRoom::new();
+    let runtime = rimz::RuntimePaths::under(
+        room.workspace.workspace_id.clone(),
+        &room.workspace.project_root,
+    )
+    .unwrap();
+    let prompts = runtime.prompt_dir();
+    let _ = std::fs::remove_dir_all(&prompts);
+    std::fs::create_dir_all(prompts.parent().unwrap()).unwrap();
+    std::fs::write(&prompts, "").unwrap();
+    let mut control = supervisor::ControlSocket::bind(
+        room.store.runtime_paths(),
+        &rimz::ids::PaneId::parse("tmux:%1").unwrap(),
+    )
+    .unwrap();
+    let globals = GlobalFlags {
+        mux: None,
+        zellij: false,
+        tmux: false,
+        root: Some(room.workspace.project_root.clone()),
+        color: crate::cli::ColorWhen::Never,
+    };
+    let Err(error) = exec_woken_agent(&room.hold(None), &runtime, &mut control, false, &globals);
+    assert!(
+        format!("{error:#}").contains("encoding resumed exec request"),
+        "{error:#}"
+    );
+    let rows = room.store.audit_rows().unwrap();
+    let reserved = rows.iter().find(|row| row.epoch == 1).unwrap();
+    assert!(reserved.session_over(), "{:?}", reserved.ended_at);
+}
+
 /// A restart that asked for a continue gets one, and so does a team leader resumed
 /// while its board has no open stage, unless the stage re-wake stands in for it, the restart
 /// passed `--no-continue`, or the configured text is blank; any other resume gets none.
