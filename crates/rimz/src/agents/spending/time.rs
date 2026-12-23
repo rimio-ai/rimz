@@ -110,7 +110,39 @@ fn civil_date_from_epoch_days(z: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::iso_to_unix_secs;
+    use super::{iso_to_unix_secs, utc_date};
+
+    #[test]
+    fn utc_date_formats_epoch_leap_day_and_year_end() {
+        let cases = [
+            (0, "1970-01-01"),
+            (1_709_164_800, "2024-02-29"),
+            (1_709_251_199, "2024-02-29"),
+            (1_767_225_599, "2025-12-31"),
+            (1_767_225_600, "2026-01-01"),
+            (253_402_210_800, "9999-12-30"),
+            (253_402_300_799, "9999-12-31"),
+            (253_402_300_800, "10000-01-01"),
+        ];
+        let actual: Vec<_> = cases
+            .iter()
+            .map(|&(secs, _)| (secs, utc_date(secs)))
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|&(secs, date)| (secs, date.to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn utc_date_past_year_9999_does_not_parse_back() {
+        assert_eq!(
+            iso_to_unix_secs(&utc_date(253_402_300_800)),
+            None,
+            "a row stamped past year 9999 must stay out of the spend totals"
+        );
+    }
 
     #[test]
     fn applies_explicit_timezone_offsets_and_defaults_to_utc() {

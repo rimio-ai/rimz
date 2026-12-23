@@ -923,3 +923,30 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         ]
     );
 }
+
+#[test]
+fn maintain_removes_segment_ending_at_cutoff_and_keeps_next_day_and_future() {
+    let (_dir, paths) = fixture();
+    let now = ts("2026-06-01T00:00:00Z");
+    let now_secs = now.as_second() as u64;
+    let at_cutoff = paths.quota("2025-05-30".parse().unwrap());
+    let next_day = paths.quota("2025-05-31".parse().unwrap());
+    let future = paths.quota("2026-06-02".parse().unwrap());
+    std::fs::create_dir_all(paths.quota_dir()).unwrap();
+    for path in [&at_cutoff, &next_day, &future] {
+        std::fs::write(path, b"{\"v\":1}\n").unwrap();
+    }
+    let hold = super::super::history::try_maintain(&paths)
+        .unwrap()
+        .unwrap();
+    maintain(&hold, now_secs).unwrap();
+    assert!(
+        !at_cutoff.exists(),
+        "segment ending exactly at the 366-day cutoff must be removed"
+    );
+    assert!(
+        next_day.exists(),
+        "segment on the day after the cutoff must stay"
+    );
+    assert!(future.exists(), "future-dated segment must stay");
+}

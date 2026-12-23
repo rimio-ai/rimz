@@ -1031,3 +1031,104 @@ fn sibling_workspace_request_skips_client_fresh_gate() {
     assert!((unscoped_reply.provider.spending.total.year.usd - 42.5).abs() < 1e-9);
     assert!(unscoped_reply.workspace.tally.is_zero());
 }
+
+fn request_against_mock_listener(
+    replies: &[Option<SpendingServiceFrame>],
+) -> (usize, Result<SpendingCaches>) {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+    runtime.ensure_shared_dirs().unwrap();
+    let namespace = SpendingServiceNamespace::for_runtime(&runtime);
+    let socket = runtime.shared_spending_service_socket_path(
+        SPENDING_SERVICE_PROTOCOL_VERSION,
+        SPENDING_CACHE_VERSION,
+        PROVIDER_SPENDING_VERSION,
+        WORKSPACE_SPENDING_VERSION,
+        namespace.as_str(),
+    );
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let done = AtomicBool::new(false);
+    let accepted = std::sync::atomic::AtomicUsize::new(0);
+
+    let response = std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let connection = accepted.fetch_add(1, Ordering::AcqRel);
+                        let _ = read_json_line::<SpendingServiceRequest>(&mut BufReader::new(
+                            &mut stream,
+                        ));
+                        if let Some(Some(frame)) = replies.get(connection) {
+                            write_json_line(&mut stream, frame).unwrap();
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("mock listener accept failed: {error}"),
+                }
+            }
+        });
+        let response = request(
+            &runtime,
+            SpendingServiceRequest::global(HeadlineSpec::default()),
+            SpendingServiceStartup::HostEligible,
+        );
+        done.store(true, Ordering::Release);
+        server.join().unwrap();
+        response
+    });
+    (accepted.load(Ordering::Acquire), response)
+}
+
+#[test]
+fn host_eligible_retries_once_on_hangup_and_stops_on_busy() {
+    let (hangup_connections, hangup_result) = request_against_mock_listener(&[]);
+    assert!(
+        hangup_result.is_err(),
+        "hangup must fail: {hangup_result:?}"
+    );
+    assert_eq!(
+        hangup_connections, 2,
+        "HostEligible client must connect twice when the listener hangs up"
+    );
+
+    let (retry_connections, retry_result) = request_against_mock_listener(&[
+        None,
+        Some(SpendingServiceFrame::Complete(Box::default())),
+    ]);
+    assert!(
+        retry_result.is_ok(),
+        "the second attempt's reply must be returned: {retry_result:?}"
+    );
+    assert_eq!(
+        retry_connections, 2,
+        "HostEligible client must succeed on its second connection"
+    );
+
+    let (busy_connections, busy_result) =
+        request_against_mock_listener(&[Some(SpendingServiceFrame::Error(
+            SpendingServiceFailure::new(SpendingServiceErrorCode::Busy, "busy"),
+        ))]);
+    assert!(
+        matches!(
+            busy_result,
+            Err(SpendingServiceClientError::Service(
+                SpendingServiceFailure {
+                    code: SpendingServiceErrorCode::Busy,
+                    ..
+                }
+            ))
+        ),
+        "busy reply must surface as Busy: {busy_result:?}"
+    );
+    assert_eq!(
+        busy_connections, 1,
+        "HostEligible client must not retry after a Busy frame"
+    );
+}
