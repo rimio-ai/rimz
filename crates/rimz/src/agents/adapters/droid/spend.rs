@@ -1,11 +1,3 @@
-//! Read-only pricing of one Droid session settings snapshot.
-//!
-//! Factory publishes cumulative token categories but no authoritative USD.
-//! This parser produces one replace-style live-session entry only when the raw
-//! selector has a proven canonical identity and the price book has an exact
-//! row. Fleet discovery remains disabled on the adapter, keeping values out
-//! of historical/account spend.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -60,9 +52,6 @@ pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
     }
 }
 
-/// Droid's settings snapshot carries session-cumulative totals against an
-/// exactly-named model; an unknown name yields no entry at all rather than a
-/// zero-cost one, so the cumulative row never lands unpriced.
 fn price_exact_model(
     model: &str,
     usage: &AgentSessionUsage,
@@ -183,5 +172,63 @@ mod tests {
             .total_cost_usd
             .unwrap();
         assert!((cost - 0.244).abs() < 1e-12);
+    }
+
+    #[test]
+    fn custom_model_spend_requires_validated_v2_session_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let user_settings = root.path().join("user/settings.json");
+        std::fs::create_dir_all(user_settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user_settings,
+            r#"{"customModels":[{"displayName":"DeepSeek V4","model":"priced-model","provider":"openai","baseUrl":"https://d.invalid"}]}"#,
+        )
+        .unwrap();
+        let settings_body = r#"{"model":"custom:DeepSeek-V4-0","tokenUsage":{"inputTokens":100,"outputTokens":20}}"#;
+        let prices = PriceBook::from_litellm_json(
+            r#"{"priced-model":{"input_cost_per_token":0.001,"output_cost_per_token":0.002}}"#,
+        );
+
+        let no_header = root.path().join("no-header.settings.json");
+        std::fs::write(&no_header, settings_body).unwrap();
+
+        let wrong_version = root.path().join("wrong-version.settings.json");
+        std::fs::write(&wrong_version, settings_body).unwrap();
+        std::fs::write(
+            root.path().join("wrong-version.jsonl"),
+            serde_json::json!({"type": "session_start", "version": 1, "cwd": cwd}).to_string(),
+        )
+        .unwrap();
+
+        let valid = root.path().join("valid.settings.json");
+        std::fs::write(&valid, settings_body).unwrap();
+        std::fs::write(
+            root.path().join("valid.jsonl"),
+            serde_json::json!({"type": "session_start", "version": 2, "cwd": cwd}).to_string(),
+        )
+        .unwrap();
+
+        let user_settings_str = user_settings.to_string_lossy().into_owned();
+        let env = BTreeMap::from([("RIMZ_DROID_SETTINGS".to_owned(), user_settings_str)]);
+        crate::utils::env::with_frame(env, cwd.clone(), || {
+            let missing = parse(&no_header, &prices);
+            assert!(
+                missing.entries.is_empty(),
+                "custom spend without sibling jsonl should abstain: {:?}",
+                missing.entries
+            );
+            let bad = parse(&wrong_version, &prices);
+            assert!(
+                bad.entries.is_empty(),
+                "custom spend with non-v2 header should abstain: {:?}",
+                bad.entries
+            );
+            let ok = parse(&valid, &prices);
+            assert_eq!(ok.entries.len(), 1, "expected 1 entry: {:?}", ok.entries);
+            assert_eq!(ok.entries[0].model.as_deref(), Some("priced-model"));
+            assert_eq!(ok.origin.as_deref(), Some(cwd.as_path()));
+            assert!((ok.entries[0].cost_usd - 0.14).abs() < 1e-12);
+        });
     }
 }

@@ -1,10 +1,3 @@
-//! Factory Droid native-hook adapter.
-//!
-//! Droid's stock hooks expose basic session, turn, tool, and compaction
-//! lifecycle. Its version-pinned private session files add current/cumulative
-//! usage, model, effort, and native-question enrichment; the wire still carries
-//! no durable asks, error outcome, subagent identity, or account surface.
-
 mod config;
 mod payloads;
 mod process;
@@ -84,9 +77,6 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
         account_login_surface: false,
         hook_context: Some(HookContextReply::HookSpecificOutput { event_name: false }),
         prompt_context: false,
-        // Droid draws its own permission and question prompts; `Notification`
-        // announces them without an id or options, so the pane stays the
-        // answer surface.
         native_ask_ui: true,
         permission_before_auto_review: false,
         transcript_tail_context: true,
@@ -325,9 +315,6 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
             notification.as_ref().and_then(DroidNotification::ask_kind),
         );
         let session_start = parse_session_start(payload);
-        // A `/handoff` successor's `SessionStart:compact` names the session it
-        // replaced; its close belongs to the session whose `PreCompact` opened
-        // the bracket.
         let compacted_id = (event_name == "SessionStart")
             .then(|| session_start.compacted_session_id().map(ToOwned::to_owned))
             .flatten();
@@ -367,7 +354,6 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
             observation.task = prompt.as_deref().map(str::to_owned);
             observation.prompt = prompt;
         }
-        // The handoff successor's transcript must not repoint the compacted row.
         observation.transcript_path = compacted_id
             .is_none()
             .then(|| optional_payload_string(payload, &["transcript_path"]))
@@ -553,8 +539,6 @@ impl crate::agents::capabilities::SpendingCapability for DroidAdapter {
     }
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::AccountCapability for DroidAdapter {}
 impl crate::agents::capabilities::RuntimeControlCapability for DroidAdapter {}
 impl crate::agents::capabilities::SessionCapability for DroidAdapter {}

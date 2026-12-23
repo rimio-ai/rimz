@@ -1,8 +1,3 @@
-//! Typed input structs for Factory Droid's native hook protocol.
-//!
-//! Droid's common fields and lifecycle enums mirror Claude's hook wire. Sparse,
-//! malformed, and forward-extended payloads fall back to defaults so hooks stay
-//! best-effort enrichment rather than a reason to interrupt the agent.
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,15 +9,10 @@ use crate::agents::payload::decode_or_default;
 #[serde(default)]
 pub(super) struct DroidSessionStart {
     pub(super) source: SessionSource,
-    /// Parent session: the session a `/handoff` successor replaced on
-    /// `source: compact`, a fork parent otherwise. Absent before Droid added
-    /// the field.
     pub(super) previous_session_id: Option<String>,
 }
 
 impl DroidSessionStart {
-    /// The session a compaction close belongs to when a `/handoff` successor
-    /// rotated the id; in-place compaction keeps it and fires no close.
     pub(super) fn compacted_session_id(&self) -> Option<&str> {
         if self.source != SessionSource::Compact {
             return None;
@@ -41,16 +31,11 @@ pub(super) struct DroidNotification {
     pub(super) notification_type: Option<DroidNotificationType>,
 }
 
-/// Droid's `Notification.notification_type`. Releases before the field, and
-/// values RimZ does not route (`auth_success`), stay silent enrichment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum DroidNotificationType {
-    /// Tool confirmation batch, including the spec-mode exit plan approval.
     PermissionPrompt,
-    /// `AskUser` questions.
     ElicitationDialog,
-    /// Sent only after a user interrupt, never on a timer.
     IdlePrompt,
     #[serde(other)]
     Other,
