@@ -249,6 +249,17 @@ pub fn build(request: AttributionRequest<'_>) -> Attribution {
         request.lifetimes,
         request.scope.branch.as_deref(),
     );
+    let parents = folded
+        .iter()
+        .flat_map(|(_, records)| records)
+        .copied()
+        .filter(|agent| !agent.is_launched_child())
+        .collect::<Vec<_>>();
+    let native_children = request
+        .subagents
+        .iter()
+        .filter_map(|&child| Some((parent_of(child, &parents)?, child)))
+        .collect::<Vec<_>>();
     let peer_representatives = representatives(request.peers);
     let conversation_counts = conversation_counts(request.transcript);
     let prices = pricing::cached_book(request.pricing_cache_path);
@@ -268,6 +279,7 @@ pub fn build(request: AttributionRequest<'_>) -> Attribution {
                 .any(|agent| agent.turn_started_at.is_some());
             let (member, models) = member(
                 &seat,
+                &native_children,
                 &peer_representatives,
                 &request,
                 &prices,
@@ -475,8 +487,8 @@ fn fold_seats<'a>(
         .iter()
         .map(|&parent| (parent_roots.slot(parent), parent));
     let keyed_children = children.iter().map(|&child| {
-        let key = match parents.iter().find(|&&parent| child.parent_is(parent)) {
-            Some(&parent) => parent_roots.slot(parent),
+        let key = match parent_of(child, &parents) {
+            Some(parent) => parent_roots.slot(parent),
             None => {
                 let mut key = child_roots.slot(child);
                 key.slot = Slot::Orphan(Box::new(key.slot));
@@ -486,6 +498,21 @@ fn fold_seats<'a>(
         (key, child)
     });
     group_slots(keyed_parents.chain(keyed_children))
+}
+
+fn parent_of<'a>(child: &AgentState, parents: &[&'a AgentState]) -> Option<&'a AgentState> {
+    let id = child.parent_agent_id.as_ref()?;
+    parents
+        .iter()
+        .copied()
+        .filter(|parent| child.parent_is(parent))
+        .min_by_key(|parent| {
+            (
+                &parent.agent_id != id,
+                parent.launch_id.as_ref() != Some(id),
+                &parent.agent_id,
+            )
+        })
 }
 
 fn is_unstood_swap(agent: &AgentState) -> bool {
@@ -516,6 +543,7 @@ fn representatives<'a>(peers: &[&'a AgentState]) -> Vec<&'a AgentState> {
 
 fn member(
     seat: &SeatRecords<'_>,
+    native_children: &[(&AgentState, &AgentState)],
     peers: &[&AgentState],
     request: &AttributionRequest<'_>,
     prices: &pricing::PriceBook,
@@ -592,7 +620,7 @@ fn member(
     });
     let subagents = subagent_stats(
         &seat.identity,
-        request.subagents,
+        native_children,
         &effort.subagents,
         &launched_effort,
     );
@@ -780,15 +808,14 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
 
 fn subagent_stats(
     records: &[&AgentState],
-    subagents: &[&AgentState],
+    native_children: &[(&AgentState, &AgentState)],
     spend: &BTreeMap<String, spending::SlotEffort>,
     launched: &[(&AgentState, spending::SlotEffortBreakdown, Option<u64>)],
 ) -> Vec<SubagentStat> {
     let mut children = BTreeMap::<String, Option<String>>::new();
-    for child in subagents
+    for (_, child) in native_children
         .iter()
-        .copied()
-        .filter(|child| records.iter().any(|parent| child.parent_is(parent)))
+        .filter(|(parent, _)| records.iter().any(|record| std::ptr::eq(*record, *parent)))
     {
         children.insert(
             child.agent_id.to_string(),
