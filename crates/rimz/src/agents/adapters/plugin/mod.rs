@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use tracing::{debug, warn};
 
 use self::manifest::{PluginManifest, TranscriptThreadKey};
@@ -24,7 +27,10 @@ use super::context::reading::{
     CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy,
     OccupancyMeasure, positive_window,
 };
-use super::context::{AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage};
+use super::context::{
+    AgentAccount, AgentCost, AgentCurrentUsage, AgentPullRequest, AgentSessionUsage,
+    AgentTokenUsage, CacheWriteRetention,
+};
 use super::definition::{
     AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LaunchPermissionArgs,
     LaunchSpec, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, PresetMatchers,
@@ -686,40 +692,73 @@ fn envelope_token_wire(payload: &Value, envelope: &Envelope) -> Option<PluginTok
     })
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct PluginContextWire {
+    session_name: Option<String>,
+    session_preview: Option<String>,
+    model_id: Option<String>,
+    model_display_name: Option<String>,
+    model_provider: Option<String>,
+    sub_provider: Option<String>,
+    effort: Option<String>,
+    fast: Option<bool>,
+    thinking_enabled: Option<bool>,
+    output_style: Option<String>,
+    vim_mode: Option<String>,
+    agent_version: Option<String>,
+    exceeds_200k_tokens: Option<bool>,
+    cost: Option<AgentCost>,
+    last_cache_write: Option<CacheWriteRetention>,
+    pr: Option<AgentPullRequest>,
+    account: Option<AgentAccount>,
+}
+
 fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Option<AgentContext> {
     let observed_at = Timestamp::now();
-    let mut value = payload.clone();
-    let object = value.as_object_mut()?;
-    object.insert("source".into(), Value::String(source.to_owned()));
-    object.insert(
-        "observed_at".into(),
-        serde_json::to_value(observed_at).ok()?,
-    );
-    if !object.contains_key("model_id")
-        && let Some(model) = object.get("model").cloned()
-    {
-        object.insert("model_id".into(), model);
-    }
-    if !object.contains_key("cost")
-        && let Some(total) = envelope.total_cost_usd
-    {
-        object.insert("cost".into(), json!({ "total_cost_usd": total }));
-    }
-    let raw_tokens = object.remove("tokens");
-    object.remove("rate_limits");
-    object.remove("permission_mode");
-    object.remove("request_retry");
-    let wire = match raw_tokens {
+    let object = payload.as_object()?;
+    let wire = PluginContextWire::deserialize(payload).ok()?;
+    let model_id = if object.contains_key("model_id") {
+        wire.model_id
+    } else {
+        envelope.model.clone()
+    };
+    let cost = if object.contains_key("cost") {
+        wire.cost
+    } else {
+        envelope.total_cost_usd.map(|total_cost_usd| AgentCost {
+            total_cost_usd: Some(total_cost_usd),
+            ..AgentCost::default()
+        })
+    };
+    let token_wire = match object.get("tokens") {
         Some(Value::Null) => None,
-        Some(tokens) => Some(serde_json::from_value::<PluginTokenWire>(tokens).ok()?),
+        Some(tokens) => Some(PluginTokenWire::deserialize(tokens).ok()?),
         None => envelope_token_wire(payload, envelope),
     };
-    let mut context: AgentContext = serde_json::from_value(value).ok()?;
-    context.tokens = wire.and_then(|wire| wire.into_token_usage(observed_at));
+    let mut context = AgentContext::new(source, observed_at);
+    context.session_name = wire.session_name;
+    context.session_preview = wire.session_preview;
+    context.model_id = model_id;
+    context.model_display_name = wire.model_display_name;
+    context.model_provider = wire.model_provider;
+    context.sub_provider = wire.sub_provider;
+    context.effort = wire.effort;
+    context.fast = wire.fast;
+    context.thinking_enabled = wire.thinking_enabled;
+    context.output_style = wire.output_style;
+    context.vim_mode = wire.vim_mode;
+    context.agent_version = wire.agent_version;
+    context.exceeds_200k_tokens = wire.exceeds_200k_tokens;
+    context.cost = cost;
+    context.last_cache_write = wire.last_cache_write;
+    context.tokens = token_wire.and_then(|wire| wire.into_token_usage(observed_at));
     context.rate_limits = envelope
         .rate_limits
         .as_ref()
-        .map(|rate_limits| rate_limits.clone().stamped_at(context.observed_at));
+        .map(|rate_limits| rate_limits.clone().stamped_at(observed_at));
+    context.pr = wire.pr;
+    context.account = wire.account;
     Some(context)
 }
 
