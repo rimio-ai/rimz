@@ -619,10 +619,9 @@ impl SeededRecovery {
             .intersection(&recovered_hibernating)
             .cloned()
             .collect();
-        if let Err(error) = crate::harness::hibernate::withdraw_dead_hibernating_at(
-            &paths,
-            &unconfirmed_hibernating,
-        ) {
+        if let Err(error) =
+            crate::harness::hibernate::withdraw_dead_entries_at(&paths, &unconfirmed_hibernating)
+        {
             tracing::warn!(
                 workspace = %paths.workspace_id,
                 %error,

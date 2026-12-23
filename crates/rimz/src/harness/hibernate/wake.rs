@@ -607,35 +607,32 @@ pub(in crate::harness) fn reconcile_keeping_hibernating_at(
     reconcile_entries(paths, keep_hibernating)
 }
 
-pub(in crate::harness) fn withdraw_dead_hibernating_at(
+pub fn withdraw_dead_entries_at(
     paths: &crate::StatePaths,
     targets: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
 ) -> Result<usize, HibernateErr> {
-    use crate::store::hibernate::Stage;
-
-    if targets.is_empty() || !paths.hibernation.exists() {
+    let dead = |entry: &crate::store::hibernate::Entry| {
+        targets.contains(&(entry.kind.clone(), entry.agent_id.clone()))
+            && entry.wrapper_pid.is_none_or(|pid| {
+                crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                    == crate::proc::ProcessLiveness::Dead
+            })
+    };
+    if !crate::store::hibernate::read(paths).iter().any(dead) {
         return Ok(0);
     }
     let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
         .map_err(StoreErr::from)?;
     let mut withdrawn = 0;
-    for entry in crate::store::hibernate::read(paths) {
-        if entry.stage() != Stage::Hibernating
-            || !targets.contains(&(entry.kind.clone(), entry.agent_id.clone()))
-        {
-            continue;
-        }
-        let live = entry.wrapper_pid.is_some_and(|pid| {
-            crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
-                != crate::proc::ProcessLiveness::Dead
-        });
-        if !live {
-            withdrawn += usize::from(crate::store::hibernate::withdraw(
-                paths,
-                &entry.kind,
-                &entry.agent_id,
-            )?);
-        }
+    for entry in crate::store::hibernate::read(paths)
+        .iter()
+        .filter(|entry| dead(entry))
+    {
+        withdrawn += usize::from(crate::store::hibernate::withdraw(
+            paths,
+            &entry.kind,
+            &entry.agent_id,
+        )?);
     }
     Ok(withdrawn)
 }
