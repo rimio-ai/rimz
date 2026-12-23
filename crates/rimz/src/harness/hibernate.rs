@@ -1209,6 +1209,31 @@ pub fn wake_proved(
     }
 }
 
+pub(crate) fn read_rest_and_wake(
+    paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+) -> (Vec<crate::store::hibernate::Entry>, Option<WakePending>) {
+    read_rest_and_wake_with(
+        pane,
+        || crate::store::hibernate::read(paths),
+        || read_wake_pending(runtime, pane),
+    )
+}
+
+fn read_rest_and_wake_with(
+    pane: &PaneId,
+    rest: impl Fn() -> Vec<crate::store::hibernate::Entry>,
+    wake: impl FnOnce() -> Option<WakePending>,
+) -> (Vec<crate::store::hibernate::Entry>, Option<WakePending>) {
+    let entries = rest();
+    let pending = wake();
+    if pending.is_none() && !entries.iter().any(|entry| entry.pane_id == *pane) {
+        return (rest(), None);
+    }
+    (entries, pending)
+}
+
 pub(crate) fn read_wake_pending(
     runtime: &crate::RuntimePaths,
     pane: &PaneId,

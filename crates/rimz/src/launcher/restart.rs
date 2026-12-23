@@ -7,7 +7,7 @@ use crate::agents::AgentState;
 use crate::agents::state::RestartOrder;
 use crate::harness::ancestry::LaunchFocus;
 use crate::harness::hibernate::{
-    WakeCause, hold_request, order_restart, read_wake_pending, wake_pane,
+    WakeCause, hold_request, order_restart, read_rest_and_wake, wake_pane,
 };
 use crate::harness::launch::{ExecAction, hibernate_hold_argv};
 use crate::harness::resume::ResumePosture;
@@ -206,7 +206,8 @@ impl Restart<'_> {
         let mut reordered = false;
         let mut nudged = false;
         loop {
-            let entry = crate::store::hibernate::read(self.store.paths())
+            let (entries, pending) = read_rest_and_wake(self.store.paths(), runtime, pane);
+            let entry = entries
                 .into_iter()
                 .find(|entry| entry.pane_id == *pane && entry.kind == *kind);
             if let Some(entry) = entry {
@@ -247,7 +248,7 @@ impl Restart<'_> {
                 continue;
             }
             let since = *waking.get_or_insert_with(Instant::now);
-            if let Some(pending) = read_wake_pending(runtime, pane) {
+            if let Some(pending) = pending {
                 if pending.wrapper_pid.is_some_and(|pid| {
                     crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
                         == crate::proc::ProcessLiveness::Dead
