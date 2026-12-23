@@ -2,9 +2,7 @@
 //! folder the same install writes and lists in the settings `env` block.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
-use serde_json::{Map, Value};
+use std::path::PathBuf;
 
 use super::{
     CLAUDE_HOOK_TIMEOUT_SECS, CLAUDE_HOOKS, RIMZ_HOOK_COMMAND, RIMZ_HOOK_MARKER, STATUS_LINE,
@@ -15,9 +13,10 @@ use crate::agents::capabilities::LaunchCapability;
 use crate::agents::managed_json_hooks::{ManagedJsonHookSpec, SyncEncoding};
 use crate::agents::managed_source::ManagedSource;
 use crate::agents::{
-    AgentErr, AgentSpec, HookInstallOptions, HookInstallPreview, HookInstallReport,
-    HookUninstallReport, ManagedIntegration, ModBlocker, ModPlan, Result,
+    AgentErr, HookInstallOptions, HookInstallPreview, HookInstallReport, HookUninstallReport,
+    ManagedIntegration, ModBlocker, ModPlan, Result,
 };
+use crate::disk::paths::claude_mod_dir_in;
 
 static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     agent: "claude",
@@ -50,7 +49,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         _options: HookInstallOptions,
     ) -> Result<HookInstallReport> {
         let settings = claude_settings_path(login_env)?;
-        let dir = rimz_mod::dir(login_env);
+        let dir = claude_mod_dir_in(login_env);
         let blocked = mod_policy::blocker(login_env).is_some();
         let entry = rimz_mod::env_path(&dir, !blocked)?;
         let written = if blocked {
@@ -69,7 +68,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         login_env: &BTreeMap<String, String>,
         _options: HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        let dir = rimz_mod::dir(login_env);
+        let dir = claude_mod_dir_in(login_env);
         let blocker = mod_policy::blocker(login_env);
         let entry = rimz_mod::env_path(&dir, blocker.is_none())?;
         let mut preview = SPEC.preview_at(&claude_settings_path(login_env)?, &[entry])?;
@@ -84,7 +83,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
     }
 
     fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
-        let dir = rimz_mod::dir(login_env);
+        let dir = claude_mod_dir_in(login_env);
         SPEC.uninstall_from(
             &claude_settings_path(login_env)?,
             &[rimz_mod::env_path(&dir, false)?],
@@ -100,7 +99,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
     }
 
     fn managed_artifacts_present(&self, login_env: &BTreeMap<String, String>) -> bool {
-        let dir = rimz_mod::dir(login_env);
+        let dir = claude_mod_dir_in(login_env);
         let (Ok(settings), Ok(entry)) = (
             claude_settings_path(login_env),
             rimz_mod::env_path(&dir, true),
@@ -119,7 +118,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         login_env: &BTreeMap<String, String>,
         _options: HookInstallOptions,
     ) -> Vec<PathBuf> {
-        let dir = rimz_mod::dir(login_env);
+        let dir = claude_mod_dir_in(login_env);
         let blocked = mod_policy::blocker(login_env).is_some();
         let (Ok(settings), Ok(entry)) = (
             claude_settings_path(login_env),
@@ -135,14 +134,6 @@ impl ManagedIntegration for ClaudeManagedIntegration {
             files.extend(rimz_mod::outdated(&dir));
         }
         files
-    }
-
-    fn wiring_input_paths(
-        &self,
-        descriptor: &AgentSpec,
-        login_env: &BTreeMap<String, String>,
-    ) -> Vec<PathBuf> {
-        MANAGED_SOURCE.wiring_input_paths(descriptor, login_env)
     }
 
     fn wrapped_status_line_command(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
@@ -165,8 +156,4 @@ pub(super) fn claude_settings_path(login_env: &BTreeMap<String, String>) -> Resu
             reason: "$CLAUDE_CONFIG_DIR and $HOME are not set; cannot resolve Claude settings"
                 .to_owned(),
         })
-}
-
-pub(super) fn read_existing_json(path: &Path) -> Result<Map<String, Value>> {
-    crate::agents::settings_json::read_json_object("claude", path)
 }

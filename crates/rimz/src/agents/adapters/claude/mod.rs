@@ -1472,11 +1472,7 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 
     fn observe_mod_report(&self, payload: &Value) -> Option<super::ModReport> {
-        let mut report = rimz_mod::observe(payload, Timestamp::now())?;
-        rimz_mod::scan_transcript(payload, &mut report, read_transcript_tail, || {
-            std::thread::sleep(rimz_mod::ABORT_REREAD_PAUSE);
-        });
-        Some(report)
+        rimz_mod::observe(payload)
     }
 
     fn subagent_cost_cursor(

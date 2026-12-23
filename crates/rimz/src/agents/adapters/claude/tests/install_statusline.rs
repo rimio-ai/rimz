@@ -1,7 +1,7 @@
-use super::super::install::read_existing_json;
 use super::*;
 use crate::agents::StatusLineChange;
 use crate::agents::managed_statusline::{classify, upsert, wrapped_command};
+use crate::agents::settings_json::read_json_object;
 use serde_json::Map;
 
 #[test]
@@ -10,7 +10,7 @@ fn install_migrates_and_uninstall_strips_retired_subagent_status_line() {
 
     let bare = dir.path().join("bare-leftover.json");
     MANAGED_SOURCE.install_into(&bare).unwrap();
-    let mut root = read_existing_json(&bare).unwrap();
+    let mut root = read_json_object("claude", &bare).unwrap();
     upsert(&mut root, &SUBAGENT_STATUS_LINE);
     std::fs::write(&bare, serde_json::to_string(&root).unwrap()).unwrap();
 
@@ -159,7 +159,7 @@ fn install_wraps_and_restores_user_status_line() {
     assert_eq!(parsed["statusLine"]["padding"], 0);
     assert_eq!(parsed["statusLine"]["refreshInterval"], 10);
     assert_eq!(parsed["statusLine"]["_rimz_wrapped"]["refreshInterval"], 10);
-    let root = read_existing_json(&path).unwrap();
+    let root = read_json_object("claude", &path).unwrap();
     assert_eq!(
         wrapped_command(&root, &STATUS_LINE).as_deref(),
         Some("npx -y ccstatusline@latest")
@@ -178,7 +178,7 @@ fn install_wraps_and_restores_user_status_line() {
     MANAGED_SOURCE.install_into(&path).unwrap();
     let parsed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(parsed["statusLine"]["_rimz_wrapped"], "echo hi");
-    let root = read_existing_json(&path).unwrap();
+    let root = read_json_object("claude", &path).unwrap();
     assert_eq!(
         wrapped_command(&root, &STATUS_LINE).as_deref(),
         Some("echo hi")

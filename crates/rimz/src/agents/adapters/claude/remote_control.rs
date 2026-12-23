@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use crate::agents::runtime_control::RuntimeControlReadiness;
 use crate::agents::version::{CliVersion, probe_cli_version};
 
-use super::install::{claude_settings_path, read_existing_json};
+use super::install::claude_settings_path;
 use super::remote_consent;
 
-pub(crate) const MIN_REMOTE_CONTROL: CliVersion = CliVersion::new(2, 1, 51);
-pub(crate) const AUTH_ENV_BLOCKS_RC_SINCE: CliVersion = CliVersion::new(2, 1, 139);
-pub(crate) const CUSTOM_ENDPOINT_BLOCKS_RC_SINCE: CliVersion = CliVersion::new(2, 1, 196);
+const MIN_REMOTE_CONTROL: CliVersion = CliVersion::new(2, 1, 51);
+const AUTH_ENV_BLOCKS_RC_SINCE: CliVersion = CliVersion::new(2, 1, 139);
+const CUSTOM_ENDPOINT_BLOCKS_RC_SINCE: CliVersion = CliVersion::new(2, 1, 196);
 
 const FALLBACK_SETTINGS_PATH: &str = "~/.claude/settings.json";
 const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
@@ -39,22 +39,16 @@ const REMOTE_ENVIRONMENT_KIND: &str = "bridge";
 /// Whether this process was spawned as a Claude remote-control session hook.
 /// Environment markers are the fast path; the bounded ancestry walk covers
 /// upstream versions that omit them.
-pub fn spawned_by_remote_control() -> bool {
+pub(super) fn spawned_by_remote_control() -> bool {
     let access_token = crate::utils::env::var_os(REMOTE_SESSION_ACCESS_TOKEN);
     let environment_kind = crate::utils::env::var_os(ENVIRONMENT_KIND);
-    if remote_session_env(access_token.as_deref(), environment_kind.as_deref()) {
-        return true;
-    }
-    remote_control_in_ancestry()
+    remote_session_env(access_token.as_deref(), environment_kind.as_deref())
+        || claude_host_in(crate::proc::ancestor_pids(), crate::proc::cmdline)
 }
 
 fn remote_session_env(access_token: Option<&OsStr>, environment_kind: Option<&OsStr>) -> bool {
     access_token.is_some_and(|value| !value.is_empty())
         || environment_kind.is_some_and(|value| value == OsStr::new(REMOTE_ENVIRONMENT_KIND))
-}
-
-fn remote_control_in_ancestry() -> bool {
-    claude_host_in(crate::proc::ancestor_pids(), crate::proc::cmdline)
 }
 
 fn claude_host_in(pids: Vec<u32>, cmdline: impl Fn(u32) -> Option<String>) -> bool {
@@ -64,21 +58,21 @@ fn claude_host_in(pids: Vec<u32>, cmdline: impl Fn(u32) -> Option<String>) -> bo
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ClaudeRcSettings {
-    pub disable_remote_control: bool,
-    pub remote_control_at_startup: bool,
-    pub api_key_helper: bool,
-    pub env_auth_conflict: bool,
-    pub oauth_token_env: bool,
-    pub env_endpoint_conflict: bool,
-    pub env_traffic_switch: Option<&'static str>,
+pub(super) struct ClaudeRcSettings {
+    disable_remote_control: bool,
+    remote_control_at_startup: bool,
+    api_key_helper: bool,
+    env_auth_conflict: bool,
+    oauth_token_env: bool,
+    env_endpoint_conflict: bool,
+    env_traffic_switch: Option<&'static str>,
 }
 
-pub(crate) fn read_rc_settings(
+pub(super) fn read_rc_settings(
     login_env: &BTreeMap<String, String>,
 ) -> (PathBuf, ClaudeRcSettings) {
     let path = settings_path(login_env);
-    let settings = match read_existing_json(&path) {
+    let settings = match crate::agents::settings_json::read_json_object("claude", &path) {
         Ok(root) => rc_settings_from(&root),
         Err(err) => {
             tracing::warn!(
@@ -92,7 +86,7 @@ pub(crate) fn read_rc_settings(
     (path, settings)
 }
 
-pub(crate) fn settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
+pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
     match claude_settings_path(login_env) {
         Ok(path) => path,
         Err(err) => {
@@ -102,7 +96,7 @@ pub(crate) fn settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
     }
 }
 
-pub(crate) fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
+fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
     let env = root.get("env").and_then(Value::as_object);
     let env_set = |key| env.is_some_and(|env| env.get(key).is_some_and(setting_value_present));
     ClaudeRcSettings {
@@ -122,44 +116,49 @@ pub(crate) fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
     }
 }
 
-pub(crate) fn probed_version() -> Option<CliVersion> {
-    probe_cli_version("claude")
+#[derive(Default)]
+struct LaunchRcEnv {
+    api_key: bool,
+    auth_token: bool,
+    oauth_token: bool,
+    endpoint_conflict: bool,
+    traffic_switch: Option<&'static str>,
 }
 
-pub(crate) fn pane_auto_enabled(settings: &ClaudeRcSettings, version: Option<CliVersion>) -> bool {
-    pane_auto_enabled_from(
-        settings,
-        version,
-        env_value_present(ANTHROPIC_API_KEY),
-        env_value_present(ANTHROPIC_AUTH_TOKEN),
-        env_value_present(CLAUDE_CODE_OAUTH_TOKEN),
-        launch_endpoint_conflict(),
-        launch_traffic_switch(),
-    )
+impl LaunchRcEnv {
+    fn current() -> Self {
+        Self {
+            api_key: env_value_present(ANTHROPIC_API_KEY),
+            auth_token: env_value_present(ANTHROPIC_AUTH_TOKEN),
+            oauth_token: env_value_present(CLAUDE_CODE_OAUTH_TOKEN),
+            endpoint_conflict: crate::utils::env::var(ANTHROPIC_BASE_URL)
+                .ok()
+                .is_some_and(|value| endpoint_is_conflicting(&value))
+                || THIRD_PARTY_PROVIDER_VARS
+                    .iter()
+                    .any(|key| env_value_present(key)),
+            traffic_switch: TRAFFIC_SWITCHES
+                .iter()
+                .copied()
+                .find(|key| env_value_present(key)),
+        }
+    }
+}
+
+pub(super) fn pane_auto_enabled(settings: &ClaudeRcSettings, version: Option<CliVersion>) -> bool {
+    pane_auto_enabled_from(settings, version, &LaunchRcEnv::current())
 }
 
 fn pane_auto_enabled_from(
     settings: &ClaudeRcSettings,
     version: Option<CliVersion>,
-    env_api_key: bool,
-    env_auth_token: bool,
-    env_oauth_token: bool,
-    env_endpoint_conflict: bool,
-    env_traffic_switch: Option<&str>,
+    launch_env: &LaunchRcEnv,
 ) -> bool {
     settings.remote_control_at_startup
         && !settings.disable_remote_control
         && settings.env_traffic_switch.is_none()
-        && env_traffic_switch.is_none()
-        && auth_conflict_sources(
-            version,
-            settings,
-            env_api_key,
-            env_auth_token,
-            env_oauth_token,
-            env_endpoint_conflict,
-        )
-        .is_empty()
+        && launch_env.traffic_switch.is_none()
+        && auth_conflict_sources(version, settings, launch_env).is_empty()
 }
 
 /// The authentication and endpoint sources Claude refuses Remote Control for
@@ -168,21 +167,21 @@ fn pane_auto_enabled_from(
 fn auth_conflict_sources(
     version: Option<CliVersion>,
     settings: &ClaudeRcSettings,
-    env_api_key: bool,
-    env_auth_token: bool,
-    env_oauth_token: bool,
-    env_endpoint_conflict: bool,
+    launch_env: &LaunchRcEnv,
 ) -> Vec<AuthConflictSource> {
     let auth_gated = version.is_some_and(|found| found >= AUTH_ENV_BLOCKS_RC_SINCE);
     let endpoint_gated = version.is_some_and(|found| found >= CUSTOM_ENDPOINT_BLOCKS_RC_SINCE);
     [
-        (auth_gated && env_api_key, AuthConflictSource::ApiKeyEnv),
         (
-            auth_gated && env_auth_token,
+            auth_gated && launch_env.api_key,
+            AuthConflictSource::ApiKeyEnv,
+        ),
+        (
+            auth_gated && launch_env.auth_token,
             AuthConflictSource::AuthTokenEnv,
         ),
         (
-            env_oauth_token || settings.oauth_token_env,
+            launch_env.oauth_token || settings.oauth_token_env,
             AuthConflictSource::OAuthTokenEnv,
         ),
         (
@@ -194,7 +193,7 @@ fn auth_conflict_sources(
             AuthConflictSource::SettingsEnv,
         ),
         (
-            endpoint_gated && env_endpoint_conflict,
+            endpoint_gated && launch_env.endpoint_conflict,
             AuthConflictSource::EndpointEnv,
         ),
         (
@@ -211,13 +210,6 @@ fn env_value_present(key: &str) -> bool {
     crate::utils::env::var_os(key).is_some_and(|value| !value.is_empty())
 }
 
-fn launch_traffic_switch() -> Option<&'static str> {
-    TRAFFIC_SWITCHES
-        .iter()
-        .copied()
-        .find(|key| env_value_present(key))
-}
-
 fn setting_value_present(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -229,15 +221,6 @@ fn setting_value_present(value: &Value) -> bool {
     }
 }
 
-pub(crate) fn launch_endpoint_conflict() -> bool {
-    crate::utils::env::var(ANTHROPIC_BASE_URL)
-        .ok()
-        .is_some_and(|value| endpoint_is_conflicting(&value))
-        || THIRD_PARTY_PROVIDER_VARS
-            .iter()
-            .any(|key| env_value_present(key))
-}
-
 fn endpoint_conflict_in(env: &Map<String, Value>) -> bool {
     env.get(ANTHROPIC_BASE_URL)
         .and_then(Value::as_str)
@@ -247,19 +230,13 @@ fn endpoint_conflict_in(env: &Map<String, Value>) -> bool {
             .any(|key| env.get(*key).is_some_and(setting_value_present))
 }
 
-fn is_anthropic_api_url(value: &str) -> bool {
-    matches!(
-        value.trim().trim_end_matches('/'),
-        "https://api.anthropic.com"
-    )
-}
-
 fn endpoint_is_conflicting(value: &str) -> bool {
-    !value.trim().is_empty() && !is_anthropic_api_url(value)
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed.trim_end_matches('/') != "https://api.anthropic.com"
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Issue {
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum Issue {
     Uninstalled,
     TooOld {
         found: CliVersion,
@@ -286,8 +263,8 @@ pub enum Issue {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuthConflictSource {
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum AuthConflictSource {
     ApiKeyEnv,
     AuthTokenEnv,
     OAuthTokenEnv,
@@ -296,41 +273,6 @@ pub enum AuthConflictSource {
     EndpointEnv,
     SettingsEndpoint,
 }
-
-impl std::fmt::Display for AuthConflictSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ApiKeyEnv => write!(f, "ANTHROPIC_API_KEY in the launch environment"),
-            Self::AuthTokenEnv => write!(f, "ANTHROPIC_AUTH_TOKEN in the launch environment"),
-            Self::OAuthTokenEnv => write!(
-                f,
-                "CLAUDE_CODE_OAUTH_TOKEN in the launch environment or Claude settings env"
-            ),
-            Self::ApiKeyHelperSetting => write!(f, "apiKeyHelper in Claude settings"),
-            Self::SettingsEnv => write!(
-                f,
-                "ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN in Claude settings env"
-            ),
-            Self::EndpointEnv => write!(
-                f,
-                "a custom Anthropic endpoint or third-party provider in the launch environment"
-            ),
-            Self::SettingsEndpoint => write!(
-                f,
-                "a custom Anthropic endpoint or third-party provider in Claude settings env"
-            ),
-        }
-    }
-}
-
-impl std::fmt::Display for Issue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.blocker(Path::new(FALLBACK_SETTINGS_PATH), &BTreeMap::new())
-            .fmt(f)
-    }
-}
-
-impl std::error::Error for Issue {}
 
 impl Issue {
     /// The refusal with its fixes; a command that runs `claude` names the
@@ -497,7 +439,7 @@ impl Issue {
 }
 
 /// Probe configured Claude readiness once and return launch argv with success.
-pub fn readiness(
+pub(super) fn readiness(
     enabled: bool,
     login_env: &BTreeMap<String, String>,
     project_root: Option<&Path>,
@@ -512,18 +454,15 @@ pub fn readiness(
     }
     let (settings_path, settings) = read_rc_settings(login_env);
     let version = (!settings.disable_remote_control)
-        .then(probed_version)
+        .then(|| probe_cli_version("claude"))
         .flatten();
+    let launch_env = LaunchRcEnv::current();
     match readiness_from(
         version,
         settings_path.clone(),
         settings,
-        env_value_present(ANTHROPIC_API_KEY),
-        env_value_present(ANTHROPIC_AUTH_TOKEN),
-        env_value_present(CLAUDE_CODE_OAUTH_TOKEN),
-        launch_endpoint_conflict(),
+        &launch_env,
         remote_consent::read_consent(login_env),
-        launch_traffic_switch(),
         project_root.map(|root| {
             let is_repo = crate::workspace::WorkspaceResolver::resolve(root, Some(root.into()))
                 .map_or(true, |workspace| {
@@ -532,17 +471,15 @@ pub fn readiness(
             super::folder_trust::folder_trust(root, is_repo.then_some(root), login_env)
         }),
     ) {
-        Ok(host_argv) => RuntimeControlReadiness::Ready {
-            host_argv: Some(host_argv_with_login(host_argv, login_env)),
+        Ok(()) => RuntimeControlReadiness::Ready {
+            host_argv: Some(host_argv_with_login(login_env)),
         },
         Err(issue) => RuntimeControlReadiness::Blocked(issue.blocker(&settings_path, login_env)),
     }
 }
 
-fn host_argv_with_login(
-    mut argv: Vec<String>,
-    login_env: &BTreeMap<String, String>,
-) -> Vec<String> {
+fn host_argv_with_login(login_env: &BTreeMap<String, String>) -> Vec<String> {
+    let mut argv = host_argv();
     if let Some(home) = login_env.get("CLAUDE_CONFIG_DIR") {
         argv.splice(
             0..0,
@@ -566,7 +503,7 @@ fn host_argv_with_login(
 /// config toggle is the operator's intent; this carries it to Claude. Failures
 /// stay quiet here and surface as a refusal from [`readiness`], so a room never
 /// launches a host that will hang.
-pub fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>) {
+pub(super) fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>) {
     if !enabled {
         return;
     }
@@ -592,25 +529,20 @@ pub fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>) {
 }
 
 /// Build the exact workspace-scoped foreground host command.
-pub fn host_argv() -> Vec<String> {
+fn host_argv() -> Vec<String> {
     ["claude", "remote-control", "--spawn", "worktree"]
         .map(str::to_owned)
         .into()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn readiness_from(
     version: Option<CliVersion>,
     settings_path: PathBuf,
     settings: ClaudeRcSettings,
-    env_api_key: bool,
-    env_auth_token: bool,
-    env_oauth_token: bool,
-    env_endpoint_conflict: bool,
+    launch_env: &LaunchRcEnv,
     consent: Option<(PathBuf, remote_consent::ConsentState)>,
-    env_traffic_switch: Option<&'static str>,
     folder_trust: Option<crate::agents::FolderTrust>,
-) -> Result<Vec<String>, Issue> {
+) -> Result<(), Issue> {
     if settings.disable_remote_control {
         return Err(Issue::RemoteControlDisabled { settings_path });
     }
@@ -628,7 +560,7 @@ fn readiness_from(
             }
         }
     }
-    if let Some(variable) = env_traffic_switch {
+    if let Some(variable) = launch_env.traffic_switch {
         return Err(Issue::TrafficDisabled {
             variable,
             settings_path: None,
@@ -663,16 +595,9 @@ fn readiness_from(
             "Claude remote-control preflight could not determine `claude --version`; applying version-independent gates only"
         ),
     }
-    let sources = auth_conflict_sources(
-        version,
-        &settings,
-        env_api_key,
-        env_auth_token,
-        env_oauth_token,
-        env_endpoint_conflict,
-    );
+    let sources = auth_conflict_sources(version, &settings, launch_env);
     if sources.is_empty() {
-        Ok(host_argv())
+        Ok(())
     } else {
         Err(Issue::AuthConflict { sources })
     }

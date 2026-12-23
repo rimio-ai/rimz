@@ -2,7 +2,7 @@
 //! the RimZ home, and the settings entry that loads it in every session.
 //!
 //! The folder's content is stable across RimZ releases and carries its own
-//! [`MOD_VERSION`]: every rewrite of an installed file prints a reload line in
+//! `MOD_VERSION`: every rewrite of an installed file prints a reload line in
 //! each open session of the account, so install writes only a file whose bytes
 //! differ. Claude also lays its own `.claude-plugin/types/` beside the files at
 //! load; only the files listed here are RimZ's, so only they count as drift.
@@ -12,7 +12,6 @@
 //! maps that list onto the child sidecar fields here, so the mod stays a thin
 //! forwarder. An unknown field or event is a newer mod's and is ignored.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -26,21 +25,10 @@ use crate::agents::context::{
     SubagentContext, SubagentObservation,
 };
 use crate::agents::managed_env_list::ManagedEnvPath;
-use crate::agents::{AgentErr, HookInstallFilePreview, HookInstallFileReport, Result};
-use crate::agents::{TurnSettle, TurnSettleOutcome};
-
-/// The mod's own version, bumped by hand whenever a file below changes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the unit test reads it, pinning the manifest and module to it"
-    )
-)]
-pub(super) const MOD_VERSION: &str = "1.2.0";
-
-/// The settings `env` variable Claude reads its plugin folders from.
-pub(super) const PLUGIN_DIRS_KEY: &str = "CLAUDE_CODE_PLUGIN_DIRS";
+use crate::agents::{
+    AgentErr, HookInstallFilePreview, HookInstallFileReport, Result, TurnSettle, TurnSettleOutcome,
+    optional_payload_string,
+};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -50,11 +38,6 @@ const FILES: &[(&str, &str)] = &[
     ("hooks/hooks.json", include_str!("rimz_mod/hooks.json")),
     ("hooks/rimz.ts", include_str!("rimz_mod/rimz.ts")),
 ];
-
-/// The mod folder for this login, shared by every Claude account.
-pub(super) fn dir(login_env: &BTreeMap<String, String>) -> PathBuf {
-    crate::disk::paths::claude_mod_dir_in(login_env)
-}
 
 /// The settings entry that lists `dir` in `env.CLAUDE_CODE_PLUGIN_DIRS`, or,
 /// when not `wanted`, that install removes from it.
@@ -67,7 +50,7 @@ pub(super) fn env_path(dir: &Path, wanted: bool) -> Result<ManagedEnvPath<'_>> {
         ),
     })?;
     Ok(ManagedEnvPath {
-        key: PLUGIN_DIRS_KEY,
+        key: "CLAUDE_CODE_PLUGIN_DIRS",
         path,
         wanted,
     })
@@ -130,7 +113,7 @@ const EVENTS: &[&str] = &[
 
 /// The envelope the mod writes. Every field but `v`, `event` and
 /// `session_id` may be absent.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct Envelope {
     v: Option<String>,
@@ -152,8 +135,22 @@ struct Envelope {
 
 /// One mod report, or `None` for an envelope not to act on. An agent entry
 /// without a usable id drops alone, and so does a usage field of a shape RimZ
-/// does not expect. The transcript is read by [`scan_transcript`].
-pub(super) fn observe(payload: &Value, observed_at: Timestamp) -> Option<ModReport> {
+/// does not expect.
+pub(super) fn observe(payload: &Value) -> Option<ModReport> {
+    observe_with(
+        payload,
+        Timestamp::now(),
+        super::read_transcript_tail,
+        || std::thread::sleep(ABORT_REREAD_PAUSE),
+    )
+}
+
+fn observe_with(
+    payload: &Value,
+    observed_at: Timestamp,
+    mut read_tail: impl FnMut(&Path) -> Option<String>,
+    mut pause: impl FnMut(),
+) -> Option<ModReport> {
     let envelope = Envelope::deserialize(payload).ok()?;
     let event = envelope.event?;
     if !EVENTS.contains(&event.as_str()) {
@@ -175,7 +172,7 @@ pub(super) fn observe(payload: &Value, observed_at: Timestamp) -> Option<ModRepo
     if let Some(step) = envelope.step.filter(|_| envelope.agent_id.is_none()) {
         observe_step(&step, &mut context);
     }
-    Some(ModReport {
+    let mut report = ModReport {
         session_id: non_empty(envelope.session_id)?,
         mod_version: non_empty(envelope.v)?,
         provider_version,
@@ -186,7 +183,42 @@ pub(super) fn observe(payload: &Value, observed_at: Timestamp) -> Option<ModRepo
             .is_some_and(|tokens| tokens.context_window_size.is_some()),
         turn_report: false,
         context,
-    })
+    };
+    let Some(path) = non_empty(envelope.transcript_path) else {
+        return Some(report);
+    };
+    let aborted = envelope.reason.as_ref().and_then(Value::as_str) == Some("aborted")
+        && envelope.agent_id.is_none();
+    let rereads = if aborted { ABORT_REREADS } else { 0 };
+    let is_turn_event = matches!(event.as_str(), "tool.call" | "turn.complete");
+    for attempt in 0..=rereads {
+        if attempt > 0 {
+            pause();
+        }
+        let Some(tail) = read_tail(Path::new(&path)) else {
+            return Some(report);
+        };
+        report.turn_report |= is_turn_event;
+        let usage = super::usage_from_tail(&tail, super::TranscriptUsageScope::Root, false);
+        if let Some(fast) = usage.fast {
+            report.context.fast = Some(fast);
+        }
+        if event != "turn.step" {
+            fall_back_to_the_tail(&mut report.context, usage);
+        }
+        match statusline::detect_resting_turn(&tail) {
+            Some(statusline::RestingTurnOutcome::Interrupted(at)) => {
+                report.context.settle = Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted));
+                return Some(report);
+            }
+            Some(statusline::RestingTurnOutcome::Died(error)) => {
+                report.context.turn_error = Some(error);
+                return Some(report);
+            }
+            None => {}
+        }
+    }
+    Some(report)
 }
 
 /// `$.session.usage()` (`{context: {tokens?, window, percent?}, rateLimits:
@@ -200,25 +232,14 @@ fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
     let number = |field: &str| context?.get(field)?.as_u64();
     let window = number("window").filter(|window| *window > 0);
     let raw_tokens = number("tokens");
-    let raw_pct = context
-        .and_then(|c| c.get("percent")?.as_f64())
-        .filter(|pct| pct.is_finite())
-        .map(|pct| pct.clamp(0.0, 100.0));
-    let reading = if let Some(tokens) = raw_tokens {
-        let companion = raw_pct.filter(|_| window.is_none());
-        Some(
-            ContextReading::occupancy_only(
-                Occupancy::tokens(tokens),
-                OccupancyMeasure::CallInput,
-                observed_at,
-            )
-            .with_optional_companion_percent(companion),
-        )
-    } else {
-        raw_pct.and_then(Occupancy::percent).map(|occ| {
+    let raw_pct = context.and_then(|c| c.get("percent")?.as_f64());
+    let reading = raw_tokens
+        .map(Occupancy::tokens)
+        .or_else(|| raw_pct.and_then(Occupancy::percent))
+        .map(|occ| {
             ContextReading::occupancy_only(occ, OccupancyMeasure::CallInput, observed_at)
-        })
-    };
+                .with_optional_companion_percent(raw_pct.filter(|_| window.is_none()))
+        });
     let tokens = match reading {
         Some(reading) => Some(AgentTokenUsage::from_reading(reading).with_context_window(window)),
         None if window.is_some() => {
@@ -261,11 +282,7 @@ fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
 }
 
 fn observe_step(step: &Value, context: &mut AgentContext) {
-    context.model_id = step
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|model| !model.is_empty())
-        .map(str::to_owned);
+    context.model_id = optional_payload_string(step, &["model"]);
     let count = |field: &str| step.get(field)?.as_u64();
     let (Some(input), Some(output), Some(cache_creation), Some(cache_read)) = (
         count("input_tokens"),
@@ -298,62 +315,7 @@ fn observe_step(step: &Value, context: &mut AgentContext) {
 /// interruption row, and how long it waits before each read: Claude reports
 /// the turn's end 45 to 100 ms before that row reaches the file.
 const ABORT_REREADS: u32 = 5;
-pub(super) const ABORT_REREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// Run the resting-turn scan over the transcript the report names, at root
-/// scope, and read the newest request's fast mode beside it. A report that is
-/// no `turn.step` takes that request's model when it carries none, and its
-/// split only when the split's input side is the report's own count, so a
-/// lagging or pre-compaction tail never brings back a retired window. The scan
-/// alone decides a marker. A main-loop `aborted` turn end whose read finds none
-/// reads again after each `pause`, up to [`ABORT_REREADS`] times, and stops at
-/// the first marker; the reason itself never becomes one.
-pub(super) fn scan_transcript(
-    payload: &Value,
-    report: &mut ModReport,
-    mut read_tail: impl FnMut(&Path) -> Option<String>,
-    mut pause: impl FnMut(),
-) {
-    let Ok(envelope) = Envelope::deserialize(payload) else {
-        return;
-    };
-    let Some(path) = envelope.transcript_path.filter(|path| !path.is_empty()) else {
-        return;
-    };
-    let aborted = envelope.reason.as_ref().and_then(Value::as_str) == Some("aborted")
-        && envelope.agent_id.is_none();
-    let rereads = if aborted { ABORT_REREADS } else { 0 };
-    for attempt in 0..=rereads {
-        if attempt > 0 {
-            pause();
-        }
-        let Some(tail) = read_tail(Path::new(&path)) else {
-            return;
-        };
-        report.turn_report |= matches!(
-            envelope.event.as_deref(),
-            Some("tool.call" | "turn.complete")
-        );
-        let usage = super::usage_from_tail(&tail, super::TranscriptUsageScope::Root, false);
-        if let Some(fast) = usage.fast {
-            report.context.fast = Some(fast);
-        }
-        if envelope.event.as_deref() != Some("turn.step") {
-            fall_back_to_the_tail(&mut report.context, usage);
-        }
-        match statusline::detect_resting_turn(&tail) {
-            Some(statusline::RestingTurnOutcome::Interrupted(at)) => {
-                report.context.settle = Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted));
-                return;
-            }
-            Some(statusline::RestingTurnOutcome::Died(error)) => {
-                report.context.turn_error = Some(error);
-                return;
-            }
-            None => {}
-        }
-    }
-}
+const ABORT_REREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The model and the correlated split of the tail's newest request, for a
 /// report whose own reading lacks them.
@@ -377,13 +339,7 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
 }
 
 fn observe_agent(entry: &Value, observed_at: Timestamp) -> Option<SubagentObservation> {
-    let text = |field: &str| {
-        entry
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    };
+    let text = |field: &str| optional_payload_string(entry, &[field]);
     let effort = |holder: Option<&Value>| match holder?.get("effort")? {
         Value::String(level) if !level.is_empty() => Some(level.clone()),
         Value::Number(number) => Some(number.to_string()),

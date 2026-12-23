@@ -152,12 +152,11 @@ fn assert_traffic_block(variable: &'static str, in_settings: bool) {
             version,
             settings_path(),
             settings,
-            false,
-            false,
-            false,
-            false,
+            &LaunchRcEnv {
+                traffic_switch: (!in_settings).then_some(variable),
+                ..LaunchRcEnv::default()
+            },
             consent(remote_consent::ConsentState::Seeded),
-            (!in_settings).then_some(variable),
             None,
         )
         .expect_err("traffic switches must block remote control")
@@ -199,32 +198,22 @@ fn growthbook_settings_switch_blocks_readiness() {
 
 #[test]
 fn pane_auto_status_honors_traffic_switches() {
+    let empty = LaunchRcEnv::default();
     for variable in TRAFFIC_SWITCHES {
         let configured = settings(json!({
             "remoteControlAtStartup": true,
             "env": { (variable): "1" }
         }));
-        assert!(!pane_auto_enabled_from(
-            &configured,
-            None,
-            false,
-            false,
-            false,
-            false,
-            None
-        ));
+        assert!(!pane_auto_enabled_from(&configured, None, &empty));
         let enabled = settings(json!({ "remoteControlAtStartup": true }));
-        assert!(pane_auto_enabled_from(
-            &enabled, None, false, false, false, false, None
-        ));
+        assert!(pane_auto_enabled_from(&enabled, None, &empty));
         assert!(!pane_auto_enabled_from(
             &enabled,
             None,
-            false,
-            false,
-            false,
-            false,
-            Some(variable)
+            &LaunchRcEnv {
+                traffic_switch: Some(variable),
+                ..LaunchRcEnv::default()
+            },
         ));
     }
 }
@@ -328,12 +317,8 @@ fn folder_trust_blocks_only_an_undecided_project() {
             None,
             settings_path(),
             readiness_settings(),
-            false,
-            false,
-            false,
-            false,
+            &LaunchRcEnv::default(),
             consent(remote_consent::ConsentState::Seeded),
-            None,
             project_root
                 .map(|root| super::super::folder_trust::folder_trust(root, Some(root), &env)),
         )
@@ -344,6 +329,7 @@ fn folder_trust_blocks_only_an_undecided_project() {
     );
     let issue = check(Some(&root))
         .expect_err("an untrusted host would wait on a prompt")
+        .blocker(&settings_path(), &BTreeMap::new())
         .to_string();
     assert!(
         issue.contains("rimz trust grant --harness claude"),
@@ -428,26 +414,24 @@ fn rc_settings_from_reads_flags_conflicts_and_ignores_empties() {
 
 #[test]
 fn pane_auto_status_suppresses_settings_disabled_cases() {
+    let empty = LaunchRcEnv::default();
     let disabled = ClaudeRcSettings {
         remote_control_at_startup: true,
         disable_remote_control: true,
         ..ClaudeRcSettings::default()
     };
-    assert!(!pane_auto_enabled_from(
-        &disabled, None, false, false, false, false, None
-    ));
+    assert!(!pane_auto_enabled_from(&disabled, None, &empty));
 
     let off = ClaudeRcSettings {
         remote_control_at_startup: false,
         ..ClaudeRcSettings::default()
     };
-    assert!(!pane_auto_enabled_from(
-        &off, None, false, false, false, false, None
-    ));
+    assert!(!pane_auto_enabled_from(&off, None, &empty));
 }
 
 #[test]
 fn pane_auto_status_uses_account_version_for_auth_gate() {
+    let empty = LaunchRcEnv::default();
     let conflict = ClaudeRcSettings {
         remote_control_at_startup: true,
         api_key_helper: true,
@@ -455,31 +439,28 @@ fn pane_auto_status_uses_account_version_for_auth_gate() {
     };
 
     assert!(
-        pane_auto_enabled_from(&conflict, None, false, false, false, false, None),
+        pane_auto_enabled_from(&conflict, None, &empty),
         "unknown versions apply only version-independent gates"
     );
     assert!(pane_auto_enabled_from(
         &conflict,
         Some(CliVersion::new(2, 1, 138)),
-        false,
-        false,
-        false,
-        false,
-        None,
+        &empty,
     ));
     assert!(!pane_auto_enabled_from(
         &conflict,
         Some(CliVersion::new(2, 1, 139)),
-        false,
-        false,
-        false,
-        false,
-        None,
+        &empty,
     ));
 }
 
 #[test]
 fn pane_auto_status_refuses_long_lived_oauth_tokens_on_every_version() {
+    let empty = LaunchRcEnv::default();
+    let with_oauth = LaunchRcEnv {
+        oauth_token: true,
+        ..LaunchRcEnv::default()
+    };
     let enabled = ClaudeRcSettings {
         remote_control_at_startup: true,
         ..ClaudeRcSettings::default()
@@ -489,63 +470,38 @@ fn pane_auto_status_refuses_long_lived_oauth_tokens_on_every_version() {
         ..enabled.clone()
     };
     for version in [None, v(100)] {
-        assert!(pane_auto_enabled_from(
-            &enabled, version, false, false, false, false, None
-        ));
-        assert!(!pane_auto_enabled_from(
-            &enabled, version, false, false, true, false, None
-        ));
-        assert!(!pane_auto_enabled_from(
-            &in_settings,
-            version,
-            false,
-            false,
-            false,
-            false,
-            None
-        ));
+        assert!(pane_auto_enabled_from(&enabled, version, &empty));
+        assert!(!pane_auto_enabled_from(&enabled, version, &with_oauth));
+        assert!(!pane_auto_enabled_from(&in_settings, version, &empty));
     }
 }
 
 #[test]
 fn pane_auto_status_applies_the_custom_endpoint_gate_readiness_applies() {
+    let empty = LaunchRcEnv::default();
     let endpoint = ClaudeRcSettings {
         remote_control_at_startup: true,
         env_endpoint_conflict: true,
         ..ClaudeRcSettings::default()
     };
 
-    assert!(pane_auto_enabled_from(
-        &endpoint, None, false, false, false, false, None
-    ));
+    assert!(pane_auto_enabled_from(&endpoint, None, &empty));
     assert!(pane_auto_enabled_from(
         &endpoint,
         Some(CliVersion::new(2, 1, 195)),
-        false,
-        false,
-        false,
-        false,
-        None,
+        &empty,
     ));
     assert!(!pane_auto_enabled_from(
         &endpoint,
         Some(CUSTOM_ENDPOINT_BLOCKS_RC_SINCE),
-        false,
-        false,
-        false,
-        false,
-        None,
+        &empty,
     ));
     assert!(
         readiness_from(
             Some(CUSTOM_ENDPOINT_BLOCKS_RC_SINCE),
             PathBuf::from("settings.json"),
             endpoint,
-            false,
-            false,
-            false,
-            false,
-            None,
+            &empty,
             None,
             None,
         )
@@ -575,17 +531,18 @@ fn decision(
     env_api_key: bool,
     env_auth_token: bool,
     env_oauth_token: bool,
-) -> Result<Vec<String>, Issue> {
+) -> Result<(), Issue> {
     readiness_from(
         version,
         settings_path(),
         settings,
-        env_api_key,
-        env_auth_token,
-        env_oauth_token,
-        false,
+        &LaunchRcEnv {
+            api_key: env_api_key,
+            auth_token: env_auth_token,
+            oauth_token: env_oauth_token,
+            ..LaunchRcEnv::default()
+        },
         consent(remote_consent::ConsentState::Seeded),
-        None,
         None,
     )
 }
@@ -603,7 +560,7 @@ fn host_argv_uses_worktree_spawn() {
 #[test]
 fn host_argv_preserves_login_and_host_identity() {
     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "/srv/work".to_owned())]);
-    let argv = host_argv_with_login(host_argv(), &env);
+    let argv = host_argv_with_login(&env);
     assert_eq!(
         argv,
         vec![
@@ -617,7 +574,7 @@ fn host_argv_preserves_login_and_host_identity() {
     );
     assert!(crate::pane::command_is_host(&argv.join(" ")));
     assert_eq!(
-        host_argv_with_login(host_argv(), &BTreeMap::new()),
+        host_argv_with_login(&BTreeMap::new()),
         [
             vec![
                 "env".to_owned(),
@@ -638,12 +595,14 @@ fn an_unrecorded_dialog_blocks_before_any_version_or_auth_gate() {
         None,
         settings_path(),
         readiness_settings(),
-        true,
-        true,
-        true,
-        true,
+        &LaunchRcEnv {
+            api_key: true,
+            auth_token: true,
+            oauth_token: true,
+            endpoint_conflict: true,
+            traffic_switch: None,
+        },
         consent(remote_consent::ConsentState::Unseeded),
-        None,
         None,
     );
     assert_eq!(
@@ -661,12 +620,8 @@ fn an_explicit_refusal_is_reported_rather_than_overridden() {
             v(215),
             settings_path(),
             readiness_settings(),
-            false,
-            false,
-            false,
-            false,
+            &LaunchRcEnv::default(),
             consent(remote_consent::ConsentState::Refused),
-            None,
             None,
         ),
         Err(Issue::ConsentRefused {
@@ -684,12 +639,8 @@ fn an_unreadable_global_config_leaves_the_host_launchable() {
             v(215),
             settings_path(),
             readiness_settings(),
-            false,
-            false,
-            false,
-            false,
+            &LaunchRcEnv::default(),
             consent(remote_consent::ConsentState::Unreadable),
-            None,
             None,
         )
         .is_ok()
@@ -774,6 +725,7 @@ fn readiness_blocks_long_lived_oauth_tokens_on_every_version() {
     let guidance = Issue::AuthConflict {
         sources: vec![AuthConflictSource::OAuthTokenEnv],
     }
+    .blocker(&settings_path(), &BTreeMap::new())
     .to_string();
     assert!(guidance.contains("CLAUDE_CODE_OAUTH_TOKEN"));
     assert!(guidance.contains("claude auth login"));
@@ -781,6 +733,10 @@ fn readiness_blocks_long_lived_oauth_tokens_on_every_version() {
 
 #[test]
 fn readiness_custom_endpoint_gate_starts_at_2_1_196() {
+    let endpoint_env = LaunchRcEnv {
+        endpoint_conflict: true,
+        ..LaunchRcEnv::default()
+    };
     let settings = ClaudeRcSettings {
         env_endpoint_conflict: true,
         ..readiness_settings()
@@ -790,12 +746,8 @@ fn readiness_custom_endpoint_gate_starts_at_2_1_196() {
             v(195),
             settings_path(),
             settings.clone(),
-            false,
-            false,
-            false,
-            true,
+            &endpoint_env,
             consent(remote_consent::ConsentState::Seeded),
-            None,
             None,
         )
         .is_ok()
@@ -805,12 +757,8 @@ fn readiness_custom_endpoint_gate_starts_at_2_1_196() {
             v(196),
             settings_path(),
             settings,
-            false,
-            false,
-            false,
-            true,
+            &endpoint_env,
             consent(remote_consent::ConsentState::Seeded),
-            None,
             None,
         ),
         Err(Issue::AuthConflict {
