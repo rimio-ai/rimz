@@ -74,7 +74,7 @@ fn hosting_after_bind(
 
 /// Reserve a swap of `source`'s agent, naming a refusal for the command
 /// (`verb`) that asked.
-pub fn reserve_swap(
+pub(super) fn reserve_swap(
     store: &Store,
     source: &AgentState,
     request: &AgentLaunchRequest,
@@ -102,13 +102,14 @@ pub fn reserve_swap(
     clippy::too_many_arguments,
     reason = "placement uses the successor posture, settlement uses the source and reservation"
 )]
-pub fn replace(
+pub(super) fn replace(
     workspace: &ResolvedWorkspace,
     store: &Store,
     backend: &dyn MuxBackend,
     source: &AgentState,
     old_pane: &PaneId,
     invocation: &ExecRequest,
+    argv: std::result::Result<Vec<String>, crate::harness::launch::ExecWireErr>,
     batch: &AgentLaunchBatch,
     identity: &AgentLaunchIdentity,
     agents: &[AgentState],
@@ -118,8 +119,8 @@ pub fn replace(
     verb: &str,
 ) -> Result<Option<String>> {
     let placed = place_replacement(
-        workspace, store, backend, source, old_pane, invocation, identity, agents, cwd, focus,
-        handover,
+        workspace, store, backend, source, old_pane, invocation, argv, identity, agents, cwd,
+        focus, handover,
     );
     settle_placement(store, batch, identity, source, verb, placed, || {
         if let Some(run) = handover {
@@ -140,6 +141,7 @@ fn place_replacement(
     source: &AgentState,
     old_pane: &PaneId,
     invocation: &ExecRequest,
+    argv: std::result::Result<Vec<String>, crate::harness::launch::ExecWireErr>,
     identity: &AgentLaunchIdentity,
     agents: &[AgentState],
     cwd: &Path,
@@ -154,11 +156,6 @@ fn place_replacement(
         ),
         agents,
     );
-    let argv = crate::harness::launch::exec_argv(
-        &crate::proc::rimz_exe(),
-        store.runtime_paths(),
-        invocation,
-    )?;
     let env = relaunch_identity_env(
         workspace,
         source.lane_path().map(Path::new).unwrap_or(cwd),
@@ -186,7 +183,7 @@ fn place_replacement(
                 pane_id: old_pane.clone(),
             },
             cwd: Some(cwd.display().to_string()),
-            command: Some(argv),
+            command: Some(argv?),
             title: Some(pane_name),
             close_on_exit: false,
             env,
@@ -250,7 +247,7 @@ fn wait_for_swap_bind(store: &Store, identity: &AgentLaunchIdentity) -> anyhow::
     }
 }
 
-fn swap_bind_wait() -> Duration {
+pub(super) fn swap_bind_wait() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(ms) = crate::utils::env::var("RIMZ_TEST_SWAP_BIND_WAIT_MS")
         .ok()
@@ -324,53 +321,24 @@ fn stop_ends_source(store: &Store, identity: &AgentLaunchIdentity) -> bool {
 }
 
 /// Read the holder, release the replaced session, and close its pane only if the read permits
-/// it. Cleanup notices are returned in order and may also be presented while the pane is open.
-/// Presentation and cleanup failures are non-fatal once the replacement has bound.
-pub fn finish_replacement(
+/// it. A cleanup failure is only reported: the replacement has bound.
+pub(super) fn finish_replacement(
     workspace: &ResolvedWorkspace,
     store: &Store,
     backend: &dyn MuxBackend,
     agent: &AgentState,
     old_pane: &PaneId,
-    conversation_over: bool,
-    mut present: impl FnMut(&str) -> std::io::Result<()>,
-) -> Vec<String> {
-    let mut messages = Vec::new();
+    report: &mut dyn FnMut(String),
+) {
     let mut notices = Vec::new();
     let after_bind = hosting_after_bind(workspace, store, agent, old_pane, &mut notices);
-    let mut presenting = true;
     for notice in notices {
-        let notice = format!("note: {notice}");
-        let failed = if presenting {
-            present(&notice).err()
-        } else {
-            None
-        };
-        messages.push(notice);
-        if let Some(err) = failed {
-            presenting = false;
-            let err = anyhow::Error::from(err);
-            let warning = format!("warning: the multiplexer's notices were not printed: {err:#}");
-            let _ = present(&warning);
-            messages.push(warning);
-        }
+        report(format!("note: {notice}"));
     }
-    let mut report = |warning: String| {
-        let _ = present(&warning);
-        messages.push(warning);
-    };
-    release_replaced(
-        workspace,
-        store,
-        agent,
-        old_pane,
-        conversation_over,
-        &mut report,
-    );
+    release_replaced(workspace, store, agent, old_pane, false, report);
     if let Some(warning) = close_replaced(workspace, backend, old_pane, after_bind) {
         report(warning);
     }
-    messages
 }
 
 /// Withdraw what belonged to the session a swap replaced: its hibernation and
@@ -382,7 +350,7 @@ pub(super) fn release_replaced(
     agent: &AgentState,
     old_pane: &PaneId,
     conversation_over: bool,
-    report: &mut impl FnMut(String),
+    report: &mut dyn FnMut(String),
 ) {
     if let Err(err) = crate::harness::schedule::arm::release_replaced_session(
         &workspace.project_root,
@@ -434,7 +402,7 @@ fn close_replaced(
 /// what is still outstanding for it, or `None` when nothing is. Its waits are
 /// the ones the agent armed itself: a team binding or a loop row that targets
 /// it stays armed and is not its own to tell. A molt's `note` goes first.
-pub fn swap_briefing(
+pub(super) fn swap_briefing(
     store: &Store,
     agent: &AgentState,
     agents: &[AgentState],
@@ -571,7 +539,7 @@ fn briefing_section(
 }
 
 /// The agent as a message names it: its handle, or its session id when it has no name.
-fn handle(agent: &AgentState) -> String {
+pub(super) fn handle(agent: &AgentState) -> String {
     agent
         .name
         .as_ref()

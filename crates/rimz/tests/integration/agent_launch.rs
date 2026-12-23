@@ -3487,14 +3487,16 @@ fn assert_planner_kept_what_it_was_owed(env: &Env) {
     assert_eq!(kit.ended_at, None, "the child keeps running");
 }
 
+#[cfg(unix)]
+const OWED_PLANNER_PANES: &str =
+    r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"claude","pane_command":"claude"}]"#;
+
 /// Restarts `@planner` with a self wait and a running child, `resumed` from
 /// a recorded conversation or fresh. `bound` stands in for the replacement's
 /// wrapper; without it nothing binds and the swap's bind wait runs out.
 #[cfg(unix)]
 fn restart_owed_planner(resumed: bool, bound: bool) -> (Env, std::process::Output) {
-    let panes =
-        r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"claude","pane_command":"claude"}]"#;
-    let (env, mut command) = owed_planner_restart(resumed, panes);
+    let (env, mut command) = owed_planner_restart(resumed, OWED_PLANNER_PANES);
     if bound {
         command.env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1");
     } else {
@@ -3536,8 +3538,23 @@ fn owed_planner_restart_of(
         resumed.then_some(&*transcript),
     );
     arm_owed_to_planner(&env);
-    let shim = write_env_dump_shim(&env, "claude");
-    let shell = write_fake_login_shell(&env, "swap-shell", &[]);
+    let mut command = planner_room_command(&env, panes);
+    command.args([
+        "--mux",
+        "zellij",
+        "agents",
+        "restart",
+        target,
+        "--no-continue",
+    ]);
+    (env, command)
+}
+
+/// `rimz` in the room of [`owed_planner_restart`].
+#[cfg(unix)]
+fn planner_room_command(env: &Env, panes: &str) -> std::process::Command {
+    let shim = write_env_dump_shim(env, "claude");
+    let shell = write_fake_login_shell(env, "swap-shell", &[]);
     let workspace = env.resolve_workspace(&env.project_root);
     crate::common::room::seed_live_zellij_room(
         &env.runtime_paths(),
@@ -3546,14 +3563,6 @@ fn owed_planner_restart_of(
     );
     let mut command = env.rimz();
     command
-        .args([
-            "--mux",
-            "zellij",
-            "agents",
-            "restart",
-            target,
-            "--no-continue",
-        ])
         .env("SHELL", &shell)
         .env("PATH", path_with_front(&shim))
         .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
@@ -3564,7 +3573,7 @@ fn owed_planner_restart_of(
             "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
             format!("{} [Created 1s ago]\n", workspace.session_name),
         );
-    (env, command)
+    command
 }
 
 #[cfg(unix)]
@@ -3588,18 +3597,6 @@ fn restart_keeps_the_agent_its_wait_and_its_child_fresh_or_resumed() {
                 })
                 && !receipt.contains("dropped"),
             "{receipt}"
-        );
-        let rows = env.store().audit_rows().unwrap();
-        let prompt = rows
-            .iter()
-            .find(|row| row.launch_id.as_deref() == Some("launch-session") && row.epoch == 1)
-            .and_then(|row| row.first_prompt.clone());
-        assert_eq!(
-            prompt
-                .as_deref()
-                .map(|prompt| prompt.starts_with("Type: SWAP_BRIEFING From: @rimz")),
-            (!resumed).then_some(true),
-            "a fresh session opens on the briefing, a resumed one on none: {prompt:?}"
         );
         if resumed {
             // The new process registers under the same session; the old
@@ -3630,6 +3627,32 @@ fn restart_keeps_the_agent_its_wait_and_its_child_fresh_or_resumed() {
         if !resumed {
             assert_the_parked_message_follows_the_planner(&env);
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_briefs_a_fresh_session_and_not_a_resumed_one() {
+    for resumed in [false, true] {
+        let (env, output) = restart_owed_planner(resumed, true);
+        assert!(output.status.success(), "{output:?}");
+        let request = crate::common::replacement_exec_request(
+            &env,
+            planner_room_command(&env, OWED_PLANNER_PANES),
+            &env.home_root.join("mux.log"),
+        );
+        assert_eq!(
+            match &request.action {
+                ExecAction::Launch {
+                    prompt: Some(prompt),
+                    ..
+                } => prompt.starts_with("Type: SWAP_BRIEFING\nFrom: @rimz"),
+                _ => false,
+            },
+            !resumed,
+            "{:?}",
+            request.action
+        );
     }
 }
 
@@ -5702,6 +5725,22 @@ impl RestartChild {
         caller: Option<&str>,
         env: &[(&str, &str)],
     ) -> std::process::Output {
+        let mut command = self.room_command();
+        command
+            .args(["--mux", "zellij", "agents", "restart", "@still-silver"])
+            .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+            .args(flags)
+            .envs(env.iter().copied());
+        if let Some(caller) = caller {
+            command
+                .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+                .env(rimz::harness::launch::ENV_AGENT_ID, caller);
+        }
+        command.bounded_output().unwrap()
+    }
+
+    /// `rimz` in the child's room, whose mux calls go to the trace.
+    fn room_command(&self) -> std::process::Command {
         let panes = serde_json::json!([
             {"id": 2, "is_plugin": false, "tab_id": 1, "title": "claude", "pane_command": "claude"},
             {"id": 3, "is_plugin": false, "tab_id": 1, "title": "claude", "pane_command": "claude"}
@@ -5713,9 +5752,6 @@ impl RestartChild {
         );
         let mut command = self.env.rimz();
         command
-            .args(["--mux", "zellij", "agents", "restart", "@still-silver"])
-            .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
-            .args(flags)
             .env("SHELL", &self.shell)
             .env("PATH", path_with_front(&self.shim))
             .env("ZELLIJ_SESSION_NAME", &self.workspace.session_name)
@@ -5725,14 +5761,8 @@ impl RestartChild {
             .env(
                 "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
                 format!("{} [Created 1s ago]\n", self.workspace.session_name),
-            )
-            .envs(env.iter().copied());
-        if let Some(caller) = caller {
-            command
-                .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
-                .env(rimz::harness::launch::ENV_AGENT_ID, caller);
-        }
-        command.bounded_output().unwrap()
+            );
+        command
     }
 
     fn run_now(&self) -> rimz::store::run::RunRecord {
@@ -5753,26 +5783,9 @@ impl RestartChild {
             .collect()
     }
 
-    /// The exec request the replacement pane was opened with.
+    /// The exec request the replacement's hold relaunches the child with.
     fn replacement_request(&self) -> ExecRequest {
-        let trace = std::fs::read_to_string(self.mux_log()).unwrap();
-        let line = trace
-            .lines()
-            .find(|line| line.contains("--request-file"))
-            .unwrap_or_else(|| panic!("no replacement pane: {trace}"));
-        let argv = line.split('\t').collect::<Vec<_>>();
-        let after = |flag: &str| {
-            argv.windows(2)
-                .find(|pair| pair[0] == flag)
-                .map(|pair| pair[1])
-        };
-        let payload = std::fs::read_to_string(after("--request-file").unwrap()).unwrap();
-        rimz::harness::launch::decode_exec_request(
-            "claude",
-            after("--worktree-path").map(std::path::Path::new),
-            &payload,
-        )
-        .unwrap()
+        crate::common::replacement_exec_request(&self.env, self.room_command(), &self.mux_log())
     }
 
     fn pane_actions(&self) -> Vec<String> {
@@ -5825,7 +5838,7 @@ fn restart_hands_a_working_childs_open_run_to_its_replacement_and_tells_the_pare
     assert_eq!(notices[0].about_run, Some(fixture.run.run_id.clone()));
     assert_eq!(
         notices[0].text,
-        "@still-silver was restarted in a new pane and now runs on claude account `default`. \
+        "@still-silver was restarted and now runs on claude account `default`. \
          Its run is still open and carries on; nothing is needed from you."
     );
 }
@@ -5997,7 +6010,7 @@ fn restart_continues_on_a_spent_window_when_paid_credit_is_usable() {
 
 #[cfg(unix)]
 #[test]
-fn restart_no_continue_on_an_interrupted_child_fails_its_run_before_the_pane_closes() {
+fn restart_no_continue_on_an_interrupted_child_fails_its_run() {
     let Some(fixture) = RestartChild::new(true) else {
         return;
     };
@@ -6013,14 +6026,13 @@ fn restart_no_continue_on_an_interrupted_child_fails_its_run_before_the_pane_clo
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let request = fixture.replacement_request();
     let run = fixture.run_now();
     assert_eq!(run.status, rimz::store::run::RunStatus::Failed, "{run:?}");
     assert_eq!(
         run.failure_tail.as_deref(),
         Some("restarted with --no-continue; its interrupted turn was abandoned")
     );
-    assert_eq!(run.handed_over_from, None);
-    let request = fixture.replacement_request();
     assert_eq!(
         (
             request.run_id,
@@ -6097,7 +6109,6 @@ fn restart_with_a_blank_continue_text_queues_nothing_and_reads_as_no_continue() 
                  abandoned"
             )
         );
-        assert_eq!(run.handed_over_from, None);
     }
 }
 
@@ -17415,6 +17426,7 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
         attach_on_start: false,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         since: None,
         reclaimed_bytes: 0,
     };
@@ -20388,6 +20400,7 @@ fn hibernate_wake_does_not_run_middleware() {
         attach_on_start: false,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         since: None,
         reclaimed_bytes: 0,
     };

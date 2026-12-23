@@ -297,6 +297,7 @@ fn retiring_hibernating_session_withdraws_entry_and_marks_closing() {
             since: Timestamp::UNIX_EPOCH,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             reclaimed_bytes: 100,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(std::process::id()),

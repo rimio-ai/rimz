@@ -277,6 +277,7 @@ fn a_lazy_kinds_wait_outlasts_the_delivery_window_after_its_resume_stamp() {
         wrapper_pid: None,
         wrapper_start: None,
         automatic: false,
+        restart: None,
     };
     let stamped_at = started + std::time::Duration::from_secs(5);
     let ready_at = stamped_at + crate::store::message::MessageBody::Prompt.delivery_window();
@@ -330,6 +331,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         wrapper_pid: Some(4242),
         wrapper_start: Some("tok".to_owned()),
         automatic: false,
+        restart: None,
     };
 
     // Between withdrawal (t1) and resume stamp (t2), agent.resumed_at is still None,
@@ -413,6 +415,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         reclaimed_bytes: 0,
         wake_error: Some("provider exited with code 1 before resuming".to_owned()),
         wake_retry: None,
+        restart: None,
         stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(4242),
         wrapper_start: Some("tok".to_owned()),
@@ -421,6 +424,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         stage: crate::store::hibernate::Stage::Stopping,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         ..failed_entry.clone()
     };
     let landed = crate::store::hibernate::Entry {
@@ -507,6 +511,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         wrapper_pid: Some(4242),
         wrapper_start: Some("tok".to_owned()),
         automatic: false,
+        restart: None,
     };
     assert_eq!(
         evaluate_wake_readiness(

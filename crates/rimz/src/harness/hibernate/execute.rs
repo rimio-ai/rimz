@@ -21,7 +21,7 @@ pub struct HibernateTarget<'a> {
 const STOP_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STOP_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
-fn stop_wait_timeout() -> std::time::Duration {
+pub(crate) fn stop_wait_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HIBERNATE_STOP_TIMEOUT_MS")
         .ok()
@@ -399,6 +399,7 @@ fn hibernate_stop_agent(
         since: jiff::Timestamp::now(),
         wake_error: None,
         wake_retry: None,
+        restart: None,
         reclaimed_bytes: 0,
         stage: Stage::Stopping,
         wrapper_pid,
@@ -535,23 +536,118 @@ pub fn claim_hibernate_assist(
     })
 }
 
+pub(crate) fn order_restart(
+    store: &Store,
+    agent: &AgentState,
+    pane: &PaneId,
+    order: &crate::agents::state::RestartOrder,
+) -> Result<bool, HibernateErr> {
+    let runtime = store.runtime_paths();
+    release_frozen::release_frozen_if_legacy(store.paths())?;
+    let deadline = std::time::Instant::now() + stop_wait_timeout();
+    loop {
+        let guard =
+            crate::disk::lock::WorkspaceLock::acquire(&store.paths().lock_path("hibernate.lock"))
+                .map_err(StoreErr::from)?;
+        let standing = crate::store::hibernate::read(store.paths())
+            .into_iter()
+            .find(|entry| {
+                entry.kind == agent.kind
+                    && entry.agent_id == agent.agent_id
+                    && entry.pane_id == *pane
+            });
+        if standing.as_ref().is_some_and(|entry| {
+            entry
+                .restart
+                .as_ref()
+                .is_some_and(|other| !other.tried && other.ordered_at != order.ordered_at)
+        }) {
+            return Err(HibernateErr::RestartPending);
+        }
+        if !wrapper_control_socket_live(runtime, pane) {
+            let waking = standing.is_none()
+                && active_wake_pending(runtime, pane, None, jiff::Timestamp::now()).is_some();
+            if !waking {
+                return Ok(false);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(HibernateErr::StopTimeout);
+            }
+            drop(guard);
+            std::thread::sleep(STOP_WAIT_POLL);
+            continue;
+        }
+        let _ = std::fs::remove_file(pending_assist_path(runtime, &agent.kind, &agent.agent_id));
+        clear_pane_closing(store.paths(), pane);
+        crate::disk::atomic::write_temp_then_rename_cache(
+            &wake_stamp_path(runtime, Some(pane)),
+            &WakeStamp::Sync(jiff::Timestamp::now()),
+        )?;
+        let stops = standing.is_none();
+        let entry = standing.unwrap_or_else(|| {
+            let wrapper_pid = agent
+                .pane
+                .as_ref()
+                .and_then(|pane| pane.pane_pid)
+                .and_then(|pid| find_wrapper_and_provider_pid(pid).0);
+            Entry {
+                kind: agent.kind.clone(),
+                agent_id: agent.agent_id.clone(),
+                pane_id: pane.clone(),
+                since: jiff::Timestamp::now(),
+                wake_error: None,
+                wake_retry: None,
+                restart: None,
+                reclaimed_bytes: 0,
+                stage: Stage::Stopping,
+                wrapper_pid,
+                wrapper_start: wrapper_pid.and_then(crate::proc::process_start_token),
+            }
+        });
+        crate::store::hibernate::record(
+            store.paths(),
+            Entry {
+                restart: Some(order.clone()),
+                ..entry
+            },
+        )?;
+        if stops {
+            clear_wake_pending(runtime, pane);
+        }
+        let nudged = nudge_wrapper_control_socket(runtime, pane, if stops { b'u' } else { b'w' });
+        if stops && nudged.is_err() {
+            crate::store::hibernate::withdraw(store.paths(), &agent.kind, &agent.agent_id)?;
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+}
+
 pub fn publish_hibernating_if_stopping(
     paths: &crate::StatePaths,
     entry: Entry,
 ) -> Result<bool, HibernateErr> {
     let _lock = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
         .map_err(StoreErr::from)?;
-    let still_stopping = crate::store::hibernate::read(paths).iter().any(|standing| {
-        standing.kind == entry.kind
-            && standing.agent_id == entry.agent_id
-            && standing.pane_id == entry.pane_id
-            && standing.stage() == Stage::Stopping
-    });
-    if !still_stopping {
+    let stopping = crate::store::hibernate::read(paths)
+        .into_iter()
+        .find(|standing| {
+            standing.kind == entry.kind
+                && standing.agent_id == entry.agent_id
+                && standing.pane_id == entry.pane_id
+                && standing.stage() == Stage::Stopping
+        });
+    let Some(stopping) = stopping else {
         return Ok(false);
-    }
+    };
     clear_pane_closing(paths, &entry.pane_id);
-    crate::store::hibernate::record(paths, entry)?;
+    crate::store::hibernate::record(
+        paths,
+        Entry {
+            restart: stopping.restart,
+            ..entry
+        },
+    )?;
     Ok(true)
 }
 

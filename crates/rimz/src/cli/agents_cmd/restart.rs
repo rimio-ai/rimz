@@ -3,11 +3,10 @@
 use super::*;
 use crate::cli::{render, select};
 use rimz::harness::ancestry::{LaunchFocus, resolve_caller};
-use rimz::harness::launch::ExecAction;
 use rimz::launcher::relaunch::relaunch_plan;
+use rimz::launcher::restart::{Restart, RestartOutcome};
 use rimz::launcher::swap::{
-    finish_replacement, fresh_launch_request, held_by, held_elsewhere, relaunch_request, replace,
-    reserve_swap, restart_cell, restart_posture, swap_briefing, with_run,
+    fresh_launch_request, held_by, held_elsewhere, relaunch_request, restart_cell, restart_posture,
 };
 
 /// What `rimz agents restart` adds over a bare relaunch. `rimz teams restart` passes none, so
@@ -223,7 +222,7 @@ pub(in crate::cli) fn restart_resolved(
     )?;
 
     let (action, fresh_reason) = relaunch_plan(agent, &cwd)?;
-    // The replacement launches with the posture's prompt sources, which `restart_cell` drops.
+    // A fresh relaunch launches with the posture's prompt sources, which `restart_cell` drops.
     if fresh_reason.is_some() {
         posture
             .launch
@@ -271,7 +270,7 @@ pub(in crate::cli) fn restart_resolved(
         ));
     }
     // Where the agent is once its login's hooks pass, before the folder-trust and process
-    // preflights; the swap replaces this pane, checked again once the preflights are done.
+    // preflights; checked again once the preflights are done.
     let mut notices = Vec::new();
     let hosting = rimz::launcher::agent_pane::locate(
         workspace,
@@ -341,11 +340,10 @@ pub(in crate::cli) fn restart_resolved(
     }
     let child = restart.is_some() && agent.is_launched_child();
     let runs = rimz::harness::run::list(store.paths())?;
-    let (child_handover, failed_run) = open_run_fate(
-        child.then(|| newest_run_for_child(&runs, agent)).flatten(),
-        fresh_reason.is_none(),
-        skipped_continue.is_some(),
-    );
+    let open_run = child
+        .then(|| newest_run_for_child(&runs, agent))
+        .flatten()
+        .filter(|run| !run.status.is_terminal());
     let held = rimz::harness::run::held_step_run(store.paths(), &runs, agent)?;
     if let Some(pin) = held.and_then(|run| run.workflow_step.as_ref()) {
         let leaves = match (fresh_reason, skipped_continue) {
@@ -363,86 +361,56 @@ pub(in crate::cli) fn restart_resolved(
             );
         }
     }
-    let handover = child_handover.or(held);
-    // Before the reservation, so a refusal leaves the agent where it is, and before the
-    // replacement's launch plan compiles, which names only live servers.
+    // Before the stop, so a refusal leaves the agent where it is, and before the relaunch's
+    // launch plan compiles, which names only live servers.
     crate::cli::launch_interaction::admit_lsp(&cwd, &machine_config)?;
-    // An accepted window: the briefing and the reservation run after this read, so a move
-    // during them can place the split beside a pane the agent left, while the close stays
-    // guarded by `hosting_after_bind`.
-    let withdrawal = find_replaced_pane(ctx, agent, &old_pane)?;
+    confirm_pane(ctx, agent, &old_pane)?;
     let mut request = fresh_launch_request(agent, cell, posture.launch.mode)?;
     request.login = rimz::store::writer::LaunchLogin::Pinned(provider_login.name().clone());
-    let action = match (action, fresh_reason) {
-        // A team restart briefs nobody: the member its board wakes takes its stage notice.
-        (ExecAction::Launch { extra_args, .. }, Some(_)) if restart.is_some() => {
-            let prompt = swap_briefing(store, agent, agents, &workspace.project_root, None)?;
-            request.prompt.clone_from(&prompt);
-            ExecAction::Launch { prompt, extra_args }
-        }
-        (action, _) => action,
+    let order = rimz::agents::state::RestartOrder {
+        ordered_at: jiff::Timestamp::now(),
+        tried: false,
+        account: flag_account.cloned(),
+        continue_session: continues,
+        no_continue: restart.as_ref().is_some_and(|restart| restart.no_continue),
+        run: open_run.or(held).map(|run| run.run_id.clone()),
+        abandons_run: skipped_continue
+            .map(|skipped| format!("restarted with {skipped}; its interrupted turn was abandoned")),
+        unbriefed: restart.is_none(),
     };
-    let batch = reserve_swap(
-        store,
-        agent,
-        &request,
-        AgentLaunchScope {
-            session_name: workspace.session_name.clone(),
-            cwd: cwd.clone(),
-            branch: None,
-            description: None,
-        },
-        "restart",
-    )?;
-    let identity = batch.single_identity()?;
-    let mut invocation = relaunch_request(agent, &posture, action, login, Some(identity));
-    if let Some(run) = handover {
-        invocation = with_run(invocation, run);
-    }
-    invocation.continue_session = continues;
-    invocation.no_continue = restart.as_ref().is_some_and(|restart| restart.no_continue);
-    let account = invocation.identity.params.login.clone().unwrap_or_default();
-    let backend = rimz::mux::backend_for(old_pane.mux());
-    if let Some(warning) = replace(
+    let handle = rimz::address::named_handle(agent, peers, true);
+    let outcome = Restart {
         workspace,
         store,
-        backend.as_ref(),
         agent,
-        &old_pane,
-        &invocation,
-        &batch,
-        identity,
         agents,
-        &cwd,
+        pane: &old_pane,
+        cwd: &cwd,
+        posture: &posture,
+        request: &request,
         focus,
-        handover,
-        "restart",
-    )? {
-        let _ = writeln!(render::err(), "{warning}");
     }
-    withdrawal.confirm();
-    if let Some(run) = failed_run {
-        warn_after_bound(
-            "the child's open run was not failed",
-            fail_restarted_run(store, run, fresh_reason, skipped_continue),
+    .carry_out(&order, &mut |notice| {
+        let _ = writeln!(render::err(), "{notice}");
+    })?;
+    let account = login.unwrap_or_default();
+    if let RestartOutcome::Refused(entry) = &outcome {
+        let next = entry.wake_retry.map_or_else(String::new, |retry| {
+            format!(
+                ", and RimZ tries again {}",
+                render::rel_until(retry.next_at, jiff::Timestamp::now())
+            )
+        });
+        bail!(
+            "restart refused: {}; {handle} is asleep in its pane {}{next}",
+            entry.wake_error.as_deref().unwrap_or("its provider ended"),
+            entry.pane_id
         );
     }
-    if let Err(err) = settle_peer_before_restart(store, agent) {
-        let _ = writeln!(
-            std::io::stderr(),
-            "warning: could not settle the peer's open turn before restart: {err:#}"
-        );
-    }
-    finish_replacement(
-        workspace,
-        store,
-        backend.as_ref(),
-        agent,
-        &old_pane,
-        fresh_reason.is_some(),
-        |notice| writeln!(render::err(), "{notice}"),
-    );
-    if let Some(run) = child_handover {
+    if let Some(run) = open_run
+        .filter(|_| matches!(outcome, RestartOutcome::Started))
+        .filter(|_| fresh_reason.is_none() && skipped_continue.is_none())
+    {
         let caller = restart.as_ref().and_then(|restart| restart.caller);
         if let Err(err) = notify_parent_restarted(ctx, agents, agent, run, &account, caller) {
             let _ = writeln!(
@@ -457,7 +425,11 @@ pub(in crate::cli) fn restart_resolved(
     if continues {
         note.push_str("; continue queued");
     }
-    let handle = rimz::address::named_handle(agent, peers, true);
+    if let RestartOutcome::Unreported { pane } = &outcome {
+        note.push_str(&format!(
+            "; it is running but has not reported yet, so look at its pane {pane}"
+        ));
+    }
     Ok(match fresh_reason {
         Some(reason) => format!("restarted {handle} fresh — {reason}{note}"),
         None => format!(
@@ -467,15 +439,10 @@ pub(in crate::cli) fn restart_resolved(
     })
 }
 
-/// Withdraw hibernation on `old_pane` without resuming its hibernating
-/// provider, and refuse unless the lookup still finds the agent there afterward.
-fn find_replaced_pane(
-    ctx: &Ctx,
-    agent: &AgentState,
-    old_pane: &rimz::ids::PaneId,
-) -> Result<rimz::harness::hibernate::ClosingWithdrawal> {
+/// Refuse unless the lookup still finds the agent in `old_pane` after the restart's checks.
+fn confirm_pane(ctx: &Ctx, agent: &AgentState, old_pane: &rimz::ids::PaneId) -> Result<()> {
     let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::find_for_close(
+    let found = rimz::launcher::agent_pane::locate(
         &ctx.workspace,
         &ctx.store,
         Some(old_pane.mux()),
@@ -485,28 +452,20 @@ fn find_replaced_pane(
     );
     crate::cli::render::room::print_notices(notices)?;
     match found {
-        Ok((pane, _)) if !held_by(&pane, agent) => {
+        Ok(Some(pane)) if !held_by(&pane, agent) => {
             bail!("{}; nothing was restarted", held_elsewhere(&pane))
         }
-        Ok((pane, withdrawal)) if pane.pane_id == *old_pane => Ok(withdrawal),
-        Ok((pane, _)) => bail!(
+        Ok(Some(pane)) if pane.pane_id == *old_pane => Ok(()),
+        Ok(Some(pane)) => bail!(
             "the agent moved from pane {old_pane} to pane {} during the restart's checks; \
              nothing was restarted",
             pane.pane_id
         ),
-        Err(rimz::launcher::agent_pane::FindErr::Nowhere) => bail!(
+        Ok(None) => bail!(
             "the agent left pane {old_pane} during the restart's checks and is in no pane now; \
              nothing was restarted"
         ),
         Err(err) => bail!("{err}; nothing was restarted"),
-    }
-}
-
-/// Report on stderr what a swap left undone once its replacement had bound. The swap has
-/// succeeded by then, so the command still reports it and exits 0.
-fn warn_after_bound(undone: &str, result: Result<()>) {
-    if let Err(err) = result {
-        let _ = writeln!(crate::cli::render::err(), "warning: {undone}: {err:#}");
     }
 }
 
@@ -582,53 +541,7 @@ fn handle(agent: &AgentState) -> String {
         .map_or_else(|| agent.agent_id.to_string(), |name| format!("@{name}"))
 }
 
-/// What a restart does with a child's newest run, as `(handed over, failed)`: an open run goes
-/// to the replacement when the session resumes and no interrupted turn is abandoned, and fails
-/// otherwise. A settled run stays unbound.
-fn open_run_fate(
-    run: Option<&rimz::store::run::RunRecord>,
-    resumes: bool,
-    abandons_turn: bool,
-) -> (
-    Option<&rimz::store::run::RunRecord>,
-    Option<&rimz::store::run::RunRecord>,
-) {
-    match run.filter(|run| !run.status.is_terminal()) {
-        Some(run) if resumes && !abandons_turn => (Some(run), None),
-        open => (None, open),
-    }
-}
-
-/// Fail a child's open run that this restart cannot carry over: the session launches fresh, or
-/// its interrupted turn is abandoned for `skipped_continue`. The old wrapper's exit then reports
-/// it to the parent.
-fn fail_restarted_run(
-    store: &rimz::Store,
-    run: &rimz::store::run::RunRecord,
-    fresh_reason: Option<&str>,
-    skipped_continue: Option<&str>,
-) -> Result<()> {
-    let reason = fresh_reason.map_or_else(
-        || {
-            format!(
-                "restarted with {}; its interrupted turn was abandoned",
-                skipped_continue.unwrap_or("--no-continue")
-            )
-        },
-        |reason| format!("restarted fresh ({reason}); its session did not resume"),
-    );
-    if let Some(record) = rimz::harness::run::fail_if_nonterminal(
-        store.paths(),
-        store.runtime_paths(),
-        &run.run_id,
-        &reason,
-    )? {
-        rimz::store::run::wake_run(store.runtime_paths(), &record);
-    }
-    Ok(())
-}
-
-/// Tell the child's parent its run carried over to the replacement pane, unless the parent ran
+/// Tell the child's parent its run carried over the restart, unless the parent ran
 /// the restart itself.
 fn notify_parent_restarted(
     ctx: &Ctx,
@@ -649,8 +562,8 @@ fn notify_parent_restarted(
     let message = rimz::message::synthetic::SyntheticMessage {
         agent: parent,
         text: format!(
-            "{handle} was restarted in a new pane and now runs on {} account `{account}`. Its \
-             run is still open and carries on; nothing is needed from you.",
+            "{handle} was restarted and now runs on {} account `{account}`. Its run is still \
+             open and carries on; nothing is needed from you.",
             child.kind
         ),
         sender: MessageSender::Harness {
@@ -673,15 +586,6 @@ fn notify_parent_restarted(
             rimz::message::deliver::DeliveryPolicy::Boundary,
         )
         .context("delivering the restart notice")?;
-    }
-    Ok(())
-}
-
-fn settle_peer_before_restart(store: &rimz::Store, agent: &AgentState) -> Result<()> {
-    if rimz::harness::run::fail_peer_turn(store, agent, "peer restarted")?.is_some()
-        && let Some((_, launcher)) = rimz::harness::fleet::report_recipient(agent)
-    {
-        rimz::harness::orphan_sweep::spawn_digest_helper(store.runtime_paths(), launcher.clone());
     }
     Ok(())
 }

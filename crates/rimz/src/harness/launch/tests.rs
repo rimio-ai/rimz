@@ -3879,6 +3879,7 @@ fn decodes_18c9787075_hold_request_and_exec_wake_samples() {
             attach_on_start: false,
             wake_error: Some("auth expired".into()),
             wake_retry: None,
+            restart: None,
             since: Some(t_late),
             reclaimed_bytes: 2048,
         }
@@ -3904,6 +3905,7 @@ fn decodes_18c9787075_hold_request_and_exec_wake_samples() {
             attach_on_start: true,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             since: Some(t_early),
             reclaimed_bytes: 1024,
         }
@@ -3923,6 +3925,8 @@ fn decodes_18c9787075_hold_request_and_exec_wake_samples() {
             entered_worktree: Some(PathBuf::from("/tmp/wt")),
             close_pane_on_exit: true,
             wake_retry: None,
+            restart: None,
+            session: None,
             automatic: false,
         })
     );
@@ -3949,6 +3953,7 @@ fn hibernate_hold_argv_writes_request_file_and_targets_agents_exec() {
         attach_on_start: true,
         wake_error: Some("auth expired".into()),
         wake_retry: None,
+        restart: None,
         since: Some(jiff::Timestamp::UNIX_EPOCH),
         reclaimed_bytes: 2048,
     };

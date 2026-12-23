@@ -11,6 +11,7 @@ fn hibernating_entry(agent_id: &str, pane: &PaneId) -> Entry {
         since: jiff::Timestamp::UNIX_EPOCH,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         reclaimed_bytes: 4096,
         stage: Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
@@ -863,6 +864,7 @@ fn an_unreadable_record_wakes_a_hold_by_nudge_and_leaves_a_running_pane_alone() 
                 entry.wrapper_pid,
                 entry.wrapper_start.clone(),
                 false,
+                None,
             );
         });
         wake()
@@ -989,7 +991,7 @@ fn a_hold_keeps_the_cause_of_the_wake_that_withdrew_it_unless_a_key_took_over() 
     )
     .unwrap();
     record_hold_wake(&paths, &runtime, &entry, WakeCause::MissingRecord, None);
-    assert!(wake_is_automatic(&runtime, &entry.pane_id));
+    assert!(requested_wake(&runtime, &entry.pane_id).0);
     record_hold_wake(&paths, &runtime, &entry, WakeCause::Key, Some(1));
-    assert!(!wake_is_automatic(&runtime, &entry.pane_id));
+    assert!(!requested_wake(&runtime, &entry.pane_id).0);
 }

@@ -1762,6 +1762,7 @@ fn explain_and_explain_before_claim_agree_on_stopping_and_resuming_panes() {
             since: now,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Stopping,
             wrapper_pid: Some(std::process::id()),
@@ -1803,6 +1804,7 @@ fn explain_and_explain_before_claim_agree_on_stopping_and_resuming_panes() {
         Some(std::process::id()),
         crate::proc::process_start_token(std::process::id()),
         false,
+        None,
     );
     crate::harness::hibernate::project_hibernation(&mut live, store.paths(), store.runtime_paths());
     let plain_resuming = super::explain(

@@ -350,7 +350,7 @@ pub fn find_loaded(
     }
 }
 
-pub fn find_for_close(
+pub(super) fn find_for_close(
     workspace: &ResolvedWorkspace,
     store: &Store,
     mux: Option<MuxName>,

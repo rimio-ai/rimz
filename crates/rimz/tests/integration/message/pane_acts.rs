@@ -604,6 +604,7 @@ fn budget_park_skips_sleeping_agent_without_waking_it() {
         reclaimed_bytes: 0,
         wake_error: None,
         wake_retry: None,
+        restart: None,
         stage: rimz::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: None,

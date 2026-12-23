@@ -26,6 +26,7 @@ pub use refill::{
     ForkEvalOutput, ResolvedRefillSeat, evaluate_fork_seat, resolve_lane_fresh_seats,
 };
 pub mod relaunch;
+pub mod restart;
 mod seat_resolver;
 mod start_gate;
 pub mod stop;

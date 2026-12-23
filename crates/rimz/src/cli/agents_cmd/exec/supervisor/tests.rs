@@ -1375,6 +1375,7 @@ mod hibernate_hold_tests {
                 reclaimed_bytes: 0,
                 wake_error: None,
                 wake_retry: None,
+                restart: None,
                 stage: rimz::store::hibernate::Stage::Hibernating,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
@@ -1967,6 +1968,7 @@ mod hibernate_hold_tests {
             Some(pid),
             rimz::proc::process_start_token(pid),
             false,
+            None,
         );
         rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
 
@@ -2014,6 +2016,8 @@ fn only_a_retried_automatic_wake_is_a_recovery() {
                 refusals,
                 next_at: stamped,
             }),
+            restart: None,
+            session: None,
             automatic,
         });
         request

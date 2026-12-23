@@ -401,6 +401,25 @@ pub struct WakeRetry {
     pub next_at: Timestamp,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartOrder {
+    pub ordered_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::ids::LoginName>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_session: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_continue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<crate::ids::RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandons_run: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbriefed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {

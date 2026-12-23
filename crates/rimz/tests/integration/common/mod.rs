@@ -57,7 +57,7 @@ pub use shim::spawn_sibling_codex;
 #[cfg(target_os = "linux")]
 pub(crate) use shim::{SHIM_MCP_CALL_FN, SHIM_MCP_COMMAND_TIMEOUT};
 #[cfg(unix)]
-pub use shim::{cargo_bin, resumed_pane, zellij_trace_shim};
+pub use shim::{cargo_bin, replacement_exec_request, resumed_pane, zellij_trace_shim};
 pub use shim::{hermetic_providers, provider_bin};
 #[cfg(unix)]
 pub use shim::{

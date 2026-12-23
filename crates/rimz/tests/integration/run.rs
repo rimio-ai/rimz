@@ -2968,18 +2968,13 @@ fn assert_subagent_checkout_case(
             reopened.contains(&format!("\t--cwd\t{}\t", checkout.display())),
             "{reopened}"
         );
-        let args = reopened.split('\t').collect::<Vec<_>>();
-        let payload = args
-            .windows(2)
-            .find(|args| args[0] == "--request-file")
-            .expect("restarted exec request")[1];
-        let visible_worktree = args
-            .windows(2)
-            .find(|args| args[0] == "--worktree-path")
-            .map(|args| std::path::Path::new(args[1]));
-        let payload = std::fs::read_to_string(payload).expect("exec request contents");
-        let decoded = rimz::harness::launch::decode_exec_request(kind, visible_worktree, &payload)
-            .expect("restarted child request");
+        let mut room = env.rimz();
+        room.envs(
+            command
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        );
+        let decoded = crate::common::replacement_exec_request(&env, room, &trace_path);
         if fallback || matches!(empty, Some("added" | "explicit")) {
             let value = serde_json::to_value(&decoded.identity.params).unwrap();
             let target = if empty == Some("added") {

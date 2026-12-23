@@ -566,6 +566,11 @@ fn launch_replacement(
         invocation = swap::with_run(invocation, run);
     }
     let backend = crate::mux::backend_for(old_pane.mux());
+    let argv = crate::harness::launch::exec_argv(
+        &crate::proc::rimz_exe(),
+        store.runtime_paths(),
+        &invocation,
+    );
     let replaced = swap::replace(
         workspace,
         store,
@@ -573,6 +578,7 @@ fn launch_replacement(
         source,
         &old_pane,
         &invocation,
+        argv,
         &batch,
         launch,
         &caller.agents,

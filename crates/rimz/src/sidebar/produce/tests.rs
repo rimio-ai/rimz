@@ -61,6 +61,7 @@ fn inspection_refolds_held_context_after_its_refresh() {
             reclaimed_bytes: 0,
             wake_error: None,
             wake_retry: None,
+            restart: None,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
             wrapper_start: None,

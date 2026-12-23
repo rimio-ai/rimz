@@ -128,6 +128,7 @@ impl Store {
                 && !agent.is_launched_child()
         };
         let now = Timestamp::now();
+        let holders = crate::agents::state::LaunchHolders::new(projection.agents.iter());
         let victims = projection
             .agents
             .iter()
@@ -135,10 +136,12 @@ impl Store {
             .filter(|agent| agent.ended_at.is_none())
             .filter(|agent| !shielded(agent))
             .filter_map(|agent| {
+                let replaced = holders.replaced(agent);
                 let superseded = projection.agents.iter().any(|newer| {
                     !newer.is_provider_subagent()
                         && !shielded(newer)
-                        && session_death::supersedes(agent, newer)
+                        && (session_death::supersedes(agent, newer)
+                            || (replaced && session_death::replaced_in_place(agent, newer)))
                 });
                 let event_name = if superseded {
                     "ReapedSuperseded"

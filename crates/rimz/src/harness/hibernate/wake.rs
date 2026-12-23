@@ -64,6 +64,7 @@ pub enum WakeCause {
     Message,
     Command,
     MissingRecord,
+    Restart,
 }
 
 impl WakeCause {
@@ -74,6 +75,7 @@ impl WakeCause {
             Self::Message => "message",
             Self::Command => "command",
             Self::MissingRecord => "missing_record",
+            Self::Restart => "restart",
         }
     }
 
@@ -494,6 +496,7 @@ fn wake_with(
             entry.wrapper_pid,
             entry.wrapper_start.clone(),
             trigger.cause().is_automatic(),
+            entry.restart.clone(),
         );
         crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
         if let Err(error) = nudge_wrapper_control_socket(runtime, pane, b'w') {
@@ -576,6 +579,7 @@ fn wake_workspace_unlocked(
             entry.wrapper_pid,
             entry.wrapper_start.clone(),
             cause.is_automatic(),
+            entry.restart.clone(),
         );
         entry.wake_error = None;
         record_wake(paths, &entry, "lock_timeout", wake_ms, None, None);
@@ -696,7 +700,7 @@ pub fn record_hold_wake(
 ) {
     let standing = active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now())
         .is_some_and(|pending| pending.kind == entry.kind && pending.agent_id == entry.agent_id);
-    if !standing || cause == WakeCause::Key {
+    if !standing || matches!(cause, WakeCause::Key | WakeCause::Restart) {
         let pid = std::process::id();
         record_wake_pending(
             runtime,
@@ -706,6 +710,7 @@ pub fn record_hold_wake(
             Some(pid),
             crate::proc::process_start_token(pid),
             false,
+            entry.restart.clone(),
         );
     }
     if standing {

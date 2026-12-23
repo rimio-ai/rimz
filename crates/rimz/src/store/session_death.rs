@@ -101,6 +101,18 @@ pub(super) fn supersedes(older: &AgentState, newer: &AgentState) -> bool {
             || compaction_continuation_supersedes(older, newer))
 }
 
+pub(super) fn replaced_in_place(older: &AgentState, newer: &AgentState) -> bool {
+    newer.launch_key() == older.launch_key()
+        && newer.epoch > older.epoch
+        && !newer.agent_id.is_provisional()
+        && older.pane.as_ref().is_some_and(|older| {
+            newer
+                .pane
+                .as_ref()
+                .is_some_and(|newer| newer.pane_id == older.pane_id)
+        })
+}
+
 /// Whether `newer` is the compacted continuation of `older` in the exact same
 /// pane and agent-process incarnation. The provider-named predecessor is
 /// stronger evidence than the running-owner guard: the old root cannot receive
