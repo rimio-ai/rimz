@@ -122,7 +122,7 @@ surface-budget = 1
 path = "crates/rimz/src/agents/adapters/codex"
 # Folder trust follows a linked worktree to its primary checkout.
 upward-dependencies = ["worktree"]
-surface-budget = 10
+surface-budget = 6
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/claude"
@@ -1282,7 +1282,7 @@ reason = "Codex and Claude discovery use different roots, budgets, and date wind
 [[verdict]]
 kind = "item"
 key = "agents::adapters::codex::CodexAdapter::decode_hook"
-reason = "Residual cx is the per-event selection table over the one-of CodexHook (ask kind, native answers, questions, Stop-only final message, child lookup, hook model) and the fork/compact session-origin rule; moving the origin block into build_codex_observation deletes nothing and only shifts cx (atlas caveat 17) (pass 31c)."
+reason = "Residual cx is the per-event selection table over payloads::CodexHook (ask kind, native answers, questions, Stop-only plan body and final message, tool start, lifecycle identity) over transcript::observe_hook and the fork/compact session-origin rule; moving the origin block into build_codex_observation deletes nothing and only shifts cx (atlas caveat 17) (pass 31c; refreshed pass r1-020)."
 
 [[verdict]]
 kind = "item"
@@ -1298,11 +1298,6 @@ reason = "The transcript_fs lossy reader reads array or object values as None, w
 kind = "item"
 key = "agents::adapters::codex::app_server::CodexAppServer::matched_model"
 reason = "Reads one model/list page inside the warm refresh; model_catalog paginates fully, so sharing it spends more of the refresh deadline (pass 31c)."
-
-[[verdict]]
-kind = "item"
-key = "agents::adapters::codex::CodexChildTranscript"
-reason = "validated_header carries the header already read while matching the child id; dropping it adds a second header read and a race window (pass 31c)."
 
 [[verdict]]
 kind = "item"
@@ -1332,7 +1327,7 @@ reason = "Strict base-file consent precedence tells saved-untrusted from project
 [[verdict]]
 kind = "item"
 key = "agents::adapters::codex::build_codex_observation"
-reason = "With the child name, task and role set in one block, the residual is header filtering, per-field fallbacks, the question-reply suppression that must follow the child block, then the model, effort and usage reads, each a separate lazy read (pass 33g)."
+reason = "With transcript path, validated child header, usage, model and effort supplied up front by transcript::observe_hook, the residual is subagent outcome and identity fallbacks, the question-reply suppression that must follow the child block, and the subagent-only configured_identity fallback for missing model or effort (pass 33g; refreshed pass r1-020)."
 
 [[verdict]]
 kind = "item"
@@ -2512,7 +2507,7 @@ reason = "Test-only constructor for non-evaluated MiddlewareStamp records whose 
 [[verdict]]
 kind = "item"
 key = "agents::transcript_fs::read_transcript_tail"
-reason = "The three tail readers stay separate: read_transcript_tail serves 19 production call sites across 13 adapter files that want only text, read_transcript_tail_with_status serves 6 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 19 callers pay for one (pass r1-017, counts from r1-021 and r1-022)."
+reason = "The three tail readers stay separate: read_transcript_tail serves 19 production call sites across 12 adapter files that want only text, read_transcript_tail_with_status serves 6 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 19 callers pay for one (pass r1-017, counts from r1-020, r1-021 and r1-022)."
 
 [[verdict]]
 kind = "item"
@@ -2543,3 +2538,8 @@ reason = "Atlas groups five functions on vector calls alone. The claude, grok an
 kind = "shape"
 key = "AnswerStep::Key+AnswerStep::Paste+AnswerStep::Text+Vec::new+index+items+picks+question+std::iter::repeat_n+text"
 reason = "The claude and pi plan_questions plan keys for two different dialogs: Claude picks by option number and confirms a review screen, Pi moves a cursor down the list; they share only their QuestionAnswers input and the AnswerStep vocabulary (pass r1-021)."
+
+[[verdict]]
+kind = "shape"
+key = "file_type+is_dir+is_file+kind+std::fs::read_dir+std::fs::symlink_metadata"
+reason = "Antigravity's check_plugin inspects a flat plugin directory (manifest, hooks, and MCP server files) while MiniMax's check_package inspects a three-directory package tree (root, hooks, and .minimax-plugin) with distinct ownership rules and error wording (pass r1-020)."
