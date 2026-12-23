@@ -37,7 +37,7 @@ mod statusline;
 mod subagent_cost;
 mod subagents;
 
-pub(crate) use crate::agents::capabilities::*;
+use crate::agents::capabilities::*;
 use std::collections::BTreeMap;
 
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ use serde_json::Value;
 
 #[cfg(test)]
 use self::install::MANAGED_SOURCE;
-use self::payloads::{ClaudeCommon, ClaudeHook};
+use self::payloads::ClaudeHook;
 use super::AskKind;
 use super::RemoteControlStatus;
 use super::context::reading::{
@@ -1173,17 +1173,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 return None;
             }
         }
-        let agent_id = payload
-            .get("agent_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-        let session_id = payload
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-        match (agent_id, session_id) {
+        match payload_identity_ids(payload) {
             (Some(child), Some(session)) if child != session => {
                 Some(format!("child:{child}:{edge}"))
             }
@@ -1261,34 +1251,21 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             )
             .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
-        let questions = match &hook {
+        let (questions, plan_body) = match &hook {
             ClaudeHook::PreToolUse {
-                tool_name,
-                tool_input,
-            } => tool_name
-                .as_deref()
-                .zip(tool_input.as_ref())
-                .and_then(|(name, input)| ask::question_detail(name, input))
-                .unwrap_or_default(),
-            _ => Vec::new(),
+                tool_name: Some(name),
+                tool_input: Some(input),
+            } => (
+                ask::question_detail(name, input).unwrap_or_default(),
+                (!is_cursor).then(|| ask::plan_body(name, input)).flatten(),
+            ),
+            _ => (Vec::new(), None),
         };
         let ask_detail = matches!(hook, ClaudeHook::PermissionRequest { .. })
             .then(|| super::question::permission_detail(payload))
             .flatten();
         decoded.set_ask(questions, ask_detail);
-        if !is_cursor
-            && let ClaudeHook::PreToolUse {
-                tool_name,
-                tool_input,
-            } = &hook
-        {
-            decoded.set_plan_body(
-                tool_name
-                    .as_deref()
-                    .zip(tool_input.as_ref())
-                    .and_then(|(name, input)| ask::plan_body(name, input)),
-            );
-        }
+        decoded.set_plan_body(plan_body);
         decoded.set_native_answers(match &hook {
             ClaudeHook::PostToolUse(parsed) => parsed
                 .tool_name
@@ -1331,7 +1308,11 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 cwd.as_deref(),
             ));
         }
-        let is_child = is_claude_child_hook(payload, &hook);
+        let is_child = hook.subagent_agent_type().is_some()
+            || matches!(
+                payload_identity_ids(payload),
+                (Some(child), Some(parent)) if child != parent
+            );
         let has_context = if is_child {
             payload_has_non_mode_context_observation(payload)
         } else {
@@ -1479,7 +1460,11 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 
     fn context_window_for_model(&self, model: &str, prices: &PriceBook) -> Option<u64> {
-        context_window_for(model, prices)
+        extended_context_window(Some(model)).or_else(|| {
+            prices
+                .exact_price(model)
+                .and_then(|price| price.max_input_tokens)
+        })
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
@@ -1731,9 +1716,9 @@ fn map_claude_lifecycle_signal(
         };
     let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
     match hook {
-        ClaudeHook::SessionStart(start) => Some(start.source.session_start_compaction_echo()),
+        ClaudeHook::SessionStart { source, .. } => Some(source.session_start_compaction_echo()),
         ClaudeHook::UserPromptSubmit { .. } => Some(LifecycleSignal::TurnStarted { turn_id: None }),
-        ClaudeHook::SubagentStart(_) => Some(LifecycleSignal::SubagentStarted),
+        ClaudeHook::SubagentStart { .. } => Some(LifecycleSignal::SubagentStarted),
         // The published SubagentStop payload has no outcome or exit-code
         // field, so close the bracket without inventing an error state.
         ClaudeHook::SubagentStop { .. } => {
@@ -1784,8 +1769,8 @@ fn map_claude_lifecycle_signal(
             }
         }
         ClaudeHook::PreCompact => Some(LifecycleSignal::Compacting),
-        ClaudeHook::PostCompact(compact) => Some(LifecycleSignal::CompactionEnded {
-            auto: compact.trigger.auto_flag(),
+        ClaudeHook::PostCompact { trigger } => Some(LifecycleSignal::CompactionEnded {
+            auto: trigger.auto_flag(),
             failed: false,
             echo: false,
         }),
@@ -1794,28 +1779,15 @@ fn map_claude_lifecycle_signal(
     }
 }
 
-type ObservationIdentity = (
-    Option<crate::ids::AgentSessionId>,
-    Option<crate::ids::AgentSessionId>,
-);
-
-fn is_claude_child_hook(payload: &Value, hook: &ClaudeHook) -> bool {
-    if hook.subagent_common().is_some() {
-        return true;
-    }
-    let payload_agent_id = optional_payload_string(payload, &["agent_id"]);
-    let payload_session_id = optional_payload_string(payload, &["session_id"]);
-    payload_agent_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .zip(
-            payload_session_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        )
-        .is_some_and(|(child, parent)| child != parent)
+fn payload_identity_ids(payload: &Value) -> (Option<&str>, Option<&str>) {
+    let read = |key| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    (read("agent_id"), read("session_id"))
 }
 
 fn resolve_claude_observation_identity(
@@ -1823,23 +1795,15 @@ fn resolve_claude_observation_identity(
     event_name: &str,
     payload: &Value,
     hook: &ClaudeHook,
-) -> Option<ObservationIdentity> {
-    let typed_common = hook.subagent_common();
-    let payload_agent_id = optional_payload_string(payload, &["agent_id"]);
-    let payload_session_id = optional_payload_string(payload, &["session_id"]);
-    let child_id = typed_common
-        .and_then(|common| common.agent_id.as_deref())
-        .or(payload_agent_id.as_deref());
-    let parent_id = typed_common
-        .and_then(|common| common.common.session_id.as_deref())
-        .or(payload_session_id.as_deref());
-    let distinct_child = child_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .zip(parent_id.map(str::trim).filter(|value| !value.is_empty()))
-        .is_some_and(|(child, parent)| child != parent);
+) -> Option<(
+    Option<crate::ids::AgentSessionId>,
+    Option<crate::ids::AgentSessionId>,
+)> {
+    let (child_id, parent_id) = payload_identity_ids(payload);
+    let distinct_child =
+        matches!((child_id, parent_id), (Some(child), Some(parent)) if child != parent);
 
-    if typed_common.is_some() || distinct_child {
+    if hook.subagent_agent_type().is_some() || distinct_child {
         match resolve_subagent_identity(kind, event_name, child_id, parent_id, payload) {
             SubagentIdentity::Resolved {
                 agent_id,
@@ -1866,10 +1830,10 @@ fn enrich_root_registration(
         return;
     }
     observation.account_key = load_account_key();
-    let ClaudeHook::SessionStart(start) = hook else {
+    let ClaudeHook::SessionStart { source, .. } = hook else {
         return;
     };
-    observation.origin = match start.source {
+    observation.origin = match source {
         SessionSource::Startup | SessionSource::Clear => Some(SessionOrigin::Fresh),
         SessionSource::Fork => Some(SessionOrigin::Forked),
         SessionSource::Resume
@@ -1918,12 +1882,12 @@ fn build_claude_observation(
             _ => TranscriptUsage::default(),
         },
     };
-    let payload_model = match hook {
-        ClaudeHook::SessionStart(start) => start.common.model.clone(),
+    let model = match hook {
+        ClaudeHook::SessionStart { model, .. } => model.clone(),
         _ => None,
     }
-    .or_else(|| optional_payload_string(payload, &["model"]));
-    let model = payload_model.clone().or(usage.model);
+    .or_else(|| optional_payload_string(payload, &["model"]))
+    .or(usage.model);
     // Assert a window only when the `[1m]` marker is actually present; a
     // marker-less hook leaves it `None` so the established window carries
     // forward. The gauge percentage is derived downstream from the folded
@@ -1948,7 +1912,7 @@ fn build_claude_observation(
         );
     }
     observation.parent_agent_id = parent_agent_id;
-    observation.task = claude_task(payload, hook.subagent_common());
+    observation.task = claude_task(payload, hook.subagent_agent_type());
     observation.prompt = SanitizedPrompt::new(match hook {
         ClaudeHook::UserPromptSubmit { prompt } => prompt.as_deref(),
         _ => None,
@@ -2072,9 +2036,9 @@ fn transcript_tail_from_payload(payload: &Value) -> Option<String> {
     read_transcript_tail(Path::new(&path))
 }
 
-fn claude_task(payload: &Value, subagent_common: Option<&ClaudeCommon>) -> Option<String> {
-    match subagent_common {
-        Some(c) => c.agent_type.clone().or_else(|| {
+fn claude_task(payload: &Value, subagent_agent_type: Option<Option<&str>>) -> Option<String> {
+    match subagent_agent_type {
+        Some(agent_type) => agent_type.map(str::to_owned).or_else(|| {
             optional_payload_string(payload, &["subagent_type", "description", "task"])
         }),
         None => {
@@ -2085,11 +2049,11 @@ fn claude_task(payload: &Value, subagent_common: Option<&ClaudeCommon>) -> Optio
 
 fn claude_effort(payload: &Value, hook: &ClaudeHook) -> Option<String> {
     match hook {
-        ClaudeHook::Stop(stop) => stop.common.effort.as_ref(),
-        ClaudeHook::SubagentStop { common, .. } => common.effort.as_ref(),
+        ClaudeHook::Stop(stop) => stop.effort.as_deref(),
+        ClaudeHook::SubagentStop { effort, .. } => effort.as_deref(),
         _ => None,
     }
-    .and_then(|e| e.level.clone())
+    .map(str::to_owned)
     .or_else(|| optional_payload_string(payload, &["thinking_level"]))
 }
 
@@ -2231,14 +2195,6 @@ fn extended_context_window(model: Option<&str>) -> Option<u64> {
     model
         .filter(|model| model.contains("[1m]"))
         .map(|_| EXTENDED)
-}
-
-fn context_window_for(model: &str, prices: &PriceBook) -> Option<u64> {
-    extended_context_window(Some(model)).or_else(|| {
-        prices
-            .exact_price(model)
-            .and_then(|price| price.max_input_tokens)
-    })
 }
 
 /// The wider retry's budget: every observed boundary-to-usage gap fits within 1 MiB.

@@ -32,12 +32,7 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     let prior_fold = reuses_prior_path.then_some(ctx.prior_spend_fold).flatten();
     let mut fold = LocalSpendFold::resume(prior_fold, stat.len);
     let mut restarted = prior_fold != Some(&fold);
-    if reuses_prior_path
-        && ctx
-            .prior_transcript_stat
-            .is_some_and(|prior| *prior == stat)
-        && prior_fold == Some(&fold)
-    {
+    if !restarted && ctx.prior_transcript_stat == Some(&stat) {
         return None;
     }
 
