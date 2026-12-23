@@ -2,7 +2,7 @@
 //!
 //! Structs contain only fields RimZ consumes. All use `#[serde(default)]` so
 //! sparse payloads deserialize cleanly; the adapter reads each hook through
-//! the one generic [`parse`].
+//! `CodexHook::parse`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,91 +16,88 @@ use crate::agents::payload::{decode_or_default, keep_read_tool_response};
 /// Codex-specific wrapper around universal hook identity fields.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexCommon {
+pub(super) struct CodexCommon {
     #[serde(flatten)]
-    pub common: HookEventCommon,
-    pub transcript_path: Option<String>,
-    pub model: Option<String>,
-    pub turn_id: Option<String>,
+    pub(super) common: HookEventCommon,
+    pub(super) transcript_path: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) turn_id: Option<String>,
 }
 
 /// Optional identity stamped on hooks that fire inside a Codex child thread.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexChildIdentity {
-    pub agent_id: Option<String>,
-    pub agent_type: Option<String>,
+pub(super) struct CodexChildIdentity {
+    pub(super) agent_id: Option<String>,
+    pub(super) agent_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct CodexThread {
+    #[serde(flatten)]
+    pub(super) common: CodexCommon,
+    #[serde(flatten)]
+    pub(super) identity: CodexChildIdentity,
+}
+
+impl CodexThread {
+    pub(super) fn is_distinct(&self) -> bool {
+        let child = self
+            .identity
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let parent = self
+            .common
+            .common
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        matches!((child, parent), (Some(child), Some(parent)) if child != parent)
+    }
 }
 
 // ── Per-event input structs ────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexSessionStart {
+pub(super) struct CodexSessionStart {
     #[serde(flatten)]
-    pub common: CodexCommon,
-    pub source: SessionSource,
+    pub(super) common: CodexCommon,
+    pub(super) source: SessionSource,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexUserPromptSubmit {
+pub(super) struct CodexUserPromptSubmit {
     #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub prompt: Option<String>,
+    pub(super) thread: CodexThread,
+    pub(super) prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexSubagentStart {
+pub(super) struct CodexToolCall {
     #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-}
-
-/// Silent lifecycle event carrying `tool_name` and `tool_input` for audit enrichment.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct CodexPreToolUse {
-    #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub tool_name: Option<String>,
-    pub tool_input: Option<Value>,
-}
-
-/// Blocking ask event. `tool_name` and `tool_input` are available in
-/// `classify_hook` for naming the waiting kind.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct CodexPermissionRequest {
-    #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub tool_name: Option<String>,
-    /// Full tool input object; `tool_input.description` (if present) is reached
-    /// as `tool_input.get("description")`.
-    pub tool_input: Option<Value>,
+    pub(super) thread: CodexThread,
+    pub(super) tool_name: Option<String>,
+    pub(super) tool_input: Option<Value>,
 }
 
 /// Silent lifecycle event. `tool_response` holds what [`read_tool_response`]
 /// keeps of the tool's output.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexPostToolUse {
+pub(super) struct CodexPostToolUse {
     #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub tool_name: Option<String>,
-    pub tool_use_id: Option<String>,
-    pub tool_input: Option<Value>,
-    pub tool_response: Option<Value>,
+    pub(super) thread: CodexThread,
+    pub(super) tool_name: Option<String>,
+    pub(super) tool_use_id: Option<String>,
+    pub(super) tool_input: Option<Value>,
+    pub(super) tool_response: Option<Value>,
 }
 
 impl CodexPostToolUse {
@@ -128,40 +125,89 @@ pub(super) fn read_tool_response(tool_name: &str, _response: &Value) -> Option<V
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexSubagentStop {
-    #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct CodexStop {
-    pub stop_hook_active: Option<bool>,
+pub(super) struct CodexStop {
+    pub(super) stop_hook_active: Option<bool>,
     /// Final assistant message text from the completed turn.
-    pub last_assistant_message: Option<String>,
+    pub(super) last_assistant_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct CodexPreCompact {
+pub(super) struct CodexCompaction {
     #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub trigger: CompactTrigger,
+    pub(super) thread: CodexThread,
+    pub(super) trigger: CompactTrigger,
 }
 
-/// Fires after conversation compaction completes.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct CodexPostCompact {
-    #[serde(flatten)]
-    pub common: CodexCommon,
-    #[serde(flatten)]
-    pub child: CodexChildIdentity,
-    pub trigger: CompactTrigger,
+/// One Codex hook payload, parsed once by event name: exactly one typed
+/// payload, or none for `Interrupt` and names this adapter does not type.
+pub(super) enum CodexHook {
+    SessionStart(CodexSessionStart),
+    UserPromptSubmit(CodexUserPromptSubmit),
+    SubagentStart(CodexThread),
+    SubagentStop(CodexThread),
+    PreToolUse(CodexToolCall),
+    PermissionRequest(CodexToolCall),
+    PostToolUse(CodexPostToolUse),
+    PreCompact(CodexCompaction),
+    PostCompact(CodexCompaction),
+    Stop(CodexStop),
+    Interrupt,
+    Other,
+}
+
+impl CodexHook {
+    pub(super) fn parse(event_name: &str, payload: &Value) -> Self {
+        match event_name {
+            "SessionStart" => Self::SessionStart(decode_or_default(payload)),
+            "UserPromptSubmit" => Self::UserPromptSubmit(decode_or_default(payload)),
+            "SubagentStart" => Self::SubagentStart(decode_or_default(payload)),
+            "SubagentStop" => Self::SubagentStop(decode_or_default(payload)),
+            "PreToolUse" => Self::PreToolUse(decode_or_default(payload)),
+            "PermissionRequest" => Self::PermissionRequest(decode_or_default(payload)),
+            "PostToolUse" => Self::PostToolUse(CodexPostToolUse::decode(payload)),
+            "PreCompact" => Self::PreCompact(decode_or_default(payload)),
+            "PostCompact" => Self::PostCompact(decode_or_default(payload)),
+            "Stop" => Self::Stop(decode_or_default(payload)),
+            "Interrupt" => Self::Interrupt,
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn is_side_conversation_start(&self) -> bool {
+        matches!(
+            self,
+            Self::SessionStart(start)
+                if start.source == SessionSource::Fork
+                    && start.common.transcript_path.as_deref().is_none_or(str::is_empty)
+        )
+    }
+
+    pub(super) fn child(&self) -> Option<&CodexThread> {
+        match self {
+            Self::SubagentStart(thread) | Self::SubagentStop(thread) => Some(thread),
+            Self::UserPromptSubmit(p) => Some(&p.thread),
+            Self::PreToolUse(p) | Self::PermissionRequest(p) => Some(&p.thread),
+            Self::PostToolUse(p) => Some(&p.thread),
+            Self::PreCompact(p) | Self::PostCompact(p) => Some(&p.thread),
+            Self::SessionStart(_) | Self::Stop(_) | Self::Interrupt | Self::Other => None,
+        }
+    }
+
+    pub(super) fn distinct_child_id(&self) -> Option<&str> {
+        let child = self.child()?;
+        child
+            .is_distinct()
+            .then_some(child.identity.agent_id.as_deref())
+            .flatten()
+    }
+
+    pub(super) fn hook_model(&self) -> Option<String> {
+        match self {
+            Self::SessionStart(session) => session.common.model.clone(),
+            _ => self.child()?.common.model.clone(),
+        }
+    }
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -193,14 +239,17 @@ mod tests {
         let sparse: CodexStop = decode_or_default(&json!({}));
         assert_eq!(sparse.last_assistant_message, None);
 
-        let subagent: CodexSubagentStop = decode_or_default(&json!({
+        let subagent: CodexThread = decode_or_default(&json!({
             "agent_id": "child-1",
             "agent_type": "code-reviewer",
         }));
-        assert_eq!(subagent.child.agent_id.as_deref(), Some("child-1"));
-        assert_eq!(subagent.child.agent_type.as_deref(), Some("code-reviewer"));
+        assert_eq!(subagent.identity.agent_id.as_deref(), Some("child-1"));
+        assert_eq!(
+            subagent.identity.agent_type.as_deref(),
+            Some("code-reviewer")
+        );
         assert!(
-            decode_or_default::<CodexPermissionRequest>(&json!({
+            decode_or_default::<CodexToolCall>(&json!({
                 "session_id": "root",
                 "agent_id": "child-1",
                 "agent_type": "reviewer",
@@ -216,16 +265,16 @@ mod tests {
             "agent_type": "reviewer",
             "prompt": "continue"
         }));
-        assert_eq!(prompt.child.agent_id.as_deref(), Some("child-1"));
+        assert_eq!(prompt.thread.identity.agent_id.as_deref(), Some("child-1"));
         assert_eq!(
-            decode_or_default::<CodexPostCompact>(&json!({"trigger": "manual"})).trigger,
+            decode_or_default::<CodexCompaction>(&json!({"trigger": "manual"})).trigger,
             CompactTrigger::Manual
         );
     }
 
     #[test]
     fn mistyped_unused_hook_keys_preserve_valid_fields() {
-        let pre: CodexPreToolUse = decode_or_default(&json!({
+        let pre: CodexToolCall = decode_or_default(&json!({
             "session_id": "s1",
             "model": "gpt-5.4",
             "tool_name": "Bash",
@@ -234,11 +283,11 @@ mod tests {
             "permission_mode": true,
             "tool_use_id": 789,
         }));
-        assert_eq!(pre.common.common.session_id.as_deref(), Some("s1"));
-        assert_eq!(pre.common.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(pre.thread.common.common.session_id.as_deref(), Some("s1"));
+        assert_eq!(pre.thread.common.model.as_deref(), Some("gpt-5.4"));
         assert_eq!(pre.tool_name.as_deref(), Some("Bash"));
 
-        let stop: CodexSubagentStop = decode_or_default(&json!({
+        let stop: CodexThread = decode_or_default(&json!({
             "session_id": "s1",
             "agent_id": "c1",
             "agent_transcript_path": 1,
@@ -246,6 +295,6 @@ mod tests {
             "last_assistant_message": 2,
         }));
         assert_eq!(stop.common.common.session_id.as_deref(), Some("s1"));
-        assert_eq!(stop.child.agent_id.as_deref(), Some("c1"));
+        assert_eq!(stop.identity.agent_id.as_deref(), Some("c1"));
     }
 }

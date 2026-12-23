@@ -1194,7 +1194,8 @@ fn queued_post_tool_use_reads_as_the_received_one() {
 #[test]
 fn queued_post_tool_use_reads_alike_under_readers_without_the_keep_rule() {
     let reads = |payload: &Value| {
-        let post: CodexPostToolUse = decode_or_default(payload);
+        let post: super::super::payloads::CodexPostToolUse =
+            crate::agents::payload::decode_or_default(payload);
         let answers = match (
             post.tool_name.as_deref(),
             post.tool_input.as_ref(),
