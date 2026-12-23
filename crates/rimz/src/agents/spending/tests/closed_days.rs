@@ -228,6 +228,44 @@ fn closed_days_recover_absent_files_and_survive_cursor_loss_across_homes() {
 }
 
 #[test]
+fn closed_days_merge_one_file_session_model_and_origin_into_one_stored_line() {
+    let dir = TempDir::new().unwrap();
+    let mut a = Fixture::new(dir.path(), "a");
+    let mut first = row("2026-06-10T12:00:00Z", 1.5);
+    first.message_id = Some("message-1".into());
+    first.fast = false;
+    let mut second = row("2026-06-10T09:00:00Z", 2.25);
+    second.message_id = Some("message-2".into());
+    second.input = 1;
+    second.output = 2;
+    second.cache_write = 3;
+    second.cache_read = 4;
+    second.timing = Some(ResponseTiming {
+        ms: 1000,
+        output: 7,
+    });
+    second.tool_calls = [("Bash", 1), ("Read", 2)].into_iter().collect();
+    a.seed(vec![(a.path(SESSION), vec![first, second])]);
+    a.walk(seconds("2026-06-30T12:00:00Z"), true);
+    assert_eq!(
+        std::fs::read_to_string(a.runtime.spending_history.spend(2026)).unwrap(),
+        format!(
+            concat!(
+                "\n",
+                r#"{{"kind":"claude","account":"claude/shared","day":"2026-06-10","rows":[{{"#,
+                r#""session":{{"native":"{session}"}},"origin":{origin},"model":"test-model","#,
+                r#""ts":{ts},"usd":3.75,"input":11,"output":22,"cache_write":33,"cache_read":44,"#,
+                r#""timing":{{"ms":6000,"output":27}},"tools":{{"Bash":4,"Read":2}},"fast":true}}]}}"#,
+                "\n",
+            ),
+            session = SESSION,
+            origin = serde_json::to_string(&a.home).unwrap(),
+            ts = seconds("2026-06-10T12:00:00Z"),
+        )
+    );
+}
+
+#[test]
 fn closed_days_recording_keeps_saved_days_but_another_home_can_fill_a_gap() {
     let dir = TempDir::new().unwrap();
     let mut a = Fixture::new(dir.path(), "a");

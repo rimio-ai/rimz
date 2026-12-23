@@ -358,6 +358,7 @@ fn unscoped_walks_return_a_bare_stamped_workspace_cache() {
         now_secs,
     );
     assert_eq!(empty.workspace, bare(&empty));
+    assert!(runtime.workspace_spending_files().is_empty());
 
     let dir = tempfile::tempdir().unwrap();
     let runtime = RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
