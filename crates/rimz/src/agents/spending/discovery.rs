@@ -64,7 +64,7 @@ type RelativeFilter = (&'static str, fn(&Path) -> bool);
 #[derive(Clone, Debug)]
 pub enum SpendingSource {
     Exact(PathBuf),
-    Group(SpendingSourceGroup),
+    Group(Vec<SpendingSourceTree>),
 }
 
 impl SpendingSource {
@@ -73,7 +73,7 @@ impl SpendingSource {
     }
 
     pub fn group(trees: Vec<SpendingSourceTree>) -> Self {
-        Self::Group(SpendingSourceGroup::all(trees))
+        Self::Group(trees)
     }
 
     /// The single-tree store: one root and one glob. Yields no source when the
@@ -93,9 +93,12 @@ impl SpendingSource {
                 fingerprint.push(0);
                 encode_path(&mut fingerprint, path);
             }
-            Self::Group(group) => {
+            Self::Group(trees) => {
                 fingerprint.push(1);
-                group.encode(&mut fingerprint);
+                encode_usize(&mut fingerprint, trees.len());
+                for tree in trees {
+                    tree.encode(&mut fingerprint);
+                }
             }
         }
         fingerprint
@@ -104,49 +107,28 @@ impl SpendingSource {
     pub(crate) fn complete_files(&self) -> Vec<PathBuf> {
         match self {
             Self::Exact(path) => path.is_file().then(|| path.clone()).into_iter().collect(),
-            Self::Group(group) => group.complete_files(),
+            Self::Group(trees) => {
+                let mut by_relative = BTreeMap::<PathBuf, PathBuf>::new();
+                for tree in trees {
+                    for relative in tree.complete_relative_files() {
+                        by_relative
+                            .entry(relative.clone())
+                            .or_insert_with(|| tree.root.join(relative));
+                    }
+                }
+                by_relative.into_values().collect()
+            }
         }
     }
 
     pub(super) fn contains(&self, path: &Path) -> bool {
         match self {
             Self::Exact(source) => source == path,
-            Self::Group(group) => group.trees.iter().any(|tree| {
+            Self::Group(trees) => trees.iter().any(|tree| {
                 path.strip_prefix(&tree.root)
                     .is_ok_and(|relative| tree.matches(relative))
             }),
         }
-    }
-}
-
-/// Ordered roots participating in one selection/precedence rule.
-#[derive(Clone, Debug)]
-pub struct SpendingSourceGroup {
-    trees: Vec<SpendingSourceTree>,
-}
-
-impl SpendingSourceGroup {
-    fn all(trees: Vec<SpendingSourceTree>) -> Self {
-        Self { trees }
-    }
-
-    fn encode(&self, fingerprint: &mut Vec<u8>) {
-        encode_usize(fingerprint, self.trees.len());
-        for tree in &self.trees {
-            tree.encode(fingerprint);
-        }
-    }
-
-    fn complete_files(&self) -> Vec<PathBuf> {
-        let mut by_relative = BTreeMap::<PathBuf, PathBuf>::new();
-        for tree in &self.trees {
-            for relative in tree.complete_relative_files() {
-                by_relative
-                    .entry(relative.clone())
-                    .or_insert_with(|| tree.root.join(relative));
-            }
-        }
-        by_relative.into_values().collect()
     }
 }
 
@@ -328,30 +310,15 @@ pub(super) struct HistoryAccount {
 struct AdapterState {
     key: Vec<u8>,
     sources: Vec<SourceState>,
-    frontier_generation: u64,
-    reconcile_generation: u64,
-    materialized: Option<MaterializedPaths>,
-}
-
-struct MaterializedPaths {
-    frontier_generation: u64,
-    reconcile_generation: u64,
-    paths: Vec<PathBuf>,
+    materialized: Option<Vec<PathBuf>>,
 }
 
 enum SourceState {
-    Exact(ExactState),
-    Group(GroupState),
-}
-
-#[derive(Default)]
-struct ExactState {
-    path: PathBuf,
-    known: Option<KnownFile>,
-}
-
-struct GroupState {
-    trees: Vec<TreeState>,
+    Exact {
+        path: PathBuf,
+        known: Option<KnownFile>,
+    },
+    Group(Vec<TreeState>),
 }
 
 struct TreeState {
@@ -368,7 +335,7 @@ struct DirectoryNode {
     active_frontier: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 struct KnownFile {
     active: bool,
 }
@@ -413,16 +380,11 @@ impl SpendingDiscoveryIndex {
             }
             let (state, changed) =
                 adapter_state(&mut self.adapters, login_key.clone(), declarations);
-            let full = force_complete && !changed;
-            let before = self.stats.frontier_work();
-            let complete = scan_adapter(state, now_secs, full, Some(&mut self.stats));
-            if self.stats.frontier_work() != before {
-                state.frontier_generation = state.frontier_generation.saturating_add(1);
-            }
+            let (paths, complete) =
+                state.refresh(now_secs, force_complete && !changed, &mut self.stats);
             authoritative &= complete;
             discovered.extend(
-                state
-                    .materialized_paths(&mut self.stats)
+                paths
                     .iter()
                     // Declared homes are distinct, so a repeat is an ambient
                     // home naming an account's home: count it once, as the account's.
@@ -450,7 +412,7 @@ impl SpendingDiscoveryIndex {
                 changed |= source.reconcile(cache, now_secs);
             }
             if changed {
-                state.reconcile_generation = state.reconcile_generation.saturating_add(1);
+                state.materialized = None;
             }
         }
     }
@@ -478,41 +440,18 @@ impl SpendingDiscoveryIndex {
         self.stats
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn discover_sources_for_test(
         &mut self,
         sources: Vec<SpendingSource>,
         now_secs: u64,
     ) -> Vec<PathBuf> {
-        self.discover_declared_sources("test", sources, now_secs)
-    }
-
-    #[cfg(feature = "testkit")]
-    pub(crate) fn discover_sources_for_testkit(
-        &mut self,
-        sources: Vec<SpendingSource>,
-        now_secs: u64,
-    ) -> Vec<PathBuf> {
-        self.discover_declared_sources("testkit", sources, now_secs)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    fn discover_declared_sources(
-        &mut self,
-        kind: &'static str,
-        sources: Vec<SpendingSource>,
-        now_secs: u64,
-    ) -> Vec<PathBuf> {
-        let kind = LoginKey::default_for(crate::ids::AgentKind::new_unchecked(kind));
+        let login = LoginKey::default_for(crate::ids::AgentKind::new_unchecked("test"));
         self.stats = DiscoveryStats::default();
-        let (state, changed) = adapter_state(&mut self.adapters, kind, sources);
+        let (state, changed) = adapter_state(&mut self.adapters, login, sources);
         let full = complete_due(self.force_complete, self.last_complete) && !changed;
-        let before = self.stats.frontier_work();
-        let authoritative = scan_adapter(state, now_secs, full, Some(&mut self.stats));
-        if self.stats.frontier_work() != before {
-            state.frontier_generation = state.frontier_generation.saturating_add(1);
-        }
-        let files = state.materialized_paths(&mut self.stats).to_vec();
+        let (paths, authoritative) = state.refresh(now_secs, full, &mut self.stats);
+        let files = paths.to_vec();
         if (full || self.last_complete.is_none()) && authoritative {
             self.last_complete = Some(Instant::now());
             self.force_complete = false;
@@ -533,39 +472,36 @@ impl AdapterState {
         Self {
             key,
             sources: sources.into_iter().map(SourceState::from).collect(),
-            frontier_generation: 1,
-            reconcile_generation: 0,
             materialized: None,
         }
     }
 
-    fn materialized_paths(&mut self, stats: &mut DiscoveryStats) -> &[PathBuf] {
-        let current = (self.frontier_generation, self.reconcile_generation);
-        let materialized = match self.materialized.take() {
-            Some(materialized)
-                if (
-                    materialized.frontier_generation,
-                    materialized.reconcile_generation,
-                ) == current =>
-            {
-                materialized
-            }
-            _ => {
-                let mut paths = Vec::new();
-                for source in &self.sources {
-                    source.collect_active_paths(&mut paths);
-                }
-                paths.sort();
-                paths.dedup();
-                stats.materializations = stats.materializations.saturating_add(1);
-                MaterializedPaths {
-                    frontier_generation: current.0,
-                    reconcile_generation: current.1,
-                    paths,
-                }
-            }
-        };
-        &self.materialized.insert(materialized).paths
+    fn refresh(
+        &mut self,
+        now_secs: u64,
+        full: bool,
+        stats: &mut DiscoveryStats,
+    ) -> (&[PathBuf], bool) {
+        let before = stats.frontier_work();
+        let mut authoritative = true;
+        for source in &mut self.sources {
+            authoritative &= source.scan(now_secs, full, stats);
+        }
+        if stats.frontier_work() != before {
+            self.materialized = None;
+        }
+        let paths = self.materialized.get_or_insert_with(|| {
+            stats.materializations += 1;
+            let mut paths = self
+                .sources
+                .iter()
+                .flat_map(SourceState::active_paths)
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths.dedup();
+            paths
+        });
+        (paths, authoritative)
     }
 }
 
@@ -606,64 +542,86 @@ fn source_set_key(sources: &[SpendingSource]) -> Vec<u8> {
 impl From<SpendingSource> for SourceState {
     fn from(source: SpendingSource) -> Self {
         match source {
-            SpendingSource::Exact(path) => Self::Exact(ExactState { path, known: None }),
-            SpendingSource::Group(group) => Self::Group(GroupState {
-                trees: group
-                    .trees
+            SpendingSource::Exact(path) => Self::Exact { path, known: None },
+            SpendingSource::Group(trees) => Self::Group(
+                trees
                     .into_iter()
                     .map(|declaration| TreeState {
                         declaration,
                         root: DirectoryNode::default(),
                     })
                     .collect(),
-            }),
+            ),
         }
     }
-}
-
-fn scan_adapter(
-    state: &mut AdapterState,
-    now_secs: u64,
-    full: bool,
-    mut stats: Option<&mut DiscoveryStats>,
-) -> bool {
-    let mut authoritative = true;
-    for source in &mut state.sources {
-        authoritative &= source.scan(now_secs, full, stats.as_deref_mut());
-    }
-    authoritative
 }
 
 impl SourceState {
-    fn scan(&mut self, now_secs: u64, full: bool, stats: Option<&mut DiscoveryStats>) -> bool {
+    fn scan(&mut self, now_secs: u64, full: bool, stats: &mut DiscoveryStats) -> bool {
         match self {
-            Self::Exact(state) => state.scan(now_secs, full, stats),
-            Self::Group(state) => state.scan(now_secs, full, stats),
+            Self::Exact { path, known } => {
+                if known.is_none() || full {
+                    stats.candidate_stats += 1;
+                    match std::fs::metadata(path) {
+                        Ok(meta) if meta.is_file() => {
+                            *known = Some(KnownFile {
+                                active: metadata_is_active(&meta, now_secs),
+                            });
+                        }
+                        Ok(_) => *known = None,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => *known = None,
+                        Err(_) => return false,
+                    }
+                }
+                true
+            }
+            Self::Group(trees) => {
+                let mut authoritative = true;
+                for tree in trees {
+                    authoritative &= DirectoryScanner {
+                        tree: &tree.declaration,
+                        now_secs,
+                        full,
+                        stats,
+                    }
+                    .scan(Path::new(""), &mut tree.root, true);
+                }
+                authoritative
+            }
         }
     }
 
-    fn collect_active_paths(&self, paths: &mut Vec<PathBuf>) {
+    fn active_paths(&self) -> Vec<PathBuf> {
         match self {
-            Self::Exact(state) => paths.extend(state.active_paths()),
-            Self::Group(state) => paths.extend(state.active_paths()),
+            Self::Exact { path, known } => known
+                .is_some_and(|known| known.active)
+                .then(|| path.clone())
+                .into_iter()
+                .collect(),
+            Self::Group(trees) => {
+                let mut by_relative = BTreeMap::<PathBuf, PathBuf>::new();
+                for tree in trees {
+                    let mut tree_files = Vec::new();
+                    collect_active_files(Path::new(""), &tree.root, &mut tree_files);
+                    for relative in tree_files {
+                        by_relative
+                            .entry(relative.clone())
+                            .or_insert_with(|| tree.declaration.root.join(relative));
+                    }
+                }
+                by_relative.into_values().collect()
+            }
         }
     }
 
     fn reconcile(&mut self, cache: &SpendingDiskCache, now_secs: u64) -> bool {
         match self {
-            Self::Exact(state) => {
-                let before = state.known;
-                if let Some(known) = state.known.as_mut()
-                    && let Some(entry) = cache.files.get(&state.path.to_string_lossy().into_owned())
-                {
-                    known.active =
-                        !cold_parse_out_of_window(entry.stat.newest_mtime_secs(), now_secs);
-                }
-                state.known != before
-            }
-            Self::Group(state) => {
+            Self::Exact { path, known } => known
+                .as_mut()
+                .is_some_and(|known| reconcile_file(path, known, cache, now_secs)),
+            Self::Group(trees) => {
                 let mut changed = false;
-                for tree in &mut state.trees {
+                for tree in trees {
                     changed |=
                         reconcile_node(&tree.declaration.root, &mut tree.root, cache, now_secs);
                 }
@@ -673,72 +631,11 @@ impl SourceState {
     }
 }
 
-impl ExactState {
-    fn scan(&mut self, now_secs: u64, full: bool, stats: Option<&mut DiscoveryStats>) -> bool {
-        if self.known.is_none() || full {
-            count_candidate_stat(stats);
-            match std::fs::metadata(&self.path) {
-                Ok(meta) if meta.is_file() => {
-                    self.known = Some(KnownFile {
-                        active: metadata_is_active(&meta, now_secs),
-                    });
-                }
-                Ok(_) => self.known = None,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.known = None;
-                    return true;
-                }
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    fn active_paths(&self) -> Vec<PathBuf> {
-        self.known
-            .is_some_and(|known| known.active)
-            .then(|| self.path.clone())
-            .into_iter()
-            .collect()
-    }
-}
-
-impl GroupState {
-    fn scan(&mut self, now_secs: u64, full: bool, mut stats: Option<&mut DiscoveryStats>) -> bool {
-        let mut authoritative = true;
-        for tree in &mut self.trees {
-            authoritative &= DirectoryScanner {
-                tree: &tree.declaration,
-                now_secs,
-                full,
-                stats: stats.as_deref_mut(),
-            }
-            .scan(Path::new(""), &mut tree.root, true);
-        }
-        authoritative
-    }
-
-    fn active_paths(&self) -> Vec<PathBuf> {
-        let mut by_relative = BTreeMap::<PathBuf, PathBuf>::new();
-        for tree in &self.trees {
-            let mut tree_files = Vec::new();
-            collect_active_files(Path::new(""), &tree.root, &mut tree_files);
-            tree_files.sort();
-            for relative in tree_files {
-                by_relative
-                    .entry(relative.clone())
-                    .or_insert_with(|| tree.declaration.root.join(relative));
-            }
-        }
-        by_relative.into_values().collect()
-    }
-}
-
-struct DirectoryScanner<'a, 's> {
+struct DirectoryScanner<'a> {
     tree: &'a SpendingSourceTree,
     now_secs: u64,
     full: bool,
-    stats: Option<&'s mut DiscoveryStats>,
+    stats: &'a mut DiscoveryStats,
 }
 
 enum DirectoryProbe {
@@ -765,7 +662,7 @@ impl DirectorySnapshot {
     }
 }
 
-impl DirectoryScanner<'_, '_> {
+impl DirectoryScanner<'_> {
     fn scan(&mut self, relative: &Path, node: &mut DirectoryNode, is_root: bool) -> bool {
         if self.skip(node, is_root) {
             return true;
@@ -790,7 +687,7 @@ impl DirectoryScanner<'_, '_> {
     }
 
     fn probe(&mut self, path: &Path, node: &mut DirectoryNode) -> DirectoryProbe {
-        count_directory_stat(self.stats.as_deref_mut());
+        self.stats.directory_stats += 1;
         match std::fs::metadata(path) {
             Ok(meta) if meta.is_dir() => match meta.modified() {
                 Ok(stamp) => DirectoryProbe::Ready(stamp),
@@ -822,7 +719,7 @@ impl DirectoryScanner<'_, '_> {
         before_stamp: SystemTime,
     ) -> bool {
         let prior = node.clone();
-        count_read_dir(self.stats.as_deref_mut());
+        self.stats.read_dirs += 1;
         let Ok(entries) = std::fs::read_dir(path) else {
             node.due = true;
             return false;
@@ -835,7 +732,7 @@ impl DirectoryScanner<'_, '_> {
             };
             self.visit_entry(relative, node, entry, &mut snapshot);
         }
-        count_directory_stat(self.stats.as_deref_mut());
+        self.stats.directory_stats += 1;
         let after_stamp = std::fs::metadata(path)
             .ok()
             .and_then(|meta| meta.modified().ok());
@@ -910,7 +807,7 @@ impl DirectoryScanner<'_, '_> {
         if !self.full && node.files.contains_key(&name) {
             return;
         }
-        count_candidate_stat(self.stats.as_deref_mut());
+        self.stats.candidate_stats += 1;
         match entry.metadata() {
             Ok(meta) => {
                 node.files.insert(
@@ -971,18 +868,26 @@ fn reconcile_node(
 ) -> bool {
     let mut changed = false;
     for (name, known) in &mut node.files {
-        let path = root.join(name);
-        if let Some(entry) = cache.files.get(&path.to_string_lossy().into_owned()) {
-            let active = !cold_parse_out_of_window(entry.stat.newest_mtime_secs(), now_secs);
-            changed |= known.active != active;
-            known.active = active;
-        }
+        changed |= reconcile_file(&root.join(name), known, cache, now_secs);
     }
     for (name, child) in &mut node.children {
         changed |= reconcile_node(&root.join(name), child, cache, now_secs);
     }
     refresh_frontier(node);
     changed
+}
+
+fn reconcile_file(
+    path: &Path,
+    known: &mut KnownFile,
+    cache: &SpendingDiskCache,
+    now_secs: u64,
+) -> bool {
+    let Some(entry) = cache.file(path) else {
+        return false;
+    };
+    let active = !cold_parse_out_of_window(entry.stat.newest_mtime_secs(), now_secs);
+    std::mem::replace(&mut known.active, active) != active
 }
 
 fn metadata_is_active(meta: &std::fs::Metadata, now_secs: u64) -> bool {
@@ -1023,22 +928,4 @@ fn codex_partition_is_old(relative: &Path, now_secs: u64) -> bool {
         return false;
     };
     partition < cutoff.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
-}
-
-fn count_directory_stat(stats: Option<&mut DiscoveryStats>) {
-    if let Some(stats) = stats {
-        stats.directory_stats += 1;
-    }
-}
-
-fn count_read_dir(stats: Option<&mut DiscoveryStats>) {
-    if let Some(stats) = stats {
-        stats.read_dirs += 1;
-    }
-}
-
-fn count_candidate_stat(stats: Option<&mut DiscoveryStats>) {
-    if let Some(stats) = stats {
-        stats.candidate_stats += 1;
-    }
 }

@@ -77,7 +77,7 @@ pub use cache::{
 };
 #[cfg(test)]
 pub(crate) use cache::{compact_spending_cache, peek_cache_version};
-pub use discovery::{SpendingSource, SpendingSourceGroup, SpendingSourceTree};
+pub use discovery::{SpendingSource, SpendingSourceTree};
 pub use effort::{
     EffortParseMemo, EffortSessionRef, EffortTokens, SlotEffort, slot_effort,
     slot_effort_with_memo, sum_optional_cost,
@@ -491,7 +491,7 @@ impl SpendingWalker {
         now_secs: u64,
     ) -> Vec<SpendingFile> {
         self.discovery
-            .discover_sources_for_testkit(sources, now_secs)
+            .discover_sources_for_test(sources, now_secs)
             .into_iter()
             .map(|path| SpendingFile {
                 adapter,
