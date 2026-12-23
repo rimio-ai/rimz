@@ -1,11 +1,3 @@
-//! Claude's out-of-band account probe: `claude auth status`.
-//!
-//! The subscription tier never rides the statusline, so the sidebar producer
-//! probes it here ([`AgentDefinition::probe_account`]). Best-effort and
-//! producer-only — see [`crate::agents::account`] for the probe contract.
-//!
-//! [`AgentDefinition::probe_account`]: crate::agents::AgentDefinition::probe_account
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -17,7 +9,6 @@ use crate::agents::account::{AccountProbe, AccountProbeError};
 use crate::agents::context::{AgentAccount, RateLimitWindow, WindowSource};
 use crate::agents::payload::non_empty_trimmed;
 
-/// Normalize one already-parsed Claude subscription window.
 pub(super) fn budget_window(
     utilization: Option<f64>,
     resets_at: Option<jiff::Timestamp>,
@@ -57,10 +48,6 @@ fn auth_status_command(login_env: &BTreeMap<String, String>) -> Command {
     command
 }
 
-/// Probe Claude's account via `claude auth status` (JSON on stdout). Captures
-/// stdout only — never inherits stdio — so it stays quiet in a TUI. A spawn
-/// failure or timeout is `Unavailable` (transient), not a logged-out account,
-/// so a missing-then-installed binary recovers on the short retry TTL.
 pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
     let mut command = auth_status_command(login_env);
     let Ok(output) = crate::proc::run_bounded_output(
@@ -83,7 +70,6 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
 }
 
 fn apply_credentials_metadata(account: &mut AgentAccount, bytes: &[u8]) {
-    // The usage identity's owner, so a usage read of this login matches it.
     account.account_key = super::oauth_usage::parse_account_key(bytes).ok();
     if account.plan.as_deref() == Some("max")
         && let Some(plan) =
@@ -111,10 +97,6 @@ pub(super) fn profile_fingerprint(email: &str, organization: &str) -> Option<Str
     ))
 }
 
-/// What one finished `claude auth status` run says. The CLI exits non-zero
-/// when logged out while still printing `"loggedIn": false`, so a failed exit
-/// is a logout only when its stdout says exactly that; any other failed exit,
-/// an error object included, is `Unavailable`.
 fn exit_outcome(
     code: Option<i32>,
     stdout: &[u8],
@@ -139,11 +121,6 @@ struct ClaudeAuthStatus {
     org_id: Option<String>,
 }
 
-/// Map a `claude auth status` JSON payload onto a probe outcome. The auth method
-/// and Console profile evidence determine metering; the subscription tier is
-/// an independent display label.
-/// Unparseable output is `Unavailable` (the CLI misbehaved — retry), not a
-/// confident logout.
 fn parse_claude_auth(stdout: &[u8], login_env: &BTreeMap<String, String>) -> AccountProbe {
     let Ok(status) = serde_json::from_slice::<ClaudeAuthStatus>(stdout) else {
         return AccountProbe::Unavailable(AccountProbeError::UnparseableOutput);
@@ -175,11 +152,6 @@ fn parse_claude_auth(stdout: &[u8], login_env: &BTreeMap<String, String>) -> Acc
     })
 }
 
-/// Whether an `oauth_token` login is a Claude Console profile. Auth status
-/// reports `oauth_token` for every token source, so the login counts as
-/// Console only when no higher-ranked source (an environment, settings, or FD
-/// token) is configured and the shared Anthropic profile store resolves to a
-/// usable profile. Any missing evidence leaves the login metered.
 fn is_console_login(login_env: &BTreeMap<String, String>) -> bool {
     const TOKEN_SOURCES: [&str; 3] = [
         "ANTHROPIC_AUTH_TOKEN",
@@ -572,7 +544,6 @@ mod tests {
         assert!(!envs.contains_key("PATH"));
     }
 
-    /// Pull the account out of a `Found` outcome, or fail the test with `label`.
     fn found(probe: AccountProbe, label: &str) -> AgentAccount {
         match probe {
             AccountProbe::Found(account) => account,

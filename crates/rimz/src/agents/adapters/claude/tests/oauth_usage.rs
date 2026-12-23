@@ -273,7 +273,6 @@ fn organization_usage_rejection_is_not_a_credentials_fault() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    // Captured live on 2026-10-10 from a lapsed login, the message swapped for a sentinel.
     let live = r#"{"type":"error","error":{"type":"permission_error","message":"sentinel-private","details":{"error_visibility":"user_facing","error_code":"oauth_not_allowed_for_organization"}},"request_id":"req_011CftCyme1gpEBrCRE6WEtu"}"#;
     for (status, body, expected) in [
         (403, live, "NotEntitled"),
@@ -1216,7 +1215,6 @@ fn keychain_skip_follows_the_config_dir_that_config_home_resolves() {
     let env = |value: &str| BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), value.to_owned())]);
     assert!(names_config_dir(&env("/named")));
     assert!(names_config_dir(&env(" , /named")));
-    // These resolve credentials under `$HOME/.claude`, so the keychain applies.
     assert!(!names_config_dir(&env("")));
     assert!(!names_config_dir(&env(",")));
     assert!(!names_config_dir(&env(" , ")));
