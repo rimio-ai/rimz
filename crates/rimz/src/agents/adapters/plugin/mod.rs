@@ -423,6 +423,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        allows_scenario_set_model: has("context"),
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,

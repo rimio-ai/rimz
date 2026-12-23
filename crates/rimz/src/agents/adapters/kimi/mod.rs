@@ -131,6 +131,7 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        allows_scenario_set_model: false,
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
