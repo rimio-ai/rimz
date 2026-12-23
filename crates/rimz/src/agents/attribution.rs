@@ -403,9 +403,14 @@ impl<'a> LaunchRoots<'a> {
                 continue;
             };
             let root = by_launch.entry(launch).or_insert(agent);
-            if (agent.epoch, agent.registered_at) < (root.epoch, root.registered_at) {
-                *root = agent;
-            }
+            *root = std::cmp::min_by_key(*root, agent, |session| {
+                (
+                    session.epoch,
+                    session.registered_at.unwrap_or(Timestamp::MAX),
+                    session.last_activity,
+                    &session.agent_id,
+                )
+            });
         }
         for &agent in agents
             .iter()
