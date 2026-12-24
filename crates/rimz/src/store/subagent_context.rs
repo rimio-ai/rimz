@@ -13,7 +13,6 @@
 //! sidebar renderer reads this data only through the snapshot JSON, never this
 //! module, so "sidebar is read-only on the store" holds.
 
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::context::{SubagentContext, SubagentObservation, SubagentUsageCursor};
@@ -63,26 +62,14 @@ pub fn update(
         &runtime.subagent_context_dir,
         kind,
         agent_id,
-        || SubagentContextRecord {
-            kind: AgentKind::new_unchecked(kind),
-            agent_id: agent_id.into(),
-            context: SubagentContext {
-                usage: None,
-                agent_type: None,
-                model: None,
-                effort: None,
-                description: None,
-                cost_usd: None,
-                started_at: None,
-                observed_at: Timestamp::now(),
-            },
-            usage_cursor: None,
-        },
-        |record, existed| {
-            let (context, usage_cursor) = apply(existed.then_some(&*record));
-            record.context = context;
-            record.usage_cursor = usage_cursor;
-            true
+        |prior: Option<SubagentContextRecord>| {
+            let (context, usage_cursor) = apply(prior.as_ref());
+            Some(SubagentContextRecord {
+                kind: AgentKind::new_unchecked(kind),
+                agent_id: agent_id.into(),
+                context,
+                usage_cursor,
+            })
         },
     )
     .map(|_| ())
@@ -128,6 +115,7 @@ thread_local! {
 /// happens at the rollup join.
 /// Steady-state cost on a long-lived thread is one stat per file; only a
 /// changed file re-reads and re-parses (see `SUBAGENT_PARSE_CACHE`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn read_all(runtime: &RuntimePaths) -> Vec<SubagentContextRecord> {
     SUBAGENT_PARSE_CACHE.with(|cache| sidecar::read_all(&runtime.subagent_context_dir, cache))
 }

@@ -168,22 +168,23 @@ fn update_record(
         &runtime.active_time_dir,
         kind,
         agent_id,
-        || ActiveTimeRecord {
-            kind: AgentKind::new_unchecked(kind),
-            agent_id: agent_id.into(),
-            credited_ms: 0,
-            last_progress: at,
-            active: false,
-            release: Some(ReleaseWatermark { credited_ms: 0, at }),
-        },
-        |record, existed| {
+        |prior: Option<ActiveTimeRecord>| {
+            let existed = prior.is_some();
+            let mut record = prior.unwrap_or_else(|| ActiveTimeRecord {
+                kind: AgentKind::new_unchecked(kind),
+                agent_id: agent_id.into(),
+                credited_ms: 0,
+                last_progress: at,
+                active: false,
+                release: Some(ReleaseWatermark { credited_ms: 0, at }),
+            });
             let initialized = record.release.is_none();
             let watermark = *record.release.get_or_insert(ReleaseWatermark {
                 credited_ms: record.credited_ms,
                 at,
             });
             let fresh = at > record.last_progress;
-            let changed = update(record, existed);
+            let changed = update(&mut record, existed);
             if release_on_stop || (fresh && at.duration_since(watermark.at) >= RELEASE_INTERVAL) {
                 released = record.credited_ms.saturating_sub(watermark.credited_ms);
                 if released > 0 {
@@ -193,7 +194,7 @@ fn update_record(
                     });
                 }
             }
-            changed || initialized || released > 0
+            (changed || initialized || released > 0).then_some(record)
         },
     )?;
     Ok((changed, released))

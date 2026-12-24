@@ -1705,11 +1705,6 @@ key = "store::message::MessageStatus"
 reason = "The pending and removed serde aliases are load-bearing: 20f455f0b kept legacy store parsing so mixed-binary workspaces read old records (pass 21b)."
 
 [[verdict]]
-kind = "item"
-key = "store::subagent_context::read_all"
-reason = "Called by the sidebar enrichment and by the integration crate's env helper (pass 23a)."
-
-[[verdict]]
 kind = "guard"
 key = "$0==AgentStatus::Running"
 reason = "Three decisions, not one predicate: lifecycle normalizes an idle phase, the snapshot stamps turn start, the binary filters display. AgentState::holds_open_turn is richer and not a substitute (pass 23a)."
