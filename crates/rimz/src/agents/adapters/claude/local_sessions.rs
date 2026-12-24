@@ -492,9 +492,13 @@ fn collect_catalog(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if file_type.is_dir() {
-            collect_catalog(config_dir, workspace, &path, topology, catalog);
-        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        if file_type.is_file()
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+            && path
+                .file_stem()
+                .and_then(|id| id.to_str())
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        {
             catalog.push(CatalogEntry {
                 config_dir: config_dir.to_path_buf(),
                 workspace: workspace.to_path_buf(),

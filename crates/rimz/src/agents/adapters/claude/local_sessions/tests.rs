@@ -537,3 +537,51 @@ fn pre_epoch_mtime_without_timestamped_record_yields_no_activity_time() {
         .unwrap();
     assert_eq!(file_mtime(&path), Some(Timestamp::from_second(60).unwrap()));
 }
+
+#[test]
+fn discovery_skips_subagent_dirs_and_non_uuid_files_before_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Path::new("/workspace/project");
+    let project = temp.path().join("projects").join("-workspace-project");
+    let root_id = "11111111-1111-4111-8111-111111111111";
+    write_session(
+        &project,
+        root_id,
+        &[r#"{"timestamp":"2025-01-01T00:00:00Z","cwd":"/workspace/project"}"#],
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(project.join(format!("{root_id}.jsonl")))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+        .unwrap();
+
+    let subagents = project.join(root_id).join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    for i in 0..300 {
+        fs::write(
+            subagents.join(format!("agent-child-{i}.jsonl")),
+            r#"{"timestamp":"2025-01-02T00:00:00Z","cwd":"/workspace/project"}"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join(format!("agent-noise-{i}.jsonl")),
+            r#"{"timestamp":"2025-01-02T00:00:00Z","cwd":"/workspace/project"}"#,
+        )
+        .unwrap();
+    }
+    write_session(
+        &subagents,
+        "99999999-9999-4999-8999-999999999999",
+        &[r#"{"timestamp":"2025-01-03T00:00:00Z","cwd":"/workspace/project"}"#],
+    );
+
+    let observations = discover_under(temp.path(), workspace);
+    assert_eq!(
+        observations
+            .iter()
+            .map(|o| o.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [root_id]
+    );
+}
