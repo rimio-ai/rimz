@@ -878,3 +878,27 @@ fn unstamped_newest_conversation_entry_hides_older_api_error() {
         );
     }
 }
+
+#[test]
+fn parse_context_trims_session_id_and_rejects_blank_session_id() {
+    let at = Timestamp::from_second(1_700_000_000).unwrap();
+    let (session_id, _) = parse_context(
+        &json!({ "session_id": " sess-1 ", "effort": { "level": "high" } }),
+        "claude",
+        at,
+    )
+    .expect("padded session_id must parse");
+    assert_eq!(session_id, "sess-1");
+
+    for blank in ["", "   ", "\t\n"] {
+        assert!(
+            parse_context(
+                &json!({ "session_id": blank, "effort": { "level": "high" } }),
+                "claude",
+                at,
+            )
+            .is_none(),
+            "blank={blank:?}"
+        );
+    }
+}

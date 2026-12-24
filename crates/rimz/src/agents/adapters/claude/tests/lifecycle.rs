@@ -2428,3 +2428,66 @@ fn blank_model_agent_type_and_effort_fall_back_or_stay_absent() {
         Some("high")
     );
 }
+
+#[test]
+fn padded_and_blank_session_ids_align_routing_lifecycle_and_context() {
+    let padded = hook_output(
+        &ClaudeAdapter,
+        "SessionStart",
+        &json!({
+            "session_id": " sess-1 ",
+            "permission_mode": "auto",
+        }),
+    );
+    assert_eq!(
+        padded
+            .lifecycle()
+            .and_then(|obs| obs.agent_id.as_ref())
+            .map(crate::ids::AgentSessionId::as_str),
+        Some("sess-1")
+    );
+    assert_eq!(
+        padded.observed_context().map(|ctx| ctx.agent_id.as_str()),
+        Some("sess-1")
+    );
+    assert_eq!(
+        padded
+            .routing()
+            .event_agent_id()
+            .map(crate::ids::AgentSessionId::as_str),
+        Some("sess-1")
+    );
+    assert_eq!(
+        padded
+            .routing()
+            .context_agent_id()
+            .map(crate::ids::AgentSessionId::as_str),
+        Some("sess-1")
+    );
+
+    let blank_session = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "   ",
+            "agent_id": " child-1 ",
+            "tool_name": "Bash",
+            "permission_mode": "auto",
+        }),
+    );
+    assert_eq!(
+        blank_session
+            .routing()
+            .event_agent_id()
+            .map(crate::ids::AgentSessionId::as_str),
+        Some("child-1")
+    );
+    assert_eq!(
+        blank_session
+            .routing()
+            .context_agent_id()
+            .map(crate::ids::AgentSessionId::as_str),
+        Some("child-1")
+    );
+    assert_eq!(blank_session.observed_context(), None);
+}

@@ -372,7 +372,10 @@ pub(super) fn parse_context(
     observed_at: Timestamp,
 ) -> Option<(String, AgentContext)> {
     let fields = payload.as_object()?;
-    let session_id = map_str(fields, "session_id")?;
+    let session_id = fields
+        .get("session_id")
+        .and_then(Value::as_str)
+        .and_then(non_empty_trimmed)?;
     Some((session_id, context_from_fields(fields, source, observed_at)))
 }
 
