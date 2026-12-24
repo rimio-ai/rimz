@@ -52,7 +52,9 @@ impl TranscriptFold {
 
     fn observe_loop_event(&mut self, record: &WireRecord, event: &LoopEvent) {
         match event {
-            LoopEvent::StepBegin { id: Some(id) } => self.begin_step(id, record.timestamp()),
+            LoopEvent::StepBegin { id: Some(id) } => {
+                self.step_mut(id, record.timestamp());
+            }
             LoopEvent::ContentPart {
                 step_id: Some(id),
                 part: ContentPart::Text(text),
@@ -72,16 +74,6 @@ impl TranscriptFold {
             at: record.timestamp(),
             text,
         });
-    }
-
-    fn begin_step(&mut self, id: &str, at: Option<Timestamp>) {
-        if self.steps.iter().all(|step| step.id != id) {
-            self.steps.push(AssistantStep {
-                id: id.to_owned(),
-                at,
-                ..AssistantStep::default()
-            });
-        }
     }
 
     fn append_part(&mut self, id: &str, text: &str, at: Option<Timestamp>) {
@@ -141,23 +133,12 @@ pub(super) fn normalize(records: &[WireRecord]) -> Vec<TranscriptMessage> {
 }
 
 pub(super) fn latest_assistant(lines: &str) -> Option<String> {
-    latest_assistant_from_records(&wire::records_from_str(lines))
-}
-
-pub(super) fn latest_assistant_from_records(records: &[WireRecord]) -> Option<String> {
-    let messages = normalize(records);
-    let latest_user = messages
-        .iter()
-        .rposition(|message| message.role == TranscriptRole::User);
-    messages
-        .iter()
-        .enumerate()
+    normalize(&wire::records_from_str(lines))
+        .into_iter()
         .rev()
-        .find(|(index, message)| {
-            message.role == TranscriptRole::Assistant
-                && latest_user.is_none_or(|latest_user| *index > latest_user)
-        })
-        .map(|(_, message)| message.text.clone())
+        .take_while(|message| message.role != TranscriptRole::User)
+        .find(|message| message.role == TranscriptRole::Assistant)
+        .map(|message| message.text)
 }
 
 fn visible_parts(parts: &[ContentPart]) -> String {

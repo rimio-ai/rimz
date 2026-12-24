@@ -95,7 +95,7 @@ pub(super) fn child_fired(session: &Path, event: &str) -> bool {
 }
 
 fn child_fired_once(session: &Path, event: &str) -> bool {
-    let Some((records, _)) = wire::read_records(&session.join("agents/main/wire.jsonl"), 0) else {
+    let Some(records) = wire::read_records(&session.join("agents/main/wire.jsonl")) else {
         return false;
     };
     let mut spawned = false;

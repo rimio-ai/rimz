@@ -6,7 +6,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::agents::transcript_fs::{read_transcript_lines, try_read_transcript_lines};
+use crate::agents::non_empty_trimmed;
+use crate::agents::transcript_fs::{
+    bytes_contains, read_transcript_lines, try_read_transcript_lines,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct WireRecord {
@@ -26,7 +29,6 @@ impl WireRecord {
 
 #[derive(Clone, Debug)]
 pub(super) enum WireEvent {
-    Metadata,
     Prompt {
         kind: PromptKind,
         prompt: PromptRecord,
@@ -74,14 +76,11 @@ pub(super) struct TokenUsage {
 }
 
 impl TokenUsage {
-    fn input_total(&self) -> u64 {
-        self.input_other.unwrap_or(0)
-            + self.input_cache_read.unwrap_or(0)
-            + self.input_cache_creation.unwrap_or(0)
-    }
-
     pub(super) fn total(&self) -> u64 {
-        self.input_total().saturating_add(self.output.unwrap_or(0))
+        (self.input_other.unwrap_or(0)
+            + self.input_cache_read.unwrap_or(0)
+            + self.input_cache_creation.unwrap_or(0))
+        .saturating_add(self.output.unwrap_or(0))
     }
 }
 
@@ -202,7 +201,7 @@ pub(super) struct RequestAttribution {
     #[serde(rename = "modelAlias")]
     pub(super) model_alias: Option<String>,
     #[serde(rename = "thinkingEffort")]
-    pub(super) thinking_effort: Option<String>,
+    thinking_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -216,7 +215,7 @@ pub(super) struct ConfigUpdate {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct EffectiveAttribution {
-    request: Option<RequestAttribution>,
+    request_model: Option<String>,
     model_alias: Option<String>,
     pub(super) thinking_effort: Option<String>,
 }
@@ -225,45 +224,39 @@ impl EffectiveAttribution {
     fn observe(&mut self, record: &WireRecord) {
         match &record.event {
             WireEvent::ConfigUpdate(config) => {
-                if let Some(alias) = non_empty(config.model_alias.clone()) {
+                if let Some(alias) = config.model_alias.as_deref().and_then(non_empty_trimmed) {
                     self.model_alias = Some(normalize_model_alias(&alias));
                 }
-                if let Some(effort) = non_empty(config.thinking_effort.clone()) {
+                if let Some(effort) = config
+                    .thinking_effort
+                    .as_deref()
+                    .and_then(non_empty_trimmed)
+                {
                     self.thinking_effort = Some(effort);
                 }
             }
             WireEvent::LlmRequest(request) => {
-                let mut request = request.clone();
-                request.provider = non_empty(request.provider);
-                request.model = non_empty(request.model);
-                request.model_alias =
-                    non_empty(request.model_alias).map(|alias| normalize_model_alias(&alias));
-                request.thinking_effort = non_empty(request.thinking_effort);
-                if request.model_alias.is_some() {
-                    self.model_alias = request.model_alias.clone();
+                self.request_model = request.model.as_deref().and_then(non_empty_trimmed);
+                if let Some(alias) = request.model_alias.as_deref().and_then(non_empty_trimmed) {
+                    self.model_alias = Some(normalize_model_alias(&alias));
                 }
-                if request.thinking_effort.is_some() {
-                    self.thinking_effort = request.thinking_effort.clone();
+                if let Some(effort) = request
+                    .thinking_effort
+                    .as_deref()
+                    .and_then(non_empty_trimmed)
+                {
+                    self.thinking_effort = Some(effort);
                 }
-                self.request = Some(request);
             }
             _ => {}
         }
     }
 
     pub(super) fn display_model(&self) -> Option<String> {
-        self.model_alias.clone().or_else(|| {
-            self.request
-                .as_ref()
-                .and_then(|request| request.model.clone())
-        })
+        self.model_alias
+            .clone()
+            .or_else(|| self.request_model.clone())
     }
-}
-
-fn non_empty(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }
 
 pub(super) fn normalize_model_alias(alias: &str) -> String {
@@ -322,12 +315,13 @@ fn session_dir_under(root: &Path, session_id: &str, cwd: Option<&Path>) -> Optio
     }
     let indexed = std::fs::read_to_string(root.join("session_index.jsonl"))
         .ok()
-        .into_iter()
-        .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
-        .filter_map(|line| serde_json::from_str::<SessionIndexEntry>(&line).ok())
-        .filter(|entry| entry.session_id == session_id)
-        .filter_map(|entry| validate_session_dir(root, session_id, &entry.session_dir, cwd))
-        .next_back();
+        .and_then(|text| {
+            text.lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<SessionIndexEntry>(line).ok())
+                .filter(|entry| entry.session_id == session_id)
+                .find_map(|entry| validate_session_dir(root, session_id, &entry.session_dir, cwd))
+        });
     indexed.or_else(|| scan_session_dirs(root, session_id, cwd))
 }
 
@@ -369,19 +363,15 @@ fn paths_match(left: &Path, right: &Path) -> bool {
 }
 
 fn scan_session_dirs(root: &Path, session_id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    let mut matches = std::fs::read_dir(root.join("sessions"))
+    std::fs::read_dir(root.join("sessions"))
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            validate_session_dir(root, session_id, &entry.path().join(session_id), cwd)
+            let dir = validate_session_dir(root, session_id, &entry.path().join(session_id), cwd)?;
+            Some((session_modified(&dir), dir))
         })
-        .collect::<Vec<_>>();
-    matches.sort_by(|left, right| {
-        session_modified(left)
-            .cmp(&session_modified(right))
-            .then_with(|| left.cmp(right))
-    });
-    matches.pop()
+        .max()
+        .map(|(_, dir)| dir)
 }
 
 fn session_modified(path: &Path) -> Option<std::time::SystemTime> {
@@ -403,23 +393,20 @@ pub(super) fn wire_path(
     Some(session_dir(session_id, cwd, login_env)?.join("agents/main/wire.jsonl"))
 }
 
+pub(super) fn main_wire_agents_dir(main: &Path) -> Option<&Path> {
+    let agent_dir = main.parent()?;
+    let agents_dir = agent_dir.parent()?;
+    (main.file_name()? == "wire.jsonl"
+        && agent_dir.file_name()? == "main"
+        && agents_dir.file_name()? == "agents")
+        .then_some(agents_dir)
+}
+
 pub(super) fn session_wires(main: &Path) -> Vec<PathBuf> {
     let mut wires = vec![main.to_path_buf()];
-    let Some(agent_dir) = main
-        .parent()
-        .filter(|dir| dir.file_name().is_some_and(|name| name == "main"))
-    else {
+    let Some(agents_dir) = main_wire_agents_dir(main) else {
         return wires;
     };
-    let Some(agents_dir) = agent_dir
-        .parent()
-        .filter(|dir| dir.file_name().is_some_and(|name| name == "agents"))
-    else {
-        return wires;
-    };
-    if main.file_name().is_none_or(|name| name != "wire.jsonl") {
-        return wires;
-    }
     if let Ok(entries) = std::fs::read_dir(agents_dir) {
         wires.extend(
             entries
@@ -489,7 +476,6 @@ fn records_from_bytes(bytes: &[u8]) -> Vec<WireRecord> {
     bytes
         .split(|byte| *byte == b'\n')
         .filter_map(record_from_slice)
-        .filter(|record| !matches!(record.event, WireEvent::Metadata))
         .collect()
 }
 
@@ -515,9 +501,6 @@ impl WireSnapshot {
             let Some(record) = record_from_slice(line.strip_suffix(b"\n").unwrap_or(line)) else {
                 continue;
             };
-            if matches!(record.event, WireEvent::Metadata) {
-                continue;
-            }
             if record_start < tail_byte_start {
                 tail_start += 1;
             }
@@ -562,11 +545,7 @@ fn record_aligned_tail_start(bytes: &[u8]) -> usize {
 }
 
 pub(super) fn records_from_str(input: &str) -> Vec<WireRecord> {
-    input
-        .lines()
-        .filter_map(|line| record_from_slice(line.as_bytes()))
-        .filter(|record| !matches!(record.event, WireEvent::Metadata))
-        .collect()
+    records_from_bytes(input.as_bytes())
 }
 
 fn record_from_slice(line: &[u8]) -> Option<WireRecord> {
@@ -601,7 +580,6 @@ fn decode_event(kind: &str, mut fields: serde_json::Map<String, Value>) -> WireE
                 }
             })
             .unwrap_or(WireEvent::Unknown),
-        "metadata" => WireEvent::Metadata,
         "turn.prompt" | "turn.steer" => from_fields::<RawPromptRecord>(fields)
             .map(|raw| WireEvent::Prompt {
                 kind: if kind == "turn.prompt" {
@@ -712,8 +690,8 @@ fn loop_event(value: Value) -> LoopEvent {
     }
 }
 
-pub(super) fn read_records(path: &Path, offset: u64) -> Option<(Vec<WireRecord>, u64)> {
-    try_read_records(path, offset).ok().flatten()
+pub(super) fn read_records(path: &Path) -> Option<Vec<WireRecord>> {
+    read_transcript_lines(path, 0).map(|(bytes, _)| records_from_bytes(&bytes))
 }
 
 pub(super) fn try_read_records(
@@ -729,10 +707,7 @@ pub(super) fn read_subagent_records(path: &Path) -> Option<Vec<WireRecord>> {
     Some(
         bytes
             .split(|byte| *byte == b'\n')
-            .filter(|line| {
-                line.windows(b"subagent.".len())
-                    .any(|part| part == b"subagent.")
-            })
+            .filter(|line| bytes_contains(line, b"subagent."))
             .filter_map(record_from_slice)
             .collect(),
     )
@@ -744,9 +719,7 @@ pub(super) fn read_attribution(path: &Path) -> Option<EffectiveAttribution> {
     for record in bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| {
-            [b"config.update".as_slice(), b"llm.request".as_slice()]
-                .iter()
-                .any(|kind| line.windows(kind.len()).any(|part| part == *kind))
+            bytes_contains(line, b"config.update") || bytes_contains(line, b"llm.request")
         })
         .filter_map(record_from_slice)
     {
@@ -762,7 +735,11 @@ pub(super) fn session_title(session_dir: &Path) -> Option<String> {
     }
     let state: SessionState =
         serde_json::from_slice(&std::fs::read(session_dir.join("state.json")).ok()?).ok()?;
-    non_empty(state.title).filter(|title| title != "New Session")
+    state
+        .title
+        .as_deref()
+        .and_then(non_empty_trimmed)
+        .filter(|title| title != "New Session")
 }
 
 #[cfg(test)]
