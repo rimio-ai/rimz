@@ -168,8 +168,7 @@ impl<'a> StatuslinePayload<'a> {
         let display_split = raw_display.as_deref().and_then(split_qualifier);
         let model_id = model
             .and_then(|m| str_field(m, "id"))
-            .filter(|id| !id.trim().is_empty())
-            .map(ToOwned::to_owned);
+            .and_then(non_empty_trimmed);
         let id_split = model_id.as_deref().and_then(split_qualifier);
         let (label_effort, thinking_enabled) = match display_split.or(id_split).map(|(_, q)| q) {
             Some(Qualifier::Effort(level)) => (Some(level.to_owned()), None),
