@@ -386,6 +386,43 @@ fn read_fresh_latest_serves_only_when_it_reflects_the_log() {
 }
 
 #[test]
+fn read_fresh_latest_reloads_equal_length_same_mtime_rename() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    event_log::append(&paths.events_log, &lifecycle(&workspace, "sess-aaaa", None)).unwrap();
+    rebuild(&paths).unwrap();
+
+    let warmed = read_fresh_latest(&paths).expect("fresh snapshot");
+    assert_eq!(warmed.agents[0].agent_id, "sess-aaaa");
+
+    let latest = paths.latest_snapshot().unwrap();
+    let before = std::fs::metadata(&latest).unwrap();
+    let mtime = before.modified().unwrap();
+    let swapped = std::fs::read_to_string(&latest)
+        .unwrap()
+        .replace("sess-aaaa", "sess-bbbb");
+    let temp = latest.with_extension("json.swap");
+    std::fs::write(&temp, &swapped).unwrap();
+    std::fs::File::open(&temp)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    std::fs::rename(&temp, &latest).unwrap();
+
+    let after = std::fs::metadata(&latest).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), mtime);
+    assert_ne!((after.dev(), after.ino()), (before.dev(), before.ino()));
+
+    let reloaded = read_fresh_latest(&paths).expect("reloaded snapshot");
+    assert_eq!(reloaded.agents[0].agent_id, "sess-bbbb");
+}
+
+#[test]
 fn read_fresh_latest_rejects_another_generation_even_at_the_same_length() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
