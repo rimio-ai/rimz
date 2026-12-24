@@ -146,12 +146,13 @@ fn main_wire_observation(event: &str, records: &[Value]) -> Option<AgentLifecycl
     )
     .unwrap();
     let payload = json!({"session_id":"sid","origin_kind":"task"});
+    let parsed = decode_or_default(&payload);
     kimi_observation(
-        &KimiAdapter,
         event,
         &payload,
-        &decode_or_default(&payload),
+        &parsed,
         Some(dir.path()),
+        kimi_ask_kind(event, &parsed),
         None,
         &BTreeMap::new(),
     )
@@ -615,7 +616,7 @@ fn refresh_publishes_the_state_title_as_session_preview() {
     };
 
     let refresh =
-        refresh_wire_path(&path, "s1", TranscriptStat::from_path(&path).unwrap(), &ctx).unwrap();
+        refresh_wire_path(&path, &[], TranscriptStat::from_path(&path).unwrap(), &ctx).unwrap();
     assert_eq!(
         refresh.context.session_preview.as_set().map(String::as_str),
         Some("Stable task")
@@ -672,7 +673,7 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
         prior_model_context_limits_key: None,
         shared_pricing_cache_path: &cache,
     };
-    let refresh = refresh_wire_path(&path, "s1", stat, &ctx).unwrap();
+    let refresh = refresh_wire_path(&path, &[], stat, &ctx).unwrap();
     let tokens = refresh.context.tokens.clone().into_value().unwrap();
     let reading = tokens.reading().expect("step reading");
     assert_eq!(reading.occupancy_tokens(), Some(50_030));
@@ -713,7 +714,7 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
     );
     std::fs::write(&compacted, lines).unwrap();
     let stat = TranscriptStat::from_path(&compacted).unwrap();
-    let refresh = refresh_wire_path(&compacted, "s1", stat, &ctx).unwrap();
+    let refresh = refresh_wire_path(&compacted, &[], stat, &ctx).unwrap();
     let tokens = refresh.context.tokens.into_value().unwrap();
     assert_eq!(tokens.reading_tokens(), Some(12_000));
     assert_eq!(
@@ -844,7 +845,7 @@ fn wire_without_usage_emits_no_reading_or_fresh_sentinel() {
         prior_model_context_limits_key: None,
         shared_pricing_cache_path: &cache,
     };
-    let tokens = refresh_wire_path(&path, "s1", stat, &ctx)
+    let tokens = refresh_wire_path(&path, &[], stat, &ctx)
         .unwrap()
         .context
         .tokens
@@ -882,7 +883,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
         let path = dir.path().join(name);
         std::fs::write(&path, body).unwrap();
         let stat = TranscriptStat::from_path(&path).unwrap();
-        refresh_wire_path(&path, "s1", stat, &ctx)
+        refresh_wire_path(&path, &[], stat, &ctx)
             .unwrap()
             .context
             .tokens
@@ -947,7 +948,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
     let step_path = dir.path().join("step.jsonl");
     let step_refresh = refresh_wire_path(
         &step_path,
-        "s1",
+        &[],
         TranscriptStat::from_path(&step_path).unwrap(),
         &ctx,
     )
@@ -965,7 +966,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
     let missing_path = dir.path().join("missing-after.jsonl");
     let missing_refresh = refresh_wire_path(
         &missing_path,
-        "s1",
+        &[],
         TranscriptStat::from_path(&missing_path).unwrap(),
         &ctx,
     )
@@ -1210,7 +1211,7 @@ fn live_cost_prices_the_full_file_outside_the_bounded_tail() {
         shared_pricing_cache_path: &cache,
     };
 
-    let refresh = refresh_wire_path(&path, "s1", stat, &ctx).unwrap();
+    let refresh = refresh_wire_path(&path, &[], stat, &ctx).unwrap();
     assert!(
         refresh
             .context
@@ -1496,7 +1497,7 @@ fn wire_context_undo_clears_sidecar_reading_until_next_step() {
     );
     let r1 = refresh_wire_path(
         &wire_path,
-        "s1",
+        &[],
         TranscriptStat::from_path(&wire_path).unwrap(),
         &ctx,
     )
@@ -1519,7 +1520,7 @@ fn wire_context_undo_clears_sidecar_reading_until_next_step() {
     std::fs::write(&wire_path, format!("{step_one}{undo}")).unwrap();
     let r2 = refresh_wire_path(
         &wire_path,
-        "s1",
+        &[],
         TranscriptStat::from_path(&wire_path).unwrap(),
         &ctx,
     )
@@ -1533,7 +1534,7 @@ fn wire_context_undo_clears_sidecar_reading_until_next_step() {
     std::fs::write(&wire_path, format!("{step_one}{undo}{step_two}")).unwrap();
     let r3 = refresh_wire_path(
         &wire_path,
-        "s1",
+        &[],
         TranscriptStat::from_path(&wire_path).unwrap(),
         &ctx,
     )

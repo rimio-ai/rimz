@@ -5,9 +5,7 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 use super::wire;
-use crate::agents::{
-    AgentLifecycleObservation, LifecycleSignal, SanitizedPrompt, sanitize_user_prompt,
-};
+use crate::agents::{AgentLifecycleObservation, LifecycleSignal, SanitizedPrompt};
 use crate::ids::AgentSessionId;
 
 pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLifecycleObservation> {
@@ -63,8 +61,8 @@ pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLif
         );
         observation.parent_agent_id = Some(parent.clone());
         observation.agent_name = Some(spawn.subagent_name);
-        observation.task = sanitize_user_prompt(spawn.description.as_deref());
         observation.prompt = SanitizedPrompt::new(spawn.description.as_deref());
+        observation.task = observation.prompt.as_deref().map(str::to_owned);
         observation.launch.model = spawn.model.or_else(|| attribution.display_model());
         observation.launch.effort = spawn.thinking_effort.or(attribution.thinking_effort);
         observation.transcript_path = Some(path.to_string_lossy().into_owned());
