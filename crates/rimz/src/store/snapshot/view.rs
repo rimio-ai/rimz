@@ -31,7 +31,6 @@ mod live;
 mod model;
 mod providers;
 mod reap;
-mod rows;
 mod score;
 
 use providers::format_plan_label;
@@ -60,9 +59,9 @@ pub use reap::RuntimeReapInputs;
 #[cfg(test)]
 pub(super) use aggregate::{attach_sub_agents, sub_agent_from_state};
 #[cfg(test)]
-pub(crate) use live::row_identity_violations;
+pub(super) use live::row_from_agent;
 #[cfg(test)]
-pub(super) use rows::row_from_agent;
+pub(crate) use live::row_identity_violations;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TruthNotice {

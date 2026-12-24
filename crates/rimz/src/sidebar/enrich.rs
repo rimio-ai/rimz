@@ -1000,7 +1000,7 @@ fn enrich_core(
                 None,
                 Some(&unread_row_ids),
                 &demotion,
-                &workflow_seeds,
+                Some(&workflow_seeds),
                 &pr_seeds,
             );
         snapshot = next_snapshot;
