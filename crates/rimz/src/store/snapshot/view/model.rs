@@ -134,17 +134,18 @@ pub fn needs_you(
 ) -> Option<NeedsYou> {
     use crate::store::snapshot::row::{AgentCard, CardDescription};
 
-    let status = row
-        .and_then(SidebarRow::attention_status)
-        .unwrap_or_else(|| card_status(agent, row, child, demotion, now).0);
+    let drawn = row.and_then(|row| row.attention_status().zip(row.as_agent()));
+    let (status, phase) = match drawn {
+        Some((status, card)) => (status, card.phase),
+        None => card_status(agent, row, child, demotion, now),
+    };
     if !status.is_attention() {
         return None;
     }
     let fallback;
-    let card = match row.and_then(SidebarRow::as_agent) {
-        Some(card) => card,
+    let card = match drawn {
+        Some((_, card)) => card,
         None => {
-            let (status, phase) = card_status(agent, row, child, demotion, now);
             let mut card = AgentCard::from_agent(agent, now);
             card.status = status;
             card.phase = phase;

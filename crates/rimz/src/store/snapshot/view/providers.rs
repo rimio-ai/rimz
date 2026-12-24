@@ -103,29 +103,24 @@ impl SidebarSnapshot {
                     .len(),
             )
             .unwrap_or(u32::MAX);
+            let account = probed_accounts.get(&key);
+            let tally = provider_spending.get(&key);
+            let account_qualifies = account
+                .is_some_and(|account| account_creates_provider_panel(&kind, account, tally));
             // Nothing to show without a session or a substantive logged-in
             // account. Recorded spend qualifies a probed account but never
             // creates the provider section for a logged-out provider by itself.
-            if sessions.is_empty()
-                && !probed_accounts.get(&key).is_some_and(|account| {
-                    account_creates_provider_panel(&kind, account, provider_spending.get(&key))
-                })
-            {
+            if sessions.is_empty() && !account_qualifies {
                 continue;
             }
 
-            let account = probed_accounts.get(&key).cloned();
-            let version = account.as_ref().and_then(|account| account.version.clone());
-            let sub_provider = account
-                .as_ref()
-                .and_then(|account| account.sub_provider.clone());
-            let undecided = account
-                .as_ref()
-                .is_some_and(|account| account.is_undecided());
+            let version = account.and_then(|account| account.version.clone());
+            let sub_provider = account.and_then(|account| account.sub_provider.clone());
+            let undecided = account.is_some_and(|account| account.is_undecided());
 
             // A delegated login's sessions may run on other credentials, so
             // only the record names the selected one's owner there.
-            let account_key = match account.as_ref() {
+            let account_key = match account {
                 Some(account) if !account.credentials.is_empty() => account.account_key.clone(),
                 _ => sessions
                     .iter()
@@ -135,23 +130,14 @@ impl SidebarSnapshot {
             };
             let metered = !undecided
                 && account
-                    .as_ref()
                     .and_then(|account| account.metered)
                     .unwrap_or(account_key.is_some());
             let account_scope = account
-                .as_ref()
                 .map(|account| account.scope.clone())
                 .unwrap_or_default();
-            let plan = account
-                .as_ref()
-                .and_then(|account| account.plan.clone())
-                .filter(|plan| !plan.is_empty())
-                .map(|tier| ProviderPlan {
-                    tier,
-                    name: account
-                        .as_ref()
-                        .and_then(|account| account.plan_name.clone()),
-                });
+            let plan = account.and_then(|account| {
+                provider_plan(account.plan.as_deref(), account.plan_name.as_deref())
+            });
 
             let identity = resolve_provider_identity(&kind, &theme.providers);
             let (color, color_rgb, color_role) = match identity.brand {
@@ -176,21 +162,15 @@ impl SidebarSnapshot {
                         .collect()
                 })
                 .unwrap_or_default();
-            let tally = provider_spending.get(&key);
             let spending = tally.cloned();
-            let logged_in = probed_accounts
-                .get(&key)
-                .is_some_and(account_has_login_facts);
+            let logged_in = account.is_some_and(account_has_login_facts);
             let rank = ProviderRank {
                 live: !sessions.is_empty(),
                 week_sessions: tally.map_or(0, |tally| tally.week.sessions),
                 month_sessions: tally.map_or(0, |tally| tally.month.sessions),
                 year_sessions: tally.map_or(0, |tally| tally.year.sessions),
-                logged_in: probed_accounts
-                    .get(&key)
-                    .is_some_and(|account| account_creates_provider_panel(&kind, account, tally)),
-                credentials_updated_at_ms: probed_accounts
-                    .get(&key)
+                logged_in: account_qualifies,
+                credentials_updated_at_ms: account
                     .and_then(|account| account.credentials_updated_at_ms),
             };
 
@@ -228,33 +208,18 @@ impl SidebarSnapshot {
             // The record lists the credentials live sessions run on beside the
             // selected one (`ProviderRecord::display_account`); each is an
             // alternate.
-            let providers = account
-                .as_ref()
+            panel.alternates = account
                 .into_iter()
-                .flat_map(|account| account.credentials.keys())
-                .filter(|provider| Some(provider.as_str()) != panel.sub_provider.as_deref());
-            panel.alternates = providers
-                .map(|provider| {
-                    let credential = account
-                        .as_ref()
-                        .and_then(|account| account.credentials.get(provider));
+                .flat_map(|account| account.credentials.iter())
+                .filter(|(provider, _)| Some(provider.as_str()) != panel.sub_provider.as_deref())
+                .map(|(provider, credential)| {
                     let mut alternate = panel.clone();
                     alternate.sub_provider = Some(provider.to_owned());
-                    alternate.account_scope = credential
-                        .map(|account| account.scope.clone())
-                        .unwrap_or_default();
-                    alternate.account_key =
-                        credential.and_then(|account| account.account_key.clone());
-                    alternate.plan = credential
-                        .and_then(|account| account.plan.as_deref())
-                        .filter(|plan| !plan.is_empty())
-                        .map(|tier| ProviderPlan {
-                            tier: tier.to_owned(),
-                            name: credential.and_then(|account| account.plan_name.clone()),
-                        });
-                    alternate.metered = credential
-                        .and_then(|account| account.metered)
-                        .unwrap_or(false);
+                    alternate.account_scope = credential.scope.clone();
+                    alternate.account_key = credential.account_key.clone();
+                    alternate.plan =
+                        provider_plan(credential.plan.as_deref(), credential.plan_name.as_deref());
+                    alternate.metered = credential.metered.unwrap_or(false);
                     alternate.undecided = false;
                     alternate
                 })
@@ -378,7 +343,15 @@ fn account_windows(
     fresh_windows(readings.iter(), now)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+fn provider_plan(plan: Option<&str>, name: Option<&str>) -> Option<ProviderPlan> {
+    plan.filter(|plan| !plan.is_empty())
+        .map(|tier| ProviderPlan {
+            tier: tier.to_owned(),
+            name: name.map(ToOwned::to_owned),
+        })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct ProviderRank {
     live: bool,
     week_sessions: u32,
@@ -388,21 +361,12 @@ struct ProviderRank {
     credentials_updated_at_ms: Option<u64>,
 }
 
-impl ProviderRank {
-    fn compare(left: Self, right: Self) -> Ordering {
-        right
-            .live
-            .cmp(&left.live)
-            .then_with(|| right.week_sessions.cmp(&left.week_sessions))
-            .then_with(|| right.month_sessions.cmp(&left.month_sessions))
-            .then_with(|| right.year_sessions.cmp(&left.year_sessions))
-            .then_with(|| right.logged_in.cmp(&left.logged_in))
-            .then_with(|| {
-                right
-                    .credentials_updated_at_ms
-                    .cmp(&left.credentials_updated_at_ms)
-            })
-    }
+fn sort_ranked_panels(panels: &mut [(SidebarProviderPanel, ProviderRank)]) {
+    panels.sort_by(|(left_panel, left_rank), (right_panel, right_rank)| {
+        right_rank
+            .cmp(left_rank)
+            .then_with(|| display_order(left_panel, right_panel))
+    });
 }
 
 fn account_has_login_facts(account: &AgentAccount) -> bool {
@@ -436,10 +400,7 @@ fn resolve_provider_panels(
     pets_enabled: bool,
 ) -> Vec<SidebarProviderPanel> {
     if provider_list.is_empty() {
-        panels.sort_by(|(left_panel, left_rank), (right_panel, right_rank)| {
-            ProviderRank::compare(*left_rank, *right_rank)
-                .then_with(|| display_order(left_panel, right_panel))
-        });
+        sort_ranked_panels(&mut panels);
         // The cap bounds the *stacked* dashboard's height; a tabbed dashboard is
         // bounded by its single active block, so it shows every provider. The
         // tab decision keys on pets and the full discovered count, so the
@@ -473,10 +434,7 @@ fn resolve_provider_panels(
                     .filter(|(panel, _)| !explicitly_named.contains(panel.kind.as_str()))
                     .cloned()
                     .collect();
-                remaining.sort_by(|(left_panel, left_rank), (right_panel, right_rank)| {
-                    ProviderRank::compare(*left_rank, *right_rank)
-                        .then_with(|| display_order(left_panel, right_panel))
-                });
+                sort_ranked_panels(&mut remaining);
                 resolved.extend(remaining.into_iter().map(|(panel, _)| panel));
                 emitted_all = true;
             }
