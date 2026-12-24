@@ -1,43 +1,69 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::context::{
     AgentContext, AgentRateLimits, AgentTokenUsage, RateLimitWindow, WindowSource,
 };
+use crate::agents::transcript_fs::deserialize_optional_string_lossy;
 use crate::agents::{ContextObservation, non_empty_trimmed};
 use crate::transcript::{AskOption, AskQuestion};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Payload {
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) session_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) prompt: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) model: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) effort: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) stop_reason: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) error_message: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string_lossy")]
     pub(super) last_assistant_message: Option<String>,
+    #[serde(deserialize_with = "deserialize_opt_bool")]
     pub(super) will_continue: Option<bool>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) context_window: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) total_tokens: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) input_tokens: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) output_tokens: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) cache_read_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_u64")]
     pub(super) cache_write_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "deserialize_opt_bool")]
     pub(super) context_is_estimate: Option<bool>,
+    #[serde(deserialize_with = "deserialize_opt_bool")]
     pub(super) aborted: Option<bool>,
+    #[serde(deserialize_with = "deserialize_opt_bool")]
     pub(super) skipped: Option<bool>,
 }
 
+fn deserialize_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_bool()))
+}
+
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
+}
+
 pub(super) fn parse(payload: &Value) -> Payload {
-    Deserialize::deserialize(payload).unwrap_or_else(|_| Payload {
-        session_id: payload
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        ..Payload::default()
-    })
+    Deserialize::deserialize(payload).unwrap_or_default()
 }
 
 #[derive(Deserialize)]

@@ -529,3 +529,102 @@ fn spending_sources_adds_xdg_sessions_only_when_xdg_omp_dir_exists() {
     std::fs::write(&xdg_session, "").unwrap();
     assert_eq!(files(&env), vec![default_session, xdg_session]);
 }
+
+#[test]
+fn blank_session_and_error_fields_are_dropped_and_mistyped_fields_are_isolated() {
+    for session_id in ["", "   "] {
+        let out = decode(
+            "session_start",
+            json!({"session_id": session_id, "model": "gpt-5"}),
+        );
+        assert_eq!(out.event_agent_id(), None, "{session_id:?}");
+        assert_eq!(out.context_agent_id(), None, "{session_id:?}");
+        assert_eq!(
+            out.lifecycle().and_then(|o| o.agent_id.as_deref()),
+            None,
+            "{session_id:?}"
+        );
+        assert!(out.observed_context().is_none(), "{session_id:?}");
+    }
+
+    let blank_fallback = decode(
+        "session_start",
+        json!({"session_id": "   ", "total_tokens": "bad"}),
+    );
+    assert_eq!(blank_fallback.event_agent_id(), None);
+    assert_eq!(
+        blank_fallback
+            .lifecycle()
+            .and_then(|o| o.agent_id.as_deref()),
+        None
+    );
+
+    assert_eq!(
+        signal(
+            "agent_end",
+            json!({"session_id": "s", "error_message": "   "})
+        ),
+        Some(LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        })
+    );
+    assert_eq!(
+        signal(
+            "auto_compaction_end",
+            json!({"session_id": "s", "error_message": "   "})
+        ),
+        None
+    );
+
+    let mistyped_end = decode(
+        "agent_end",
+        json!({
+            "session_id": " s1 ",
+            "will_continue": true,
+            "total_tokens": "bad"
+        }),
+    );
+    assert_eq!(
+        mistyped_end.event_agent_id().map(|id| id.as_str()),
+        Some("s1")
+    );
+    assert!(mistyped_end.lifecycle().is_none());
+
+    let mistyped_prompt = decode(
+        "before_agent_start",
+        json!({
+            "session_id": "s1",
+            "prompt": "fix auth",
+            "model": "gpt-5",
+            "effort": "high",
+            "context_window": 200_000,
+            "total_tokens": "not-a-number",
+            "aborted": "yes"
+        }),
+    );
+    let obs = mistyped_prompt.lifecycle().unwrap();
+    assert_eq!(obs.agent_id.as_deref(), Some("s1"));
+    assert_eq!(obs.prompt.as_deref(), Some("fix auth"));
+    assert_eq!(obs.launch.model.as_deref(), Some("gpt-5"));
+    assert_eq!(obs.launch.effort.as_deref(), Some("high"));
+    assert_eq!(obs.usage.context_window, Some(200_000));
+    let ctx = mistyped_prompt.observed_context().unwrap();
+    assert_eq!(ctx.agent_id.as_str(), "s1");
+    assert_eq!(ctx.context.model_id.as_deref(), Some("gpt-5"));
+    assert_eq!(ctx.context.effort.as_deref(), Some("high"));
+
+    let mistyped_compact = signal(
+        "auto_compaction_end",
+        json!({"session_id": "s1", "aborted": true, "context_window": "bad"}),
+    );
+    assert_eq!(
+        mistyped_compact,
+        Some(LifecycleSignal::CompactionEnded {
+            auto: Some(true),
+            failed: true,
+            echo: false,
+        })
+    );
+}
