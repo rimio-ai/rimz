@@ -153,36 +153,19 @@ fn latest_chat_usage(lines: &str, session_id: &str) -> Option<ChatUsage> {
     }
 
     let model_id = latest_model.map(|(_, model)| model);
-    match (latest_call, latest_boundary) {
-        (Some((call_order, call)), Some(boundary_order)) if call_order > boundary_order => {
-            Some(ChatUsage {
-                model_id,
-                reading: Some(ContextReading::from_call(
-                    call,
-                    timestamp_from_nanos(call_order.0),
-                )),
-                cleared_at: None,
-            })
-        }
-        (Some((call_order, call)), None) => Some(ChatUsage {
-            model_id,
-            reading: Some(ContextReading::from_call(
-                call,
-                timestamp_from_nanos(call_order.0),
-            )),
-            cleared_at: None,
-        }),
-        (_, Some(boundary_order)) => Some(ChatUsage {
-            model_id,
-            reading: None,
-            cleared_at: Some(timestamp_from_nanos(boundary_order.0)),
-        }),
-        (None, None) => model_id.map(|model_id| ChatUsage {
-            model_id: Some(model_id),
-            reading: None,
-            cleared_at: None,
-        }),
-    }
+    let reading = latest_call
+        .filter(|(call_order, _)| latest_boundary.is_none_or(|boundary| *call_order > boundary))
+        .map(|((ts, _), call)| ContextReading::from_call(call, timestamp_from_nanos(ts)));
+    let cleared_at = reading
+        .is_none()
+        .then_some(latest_boundary)
+        .flatten()
+        .map(|(ts, _)| timestamp_from_nanos(ts));
+    (model_id.is_some() || reading.is_some() || cleared_at.is_some()).then_some(ChatUsage {
+        model_id,
+        reading,
+        cleared_at,
+    })
 }
 
 fn extract_call_split(attributes: &BTreeMap<String, Value>) -> Option<CallSplit> {
@@ -235,11 +218,7 @@ fn attr_string(attributes: &BTreeMap<String, Value>, key: &str) -> Option<String
 }
 
 fn attr_u64(attributes: &BTreeMap<String, Value>, key: &str) -> Option<u64> {
-    match attributes.get(key)? {
-        Value::Number(value) => value.as_u64(),
-        Value::String(value) => value.trim().parse().ok(),
-        _ => None,
-    }
+    value_u64(attributes.get(key)?)
 }
 
 fn record_timestamp(record: &OtelRecord) -> Option<i128> {

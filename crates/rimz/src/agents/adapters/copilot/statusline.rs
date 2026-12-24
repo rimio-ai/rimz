@@ -142,32 +142,28 @@ impl StatuslinePayload {
 
     /// Session dollars from Copilot's metered AI credits, else the price book.
     pub(super) fn cost(&self, prices: &dyn Fn() -> std::sync::Arc<PriceBook>) -> Option<AgentCost> {
-        if let Some(total_cost_usd) = self
+        let total_cost_usd = self
             .ai_used
             .as_ref()
             .and_then(|ai_used| ai_credit_usd(ai_used.total_nano_aiu?))
-        {
-            return Some(AgentCost {
-                total_cost_usd: Some(total_cost_usd),
-                coverage: CostCoverage::Session,
-                ..AgentCost::default()
-            });
-        }
-        let model = resolve_model(self.model.as_ref()?);
-        let model = model.id.as_deref()?;
-        let usage = self.context_window.as_ref()?.session_usage()?;
-        let prices = prices();
-        let price = prices.price(model)?;
-        let total_cost_usd = price.session_cost(
-            usage.input_tokens.unwrap_or(0),
-            usage
-                .output_tokens
-                .unwrap_or(0)
-                .saturating_add(usage.thinking_tokens.unwrap_or(0)),
-            usage.cache_creation_input_tokens.unwrap_or(0),
-            usage.cache_read_input_tokens.unwrap_or(0),
-        );
-        (total_cost_usd.is_finite() && total_cost_usd > 0.0).then(|| AgentCost {
+            .or_else(|| {
+                let model = resolve_model(self.model.as_ref()?);
+                let model = model.id.as_deref()?;
+                let usage = self.context_window.as_ref()?.session_usage()?;
+                let prices = prices();
+                let price = prices.price(model)?;
+                let cost = price.session_cost(
+                    usage.input_tokens.unwrap_or(0),
+                    usage
+                        .output_tokens
+                        .unwrap_or(0)
+                        .saturating_add(usage.thinking_tokens.unwrap_or(0)),
+                    usage.cache_creation_input_tokens.unwrap_or(0),
+                    usage.cache_read_input_tokens.unwrap_or(0),
+                );
+                (cost.is_finite() && cost > 0.0).then_some(cost)
+            })?;
+        Some(AgentCost {
             total_cost_usd: Some(total_cost_usd),
             coverage: CostCoverage::Session,
             ..AgentCost::default()
@@ -277,25 +273,16 @@ fn split_effort(display_name: Option<String>) -> (Option<String>, Option<String>
     let Some(display_name) = display_name else {
         return (None, None);
     };
-    let Some(prefix) = display_name.strip_suffix(')') else {
+    let Some((label, qualifier)) = display_name
+        .strip_suffix(')')
+        .and_then(|prefix| prefix.rsplit_once(" ("))
+        .filter(|(_, qualifier)| is_effort(qualifier))
+    else {
         return (Some(display_name), None);
-    };
-    let Some((label, qualifier)) = prefix.rsplit_once(" (") else {
-        return (Some(display_name), None);
-    };
-    let effort = match qualifier.to_ascii_lowercase().as_str() {
-        "none" => "none",
-        "minimal" => "minimal",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "xhigh" => "xhigh",
-        "max" => "max",
-        _ => return (Some(display_name), None),
     };
     (
         (!label.is_empty()).then(|| label.to_owned()),
-        Some(effort.to_owned()),
+        Some(qualifier.to_ascii_lowercase()),
     )
 }
 
@@ -310,26 +297,24 @@ fn resolve_model(model: &Model) -> ResolvedModel {
         .id
         .as_deref()
         .is_some_and(|id| id.eq_ignore_ascii_case("auto"))
-        && let Some((target, effort)) = model.display_name.as_deref().and_then(auto_target)
     {
+        if let Some((target, effort)) = model.display_name.as_deref().and_then(auto_target) {
+            return ResolvedModel {
+                id: Some(target.clone()),
+                display_name: Some(target),
+                effort,
+            };
+        }
+        // An unresolved selector is still useful provider data. Keep it byte
+        // for byte instead of publishing part of a malformed target.
         return ResolvedModel {
-            id: Some(target.clone()),
-            display_name: Some(target),
-            effort,
+            id: model.id.clone(),
+            display_name: model.display_name.clone(),
+            effort: None,
         };
     }
 
-    let (display_name, effort) = if model
-        .id
-        .as_deref()
-        .is_some_and(|id| id.eq_ignore_ascii_case("auto"))
-    {
-        // An unresolved selector is still useful provider data. Keep it byte
-        // for byte instead of publishing part of a malformed target.
-        (model.display_name.clone(), None)
-    } else {
-        split_effort(model.display_name.clone())
-    };
+    let (display_name, effort) = split_effort(model.display_name.clone());
     ResolvedModel {
         id: model.id.clone(),
         display_name,
