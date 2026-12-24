@@ -19,6 +19,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 use super::database::{MessageTime, open_readonly, read_snapshot};
+use crate::agents::payload::non_empty_trimmed;
 use crate::agents::pricing::{PriceBook, TokenSplit, scoped_model_key};
 use crate::agents::spending::{
     CachedEntry, SpendCursor, SpendParse, SpendUpdate, ToolCounts, origin_path,
@@ -101,11 +102,10 @@ struct MessageCache {
 /// revisit it once finalized, silently dropping that turn's spend whenever the
 /// database later grew. Like other rewind-prone transcript stores, every
 /// refresh reparses the full table and returns `SpendUpdate::Replace`, trading the
-/// append-only O(delta) read for correctness against an in-place store. The
-/// `resume` cursor is ignored.
-pub(super) fn parse(path: &Path, _resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
-    let Some(mut conn) = open_readonly(path) else {
-        return empty_parse(0);
+/// append-only O(delta) read for correctness against an in-place store.
+pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
+    let Ok(mut conn) = open_readonly(path) else {
+        return empty_parse();
     };
     read_snapshot(&mut conn, |tx| {
         let (mut part_tools, mut read_error) = match load_part_tools(tx) {
@@ -123,10 +123,10 @@ pub(super) fn parse(path: &Path, _resume: Option<&SpendCursor>, prices: &PriceBo
             WHERE m.type IN ('assistant', 'compaction') ORDER BY m.rowid",
         ) {
             Ok(stmt) => stmt,
-            Err(_) => return empty_parse(0),
+            Err(_) => return empty_parse(),
         };
         let Ok(mut rows) = stmt.query([]) else {
-            return empty_parse(0);
+            return empty_parse();
         };
 
         let mut entries = Vec::new();
@@ -145,8 +145,7 @@ pub(super) fn parse(path: &Path, _resume: Option<&SpendCursor>, prices: &PriceBo
                 .get::<_, Option<String>>(0)
                 .ok()
                 .flatten()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty());
+                .and_then(|value| non_empty_trimmed(&value));
             let Ok(data) = row.get::<_, String>(1) else {
                 continue;
             };
@@ -202,7 +201,7 @@ pub(super) fn parse(path: &Path, _resume: Option<&SpendCursor>, prices: &PriceBo
             read_error,
         }
     })
-    .unwrap_or_else(|_| empty_parse(0))
+    .unwrap_or_else(|_| empty_parse())
 }
 
 fn load_part_tools(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>, rusqlite::Error> {
@@ -220,21 +219,18 @@ fn load_part_tools(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>, r
         let (Ok(message_id), Ok(name)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
             continue;
         };
-        if let Some(name) = non_empty(Some(&name)) {
-            by_message
-                .entry(message_id)
-                .or_default()
-                .push(name.to_owned());
+        if let Some(name) = non_empty_trimmed(&name) {
+            by_message.entry(message_id).or_default().push(name);
         }
     }
     Ok(by_message)
 }
 
-fn empty_parse(offset: u64) -> SpendParse {
+fn empty_parse() -> SpendParse {
     SpendParse {
         entries: Vec::new(),
         origin: None,
-        cursor: SpendCursor::new(offset),
+        cursor: SpendCursor::default(),
         unknown_models: BTreeMap::new(),
         update: SpendUpdate::Extend,
         read_error: Some(std::io::ErrorKind::Other),
@@ -250,8 +246,8 @@ fn parse_message_entry(
 ) -> Option<CachedEntry> {
     let tokens = message.tokens.as_ref()?;
     let model_info = message.model.as_ref()?;
-    let model = non_empty(model_info.id.as_deref())?;
-    let provider = non_empty(model_info.provider_id.as_deref())?;
+    let model = model_info.id.as_deref()?;
+    let provider = model_info.provider_id.as_deref()?;
 
     let input = tokens.input.unwrap_or(0);
     let mut output = tokens
@@ -295,10 +291,11 @@ fn parse_message_entry(
     let split = TokenSplit::new(input, output).cached(cache_write, cache_read);
     let mut cost = message.cost.unwrap_or(0.0);
     if cost <= 0.0 {
-        cost = match price_tokens(prices, model, provider, split) {
+        let candidates = model_candidates(model, provider);
+        cost = match price_tokens(prices, &candidates, split) {
             Some(cost) => cost,
             None => {
-                for candidate in model_candidates(model, provider) {
+                for candidate in candidates {
                     record_unknown_model(unknown_models, &candidate, ts_secs);
                 }
                 0.0
@@ -311,7 +308,7 @@ fn parse_message_entry(
         if part.kind.as_deref() != Some("tool") {
             continue;
         }
-        if let Some(name) = non_empty(part.name.as_deref()) {
+        if let Some(name) = part.name.as_deref() {
             tool_calls.increment(name);
         }
     }
@@ -323,12 +320,7 @@ fn parse_message_entry(
     })
 }
 
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn price_tokens(prices: &PriceBook, model: &str, provider: &str, split: TokenSplit) -> Option<f64> {
-    let candidates = model_candidates(model, provider);
+fn price_tokens(prices: &PriceBook, candidates: &[String], split: TokenSplit) -> Option<f64> {
     candidates
         .iter()
         .find_map(|candidate| prices.exact_price(candidate))
@@ -341,9 +333,8 @@ fn price_tokens(prices: &PriceBook, model: &str, provider: &str, split: TokenSpl
 }
 
 fn model_candidates(model: &str, provider: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    push_unique(&mut out, model.trim().to_owned());
-    let lower = model.trim().to_ascii_lowercase();
+    let mut out = vec![model.to_owned()];
+    let lower = model.to_ascii_lowercase();
     match lower.as_str() {
         "gemini-3-pro-high" => push_unique(&mut out, "gemini-3-pro-preview".to_owned()),
         "k2p6" => push_unique(&mut out, "kimi-k2.6".to_owned()),
@@ -353,8 +344,7 @@ fn model_candidates(model: &str, provider: &str) -> Vec<String> {
         push_unique(&mut out, normalized);
     }
 
-    let provider = provider.trim();
-    if provider.is_empty() || provider == "unknown" {
+    if provider == "unknown" {
         return out;
     }
     let mut scoped = out
@@ -376,7 +366,7 @@ fn claude_dotted_normalized(lower: &str) -> Option<String> {
 }
 
 fn push_unique(out: &mut Vec<String>, value: String) {
-    if !value.is_empty() && !out.contains(&value) {
+    if !out.contains(&value) {
         out.push(value);
     }
 }

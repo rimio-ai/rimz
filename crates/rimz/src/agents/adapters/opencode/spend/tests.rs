@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::capabilities::SpendingCapability as _;
 use tempfile::TempDir;
 
 #[test]
@@ -36,7 +37,7 @@ fn compaction_rows_contribute_usage_with_own_or_latest_assistant_model() {
         5000,
         r#"{"status":"running"}"#,
     );
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 3);
     let entry = &parsed.entries[0];
     assert_eq!((entry.input, entry.output, entry.ts_secs), (10, 5, 2));
@@ -65,7 +66,7 @@ fn v2_rows_price_reasoning_and_count_inline_tools() {
     let data = r#"{"model":{"id":"gpt-priced","providerID":"openai"},"cost":0,"time":{"created":2000},"tokens":{"input":10,"output":20,"reasoning":5,"cache":{"read":30,"write":40}},"content":[{"type":"tool","name":"read"},{"type":"tool","name":"read"},{"type":"text","text":"answer"}]}"#;
     db.message("assistant", "ses", "assistant", 2000, data);
     db.message("user", "ses", "user", 3000, data);
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 1);
     let entry = &parsed.entries[0];
     assert_eq!(
@@ -169,7 +170,7 @@ fn parses_stored_cost_tokens_timestamp_and_origin() {
             }"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 1);
     let entry = &parsed.entries[0];
     assert!((entry.cost_usd - 0.42).abs() < 1e-9);
@@ -198,7 +199,7 @@ fn attaches_tool_content_to_its_message_entry() {
         }"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
 
     assert_eq!(
         parsed.entries[0].tool_calls,
@@ -236,7 +237,7 @@ fn prices_zero_cost_rows_and_records_unknown_models() {
         }"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 2);
     let expected = 10.0 * 0.000001 + 30.0 * 0.0000001 + 40.0 * 0.0000005 + 20.0 * 0.000002;
     assert!((parsed.entries[0].cost_usd - expected).abs() < 1e-12);
@@ -351,7 +352,7 @@ fn total_fallback_and_candidate_resolution_work() {
         }"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 2);
     assert_eq!(parsed.entries[0].output, 50);
     assert!((parsed.entries[0].cost_usd - 50.0 * 0.000004).abs() < 1e-12);
@@ -389,7 +390,7 @@ fn parses_numeric_strings_and_ignores_malformed_nested_values() {
         }"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 2);
     assert_eq!(
         (
@@ -419,7 +420,7 @@ fn drop_rules_hold_and_each_refresh_replaces_the_cache_set() {
     ] {
         insert_message(&path, data);
     }
-    let first = parse(&path, None, &prices());
+    let first = parse(&path, &prices());
     assert!(first.entries.is_empty());
     // A mutable store is cold-folded whole: no resume cursor, and the fold is
     // authoritative for the file so it replaces the cache set.
@@ -430,7 +431,7 @@ fn drop_rules_hold_and_each_refresh_replaces_the_cache_set() {
         &path,
         r#"{"model":{"id":"gpt-priced","providerID":"openai"},"tokens":{"input":1,"output":1}}"#,
     );
-    let second = parse(&path, Some(&first.cursor), &prices());
+    let second = super::super::OpencodeAdapter.parse_spend(&path, Some(&first.cursor), &prices());
     assert_eq!(second.entries.len(), 1);
     assert_eq!(second.update, SpendUpdate::Replace);
 }
@@ -448,7 +449,7 @@ fn in_place_completion_is_counted_after_the_row_updates() {
         &path,
         r#"{"model":{"id":"gpt-priced","providerID":"openai"}}"#,
     );
-    let mid_stream = parse(&path, None, &prices());
+    let mid_stream = parse(&path, &prices());
     assert!(mid_stream.entries.is_empty());
 
     // The turn completes: the same row is rewritten with tokens+cost, and a
@@ -462,7 +463,8 @@ fn in_place_completion_is_counted_after_the_row_updates() {
         &path,
         r#"{"model":{"id":"gpt-priced","providerID":"openai"},"tokens":{"input":1,"output":1}}"#,
     );
-    let completed = parse(&path, Some(&mid_stream.cursor), &prices());
+    let completed =
+        super::super::OpencodeAdapter.parse_spend(&path, Some(&mid_stream.cursor), &prices());
     assert_eq!(completed.entries.len(), 2);
     assert!((completed.entries[0].cost_usd - 0.5).abs() < 1e-9);
 }
@@ -477,7 +479,7 @@ fn total_token_gap_folds_into_output_when_parts_are_nonzero() {
         &path,
         r#"{"model":{"id":"gpt-priced","providerID":"openai"},"tokens":{"input":100,"output":20,"cache":{"read":30},"total":200}}"#,
     );
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 1);
     let entry = &parsed.entries[0];
     // missing = 200 - (100 + 20 + 30) = 50 → output = 20 + 50 = 70.
@@ -577,7 +579,7 @@ fn counts_opencode_2_5_1_session_part_tool_names_alongside_inline_content() {
         r#"{"type":"tool","id":"call_4","name":"shell","state":{"status":"completed"}}"#,
     );
 
-    let parsed = parse(&path, None, &prices());
+    let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 3);
     assert_eq!(
         parsed.entries[0].tool_calls,

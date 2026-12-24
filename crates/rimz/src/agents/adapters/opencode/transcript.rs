@@ -47,12 +47,6 @@ struct PartData {
     text: Option<String>,
 }
 
-struct MessageBuilder {
-    role: TranscriptRole,
-    at: Option<Timestamp>,
-    text_parts: Vec<String>,
-}
-
 pub(super) fn read_messages(
     path: &Path,
     session_id: Option<&AgentSessionId>,
@@ -78,7 +72,7 @@ pub(super) fn position(
     session_id: Option<&AgentSessionId>,
 ) -> Option<TranscriptPosition> {
     let session_id = session_id?;
-    let conn = open_readonly(path)?;
+    let conn = open_readonly(path).ok()?;
     let sql = format!(
         "SELECT COALESCE(MAX(m.rowid), 0) FROM session_message m WHERE m.session_id = ?1 AND {COMPLETE_ASSISTANT}"
     );
@@ -94,7 +88,7 @@ pub(super) fn read_assistant_page(
     position: TranscriptPosition,
 ) -> Option<TranscriptPage> {
     let session_id = session_id?;
-    let mut conn = open_readonly(path)?;
+    let mut conn = open_readonly(path).ok()?;
     let after_rowid = position.get() as i64;
     read_snapshot(&mut conn, |tx| {
         let mut part_text = load_session_text_parts(tx, session_id, after_rowid).ok()?;
@@ -159,11 +153,7 @@ fn load_session_text_parts(
         let Ok(part) = serde_json::from_str::<PartData>(&data) else {
             continue;
         };
-        if let Some(text) = part
-            .text
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
-        {
+        if let Some(text) = part.text {
             by_message.entry(message_id).or_default().push(text);
         }
     }
@@ -185,10 +175,9 @@ fn collect_messages(
         let kind = row.get::<_, String>(3).map_err(sqlite_io)?;
         let data = row.get::<_, String>(4).map_err(sqlite_io)?;
         let part_rows = part_text.remove(&message_id).unwrap_or_default();
-        push_message(
-            &mut messages,
-            parse_message(&data, table_created, &kind, part_rows),
-        );
+        if let Some(message) = parse_message(&data, table_created, &kind, part_rows) {
+            messages.push(message);
+        }
     }
     Ok((messages, max_rowid))
 }
@@ -198,11 +187,29 @@ fn parse_message(
     table_created: Option<i64>,
     kind: &str,
     part_rows: Vec<String>,
-) -> Option<MessageBuilder> {
+) -> Option<TranscriptMessage> {
     let data = serde_json::from_str::<MessageData>(data).ok()?;
-    let role = match kind {
-        "user" => TranscriptRole::User,
-        "assistant" => TranscriptRole::Assistant,
+    let (role, text) = match kind {
+        "user" => (
+            TranscriptRole::User,
+            sanitize_user_prompt(data.text.as_deref())?,
+        ),
+        "assistant" => {
+            let text = part_rows
+                .into_iter()
+                .chain(
+                    data.content
+                        .into_iter()
+                        .filter(|part| part.part_type.as_deref() == Some("text"))
+                        .filter_map(|part| part.text),
+                )
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                return None;
+            }
+            (TranscriptRole::Assistant, text)
+        }
         _ => return None,
     };
     let created = data
@@ -210,42 +217,11 @@ fn parse_message(
         .and_then(|time| time.created)
         .and_then(|millis| i64::try_from(millis).ok())
         .or(table_created);
-    Some(MessageBuilder {
+    Some(TranscriptMessage {
         role,
         at: created.and_then(|millis| Timestamp::from_millisecond(millis).ok()),
-        text_parts: match role {
-            TranscriptRole::User | TranscriptRole::Steering => data.text.into_iter().collect(),
-            TranscriptRole::Assistant => part_rows
-                .into_iter()
-                .chain(
-                    data.content
-                        .into_iter()
-                        .filter(|part| part.part_type.as_deref() == Some("text"))
-                        .filter_map(|part| part.text)
-                        .map(|text| text.trim().to_owned())
-                        .filter(|text| !text.is_empty()),
-                )
-                .collect(),
-        },
+        text,
     })
-}
-
-fn push_message(messages: &mut Vec<TranscriptMessage>, builder: Option<MessageBuilder>) {
-    let Some(builder) = builder else {
-        return;
-    };
-    let visible = builder.text_parts.join("\n");
-    let text = match builder.role {
-        TranscriptRole::User | TranscriptRole::Steering => sanitize_user_prompt(Some(&visible)),
-        TranscriptRole::Assistant => (!visible.is_empty()).then_some(visible),
-    };
-    if let Some(text) = text {
-        messages.push(TranscriptMessage {
-            role: builder.role,
-            at: builder.at,
-            text,
-        });
-    }
 }
 
 fn require_session_id(session_id: Option<&AgentSessionId>) -> io::Result<&AgentSessionId> {
@@ -258,7 +234,7 @@ fn require_session_id(session_id: Option<&AgentSessionId>) -> io::Result<&AgentS
 }
 
 fn connection(path: &Path) -> io::Result<Connection> {
-    open_readonly(path).ok_or_else(|| {
+    open_readonly(path).map_err(|_| {
         io::Error::other(format!(
             "opening OpenCode transcript database `{}` read-only",
             path.display()

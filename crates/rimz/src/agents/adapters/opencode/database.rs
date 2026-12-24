@@ -69,7 +69,7 @@ fn data_dirs(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
 
 fn file_in_dir(dir: &Path) -> Option<PathBuf> {
     let primary = dir.join("opencode.db");
-    let mut candidates = primary
+    primary
         .is_file()
         .then_some(primary.clone())
         .into_iter()
@@ -88,20 +88,12 @@ fn file_in_dir(dir: &Path) -> Option<PathBuf> {
                             .is_some_and(is_channel_filename)
                 }),
         )
-        .collect::<Vec<_>>();
-    candidates.sort_by(|left, right| {
-        let left_primary = left == &primary;
-        let right_primary = right == &primary;
-        right_primary
-            .cmp(&left_primary)
-            .then_with(|| left.cmp(right))
-    });
-    candidates
-        .into_iter()
         .filter_map(|path| logical_stat(&path).map(|stat| (path, logical_mtime(stat))))
-        .fold(None, |selected, candidate| match selected {
-            Some((_, selected_mtime)) if candidate.1 <= selected_mtime => selected,
-            _ => Some(candidate),
+        .max_by(|(left, left_mtime), (right, right_mtime)| {
+            left_mtime
+                .cmp(right_mtime)
+                .then_with(|| (left == &primary).cmp(&(right == &primary)))
+                .then_with(|| right.cmp(left))
         })
         .map(|(path, _)| path)
 }
@@ -127,12 +119,11 @@ fn is_channel_filename(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-pub(super) fn open_readonly(path: &Path) -> Option<Connection> {
+pub(super) fn open_readonly(path: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .ok()
 }
 
 pub(super) fn read_snapshot<T>(
@@ -164,7 +155,7 @@ pub(super) fn latest_message_provider(
 }
 
 fn latest_provider_in_file(path: &Path) -> Option<(u64, String)> {
-    let conn = open_readonly(path)?;
+    let conn = open_readonly(path).ok()?;
     let mut statement = conn
         .prepare("SELECT time_created, json_extract(data, '$.model.providerID') FROM session_message WHERE type = 'assistant' AND json_valid(data) ORDER BY time_created DESC, rowid DESC LIMIT 100")
         .ok()?;
@@ -182,10 +173,7 @@ fn credentials_in_file(
 ) -> Result<(BTreeMap<String, serde_json::Value>, Option<u64>), rusqlite::Error> {
     let mut credentials = BTreeMap::new();
     let mut stamp = None;
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )?;
+    let conn = open_readonly(path)?;
     if !conn.table_exists(None, "credential")? {
         return Ok((credentials, stamp));
     }
@@ -209,35 +197,27 @@ fn credentials_in_file(
 pub(super) fn load_credentials(
     login_env: &BTreeMap<String, String>,
 ) -> crate::agents::delegated_account::Credentials {
-    use crate::agents::delegated_account::{Credentials, Error};
-
-    let Some(path) = newest_file(login_env) else {
-        return Credentials {
-            stamp: None,
-            entries: Err(Error::NoCredentials {
-                adapter: "opencode",
-            }),
-        };
-    };
-    load_credentials_at(&path)
+    load_credentials_from(newest_file(login_env).as_deref())
 }
 
-fn load_credentials_at(path: &Path) -> crate::agents::delegated_account::Credentials {
+fn load_credentials_from(path: Option<&Path>) -> crate::agents::delegated_account::Credentials {
     use crate::agents::delegated_account::{Credentials, Error};
-    let (credentials, stamp) = match credentials_in_file(path) {
-        Ok(loaded) => loaded,
-        Err(source) => {
+    let (credentials, stamp) = match path.map(|path| (path, credentials_in_file(path))) {
+        Some((_, Ok(loaded))) => loaded,
+        Some((path, Err(source))) if path.try_exists().unwrap_or(true) => {
             return Credentials {
                 stamp: None,
-                entries: Err(if !path.try_exists().unwrap_or(true) {
-                    Error::NoCredentials {
-                        adapter: "opencode",
-                    }
-                } else {
-                    Error::Io {
-                        adapter: "opencode",
-                        source: std::io::Error::other(source),
-                    }
+                entries: Err(Error::Io {
+                    adapter: "opencode",
+                    source: std::io::Error::other(source),
+                }),
+            };
+        }
+        None | Some((_, Err(_))) => {
+            return Credentials {
+                stamp: None,
+                entries: Err(Error::NoCredentials {
+                    adapter: "opencode",
                 }),
             };
         }
@@ -259,6 +239,10 @@ fn load_credentials_at(path: &Path) -> crate::agents::delegated_account::Credent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load_credentials_at(path: &Path) -> crate::agents::delegated_account::Credentials {
+        load_credentials_from(Some(path))
+    }
 
     #[test]
     fn credential_stamp_ignores_messages_and_tracks_selected_updates() {
