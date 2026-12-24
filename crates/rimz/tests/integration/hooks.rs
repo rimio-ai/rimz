@@ -3551,6 +3551,42 @@ fn statusline_feed_passes_json_through_to_wrapped_command() {
     );
 }
 
+#[test]
+fn statusline_feed_forwards_wrapped_exit_and_signal_status() {
+    let env = Env::new();
+    let claude_settings = env.agent_config_path("claude");
+    std::fs::create_dir_all(claude_settings.parent().unwrap()).unwrap();
+    let payload = r#"{"session_id":"sess-status","model":{"id":"claude-opus-4-8"}}"#;
+
+    std::fs::write(
+        &claude_settings,
+        r#"{ "statusLine": { "type": "command", "command": "printf failing; exit 7" } }"#,
+    )
+    .unwrap();
+    env.install_agent_hooks("claude");
+    let exited = env.run_statusline_feed("claude", payload);
+    assert_eq!(exited.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&exited.stdout), "failing");
+
+    #[cfg(unix)]
+    {
+        std::fs::write(
+            &claude_settings,
+            r#"{ "statusLine": { "type": "command", "command": "printf signaled; kill -TERM $$" } }"#,
+        )
+        .unwrap();
+        env.install_agent_hooks("claude");
+        let signaled = env.run_statusline_feed("claude", payload);
+        assert_eq!(
+            signaled.status.code(),
+            Some(143),
+            "signal-terminated wrapped sh -c must exit 128 + signal, stderr: {}",
+            String::from_utf8_lossy(&signaled.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&signaled.stdout), "signaled");
+    }
+}
+
 /// With no wrapped command, the feed prints nothing (Claude falls back to its
 /// built-in statusline), captures the per-session context sidecar, and folds it
 /// onto the session row once lifecycle creates that row.
