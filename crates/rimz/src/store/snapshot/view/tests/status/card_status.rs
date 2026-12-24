@@ -7,7 +7,6 @@ enum Evidence {
     Exhausted,
     ResetOnly,
     Refused,
-    /// Refusals of both `REFUSED` and `MOVED_TO` on the login.
     RefusedBoth,
 }
 
@@ -17,7 +16,6 @@ const MOVED_TO_SENTENCE: &str = "Claude Fable 5.5 is not available on your plan.
 const SENTENCE: &str =
     "Claude Fable 5.2 is not available on your plan. Switch models with /model to keep working.";
 
-/// `session` on `model` (lifecycle and context alike), its marker, if any, stamped `refused_on`.
 fn on_model(mut session: AgentState, model: &str, refused_on: Option<&str>) -> AgentState {
     session.model = Some(REFUSED.to_owned());
     let context = session.context.get_or_insert_with(|| {
@@ -329,7 +327,6 @@ fn card_and_reader_agree_on_pausing_rows() {
         let mut agents = vec![session];
         if with_live_child {
             agents.push(child_state("root", "child", Running, 5));
-            // A fresh same-pane root challenges the other activity-clock fold too.
             agents.push(
                 agent("claude", "fork", Running, 0)
                     .in_pane("%1")
@@ -366,8 +363,6 @@ fn card_and_reader_agree_on_pausing_rows() {
                 "{label}: card label"
             );
         }
-        // The rowless path reads no live child, so only the refusal rows share the card's answer
-        // there.
         if matches!(evidence, Refused | RefusedBoth) {
             assert_eq!(
                 snapshot.agents[0].rowless_status(&demotion, epoch()).0,
@@ -385,8 +380,6 @@ fn card_and_reader_agree_on_pausing_rows() {
 
 #[test]
 fn promoted_child_row_without_a_source_settles_on_its_own_card() {
-    // A launched child whose parent has no row is promoted to a top-level card,
-    // and the projection finds no source agent for it.
     let promoted = |status: AgentStatus| {
         let mut child = agent("claude", "child-1", status, 1_000)
             .worktree("/repo/child")
@@ -408,7 +401,6 @@ fn promoted_child_row_without_a_source_settles_on_its_own_card() {
     let interrupted = promoted(AgentStatus::Waiting).settle(10, TurnSettleOutcome::Interrupted);
     assert_eq!(project(interrupted).0, Some(AgentStatus::Idle));
 
-    // The spent window would demote a sourced pause to failed.
     let paused = promoted(AgentStatus::Running).paused_turn_error(10, "rate limited");
     assert_eq!(
         project(paused),
@@ -428,7 +420,6 @@ fn promoted_child_row_without_a_source_settles_on_its_own_card() {
     });
     assert_eq!(project(budgeted), (Some(AgentStatus::Running), None));
 
-    // An open raised ask turns the resting promoted card to waiting with its brief.
     let mut asking = promoted(AgentStatus::Success);
     asking.raised_ask = Some(open_raised_ask("Ship now?", ago(5)));
     let snapshot = room(vec![asking]).with_live_panes_and_provider_capacities(
@@ -467,7 +458,6 @@ fn launched_children_read_the_refusal_and_its_sentence_on_their_line_and_their_o
             .active_ago(120)
     };
 
-    // Refused through the record alone, under a rendered parent: the line quotes the sentence.
     let resting = launched(
         on_model(child_state("root", "child", Success, 60), REFUSED, None),
         "root",
@@ -480,7 +470,6 @@ fn launched_children_read_the_refusal_and_its_sentence_on_their_line_and_their_o
         "a refused child's line"
     );
 
-    // A child that left the refused model rests with no old sentence beside it.
     let left = launched(
         on_model(
             child_state("root", "child", Running, 60)
@@ -499,7 +488,6 @@ fn launched_children_read_the_refusal_and_its_sentence_on_their_line_and_their_o
         "a child that left the refused model"
     );
 
-    // A launched child promoted to its own row, its parent not rendered, reads the refusal too.
     let promoted = launched(
         on_model(
             agent("claude", "child-1", Success, 1_000)

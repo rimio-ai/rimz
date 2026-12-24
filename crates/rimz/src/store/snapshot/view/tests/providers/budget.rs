@@ -60,7 +60,6 @@ fn bars(panel: &SidebarProviderPanel) -> Vec<ProviderBar<'_>> {
     }
 }
 
-/// Each bar as its window's duration (0 for the `ex` row) and its reading.
 fn rows(panel: &SidebarProviderPanel) -> Vec<(u32, Option<WindowReading>)> {
     bars(panel)
         .into_iter()
@@ -303,7 +302,6 @@ fn a_spent_longer_window_forces_a_shorter_one_spent() {
         [WEEK],
         "time windows alone hide the forced 5h"
     );
-    // A named quota keeps every window a row, so the forced reading shows.
     panel.windows.push(scoped("premium", None, Some(10)));
     let forced = reading(&panel, FIVE_HOURS);
     assert!(matches!(forced, WindowReading::Draining { pace: None, .. }));
@@ -318,7 +316,6 @@ fn a_spent_longer_window_forces_a_shorter_one_spent() {
     panel.windows[1].used_percentage = Some(40);
     assert_eq!(reading(&panel, FIVE_HOURS), WindowReading::Unknown);
 
-    // Any longer unscoped window counts, a lifted one included.
     panel.windows[1] = RateLimitWindow {
         lifted: true,
         ..window(WEEK, Some(100))
@@ -510,7 +507,6 @@ fn unmetered_wallet_balances_emit_normal_then_positive_bonus_in_reported_order()
         }
     );
 
-    // Zero normal with positive bonus keeps `bal` at 0 and shows `bns` separately.
     p.balance = Some(vec![WalletBalance {
         currency: "CNY".to_owned(),
         amount: 0.0,
@@ -535,7 +531,6 @@ fn unmetered_wallet_balances_emit_normal_then_positive_bonus_in_reported_order()
         }
     );
 
-    // Non-positive bonus emits no bonus row.
     p.balance = Some(vec![WalletBalance {
         currency: "USD".to_owned(),
         amount: 0.0,
@@ -553,7 +548,6 @@ fn unmetered_wallet_balances_emit_normal_then_positive_bonus_in_reported_order()
         }
     );
 
-    // Multiple currencies preserve reported order (no CNY-first reordering).
     p.balance = Some(vec![
         WalletBalance {
             currency: "USD".to_owned(),
@@ -644,8 +638,6 @@ fn signed_in_unmetered_deepseek_earns_provider_panel_without_sessions() {
     assert_eq!(kinds, vec!["deepseek"]);
     assert!(snapshot.providers[0].logged_in);
 
-    // A logged-out version-only stub keeps its history-earned panel but reads as
-    // signed out, so it schedules no wallet read.
     let ds_key = LoginKey::default_for(AgentKind::new_unchecked("deepseek"));
     let version_only = BTreeMap::from([(
         ds_key.clone(),

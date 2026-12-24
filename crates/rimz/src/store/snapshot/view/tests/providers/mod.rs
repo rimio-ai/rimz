@@ -11,7 +11,6 @@ fn provider_key(kind: &str) -> crate::ids::LoginKey {
     crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked(kind))
 }
 
-/// The logins a fold may build blocks for, by key or bare kind for `default`.
 fn shown(logins: &[&str]) -> std::collections::BTreeSet<crate::ids::LoginKey> {
     logins
         .iter()
@@ -32,8 +31,6 @@ fn provider_kinds(snapshot: &SidebarSnapshot) -> Vec<&str> {
         .map(|panel| panel.kind.as_str())
         .collect()
 }
-
-// ── Provider dashboard aggregation ──────────────────────────────────────────
 
 mod budget;
 mod panels;

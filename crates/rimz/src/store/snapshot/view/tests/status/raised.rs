@@ -81,8 +81,6 @@ fn alerts_override_work_and_results_but_native_waiting_wins() {
 
 #[test]
 fn native_wait_marker_wins_before_the_alert_overlay_writes_anything() {
-    // A permission under automatic review seeds the card `running`, so the
-    // row's own native-wait rung, not a held wait, decides it.
     let mut state = agent("codex", "alerted", AgentStatus::Waiting, 0)
         .worktree("/repo/main")
         .active_ago(50)
@@ -120,7 +118,6 @@ fn native_wait_marker_wins_before_the_alert_overlay_writes_anything() {
 
 #[test]
 fn raised_attention_clock_is_the_later_of_the_ask_and_the_rest() {
-    // (status, opened_at, raised_at, turn_ended_at, completion marker, expected)
     for (status, opened, raised_at, ended, marker, expected) in [
         (AgentStatus::Idle, Some(20), 10, None, None, 20),
         (AgentStatus::Idle, None, 10, None, None, 10),

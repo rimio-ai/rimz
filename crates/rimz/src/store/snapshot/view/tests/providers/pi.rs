@@ -39,8 +39,6 @@ fn legacy_or_missing_pi_inventory_keeps_the_top_level_without_alternates() {
     }
 }
 
-/// The account the fold reads for a login whose live sessions run on these
-/// credentials beside the selected one, as the live merge records them.
 fn live_account(account: AgentAccount) -> AgentAccount {
     crate::agents::account::ProviderRecord {
         account: Some(account),

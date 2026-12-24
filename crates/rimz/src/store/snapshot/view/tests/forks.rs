@@ -203,10 +203,6 @@ fn different_pane_root_does_not_fold_onto_the_primary() {
 
 #[test]
 fn same_pane_fork_clock_counts_as_the_bound_row_own_clock() {
-    // The forks fold runs ahead of the child fold, so a fork's activity lands
-    // in the bound row's *own* clock — the pane's conversation is what the user
-    // would prompt next, and its cache is the one that would be re-read. Only
-    // the children's activity is separated out.
     let primary = agent("claude", "primary", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .in_pane("%1")

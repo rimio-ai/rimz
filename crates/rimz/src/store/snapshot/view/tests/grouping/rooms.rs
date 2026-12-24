@@ -2,10 +2,6 @@ use super::*;
 
 #[test]
 fn directory_room_groups_git_backed_rows_by_resolved_worktree() {
-    // A directory room no longer scans children. Git-backed rows contribute
-    // their own resolved toplevels, so every pane under one live checkout shares
-    // that pod; panes at the room root take the name-only `Root` pod; a cwd
-    // outside the room stays external.
     let query = agent("claude", "query", AgentStatus::Running, 20)
         .worktree("/srv/agents/query-engine")
         .branch("main")
@@ -37,8 +33,6 @@ fn directory_room_groups_git_backed_rows_by_resolved_worktree() {
             )
         })
         .collect();
-    // The root pod leads even without an agent; the other project groups
-    // follow by newest registration, and external tails them.
     assert_eq!(
         summary,
         vec![

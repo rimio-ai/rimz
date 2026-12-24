@@ -185,7 +185,6 @@ fn delegated_park_counts_as_paused_without_leading_calm_cards() {
 
 #[test]
 fn row_order_puts_actionable_first_then_calm_by_stamp() {
-    // Scrambled input proves the sort, not the insertion order.
     let agents = [
         AgentStatus::Running,
         AgentStatus::Sleeping,
@@ -255,7 +254,6 @@ fn calm_rows_and_groups_use_newest_registration() {
         .collect::<Vec<_>>();
     assert_eq!(row_order, vec!["newer", "older"]);
 
-    // A row without a birth stamp tails the dated calm cards.
     std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows)
         .push(idle_agent_row("paneless", None));
     snapshot.sort_groups_for_presentation();
@@ -287,7 +285,6 @@ fn calm_rows_and_groups_use_newest_registration() {
 
 #[test]
 fn attention_zone_sorts_newest_stamp_first_without_status_tiers() {
-    // Scrambled input; a higher rank means more recent activity.
     let agents = vec![
         ("wait-new", AgentStatus::Waiting, 9_000),
         ("wait-old", AgentStatus::Waiting, 1_000),

@@ -3,10 +3,6 @@ use crate::agents::{AgentContext, TurnSettle};
 
 #[test]
 fn interrupted_turn_settles_running_to_idle_before_stall() {
-    // Codex Esc or `/clear` of a running turn writes `turn_aborted` and fires no
-    // Stop hook, so the rollup stays `running`. The interrupted marker postdates
-    // last activity and settles the row to idle, not failed, even after the
-    // stall window.
     let session = agent("codex", "codex-clear", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -68,8 +64,6 @@ fn interrupted_native_ask_settles_waiting_to_idle() {
 
 #[test]
 fn interruption_before_last_activity_leaves_row_running() {
-    // A newer prompt advanced `last_activity` past the abort marker, so the
-    // stale marker belongs to a prior turn and must not settle fresh work.
     let session = agent("codex", "codex-clear", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -112,9 +106,6 @@ fn turn_error_outranks_interruption_marker() {
 
 #[test]
 fn a_mod_stored_interruption_displays_until_a_hook_moves_past_it() {
-    // The marker reaches the row through `rimz mod feed`'s merge into the
-    // context sidecar. A hook that moved `last_activity` past its transcript
-    // stamp clears the display whether the hook landed before or after it.
     let dir = tempfile::tempdir().unwrap();
     let workspace = crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/repo"));
     let runtime = crate::disk::paths::RuntimePaths::under(workspace, dir.path()).unwrap();

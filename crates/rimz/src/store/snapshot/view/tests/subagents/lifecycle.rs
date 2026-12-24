@@ -217,7 +217,6 @@ fn pi_session_envelopes_and_bridge_events_converge_on_one_rich_child() {
 fn sub_agent_nests_under_parent_and_orphans_drop() {
     let parent = agent("claude", "sess-root", AgentStatus::Running, 100);
     let child = child_state("sess-root", "child-1", AgentStatus::Running, 5);
-    // Only the parent built a row; the paneless child attaches onto it.
     let mut rows = vec![row_from_agent(&parent, epoch())];
     attach_sub_agents(&mut rows, &[parent.clone(), child], epoch());
     assert_eq!(rows.len(), 1, "the child is never its own top-level row");
@@ -353,9 +352,6 @@ fn reopened_child_whose_turn_had_started_is_not_reported_silent() {
         (child, entry)
     };
 
-    // A prompted child that only launched and registered has `turn_started_at`
-    // stamped by launch/registration, `last_prompt_at` unset, and still stalls
-    // as never started.
     let mut never_started_events = parent_events.to_vec();
     never_started_events.extend(launch_and_register("never-started"));
     let (never_started, never_started_entry) =
@@ -379,9 +375,6 @@ fn reopened_child_whose_turn_had_started_is_not_reported_silent() {
     );
     assert!(never_started_entry.stalled);
 
-    // Once a prompt opened a turn, reopening after a mid-turn stop, mid-turn
-    // reap, or finished idle close leaves `last_prompt_at` set, so the child is
-    // never reported as silent however long it rests.
     for (child_id, finish_events) in [
         (
             "reopened-stopped",
@@ -664,13 +657,8 @@ fn silent_native_child_frees_parent_and_lifts_attention() {
     }
 }
 
-// ── Child activity folds onto the parent's displayed clock ───────────────────
-
 #[test]
 fn recently_finished_child_holds_off_the_stall() {
-    // The fold runs before the displayed-status projection, so the stall
-    // check reads the folded clock: a parent silent past the stall window
-    // whose child finished four minutes ago is alive, not wedged.
     let parent = agent("claude", "sess-root", AgentStatus::Running, 100).active_ago(660);
     let child = child_state("sess-root", "child-1", AgentStatus::Success, 240);
     let snapshot = room_with_agent_panes(vec![parent, child]);
@@ -720,8 +708,6 @@ fn finished_child_keeps_a_parent_silent_past_the_stall_window_running() {
 
 #[test]
 fn settle_marker_folded_under_a_finished_child_settles_on_the_parent_clock() {
-    // The child's clock folds the row past the parent's marker, so the row's
-    // own marker rungs miss and the parent's own clock decides.
     for (outcome, expected) in [
         (TurnSettleOutcome::Complete, AgentStatus::Success),
         (TurnSettleOutcome::Interrupted, AgentStatus::Idle),
@@ -736,8 +722,6 @@ fn settle_marker_folded_under_a_finished_child_settles_on_the_parent_clock() {
         assert_eq!(parent_row.status(), Some(expected), "{outcome:?}");
     }
 
-    // A permission under automatic review seeds the card `running`, so the
-    // child's clock can fold past a native-wait marker the parent left after it.
     let mut parent = agent("codex", "review", AgentStatus::Waiting, 0)
         .worktree("/repo/main")
         .active_ago(50)
@@ -817,10 +801,6 @@ fn child_activity_does_not_reclock_parent_attention_or_dead_turns() {
 
 #[test]
 fn waiting_on_children_keeps_the_parent_cache_clock_on_its_own_session() {
-    // A parent blocked on its children's reports makes no model call for the
-    // whole wait, so its prompt cache ages even while their clocks tick. The
-    // row clock stays folded for the stall check; the card's cache-age pin
-    // reads the parent's own clock through the accessor.
     let parent = agent("claude", "sess-root", AgentStatus::Running, 100).active_ago(720);
     let child = child_state("sess-root", "child-1", AgentStatus::Running, 10);
     let snapshot = room_with_agent_panes(vec![parent, child]);

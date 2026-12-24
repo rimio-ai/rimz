@@ -1,13 +1,9 @@
-//! Launch lanes as the sidebar groups them: each row's lane is decided by
-//! `harness::lanes::decide` over a real project with one managed worktree.
-
 use super::*;
 use crate::harness::lanes::tests::{Room, init_repo, request, room};
 use crate::harness::lanes::{CallerLane, LaneRequest, decide};
 use crate::ids::Lane;
 use std::path::Path;
 
-/// A row seated in `lane`, with a live pane in the lane's directory.
 fn seat(id: &str, lane: Lane, cwd: &Path) -> (AgentState, PaneRef) {
     let raw = format!("%{id}");
     let mut agent = agent_in(id, &cwd.display().to_string(), AgentStatus::Idle, 0).in_pane(&raw);
@@ -16,7 +12,6 @@ fn seat(id: &str, lane: Lane, cwd: &Path) -> (AgentState, PaneRef) {
     (agent, pane(&raw, "claude", &cwd.display().to_string()))
 }
 
-/// A seat whose registration reported a branch, as a hook in a Git checkout does.
 fn branched((agent, pane): (AgentState, PaneRef)) -> (AgentState, PaneRef) {
     (agent.branch("main"), pane)
 }
@@ -25,7 +20,6 @@ fn decided(request: &LaneRequest<'_>) -> Lane {
     decide(request).expect("admitted lane")
 }
 
-/// Each group's key beside the ids of its rows, sorted.
 fn groups(room: &Room, seats: Vec<(AgentState, PaneRef)>) -> BTreeSet<(String, Vec<String>)> {
     let (agents, panes): (Vec<_>, Vec<_>) = seats.into_iter().unzip();
     let snapshot = super::room(agents)
@@ -275,8 +269,6 @@ fn a_stamped_root_row_from_before_lanes_takes_no_lane_group_before_or_after_regi
                 seat("desk", plain.clone(), &room.root)
             ]
         ),
-        // The lane-less row's `root` stamp names no lane: it groups by its
-        // path, as a process pane there does.
         BTreeSet::from([group(key(&room.root), &["desk", "old"])])
     );
 

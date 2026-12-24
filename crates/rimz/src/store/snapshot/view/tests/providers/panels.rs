@@ -78,7 +78,6 @@ fn live_provider_outranks_heavier_history_and_cap_keeps_usage_leaders() {
     ]);
 
     let mut snapshot = room(vec![claude.clone()]);
-    // The cap only trims the stacked dashboard; pin `never` so it bites here.
     snapshot.theme.display.provider_tabs = crate::config::ProviderTabsMode::Never;
     snapshot.theme.display.max_provider_blocks = 3;
     let snapshot = snapshot.with_provider_aggregates(
@@ -189,10 +188,6 @@ fn full_usage_tie_falls_back_to_registry_order() {
 
 #[test]
 fn tabbed_dashboard_shows_every_provider_past_the_cap() {
-    // Three or more providers auto-tab, and a tabbed dashboard is bounded by its
-    // single active block — so every logged-in provider keeps its tab even under
-    // a cap that would trim the stacked layout to two. This is what keeps Pi on
-    // the dashboard once OpenCode joins as a fourth account.
     let agents = vec![
         agent("claude", "c1", AgentStatus::Idle, 10),
         agent("codex", "x1", AgentStatus::Idle, 20),
@@ -201,7 +196,6 @@ fn tabbed_dashboard_shows_every_provider_past_the_cap() {
         agent("opencode", "o1", AgentStatus::Idle, 50),
     ];
     let mut snapshot = room(agents);
-    // Default `auto` tabs at five providers; a tight cap must not trim them.
     snapshot.theme.display.max_provider_blocks = 2;
     let snapshot = snapshot.with_provider_aggregates(
         &Default::default(),
@@ -211,7 +205,6 @@ fn tabbed_dashboard_shows_every_provider_past_the_cap() {
         &shown(&["claude", "codex", "amp", "pi", "opencode"]),
     );
 
-    // Painted in the registry's display order, not alphabetically.
     assert_eq!(
         provider_kinds(&snapshot),
         vec!["claude", "codex", "amp", "pi", "opencode"]
@@ -883,7 +876,6 @@ fn panel_version_is_the_newest_reported_whichever_session_spoke_last() {
             },
         )])
     };
-    // Each session's version reaches the panel only through the record merge.
     let version = |sessions: Vec<AgentState>, probed: &BTreeMap<_, AgentAccount>| {
         let mut record = probed
             .get(&provider_key("claude"))

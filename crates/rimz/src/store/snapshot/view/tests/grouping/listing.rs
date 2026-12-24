@@ -1,6 +1,3 @@
-//! `rimz agents list` roster grouping: shared group ranks and snapshot attention
-//! order, uncapped and without renderer-only cohort or workflow-owner sections.
-
 use super::*;
 
 use crate::store::snapshot::group_live_agents_by_worktree;
@@ -110,10 +107,8 @@ fn groups_by_worktree_attention_first_external_last_uncapped() {
         agent("claude", "main-idle", AgentStatus::Idle, 10).worktree("/repo/main"),
         agent("claude", "main-wait", AgentStatus::Waiting, 20).worktree("/repo/main"),
         agent("claude", "feat-run", AgentStatus::Running, 30).worktree("/repo/feat"),
-        // No worktree at all → the `external` catch-all.
         agent("claude", "ext-idle", AgentStatus::Idle, 40),
     ];
-    // Pad the main pod past the sidebar's 6-row cap to prove the roster is uncapped.
     for i in 0..8 {
         agents.push(
             agent(
@@ -130,13 +125,11 @@ fn groups_by_worktree_attention_first_external_last_uncapped() {
 
     let groups = group_live_agents_by_worktree(&refs, &snapshot);
 
-    // The `external` catch-all tails every project pod.
     assert_eq!(
         groups.last().expect("a group").kind,
         SidebarWorktreeKind::External,
         "external sorts last"
     );
-    // A `waiting`-topped pod leads a `running`-topped one.
     assert_eq!(groups[0].label, "main", "attention pod leads: {groups:?}");
 
     let main = groups
@@ -153,8 +146,6 @@ fn groups_by_worktree_attention_first_external_last_uncapped() {
 
 #[test]
 fn one_path_two_branches_form_one_listing_pod() {
-    // Parity with the sidebar's row fold (see `grouping::branches`): two
-    // branches reported at one path are one checkout, so one pod.
     let feature = agent("claude", "sess-a", AgentStatus::Idle, 1_000)
         .worktree("/repo/shared")
         .branch("feature");
@@ -174,10 +165,6 @@ fn one_path_two_branches_form_one_listing_pod() {
 
 #[test]
 fn out_of_project_agent_tails_into_external_when_root_is_known() {
-    // With the room's project root known — which the `--all` audit view now
-    // copies from the live snapshot — a stale agent whose cwd sits outside the
-    // repo lands in the `external` catch-all instead of a per-path pod that
-    // would outrank project work on its `failed` attention status.
     let inside = agent("claude", "in", AgentStatus::Running, 10).worktree("/repo/main");
     let outside = agent("claude", "out", AgentStatus::Failed, 20).worktree("/tmp/scratch");
     let snapshot =

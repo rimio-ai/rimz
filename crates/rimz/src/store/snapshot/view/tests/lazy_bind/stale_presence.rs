@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn two_paneless_codex_in_one_worktree_bind_most_recent() {
-    // When two pane-less Codex sessions claim one worktree — a lingering
-    // closed session and a live one — the most-recently-active binds the
-    // single live pane; the stale session does not render.
     let snapshot = room(vec![
         paneless_codex("sess-old", "/repo/main", 1_000),
         paneless_codex("sess-new", "/repo/main", 2_000),
@@ -19,9 +16,6 @@ fn two_paneless_codex_in_one_worktree_bind_most_recent() {
 
 #[test]
 fn paneless_codex_and_new_stamped_codex_share_one_worktree_without_idle_row() {
-    // Daemon-routed Codex can first bind one session by cwd, then recover a
-    // newer session's focused pane at hook ingestion. The older paneless
-    // session must survive long enough to bind the other same-cwd pane.
     let newer = paneless_codex("sess-new", "/repo/main", 2_000).in_pane("%2");
     let snapshot = room(vec![paneless_codex("sess-old", "/repo/main", 1_000), newer])
         .with_live_panes(vec![

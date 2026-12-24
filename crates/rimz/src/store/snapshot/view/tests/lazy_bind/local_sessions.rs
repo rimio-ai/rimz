@@ -1522,7 +1522,6 @@ fn provider_session_adopts_provisional_launch_identity() {
     assert_eq!(adopted.budget.as_deref(), Some("$5.00"));
 }
 
-/// A recordless Codex session discovered under `login` and bound to its pane.
 fn discovered_codex_agent(login: Option<&str>) -> AgentState {
     let mut pane = pane("%1", "codex", "/repo/main");
     pane.pane_process_start = Some(ago(21));
@@ -1581,9 +1580,6 @@ fn prior_row_keeps_its_account_when_a_discovered_session_binds() {
     assert_eq!(bound_login(provisional, "session-real"), Some(work.clone()));
 }
 
-/// Folds a live Claude parent in `%1` and a Codex record still on its
-/// provisional ID in `%2`, after provider-local discovery binds `real-child`
-/// to `%2` and before the child's first SessionStart.
 fn provisional_codex_adopted_by_discovery(launched_child: bool) -> (SidebarSnapshot, PaneRef) {
     let mut parent = agent("claude", "real-parent", AgentStatus::Running, 1)
         .active_ago(1)
@@ -1825,8 +1821,6 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
         durable
     };
 
-    // Older (25s ago), equal (20s ago), and within the 1s flush lag (19s ago)
-    // keep the native OpenAsk and Waiting status while attaching transcript_path.
     for local_secs_ago in [25, 20, 19] {
         let mut local = observation("ds-session", 30, Some(local_secs_ago), None);
         local.kind = AgentKind::new_unchecked("deepseek");
@@ -1852,8 +1846,6 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
         );
     }
 
-    // Strictly past the 1s flush lag (e.g. plugin disabled mid-session and a later turn ran),
-    // the fresher local log overrides Waiting and clears the stale OpenAsk.
     let mut fresher = observation("ds-session", 30, Some(15), None);
     fresher.kind = AgentKind::new_unchecked("deepseek");
     fresher.transcript_path =
@@ -1871,7 +1863,6 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
         "stale native OpenAsk must clear"
     );
 
-    // A stale Running row (dropped turn_end) also falls back to the fresher local log fold.
     let mut running = agent("deepseek", "ds-run", AgentStatus::Running, 20)
         .active_ago(20)
         .worktree("/repo/main")
