@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io;
 
 use crate::agents::lifecycle::{
     LifecycleEvent, LifecycleSignal, LifecycleState, PriorTurnIds, step, turn_ids_after,
@@ -64,10 +63,7 @@ impl LaunchTail {
                 };
                 let end = event_log::visit_from_offset(archive, start, &mut visit)?;
                 let length = fs::metadata(archive)
-                    .map_err(|source| EventFollowErr::Io {
-                        path: archive.clone(),
-                        source,
-                    })?
+                    .map_err(event_log::EventLogErr::io(archive))?
                     .len();
                 if end != length {
                     warnings.push(format!(
@@ -92,7 +88,7 @@ impl LaunchTail {
         }
         // The archive precedes the generation publish. Do not alias an old
         // offset into the shorter active log during that window.
-        if file_len(&self.paths.events_log)? >= self.cursor.offset {
+        if event_log::log_len(&self.paths.events_log)? >= self.cursor.offset {
             self.cursor.offset =
                 event_log::visit_from_offset(&self.paths.events_log, self.cursor.offset, visit)?;
         }
@@ -128,12 +124,6 @@ pub enum EventFollowErr {
     Snapshot(#[from] crate::store::snapshot::SnapshotErr),
     #[error(transparent)]
     EventLog(#[from] crate::store::event_log::EventLogErr),
-    #[error("cannot access {path}: {source}")]
-    Io {
-        path: std::path::PathBuf,
-        #[source]
-        source: io::Error,
-    },
 }
 
 /// Cursor that projects durable `agent.lifecycle` frames into public envelopes.
@@ -218,7 +208,7 @@ impl EventFollower {
             };
         }
 
-        let active_len = file_len(&self.paths.events_log)?;
+        let active_len = event_log::log_len(&self.paths.events_log)?;
         if active_len < self.cursor.offset {
             // Rotation publishes the archive before it bumps the generation.
             // Wait for that durable generation marker rather than aliasing the
@@ -476,17 +466,6 @@ impl SignalEvent {
             payload: payload.payload,
             source: payload.source,
         })
-    }
-}
-
-fn file_len(path: &std::path::Path) -> Result<u64, EventFollowErr> {
-    match fs::metadata(path) {
-        Ok(metadata) => Ok(metadata.len()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(source) => Err(EventFollowErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
     }
 }
 

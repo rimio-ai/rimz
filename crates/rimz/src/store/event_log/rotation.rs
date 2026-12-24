@@ -27,13 +27,6 @@ pub struct PruneOutcome {
 }
 
 impl RotationOutcome {
-    pub fn current_bytes(&self) -> u64 {
-        match self {
-            Self::Skipped { current_bytes } => *current_bytes,
-            Self::Rotated { bytes_rotated, .. } => *bytes_rotated,
-        }
-    }
-
     pub fn is_rotated(&self) -> bool {
         matches!(self, Self::Rotated { .. })
     }
@@ -48,34 +41,19 @@ impl RotationOutcome {
 /// full lock dance.
 #[must_use = "durability barrier; check the result"]
 pub fn rotate(events_log: &Path, archive_dir: &Path, min_bytes: u64) -> Result<RotationOutcome> {
-    let current_bytes = match fs::metadata(events_log) {
-        Ok(meta) => meta.len(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
-        Err(source) => {
-            return Err(EventLogErr::Io {
-                path: events_log.to_path_buf(),
-                source,
-            });
-        }
-    };
+    let current_bytes = super::log_len(events_log)?;
     if current_bytes == 0 || current_bytes < min_bytes {
         return Ok(RotationOutcome::Skipped { current_bytes });
     }
 
-    fs::create_dir_all(archive_dir).map_err(|source| EventLogErr::Io {
-        path: archive_dir.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(archive_dir).map_err(EventLogErr::io(archive_dir))?;
 
     // Relaxed appends leave the newest frames riding the page cache; flush
     // them before the rename publishes this file as the immutable archive.
     atomic::sync_file_data(events_log)?;
     let name = format!("events.{}.jsonl", Uuid::now_v7().simple());
     let archive_path = archive_dir.join(&name);
-    fs::rename(events_log, &archive_path).map_err(|source| EventLogErr::Io {
-        path: events_log.to_path_buf(),
-        source,
-    })?;
+    fs::rename(events_log, &archive_path).map_err(EventLogErr::io(events_log))?;
     if let Some(parent) = events_log.parent() {
         sync_dir(parent)?;
     }
@@ -94,38 +72,13 @@ pub fn rotate(events_log: &Path, archive_dir: &Path, min_bytes: u64) -> Result<R
 /// lose data by dropping unrelated content into the archive directory.
 #[must_use = "maintenance report; surface it to the caller"]
 pub fn prune_archive(archive_dir: &Path, older_than: Duration) -> Result<PruneOutcome> {
-    let entries = match fs::read_dir(archive_dir) {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(PruneOutcome::default());
-        }
-        Err(source) => {
-            return Err(EventLogErr::Io {
-                path: archive_dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-
+    let paths = archive_paths(archive_dir)?;
     let now = SystemTime::now();
     let mut report = PruneOutcome::default();
-    for entry in entries {
-        let entry = entry.map_err(|source| EventLogErr::Io {
-            path: archive_dir.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        if !is_archive_name(&path) {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(&path).map_err(|source| EventLogErr::Io {
-            path: path.clone(),
-            source,
-        })?;
-        let modified = metadata.modified().map_err(|source| EventLogErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+    for path in paths {
+        let path = path?;
+        let metadata = fs::symlink_metadata(&path).map_err(EventLogErr::io(&path))?;
+        let modified = metadata.modified().map_err(EventLogErr::io(&path))?;
         let Ok(age) = now.duration_since(modified) else {
             continue;
         };
@@ -133,14 +86,29 @@ pub fn prune_archive(archive_dir: &Path, older_than: Duration) -> Result<PruneOu
             continue;
         }
         let bytes = metadata.len();
-        fs::remove_file(&path).map_err(|source| EventLogErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+        fs::remove_file(&path).map_err(EventLogErr::io(&path))?;
         report.files_removed += 1;
         report.bytes_removed = report.bytes_removed.saturating_add(bytes);
     }
     Ok(report)
+}
+
+fn archive_paths(archive_dir: &Path) -> Result<impl Iterator<Item = Result<PathBuf>> + '_> {
+    let entries = match fs::read_dir(archive_dir) {
+        Ok(entries) => Some(entries),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(EventLogErr::io(archive_dir)(source)),
+    };
+    Ok(entries
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                is_archive_name(&path).then_some(Ok(path))
+            }
+            Err(source) => Some(Err(EventLogErr::io(archive_dir)(source))),
+        }))
 }
 
 fn is_archive_name(path: &Path) -> bool {
@@ -151,27 +119,7 @@ fn is_archive_name(path: &Path) -> bool {
 
 /// Return up to `limit` newest archive logs in chronological order.
 pub fn newest_archives(archive_dir: &Path, limit: usize) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(archive_dir) {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(EventLogErr::Io {
-                path: archive_dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| EventLogErr::Io {
-            path: archive_dir.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        if is_archive_name(&path) {
-            paths.push(path);
-        }
-    }
+    let mut paths: Vec<PathBuf> = archive_paths(archive_dir)?.collect::<Result<_>>()?;
     paths.sort();
     if paths.len() > limit {
         paths.drain(..paths.len() - limit);

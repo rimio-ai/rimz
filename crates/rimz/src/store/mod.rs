@@ -442,16 +442,7 @@ impl Store {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let generation = snapshot::lifecycle_log_generation(self.paths());
-        let offset = match std::fs::metadata(&self.paths().events_log) {
-            Ok(meta) => meta.len(),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => 0,
-            Err(source) => {
-                return Err(StoreErr::Io {
-                    path: self.paths().events_log.clone(),
-                    source,
-                });
-            }
-        };
+        let offset = event_log::log_len(&self.paths().events_log)?;
         let key = (event_log::LogExtent { generation, offset }, pending.len());
         if memo.key != Some(key) {
             *memo = FrameRead {

@@ -53,6 +53,13 @@ pub enum EventLogErr {
 }
 
 impl EventLogErr {
+    pub(super) fn io(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
     /// A frame-level corruption a repair truncation heals — distinct from
     /// an environment failure (io, serialization) repair cannot help.
     pub fn is_corruption(&self) -> bool {
@@ -64,6 +71,14 @@ impl EventLogErr {
 }
 
 pub type Result<T> = std::result::Result<T, EventLogErr>;
+
+pub(super) fn log_len(path: &Path) -> Result<u64> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.len()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(EventLogErr::io(path)(source)),
+    }
+}
 
 /// The active-log extent a derived rollup reflects: the rotation generation
 /// and the byte offset after the last folded frame. This is the snapshot
@@ -108,11 +123,7 @@ pub(super) fn encode_batch(events: &[EventEnvelope]) -> Result<Vec<u8>> {
 
 #[must_use = "durability barrier; check the result"]
 pub(super) fn replace_all(path: &Path, events: &[EventEnvelope]) -> Result<()> {
-    let mut bytes = Vec::new();
-    for event in events {
-        let payload = serde_json::to_vec(event).map_err(atomic::AtomicErr::Json)?;
-        bytes.extend_from_slice(&frame::encode_frame(&payload));
-    }
+    let bytes = encode_batch(events)?;
     atomic::write_bytes_atomically(path, &bytes)?;
     Ok(())
 }
@@ -149,15 +160,7 @@ pub fn visit_from_offset(
     start: u64,
     mut visit: impl FnMut(EventEnvelope),
 ) -> Result<u64> {
-    visit_records_from_offset(path, start, |event, _| visit(event))
-}
-
-pub(super) fn visit_records_from_offset<T: DeserializeOwned>(
-    path: &Path,
-    start: u64,
-    visit: impl FnMut(T, u64),
-) -> Result<u64> {
-    visit_records_through_offset(path, start, u64::MAX, visit)
+    visit_records_through_offset(path, start, u64::MAX, |event, _| visit(event))
 }
 
 pub(super) fn visit_records_through_offset<T: DeserializeOwned>(
@@ -171,18 +174,10 @@ pub(super) fn visit_records_through_offset<T: DeserializeOwned>(
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(start),
-        Err(source) => {
-            return Err(EventLogErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+        Err(source) => return Err(EventLogErr::io(path)(source)),
     };
-    let io_error = |source| EventLogErr::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    file.seek(SeekFrom::Start(start)).map_err(io_error)?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(EventLogErr::io(path))?;
     let reader = BufReader::new(file.take(through.saturating_sub(start)));
     let mut scanned = 0;
     let scanned_through = scan_records(path, start, reader, &mut scanned, visit);
@@ -197,15 +192,13 @@ fn scan_records<T: DeserializeOwned>(
     scanned: &mut u64,
     mut visit: impl FnMut(T, u64),
 ) -> Result<u64> {
-    let io_error = |source| EventLogErr::Io {
-        path: path.to_path_buf(),
-        source,
-    };
     let mut bytes = Vec::new();
     let mut end = start;
     loop {
         bytes.clear();
-        let read = reader.read_until(b'\n', &mut bytes).map_err(io_error)?;
+        let read = reader
+            .read_until(b'\n', &mut bytes)
+            .map_err(EventLogErr::io(path))?;
         if read == 0 {
             return Ok(end);
         }
@@ -216,12 +209,15 @@ fn scan_records<T: DeserializeOwned>(
             return Ok(end);
         }
         bytes.pop();
-        match frame::decode_record(end, true, &bytes) {
+        match frame::decode_record(end, &bytes) {
             Ok(event) => {
                 end += read as u64;
                 visit(event, end);
             }
-            Err(err) if err.is_corruption() && reader.fill_buf().map_err(io_error)?.is_empty() => {
+            Err(err)
+                if err.is_corruption()
+                    && reader.fill_buf().map_err(EventLogErr::io(path))?.is_empty() =>
+            {
                 warn!(offset = end, error = %err, "skipping torn trailing event-log record");
                 return Ok(end);
             }
