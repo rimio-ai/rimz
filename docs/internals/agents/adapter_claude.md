@@ -106,7 +106,7 @@ A finished compaction writes an undocumented `subtype: "compact_boundary"` entry
 
 Transcripts log bare model ids, so `crates/rimz/src/agents/adapters/claude/mod.rs::extended_context_window` asserts a 1M window only for an id carrying `[1m]`. Otherwise `crates/rimz/src/agents/adapters/claude/mod.rs::ClaudeAdapter::context_window_for_model` supplies the price book's `max_input_tokens` for that exact model, and only to a session whose window is still unset. An unknown model leaves it unset, and the gauge uses the default window. Provider-reported `context_window_size` from statusline or [mod reports](#rimz-mod-reports) outranks both.
 
-`crates/rimz/src/agents/adapters/claude/statusline.rs::parse_messages` is the one conversation parser, driving history and supervised streaming. It drops `isMeta` user rows and `isApiErrorMessage` assistant rows, sanitizes user prompts, and passes `[Request interrupted by user` lines through as user messages. Unlike `usage_from_tail`, `crates/rimz/src/agents/adapters/claude/statusline.rs::conversation_entry` scopes root rows by `isSidechain` alone.
+`crates/rimz/src/agents/adapters/claude/statusline.rs::parse_messages` is the one conversation parser, driving history and supervised streaming. It drops `isMeta` user rows, `isApiErrorMessage` assistant rows, and user rows whose whole conversation text is `[Request interrupted by user]` or `[Request interrupted by user for tool use]`, and sanitizes remaining user prompts. Unlike `usage_from_tail`, `crates/rimz/src/agents/adapters/claude/statusline.rs::conversation_entry` scopes root rows by `isSidechain` alone.
 
 ### Session-cumulative usage
 
