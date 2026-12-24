@@ -1467,7 +1467,7 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
             "total_tokens": 19_359,
         }))
         .unwrap();
-        assert_eq!(card.call_split().map(|split| split.filled()), Some(1));
+        assert_eq!(card.call_split().map(|split| split.input_tokens()), Some(1));
     }
 }
 
@@ -1486,7 +1486,10 @@ fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
         card.context_fill().and_then(ContextFill::display_percent),
         Some(10)
     );
-    assert_eq!(card.call_split().map(|split| split.filled()), Some(100));
+    assert_eq!(
+        card.call_split().map(|split| split.input_tokens()),
+        Some(100)
+    );
 
     card.context
         .as_mut()
@@ -1499,18 +1502,13 @@ fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
 
 #[test]
 fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
-    let lifecycle = RowCallSplit {
-        cache_read: 80,
-        cache_write: 5,
-        fresh_input: 15,
-        output: 9,
-    };
+    let lifecycle = CallSplit::new(Some(15), Some(5), Some(80), Some(9)).unwrap();
     let mut card = AgentCard {
         usage: AgentUsageSummary::from_call_split(
-            Some(lifecycle.fresh_input),
-            Some(lifecycle.cache_write),
-            Some(lifecycle.cache_read),
-            Some(lifecycle.output),
+            Some(lifecycle.fresh_input()),
+            Some(lifecycle.cache_write()),
+            Some(lifecycle.cache_read()),
+            Some(lifecycle.output()),
         ),
         context: Some(context_with_tokens(AgentTokenUsage::from_call_split(
             Some(3),
@@ -1526,12 +1524,7 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
             .and_then(|context| context.tokens.as_mut())
             .unwrap()
     }
-    let rich_split = RowCallSplit {
-        cache_read: 40,
-        cache_write: 2,
-        fresh_input: 3,
-        output: 7,
-    };
+    let rich_split = CallSplit::new(Some(3), Some(2), Some(40), Some(7)).unwrap();
     assert_eq!(card.call_split(), Some(rich_split), "maps every field");
     *tokens(&mut card) = serde_json::from_value(serde_json::json!({
         "current_context_tokens": 45,

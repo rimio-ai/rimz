@@ -1244,7 +1244,10 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     assert_eq!(same_sum.call(), Some(split));
     let same_card = AgentCard::from_agent(&agent, t1);
     assert_eq!(same_card.context_reading(), Some(same_sum));
-    assert_eq!(same_card.call_split().map(|s| s.filled()), Some(10_000));
+    assert_eq!(
+        same_card.call_split().map(|s| s.input_tokens()),
+        Some(10_000)
+    );
 
     let mut mod_diff = AgentContext::new("claude", t2);
     mod_diff.tokens = Some(
@@ -1313,7 +1316,7 @@ fn claude_joined_mod_reading_keeps_card_split_and_retires_on_compaction() {
     let mut agent = AgentState::stub("claude", "s-join", AgentStatus::Idle);
     agent.attach_context(Some(sidecar.context.clone()));
     let card = AgentCard::from_agent(&agent, t1);
-    assert_eq!(card.call_split().map(|s| s.filled()), Some(10_000));
+    assert_eq!(card.call_split().map(|s| s.input_tokens()), Some(10_000));
     assert_eq!(
         card.context_reading().and_then(|reading| reading.call()),
         Some(split)
@@ -1460,9 +1463,12 @@ fn join_keeps_paired_antigravity_call_rejects_provider_figure_and_withholds_reti
     );
     let agy_card = AgentCard::from_agent(&agy, t);
     assert_eq!(
-        agy_card
-            .call_split()
-            .map(|s| (s.fresh_input, s.cache_write, s.cache_read, s.output)),
+        agy_card.call_split().map(|s| (
+            s.fresh_input(),
+            s.cache_write(),
+            s.cache_read(),
+            s.output()
+        )),
         Some((2_052, 0, 8_075, 14))
     );
 

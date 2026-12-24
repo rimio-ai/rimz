@@ -3271,13 +3271,13 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
         Some(14_383)
     );
     assert_eq!(
-        row.as_agent().unwrap().call_split(),
-        Some(crate::store::snapshot::RowCallSplit {
-            cache_read: 8_075,
-            cache_write: 0,
-            fresh_input: 2_052,
-            output: 14,
-        }),
+        row.as_agent().unwrap().call_split().map(|split| (
+            split.cache_read(),
+            split.cache_write(),
+            split.fresh_input(),
+            split.output(),
+        )),
+        Some((8_075, 0, 2_052, 14)),
         "co-arrived ProviderAndCall keeps its call split alongside reported occupancy"
     );
 

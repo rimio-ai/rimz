@@ -960,7 +960,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
 
     let row = row_from_agent(&agent, epoch());
     assert_eq!(row.context_fill(), None);
-    assert_eq!(row.call_split(), None);
+    assert_eq!(row.as_agent().unwrap().call_split(), None);
     assert_eq!(agent.context_fill().and_then(ContextFill::tokens), None);
     assert!(!crate::store::message::AutoCompact::Percent(40).triggered(&agent));
     assert!(!crate::store::message::AutoCompact::Tokens(50_000).triggered(&agent));
@@ -970,7 +970,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
     assert_eq!(row.context_fill(), None);
-    assert_eq!(row.call_split(), None);
+    assert_eq!(row.as_agent().unwrap().call_split(), None);
 
     let tokens = agent
         .context
@@ -989,13 +989,8 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
         Some(6_000)
     );
     assert_eq!(
-        row.call_split(),
-        Some(crate::store::snapshot::RowCallSplit {
-            cache_read: 0,
-            cache_write: 0,
-            fresh_input: 6_000,
-            output: 0,
-        }),
+        row.as_agent().unwrap().call_split(),
+        crate::agents::context::reading::CallSplit::new(Some(6_000), None, None, None),
         "the fresh sidecar's call is the composition"
     );
 }

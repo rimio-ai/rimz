@@ -2237,10 +2237,10 @@ fn project_checkpoint<'a>(
                 estimated_percent_bps,
             })
         }),
-        latest_fresh_input_tokens: call_split.map(|split| split.fresh_input),
-        latest_output_tokens: call_split.map(|split| split.output),
-        latest_cache_read_tokens: call_split.map(|split| split.cache_read),
-        latest_cache_write_tokens: call_split.map(|split| split.cache_write),
+        latest_fresh_input_tokens: call_split.map(|split| split.fresh_input()),
+        latest_output_tokens: call_split.map(|split| split.output()),
+        latest_cache_read_tokens: call_split.map(|split| split.cache_read()),
+        latest_cache_write_tokens: call_split.map(|split| split.cache_write()),
         session_usage: tokens
             .and_then(|tokens| tokens.session_usage.as_ref())
             .map(CheckpointSessionUsage::from),
