@@ -165,16 +165,8 @@ fn team_notes_checks_and_removal_hold_the_checkout_board_lock() {
 
     let home = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
-    let relative = notes::allocate(
-        &paths,
-        notes::Kind::Team {
-            team: "forge".into(),
-            worktree: None,
-        },
-        home.path(),
-        jiff::Timestamp::now(),
-    )
-    .unwrap();
+    let relative =
+        notes::allocate(&paths, "forge", None, home.path(), jiff::Timestamp::now()).unwrap();
     let run = paths.team_notes_dir.join(&relative);
     let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
     for path in [&run, &run.join("run.json")] {

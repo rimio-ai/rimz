@@ -16,16 +16,8 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
             .unwrap(),
     );
     let stamp = "2026-11-07T00:23:36Z".parse().unwrap();
-    let team_relative = crate::store::notes::allocate(
-        &state,
-        crate::store::notes::Kind::Team {
-            team: "forge".into(),
-            worktree: None,
-        },
-        project.path(),
-        stamp,
-    )
-    .unwrap();
+    let team_relative =
+        crate::store::notes::allocate(&state, "forge", None, project.path(), stamp).unwrap();
     let team_run = state
         .team_notes_dir
         .join(&team_relative)

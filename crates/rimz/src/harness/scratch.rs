@@ -53,24 +53,16 @@ pub(super) fn run_dir(state: &crate::StatePaths, checkout: &Path) -> Option<Path
     let run = link.canonicalize().ok()?;
     let archive = state.team_notes_dir.canonicalize().ok()?;
     let parent = run.parent()?;
-    let is_date = |path: &Path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.len() == 8 && jiff::civil::Date::strptime("%Y%m%d", name).is_ok()
-            })
-    };
     let in_archive = if parent == archive {
-        !is_date(&run)
+        !crate::store::notes::is_date_dir(&run)
     } else {
-        parent.parent() == Some(archive.as_path()) && is_date(parent)
+        parent.parent() == Some(archive.as_path()) && crate::store::notes::is_date_dir(parent)
     };
     (in_archive && run.is_dir()).then_some(run)
 }
 
 pub(super) fn run_team(run: &Path) -> Option<String> {
-    let crate::store::notes::Kind::Team { team, .. } = crate::store::notes::Kind::read(run).ok()?;
-    Some(team)
+    crate::store::notes::read_team(run).ok()
 }
 
 /// Reads an offset stamp by its own offset, and a legacy offset-less stamp in `zone`.

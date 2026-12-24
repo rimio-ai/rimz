@@ -143,7 +143,7 @@ pub fn is_open(run: &Path) -> bool {
 }
 
 pub(crate) fn migrate(paths: &crate::StatePaths) -> Result<(), RegisterErr> {
-    use crate::store::notes::{self, Kind, Manifest};
+    use crate::store::notes::{self, Manifest};
 
     let _lock = WorkspaceLock::acquire(&paths.workspace_lock)?;
     let folders = notes::enumerate(&paths.team_notes_dir).map_err(|source| RegisterErr::Io {
@@ -157,9 +157,6 @@ pub(crate) fn migrate(paths: &crate::StatePaths) -> Result<(), RegisterErr> {
         let Ok(manifest) = Manifest::read(&run) else {
             continue;
         };
-        if !matches!(manifest.kind, Kind::Team { .. }) {
-            continue;
-        }
         let old = run.canonicalize().map_err(|source| RegisterErr::Io {
             path: run.clone(),
             source,
@@ -191,7 +188,7 @@ fn latest_run(store: &Store, checkout: &Path, team: &str) -> Result<Option<PathB
     for path in folders.runs {
         if let Ok(manifest) = crate::store::notes::Manifest::read(&path)
             && manifest.checkout == checkout
-            && matches!(manifest.kind, crate::store::notes::Kind::Team { team: ref owner, .. } if owner == team)
+            && manifest.team == team
         {
             latest = latest.max(Some((manifest.created_at, path)));
         }
@@ -200,7 +197,7 @@ fn latest_run(store: &Store, checkout: &Path, team: &str) -> Result<Option<PathB
 }
 
 fn create_run(store: &Store, checkout: &Path, name: &str) -> Result<PathBuf, RegisterErr> {
-    use crate::store::notes::{self, Kind, Worktree};
+    use crate::store::notes::{self, Worktree};
 
     let worktree =
         crate::worktree::read_marker_from_checkout_metadata(checkout)?.map(|marker| Worktree {
@@ -212,10 +209,8 @@ fn create_run(store: &Store, checkout: &Path, name: &str) -> Result<PathBuf, Reg
         });
     let relative = notes::allocate(
         store.paths(),
-        Kind::Team {
-            team: name.to_owned(),
-            worktree,
-        },
+        name,
+        worktree.as_ref(),
         checkout,
         jiff::Timestamp::now(),
     )

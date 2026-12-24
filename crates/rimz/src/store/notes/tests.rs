@@ -41,13 +41,7 @@ fn allocation_dates_each_run_and_preserves_the_creation_sample() {
     let checkout = temp.path().join("lane @");
     let actual: Vec<_> = ["forge", "land / test", "land / test"]
         .into_iter()
-        .map(|team| {
-            let kind = Kind::Team {
-                team: team.into(),
-                worktree: None,
-            };
-            allocate(&paths, kind, &checkout, at).unwrap()
-        })
+        .map(|team| allocate(&paths, team, None, &checkout, at).unwrap())
         .collect();
     assert_eq!(
         actual,
@@ -106,7 +100,7 @@ fn version_one_manifest_without_a_kind_reads_as_a_team() {
     .unwrap();
     let result = Manifest::read(temp.path());
     assert!(
-        matches!(&result, Ok(Manifest { kind: Kind::Team { team, .. }, .. }) if team == "forge"),
+        matches!(&result, Ok(Manifest { team, .. }) if team == "forge"),
         "{result:?}"
     );
 }
@@ -122,16 +116,7 @@ fn allocate_writes_exact_run_json_bytes_with_and_without_worktree() {
     let at: Timestamp = "2026-11-07T00:23:36Z".parse().unwrap();
     let checkout = Path::new("/repo/lane");
 
-    let plain = allocate(
-        &paths,
-        Kind::Team {
-            team: "forge".into(),
-            worktree: None,
-        },
-        checkout,
-        at,
-    )
-    .unwrap();
+    let plain = allocate(&paths, "forge", None, checkout, at).unwrap();
     let plain_bytes =
         fs::read_to_string(paths.team_notes_dir.join(&plain).join("run.json")).unwrap();
     assert_eq!(
@@ -139,22 +124,14 @@ fn allocate_writes_exact_run_json_bytes_with_and_without_worktree() {
         "{\n  \"version\": 2,\n  \"created_at\": \"2026-11-07T00:23:36Z\",\n  \"checkout\": \"/repo/lane\",\n  \"kind\": \"team\",\n  \"team\": \"forge\"\n}\n"
     );
 
-    let with_worktree = allocate(
-        &paths,
-        Kind::Team {
-            team: "forge".into(),
-            worktree: Some(Worktree {
-                name: "feat".into(),
-                branch: "feat/x".into(),
-                base_branch: Some("main".into()),
-                from_pr: Some(42),
-                repo_root: PathBuf::from("/repo"),
-            }),
-        },
-        checkout,
-        at,
-    )
-    .unwrap();
+    let worktree = Worktree {
+        name: "feat".into(),
+        branch: "feat/x".into(),
+        base_branch: Some("main".into()),
+        from_pr: Some(42),
+        repo_root: PathBuf::from("/repo"),
+    };
+    let with_worktree = allocate(&paths, "forge", Some(&worktree), checkout, at).unwrap();
     let worktree_bytes =
         fs::read_to_string(paths.team_notes_dir.join(&with_worktree).join("run.json")).unwrap();
     assert_eq!(
@@ -173,8 +150,8 @@ fn manifest_of_another_kind_fails_both_reads() {
         fs::write(temp.path().join("run.json"), raw).unwrap();
         let manifest_err = Manifest::read(temp.path()).unwrap_err();
         assert_eq!(manifest_err.kind(), io::ErrorKind::InvalidData);
-        let kind_err = Kind::read(temp.path()).unwrap_err();
-        assert_eq!(kind_err.kind(), io::ErrorKind::InvalidData);
+        let team_err = read_team(temp.path()).unwrap_err();
+        assert_eq!(team_err.kind(), io::ErrorKind::InvalidData);
     }
 }
 
@@ -182,9 +159,6 @@ fn manifest_of_another_kind_fails_both_reads() {
 fn team_only_manifest_still_names_its_team() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("run.json"), br#"{"team":"forge"}"#).unwrap();
-    let result = Kind::read(temp.path());
-    assert!(
-        matches!(&result, Ok(Kind::Team { team, worktree: None }) if team == "forge"),
-        "{result:?}"
-    );
+    let result = read_team(temp.path());
+    assert!(matches!(&result, Ok(team) if team == "forge"), "{result:?}");
 }
