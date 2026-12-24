@@ -1,5 +1,3 @@
-//! Qwen `settings.json` hook and nested statusline integration.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

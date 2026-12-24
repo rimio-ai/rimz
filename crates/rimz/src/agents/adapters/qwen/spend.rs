@@ -1,5 +1,3 @@
-//! Read-only Qwen Code JSONL token-spend parser.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,9 +9,6 @@ use crate::agents::spending::{
 
 use super::payloads::{TranscriptRecord, fold_transcript};
 
-/// The Qwen runtime output directory for one login env, or `None` when neither
-/// the env's runtime dir, a system or system-defaults `runtimeOutputDir`, nor
-/// a home names one.
 pub(super) fn runtime_base(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     let env_path = |key: &str| {
         env.get(key)
@@ -43,8 +38,6 @@ pub(super) fn runtime_base(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .or_else(|| super::QwenAdapter.config_home(env))
 }
 
-/// Qwen rewinds can invalidate any earlier root assistant, so a readable file
-/// is cold-folded and atomically replaces that file's cached entry set.
 pub(super) fn parse_qwen_spend(
     path: &Path,
     _resume: Option<&SpendCursor>,

@@ -1,5 +1,3 @@
-//! Typed, drift-tolerant Qwen Code hook payloads.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -34,9 +32,7 @@ pub(super) struct QwenSessionStart {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct QwenUserPromptSubmit {
-    /// Model-bound text, after slash-command and `@` file expansion.
     pub(super) prompt: Option<String>,
-    /// Composer text as typed; absent for vim-mode, history-restored, and ToolResult/Hook sends.
     pub(super) submitted_prompt: Option<String>,
 }
 
@@ -91,9 +87,6 @@ pub(super) struct QwenCompact {
     pub(super) trigger: CompactTrigger,
 }
 
-/// One Qwen session-JSONL record, in the Google `Content` shape Qwen persists.
-/// Only the fields RimZ reads to reconstruct the main-thread conversation are
-/// typed; every other key is tolerated and ignored.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct TranscriptRecord {
@@ -178,9 +171,6 @@ impl TranscriptUsage {
     }
 }
 
-/// Normalize Qwen's overlapping completion/thought counters into one generated
-/// output total. Prompt accounting is required because the preferred total is
-/// the provider's prompt-plus-output figure.
 pub(super) fn normalized_generated_output(
     prompt: Option<u64>,
     completion: Option<u64>,
@@ -263,8 +253,6 @@ impl FoldedTranscript {
     }
 }
 
-/// Parse complete JSONL and select the latest root record's UUID ancestry.
-/// Legacy transcripts without a usable root UUID retain physical ordering.
 pub(super) fn fold_transcript(text: &str) -> FoldedTranscript {
     let physical = parse_transcript_records(text).collect::<Vec<_>>();
     let mut by_uuid = HashMap::new();
@@ -360,9 +348,6 @@ pub(super) struct TranscriptContent {
 }
 
 impl TranscriptContent {
-    /// Join the record's visible text, newest model thinking excluded. Thought
-    /// parts (`thought: true`) and `functionCall`/`functionResponse` parts carry
-    /// no user-visible prose, so only non-thought `text` parts contribute.
     pub(super) fn visible_text(&self) -> String {
         self.parts
             .iter()

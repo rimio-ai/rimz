@@ -1,16 +1,6 @@
-//! Qwen hook-emitter process ownership.
-//!
-//! Qwen Code 0.23 runs `StopFailure`, `MessageDisplay`, and `SessionDelete`
-//! command hooks under a detached `node --input-type=commonjs --eval`
-//! supervisor so they survive Qwen's exit. The hook shell's `$PPID` is that
-//! short-lived supervisor, which must never become the session's runtime owner.
-
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-/// Resolve the process that owns a hook emitted with `RIMZ_AGENT_PID=$PPID`.
-/// A surviving-hook supervisor resolves to its live Qwen parent, or abstains
-/// once Qwen has exited and the supervisor was reparented.
 pub(super) fn hook_owner_pid(pid: u32) -> Option<u32> {
     hook_owner_pid_with(pid, &crate::proc::argv, &|pid| {
         crate::proc::comm_and_ppid(pid).map(|(_, ppid)| ppid)

@@ -1,5 +1,3 @@
-//! Qwen Code hook, context, account, and spend adapter.
-
 mod alibaba_usage;
 mod install;
 mod payloads;
@@ -140,9 +138,6 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
         },
     },
     default_context_window: None,
-    // Qwen routes across multiple provider protocols, each with its own model
-    // catalog. Preserve the model selected in Qwen settings unless a RimZ
-    // profile explicitly supplies `--model`.
     default_model: None,
     process_names: &["qwen", "node"],
     extra_bin_dirs: &[],
@@ -868,13 +863,6 @@ fn has_pending_work(tasks: &[BackgroundTask], crons: &[payloads::QwenCron]) -> b
         })
 }
 
-/// Normalize Qwen's session JSONL into main-thread conversation messages,
-/// newest last. Qwen persists the Google `Content` shape, so a `user`/`assistant`
-/// record's visible text comes from its non-thought `text` parts; tool
-/// call/result records, system records, and sidechain/subagent records
-/// (`isSidechain` or an `agentId`) stay out of the root stream. This drives
-/// complete `rimz agents history` replay. Incremental reply extraction uses
-/// the physical parser below because an appended page may omit its ancestors.
 fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
     payloads::fold_transcript(lines)
         .active_root()
@@ -940,8 +928,6 @@ fn usage_from_transcript(path: &str) -> TranscriptUsage {
                 .as_ref()
                 .expect("latest active assistant is filtered to records with usage metadata");
             let prompt_tokens = usage.prompt_token_count;
-            // A tool result after the summarized call means the turn's final call
-            // has not reached disk yet, so prompt identity cannot vouch for it.
             let awaits_final_call = folded
                 .active_root()
                 .rev()
@@ -986,8 +972,6 @@ fn usage_from_transcript(path: &str) -> TranscriptUsage {
     }
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for QwenAdapter {}
 impl crate::agents::capabilities::SessionCapability for QwenAdapter {}
 

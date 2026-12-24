@@ -1,5 +1,3 @@
-//! Qwen settings layers and launch-time hook availability.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
