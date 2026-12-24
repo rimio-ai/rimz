@@ -188,41 +188,43 @@ function activate(ctx: Context, rimz: string): Cleanup {
   async function enrich(sessionID: string, state: Session): Promise<void> {
     const revision = state.usageRevision;
     await ctx.data.session.message.sync(sessionID);
+    const revertBoundary = typeof state.info.revert?.messageID === "string" && state.info.revert.messageID
+      ? state.info.revert.messageID : undefined;
     const isCompletedCompaction = (item: any) =>
       item.type === "compaction" && item.status !== "failed" && item.status !== "running";
     let message: any;
     let sawCompaction = false;
-    for (const item of [...ctx.data.session.message.list(sessionID)].reverse()) {
-      if (isCompletedCompaction(item)) {
-        sawCompaction = true;
-        break;
+    const scanNewestFirst = (items: any[], pastBoundary: boolean): boolean => {
+      for (const item of items) {
+        if (!pastBoundary) {
+          if (item.id === revertBoundary) pastBoundary = true;
+          continue;
+        }
+        if (isCompletedCompaction(item)) {
+          sawCompaction = true;
+          break;
+        }
+        if (item.type === "assistant" && tokenTotal(item.tokens) > 0) {
+          message = item;
+          break;
+        }
       }
-      if (item.type === "assistant" && tokenTotal(item.tokens) > 0) {
-        message = item;
-        break;
-      }
-    }
+      return pastBoundary;
+    };
+    scanNewestFirst([...ctx.data.session.message.list(sessionID)].reverse(), !revertBoundary);
     if (!message && !sawCompaction) {
       let cursor: string | undefined;
+      let pastBoundary = !revertBoundary;
       do {
         if (disposed || sessions.get(sessionID) !== state) return;
         const page = await ctx.client.message.list({ sessionID, limit: 200, ...(cursor ? { cursor } : { order: "desc" as const }) });
-        for (const item of page.data) {
-          if (isCompletedCompaction(item)) {
-            sawCompaction = true;
-            break;
-          }
-          if (item.type === "assistant" && tokenTotal(item.tokens) > 0) {
-            message = item;
-            break;
-          }
-        }
+        pastBoundary = scanNewestFirst(page.data, pastBoundary);
         if (message || sawCompaction || disposed || !page.data.length || !page.cursor.next || cursor === page.cursor.next) break;
         cursor = page.cursor.next;
       } while (sessions.get(sessionID) === state);
     }
     if (disposed || sessions.get(sessionID) !== state || state.usageRevision !== revision) return;
-    if (sawCompaction) {
+    if (sawCompaction || (revertBoundary && !message)) {
       clearGaugeUsage(state);
       if (state.info.model) await rememberModel(state, state.info.model);
     } else if (message?.type === "assistant") {
