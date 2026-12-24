@@ -23,6 +23,7 @@ use crate::ids::{AgentKind, AgentSessionId};
 const MAX_DISCOVERED_SESSIONS: usize = 512;
 const MAX_SESSION_HEAD_LINES: usize = 32;
 const MAX_SESSION_HEAD_BYTES: u64 = 64 * 1024;
+const MAX_PROJECT_NAME_LEN: usize = 200;
 
 pub(super) fn locate(
     session_id: &AgentSessionId,
@@ -108,6 +109,7 @@ thread_local! {
 struct ClaudePaneDiscovery {
     catalog: IncrementalCatalog<Vec<(PathBuf, Timestamp)>, CatalogEntry>,
     candidates: StableValueCache<CatalogEntry, PaneCandidate>,
+    hashed_projects: HashMap<PathBuf, IncrementalCatalog<(), String>>,
 }
 
 #[derive(Clone)]
@@ -166,6 +168,7 @@ impl ClaudePaneDiscovery {
         now: Instant,
     ) -> Vec<LocalSessionObservation> {
         let mut checked = HashMap::new();
+        let mut demand_dirs: HashMap<&Path, Vec<(PathBuf, PathBuf)>> = HashMap::new();
         let mut observations = Vec::new();
         for demand in demand {
             for session in demand
@@ -176,9 +179,20 @@ impl ClaudePaneDiscovery {
                 if Uuid::parse_str(session.id.as_str()).is_err() {
                     continue;
                 }
-                for (config_dir, project) in project_directories(key, &demand.workspace) {
+                let dirs = demand_dirs
+                    .entry(demand.workspace.as_path())
+                    .or_insert_with(|| {
+                        cached_project_directories(
+                            &mut self.hashed_projects,
+                            key,
+                            &demand.workspace,
+                            now,
+                            None,
+                        )
+                    });
+                for (config_dir, project) in dirs {
                     let entry = CatalogEntry {
-                        config_dir,
+                        config_dir: config_dir.clone(),
                         workspace: demand.workspace.clone(),
                         path: project.join(format!("{}.jsonl", session.id)),
                     };
@@ -207,7 +221,13 @@ impl ClaudePaneDiscovery {
                 let mut seen = HashSet::new();
                 let mut listed = HashSet::new();
                 for (workspace, _) in &windows {
-                    for (config_dir, project) in project_directories(key, workspace) {
+                    for (config_dir, project) in cached_project_directories(
+                        &mut self.hashed_projects,
+                        key,
+                        workspace,
+                        now,
+                        Some(topology),
+                    ) {
                         if !seen.insert((workspace.clone(), project.clone())) {
                             continue;
                         }
@@ -349,15 +369,44 @@ impl ClaudePaneDiscovery {
     }
 }
 
-fn project_directories(key: &PaneDiscoveryKey, workspace: &Path) -> Vec<(PathBuf, PathBuf)> {
-    key.config_dirs
-        .iter()
-        .flat_map(|root| {
-            project_directory_names_from(workspace, key.project_dir_name.as_deref())
-                .into_iter()
-                .map(|name| (root.clone(), root.join("projects").join(name)))
-        })
-        .collect()
+fn cached_project_directories(
+    hashed_projects: &mut HashMap<PathBuf, IncrementalCatalog<(), String>>,
+    key: &PaneDiscoveryKey,
+    workspace: &Path,
+    now: Instant,
+    mut topology: Option<&mut StampedPaths>,
+) -> Vec<(PathBuf, PathBuf)> {
+    let base_names = project_directory_names_from(workspace, key.project_dir_name.as_deref());
+    let flattened = project_directory_name(workspace);
+    let mut dirs = Vec::new();
+    for root in &key.config_dirs {
+        let projects_dir = root.join("projects");
+        let mut names = base_names.clone();
+        if flattened.len() > MAX_PROJECT_NAME_LEN {
+            if let Some(topology) = topology.as_deref_mut() {
+                stamp_projects_dir(&projects_dir, topology);
+            }
+            let catalog = hashed_projects.entry(root.clone()).or_default();
+            catalog.refresh((), now, |projects_topology| {
+                let Some(resolved) = stamp_projects_dir(&projects_dir, projects_topology) else {
+                    return Vec::new();
+                };
+                list_hashed_project_names(&resolved)
+            });
+            let prefix = &flattened[..MAX_PROJECT_NAME_LEN];
+            for name in catalog.entries() {
+                if hashed_bucket_matches(name, prefix)
+                    && !names.iter().any(|existing| existing == name)
+                {
+                    names.push(name.clone());
+                }
+            }
+        }
+        for name in names {
+            dirs.push((root.clone(), projects_dir.join(name)));
+        }
+    }
+    dirs
 }
 
 pub(super) fn discover(
@@ -381,9 +430,12 @@ impl ClaudeDiscoverySnapshot {
             let mut catalog = Vec::new();
             for config_dir in &key.config_dirs {
                 for workspace in &key.workspaces {
-                    for project in
-                        project_directory_names_from(workspace, key.project_dir_name.as_deref())
-                    {
+                    for project in project_directory_names_in(
+                        config_dir,
+                        workspace,
+                        key.project_dir_name.as_deref(),
+                        Some(topology),
+                    ) {
                         let project_dir = config_dir.join("projects").join(project);
                         collect_catalog(
                             config_dir,
@@ -556,7 +608,7 @@ fn conversation_present_under_with(
     let workspace = crate::utils::path::normalize_path_lexical(cwd);
     let file = format!("{}.jsonl", session_id.as_str());
     config_dirs.iter().any(|config_dir| {
-        project_directory_names_from(&workspace, project_dir_name)
+        project_directory_names_in(config_dir, &workspace, project_dir_name, None)
             .into_iter()
             .any(|project| {
                 !crate::utils::path::missing_or_empty(
@@ -649,9 +701,90 @@ fn project_directory_name(workspace: &Path) -> String {
         .collect()
 }
 
-pub(super) fn project_directory_names(workspace: &Path) -> Vec<String> {
+pub(super) fn project_directory_names_under(config_dir: &Path, workspace: &Path) -> Vec<String> {
     let project_dir_name = project_directory_name_override();
-    project_directory_names_from(workspace, project_dir_name.as_deref())
+    project_directory_names_in(config_dir, workspace, project_dir_name.as_deref(), None)
+}
+
+fn list_hashed_project_names(projects_dir: &Path) -> Vec<String> {
+    let Ok(entries) = read_dir(projects_dir) else {
+        return Vec::new();
+    };
+    let mut hashed = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            (name.len() > MAX_PROJECT_NAME_LEN + 1
+                && entry_file_type(&entry).is_ok_and(|kind| kind.is_dir()))
+            .then_some(name)
+        })
+        .collect::<Vec<_>>();
+    hashed.sort();
+    hashed
+}
+
+fn hashed_bucket_matches(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('-') && rest.len() > 1)
+}
+
+fn stamp_projects_dir(projects_dir: &Path, topology: &mut StampedPaths) -> Option<PathBuf> {
+    topology.record_exact(projects_dir.to_path_buf());
+    let stamp = topology
+        .iter()
+        .find_map(|(path, stamp)| (path == projects_dir).then_some(stamp))?;
+    if stamp.is_dir() {
+        return Some(projects_dir.to_path_buf());
+    }
+    if stamp.is_file() {
+        return None;
+    }
+    if let Ok(resolved) = fs::canonicalize(projects_dir) {
+        topology.record_exact(resolved.clone());
+        return topology
+            .iter()
+            .any(|(path, stamp)| path == resolved && stamp.is_dir())
+            .then_some(resolved);
+    }
+    if let Ok(target) = fs::read_link(projects_dir) {
+        let unresolved = if target.is_absolute() {
+            target
+        } else {
+            projects_dir
+                .parent()
+                .map_or(target.clone(), |parent| parent.join(&target))
+        };
+        topology.record_exact(unresolved);
+    }
+    None
+}
+
+fn project_directory_names_in(
+    config_dir: &Path,
+    workspace: &Path,
+    override_name: Option<&str>,
+    topology: Option<&mut StampedPaths>,
+) -> Vec<String> {
+    let mut names = project_directory_names_from(workspace, override_name);
+    let flattened = project_directory_name(workspace);
+    if flattened.len() <= MAX_PROJECT_NAME_LEN {
+        return names;
+    }
+    let projects_dir = config_dir.join("projects");
+    let target = match topology {
+        Some(topology) => match stamp_projects_dir(&projects_dir, topology) {
+            Some(resolved) => resolved,
+            None => return names,
+        },
+        None => projects_dir,
+    };
+    let prefix = &flattened[..MAX_PROJECT_NAME_LEN];
+    for name in list_hashed_project_names(&target) {
+        if hashed_bucket_matches(&name, prefix) && !names.iter().any(|existing| existing == &name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn project_directory_name_override() -> Option<String> {

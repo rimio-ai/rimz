@@ -5,7 +5,7 @@ use serde::Deserialize;
 use crate::agents::runtime_control::RuntimeControlLiveness;
 use crate::proc::ProcessLiveness;
 
-use super::local_sessions::project_directory_names;
+use super::local_sessions::project_directory_names_under;
 use super::spend::claude_config_dirs_from;
 
 const POINTER_FILE: &str = "bridge-pointer.json";
@@ -46,21 +46,21 @@ fn probe_with(
     mut liveness: impl FnMut(u32, Option<&str>) -> ProcessLiveness,
     host_maintenance_allowed: bool,
 ) -> RuntimeControlLiveness {
-    for path in pointer_paths_under(
-        &claude_config_dirs_from(login_env),
-        &project_directory_names(project_root),
-    ) {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(pointer) = serde_json::from_str::<BridgePointer>(&text) else {
-            tracing::debug!(
-                path = %path.display(),
-                "Claude bridge pointer did not parse; treating the host as down",
-            );
-            return RuntimeControlLiveness::Down;
-        };
-        return liveness_from(&pointer, &mut liveness, host_maintenance_allowed);
+    for config in claude_config_dirs_from(login_env) {
+        let projects = project_directory_names_under(&config, project_root);
+        for path in pointer_paths_under(std::slice::from_ref(&config), &projects) {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(pointer) = serde_json::from_str::<BridgePointer>(&text) else {
+                tracing::debug!(
+                    path = %path.display(),
+                    "Claude bridge pointer did not parse; treating the host as down",
+                );
+                return RuntimeControlLiveness::Down;
+            };
+            return liveness_from(&pointer, &mut liveness, host_maintenance_allowed);
+        }
     }
     RuntimeControlLiveness::Unknown
 }
@@ -285,6 +285,40 @@ mod tests {
         assert_eq!(
             probe_with(workspace, &env, liveness, true),
             RuntimeControlLiveness::Down
+        );
+    }
+
+    #[test]
+    fn probe_finds_pointer_in_hashed_project_bucket_for_long_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = PathBuf::from(format!("/w/{}", "a".repeat(205)));
+        let prefix = format!("-w-{}", "a".repeat(197));
+        assert_eq!(prefix.len(), 200);
+        let bucket = temp
+            .path()
+            .join("projects")
+            .join(format!("{prefix}-abc12345"));
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(
+            bucket.join(POINTER_FILE),
+            r#"{"pid":42,"procStart":"live"}"#,
+        )
+        .unwrap();
+
+        let env = std::collections::BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+        )]);
+        let liveness = |pid, start: Option<&str>| {
+            if pid == 42 && start == Some("live") {
+                ProcessLiveness::Live
+            } else {
+                ProcessLiveness::Dead
+            }
+        };
+        assert_eq!(
+            probe_with(&workspace, &env, liveness, true),
+            RuntimeControlLiveness::Up
         );
     }
 }

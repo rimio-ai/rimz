@@ -591,3 +591,144 @@ fn project_directory_name_replaces_non_ascii_per_character() {
     assert_eq!(project_directory_name(Path::new("/tmp/café")), "-tmp-caf-");
     assert_eq!(project_directory_name(Path::new("/tmp/日本語")), "-tmp----");
 }
+
+#[test]
+fn long_workspace_paths_over_200_chars_match_hashed_project_buckets() {
+    let temp = tempfile::tempdir().unwrap();
+    let long_workspace = PathBuf::from(format!("/w/{}", "a".repeat(205)));
+    let flattened = project_directory_name(&long_workspace);
+    assert!(flattened.len() > 200);
+    let prefix = &flattened[..200];
+
+    let exact_200_workspace = PathBuf::from(format!("/w/{}", "a".repeat(197)));
+    assert_eq!(project_directory_name(&exact_200_workspace), prefix);
+
+    let matching_bucket = temp
+        .path()
+        .join("projects")
+        .join(format!("{prefix}-abc12345"));
+    let other_bucket = temp
+        .path()
+        .join("projects")
+        .join(format!("{prefix}-def67890"));
+    let exact_200_bucket = temp.path().join("projects").join(prefix);
+
+    let session_id = "11111111-1111-4111-8111-111111111111";
+    let other_id = "22222222-2222-4222-8222-222222222222";
+    let exact_200_id = "33333333-3333-4333-8333-333333333333";
+
+    write_session(
+        &matching_bucket,
+        session_id,
+        &[&format!(
+            r#"{{"timestamp":"2025-01-01T00:00:00Z","cwd":"{}"}}"#,
+            long_workspace.display()
+        )],
+    );
+    write_session(
+        &other_bucket,
+        other_id,
+        &[r#"{"timestamp":"2025-01-01T00:00:00Z","cwd":"/w/other"}"#],
+    );
+    write_session(
+        &exact_200_bucket,
+        exact_200_id,
+        &[&format!(
+            r#"{{"timestamp":"2025-01-01T00:00:00Z","cwd":"{}"}}"#,
+            exact_200_workspace.display()
+        )],
+    );
+
+    let observations = discover_under(temp.path(), &long_workspace);
+    assert_eq!(
+        observations
+            .iter()
+            .map(|o| o.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [session_id]
+    );
+    assert!(conversation_present_under(
+        &[temp.path().to_path_buf()],
+        &AgentSessionId::from(session_id),
+        &long_workspace,
+    ));
+    assert!(!conversation_present_under(
+        &[temp.path().to_path_buf()],
+        &AgentSessionId::from(session_id),
+        &exact_200_workspace,
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn long_workspace_symlinked_projects_sees_new_hashed_bucket_immediately() {
+    let temp = tempfile::tempdir().unwrap();
+    let long_workspace = PathBuf::from(format!("/w/{}", "a".repeat(205)));
+    let flattened = project_directory_name(&long_workspace);
+    assert!(flattened.len() > MAX_PROJECT_NAME_LEN);
+    let prefix = &flattened[..MAX_PROJECT_NAME_LEN];
+
+    let shared_projects = temp.path().join("shared/projects");
+    let named_home = temp.path().join("named");
+    fs::create_dir_all(&shared_projects).unwrap();
+    fs::create_dir_all(&named_home).unwrap();
+    std::os::unix::fs::symlink(&shared_projects, named_home.join("projects")).unwrap();
+
+    let first_id = "11111111-1111-4111-8111-111111111111";
+    let second_id = "22222222-2222-4222-8222-222222222222";
+    let record = serde_json::json!({
+        "cwd": long_workspace,
+        "timestamp": "2025-01-02T00:00:00Z",
+    })
+    .to_string();
+    write_session(
+        &shared_projects.join(format!("{prefix}-abc12345")),
+        first_id,
+        &[&record],
+    );
+    fs::File::open(&shared_projects)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+
+    let key = DiscoveryKey {
+        config_dirs: vec![named_home],
+        workspaces: vec![long_workspace],
+        project_dir_name: None,
+    };
+    let now = Instant::now();
+    let mut snapshot = ClaudeDiscoverySnapshot::default();
+
+    let found = snapshot.refresh(key.clone(), now);
+    assert_eq!(
+        found
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [first_id]
+    );
+    assert_eq!(snapshot.work.full_scans, 1);
+
+    let warm = snapshot.refresh(key.clone(), now);
+    assert_eq!(
+        warm.iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [first_id]
+    );
+    assert_eq!(snapshot.work.full_scans, 1);
+
+    write_session(
+        &shared_projects.join(format!("{prefix}-def67890")),
+        second_id,
+        &[&record],
+    );
+    let updated = snapshot.refresh(key, now);
+    let mut updated_ids = updated
+        .iter()
+        .map(|row| row.session_id.as_str())
+        .collect::<Vec<_>>();
+    updated_ids.sort();
+    assert_eq!(updated_ids, [first_id, second_id]);
+    assert_eq!(snapshot.work.full_scans, 2);
+}

@@ -759,3 +759,283 @@ fn pane_cold_shared_memo_reads_each_file_once() {
         (10, 1, 4)
     );
 }
+
+#[test]
+fn pane_long_workspace_caches_hashed_buckets_until_projects_dir_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let long_workspace = PathBuf::from(format!("/w/{}", "a".repeat(205)));
+    let flattened = project_directory_name(&long_workspace);
+    assert!(flattened.len() > MAX_PROJECT_NAME_LEN);
+    let prefix = &flattened[..MAX_PROJECT_NAME_LEN];
+
+    let projects = temp.path().join("projects");
+    let first_bucket = projects.join(format!("{prefix}-abc12345"));
+    let record = serde_json::json!({
+        "cwd": long_workspace,
+        "timestamp": "2025-01-02T00:00:00Z",
+    })
+    .to_string();
+    write_session(&first_bucket, OWNER, &[&record]);
+    for index in 0..20 {
+        fs::create_dir_all(projects.join(format!("-short-{index}"))).unwrap();
+    }
+    #[cfg(unix)]
+    fs::File::open(&projects)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+
+    let long_demand = |own: &[&str], named: &[&str], open: bool| {
+        let mut req = demand(own, named, None);
+        req.workspace = long_workspace.clone();
+        if open {
+            req.panes.push(PaneSessionNeed {
+                own: vec![],
+                named: vec![],
+                fresh_since: Some("2025-01-01T00:00:00Z".parse().unwrap()),
+            });
+        }
+        req
+    };
+    let settled = long_demand(&[OWNER], &[NEXT], false);
+    let open = long_demand(&[OWNER], &[NEXT], true);
+    let key = pane_key(&[temp.path().to_path_buf()]);
+    let now = Instant::now();
+    let mut cache = ClaudePaneDiscovery::default();
+
+    let before_cold = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let after_cold = testkit::read_counts();
+    assert_eq!(
+        after_cold.1 - before_cold.1,
+        1,
+        "cold pass lists projects/ once across multiple sessions"
+    );
+
+    let before_warm = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let after_warm = testkit::read_counts();
+    assert_eq!(
+        (after_warm.1 - before_warm.1, after_warm.2 - before_warm.2),
+        (0, 0),
+        "warm settled pass performs no directory listings or transcript reads"
+    );
+
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER]
+    );
+    let before_warm_open = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER]
+    );
+    let after_warm_open = testkit::read_counts();
+    assert_eq!(
+        (
+            after_warm_open.1 - before_warm_open.1,
+            after_warm_open.2 - before_warm_open.2,
+        ),
+        (0, 0),
+        "warm open-window pass performs no directory listings or transcript reads"
+    );
+
+    let second_bucket = projects.join(format!("{prefix}-def67890"));
+    write_session(&second_bucket, NEXT, &[&record]);
+    let before_new = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER, NEXT]
+    );
+    let after_new = testkit::read_counts();
+    assert_eq!(
+        after_new.1 - before_new.1,
+        1,
+        "new bucket invalidates projects/ stamp and lists once"
+    );
+
+    let before_settled_again = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER, NEXT]
+    );
+    let after_settled_again = testkit::read_counts();
+    assert_eq!(
+        (
+            after_settled_again.1 - before_settled_again.1,
+            after_settled_again.2 - before_settled_again.2,
+        ),
+        (0, 0)
+    );
+
+    let before_backstop = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, &[settled], now + Duration::from_secs(30))),
+        [OWNER, NEXT]
+    );
+    let after_backstop = testkit::read_counts();
+    assert_eq!(after_backstop.1 - before_backstop.1, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn pane_long_workspace_caches_hashed_buckets_through_symlinked_projects_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let long_workspace = PathBuf::from(format!("/w/{}", "a".repeat(205)));
+    let flattened = project_directory_name(&long_workspace);
+    assert!(flattened.len() > MAX_PROJECT_NAME_LEN);
+    let prefix = &flattened[..MAX_PROJECT_NAME_LEN];
+
+    let shared_projects = temp.path().join("shared/projects");
+    let named_home = temp.path().join("named");
+    fs::create_dir_all(&shared_projects).unwrap();
+    fs::create_dir_all(&named_home).unwrap();
+    std::os::unix::fs::symlink(&shared_projects, named_home.join("projects")).unwrap();
+
+    let first_bucket = shared_projects.join(format!("{prefix}-abc12345"));
+    let record = serde_json::json!({
+        "cwd": long_workspace,
+        "timestamp": "2025-01-02T00:00:00Z",
+    })
+    .to_string();
+    write_session(&first_bucket, OWNER, &[&record]);
+    for index in 0..20 {
+        fs::create_dir_all(shared_projects.join(format!("-short-{index}"))).unwrap();
+    }
+    fs::File::open(&shared_projects)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+
+    let long_demand = |own: &[&str], named: &[&str], open: bool| {
+        let mut req = demand(own, named, None);
+        req.workspace = long_workspace.clone();
+        if open {
+            req.panes.push(PaneSessionNeed {
+                own: vec![],
+                named: vec![],
+                fresh_since: Some("2025-01-01T00:00:00Z".parse().unwrap()),
+            });
+        }
+        req
+    };
+    let settled = long_demand(&[OWNER], &[NEXT], false);
+    let open = long_demand(&[], &[], true);
+    let key = pane_key(&[named_home]);
+    let now = Instant::now();
+    let mut cache = ClaudePaneDiscovery::default();
+
+    let before_cold = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let after_cold = testkit::read_counts();
+    assert_eq!(
+        after_cold.1 - before_cold.1,
+        1,
+        "cold pass lists symlinked projects/ once"
+    );
+
+    let before_warm = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let after_warm = testkit::read_counts();
+    assert_eq!(
+        (after_warm.1 - before_warm.1, after_warm.2 - before_warm.2),
+        (0, 0),
+        "warm settled pass through symlinked projects/ performs no listings or reads"
+    );
+
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER]
+    );
+    let before_warm_open = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER]
+    );
+    let after_warm_open = testkit::read_counts();
+    assert_eq!(
+        (
+            after_warm_open.1 - before_warm_open.1,
+            after_warm_open.2 - before_warm_open.2,
+        ),
+        (0, 0),
+        "warm open-window pass through symlinked projects/ performs no listings or reads"
+    );
+
+    let second_bucket = shared_projects.join(format!("{prefix}-def67890"));
+    write_session(&second_bucket, RECENT, &[&record]);
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER, RECENT],
+        "fresh window sees a bucket added to the symlink target on the next pass at the same now"
+    );
+    let before_warm_open_after = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&open), now)),
+        [OWNER, RECENT]
+    );
+    let after_warm_open_after = testkit::read_counts();
+    assert_eq!(
+        (
+            after_warm_open_after.1 - before_warm_open_after.1,
+            after_warm_open_after.2 - before_warm_open_after.2,
+        ),
+        (0, 0)
+    );
+
+    fs::File::open(&shared_projects)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_001))
+        .unwrap();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let before_warm_settled = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER]
+    );
+    let after_warm_settled = testkit::read_counts();
+    assert_eq!(
+        (
+            after_warm_settled.1 - before_warm_settled.1,
+            after_warm_settled.2 - before_warm_settled.2,
+        ),
+        (0, 0)
+    );
+
+    let third_bucket = shared_projects.join(format!("{prefix}-99999999"));
+    write_session(&third_bucket, NEXT, &[&record]);
+    let before_new_settled = testkit::read_counts();
+    assert_eq!(
+        ids(&cache.refresh(&key, std::slice::from_ref(&settled), now)),
+        [OWNER, NEXT],
+        "settled pane sees a bucket added to the symlink target on the next pass at the same now"
+    );
+    let after_new_settled = testkit::read_counts();
+    assert_eq!(after_new_settled.1 - before_new_settled.1, 1);
+
+    let before_settled_again = testkit::read_counts();
+    assert_eq!(ids(&cache.refresh(&key, &[settled], now)), [OWNER, NEXT]);
+    let after_settled_again = testkit::read_counts();
+    assert_eq!(
+        (
+            after_settled_again.1 - before_settled_again.1,
+            after_settled_again.2 - before_settled_again.2,
+        ),
+        (0, 0)
+    );
+}
