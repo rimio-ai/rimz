@@ -784,3 +784,58 @@ fn mistyped_optional_hook_fields_preserve_sibling_fields() {
     assert_eq!(malformed_source.origin, None);
     assert_eq!(malformed_source.launch.model.as_deref(), Some("qoder-1"));
 }
+
+#[test]
+fn folder_trust_accepts_bom_and_blank_settings_without_rewriting_comments() {
+    let fixture = Fixture::new();
+    let canonical = fixture.cwd.canonicalize().unwrap();
+
+    std::fs::write(
+        &fixture.settings,
+        format!(
+            "\u{feff}{}",
+            json!({"permissions":{"trustDirectories":[canonical]}})
+        ),
+    )
+    .unwrap();
+    assert_eq!(fixture.trust(), Some(FolderTrust::Decided));
+
+    for raw in [
+        "\u{feff}{\"hooks\":{\"Stop\":[]}}",
+        "",
+        "  \n\t ",
+        "\u{feff}",
+        "\u{feff} \n",
+    ] {
+        std::fs::write(&fixture.settings, raw).unwrap();
+        let Some(FolderTrust::Undecided(gap)) = fixture.trust() else {
+            panic!("expected undecided trust for {raw:?}");
+        };
+        let preview = gap
+            .grant
+            .as_ref()
+            .unwrap_or_else(|err| panic!("expected grantable preview for {raw:?}: {err}"));
+        assert_eq!(preview.original.as_deref(), Some(raw));
+        let candidate: Value = serde_json::from_str(&preview.candidate).unwrap();
+        if raw.contains("hooks") {
+            assert_eq!(candidate["hooks"], json!({"Stop":[]}));
+        }
+        assert_eq!(
+            candidate["permissions"]["trustDirectories"],
+            json!([canonical])
+        );
+        crate::agents::grant_folder_trust(&gap).unwrap();
+        assert_eq!(fixture.trust(), Some(FolderTrust::Decided));
+    }
+
+    let comment_only = "// user comment\n";
+    std::fs::write(&fixture.settings, comment_only).unwrap();
+    assert!(matches!(
+        fixture.trust(),
+        Some(FolderTrust::Undecided(gap)) if gap.grant.is_err()
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.settings).unwrap(),
+        comment_only
+    );
+}

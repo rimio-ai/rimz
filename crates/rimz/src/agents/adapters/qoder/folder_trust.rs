@@ -19,7 +19,7 @@ pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> Folder
     };
     let parsed = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
         let value: Value =
-            crate::agents::jsonc::from_slice(original.as_deref().unwrap_or("{}").as_bytes())
+            crate::agents::jsonc::from_slice(settings_body(original.as_deref()).as_bytes())
                 .map_err(|err| err.to_string())?;
         if !value.is_object() {
             return Err("expected a JSON object".into());
@@ -54,9 +54,16 @@ fn trusts(settings: &Value, key: &Path) -> bool {
         .any(|entry| key.starts_with(entry))
 }
 
+fn settings_body(original: Option<&str>) -> &str {
+    match original.map(|raw| raw.strip_prefix('\u{feff}').unwrap_or(raw)) {
+        Some(body) if !body.trim().is_empty() => body,
+        _ => "{}",
+    }
+}
+
 fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, String> {
     let mut root: Map<String, Value> =
-        serde_json::from_str(original.as_deref().unwrap_or("{}")).map_err(|err| err.to_string())?;
+        serde_json::from_str(settings_body(original.as_deref())).map_err(|err| err.to_string())?;
     let permissions = root
         .entry("permissions")
         .or_insert_with(|| Value::Object(Map::new()))
