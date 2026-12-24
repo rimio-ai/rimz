@@ -1307,7 +1307,7 @@ reason = "FramedTransport and WsTransport differ in their send and receive halve
 [[verdict]]
 kind = "item"
 key = "agents::adapters::codex::install::has_rimz_hook_command"
-reason = "The mutable strip_rimz_hook_commands walk keeps the same table shape, so a shared read-side walk with has_any_rimz_hook_command leaves the knowledge in two places and deletes nothing (pass 31c)."
+reason = "The mutable strip_rimz_hook_commands_doc walk edits toml_edit::DocumentMut while has_rimz_hook_command and has_any_rimz_hook_command read toml::Table, so a shared read-side walk leaves the knowledge in two places and deletes nothing (pass 31c)."
 
 [[verdict]]
 kind = "item"

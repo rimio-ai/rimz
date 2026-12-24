@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
+use toml_edit::{
+    ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Key, KeyMut, RawString, Table, TableLike,
+    Value,
+};
 
 use crate::agents::capabilities::LaunchCapability;
 use crate::agents::managed_source::{ManagedSource, RIMZ_MANAGED_MARKER};
@@ -188,8 +192,8 @@ pub(super) fn codex_config_path(login_env: &BTreeMap<String, String>) -> Result<
 
 pub(super) fn install_into(path: &Path) -> Result<HookInstallReport> {
     let existed = path.exists();
-    let (root, installed) = install_candidate(path)?;
-    write_table(path, &root)?;
+    let (candidate, installed) = install_candidate(path)?;
+    provider_file::write_bytes(path, candidate.as_bytes())?;
 
     Ok(HookInstallReport {
         plugin_dir: None,
@@ -205,13 +209,13 @@ pub(super) fn install_into(path: &Path) -> Result<HookInstallReport> {
 fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
     let existed = path.exists();
     let original_config = read_optional_file("codex", path)?;
-    let (root, installed) = install_candidate(path)?;
+    let (candidate, installed) = install_candidate(path)?;
     Ok(HookInstallPreview {
         agent: "codex",
         files: vec![HookInstallFilePreview {
             path: path.to_path_buf(),
             original: original_config,
-            candidate: render_table(&root)?,
+            candidate,
             existed,
         }],
         planned_events: installed,
@@ -220,30 +224,36 @@ fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
     })
 }
 
-fn install_candidate(path: &Path) -> Result<(toml::Table, Vec<String>)> {
-    let mut root = read_existing_table(path)?;
+fn install_candidate(path: &Path) -> Result<(String, Vec<String>)> {
+    let mut doc = read_existing_document(path)?;
 
-    strip_rimz_hook_commands(&mut root);
-    remove_rimz_block(&mut root);
+    strip_all_rimz_hooks_doc(&mut doc);
+    ensure_hooks_table_doc(&mut doc);
 
-    let mut installed = Vec::new();
-    for hook in CODEX_HOOKS {
-        insert_rimz_hook_group(&mut root, hook);
-        installed.push(hook.event.to_owned());
+    let mut ordered: Vec<&HookEventSpec> = CODEX_HOOKS.iter().collect();
+    ordered.sort_by_key(|hook| hook.event);
+    for hook in ordered {
+        insert_rimz_hook_group_doc(&mut doc, hook);
     }
 
-    Ok((root, installed))
+    let installed = CODEX_HOOKS
+        .iter()
+        .map(|hook| hook.event.to_owned())
+        .collect();
+    Ok((doc.to_string(), installed))
 }
 
 pub(super) fn uninstall_from(path: &Path) -> Result<HookUninstallReport> {
     let existed = path.exists();
     let removed_events = if existed {
-        let mut root = read_existing_table(path)?;
-        let mut removed = strip_rimz_hook_commands(&mut root);
-        removed.extend(remove_rimz_block(&mut root));
+        let mut doc = read_existing_document(path)?;
+        let (mut removed, changed) = strip_all_rimz_hooks_doc(&mut doc);
         removed.sort();
         removed.dedup();
-        write_table(path, &root)?;
+        if changed {
+            let text = doc.to_string();
+            provider_file::write_bytes(path, text.as_bytes())?;
+        }
         removed
     } else {
         Vec::new()
@@ -449,8 +459,8 @@ pub(in crate::agents) fn trust_hook_config_for_test(
             "excluded event {unknown} is not a Codex hook"
         )));
     }
-    let mut root = read_existing_table(path)?;
-    let mut entries = toml::Table::new();
+    let root = read_existing_table(path)?;
+    let mut entries = Vec::new();
     for hook in CODEX_HOOKS
         .iter()
         .filter(|hook| !excluded_events.contains(&hook.event))
@@ -472,28 +482,25 @@ pub(in crate::agents) fn trust_hook_config_for_test(
                 slot.group_index,
                 slot.handler_index
             );
-            entries.insert(
-                key,
-                toml::Value::Table(toml::Table::from_iter([(
-                    "trusted_hash".into(),
-                    hash.into(),
-                )])),
-            );
+            entries.push((key, hash));
         }
     }
     if entries.is_empty() {
         return Ok(());
     }
-    let state = root
-        .get_mut(HOOKS_TABLE)
-        .and_then(toml::Value::as_table_mut)
-        .expect("entries came from an installed hooks table")
-        .entry("state")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .expect("test trust state must be a table");
-    state.extend(entries);
-    write_table(path, &root)
+    let mut doc = read_existing_document(path)?;
+    let invalid = || fixture_err(format!("hooks.state in {} must be a table", path.display()));
+    let mut state = ensure_hooks_state_mut(&mut doc, invalid)?;
+    for (key, hash) in entries {
+        let entry = toml::Value::Table(toml::Table::from_iter([(
+            "trusted_hash".into(),
+            toml::Value::String(hash),
+        )]));
+        state.insert_toml_value(&key, &entry);
+    }
+    let text = doc.to_string();
+    provider_file::write_bytes(path, text.as_bytes())?;
+    Ok(())
 }
 
 pub(super) fn read_existing_table(path: &Path) -> Result<toml::Table> {
@@ -510,6 +517,19 @@ pub(super) fn read_existing_table(path: &Path) -> Result<toml::Table> {
     }
 }
 
+fn read_existing_document(path: &Path) -> Result<DocumentMut> {
+    match read_optional_file("codex", path)? {
+        None => Ok(DocumentMut::new()),
+        Some(text) => text
+            .parse::<DocumentMut>()
+            .map_err(|source| AgentErr::InstallParse {
+                agent: "codex",
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            }),
+    }
+}
+
 pub(super) fn adopt_config(existing: &Path, target: &Path) -> Result<Option<String>> {
     let original = read_existing_table(existing)?;
     let Some(state) = original
@@ -520,31 +540,24 @@ pub(super) fn adopt_config(existing: &Path, target: &Path) -> Result<Option<Stri
     else {
         return Ok(None);
     };
-    let mut root = read_existing_table(target)?;
+    let mut doc = read_existing_document(target)?;
     let invalid = || AgentErr::Install {
         agent: "codex",
         reason: format!("hooks.state in {} must be a table", target.display()),
     };
-    let target_state = root
-        .entry(HOOKS_TABLE)
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(invalid)?
-        .entry("state")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(invalid)?;
+    let mut target_state = ensure_hooks_state_mut(&mut doc, invalid)?;
     let mut carried = 0;
     for (key, value) in state {
         if !target_state.contains_key(key) {
-            target_state.insert(key.clone(), value.clone());
+            target_state.insert_toml_value(key, value);
             carried += 1;
         }
     }
     if carried == 0 {
         return Ok(None);
     }
-    write_table(target, &root)?;
+    let text = doc.to_string();
+    provider_file::write_bytes(target, text.as_bytes())?;
     let entries = if carried == 1 { "entry" } else { "entries" };
     Ok(Some(format!(
         "carried {carried} hook trust {entries} from {} into {}",
@@ -553,38 +566,237 @@ pub(super) fn adopt_config(existing: &Path, target: &Path) -> Result<Option<Stri
     )))
 }
 
-fn write_table(path: &Path, table: &toml::Table) -> Result<()> {
-    let text = render_table(table)?;
-    provider_file::write_bytes(path, text.as_bytes())?;
-    Ok(())
+enum StateTableMut<'a> {
+    Table(&'a mut Table),
+    Inline(&'a mut InlineTable),
 }
 
-fn render_table(table: &toml::Table) -> Result<String> {
-    toml::to_string_pretty(table).map_err(|source| AgentErr::InstallSerialize {
-        agent: "codex",
-        source: Box::new(source),
-    })
+impl StateTableMut<'_> {
+    fn contains_key(&self, key: &str) -> bool {
+        match self {
+            Self::Table(table) => table.contains_key(key),
+            Self::Inline(inline) => inline.contains_key(key),
+        }
+    }
+
+    fn insert_toml_value(&mut self, key: &str, value: &toml::Value) {
+        match self {
+            Self::Table(table) => {
+                table.insert(key, toml_value_to_item(value));
+            }
+            Self::Inline(inline) => {
+                inline.insert(key, toml_value_to_value(value));
+            }
+        }
+    }
 }
 
-fn insert_rimz_hook_group(root: &mut toml::Table, hook: &HookEventSpec) {
-    let hooks = root
-        .entry(HOOKS_TABLE.to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    if !hooks.is_table() {
-        *hooks = toml::Value::Table(toml::Table::new());
+fn ensure_hooks_state_mut(
+    doc: &mut DocumentMut,
+    invalid: impl Fn() -> AgentErr,
+) -> Result<StateTableMut<'_>> {
+    if !doc.contains_key(HOOKS_TABLE) {
+        let mut hooks = Table::new();
+        hooks.set_implicit(true);
+        doc.insert(HOOKS_TABLE, Item::Table(hooks));
     }
-    let groups = hooks
-        .as_table_mut()
-        .expect("just ensured table")
-        .entry(hook.event.to_owned())
-        .or_insert_with(|| toml::Value::Array(Vec::new()));
-    if !groups.is_array() {
-        *groups = toml::Value::Array(Vec::new());
+    let hooks = doc.get_mut(HOOKS_TABLE).ok_or_else(&invalid)?;
+    match hooks {
+        Item::Table(hooks_table) => {
+            if !hooks_table.contains_key("state") {
+                let mut state = Table::new();
+                state.set_implicit(true);
+                hooks_table.insert("state", Item::Table(state));
+            }
+            match hooks_table.get_mut("state") {
+                Some(Item::Table(state)) => Ok(StateTableMut::Table(state)),
+                Some(Item::Value(Value::InlineTable(state))) => Ok(StateTableMut::Inline(state)),
+                _ => Err(invalid()),
+            }
+        }
+        Item::Value(Value::InlineTable(hooks_inline)) => {
+            if !hooks_inline.contains_key("state") {
+                hooks_inline.insert("state", Value::InlineTable(InlineTable::new()));
+            }
+            match hooks_inline.get_mut("state") {
+                Some(Value::InlineTable(state)) => Ok(StateTableMut::Inline(state)),
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
     }
-    groups
-        .as_array_mut()
-        .expect("just ensured array")
-        .push(frozen_hook_group(hook));
+}
+
+fn toml_value_to_item(value: &toml::Value) -> Item {
+    match value {
+        toml::Value::Table(map) => Item::Table(toml_table_to_doc_table(map)),
+        other => Item::Value(toml_value_to_value(other)),
+    }
+}
+
+fn toml_table_to_doc_table(map: &toml::Table) -> Table {
+    let mut table = Table::new();
+    for (k, v) in map {
+        if !matches!(v, toml::Value::Table(_)) && !is_non_empty_table_array(v) {
+            table.insert(k, Item::Value(toml_value_to_value(v)));
+        }
+    }
+    for (k, v) in map {
+        match v {
+            toml::Value::Table(sub) => {
+                table.insert(k, Item::Table(toml_table_to_doc_table(sub)));
+            }
+            toml::Value::Array(items) if is_non_empty_table_array(v) => {
+                let mut arr = ArrayOfTables::new();
+                for item in items {
+                    if let toml::Value::Table(sub) = item {
+                        arr.push(toml_table_to_doc_table(sub));
+                    }
+                }
+                table.insert(k, Item::ArrayOfTables(arr));
+            }
+            _ => {}
+        }
+    }
+    table
+}
+
+fn is_non_empty_table_array(value: &toml::Value) -> bool {
+    matches!(
+        value,
+        toml::Value::Array(items) if !items.is_empty() && items.iter().all(toml::Value::is_table)
+    )
+}
+
+fn toml_value_to_value(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::String(s) => Value::from(s.as_str()),
+        toml::Value::Integer(i) => Value::from(*i),
+        toml::Value::Float(f) => Value::from(*f),
+        toml::Value::Boolean(b) => Value::from(*b),
+        toml::Value::Datetime(dt) => dt
+            .to_string()
+            .parse::<toml_edit::Datetime>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::from(dt.to_string())),
+        toml::Value::Array(items) => {
+            let mut arr = toml_edit::Array::new();
+            for item in items {
+                arr.push(toml_value_to_value(item));
+            }
+            Value::Array(arr)
+        }
+        toml::Value::Table(map) => {
+            let mut inline = InlineTable::new();
+            for (k, v) in map {
+                inline.insert(k, toml_value_to_value(v));
+            }
+            Value::InlineTable(inline)
+        }
+    }
+}
+
+fn ensure_hooks_table_doc(doc: &mut DocumentMut) {
+    let mut rescued = Vec::new();
+    match doc.get(HOOKS_TABLE) {
+        None => {
+            let mut hooks = Table::new();
+            hooks.set_implicit(true);
+            doc.insert(HOOKS_TABLE, Item::Table(hooks));
+        }
+        Some(Item::Table(_)) => {}
+        Some(Item::Value(Value::InlineTable(_))) => {
+            let next_value = next_value_key(doc.as_table(), HOOKS_TABLE);
+            if let Some((key, item)) = doc.as_table_mut().remove_entry(HOOKS_TABLE) {
+                let mut comments = String::new();
+                collect_key_comments(&key, &mut comments);
+                if let Item::Value(Value::InlineTable(inline)) = item {
+                    collect_decor_comments(inline.decor(), &mut comments);
+                    collect_raw_comments(inline.trailing().as_str(), &mut comments);
+                    let mut converted = inline.into_table();
+                    if converted
+                        .iter()
+                        .all(|(_, item)| matches!(item, Item::Table(_) | Item::ArrayOfTables(_)))
+                    {
+                        converted.set_implicit(true);
+                    }
+                    doc.insert(HOOKS_TABLE, Item::Table(converted));
+                }
+                route_value_comments(
+                    doc.as_table_mut(),
+                    next_value.as_deref(),
+                    0,
+                    comments,
+                    &mut rescued,
+                );
+            }
+        }
+        Some(_) => {
+            let next_value = next_value_key(doc.as_table(), HOOKS_TABLE);
+            if let Some((key, item)) = doc.as_table_mut().remove_entry(HOOKS_TABLE) {
+                let mut comments = String::new();
+                collect_item_comments(Some(&key), &item, &mut comments);
+                route_value_comments(
+                    doc.as_table_mut(),
+                    next_value.as_deref(),
+                    0,
+                    comments,
+                    &mut rescued,
+                );
+            }
+            let mut hooks = Table::new();
+            hooks.set_implicit(true);
+            doc.insert(HOOKS_TABLE, Item::Table(hooks));
+        }
+    }
+    place_rescued_comments(doc, rescued);
+}
+
+fn insert_rimz_hook_group_doc(doc: &mut DocumentMut, hook: &HookEventSpec) {
+    let frozen = frozen_hook_group(hook);
+    let frozen_table = || {
+        frozen
+            .as_table()
+            .map(toml_table_to_doc_table)
+            .unwrap_or_default()
+    };
+    let mut rescued = Vec::new();
+    if let Some(Item::Table(hooks)) = doc.get_mut(HOOKS_TABLE) {
+        match hooks.get_mut(hook.event) {
+            Some(Item::ArrayOfTables(groups)) => {
+                groups.push(frozen_table());
+            }
+            Some(Item::Value(Value::Array(groups))) => {
+                groups.push(toml_value_to_value(&frozen));
+            }
+            Some(_) => {
+                let hooks_pos = hooks.position().unwrap_or(0);
+                let mut tail = String::new();
+                remove_table_key_preserving_comments(
+                    hooks,
+                    hook.event,
+                    hooks_pos,
+                    &mut tail,
+                    &mut rescued,
+                );
+                if !tail.is_empty() {
+                    rescued.push(RescuedComment {
+                        pos: hooks_pos,
+                        text: tail,
+                    });
+                }
+                let mut groups = ArrayOfTables::new();
+                groups.push(frozen_table());
+                hooks.insert(hook.event, Item::ArrayOfTables(groups));
+            }
+            None => {
+                let mut groups = ArrayOfTables::new();
+                groups.push(frozen_table());
+                hooks.insert(hook.event, Item::ArrayOfTables(groups));
+            }
+        }
+    }
+    place_rescued_comments(doc, rescued);
 }
 
 fn frozen_hook_group(hook: &HookEventSpec) -> toml::Value {
@@ -612,56 +824,187 @@ fn frozen_hook_group(hook: &HookEventSpec) -> toml::Value {
     toml::Value::Table(group)
 }
 
-fn strip_rimz_hook_commands(root: &mut toml::Table) -> Vec<String> {
-    let Some(hooks_table) = root
-        .get_mut(HOOKS_TABLE)
-        .and_then(toml::Value::as_table_mut)
-    else {
-        return Vec::new();
+struct RescuedComment {
+    pos: isize,
+    text: String,
+}
+
+#[derive(Clone)]
+enum TableStep {
+    Key(String),
+    ArrayIndex(String, usize),
+}
+
+fn strip_all_rimz_hooks_doc(doc: &mut DocumentMut) -> (Vec<String>, bool) {
+    let mut rescued = Vec::new();
+    let (mut removed, stripped) = strip_rimz_hook_commands_doc(doc, &mut rescued);
+    let (legacy_removed, removed_block) = remove_rimz_block_doc(doc, &mut rescued);
+    removed.extend(legacy_removed);
+    place_rescued_comments(doc, rescued);
+    (removed, stripped || removed_block)
+}
+
+fn strip_rimz_hook_commands_doc(
+    doc: &mut DocumentMut,
+    rescued: &mut Vec<RescuedComment>,
+) -> (Vec<String>, bool) {
+    let mut removed = Vec::new();
+    let mut changed = false;
+    let mut tail_value_comments = String::new();
+    let mut hooks_pos = 0;
+
+    let hooks_empty = match doc.get_mut(HOOKS_TABLE) {
+        Some(Item::Table(hooks_table)) => {
+            hooks_pos = hooks_table.position().unwrap_or(0);
+            let event_names: Vec<String> =
+                hooks_table.iter().map(|(key, _)| key.to_owned()).collect();
+            for event in event_names {
+                let mut event_changed = false;
+                let mut remove_event = false;
+                match hooks_table.get_mut(&event) {
+                    Some(Item::ArrayOfTables(groups)) => {
+                        for idx in (0..groups.len()).rev() {
+                            let Some(group) = groups.get_mut(idx) else {
+                                continue;
+                            };
+                            let group_pos = group.position().unwrap_or(hooks_pos);
+                            if strip_rimz_handlers_from_table_like(group, group_pos, rescued) {
+                                event_changed = true;
+                                changed = true;
+                                removed.push(event.clone());
+                                if group_has_empty_handlers(group) {
+                                    let removed_group = groups.remove(idx);
+                                    rescue_table_comments(&removed_group, hooks_pos, rescued);
+                                }
+                            }
+                        }
+                        remove_event = event_changed && groups.is_empty();
+                    }
+                    Some(Item::Value(Value::Array(groups))) => {
+                        let group_changed =
+                            strip_inline_groups(groups, &event, hooks_pos, &mut removed, rescued);
+                        changed |= group_changed;
+                        remove_event = group_changed && groups.is_empty();
+                    }
+                    _ => {}
+                }
+                if remove_event {
+                    remove_table_key_preserving_comments(
+                        hooks_table,
+                        &event,
+                        hooks_pos,
+                        &mut tail_value_comments,
+                        rescued,
+                    );
+                }
+            }
+            changed && hooks_table.is_empty()
+        }
+        Some(Item::Value(Value::InlineTable(hooks_inline))) => {
+            let event_names: Vec<String> =
+                hooks_inline.iter().map(|(key, _)| key.to_owned()).collect();
+            for event in event_names {
+                let remove_event = if let Some(Value::Array(groups)) = hooks_inline.get_mut(&event)
+                {
+                    let group_changed =
+                        strip_inline_groups(groups, &event, 0, &mut removed, rescued);
+                    changed |= group_changed;
+                    group_changed && groups.is_empty()
+                } else {
+                    false
+                };
+                if remove_event {
+                    remove_inline_table_key_preserving_comments(hooks_inline, &event);
+                }
+            }
+            changed && hooks_inline.is_empty()
+        }
+        _ => return (Vec::new(), false),
     };
 
-    let mut removed = Vec::new();
-    let event_names = hooks_table.keys().cloned().collect::<Vec<_>>();
-    for event in event_names {
-        let Some(groups) = hooks_table
-            .get_mut(&event)
-            .and_then(toml::Value::as_array_mut)
-        else {
+    if hooks_empty {
+        remove_hooks_table_preserving_comments(doc, hooks_pos, tail_value_comments, rescued);
+    } else if !tail_value_comments.is_empty() {
+        rescued.push(RescuedComment {
+            pos: hooks_pos,
+            text: tail_value_comments,
+        });
+    }
+    (removed, changed)
+}
+
+fn strip_inline_groups(
+    groups: &mut toml_edit::Array,
+    event: &str,
+    fallback_pos: isize,
+    removed: &mut Vec<String>,
+    rescued: &mut Vec<RescuedComment>,
+) -> bool {
+    let mut event_changed = false;
+    for idx in (0..groups.len()).rev() {
+        let Some(Value::InlineTable(group)) = groups.get_mut(idx) else {
             continue;
         };
-
-        for group in groups.iter_mut() {
-            let Some(group_table) = group.as_table_mut() else {
-                continue;
-            };
-            let Some(handlers) = group_table
-                .get_mut("hooks")
-                .and_then(toml::Value::as_array_mut)
-            else {
-                continue;
-            };
-            let before = handlers.len();
-            handlers.retain(|handler| !is_rimz_hook_handler(handler));
-            if handlers.len() != before {
-                removed.push(event.clone());
+        if strip_rimz_handlers_from_table_like(group, fallback_pos, rescued) {
+            event_changed = true;
+            removed.push(event.to_owned());
+            if group_has_empty_handlers(group) {
+                let removed_group = groups.remove(idx);
+                rescue_removed_array_value(groups, idx, &removed_group);
             }
         }
-
-        groups.retain(|group| {
-            group
-                .as_table()
-                .and_then(|table| table.get("hooks"))
-                .and_then(toml::Value::as_array)
-                .is_none_or(|handlers| !handlers.is_empty())
-        });
-        if groups.is_empty() {
-            hooks_table.remove(&event);
-        }
     }
-    if hooks_table.is_empty() {
-        root.remove(HOOKS_TABLE);
+    event_changed
+}
+
+fn strip_rimz_handlers_from_table_like(
+    group: &mut dyn TableLike,
+    group_pos: isize,
+    rescued: &mut Vec<RescuedComment>,
+) -> bool {
+    let mut removed = false;
+    match group.get_mut("hooks") {
+        Some(Item::ArrayOfTables(handlers)) => {
+            for idx in (0..handlers.len()).rev() {
+                if handlers
+                    .get(idx)
+                    .is_some_and(|handler| is_rimz_doc_handler(handler))
+                {
+                    let removed_handler = handlers.remove(idx);
+                    rescue_table_comments(&removed_handler, group_pos, rescued);
+                    removed = true;
+                }
+            }
+        }
+        Some(Item::Value(Value::Array(handlers))) => {
+            for idx in (0..handlers.len()).rev() {
+                if let Some(Value::InlineTable(handler)) = handlers.get(idx)
+                    && is_rimz_doc_handler(handler)
+                {
+                    let removed_handler = handlers.remove(idx);
+                    rescue_removed_array_value(handlers, idx, &removed_handler);
+                    removed = true;
+                }
+            }
+        }
+        _ => {}
     }
     removed
+}
+
+fn group_has_empty_handlers(group: &dyn TableLike) -> bool {
+    match group.get("hooks") {
+        Some(Item::ArrayOfTables(handlers)) => handlers.is_empty(),
+        Some(Item::Value(Value::Array(handlers))) => handlers.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_rimz_doc_handler(handler: &dyn TableLike) -> bool {
+    handler
+        .get("command")
+        .and_then(Item::as_str)
+        .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
 }
 
 pub(super) fn has_rimz_hook_command(root: &toml::Table, event: &str) -> bool {
@@ -739,28 +1082,501 @@ fn is_rimz_hook_handler(handler: &toml::Value) -> bool {
     handler_command(handler).is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
 }
 
-fn remove_rimz_block(root: &mut toml::Table) -> Vec<String> {
-    let Some(hooks_value) = root.get_mut(HOOKS_TABLE) else {
-        return Vec::new();
+fn remove_rimz_block_doc(
+    doc: &mut DocumentMut,
+    rescued: &mut Vec<RescuedComment>,
+) -> (Vec<String>, bool) {
+    let mut removed_events = Vec::new();
+    let mut removed = false;
+    let mut hooks_pos = 0;
+    let mut tail_value_comments = String::new();
+
+    let hooks_empty = match doc.get_mut(HOOKS_TABLE) {
+        Some(Item::Table(hooks_table)) => {
+            hooks_pos = hooks_table.position().unwrap_or(0);
+            if let Some(removed_item) = remove_table_key_preserving_comments(
+                hooks_table,
+                RIMZ_BLOCK,
+                hooks_pos,
+                &mut tail_value_comments,
+                rescued,
+            ) {
+                removed = true;
+                removed_events = removed_item
+                    .as_table_like()
+                    .map(extract_legacy_events)
+                    .unwrap_or_default();
+                hooks_table.is_empty()
+            } else {
+                false
+            }
+        }
+        Some(Item::Value(Value::InlineTable(hooks_inline))) => {
+            if hooks_inline.contains_key(RIMZ_BLOCK) {
+                if let Some(table) = hooks_inline
+                    .get(RIMZ_BLOCK)
+                    .and_then(Value::as_inline_table)
+                {
+                    removed_events = extract_legacy_events(table);
+                }
+                remove_inline_table_key_preserving_comments(hooks_inline, RIMZ_BLOCK);
+                removed = true;
+                hooks_inline.is_empty()
+            } else {
+                false
+            }
+        }
+        _ => return (Vec::new(), false),
     };
-    let Some(hooks_table) = hooks_value.as_table_mut() else {
-        return Vec::new();
-    };
-    let removed_value = hooks_table.remove(RIMZ_BLOCK);
-    let removed_events = removed_value
-        .as_ref()
-        .and_then(toml::Value::as_table)
-        .and_then(|t| t.get("events"))
-        .and_then(toml::Value::as_array)
+
+    if hooks_empty {
+        remove_hooks_table_preserving_comments(doc, hooks_pos, tail_value_comments, rescued);
+    } else if !tail_value_comments.is_empty() {
+        rescued.push(RescuedComment {
+            pos: hooks_pos,
+            text: tail_value_comments,
+        });
+    }
+    (removed_events, removed)
+}
+
+fn remove_table_key_preserving_comments(
+    table: &mut Table,
+    key: &str,
+    fallback_pos: isize,
+    tail_value_comments: &mut String,
+    rescued: &mut Vec<RescuedComment>,
+) -> Option<Item> {
+    let next_value = next_value_key(table, key);
+    let (removed_key, item) = table.remove_entry(key)?;
+    let mut comments = String::new();
+    collect_item_comments(Some(&removed_key), &item, &mut comments);
+    if !comments.is_empty() {
+        if is_value_rendering_entry(&item) {
+            if let Some(next_key) = next_value.as_deref() {
+                prepend_to_first_leaf_key(table, next_key, &comments);
+            } else {
+                tail_value_comments.push_str(&comments);
+            }
+        } else {
+            rescued.push(RescuedComment {
+                pos: item_position(&item, fallback_pos),
+                text: comments,
+            });
+        }
+    }
+    Some(item)
+}
+
+fn extract_legacy_events(table: &dyn TableLike) -> Vec<String> {
+    table
+        .get("events")
+        .and_then(Item::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(toml::Value::as_str)
+                .filter_map(Value::as_str)
                 .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
+                .collect()
         })
-        .unwrap_or_default();
-    if hooks_table.is_empty() {
-        root.remove(HOOKS_TABLE);
+        .unwrap_or_default()
+}
+
+fn remove_hooks_table_preserving_comments(
+    doc: &mut DocumentMut,
+    hooks_pos: isize,
+    tail_value_comments: String,
+    rescued: &mut Vec<RescuedComment>,
+) {
+    let next_root_value = next_value_key(doc.as_table(), HOOKS_TABLE);
+    let Some((key, item)) = doc.as_table_mut().remove_entry(HOOKS_TABLE) else {
+        if !tail_value_comments.is_empty() {
+            rescued.push(RescuedComment {
+                pos: hooks_pos,
+                text: tail_value_comments,
+            });
+        }
+        return;
+    };
+    let mut comments = String::new();
+    collect_item_comments(Some(&key), &item, &mut comments);
+    comments.push_str(&tail_value_comments);
+    if is_value_rendering_entry(&item) {
+        route_value_comments(
+            doc.as_table_mut(),
+            next_root_value.as_deref(),
+            0,
+            comments,
+            rescued,
+        );
+    } else if !comments.is_empty() {
+        let pos = item_position(&item, hooks_pos);
+        rescued.push(RescuedComment {
+            pos,
+            text: comments,
+        });
     }
-    removed_events
+}
+
+fn route_value_comments(
+    table: &mut Table,
+    next_value: Option<&str>,
+    fallback_pos: isize,
+    comments: String,
+    rescued: &mut Vec<RescuedComment>,
+) {
+    if comments.is_empty() {
+        return;
+    }
+    if let Some(next_key) = next_value {
+        prepend_to_first_leaf_key(table, next_key, &comments);
+    } else {
+        rescued.push(RescuedComment {
+            pos: fallback_pos,
+            text: comments,
+        });
+    }
+}
+
+fn is_value_rendering_entry(item: &Item) -> bool {
+    match item {
+        Item::Value(_) => true,
+        Item::Table(table) => table.is_dotted(),
+        _ => false,
+    }
+}
+
+fn item_position(item: &Item, fallback: isize) -> isize {
+    match item {
+        Item::Table(table) => table.position().unwrap_or(fallback),
+        Item::ArrayOfTables(arr) => arr
+            .iter()
+            .next()
+            .and_then(Table::position)
+            .unwrap_or(fallback),
+        _ => fallback,
+    }
+}
+
+fn next_value_key(table: &Table, after_key: &str) -> Option<String> {
+    let mut seen = false;
+    for (key, item) in table.iter() {
+        if seen {
+            if is_value_rendering_entry(item) {
+                return Some(key.to_owned());
+            }
+        } else if key == after_key {
+            seen = true;
+        }
+    }
+    None
+}
+
+fn prepend_to_first_leaf_key(table: &mut Table, key: &str, comments: &str) {
+    let nested_first = match table.get(key) {
+        Some(Item::Table(sub)) if sub.is_dotted() => sub
+            .iter()
+            .find(|(_, item)| is_value_rendering_entry(item))
+            .map(|(k, _)| k.to_owned()),
+        _ => None,
+    };
+    if let Some(child_key) = nested_first
+        && let Some(Item::Table(sub)) = table.get_mut(key)
+    {
+        prepend_to_first_leaf_key(sub, &child_key, comments);
+        return;
+    }
+    if let Some(mut key_mut) = table.key_mut(key) {
+        prepend_key_decor_comments(&mut key_mut, comments, false);
+    }
+}
+
+fn prepend_key_decor_comments(key: &mut KeyMut<'_>, comments: &str, inline_table: bool) {
+    let existing = key
+        .leaf_decor()
+        .prefix()
+        .and_then(RawString::as_str)
+        .unwrap_or("");
+    let next = if inline_table && !existing.starts_with('\n') && !existing.starts_with("\r\n") {
+        format!("\n{comments}{existing}")
+    } else {
+        format!("{comments}{existing}")
+    };
+    key.leaf_decor_mut().set_prefix(next);
+}
+
+fn remove_inline_table_key_preserving_comments(inline: &mut InlineTable, target: &str) {
+    let next_key = {
+        let mut seen = false;
+        let mut found = None;
+        for (key, _) in inline.iter() {
+            if seen {
+                found = Some(key.to_owned());
+                break;
+            }
+            if key == target {
+                seen = true;
+            }
+        }
+        found
+    };
+    let Some((key, value)) = inline.remove_entry(target) else {
+        return;
+    };
+    let mut comments = String::new();
+    collect_key_comments(&key, &mut comments);
+    collect_value_comments(&value, &mut comments);
+    if comments.is_empty() {
+        return;
+    }
+    if let Some(next_key) = next_key
+        && let Some(mut key_mut) = inline.key_mut(&next_key)
+    {
+        prepend_key_decor_comments(&mut key_mut, &comments, true);
+    } else {
+        let existing = inline.trailing().as_str().unwrap_or("");
+        let rest = strip_leading_newline(existing);
+        inline.set_trailing(format!("\n{comments}{rest}"));
+    }
+}
+
+fn rescue_removed_array_value(array: &mut toml_edit::Array, idx: usize, removed: &Value) {
+    let mut comments = String::new();
+    collect_value_comments(removed, &mut comments);
+    if comments.is_empty() {
+        return;
+    }
+    if let Some(next_val) = array.get_mut(idx) {
+        let next = {
+            let existing = next_val
+                .decor()
+                .prefix()
+                .and_then(RawString::as_str)
+                .unwrap_or("");
+            let rest = strip_leading_newline(existing);
+            format!("\n{comments}{rest}")
+        };
+        next_val.decor_mut().set_prefix(next);
+    } else {
+        let existing = array.trailing().as_str().unwrap_or("");
+        let rest = strip_leading_newline(existing);
+        array.set_trailing(format!("\n{comments}{rest}"));
+    }
+}
+
+fn strip_leading_newline(text: &str) -> &str {
+    text.strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix('\n'))
+        .unwrap_or(text)
+}
+
+fn rescue_table_comments(table: &Table, fallback_pos: isize, rescued: &mut Vec<RescuedComment>) {
+    let mut comments = String::new();
+    collect_table_comments(table, &mut comments);
+    if !comments.is_empty() {
+        rescued.push(RescuedComment {
+            pos: table.position().unwrap_or(fallback_pos),
+            text: comments,
+        });
+    }
+}
+
+fn extract_comment_lines(raw: &str) -> Option<String> {
+    let mut first_start = None;
+    let mut last_end = None;
+    let mut offset = 0;
+    for line in raw.split_inclusive('\n') {
+        if line.trim_start().starts_with('#') {
+            first_start.get_or_insert(offset);
+            last_end = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    let (start, end) = (first_start?, last_end?);
+    let mut block = raw[start..end].to_owned();
+    if !block.ends_with('\n') {
+        block.push('\n');
+    }
+    Some(block)
+}
+
+fn collect_raw_comments(raw: Option<&str>, out: &mut String) {
+    if let Some(raw) = raw
+        && let Some(comments) = extract_comment_lines(raw)
+    {
+        out.push_str(&comments);
+    }
+}
+
+fn collect_decor_comments(decor: &Decor, out: &mut String) {
+    collect_raw_comments(decor.prefix().and_then(RawString::as_str), out);
+    if let Some(suffix) = decor.suffix().and_then(RawString::as_str)
+        && let Some(pos) = suffix.find('#')
+    {
+        out.push_str(suffix[pos..].trim_end());
+        out.push('\n');
+    }
+}
+
+fn collect_key_comments(key: &Key, out: &mut String) {
+    collect_decor_comments(key.leaf_decor(), out);
+    collect_decor_comments(key.dotted_decor(), out);
+}
+
+fn collect_table_comments(table: &Table, out: &mut String) {
+    collect_decor_comments(table.decor(), out);
+    for (k, _) in table.iter() {
+        if let Some((key, item)) = table.get_key_value(k) {
+            collect_item_comments(Some(key), item, out);
+        }
+    }
+}
+
+fn collect_item_comments(key: Option<&Key>, item: &Item, out: &mut String) {
+    if let Some(key) = key {
+        collect_key_comments(key, out);
+    }
+    match item {
+        Item::Table(table) => collect_table_comments(table, out),
+        Item::ArrayOfTables(arr) => {
+            for table in arr.iter() {
+                collect_table_comments(table, out);
+            }
+        }
+        Item::Value(value) => collect_value_comments(value, out),
+        Item::None => {}
+    }
+}
+
+fn collect_value_comments(value: &Value, out: &mut String) {
+    collect_decor_comments(value.decor(), out);
+    match value {
+        Value::Array(arr) => {
+            for elem in arr.iter() {
+                collect_value_comments(elem, out);
+            }
+            collect_raw_comments(arr.trailing().as_str(), out);
+        }
+        Value::InlineTable(inline) => {
+            for (k, _) in inline.iter() {
+                if let Some((key, item)) = inline.get_key_value(k) {
+                    collect_item_comments(Some(key), item, out);
+                }
+            }
+            collect_raw_comments(inline.trailing().as_str(), out);
+        }
+        _ => {}
+    }
+}
+
+fn place_rescued_comments(doc: &mut DocumentMut, mut rescued: Vec<RescuedComment>) {
+    if rescued.is_empty() {
+        return;
+    }
+    rescued.sort_by_key(|comment| comment.pos);
+
+    let mut visible = Vec::new();
+    let mut path = Vec::new();
+    let mut last_position = 0;
+    collect_visible_tables(
+        doc.as_table(),
+        &mut path,
+        false,
+        &mut last_position,
+        &mut visible,
+    );
+    visible.sort_by_key(|(pos, _)| *pos);
+
+    let mut by_target: BTreeMap<Option<usize>, String> = BTreeMap::new();
+    for comment in rescued {
+        let target = visible.iter().position(|(pos, _)| *pos > comment.pos);
+        by_target.entry(target).or_default().push_str(&comment.text);
+    }
+
+    let root_has_values = !doc.as_table().get_values().is_empty();
+    let doc_has_content = root_has_values || !visible.is_empty();
+
+    for (target, comments) in by_target {
+        match target {
+            Some(idx) => {
+                let is_first_in_doc = idx == 0 && !root_has_values;
+                if let Some(table) = table_at_path_mut(doc.as_table_mut(), &visible[idx].1) {
+                    prepend_table_comments(table, &comments, is_first_in_doc);
+                }
+            }
+            None => {
+                prepend_doc_trailing_comments(doc, &comments, doc_has_content);
+            }
+        }
+    }
+}
+
+fn collect_visible_tables(
+    table: &Table,
+    path: &mut Vec<TableStep>,
+    is_array: bool,
+    last_position: &mut isize,
+    visible: &mut Vec<(isize, Vec<TableStep>)>,
+) {
+    if !table.is_dotted() {
+        if let Some(pos) = table.position() {
+            *last_position = pos;
+        }
+        if !path.is_empty() && (is_array || !(table.is_implicit() && table.get_values().is_empty()))
+        {
+            visible.push((*last_position, path.clone()));
+        }
+    }
+    for (key, item) in table.iter() {
+        match item {
+            Item::Table(sub) => {
+                path.push(TableStep::Key(key.to_owned()));
+                collect_visible_tables(sub, path, false, last_position, visible);
+                path.pop();
+            }
+            Item::ArrayOfTables(arr) => {
+                for (idx, sub) in arr.iter().enumerate() {
+                    path.push(TableStep::ArrayIndex(key.to_owned(), idx));
+                    collect_visible_tables(sub, path, true, last_position, visible);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn table_at_path_mut<'a>(mut table: &'a mut Table, path: &[TableStep]) -> Option<&'a mut Table> {
+    for step in path {
+        table = match step {
+            TableStep::Key(key) => table.get_mut(key)?.as_table_mut()?,
+            TableStep::ArrayIndex(key, idx) => table
+                .get_mut(key)?
+                .as_array_of_tables_mut()?
+                .get_mut(*idx)?,
+        };
+    }
+    Some(table)
+}
+
+fn prepend_table_comments(table: &mut Table, comments: &str, is_first_in_doc: bool) {
+    let lead = if is_first_in_doc { "" } else { "\n" };
+    let next = match table.decor().prefix().and_then(RawString::as_str) {
+        Some(existing) => format!("{lead}{comments}{existing}"),
+        None => {
+            let sep = if is_first_in_doc { "" } else { "\n" };
+            format!("{lead}{comments}{sep}")
+        }
+    };
+    table.decor_mut().set_prefix(next);
+}
+
+fn prepend_doc_trailing_comments(doc: &mut DocumentMut, comments: &str, has_content: bool) {
+    let lead = if has_content { "\n" } else { "" };
+    let existing = doc.trailing().as_str().unwrap_or("");
+    let next = if existing.trim().is_empty() {
+        format!("{lead}{comments}")
+    } else {
+        format!("{lead}{comments}{existing}")
+    };
+    doc.set_trailing(next);
 }
