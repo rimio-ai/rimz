@@ -18,8 +18,6 @@ Ownership in `crates/rimz/src/agents/adapters/minimax/install.rs::check_package`
 
 Detection cannot see `mcode`'s disabled-plugin state because that state lives in a private SQLite table that RimZ neither reads nor writes (`MiniMaxIntegration` keeps the default empty `crates/rimz/src/agents/managed_source.rs::ManagedIntegration::hooks_disabled`). A byte-correct package therefore still reports installed while disabled in `mcode`, and a reinstall does not re-enable it; recovery requires `mcode plugin enable rimz@local` under the same data-directory environment.
 
-One discrepancy in `MiniMaxIntegration` is known: `install` writes through symlinked package files whereas `installed` and `outdated_files` require regular files.
-
 ## Hook command and owner environment
 
 Each handler timeout in `crates/rimz/src/agents/adapters/minimax/mod.rs::HOOKS` and `crates/rimz/src/agents/adapters/minimax/install.rs::files` leaves margin under upstream's normal and `SessionEnd` budgets, and every reply is byte-empty stdout with exit 0 so RimZ stays observation-only.
