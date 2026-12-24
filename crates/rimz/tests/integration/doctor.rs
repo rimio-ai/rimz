@@ -516,6 +516,38 @@ fn doctor_reports_installed_but_disabled_copilot_hooks() {
     assert!(rendered.contains("installed, disabled"), "{rendered}");
 }
 
+#[test]
+fn doctor_reports_installed_but_disabled_managed_integration_hooks() {
+    let env = Env::new();
+    env.install_agent_hooks("omp");
+
+    let baseline = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let row = hook(baseline["hooks"].as_array().unwrap(), "omp");
+    assert_eq!(row["status"]["state"], "installed");
+
+    let output = env
+        .rimz()
+        .args(["doctor", "--json"])
+        .env("PI_CODING_AGENT_DIR", "/tmp/elsewhere")
+        .output()
+        .unwrap();
+    let report = doctor_json(&output);
+    let row = hook(report["hooks"].as_array().unwrap(), "omp");
+    assert_eq!(row["status"]["state"], "installed_disabled");
+    for part in ["PI_CODING_AGENT_DIR", "unset"] {
+        assert!(fix(row).contains(part), "{row}");
+    }
+
+    let rendered_output = env
+        .rimz()
+        .arg("doctor")
+        .env("PI_CODING_AGENT_DIR", "/tmp/elsewhere")
+        .output()
+        .unwrap();
+    let rendered = String::from_utf8_lossy(&rendered_output.stdout);
+    assert!(rendered.contains("installed, disabled"), "{rendered}");
+}
+
 /// The shipped-server rows come from each detected kind's installed server file: agy's plugin
 /// `mcp_config.json` reads current, then drifted, missing, and disabled by its `config.json`.
 #[test]

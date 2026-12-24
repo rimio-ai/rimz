@@ -1027,6 +1027,17 @@ pub(super) fn collect_hooks() -> Vec<HookRow> {
                     HookStatus::InstalledDisabled {
                         fix: conflict.to_string(),
                     }
+                } else if let Some(disabled) = agent
+                    .managed_integration()
+                    .and_then(|integration| integration.hooks_disabled(&login_env))
+                {
+                    let fix = match disabled {
+                        rimz::agents::HookPreflightErr::HooksDisabled { reason, fix } => {
+                            format!("{reason}; {fix}")
+                        }
+                        other => other.to_string(),
+                    };
+                    HookStatus::InstalledDisabled { fix }
                 } else if !untrusted.is_empty() {
                     HookStatus::InstalledUntrusted {
                         events: untrusted,
