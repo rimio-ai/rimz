@@ -330,6 +330,30 @@ fn configured_base_url_accepts_only_official_or_loopback_hosts() {
 }
 
 #[test]
+fn configured_base_url_errors_name_config_toml_not_credentials() {
+    let parse_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        parse_dir.path().join("config.toml"),
+        "chatgpt_base_url = [\n",
+    )
+    .unwrap();
+    let parse_err = configured_base_url(parse_dir.path()).unwrap_err();
+    let parse_text = parse_err.to_string();
+    assert!(parse_text.contains("config.toml"), "{parse_text}");
+    assert!(!parse_text.contains("credentials"), "{parse_text}");
+    assert!(!parse_text.contains("chatgpt_base_url = ["), "{parse_text}");
+    assert_eq!(parse_err.fault(), AccountUsageFault::Transient);
+
+    let io_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(io_dir.path().join("config.toml")).unwrap();
+    let io_err = configured_base_url(io_dir.path()).unwrap_err();
+    let io_text = io_err.to_string();
+    assert!(io_text.contains("config.toml"), "{io_text}");
+    assert!(!io_text.contains("credentials"), "{io_text}");
+    assert_eq!(io_err.fault(), AccountUsageFault::Transient);
+}
+
+#[test]
 fn usage_url_respects_backend_api_base_and_codex_api_base() {
     assert_eq!(
         usage_url(None),
@@ -952,7 +976,7 @@ fn reset_credit_redeemer_pins_offer_consume_codes_and_refresh() {
         panic!("non-string consume code must fail to parse");
     };
     assert!(
-        parse_err.contains("parsing codex OAuth credentials, config, or usage response"),
+        parse_err.contains("parsing codex OAuth credentials or usage response"),
         "unexpected parse error: {parse_err}"
     );
     drop(_guard);
