@@ -129,7 +129,6 @@ pub(super) struct TelemetryRefresh {
     pub transcript_path: PathBuf,
     pub settings_path: PathBuf,
     pub session_cwd: Option<PathBuf>,
-    transcript_header_valid: bool,
     pub stat: TranscriptStat,
     pub telemetry: SessionTelemetry,
 }
@@ -223,17 +222,19 @@ pub(super) fn telemetry(
     path: &Path,
     prior_stat: Option<&TranscriptStat>,
 ) -> Option<TelemetryRefresh> {
-    let transcript = transcript_path(path)?;
-    let mut refresh = settings_snapshot(path).ok().flatten()?;
-    if !refresh.transcript_header_valid {
+    let settings_path = settings_path(path)?;
+    let transcript_path = transcript_path(path)?;
+    let mut stat = TranscriptStat::from_path(&settings_path)?;
+    stat.companion = TranscriptStat::from_path(&transcript_path).map(TranscriptCompanionStat::from);
+    if prior_stat == Some(&stat) {
         return None;
     }
-    refresh.stat.companion =
-        TranscriptStat::from_path(&transcript).map(TranscriptCompanionStat::from);
-    if prior_stat == Some(&refresh.stat) {
-        return None;
-    }
-    let tail = tail_projection(&transcript);
+    let header = session_header(&transcript_path)?;
+    let mut refresh =
+        settings_snapshot_with_stat(transcript_path, settings_path, stat, Some(header))
+            .ok()
+            .flatten()?;
+    let tail = tail_projection(&refresh.transcript_path);
     refresh.telemetry.model = refresh.telemetry.model.or(tail.model);
     refresh.telemetry.reasoning_effort = refresh.telemetry.reasoning_effort.or(tail.effort);
     refresh.telemetry.native_permission_wait = tail.native_permission_wait;
@@ -253,12 +254,20 @@ pub(super) fn settings_snapshot(path: &Path) -> std::io::Result<Option<Telemetry
     let Some(transcript_path) = transcript_path(path) else {
         return Ok(None);
     };
-    let header = session_header(&transcript_path);
-    let transcript_header_valid = header.is_some();
-    let session_cwd = header.and_then(|header| header.cwd);
     let Some(stat) = TranscriptStat::from_path(&settings_path) else {
         return Ok(None);
     };
+    let header = session_header(&transcript_path);
+    settings_snapshot_with_stat(transcript_path, settings_path, stat, header)
+}
+
+fn settings_snapshot_with_stat(
+    transcript_path: PathBuf,
+    settings_path: PathBuf,
+    stat: TranscriptStat,
+    header: Option<SessionHeader>,
+) -> std::io::Result<Option<TelemetryRefresh>> {
+    let session_cwd = header.and_then(|header| header.cwd);
     let Some(settings) = try_read_settings(&settings_path)? else {
         return Ok(None);
     };
@@ -289,7 +298,6 @@ pub(super) fn settings_snapshot(path: &Path) -> std::io::Result<Option<Telemetry
         transcript_path,
         settings_path,
         session_cwd,
-        transcript_header_valid,
         stat,
         telemetry: SessionTelemetry {
             model: settings.model,
@@ -451,7 +459,19 @@ fn transcript_path(path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+#[cfg(test)]
+thread_local! {
+    static SETTINGS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn settings_read_count() -> usize {
+    SETTINGS_READS.with(std::cell::Cell::get)
+}
+
 fn try_read_settings(path: &Path) -> std::io::Result<Option<Settings>> {
+    #[cfg(test)]
+    SETTINGS_READS.with(|reads| reads.set(reads.get() + 1));
     let bytes = std::fs::read(path)?;
     Ok(serde_json::from_slice(&bytes).ok())
 }
