@@ -159,7 +159,7 @@ impl SessionCandidate {
 #[derive(Clone)]
 enum ParsedCandidate {
     Invalid,
-    Valid(Option<Box<LocalSessionObservation>>),
+    Valid(Box<LocalSessionObservation>),
 }
 
 #[derive(Default)]
@@ -630,12 +630,11 @@ impl KiroDiscoverySnapshot {
             if result.kind() != ValueRefreshKind::Cached {
                 self.work.candidate_parses += 1;
             }
-            let prior_observation = matches!(result.prior(), Some(ParsedCandidate::Valid(Some(_))));
-            let current_observation =
-                matches!(result.current(), Some(ParsedCandidate::Valid(Some(_))));
+            let prior_observation = matches!(result.prior(), Some(ParsedCandidate::Valid(_)));
+            let current_observation = matches!(result.current(), Some(ParsedCandidate::Valid(_)));
             invalidated |= result.kind() == ValueRefreshKind::Invalidated
                 || (prior_observation && !current_observation);
-            if let Some(ParsedCandidate::Valid(Some(observation))) = result.into_current() {
+            if let Some(ParsedCandidate::Valid(observation)) = result.into_current() {
                 observations.push(*observation);
             }
         }
@@ -644,12 +643,11 @@ impl KiroDiscoverySnapshot {
 }
 
 fn parse_candidate(candidate: &SessionCandidate) -> ParsedCandidate {
-    match validate_session(&candidate.bucket, &candidate.session, &candidate.workspace) {
-        Some(session) => {
-            ParsedCandidate::Valid(observation(session, &candidate.workspace).map(Box::new))
-        }
-        None => ParsedCandidate::Invalid,
-    }
+    validate_session(&candidate.bucket, &candidate.session, &candidate.workspace)
+        .and_then(|session| observation(session, &candidate.workspace))
+        .map_or(ParsedCandidate::Invalid, |observation| {
+            ParsedCandidate::Valid(Box::new(observation))
+        })
 }
 
 #[cfg(test)]
