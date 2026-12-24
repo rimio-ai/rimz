@@ -34,7 +34,6 @@ use super::{
     AgentLifecycleObservation, AgentTurnError, FieldPatch, HookOutput, HookRouting,
     LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalTokenPatch,
     RefreshTrigger, Result, SanitizedPrompt, TranscriptStat, non_empty_trimmed,
-    sanitize_user_prompt,
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
@@ -47,7 +46,6 @@ const KIMI_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle( "TurnStarted", r#"{"session_id":"s","origin_kind":"task"}"#).progress(),
     HookEventSpec::blocking( "PreToolUse", r#"{"session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Continue?"}]}}"#, super::AskKind::Question)
         .with_matcher(".*")
-        .synchronous()
         .with_lifecycle_fallback(),
     HookEventSpec::lifecycle( "PostToolUse", r#"{"session_id":"s","tool_name":"Write"}"#)
         .with_matcher(".*")
@@ -56,9 +54,7 @@ const KIMI_HOOKS: &[HookEventSpec] = &[
         .with_matcher(".*")
         .progress(),
     HookEventSpec::blocking( "PermissionRequest", r#"{"session_id":"s","tool_call_id":"r","tool_name":"Bash","action":"Run shell"}"#, super::AskKind::Permission)
-        .with_matcher(".*")
-        .synchronous()
-        .with_lifecycle_fallback(),
+        .with_matcher(".*"),
     HookEventSpec::lifecycle( "PermissionResult", r#"{"session_id":"s","tool_call_id":"r","tool_name":"Bash","decision":"approved"}"#)
         .with_matcher(".*")
         .progress(),
@@ -203,15 +199,10 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct KimiAdapter;
 
-fn kimi_ask_kind(
-    adapter: &KimiAdapter,
-    event_name: &str,
-    parsed: &payloads::KimiHookPayload,
-) -> Option<super::AskKind> {
+fn kimi_ask_kind(event_name: &str, parsed: &payloads::KimiHookPayload) -> Option<super::AskKind> {
     match event_name {
         "PermissionRequest" => Some(
-            adapter
-                .spec()
+            KIMI_DESCRIPTOR
                 .blocking_tool_kind(parsed.tool_name.as_deref())
                 .unwrap_or(super::AskKind::Permission),
         ),
@@ -227,7 +218,11 @@ fn kimi_ask_kind(
 
 fn kimi_questions(event_name: &str, parsed: &payloads::KimiHookPayload) -> Vec<AskQuestion> {
     (event_name == "PreToolUse" && parsed.tool_name.as_deref() == Some("AskUserQuestion"))
-        .then(|| parsed.tool_input.as_ref().and_then(parse_questions))
+        .then(|| {
+            parsed.tool_input.as_ref().and_then(|input| {
+                super::question::questions(input, super::question::PreviewPolicy::None)
+            })
+        })
         .flatten()
         .unwrap_or_default()
 }
@@ -243,17 +238,14 @@ fn kimi_turn_error(event_name: &str, parsed: &payloads::KimiHookPayload) -> Opti
 }
 
 fn kimi_observation(
-    adapter: &KimiAdapter,
     event_name: &str,
     payload: &Value,
     parsed: &payloads::KimiHookPayload,
     session_dir: Option<&Path>,
+    ask: Option<super::AskKind>,
     ask_detail: Option<String>,
     login_env: &BTreeMap<String, String>,
 ) -> Option<AgentLifecycleObservation> {
-    if matches!(event_name, "SubagentStart" | "SubagentStop") {
-        return None;
-    }
     if event_name == "TurnStarted"
         && (matches!(parsed.origin_kind.as_deref(), Some("user" | "retry"))
             || (parsed.origin_kind.as_deref() == Some("system_trigger")
@@ -264,19 +256,19 @@ fn kimi_observation(
     if session_dir.is_some_and(|session| subagents::child_fired(session, event_name)) {
         debug!(
             target: "rimz::agent::lifecycle",
-            kind = adapter.spec().kind,
+            kind = KIMI_DESCRIPTOR.kind,
             session_id = parsed.session_id.as_deref().unwrap_or(""),
             event = event_name,
             "suppressed child-fired Kimi hook from the main wire's boundaries",
         );
         return None;
     }
-    let signal = kimi_root_signal(adapter, event_name, payload, parsed, ask_detail)?;
+    let signal = kimi_root_signal(event_name, payload, parsed, ask, ask_detail)?;
     let agent_id = parsed.session_id.clone().map(AgentSessionId::from);
     let mut observation =
         AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
-    observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
     observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+    observation.task = observation.prompt.as_deref().map(str::to_owned);
     if event_name == "SessionStart"
         && let Some(session_id) = parsed.session_id.as_deref()
     {
@@ -288,55 +280,36 @@ fn kimi_observation(
 }
 
 fn kimi_root_signal(
-    adapter: &KimiAdapter,
     event_name: &str,
     payload: &Value,
     parsed: &payloads::KimiHookPayload,
+    ask: Option<super::AskKind>,
     ask_detail: Option<String>,
 ) -> Option<LifecycleSignal> {
+    if let Some(kind) = ask {
+        let permission_tool = (kind == super::AskKind::Permission)
+            .then(|| {
+                crate::agent_activity::ToolUse::from_parts(
+                    parsed.tool_name.as_deref(),
+                    parsed.tool_input.as_ref(),
+                    parsed.cwd.as_deref(),
+                )
+            })
+            .flatten();
+        return Some(LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind,
+            ask_id: None,
+            detail: ask_detail,
+            native_key: parsed.tool_call_id.clone(),
+            granted_mode: None,
+            permission_tool,
+            plan_excerpt: None,
+        });
+    }
     match event_name {
         "SessionStart" => Some(LifecycleSignal::Registered),
         "UserPromptSubmit" | "TurnStarted" => Some(LifecycleSignal::TurnStarted { turn_id: None }),
-        "PreToolUse"
-            if parsed.tool_name.as_deref() == Some("AskUserQuestion")
-                && !parsed.question_background() =>
-        {
-            Some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind: super::AskKind::Question,
-                ask_id: None,
-                detail: ask_detail,
-                native_key: parsed.tool_call_id.clone(),
-                granted_mode: None,
-                permission_tool: None,
-                plan_excerpt: None,
-            })
-        }
-        "PermissionRequest" => {
-            let kind = adapter
-                .spec()
-                .blocking_tool_kind(parsed.tool_name.as_deref())
-                .unwrap_or(super::AskKind::Permission);
-            let permission_tool = (kind == super::AskKind::Permission)
-                .then(|| {
-                    crate::agent_activity::ToolUse::from_parts(
-                        parsed.tool_name.as_deref(),
-                        parsed.tool_input.as_ref(),
-                        parsed.cwd.as_deref(),
-                    )
-                })
-                .flatten();
-            Some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind,
-                ask_id: None,
-                detail: ask_detail,
-                native_key: parsed.tool_call_id.clone(),
-                granted_mode: None,
-                permission_tool,
-                plan_excerpt: None,
-            })
-        }
         "PermissionResult" => Some(LifecycleSignal::AskResolved {
             native_key: parsed.tool_call_id.clone(),
         }),
@@ -347,7 +320,7 @@ fn kimi_root_signal(
             turn_id: None,
         }),
         "PostToolUse" => Some(LifecycleSignal::ToolUsed {
-            effect: adapter.spec().tool_effect(payload),
+            effect: KIMI_DESCRIPTOR.tool_effect(payload),
             name: None,
             native_key: parsed.tool_call_id.clone(),
             turn_id: None,
@@ -461,7 +434,7 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
         login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let parsed: payloads::KimiHookPayload = decode_or_default(payload);
-        let ask = kimi_ask_kind(self, event_name, &parsed);
+        let ask = kimi_ask_kind(event_name, &parsed);
         let questions = kimi_questions(event_name, &parsed);
         let mut decoded = decode_catalog_hook(KIMI_HOOKS, event_name, ask);
         decoded.set_routing(
@@ -488,11 +461,11 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
         .then(|| wire::session_dir(parsed.session_id.as_deref()?, None, login_env))
         .flatten();
         let observation = kimi_observation(
-            self,
             event_name,
             payload,
             &parsed,
             session_dir.as_deref(),
+            ask,
             ask_detail,
             login_env,
         );
@@ -634,10 +607,6 @@ impl crate::agents::capabilities::SpendingCapability for KimiAdapter {
     }
 }
 
-fn parse_questions(input: &Value) -> Option<Vec<AskQuestion>> {
-    super::question::questions(input, super::question::PreviewPolicy::None)
-}
-
 fn refresh_wire_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
     let path = KimiAdapter.session_transcript(
         ctx.agent_id,
@@ -645,10 +614,13 @@ fn refresh_wire_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContext
         ctx.login_env,
     )?;
     let mut stat = TranscriptStat::from_path(&path)?;
-    stat.companion = wire::session_wires(&path)
+    let children: Vec<PathBuf> = wire::session_wires(&path)
         .into_iter()
         .filter(|wire| wire != &path)
-        .filter_map(|wire| TranscriptStat::from_path(&wire))
+        .collect();
+    stat.companion = children
+        .iter()
+        .filter_map(|wire| TranscriptStat::from_path(wire))
         .map(crate::agents::TranscriptCompanionStat::from)
         .reduce(|mut total, next| {
             total.len = total.len.saturating_add(next.len);
@@ -656,7 +628,7 @@ fn refresh_wire_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContext
                 (total.mtime_secs, total.mtime_nanos).max((next.mtime_secs, next.mtime_nanos));
             total
         });
-    refresh_wire_path(&path, ctx.agent_id, stat, ctx)
+    refresh_wire_path(&path, &children, stat, ctx)
 }
 
 fn spending_sources_at(home: &Path) -> Vec<crate::agents::spending::SpendingSource> {
@@ -665,7 +637,7 @@ fn spending_sources_at(home: &Path) -> Vec<crate::agents::spending::SpendingSour
 
 fn refresh_wire_path(
     path: &Path,
-    session_id: &str,
+    children: &[PathBuf],
     stat: TranscriptStat,
     ctx: &LocalContextRefreshCtx<'_>,
 ) -> Option<LocalContextRefresh> {
@@ -673,69 +645,50 @@ fn refresh_wire_path(
     let snapshot = wire::WireSnapshot::read(path)?;
     let records = snapshot.tail_records();
     let attribution = wire::effective_attribution(records);
-    let configured =
-        spend::configured_model(ctx.login_env).map(|model| wire::normalize_model_alias(&model));
     let model_id = attribution
         .display_model()
         .or_else(|| ctx.model_hint.map(wire::normalize_model_alias))
-        .or(configured);
-    let context_window_size = configured_context_window(model_id.as_deref()).or(Some(262_144));
-    let tokens = match wire::latest_context_state(records) {
-        wire::WireContextState::Step { call, observed_at } => {
-            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
-            Some(
-                AgentTokenUsage::from_reading(ContextReading::from_call(call, observed_at))
-                    .with_context_window(context_window_size),
-            )
-        }
-        wire::WireContextState::Cleared { observed_at } => {
-            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
-            Some(
-                AgentTokenUsage::from_reading(ContextReading::occupancy_only(
-                    Occupancy::tokens(0),
-                    OccupancyMeasure::ProviderFigure,
-                    observed_at,
-                ))
-                .with_context_window(context_window_size),
-            )
-        }
-        wire::WireContextState::Compacted {
-            tokens_after: Some(tokens_after),
-            observed_at,
-        } => {
-            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
-            Some(
-                AgentTokenUsage::from_reading(ContextReading::occupancy_only(
-                    Occupancy::tokens(tokens_after),
-                    OccupancyMeasure::ProviderFigure,
-                    observed_at,
-                ))
-                .with_context_window(context_window_size),
-            )
-        }
-        wire::WireContextState::Compacted {
-            tokens_after: None,
-            observed_at,
-        }
-        | wire::WireContextState::Undone { observed_at } => {
-            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
-            Some(AgentTokenUsage::cleared(observed_at).with_context_window(context_window_size))
-        }
-        wire::WireContextState::NoneYet => {
-            Some(AgentTokenUsage::default().with_context_window(context_window_size))
-        }
+        .or_else(|| {
+            spend::configured_model(ctx.login_env).map(|model| wire::normalize_model_alias(&model))
+        });
+    let context_window_size =
+        configured_context_window(model_id.as_deref()).or(KIMI_DESCRIPTOR.default_context_window);
+    let occupancy = |tokens, observed_at: Option<Timestamp>| {
+        AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(tokens),
+            OccupancyMeasure::ProviderFigure,
+            observed_at.unwrap_or_else(Timestamp::now),
+        ))
     };
+    let tokens = Some(
+        match wire::latest_context_state(records) {
+            wire::WireContextState::Step { call, observed_at } => AgentTokenUsage::from_reading(
+                ContextReading::from_call(call, observed_at.unwrap_or_else(Timestamp::now)),
+            ),
+            wire::WireContextState::Cleared { observed_at } => occupancy(0, observed_at),
+            wire::WireContextState::Compacted {
+                tokens_after: Some(tokens_after),
+                observed_at,
+            } => occupancy(tokens_after, observed_at),
+            wire::WireContextState::Compacted {
+                tokens_after: None,
+                observed_at,
+            }
+            | wire::WireContextState::Undone { observed_at } => {
+                AgentTokenUsage::cleared(observed_at.unwrap_or_else(Timestamp::now))
+            }
+            wire::WireContextState::NoneYet => AgentTokenUsage::default(),
+        }
+        .with_context_window(context_window_size),
+    );
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
     let mut spend = spend::parse_snapshot(path, &snapshot, &prices);
-    for child in wire::session_wires(path)
-        .into_iter()
-        .filter(|wire| wire != path)
-    {
+    for child in children {
         spend
             .entries
-            .extend(spend::parse(&child, None, &prices).entries);
+            .extend(spend::parse(child, None, &prices).entries);
     }
-    let cost = super::spending::session_cost_from_entries(&spend.entries, session_id);
+    let cost = super::spending::session_cost_from_entries(&spend.entries, ctx.agent_id);
     let session_preview = path
         .parent()
         .and_then(Path::parent)
