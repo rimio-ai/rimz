@@ -11828,6 +11828,52 @@ fn uninstall_validates_before_removing_plugin_and_skips_global_hooks_for_standal
 }
 
 #[test]
+fn uninstall_reports_deleted_foreign_files_in_plugin_dir() {
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+
+    let owned_agent = home.plugin.join("agents/rimz-antigravity-000000000000.md");
+    let foreign_note = home.plugin.join("user-notes.txt");
+    let foreign_agent = home.plugin.join("agents/user-agent.md");
+    std::fs::create_dir_all(owned_agent.parent().unwrap()).unwrap();
+    std::fs::write(
+        &owned_agent,
+        "---\nname: rimz-antigravity-000000000000\n---\n",
+    )
+    .unwrap();
+    std::fs::write(&foreign_note, "keep me").unwrap();
+    std::fs::write(&foreign_agent, "custom agent").unwrap();
+
+    let report = managed.uninstall(&env()).unwrap();
+    assert!(!home.plugin.exists());
+
+    let reported: Vec<_> = report
+        .files
+        .iter()
+        .map(|file| (file.path.as_path(), file.existed))
+        .collect();
+    assert!(
+        reported.contains(&(home.plugin.as_path(), true)),
+        "{reported:?}"
+    );
+    assert!(
+        reported.contains(&(foreign_note.as_path(), true)),
+        "uninstall must report deleted foreign root file: {reported:?}"
+    );
+    assert!(
+        reported.contains(&(foreign_agent.as_path(), true)),
+        "uninstall must report deleted foreign nested file: {reported:?}"
+    );
+    assert!(
+        !reported
+            .iter()
+            .any(|(path, _)| *path == owned_agent.as_path()),
+        "RimZ-owned agent files are not foreign: {reported:?}"
+    );
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
