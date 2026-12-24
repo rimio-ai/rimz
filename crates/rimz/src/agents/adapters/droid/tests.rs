@@ -441,6 +441,23 @@ fn transcript_ask_user_projects_and_clears_a_native_wait() {
 }
 
 #[test]
+fn settings_path_rejects_an_empty_settings_stem() {
+    assert_eq!(
+        transcript::settings_path(Path::new("/tmp/.settings.json")),
+        None
+    );
+    assert_eq!(transcript::settings_path(Path::new(".settings.json")), None);
+    assert_eq!(
+        transcript::settings_path(Path::new("/tmp/sess-1.settings.json")),
+        Some(PathBuf::from("/tmp/sess-1.settings.json"))
+    );
+    assert_eq!(
+        transcript::settings_path(Path::new("/tmp/sess-1.jsonl")),
+        Some(PathBuf::from("/tmp/sess-1.settings.json"))
+    );
+}
+
+#[test]
 fn local_refresh_prices_exact_cache_rows_and_fills_gauge_from_last_call() {
     let dir = tempfile::tempdir().unwrap();
     let transcript_path = dir.path().join("priced.jsonl");
