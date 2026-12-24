@@ -1,13 +1,3 @@
-//! Durable run records: schema, codec, and the terminal wake sender.
-//!
-//! Run records are cold-path durable state: a waiting CLI may exit, a user may
-//! inspect the result later with `rimz agents show`, and the final assistant text
-//! is the product output. Writes therefore use fsyncing temp-file-plus-rename,
-//! unlike cache sidecars whose correctness rides the event log.
-//! Listings share a per-thread sorted view, re-parsing only records whose full file stamp changed.
-//! The open-runs listing skips decoding the records `cache/terminal-runs.json` names terminal
-//! under their current stamp.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -156,14 +146,9 @@ pub struct PeerRun {
     pub opened_by: Vec<crate::ids::MessageId>,
 }
 
-/// The team-long run an agent-launched team keeps on its leader: it collects
-/// the leader's final messages across turns and settles only when the team's
-/// board flips to Done, which reports the leader to the launcher.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamRun {
-    /// The leader's launch id; every conversation row of the leader shares it.
     pub launch_id: AgentSessionId,
-    /// The cohort whose board settles this run.
     pub instance: crate::ids::TeamInstanceId,
 }
 
@@ -197,16 +182,13 @@ pub struct EarlierAnswer {
     pub joined_at: Option<Timestamp>,
 }
 
-/// Why a run was canceled, when something other than a person's stop did it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CancelReason {
-    /// The agent that launched the child ended, so nothing was left to report to.
     ParentEnded,
 }
 
 impl CancelReason {
-    /// The clause every run view appends to a canceled run's status.
     pub const fn label(self) -> &'static str {
         match self {
             Self::ParentEnded => "its parent agent ended",
@@ -221,8 +203,6 @@ pub struct RunSession {
     pub transcript_path: Option<String>,
 }
 
-/// What a park was taken on: the owed-wake term the run fold read at the
-/// clean turn end that parked the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkCause {
@@ -231,46 +211,29 @@ pub enum ParkCause {
     Subagents,
     Team,
     SoftCompact,
-    /// A person's or an agent's prompt on its way to the session, a raised ask awaiting the user
-    /// (distinguished on the record by `parked_on_ask`, so older binaries still decode it), or a
-    /// result-file reminder.
     Message,
 }
 
-/// The one reminder a result-file run's answer gets for a clean turn end with no result: the id of
-/// its notice, and whether it is spent (a turn started, or another park replaced its park, since
-/// it was issued).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultReminder {
     pub message_id: crate::ids::MessageId,
     pub spent: bool,
 }
 
-/// A provider-limit park held open past the run's deadline until the reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitHold {
-    /// The child's `last_activity`, naming the park as `park_noticed_activity` does.
     pub activity: Timestamp,
-    /// The limit marker's time, clamped into the current answer's span.
     pub since: Timestamp,
-    /// The reset read when the park was classified; never re-read.
     pub until: Timestamp,
 }
 
-/// Why a launched child's run failed on a provider-limit park, kept typed so
-/// the fleet report computes the refill's distance when it is composed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitFailure {
     pub cause: LimitFailureCause,
-    /// The refill read for the park; set for `BeyondHoldLimit` and `RefillKnown` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refill_at: Option<Timestamp>,
-    /// The provider's message, when the limit marker carried one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Whether `refill_at` is the refill the provider's stop stated, not a spent window's reset:
-    /// the parent's follow-up keeps refusing until a stated one even after a newer usage read
-    /// shows quota available, since such a provider can read below 100% while its quota is spent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refill_stated: bool,
 }
@@ -278,21 +241,13 @@ pub struct LimitFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LimitFailureCause {
-    /// The refill falls past the hold limit.
     BeyondHoldLimit,
-    /// The refill is known and nothing continues the child at it.
     RefillKnown,
-    /// The account read quota available again, with nothing to continue it.
     Refilled,
-    /// No refill was published and no fresh reading showed quota.
     RefillUnknown,
-    /// Auto-continue spent its retries on the park.
     ContinueFailed,
 }
 
-/// A supervised run's durable record. No snapshot covers the whole key set: each
-/// field is pinned by its own round trip, so a new field brings a round-trip and
-/// default-when-absent test in `store/run/tests.rs`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub run_id: RunId,
@@ -302,22 +257,14 @@ pub struct RunRecord {
     pub agent_id: Option<AgentSessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
-    /// The launch id of the agent this run belongs to, stamped once when the
-    /// launch creates the run; an ordinary run with it matches that launch's
-    /// rows alone. Absent on peer and team runs, which name it in their own
-    /// keys, and on a record an older RimZ wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
-    /// Handle of the agent this run reports to (its launcher), whose `out/`
-    /// directory receives the response; absent when no agent launched it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<PaneId>,
-    /// Spawned provider process owned by the in-pane wrapper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_pid: Option<u32>,
-    /// Process-start token paired with `provider_pid` to reject PID reuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_process_start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,28 +273,20 @@ pub struct RunRecord {
     pub earlier_sessions: Vec<RunSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_tail: Option<String>,
-    /// The typed cause of a provider-limit failure, written with `failure_tail`
-    /// and moved into the earlier answer with it on a reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_failure: Option<LimitFailure>,
-    /// Set with a `Canceled` status by a parent-ended cancel, and moved into
-    /// the earlier answer with it on a reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_reason: Option<CancelReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_task: Option<String>,
-    /// The loop fire this run was launched under (`harness::loop_task::read_fire_env`): it names
-    /// the fire's task, so `rimz loop show` lists the run and `rimz loop stop` stops it. A
-    /// record an older RimZ wrote holds a workflow run id here, which reads as no fire.
     #[serde(
         default,
         deserialize_with = "lenient_fire",
         skip_serializing_if = "Option::is_none"
     )]
     pub loop_fire: Option<crate::ids::FireId>,
-    /// The step of a script's run this launch was made for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -357,21 +296,14 @@ pub struct RunRecord {
     pub lifecycle: RunLifecycle,
     #[serde(flatten, with = "crate::agents::definition::durable_permission_mode")]
     pub permission_mode: PermissionMode,
-    /// Never reclaim this run's pane automatically, including when its parent
-    /// agent exits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
-    /// The run's pane closes once the run completes (a `--stay false` run, an `agent` call
-    /// with `stay: false`), so no later turn of its launch supersedes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub self_cleanup: bool,
-    /// Pane-backed child launched through `rimz subagents`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subagent: bool,
-    /// Report policy of the answer the launch prompt opened; absent means the launcher.
     #[serde(default, skip_serializing_if = "ReportTo::is_launcher")]
     pub report_to: ReportTo,
-    /// Number of times this run reopened for a follow-up prompt.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub follow_ups: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,21 +316,10 @@ pub struct RunRecord {
     pub peer: Option<PeerRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamRun>,
-    /// A peer or team run's turn among the answers its reader holds under its agent name, 1 for
-    /// the first, set once when the record is created; `harness::run::response_path` names the
-    /// answer's file by it. Absent on a record written before turns were stored, whose file
-    /// keeps its run id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
-    /// Time at which the caller claimed the current answer, either by printing
-    /// it to a human shell or to its launcher during the launcher's open turn
-    /// (`harness::run::report::may_claim`), or by discarding it through
-    /// `rimz subagents stop`; joined answers are excluded from the next
-    /// completion digest and let the joiner cancel a digest once every row it
-    /// lists has been joined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_at: Option<Timestamp>,
-    /// Completion digest that listed the current answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_message_id: Option<crate::ids::MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,7 +335,6 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<String>,
     pub started_at: Timestamp,
-    /// Producer-enforced wall-clock deadline for this supervised attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_at: Option<Timestamp>,
     #[serde(
@@ -440,74 +360,32 @@ pub struct RunRecord {
     pub updated_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<Timestamp>,
-    /// When a clean turn end left this run open because its session was still
-    /// owed a harness wake or a person's or an agent's prompt. Cleared by the
-    /// first in-turn signal and by every terminal write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_at: Option<Timestamp>,
-    /// What the park at `parked_at` was taken on, written and cleared with it.
-    /// A park an older binary took has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_on: Option<ParkCause>,
-    /// Whether the park at `parked_at` was taken on a raised ask (stored beside
-    /// `ParkCause::Message` so older binaries sharing the store still decode the
-    /// record). Written and cleared with `parked_on`. Keeps the run's deadline
-    /// instead of rearming on unpark and distinguishes ask parks in
-    /// `pending_result_reminder` and `StrandVerdict`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked_on_ask: bool,
-    /// The answer text through the most recent park, sealed when an in-turn
-    /// signal proves work resumed; each later turn's final message joins after
-    /// it in `last_message`. Kept by the terminal write, cleared by a reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_answer: Option<String>,
-    /// The child's `last_activity` at the provider-limit park last claimed for
-    /// this run. Activity advances on any resume, so a later park carries a
-    /// later value; a raw-failed row's also moves on a progress hook that opens
-    /// no turn, and the same park is then claimed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub park_noticed_activity: Option<Timestamp>,
-    /// The provider-limit park this run is held through. Set with the deadline
-    /// shift when the park is classified, and replaced by a claim for a later
-    /// activity, which shifts only by what this hold's span does not cover.
-    /// Cleared by the first in-turn signal or newer pausing errored turn end
-    /// (a limit or an overload, which pulls an early resume's unused hold back)
-    /// and by a reopen; a terminal write keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_hold: Option<LimitHold>,
-    /// When this run's parent was told the launched child went silent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_noticed_at: Option<Timestamp>,
-    /// The instant of the interrupt evidence (a hook's ingress stamp, or the
-    /// child's settle marker) holding this subagent turn run open for a new
-    /// turn. Open while set on a running record: a later `TurnStarted` clears
-    /// it, the room host's expiry settles the run canceled, and a terminal
-    /// write keeps it until a reopen clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_at: Option<Timestamp>,
-    /// The hook ingress instant of the newest `TurnStarted` folded into this
-    /// subagent turn run: interrupt evidence at or before it is an earlier
-    /// turn's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_opened_at: Option<Timestamp>,
-    /// The pane of the wrapper `rimz agents restart` took this run from. While
-    /// set, that wrapper and every pane but the one bound since neither settle
-    /// nor move the run ([`RunRecord::superseded_in`]). A later restart
-    /// overwrites it; a failed split, or a new wrapper binding the stamped pane
-    /// id again, clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handed_over_from: Option<PaneId>,
-    /// Host path of the file this subagent writes its result to, in its launcher's temp unit.
-    /// Present exactly on a run whose answers are taken from that file at each terminal write
-    /// rather than from its final reply; set once at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_file: Option<PathBuf>,
-    /// The open answer's reminder, once issued; cleared when a follow-up reopens the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_reminder: Option<ResultReminder>,
 }
 
-/// Who authored a run's first prompt: its launching agent, RimZ's loop, or a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunPromptOrigin {
     Parent,
@@ -523,8 +401,6 @@ pub struct AnswerClaim<'a> {
     pub earlier: Option<&'a EarlierAnswer>,
 }
 
-/// A stored `loop_fire` that is no fire id (an older RimZ wrote the fire's workflow run id
-/// there) reads as no fire, so the record still decodes.
 fn lenient_fire<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<crate::ids::FireId>, D::Error>
@@ -536,8 +412,6 @@ where
 }
 
 impl RunRecord {
-    /// The id of the reminder notice this run's open answer still waits on: issued, unspent, and
-    /// holding the run's park.
     pub(crate) fn pending_result_reminder(&self) -> Option<&crate::ids::MessageId> {
         self.result_reminder
             .as_ref()
@@ -551,17 +425,12 @@ impl RunRecord {
             .map(|reminder| &reminder.message_id)
     }
 
-    /// Whether a wrapper or hook in `pane` no longer speaks for this run: a restart
-    /// handed the run over from `pane`, or, once any restart has, another pane
-    /// bound it since. Gating the second test on the stamp keeps a run never
-    /// handed over, whose later panes need not bind it, as it was.
     pub fn superseded_in(&self, pane: &PaneId) -> bool {
         self.handed_over_from.as_ref().is_some_and(|from| {
             from == pane || self.pane_id.as_ref().is_some_and(|bound| bound != pane)
         })
     }
 
-    /// Earlier answers first, then the settled current answer.
     pub fn answer_claims(&self) -> impl Iterator<Item = AnswerClaim<'_>> {
         self.earlier_answers
             .iter()
@@ -592,8 +461,6 @@ impl RunRecord {
         self.status.is_terminal() && self.answer_claims().any(|claim| claim.owed)
     }
 
-    /// The start of the answer this run is on now: a follow-up reopens the record without moving
-    /// `started_at`.
     pub fn answer_started_at(&self) -> Timestamp {
         self.follow_up
             .as_ref()
@@ -601,8 +468,6 @@ impl RunRecord {
     }
 
     pub(crate) fn prompt_origin(&self) -> RunPromptOrigin {
-        // A fire's stamp, or a task-started workflow step's task, makes the prompt harness's;
-        // past those, a run with a reader is an agent's launch, whose brief is its launcher's.
         match (
             self.subagent || self.peer.is_some() || self.team.is_some(),
             self.loop_fire.is_some() || self.loop_task.is_some(),
@@ -614,8 +479,6 @@ impl RunRecord {
         }
     }
 
-    /// The launch this run's agent holds: the run's own stamp, else its peer's
-    /// or team's launch id.
     pub(crate) fn agent_launch_id(&self) -> Option<&AgentSessionId> {
         self.launch_id
             .as_ref()
@@ -623,9 +486,6 @@ impl RunRecord {
             .or(self.team.as_ref().map(|team| &team.launch_id))
     }
 
-    // `harness::fleet::FleetRunIndex` mirrors these branches as `RunMatchKey`
-    // hash keys; a new matching branch here changes that index too.
-    // A launch id matches across kinds, since a cross-kind molt keeps the agent.
     pub fn matches_agent(&self, agent: &crate::agents::AgentState) -> bool {
         if let Some(peer) = &self.peer {
             return agent.launch_id.as_ref() == Some(&peer.launch_id)
@@ -649,8 +509,6 @@ impl RunRecord {
                 .is_some_and(|name| self.agent_name.as_ref() == Some(name))
     }
 
-    // A stamped run names its launch outright, so no registration bound is needed to tell a
-    // namesake that took its name after it ended.
     pub(crate) fn matches_stopped_agent(&self, agent: &crate::agents::AgentState) -> bool {
         self.matches_agent(agent)
             && (self.launch_id.is_some()
@@ -737,7 +595,6 @@ impl RunRecord {
         }
     }
 
-    /// Terminal state is sticky; callers must supply a terminal status.
     pub(crate) fn mark_terminal(&mut self, status: RunStatus, now: Timestamp) -> bool {
         debug_assert!(status.is_terminal());
         if self.status.is_terminal() {
@@ -757,8 +614,6 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
-/// Wakeup frame the store writer sends to a per-run socket when a supervised
-/// `rimz agents -p` turn reaches a terminal state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WakeupFrame {
@@ -773,7 +628,6 @@ pub(crate) fn run_socket_path(rt: &RuntimePaths, run_id: &RunId) -> PathBuf {
     rt.sock_dir.join(format!("run.{}.sock", run_id.short()))
 }
 
-/// A live waiter owns verification and pane cleanup; a stale socket does not.
 pub fn run_waiter_is_live(rt: &RuntimePaths, run_id: &RunId) -> std::io::Result<bool> {
     let probe = StdUnixDatagram::unbound()?;
     match probe.connect(run_socket_path(rt, run_id)) {
@@ -790,8 +644,6 @@ pub fn run_waiter_is_live(rt: &RuntimePaths, run_id: &RunId) -> std::io::Result<
     }
 }
 
-/// Send a terminal datagram to the supervised-run waiter. Durable run state
-/// remains authoritative; sender creation and per-target failures are absorbed.
 pub fn wake_run(rt: &RuntimePaths, record: &RunRecord) {
     let target = run_socket_path(rt, &record.run_id);
     if !target.exists() {
@@ -824,8 +676,6 @@ type Result<T> = std::result::Result<T, RunStoreErr>;
 
 pub(crate) type RunListing = Arc<[RunRecord]>;
 
-/// `files` maps each record file to its stamp and its index in `listing`;
-/// the two are replaced together, so every index is in bounds.
 #[derive(Default)]
 struct RunListingCache {
     files: HashMap<PathBuf, (FileStamp, usize)>,
@@ -838,18 +688,11 @@ enum ListedRecord {
     Parsed(Box<RunRecord>),
 }
 
-/// The runtime cache behind [`open_listing`]: each record file a listing saw
-/// terminal, keyed by file name, under the stamp it had then. A record is
-/// reopened in place only by a sibling rename, which changes its stamp, so a
-/// remembered stamp that still matches names a record that is still terminal.
-/// Written without a lock; a missing, corrupt, or stale copy costs re-reads.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 struct TerminalRuns {
     files: BTreeMap<String, FileStamp>,
 }
 
-/// One thread's [`open_listing`] state: the terminal set it last read or
-/// wrote, and the open records of its last scan under the directory stamp.
 #[derive(Default)]
 struct OpenRunsCache {
     persisted: Option<TerminalRuns>,
@@ -867,9 +710,6 @@ pub(super) fn run_path(runs_dir: &Path, run_id: &RunId) -> PathBuf {
     runs_dir.join(format!("{run_id}.json"))
 }
 
-// `RunListingCache::refresh` reuses a listing while the directory stamp is
-// unchanged, which is safe only because every runs-dir writer publishes by
-// sibling rename (or deletes). An in-place writer would serve stale listings.
 #[must_use = "durability barrier; check the result"]
 pub(crate) fn write(runs_dir: &Path, record: &RunRecord) -> Result<()> {
     write_temp_then_rename(&run_path(runs_dir, &record.run_id), record)?;
@@ -888,8 +728,6 @@ pub(crate) fn load(runs_dir: &Path, run_id: &RunId) -> Result<RunRecord> {
     serde_json::from_slice(&bytes).map_err(|source| RunStoreErr::Json { path, source })
 }
 
-/// The records whose status is not terminal, in [`listing`] order, without
-/// decoding a record file the terminal cache names under its current stamp.
 pub(crate) fn open_listing(runs_dir: &Path, terminal_cache: &Path) -> Result<Vec<RunRecord>> {
     OPEN_RUN_LISTINGS.with(|caches| {
         let mut caches = caches.borrow_mut();
@@ -1036,9 +874,6 @@ impl OpenRunsCache {
                 terminal.files.insert(name.clone(), stamp);
                 return Ok(());
             }
-            // The path may be renamed over since the stat: the remembered stamp
-            // comes from the handle the bytes are read from, so it names the
-            // decoded inode.
             let (stamp, bytes) = match read_stamped_bytes(&path) {
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -1077,8 +912,6 @@ pub(super) fn directory_stamp(runs_dir: &Path) -> io::Result<Option<FileStamp>> 
     }
 }
 
-/// Whether the directory still has the stamp of a scan that started at least
-/// two seconds after its mtime, so no same-tick rename can hide behind it.
 pub(super) fn directory_unchanged(
     previous: Option<(FileStamp, SystemTime)>,
     directory: Option<FileStamp>,
@@ -1116,7 +949,6 @@ pub(crate) mod testkit {
         RECORD_READS.set(RECORD_READS.get() + 1);
     }
 
-    /// Run-record files this thread has read since it started.
     pub fn record_reads() -> usize {
         RECORD_READS.get()
     }

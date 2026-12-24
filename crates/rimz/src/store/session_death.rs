@@ -1,10 +1,3 @@
-//! Agent-instance identity and supersession rules shared by reducer inheritance
-//! and durable/view reaps. Launch identity spans every same-instance
-//! conversation, while reaping separately requires replacement or failure
-//! evidence, and an ended record is never that evidence against an unended one.
-//! The writer attaches provider rest certificates before applying those guards;
-//! the store-only view reap falls back to durable lifecycle state.
-
 use jiff::Timestamp;
 
 use crate::agents::{
@@ -13,14 +6,8 @@ use crate::agents::{
 use crate::ids::AgentKind;
 use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
 
-/// Age in seconds after which a pidless agent session is reaped as a ghost.
-/// A session that never captured a pid can't be reaped by process liveness, so
-/// without a TTL it would linger forever; a few hours is long enough that a
-/// genuinely live but pidless session (rare) survives, short enough that an
-/// abandoned one clears on its own.
 pub(super) const GHOST_SESSION_TTL_SECS: i64 = 3 * 60 * 60;
 
-// Provider-native subagents follow their parent, not these session reaps.
 pub(super) fn runtime_ghost(now: Timestamp, agent: &AgentState) -> bool {
     let pidless = match agent.runtime_owner.as_ref().map(|owner| owner.kind) {
         Some(RuntimeOwnerKind::Agent | RuntimeOwnerKind::Script) => false,
@@ -49,8 +36,6 @@ pub(super) fn runtime_superseded_where<'a>(
         })
 }
 
-/// A reaper's end stamp is a liveness guess, not a failed-turn verdict.
-/// Resting at Idle lets later activity recover a session that raced the reap.
 pub(super) fn reaped_end_rests_at_idle(
     event_name: Option<&str>,
     prior_status: Option<AgentStatus>,
@@ -64,10 +49,6 @@ pub(super) fn reaped_end_rests_at_idle(
     )
 }
 
-/// Whether `newer` proves that `older` no longer owns its session slot. An
-/// ended `newer` never displaces an unended `older`, whatever its stamps: a
-/// reaped duplicate's end stamp can read newer than the live row it shadows.
-/// An ended row may still displace another ended row.
 pub(super) fn supersedes(older: &AgentState, newer: &AgentState) -> bool {
     if newer.kind != older.kind || newer.agent_id == older.agent_id {
         return false;
@@ -98,23 +79,10 @@ pub(super) fn replaced_in_place(older: &AgentState, newer: &AgentState) -> bool 
         })
 }
 
-/// Whether `newer` is the compacted continuation of `older` in the exact same
-/// pane and agent-process incarnation. The provider-named predecessor is
-/// stronger evidence than the running-owner guard: the old root cannot receive
-/// another hook after Codex moves the continuation to a new session id.
-///
-/// ponytail: daemon-owned continuations abstain; add provider session-instance
-/// proof before promoting app-server-routed sessions.
 fn compaction_continuation_supersedes(older: &AgentState, newer: &AgentState) -> bool {
     newer.compacted_from.as_ref() == Some(&older.agent_id) && same_agent_instance(older, newer)
 }
 
-/// Without same-instance on-screen evidence, a provider that follows its
-/// latest conversation can prove an in-place session switch when both records
-/// name the same pane incarnation and agent process. The outer activity guard
-/// establishes which record is newer. An open owner remains authoritative
-/// because same-process child hooks can carry a distinct conversation ID while
-/// its turn is open.
 fn same_process_conversation_supersedes(older: &AgentState, newer: &AgentState) -> bool {
     if older.holds_open_turn() {
         return false;
@@ -127,8 +95,6 @@ fn same_process_conversation_supersedes(older: &AgentState, newer: &AgentState) 
     same_agent_instance(older, newer)
 }
 
-/// A fork retires only a same-instance predecessor that a provider error or
-/// raw failure already ended. Cleanly rested primaries remain valid siblings.
 fn forked_retry_supersedes(older: &AgentState, newer: &AgentState) -> bool {
     newer.origin == Some(SessionOrigin::Forked)
         && rested_by_error(older)
@@ -145,7 +111,6 @@ fn rested_by_error(agent: &AgentState) -> bool {
             ))
 }
 
-/// Whether two roots name the same pane and agent-process incarnation.
 pub(crate) fn same_agent_instance(older: &AgentState, newer: &AgentState) -> bool {
     same_instance_placement(
         (older.pane.as_ref(), older.runtime_owner.as_ref()),
@@ -153,11 +118,6 @@ pub(crate) fn same_agent_instance(older: &AgentState, newer: &AgentState) -> boo
     )
 }
 
-/// The card owner a side conversation's hook credits: among the live roots on
-/// the hook's pane and agent process that no sibling supersedes (a `/clear`
-/// retires its predecessor here, as the view reap does), the one the pane
-/// binds. `agents` is the carryover-merged rollup, so a host silent since the
-/// last log rotation is still found.
 pub(in crate::store) fn side_conversation_host<'a>(
     agents: &'a crate::store::snapshot::AgentRollup,
     kind: &AgentKind,
@@ -179,7 +139,6 @@ pub(in crate::store) fn side_conversation_host<'a>(
         .min_by(|left, right| left.compare_same_pane_owner(right))
 }
 
-/// The pane and agent process a hook's observation reports, as a card records them.
 pub(in crate::store) fn observed_placement(
     observation: &AgentLifecycleObservation,
 ) -> (Option<PaneRef>, Option<RuntimeOwner>) {
@@ -200,7 +159,6 @@ pub(in crate::store) fn observed_placement(
     (pane, owner)
 }
 
-/// Whether two placements name one pane and one agent-process incarnation.
 pub(in crate::store) fn same_instance_placement(
     older: (Option<&PaneRef>, Option<&RuntimeOwner>),
     newer: (Option<&PaneRef>, Option<&RuntimeOwner>),
@@ -246,14 +204,6 @@ fn compatible_tokens<T: PartialEq>(older: Option<&T>, newer: Option<&T>) -> bool
     }
 }
 
-/// True when reaping `older` cannot drop a concurrently-live agent. The pane is
-/// the unit of identity: an older session yields when the newer one *relaunched*
-/// in its exact pane — a provably different process ([`relaunched_in_pane`]),
-/// regardless of any branch checkout between the two — or when both are paneless
-/// remnants of the same worktree (indistinguishable daemon/shared-pid ghosts).
-/// An older paneless session does not yield to a newer distinctly stamped pane:
-/// it may still be the occupant of another same-cwd lazy agent pane that only
-/// the projection can bind.
 fn older_yields_pane(older: &AgentState, newer: &AgentState) -> bool {
     match (older.pane.as_ref(), newer.pane.as_ref()) {
         (Some(older_pane), Some(newer_pane)) => {
@@ -267,14 +217,6 @@ fn older_yields_pane(older: &AgentState, newer: &AgentState) -> bool {
     }
 }
 
-/// Whether `newer` is a fresh `/clear` / `/new` conversation superseding
-/// `older` in their shared pane. Both roots carrying `Fresh` rollout lineage
-/// on one stamped pane are sequential conversations of a single terminal; the
-/// older ended when the newer began, live pane or not. An open owner remains
-/// authoritative because same-process child hooks can carry a distinct
-/// conversation ID while its turn is open. A fork carries `Forked` lineage and
-/// survives; unknown lineage keeps both. The writer reaper attaches provider
-/// rest certificates before applying this rule.
 fn cleared_conversation_supersedes(older: &AgentState, newer: &AgentState) -> bool {
     if older.holds_open_turn() {
         return false;
@@ -287,19 +229,6 @@ fn cleared_conversation_supersedes(older: &AgentState, newer: &AgentState) -> bo
         )
 }
 
-/// Whether the newer session is a *relaunch* of the older in their shared pane —
-/// a provably different process — rather than a same-process in-pane thread fork.
-/// A persistent in-process fork registers a fresh session id in the live
-/// process the primary still owns, so the pair shares one owner pid and must
-/// not collapse; only the projection (`PaneBindingIndex`) arbitrates such
-/// a pair, pinning the pane to its earliest-registered primary. A standalone
-/// relaunch records two distinct live pids, so it still collapses here. A
-/// daemon-routed relaunch shares the daemon's owner pid like a fork, but the
-/// loaded-thread reaper (`SidebarSnapshot::reap_runtime`) and the projection's
-/// process-start guard
-/// (`crate::store::snapshot::panes::pane_start_allows_bind`) collapse it
-/// instead.
-/// Unknown owners never collapse — a missing pid cannot prove a relaunch.
 fn relaunched_in_pane(older: &AgentState, newer: &AgentState) -> bool {
     matches!(
         (&older.runtime_owner, &newer.runtime_owner),
@@ -345,7 +274,6 @@ mod tests {
                 conversation_pair("opencode", AgentStatus::Running, Some(SessionOrigin::Fresh));
             older.on_screen_at = Some(Timestamp::UNIX_EPOCH);
             newer.on_screen_at = Some(newer.last_activity);
-            // Focus is stronger than activity only for this exact instance.
             older.last_activity = newer.last_activity + std::time::Duration::from_secs(1);
             match mismatch {
                 "pid" => newer.runtime_owner.as_mut().unwrap().pid += 1,
@@ -409,8 +337,6 @@ mod tests {
                 .map(|host| host.agent_id.to_string())
         };
 
-        // A compaction predecessor left running outranks its rested
-        // continuation on open turn alone; only supersession retires it.
         newer.compacted_from = Some(predecessor.agent_id.clone());
         assert!(predecessor.holds_open_turn() && !newer.holds_open_turn());
         assert_eq!(

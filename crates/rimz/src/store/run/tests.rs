@@ -128,8 +128,6 @@ fn run_listing_drops_deleted_records_and_ignores_temps() {
     assert!(empty.is_empty());
 }
 
-/// `open_listing` on a fresh thread, so only the cache file carries what
-/// earlier listings saw, beside the record files the call read.
 fn open_cold(dir: &Path, cache: &Path) -> (Vec<RunRecord>, usize) {
     let (dir, cache) = (dir.to_owned(), cache.to_owned());
     std::thread::spawn(move || {
@@ -141,7 +139,6 @@ fn open_cold(dir: &Path, cache: &Path) -> (Vec<RunRecord>, usize) {
     .unwrap()
 }
 
-/// The full listing's non-terminal records, read on a fresh thread.
 fn open_by_full_listing(dir: &Path) -> Vec<RunRecord> {
     let dir = dir.to_owned();
     std::thread::spawn(move || {
@@ -510,7 +507,6 @@ fn loop_fire_round_trips_and_defaults_when_absent_or_an_older_run_id() {
     let decoded: RunRecord = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(decoded.loop_fire.as_ref(), Some(&fire));
 
-    // An older RimZ stamped the fire's workflow run id here: it reads as no fire.
     value["loop_fire"] = serde_json::json!(crate::ids::WorkflowRunId::new().as_str());
     let decoded: RunRecord = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(decoded.loop_fire, None);
@@ -813,8 +809,6 @@ fn launch_id_round_trips_and_defaults_when_absent() {
     );
 }
 
-/// A stamped ordinary run names its agent by launch id alone: the launch's rows
-/// match across kinds and sessions, and a namesake of another launch never does.
 #[test]
 fn a_stamped_run_matches_its_launch_and_never_a_namesake() {
     let mut record = RunRecord::new(
