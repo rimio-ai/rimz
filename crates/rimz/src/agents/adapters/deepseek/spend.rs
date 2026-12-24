@@ -170,9 +170,6 @@ pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) ->
             | RecordKind::ModelSelection {
                 provider, model, ..
             }
-            | RecordKind::RequestHeader {
-                provider, model, ..
-            }
             | RecordKind::RequestContext {
                 provider, model, ..
             } => {

@@ -36,16 +36,6 @@ fn summarize(log: &SessionLog) -> ContextSummary {
 
     for record in log.records_from(0) {
         match &record.kind {
-            RecordKind::RequestHeader {
-                model,
-                reasoning_effort,
-                ..
-            } => {
-                if let Some(model) = model {
-                    model_id = Some(model.clone());
-                }
-                effort = reasoning_effort.clone();
-            }
             RecordKind::ModelSelection {
                 model,
                 reasoning_effort,

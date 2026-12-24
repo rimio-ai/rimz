@@ -8,7 +8,7 @@ use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde_json::json;
 
 use super::log::{
-    PLAIN_LOG_FILENAME, RecordKind, TurnEndReason, ZSTD_LOG_FILENAME, read_session_header,
+    PLAIN_LOG_FILENAME, RecordKind, TurnEndOutcome, ZSTD_LOG_FILENAME, read_session_header,
     read_session_log, resolve_log_path,
 };
 use super::session::{
@@ -108,12 +108,13 @@ fn reader_decodes_multiframe_zstd_log_with_ordered_seq_and_position_across_appen
         Timestamp::from_millisecond(1_760_000_000_000).unwrap()
     );
     assert!(!log.header.is_child());
-    assert_eq!(log.records.len(), 3);
-    assert_eq!(log.records[0].seq, 0);
-    assert_eq!(log.records[1].seq, 1);
-    assert_eq!(log.records[2].seq, 2);
+    let records = log.records_from(0);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].seq, 0);
+    assert_eq!(records[1].seq, 1);
+    assert_eq!(records[2].seq, 2);
     assert_eq!(
-        log.records[2].time,
+        records[2].time,
         Timestamp::from_millisecond(1_760_000_005_000).unwrap()
     );
     let pos_before_append = log.next_position();
@@ -168,8 +169,8 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     fs::write(&path, &torn).unwrap();
 
     let partial = read_session_log(&path).expect("complete prefix before torn frame survives");
-    assert_eq!(partial.records.len(), 1);
-    assert_eq!(partial.records[0].seq, 0);
+    assert_eq!(partial.records_from(0).len(), 1);
+    assert_eq!(partial.records_from(0)[0].seq, 0);
     let pos = partial.next_position();
     assert_eq!(pos, 1);
 
@@ -184,7 +185,7 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     fs::write(&path, &bad_checksum).unwrap();
 
     let checked = read_session_log(&path).expect("prefix before bad-checksum frame survives");
-    assert_eq!(checked.records.len(), 1);
+    assert_eq!(checked.records_from(0).len(), 1);
     assert_eq!(checked.next_position(), 1);
 
     // Completing frame3 resumes cleanly from the prior position.
@@ -201,7 +202,7 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     assert_eq!(
         delta[0].kind,
         RecordKind::TurnEnd {
-            reason: TurnEndReason::Completed
+            outcome: TurnEndOutcome::Completed
         }
     );
 }
@@ -220,8 +221,8 @@ fn reader_decodes_plain_jsonl_and_drops_partial_trailing_line() {
 
     let log = read_session_log(dir.path()).expect("plain session.v4.jsonl via directory");
     assert_eq!(log.header.id, "sess-plain");
-    assert_eq!(log.records.len(), 1);
-    assert_eq!(log.records[0].seq, 0);
+    assert_eq!(log.records_from(0).len(), 1);
+    assert_eq!(log.records_from(0)[0].seq, 0);
     assert_eq!(log.next_position(), 1);
 }
 
@@ -286,9 +287,9 @@ fn reader_rejects_wrong_header_and_skips_unknown_records() {
     fs::write(&mixed, bytes).unwrap();
 
     let log = read_session_log(&mixed).expect("unknown records skipped cleanly");
-    assert_eq!(log.records.len(), 2);
-    assert_eq!(log.records[0].seq, 0);
-    assert_eq!(log.records[1].seq, 2);
+    assert_eq!(log.records_from(0).len(), 2);
+    assert_eq!(log.records_from(0)[0].seq, 0);
+    assert_eq!(log.records_from(0)[1].seq, 2);
     assert_eq!(log.next_position(), 4);
 
     // Headers omitting optional fields (`isSeeded`, `delegationDepth`) are still valid v4 logs.
@@ -706,11 +707,12 @@ fn fold_ignores_non_user_user_messages_and_control_tags() {
     )
     .unwrap();
     let surface_log = read_session_log(&replace_path).expect("surfaceOp log");
-    assert_eq!(surface_log.records.len(), 4);
-    assert!(surface_log.records[0].is_append_surface);
-    assert!(!surface_log.records[1].is_append_surface);
-    assert!(!surface_log.records[2].is_append_surface);
-    assert!(!surface_log.records[3].is_append_surface);
+    let surface_records = surface_log.records_from(0);
+    assert_eq!(surface_records.len(), 4);
+    assert!(surface_records[0].is_append_surface);
+    assert!(!surface_records[1].is_append_surface);
+    assert!(!surface_records[2].is_append_surface);
+    assert!(!surface_records[3].is_append_surface);
     let surface_folded = fold_log(&surface_log);
     assert_eq!(
         surface_folded.state.latest_prompt.as_deref(),
@@ -3217,7 +3219,7 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
     // Full reader must stream the entire >16 MiB frame and fold every record.
     let log = read_session_log(&big_path).expect(">16 MiB single-frame log decodes");
     assert!(!log.has_torn_tail());
-    assert_eq!(log.records.len(), 203);
+    assert_eq!(log.records_from(0).len(), 203);
     assert_eq!(log.next_position(), 203);
     let folded = fold_log(&log);
     assert_eq!(folded.state.status, AgentStatus::Success);
@@ -3260,7 +3262,7 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
     let many_log = super::log::read_session_log_with_line_bound(&many_path, bound)
         .expect("single frame larger than line bound decodes");
     assert!(!many_log.has_torn_tail());
-    assert_eq!(many_log.records.len(), 23);
+    assert_eq!(many_log.records_from(0).len(), 23);
     assert_eq!(many_log.next_position(), 23);
     let many_folded = fold_log(&many_log);
     assert_eq!(many_folded.state.status, AgentStatus::Success);
@@ -3321,7 +3323,11 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     let log = super::log::read_session_log_with_line_bound(&zstd_path, bound)
         .expect("zstd log skips only over-long interior line");
     assert!(!log.has_torn_tail());
-    let seqs: Vec<u64> = log.records.iter().map(|record| record.seq).collect();
+    let seqs: Vec<u64> = log
+        .records_from(0)
+        .iter()
+        .map(|record| record.seq)
+        .collect();
     assert_eq!(seqs, vec![0, 2, 3, 4]);
     assert_eq!(log.next_position(), 5);
     let folded = fold_log(&log);
@@ -3357,7 +3363,7 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     let plain_log = super::log::read_session_log_with_line_bound(&plain_path, bound)
         .expect("plain log skips oversized line");
     assert!(!plain_log.has_torn_tail());
-    assert_eq!(plain_log.records.len(), 2);
+    assert_eq!(plain_log.records_from(0).len(), 2);
     assert_eq!(fold_log(&plain_log).state.status, AgentStatus::Success);
 
     // 3. A corrupt final frame (bad XXH64 checksum) rolls back every record and `next_seq`
@@ -3404,7 +3410,7 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
         read_session_log(&corrupt_path).expect("prefix before corrupt frame survives");
     assert!(rolled_back.has_torn_tail());
     let rolled_seqs: Vec<u64> = rolled_back
-        .records
+        .records_from(0)
         .iter()
         .map(|record| record.seq)
         .collect();
