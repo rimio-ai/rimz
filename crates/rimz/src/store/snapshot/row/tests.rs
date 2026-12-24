@@ -714,8 +714,6 @@ fn own_last_activity_falls_back_to_the_row_clock_and_stays_off_an_untouched_card
         card: RowCard::Agent(std::sync::Arc::default()),
     };
 
-    // A row the child fold never raised keeps the old shape on the wire, and
-    // its cache clock is the row clock.
     let value = serde_json::to_value(&row).unwrap();
     assert!(value.get("own_last_activity").is_none());
     assert_eq!(serde_json::from_value::<SidebarRow>(value).unwrap(), row);
