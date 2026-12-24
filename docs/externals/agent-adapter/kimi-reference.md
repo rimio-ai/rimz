@@ -171,7 +171,7 @@ timeout = 10
 | `event` | string | yes | one of the events in the [catalog](#event-catalog) |
 | `matcher` | string | no | JavaScript regex tested against the event's matcher value. Empty or omitted matches everything. An invalid regex never matches |
 | `command` | string | yes | shell command |
-| `timeout` | integer | no | seconds, 1 to 600, default 30 |
+| `timeout` | integer | no | seconds, 1 to 600, default 30. Whole-number floats such as `10.0` also pass because `smol-toml` 1.6.1 (`squirrelchat/smol-toml@v1.6.1:src/primitive.ts`) parses TOML floats into plain JavaScript numbers before `HookDefSchema` checks `z.number().int()` (`core/features/externalHooks/configSection.ts`) |
 
 `HookDefSchema` in `core/features/externalHooks/configSection.ts` is strict. An unknown key invalidates the hooks section. Config loading warns and omits that section, disabling its configured hooks ([configService.ts](https://github.com/MoonshotAI/kimi-code/blob/f67e6398fb3210ad8ace970e2dfd5bcc984ed61f/packages/agent-core-v2/src/app/config/configService.ts)). An enabled plugin can also declare hooks in its manifest with the same four fields. A plugin hook runs with the plugin root as its working directory and receives `KIMI_CODE_HOME` and `KIMI_PLUGIN_ROOT` in its environment ([plugins](https://moonshotai.github.io/kimi-code/en/customization/plugins.html#hooks-in-plugins)). There is no project-level hook file and no hook trust prompt.
 
@@ -397,7 +397,7 @@ Plan mode writes plan files at `agents/<agent-id>/plans/<id>.md` (`planService.t
 
 The built-in subagent profiles are `coder` (the default), `explore` (read-only), and `plan` (no shell). None of them can dispatch further subagents ([agents](https://moonshotai.github.io/kimi-code/en/customization/agents.html)). A spawned child gets an id such as `agent-0`, a `state.json.agents` entry with `type: "sub"` and its `parentAgentId`, and its own `agents/<agent-id>/wire.jsonl`. A `[secondary_model]` pool can bind subagents to a different model, so a child's model comes from its own `config.update` and `llm.request` records. Subagent runs time out after `[subagent] timeout_ms` (`KIMI_SUBAGENT_TIMEOUT_MS`, default 2 hours. Prompt mode defaults to no timeout, but retains explicitly configured timeouts). `AgentSwarm` children use `[swarm] timeout_ms`.
 
-The hooks name the child's profile and carry no child id, parent tool-call id, or background flag. Since 2.1.0, the following events are durable as well as observable, keyed by `subagentId` ([mirrorAgentRun.ts](https://github.com/MoonshotAI/kimi-code/blob/f67e6398fb3210ad8ace970e2dfd5bcc984ed61f/packages/agent-core-v2/src/session/subagent/mirrorAgentRun.ts)):
+The hooks name the child's profile and carry no child id, parent tool-call id, or background flag, and `SubagentStop` fires only after a subagent completes without error (never on failure or cancellation; [mirrorAgentRun.ts](https://github.com/MoonshotAI/kimi-code/blob/f67e6398fb3210ad8ace970e2dfd5bcc984ed61f/packages/agent-core-v2/src/session/subagent/mirrorAgentRun.ts) calls `notifyAgentTaskStopped` only on the success branch). Since 2.1.0, the following events are durable as well as observable, keyed by `subagentId` ([mirrorAgentRun.ts](https://github.com/MoonshotAI/kimi-code/blob/f67e6398fb3210ad8ace970e2dfd5bcc984ed61f/packages/agent-core-v2/src/session/subagent/mirrorAgentRun.ts)):
 
 | Event | Fields beyond `subagentId` |
 | --- | --- |
