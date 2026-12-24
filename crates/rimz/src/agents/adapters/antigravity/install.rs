@@ -507,6 +507,13 @@ fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
 }
 
 fn install(paths: &Paths) -> Result<HookInstallReport> {
+    install_with(paths, provider_file::write_bytes)
+}
+
+pub(super) fn install_with(
+    paths: &Paths,
+    write: impl FnMut(&Path, &[u8]) -> crate::disk::atomic::Result<()>,
+) -> Result<HookInstallReport> {
     let plugin = paths.plugin();
     check_plugin(&plugin)?;
     let settings = Settings::plan(paths)?;
@@ -520,24 +527,67 @@ fn install(paths: &Paths) -> Result<HookInstallReport> {
         .as_ref()
         .map(|root| settings_json::render_json(AGENT, root))
         .transpose()?;
-    let state_existed = paths.state.exists();
+    let planned_plugin = plugin_files()
+        .into_iter()
+        .map(|(name, candidate)| {
+            let file = plugin.join(name);
+            let original = settings_json::read_optional_bytes(AGENT, &file)?;
+            Ok((file, original, candidate))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let plugin_existed = std::fs::symlink_metadata(&plugin).is_ok();
+    let plugins_dir_existed = plugin
+        .parent()
+        .is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok());
+    let state_original = if matches!(settings.state, StateChange::Keep) {
+        None
+    } else {
+        settings_json::read_optional_bytes(AGENT, &paths.state)?
+    };
+    let state_existed = state_original.is_some();
     STATUS_LINE.apply_state(&paths.state, &settings.state)?;
-    settings_json::commit_pair(
-        AGENT,
-        PendingWrite::optional(&paths.settings, settings.write.as_deref()),
-        PendingWrite::optional(&paths.hooks, hooks_candidate.as_deref()),
-        settings.original.as_deref(),
-        hooks_original.as_deref(),
-    )?;
-    let mut files = Vec::new();
-    for (name, candidate) in plugin_files() {
-        let file = plugin.join(name);
-        let original = settings_json::read_optional_bytes(AGENT, &file)?;
+    let mut writes = Vec::with_capacity(planned_plugin.len() + 2);
+    for (file, original, candidate) in &planned_plugin {
         if original.as_deref() != Some(candidate.as_slice()) {
-            provider_file::write_bytes(&file, &candidate)?;
+            writes.push((
+                PendingWrite::optional_bytes(file, Some(candidate.as_slice())),
+                original.as_deref(),
+            ));
         }
-        files.push((file, original.is_some()));
     }
+    writes.push((
+        PendingWrite::optional(&paths.settings, settings.write.as_deref()),
+        settings.original.as_deref(),
+    ));
+    writes.push((
+        PendingWrite::optional(&paths.hooks, hooks_candidate.as_deref()),
+        hooks_original.as_deref(),
+    ));
+    if let Err(error) = settings_json::commit_writes_with(AGENT, &writes, write) {
+        if !plugin_existed {
+            let _ = std::fs::remove_dir(&plugin);
+        }
+        if !plugins_dir_existed && let Some(parent) = plugin.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        if !matches!(settings.state, StateChange::Keep) {
+            let state_rollback = match state_original.as_deref() {
+                Some(original) => provider_file::write_bytes(&paths.state, original),
+                None => provider_file::remove_file(&paths.state),
+            };
+            if let Err(rollback_error) = state_rollback {
+                return Err(AgentErr::Install {
+                    agent: AGENT,
+                    reason: format!("{error}; statusline rollback also failed ({rollback_error})"),
+                });
+            }
+        }
+        return Err(error);
+    }
+    let mut files: Vec<_> = planned_plugin
+        .into_iter()
+        .map(|(file, original, _)| (file, original.is_some()))
+        .collect();
     super::agent_file::maintenance(&plugin).apply();
     if global.is_some() {
         files.push((paths.hooks.clone(), true));

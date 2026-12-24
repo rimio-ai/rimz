@@ -11503,6 +11503,72 @@ fn shipped_mcp_and_launch_plugin_reject_symlinks() {
 }
 
 #[test]
+fn failed_plugin_or_global_write_rolls_back_install_and_keeps_legacy_hooks() {
+    for fail_on in ["mcp_config.json", "hooks.json", "plugin.json"] {
+        let home = AgyHome::new();
+        if fail_on == "plugin.json" {
+            home.integration()
+                .install(&env(), Default::default())
+                .unwrap();
+            std::fs::write(home.plugin_hooks(), r#"{"rimz":{"Stop":[]}}"#).unwrap();
+            std::fs::write(
+                home.manifest(),
+                r#"{"name":"rimz","version":"0.1.0","author":"RimZ"}"#,
+            )
+            .unwrap();
+        }
+        write_json(
+            &home.paths.hooks,
+            &json!({"rimz": legacy_global_rimz_hook()}),
+        );
+        write_json(
+            &home.paths.settings,
+            &json!({"statusLine": {"type": "command", "command": "user-statusline"}}),
+        );
+        let before = home.snapshot();
+        let plugin_existed = home.plugin.exists();
+        let fail_path = match fail_on {
+            "mcp_config.json" => home.mcp_config(),
+            "hooks.json" => home.paths.hooks.clone(),
+            "plugin.json" => home.manifest(),
+            _ => unreachable!(),
+        };
+        let error = install::install_with(&home.paths, |path, bytes| {
+            if path == fail_path {
+                return Err(crate::disk::atomic::AtomicErr::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::other(format!("injected failure on {fail_on}")),
+                });
+            }
+            crate::agents::provider_file::write_bytes(path, bytes)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains(fail_on), "{fail_on}: {error}");
+        assert_eq!(home.snapshot(), before, "{fail_on}");
+        assert_eq!(home.plugin.exists(), plugin_existed, "{fail_on}");
+    }
+
+    let home = AgyHome::new();
+    write_json(
+        &home.paths.settings,
+        &json!({"statusLine": {"type": "command", "command": "user-statusline"}}),
+    );
+    std::fs::create_dir_all(&home.paths.state).unwrap();
+    let marker = home.paths.state.join("keep");
+    std::fs::write(&marker, "untouched").unwrap();
+    let error = install::install_with(&home.paths, |path, bytes| {
+        crate::agents::provider_file::write_bytes(path, bytes)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, crate::agents::AgentErr::InstallIo { ref path, .. } if path == &home.paths.state),
+        "unreadable statusline record must fail before applying state: {error:?}"
+    );
+    assert!(marker.exists());
+    assert!(!home.plugin.exists());
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
