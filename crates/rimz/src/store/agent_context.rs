@@ -40,7 +40,7 @@ use crate::store::sidecar;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fixture;
 #[cfg(any(test, feature = "testkit"))]
-pub use fixture::{path_for, write_record};
+pub use fixture::{merge_observed, path_for, write, write_record};
 
 impl sidecar::SidecarRecord for AgentContextRecord {
     const FILE_PREFIX: &'static str = "ctx";
@@ -71,28 +71,6 @@ pub fn write_observation(
             record.apply_observation(existed, kind, observation, owner_started_at, &mut on_event)
         },
     )
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub fn write(
-    runtime: &RuntimePaths,
-    kind: &str,
-    agent_id: &str,
-    context: &AgentContext,
-    owner_started_at: Option<Timestamp>,
-    turn_error_observed: bool,
-) -> Result<(), atomic::AtomicErr> {
-    let observation = ContextObservation {
-        agent_id: agent_id.into(),
-        context: context.clone(),
-        provider_at_rest: false,
-        provider_permission_pending: None,
-        turn_error_observed,
-        request_retry_observed: false,
-        permission_mode_observed: false,
-        session_name_observed: false,
-    };
-    write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
 }
 
 /// Attach provider context sidecars to live active or resting roots before a
@@ -235,18 +213,6 @@ pub fn merge_local_context(
     .map(|_| ())
 }
 
-pub fn merge_observed(
-    runtime: &RuntimePaths,
-    kind: &str,
-    agent_id: &str,
-    context: AgentContext,
-) -> Result<bool, atomic::AtomicErr> {
-    let observed_at = context.observed_at;
-    update_record(runtime, kind, agent_id, observed_at, |record, _| {
-        record.merge_observed(kind, context, observed_at)
-    })
-}
-
 pub(crate) fn merge_observation(
     runtime: &RuntimePaths,
     kind: &str,
@@ -300,7 +266,7 @@ pub fn merge_mod_reading(
 /// The marker is display-only enrichment and shares the same self-clear rule as
 /// transcript-detected turn errors: any newer lifecycle heartbeat moves
 /// `last_activity` past `marker.at`.
-pub fn merge_turn_error(
+pub(crate) fn merge_turn_error(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
@@ -314,7 +280,7 @@ pub fn merge_turn_error(
 
 /// Replace the delivered messages that opened the current turn. An empty set
 /// is meaningful: a human-opened turn clears causality from the prior turn.
-pub fn merge_turn_opened_by(
+pub(crate) fn merge_turn_opened_by(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
@@ -452,7 +418,7 @@ pub(crate) fn read_for_keys_with_holds<'a>(
 
 /// Remove a session's sidecar on `SessionEnd` or reap. Best-effort:
 /// a missing file is success.
-pub fn remove(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> std::io::Result<()> {
+pub(crate) fn remove(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> std::io::Result<()> {
     sidecar::remove_locked::<AgentContextRecord>(
         runtime,
         &runtime.agent_context_dir,
@@ -461,10 +427,7 @@ pub fn remove(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> std::io::Re
     )
     .map_err(|error| match error {
         atomic::AtomicErr::Io { source, .. } => source,
-        atomic::AtomicErr::Json(source) => std::io::Error::other(source),
-        error @ atomic::AtomicErr::Exists { .. } => {
-            std::io::Error::new(std::io::ErrorKind::AlreadyExists, error)
-        }
+        other => std::io::Error::other(other),
     })
 }
 
