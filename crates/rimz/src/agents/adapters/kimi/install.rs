@@ -10,22 +10,30 @@ use crate::agents::{
     Result, read_optional_file,
 };
 
-use super::KIMI_HOOKS;
+use super::{KIMI_HOOKS, KimiAdapter};
 
-pub(super) const RIMZ_HOOK_COMMAND: &str =
-    "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source kimi";
+const RIMZ_HOOK_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source kimi";
 const RIMZ_COMMAND_MARKER: &str = "rimz hooks feed --source kimi";
 
-pub(super) static MANAGED_INTEGRATION: KimiManagedIntegration = KimiManagedIntegration;
-
-pub(super) struct KimiManagedIntegration;
+fn is_owned_hook(value: &toml::Value) -> bool {
+    value
+        .get("command")
+        .and_then(toml::Value::as_str)
+        .is_some_and(|command| command.contains(RIMZ_COMMAND_MARKER))
+}
 
 pub(super) fn outdated_files_at(path: &Path) -> Vec<PathBuf> {
-    let (Ok(root), Ok((candidate, _))) = (read_table(path), candidate(path)) else {
+    let Ok(root) = read_table(path) else {
         return Vec::new();
     };
     let owned = owned_hooks(&root);
-    if !owned.is_empty() && owned != owned_hooks(&candidate) {
+    if owned.is_empty() {
+        return Vec::new();
+    }
+    let Ok((candidate, _)) = candidate_from_table(path, root.clone()) else {
+        return Vec::new();
+    };
+    if owned != owned_hooks(&candidate) {
         vec![path.to_path_buf()]
     } else {
         Vec::new()
@@ -37,21 +45,17 @@ fn owned_hooks(root: &toml::Table) -> Vec<&toml::Value> {
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|hook| {
-            hook.get("command")
-                .and_then(toml::Value::as_str)
-                .is_some_and(|command| command.contains(RIMZ_COMMAND_MARKER))
-        })
+        .filter(|hook| is_owned_hook(hook))
         .collect()
 }
 
-impl ManagedIntegration for KimiManagedIntegration {
+impl ManagedIntegration for KimiAdapter {
     fn outdated_files(
         &self,
         _login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Vec<PathBuf> {
-        config_path().map_or_else(|_| Vec::new(), |path| outdated_files_at(&path))
+        outdated_files_at(&config_path())
     }
 
     fn install(
@@ -59,7 +63,7 @@ impl ManagedIntegration for KimiManagedIntegration {
         _login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        install(&config_path()?, installed_cli_version())
+        install(&config_path(), installed_cli_version())
     }
 
     fn preview(
@@ -67,19 +71,19 @@ impl ManagedIntegration for KimiManagedIntegration {
         _login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        preview(&config_path()?, installed_cli_version())
+        preview(&config_path(), installed_cli_version())
     }
 
     fn uninstall(&self, _login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
-        uninstall(&config_path()?)
+        uninstall(&config_path())
     }
 
     fn installed(&self, _login_env: &BTreeMap<String, String>) -> bool {
-        config_path().is_ok_and(|path| installed(&path))
+        installed(&config_path())
     }
 
     fn managed_artifacts_present(&self, _login_env: &BTreeMap<String, String>) -> bool {
-        config_path().is_ok_and(|path| managed(&path))
+        managed(&config_path())
     }
 
     fn install_blocker(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
@@ -91,15 +95,15 @@ impl ManagedIntegration for KimiManagedIntegration {
         _descriptor: &super::super::AgentSpec,
         _login_env: &BTreeMap<String, String>,
     ) -> Vec<PathBuf> {
-        config_path().into_iter().collect()
+        vec![config_path()]
     }
 }
 
-pub(super) fn config_path() -> Result<PathBuf> {
-    Ok(crate::utils::env::var_os("RIMZ_KIMI_CONFIG")
+pub(super) fn config_path() -> PathBuf {
+    crate::utils::env::var_os("RIMZ_KIMI_CONFIG")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| super::wire::kimi_home().join("config.toml")))
+        .unwrap_or_else(|| super::wire::kimi_home().join("config.toml"))
 }
 
 pub(super) fn config_path_in(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -109,41 +113,32 @@ pub(super) fn config_path_in(login_env: &BTreeMap<String, String>) -> Option<Pat
     {
         return Some(PathBuf::from(path));
     }
-    crate::agents::capabilities::LaunchCapability::config_home(&super::KimiAdapter, login_env)
+    crate::agents::capabilities::LaunchCapability::config_home(&KimiAdapter, login_env)
         .map(|home| home.join("config.toml"))
 }
 
-fn read_table(path: &Path) -> Result<toml::Table> {
-    match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => Ok(toml::Table::new()),
-        Ok(text) => toml::from_str(&text).map_err(|source| AgentErr::InstallParse {
-            agent: "kimi",
-            path: path.to_path_buf(),
-            source: Box::new(source),
-        }),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
-        Err(source) => Err(AgentErr::InstallIo {
-            agent: "kimi",
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
+fn parse_table(path: &Path, text: Option<&str>) -> Result<toml::Table> {
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+        return Ok(toml::Table::new());
+    };
+    toml::from_str(text).map_err(|source| AgentErr::InstallParse {
+        agent: "kimi",
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })
 }
 
-fn candidate(path: &Path) -> Result<(toml::Table, Vec<String>)> {
-    let mut root = read_table(path)?;
+fn read_table(path: &Path) -> Result<toml::Table> {
+    parse_table(path, read_optional_file("kimi", path)?.as_deref())
+}
+
+fn candidate_from_table(path: &Path, mut root: toml::Table) -> Result<(toml::Table, Vec<String>)> {
     validate_hooks(path, &root)?;
     strip_managed(&mut root);
-    let hooks = root
-        .entry("hooks")
-        .or_insert_with(|| toml::Value::Array(Vec::new()));
-    if !hooks.is_array() {
-        return Err(AgentErr::Install {
-            agent: "kimi",
-            reason: "`hooks` must be an array of tables".to_owned(),
-        });
-    }
-    let array = hooks.as_array_mut().expect("array checked above");
+    let mut array = match root.remove("hooks") {
+        Some(toml::Value::Array(array)) => array,
+        _ => Vec::new(),
+    };
     for hook_record in KIMI_HOOKS {
         let mut hook = toml::Table::new();
         hook.insert(
@@ -170,6 +165,7 @@ fn candidate(path: &Path) -> Result<(toml::Table, Vec<String>)> {
         );
         array.push(toml::Value::Table(hook));
     }
+    root.insert("hooks".to_owned(), toml::Value::Array(array));
     Ok((
         root,
         KIMI_HOOKS
@@ -185,17 +181,8 @@ fn strip_managed(root: &mut toml::Table) -> Vec<String> {
     };
     let mut removed = Vec::new();
     hooks.retain(|value| {
-        let managed = value
-            .as_table()
-            .and_then(|hook| hook.get("command"))
-            .and_then(toml::Value::as_str)
-            .is_some_and(|command| command.contains(RIMZ_COMMAND_MARKER));
-        if managed
-            && let Some(event) = value
-                .as_table()
-                .and_then(|hook| hook.get("event"))
-                .and_then(toml::Value::as_str)
-        {
+        let managed = is_owned_hook(value);
+        if managed && let Some(event) = value.get("event").and_then(toml::Value::as_str) {
             removed.push(event.to_owned());
         }
         !managed
@@ -220,8 +207,10 @@ fn write(path: &Path, table: &toml::Table) -> Result<()> {
 
 pub(super) fn install(path: &Path, version: Option<CliVersion>) -> Result<HookInstallReport> {
     refuse_old_cli(version)?;
-    let existed = path.exists();
-    let (table, installed_events) = candidate(path)?;
+    let original = read_optional_file("kimi", path)?;
+    let existed = original.is_some();
+    let (table, installed_events) =
+        candidate_from_table(path, parse_table(path, original.as_deref())?)?;
     write(path, &table)?;
     Ok(HookInstallReport {
         plugin_dir: None,
@@ -234,11 +223,12 @@ pub(super) fn install(path: &Path, version: Option<CliVersion>) -> Result<HookIn
     })
 }
 
-pub(super) fn preview(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {
+fn preview(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {
     refuse_old_cli(version)?;
-    let existed = path.exists();
     let original_config = read_optional_file("kimi", path)?;
-    let (table, planned_events) = candidate(path)?;
+    let existed = original_config.is_some();
+    let (table, planned_events) =
+        candidate_from_table(path, parse_table(path, original_config.as_deref())?)?;
     Ok(HookInstallPreview {
         agent: "kimi",
         files: vec![crate::agents::HookInstallFilePreview {
@@ -253,7 +243,7 @@ pub(super) fn preview(path: &Path, version: Option<CliVersion>) -> Result<HookIn
     })
 }
 
-pub(super) fn uninstall(path: &Path) -> Result<HookUninstallReport> {
+fn uninstall(path: &Path) -> Result<HookUninstallReport> {
     if !path.exists() {
         return Ok(HookUninstallReport {
             agent: "kimi",
@@ -291,33 +281,14 @@ pub(super) fn installed(path: &Path) -> bool {
     };
     KIMI_HOOKS.iter().all(|hook_record| {
         hooks.iter().any(|value| {
-            let Some(hook) = value.as_table() else {
-                return false;
-            };
-            hook.get("event").and_then(toml::Value::as_str) == Some(hook_record.event)
-                && hook
-                    .get("command")
-                    .and_then(toml::Value::as_str)
-                    .is_some_and(|command| command.contains(RIMZ_COMMAND_MARKER))
+            value.get("event").and_then(toml::Value::as_str) == Some(hook_record.event)
+                && is_owned_hook(value)
         })
     })
 }
 
-pub(super) fn managed(path: &Path) -> bool {
-    read_table(path).is_ok_and(|table| {
-        table
-            .get("hooks")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|hooks| {
-                hooks.iter().any(|value| {
-                    value
-                        .as_table()
-                        .and_then(|hook| hook.get("command"))
-                        .and_then(toml::Value::as_str)
-                        .is_some_and(|command| command.contains(RIMZ_COMMAND_MARKER))
-                })
-            })
-    })
+fn managed(path: &Path) -> bool {
+    read_table(path).is_ok_and(|table| !owned_hooks(&table).is_empty())
 }
 
 fn installed_cli_version() -> Option<CliVersion> {

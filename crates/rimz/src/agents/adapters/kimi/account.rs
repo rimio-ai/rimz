@@ -51,7 +51,7 @@ impl ManagedProvider {
 const DEFAULT_CREDENTIAL_NAME: &str = "kimi-code";
 
 pub(super) fn managed_provider() -> Option<ManagedProvider> {
-    managed_provider_at(&super::install::config_path().ok()?)
+    managed_provider_at(&super::install::config_path())
 }
 
 fn managed_provider_at(path: &Path) -> Option<ManagedProvider> {
