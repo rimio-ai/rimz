@@ -304,7 +304,7 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
                     ],
                 ),
                 ended(true, false),
-                Some("noted."),
+                None,
             ),
             (
                 with(
@@ -387,6 +387,74 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
             .decode_hook("Stop", &payload, &env)
             .unwrap();
         assert_eq!(output.final_message(), None, "{label}");
+    }
+}
+
+#[test]
+fn errored_stop_withholds_final_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = write_transcript_named(
+        dir.path(),
+        SESSION_ID,
+        "transcript_full.jsonl",
+        &[
+            user_record(0, AT_09, "<USER_REQUEST>\nfirst turn\n</USER_REQUEST>"),
+            record(
+                1,
+                "MODEL",
+                "PLANNER_RESPONSE",
+                "DONE",
+                AT_10,
+                "previous reply",
+            )
+            .to_string(),
+        ]
+        .join("\n"),
+    );
+    let common = with(&hook_payload(), [("transcriptPath", json!(transcript))]);
+    let login_env = BTreeMap::from([(
+        session::HOME_ENV.to_owned(),
+        dir.path().display().to_string(),
+    )]);
+    for (label, payload) in [
+        (
+            "quota refusal",
+            with(
+                &common,
+                [
+                    ("terminationReason", json!("error")),
+                    (
+                        "error",
+                        json!("Error: (ResourceExhausted, HTTP 429) Quota exhausted. Resets in 5m"),
+                    ),
+                    ("fullyIdle", json!(true)),
+                ],
+            ),
+        ),
+        (
+            "non-quota API error",
+            with(
+                &common,
+                [
+                    ("terminationReason", json!("error")),
+                    ("error", json!("transport error (HTTP 500)")),
+                ],
+            ),
+        ),
+    ] {
+        let decoded = AntigravityAdapter
+            .decode_hook("Stop", &payload, &login_env)
+            .unwrap();
+        assert_eq!(
+            decoded.lifecycle().map(|observation| &observation.signal),
+            Some(&LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: None,
+            }),
+            "{label}"
+        );
+        assert_eq!(decoded.final_message(), None, "{label}");
     }
 }
 
