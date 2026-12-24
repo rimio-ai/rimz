@@ -845,4 +845,56 @@ mod tests {
             "focus ambiguity must not offer --all: {focus_rendered}"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_stragglers_in_audit_keeps_most_recent_ended_row_per_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = rimz::ids::WorkspaceId::from_project_root(dir.path());
+        let paths = rimz::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime =
+            rimz::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let store = rimz::Store::open(paths, runtime).unwrap();
+        let owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "shared-proc",
+        );
+        let base = jiff::Timestamp::now();
+        let append = |session: &str, signal: rimz::agents::LifecycleSignal, ts: jiff::Timestamp| {
+            let mut observation =
+                rimz::agents::AgentLifecycleObservation::new(Some(session.into()), signal);
+            observation.runtime_owner = Some(owner.clone());
+            let mut envelope = rimz::store::event::EventEnvelope::agent_lifecycle(
+                workspace_id.clone(),
+                "test",
+                "claude",
+                "test",
+                &observation,
+            );
+            envelope.timestamp = ts;
+            store.append_event(&envelope).unwrap();
+        };
+
+        let older_ts = base - jiff::SignedDuration::from_secs(20);
+        let newer_ts = base - jiff::SignedDuration::from_secs(10);
+        append(
+            "sess-older",
+            rimz::agents::LifecycleSignal::Registered,
+            older_ts,
+        );
+        append("sess-older", rimz::agents::LifecycleSignal::Ended, older_ts);
+        append(
+            "sess-newer",
+            rimz::agents::LifecycleSignal::Registered,
+            newer_ts,
+        );
+        append("sess-newer", rimz::agents::LifecycleSignal::Ended, newer_ts);
+
+        let stragglers = live_stragglers_in_audit(&store).unwrap();
+        let ids: Vec<_> = stragglers
+            .iter()
+            .map(|agent| agent.agent_id.as_str())
+            .collect();
+        assert_eq!(ids, ["sess-newer"]);
+    }
 }

@@ -563,3 +563,37 @@ fn announced_stamp_commits_once_and_only_on_queued_records() {
     assert_eq!(q.live(), live);
     assert_eq!(serde_json::to_value(q.events()).unwrap(), events);
 }
+
+#[test]
+fn archived_and_expired_notices_use_records_last_error_over_close_reason() {
+    let q = Queue::new();
+    for status in [MessageStatus::Archived, MessageStatus::Expired] {
+        let mut with_error = q.record(1);
+        with_error.status = status;
+        with_error.last_error = Some("record error".into());
+        let text = sender_notice::undelivered(&with_error, Some("caller reason"));
+        assert!(
+            text.contains("Reason: record error\n"),
+            "{status:?}: {text}"
+        );
+        assert!(!text.contains("caller reason"), "{status:?}: {text}");
+
+        let mut without_error = q.record(2);
+        without_error.status = status;
+        without_error.last_error = None;
+        let text = sender_notice::undelivered(&without_error, Some("caller reason"));
+        assert!(!text.contains("Reason:"), "{status:?}: {text}");
+        assert!(!text.contains("caller reason"), "{status:?}: {text}");
+    }
+    for status in [MessageStatus::TimedOut, MessageStatus::Abandoned] {
+        let mut record = q.record(3);
+        record.status = status;
+        record.last_error = Some("record error".into());
+        let text = sender_notice::undelivered(&record, Some("caller reason"));
+        assert!(
+            text.contains("Reason: caller reason\n"),
+            "{status:?}: {text}"
+        );
+        assert!(!text.contains("record error"), "{status:?}: {text}");
+    }
+}

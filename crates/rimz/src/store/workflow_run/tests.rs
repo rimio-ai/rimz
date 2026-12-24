@@ -2064,3 +2064,231 @@ fn hold_key_and_launch_refused_round_trip_and_decode_legacy_records() {
     assert_eq!(raw_lines[0]["launch_refused"], true);
     assert!(raw_lines[1].get("launch_refused").is_none());
 }
+
+#[test]
+fn display_log_truncated_to_shorter_non_empty_length_resets_on_commit() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let call_one = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        summary: "first".to_owned(),
+        settled: Settled::Result(json!({ "ok": true })),
+        ..line(1, Value::Null)
+    };
+    let one = commit(
+        &paths,
+        &first,
+        first.clone(),
+        &[],
+        std::slice::from_ref(&call_one),
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert!(one.display_log > 5);
+
+    crate::disk::atomic::truncate_file(&paths.calls(1), 5).unwrap();
+    assert_eq!(std::fs::metadata(paths.calls(1)).unwrap().len(), 5);
+    assert!(display_calls(&paths, &one).unwrap().is_empty());
+
+    let call_two = AnswerLine {
+        number: 2,
+        block: "workflow".to_owned(),
+        summary: "second".to_owned(),
+        settled: Settled::Result(json!(42)),
+        ..line(2, Value::Null)
+    };
+    let two = commit(
+        &paths,
+        &one,
+        one.clone(),
+        &[],
+        std::slice::from_ref(&call_two),
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(paths.calls(1)).unwrap().len(),
+        two.display_log
+    );
+    assert_eq!(display_calls(&paths, &two).unwrap(), [call_two]);
+}
+
+#[test]
+fn step_agents_asking_distinguishes_unended_and_ended_team_seats() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let mut seat = crate::testkit::agent_state("codex", "helper", t0);
+    seat.launch_id = Some("launch-helper".to_owned().into());
+    let seat_id = seat_launch(&seat);
+
+    seat.status = crate::agents::AgentStatus::Running;
+    assert!(!StepAgents::new(&[], std::slice::from_ref(&seat)).asking(&seat_id));
+
+    seat.status = crate::agents::AgentStatus::Waiting;
+    assert!(StepAgents::new(&[], std::slice::from_ref(&seat)).asking(&seat_id));
+
+    seat.status = crate::agents::AgentStatus::Idle;
+    seat.raised_ask = Some(RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: t0,
+        basis_at: t0,
+        opened_at: Some(t0),
+        raised_by: None,
+        text: Some("Proceed?".to_owned()),
+        brief: None,
+    });
+    assert!(StepAgents::new(&[], std::slice::from_ref(&seat)).asking(&seat_id));
+
+    seat.status = crate::agents::AgentStatus::Waiting;
+    seat.ended_at = Some(t0);
+    assert!(!StepAgents::new(&[], std::slice::from_ref(&seat)).asking(&seat_id));
+}
+
+#[test]
+fn commit_skips_log_appends_when_generation_changes() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let kept_answer = line(1, json!("gen2"));
+    let kept_call = AnswerLine {
+        number: 2,
+        block: "workflow".to_owned(),
+        settled: Settled::Result(json!("call2")),
+        ..line(2, Value::Null)
+    };
+    let (cursor, display_len) = write_log(
+        &paths,
+        2,
+        std::slice::from_ref(&kept_answer),
+        std::slice::from_ref(&kept_call),
+        &guard,
+    )
+    .unwrap();
+
+    let mut next = first.clone();
+    next.log = cursor;
+    next.display_log = display_len;
+    let skipped_answer = line(99, json!("skipped"));
+    let skipped_call = AnswerLine {
+        number: 100,
+        block: "workflow".to_owned(),
+        settled: Settled::Result(json!("skipped")),
+        ..line(100, Value::Null)
+    };
+    let committed = commit(
+        &paths,
+        &first,
+        next,
+        &[skipped_answer],
+        &[skipped_call],
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(committed.log, cursor);
+    assert_eq!(committed.display_log, display_len);
+    assert_eq!(answers(&paths, &committed).unwrap(), [kept_answer]);
+    assert_eq!(display_calls(&paths, &committed).unwrap(), [kept_call]);
+}
+
+#[test]
+fn open_bases_includes_an_open_called_workflows_place() {
+    let checkout = PathBuf::from("/repo");
+    let mut rec = Record::sample(WorkflowRunId::new(), &checkout);
+    let make_step =
+        |number: u64, parent: Option<u64>, block: &str, cwd: &str, work: Work| OpenStep {
+            number,
+            parent,
+            block: block.to_owned(),
+            object: json!({ "cwd": cwd }),
+            digest: String::new(),
+            phase: None,
+            summary: String::new(),
+            opened: Timestamp::UNIX_EPOCH,
+            attempt: 0,
+            expires: None,
+            paused: None,
+            work,
+            last_look: None,
+        };
+    rec.open.insert(
+        1,
+        make_step(
+            1,
+            None,
+            "workflow",
+            "sub",
+            Work::Workflow {
+                give_up: None,
+                skip_capacity: None,
+            },
+        ),
+    );
+    rec.open
+        .insert(2, make_step(2, Some(1), "shell", "leaf", Work::Due));
+    rec.open.insert(
+        3,
+        make_step(
+            3,
+            Some(1),
+            "workflow",
+            "nested",
+            Work::Workflow {
+                give_up: None,
+                skip_capacity: None,
+            },
+        ),
+    );
+    assert_eq!(
+        rec.open_bases().collect::<Vec<_>>(),
+        vec![
+            PathBuf::from("/repo/sub"),
+            PathBuf::from("/repo/sub"),
+            PathBuf::from("/repo/sub/nested"),
+        ]
+    );
+}
+
+#[test]
+fn answer_line_input_null_round_trips_apart_from_absent() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let null_line = AnswerLine {
+        input: Some(Value::Null),
+        ..line(1, json!("with_null"))
+    };
+    let absent_line = AnswerLine {
+        input: None,
+        ..line(2, json!("absent"))
+    };
+    let next = commit(
+        &paths,
+        &first,
+        first.clone(),
+        &[null_line.clone(), absent_line.clone()],
+        &[null_line, absent_line],
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(
+        answers(&paths, &next)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.input)
+            .collect::<Vec<_>>(),
+        vec![Some(Value::Null), None]
+    );
+    assert_eq!(
+        display_calls(&paths, &next)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.input)
+            .collect::<Vec<_>>(),
+        vec![Some(Value::Null), None]
+    );
+}

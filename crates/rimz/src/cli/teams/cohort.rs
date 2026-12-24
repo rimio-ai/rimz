@@ -629,4 +629,49 @@ mod tests {
         assert_eq!(cleared.members.len(), 1);
         assert_eq!(cleared.members[0].agent_id.as_str(), "cleared-new");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn cohorts_with_stragglers_dedups_same_process_within_an_instance_but_keeps_other_instances() {
+        let owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "shared-proc",
+        );
+
+        let mut older = agent("older-member", "forge", "feat");
+        older.last_activity = jiff::Timestamp::from_second(10).unwrap();
+        older.ended_at = Some(jiff::Timestamp::from_second(10).unwrap());
+        older.runtime_owner = Some(owner.clone());
+
+        let mut newer = agent("newer-member", "forge", "feat");
+        newer.last_activity = jiff::Timestamp::from_second(20).unwrap();
+        newer.ended_at = Some(jiff::Timestamp::from_second(20).unwrap());
+        newer.runtime_owner = Some(owner.clone());
+
+        let mut other_instance = agent("other-member", "forge", "other");
+        other_instance.last_activity = jiff::Timestamp::from_second(5).unwrap();
+        other_instance.ended_at = Some(jiff::Timestamp::from_second(5).unwrap());
+        other_instance.runtime_owner = Some(owner);
+
+        let audit = vec![older, newer, other_instance];
+        let cohorts = cohorts_with_stragglers(&[], &audit);
+
+        let feat = select_from_cohorts(team("forge", Some("feat")), None, cohorts.clone())
+            .expect("feat cohort resolves");
+        let feat_ids: Vec<_> = feat
+            .members
+            .iter()
+            .map(|member| member.agent_id.as_str())
+            .collect();
+        assert_eq!(feat_ids, ["newer-member"]);
+
+        let other = select_from_cohorts(team("forge", Some("other")), None, cohorts)
+            .expect("other cohort resolves");
+        let other_ids: Vec<_> = other
+            .members
+            .iter()
+            .map(|member| member.agent_id.as_str())
+            .collect();
+        assert_eq!(other_ids, ["other-member"]);
+    }
 }
