@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use crate::agents::lifecycle::{PriorTurnIds, TurnPhase, step};
 use crate::agents::testkit::{hook_lifecycle, hook_observation, hook_output};
-use crate::agents::{AgentErr, AgentHookClass, AgentStatus, TurnErrorClass};
+use crate::agents::{
+    AgentErr, AgentHookClass, AgentStatus, HookInstallOptions, ManagedIntegration, TurnErrorClass,
+};
 use serde_json::json;
 
 #[test]
@@ -914,27 +916,58 @@ fn install_preview_reclaim_and_uninstall_own_only_marked_files() {
     assert!(user_path.exists());
 }
 
+fn install_env(hooks: &Path, settings: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "RIMZ_COPILOT_HOOKS".to_owned(),
+            hooks.to_string_lossy().into_owned(),
+        ),
+        (
+            "RIMZ_COPILOT_SETTINGS".to_owned(),
+            settings.to_string_lossy().into_owned(),
+        ),
+    ])
+}
+
 #[test]
 fn outdated_files_include_owned_statusline_drift_only() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("rimz.json");
     let settings = dir.path().join("settings.json");
-    assert!(install::outdated_files_at(&hooks, &settings).is_empty());
-    install::install(&hooks, &settings).unwrap();
-    assert!(install::outdated_files_at(&hooks, &settings).is_empty());
+    let env = install_env(&hooks, &settings);
+    let options = HookInstallOptions::default();
+    assert!(
+        install::MANAGED_INTEGRATION
+            .outdated_files(&env, options)
+            .is_empty()
+    );
+    install::MANAGED_INTEGRATION.install(&env, options).unwrap();
+    assert!(
+        install::MANAGED_INTEGRATION
+            .outdated_files(&env, options)
+            .is_empty()
+    );
     let mut root: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     root["theme"] = json!("user preference");
     root["statusLine"]["padding"] = json!(5);
     std::fs::write(&settings, root.to_string()).unwrap();
-    assert!(install::outdated_files_at(&hooks, &settings).is_empty());
+    assert!(
+        install::MANAGED_INTEGRATION
+            .outdated_files(&env, options)
+            .is_empty()
+    );
     root["statusLine"]["command"] = json!("older statusline");
     std::fs::write(&settings, root.to_string()).unwrap();
     assert_eq!(
-        install::outdated_files_at(&hooks, &settings),
+        install::MANAGED_INTEGRATION.outdated_files(&env, options),
         std::slice::from_ref(&settings)
     );
     std::fs::write(&settings, "not json").unwrap();
-    assert!(install::outdated_files_at(&hooks, &settings).is_empty());
+    assert!(
+        install::MANAGED_INTEGRATION
+            .outdated_files(&env, options)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -942,6 +975,8 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks/rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
+    let options = HookInstallOptions::default();
     let original_statusline = json!({
         "type": "command",
         "command": "printf user-status",
@@ -958,7 +993,7 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
     )
     .unwrap();
 
-    let preview = install::preview(&hooks, &settings).unwrap();
+    let preview = install::MANAGED_INTEGRATION.preview(&env, options).unwrap();
     assert_eq!(preview.files.len(), 2);
     assert_eq!(
         preview.status_line_change,
@@ -968,7 +1003,7 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
     );
     assert_eq!(preview.planned_events.len(), COPILOT_HOOKS.len());
 
-    let report = install::install(&hooks, &settings).unwrap();
+    let report = install::MANAGED_INTEGRATION.install(&env, options).unwrap();
     let files: Vec<_> = report
         .files
         .iter()
@@ -978,8 +1013,8 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
         files,
         [(hooks.as_path(), false), (settings.as_path(), true)]
     );
-    assert!(install::installed(&hooks, &settings));
-    assert!(install::managed(&hooks, &settings));
+    assert!(install::MANAGED_INTEGRATION.installed(&env));
+    assert!(install::MANAGED_INTEGRATION.managed_artifacts_present(&env));
     assert_eq!(
         install::wrapped_statusline_command(&settings).as_deref(),
         Some("printf user-status")
@@ -995,7 +1030,7 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
     );
 
     let once = std::fs::read(&settings).unwrap();
-    install::install(&hooks, &settings).unwrap();
+    install::MANAGED_INTEGRATION.install(&env, options).unwrap();
     assert_eq!(std::fs::read(&settings).unwrap(), once);
     let reinstalled: Value = serde_json::from_slice(&once).unwrap();
     assert_eq!(
@@ -1003,7 +1038,7 @@ fn two_file_install_wraps_idempotently_and_restores_the_exact_json_value() {
         "reinstall must not nest the managed wrapper"
     );
 
-    let report = install::uninstall(&hooks, &settings).unwrap();
+    let report = install::MANAGED_INTEGRATION.uninstall(&env).unwrap();
     let files: Vec<_> = report
         .files
         .iter()
@@ -1021,23 +1056,25 @@ fn partial_installs_are_detected_and_cleaned_independently() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks/rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
+    let options = HookInstallOptions::default();
 
     COPILOT_MANAGED_SOURCE.install_into(&hooks).unwrap();
     std::fs::write(&settings, "{\"theme\":\"user\"}\n").unwrap();
-    assert!(!install::installed(&hooks, &settings));
-    assert!(install::managed(&hooks, &settings));
-    install::uninstall(&hooks, &settings).unwrap();
+    assert!(!install::MANAGED_INTEGRATION.installed(&env));
+    assert!(install::MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    install::MANAGED_INTEGRATION.uninstall(&env).unwrap();
     assert!(!hooks.exists());
     assert_eq!(
         std::fs::read_to_string(&settings).unwrap(),
         "{\"theme\":\"user\"}\n"
     );
 
-    install::install(&hooks, &settings).unwrap();
+    install::MANAGED_INTEGRATION.install(&env, options).unwrap();
     std::fs::remove_file(&hooks).unwrap();
-    assert!(!install::installed(&hooks, &settings));
-    assert!(install::managed(&hooks, &settings));
-    install::uninstall(&hooks, &settings).unwrap();
+    assert!(!install::MANAGED_INTEGRATION.installed(&env));
+    assert!(install::MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    install::MANAGED_INTEGRATION.uninstall(&env).unwrap();
     let restored: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(restored, json!({"theme":"user"}));
 }
@@ -1047,8 +1084,12 @@ fn install_refuses_conflicts_and_strict_json_without_touching_files() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
+    let options = HookInstallOptions::default();
     std::fs::write(&hooks, "{\"version\":1}\n").unwrap();
-    let error = install::preview(&hooks, &settings).unwrap_err();
+    let error = install::MANAGED_INTEGRATION
+        .preview(&env, options)
+        .unwrap_err();
     assert!(error.to_string().contains("unmarked user hook file"));
     assert!(!settings.exists());
 
@@ -1061,7 +1102,10 @@ fn install_refuses_conflicts_and_strict_json_without_touching_files() {
         "{\"statusLine\": null,}\n",
     ] {
         std::fs::write(&settings, text).unwrap();
-        assert!(install::install(&hooks, &settings).is_err(), "{text}");
+        assert!(
+            install::MANAGED_INTEGRATION.install(&env, options).is_err(),
+            "{text}"
+        );
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
         assert!(!hooks.exists());
     }
@@ -1072,6 +1116,7 @@ fn marker_recovery_does_not_wrap_rimz_recursively() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks/rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
     std::fs::write(
         &settings,
         serde_json::to_vec(&json!({
@@ -1085,7 +1130,9 @@ fn marker_recovery_does_not_wrap_rimz_recursively() {
     )
     .unwrap();
 
-    install::install(&hooks, &settings).unwrap();
+    install::MANAGED_INTEGRATION
+        .install(&env, HookInstallOptions::default())
+        .unwrap();
 
     let installed: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(installed["statusLine"]["command"], STATUS_LINE_COMMAND);
@@ -1099,12 +1146,15 @@ fn read_only_statusline_probes_accept_later_jsonc_edits() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks/rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
     std::fs::write(
         &settings,
         r#"{"statusLine":{"type":"command","command":"printf user"}}"#,
     )
     .unwrap();
-    install::install(&hooks, &settings).unwrap();
+    install::MANAGED_INTEGRATION
+        .install(&env, HookInstallOptions::default())
+        .unwrap();
     let mut installed = std::fs::read_to_string(&settings).unwrap();
     installed.insert_str(2, "// retained user comment\n");
     installed = installed.replacen("\n}", ",\n}\n", 1);
@@ -1115,7 +1165,7 @@ fn read_only_statusline_probes_accept_later_jsonc_edits() {
         install::wrapped_statusline_command(&settings).as_deref(),
         Some("printf user")
     );
-    assert!(install::uninstall(&hooks, &settings).is_err());
+    assert!(install::MANAGED_INTEGRATION.uninstall(&env).is_err());
     assert!(
         hooks.exists(),
         "strict uninstall fails before removing hooks"
@@ -1128,15 +1178,17 @@ fn two_file_transactions_roll_back_both_install_and_uninstall_failures() {
     let blocked_parent = dir.path().join("blocked");
     let hooks = blocked_parent.join("rimz.json");
     let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
+    let options = HookInstallOptions::default();
     std::fs::write(&blocked_parent, "not a directory").unwrap();
-    assert!(install::install(&hooks, &settings).is_err());
+    assert!(install::MANAGED_INTEGRATION.install(&env, options).is_err());
     assert!(
         !settings.exists(),
         "failed hook write restores absent settings"
     );
 
     std::fs::remove_file(&blocked_parent).unwrap();
-    install::install(&hooks, &settings).unwrap();
+    install::MANAGED_INTEGRATION.install(&env, options).unwrap();
     let installed_settings = std::fs::read(&settings).unwrap();
     let error = install::uninstall_with(&hooks, &settings, |_| {
         Err(AgentErr::Install {

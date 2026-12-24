@@ -594,10 +594,7 @@ impl crate::agents::capabilities::LaunchCapability for CopilotAdapter {
     }
 
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        paths::copilot_home_from(
-            env.get("COPILOT_HOME").map(std::ffi::OsStr::new),
-            env.get("HOME").map(std::ffi::OsStr::new),
-        )
+        paths::copilot_home(env)
     }
 
     fn manual_skill(&self) -> ManualSkill {
@@ -695,7 +692,7 @@ impl crate::agents::capabilities::SpendingCapability for CopilotAdapter {
         &self,
         _login_env: &BTreeMap<String, String>,
     ) -> Vec<crate::agents::spending::SpendingSource> {
-        paths::copilot_home()
+        paths::process_copilot_home()
             .map(|home| {
                 crate::agents::spending::SpendingSource::tree(
                     home.join("session-state"),

@@ -39,7 +39,7 @@ pub(super) enum CopilotConfigLoad {
 }
 
 pub(super) fn probe() -> AccountProbe {
-    probe_home(super::paths::copilot_home().as_deref())
+    probe_home(super::paths::process_copilot_home().as_deref())
 }
 
 fn probe_home(home: Option<&Path>) -> AccountProbe {
@@ -62,7 +62,7 @@ fn probe_at(path: &Path) -> AccountProbe {
 }
 
 pub(super) fn load_process_config() -> CopilotConfigLoad {
-    let Some(home) = super::paths::copilot_home() else {
+    let Some(home) = super::paths::process_copilot_home() else {
         return CopilotConfigLoad::Missing;
     };
     load_config(&home.join("config.json"))

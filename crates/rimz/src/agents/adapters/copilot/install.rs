@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::agents::{
     AgentErr, HookInstallFilePreview, HookInstallPreview, HookInstallReport, HookUninstallReport,
-    ManagedIntegration, Result, read_optional_file,
+    ManagedIntegration, Result, provider_file, read_optional_file,
     settings_json::{self, PendingWrite},
 };
 
@@ -21,27 +21,11 @@ pub(super) static MANAGED_INTEGRATION: CopilotManagedIntegration = CopilotManage
 
 pub(super) struct CopilotManagedIntegration;
 
-pub(super) fn outdated_files_at(hooks: &Path, settings: &Path) -> Vec<PathBuf> {
-    let Ok(original) = read_optional_file(AGENT, hooks) else {
-        return Vec::new();
-    };
-    if original.is_some() && !COPILOT_MANAGED_SOURCE.installed_at(hooks) {
-        return Vec::new();
-    }
-    let (Ok(root), Ok((candidate, _))) = (
-        settings_json::read_json_object(AGENT, settings),
-        statusline_candidate(settings),
-    ) else {
-        return Vec::new();
-    };
-    let mut files = COPILOT_MANAGED_SOURCE.outdated_files_at(hooks);
-    if super::super::managed_statusline::is_managed(&root, &STATUS_LINE)
-        && super::super::managed_statusline::managed_value(&root, &STATUS_LINE)
-            != super::super::managed_statusline::managed_value(&candidate, &STATUS_LINE)
-    {
-        files.push(settings.to_path_buf());
-    }
-    files
+fn paths(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, PathBuf)> {
+    Ok((
+        super::paths::hooks_path(login_env)?,
+        super::paths::settings_path(login_env)?,
+    ))
 }
 
 impl ManagedIntegration for CopilotManagedIntegration {
@@ -50,14 +34,29 @@ impl ManagedIntegration for CopilotManagedIntegration {
         login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Vec<PathBuf> {
-        super::paths::hooks_path(login_env)
-            .and_then(|hooks| {
-                Ok(outdated_files_at(
-                    &hooks,
-                    &super::paths::settings_path(login_env)?,
-                ))
-            })
-            .unwrap_or_default()
+        let Ok((hooks, settings)) = paths(login_env) else {
+            return Vec::new();
+        };
+        let Ok(original) = read_optional_file(AGENT, &hooks) else {
+            return Vec::new();
+        };
+        if original.is_some() && !COPILOT_MANAGED_SOURCE.installed_at(&hooks) {
+            return Vec::new();
+        }
+        let (Ok(root), Ok((candidate, _))) = (
+            settings_json::read_json_object(AGENT, &settings),
+            statusline_candidate(&settings),
+        ) else {
+            return Vec::new();
+        };
+        let mut files = COPILOT_MANAGED_SOURCE.outdated_files_at(&hooks);
+        if super::super::managed_statusline::is_managed(&root, &STATUS_LINE)
+            && super::super::managed_statusline::managed_value(&root, &STATUS_LINE)
+                != super::super::managed_statusline::managed_value(&candidate, &STATUS_LINE)
+        {
+            files.push(settings);
+        }
+        files
     }
 
     fn install(
@@ -65,10 +64,38 @@ impl ManagedIntegration for CopilotManagedIntegration {
         login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        install(
-            &super::paths::hooks_path(login_env)?,
-            &super::paths::settings_path(login_env)?,
-        )
+        let (hooks_path, settings_path) = paths(login_env)?;
+        let hooks_original = settings_json::read_optional_bytes(AGENT, &hooks_path)?;
+        let settings_original = settings_json::read_optional_bytes(AGENT, &settings_path)?;
+        let hook_preview = COPILOT_MANAGED_SOURCE.preview_at(&hooks_path)?;
+        let Some(hook_candidate) = hook_preview
+            .files
+            .first()
+            .map(|file| file.candidate.as_str())
+        else {
+            return Err(AgentErr::Install {
+                agent: AGENT,
+                reason: "managed hook preview produced no candidate".to_owned(),
+            });
+        };
+        let (settings, _) = statusline_candidate(&settings_path)?;
+        let settings_candidate = settings_json::render_json(AGENT, &settings)?;
+        settings_json::commit_pair(
+            AGENT,
+            PendingWrite::required(&settings_path, &settings_candidate),
+            PendingWrite::required(&hooks_path, hook_candidate),
+            settings_original.as_deref(),
+            hooks_original.as_deref(),
+        )?;
+        Ok(HookInstallReport {
+            plugin_dir: None,
+            agent: AGENT,
+            files: report_files([
+                (hooks_path.as_path(), hooks_original.is_some()),
+                (settings_path.as_path(), settings_original.is_some()),
+            ]),
+            installed_events: event_names(),
+        })
     }
 
     fn preview(
@@ -76,29 +103,43 @@ impl ManagedIntegration for CopilotManagedIntegration {
         login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        preview(
-            &super::paths::hooks_path(login_env)?,
-            &super::paths::settings_path(login_env)?,
-        )
+        let (hooks_path, settings_path) = paths(login_env)?;
+        let hook_preview = COPILOT_MANAGED_SOURCE.preview_at(&hooks_path)?;
+        let settings_original = read_optional_file(AGENT, &settings_path)?;
+        let (settings, status_line_change) = statusline_candidate(&settings_path)?;
+        let mut files = hook_preview.files;
+        files.push(HookInstallFilePreview {
+            path: settings_path,
+            existed: settings_original.is_some(),
+            original: settings_original,
+            candidate: settings_json::render_json(AGENT, &settings)?,
+        });
+        Ok(HookInstallPreview {
+            agent: AGENT,
+            files,
+            planned_events: event_names(),
+            status_line_change: Some(status_line_change),
+            plugin_dir: None,
+        })
     }
 
     fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
-        uninstall(
-            &super::paths::hooks_path(login_env)?,
-            &super::paths::settings_path(login_env)?,
-        )
+        let (hooks_path, settings_path) = paths(login_env)?;
+        uninstall_with(&hooks_path, &settings_path, |path| {
+            COPILOT_MANAGED_SOURCE.uninstall_from(path)
+        })
     }
 
     fn installed(&self, login_env: &BTreeMap<String, String>) -> bool {
-        super::paths::hooks_path(login_env)
-            .and_then(|hooks| Ok((hooks, super::paths::settings_path(login_env)?)))
-            .is_ok_and(|(hooks, settings)| installed(&hooks, &settings))
+        paths(login_env).is_ok_and(|(hooks, settings)| {
+            COPILOT_MANAGED_SOURCE.installed_at(&hooks) && statusline_installed(&settings)
+        })
     }
 
     fn managed_artifacts_present(&self, login_env: &BTreeMap<String, String>) -> bool {
-        super::paths::hooks_path(login_env)
-            .and_then(|hooks| Ok((hooks, super::paths::settings_path(login_env)?)))
-            .is_ok_and(|(hooks, settings)| managed(&hooks, &settings))
+        paths(login_env).is_ok_and(|(hooks, settings)| {
+            COPILOT_MANAGED_SOURCE.managed_artifacts_at(&hooks) || statusline_artifact(&settings)
+        })
     }
 
     fn wiring_input_paths(
@@ -120,66 +161,6 @@ impl ManagedIntegration for CopilotManagedIntegration {
     }
 }
 
-pub(super) fn install(hooks_path: &Path, settings_path: &Path) -> Result<HookInstallReport> {
-    let hooks_original = settings_json::read_optional_bytes(AGENT, hooks_path)?;
-    let settings_original = settings_json::read_optional_bytes(AGENT, settings_path)?;
-    let hook_preview = COPILOT_MANAGED_SOURCE.preview_at(hooks_path)?;
-    let Some(hook_candidate) = hook_preview
-        .files
-        .first()
-        .map(|file| file.candidate.as_str())
-    else {
-        return Err(AgentErr::Install {
-            agent: AGENT,
-            reason: "managed hook preview produced no candidate".to_owned(),
-        });
-    };
-    let (settings, _) = statusline_candidate(settings_path)?;
-    let settings_candidate = settings_json::render_json(AGENT, &settings)?;
-    settings_json::commit_pair(
-        AGENT,
-        PendingWrite::required(settings_path, &settings_candidate),
-        PendingWrite::required(hooks_path, hook_candidate),
-        settings_original.as_deref(),
-        hooks_original.as_deref(),
-    )?;
-    Ok(HookInstallReport {
-        plugin_dir: None,
-        agent: AGENT,
-        files: report_files([
-            (hooks_path, hooks_original.is_some()),
-            (settings_path, settings_original.is_some()),
-        ]),
-        installed_events: event_names(),
-    })
-}
-
-pub(super) fn preview(hooks_path: &Path, settings_path: &Path) -> Result<HookInstallPreview> {
-    let hook_preview = COPILOT_MANAGED_SOURCE.preview_at(hooks_path)?;
-    let settings_original = read_optional_file(AGENT, settings_path)?;
-    let (settings, status_line_change) = statusline_candidate(settings_path)?;
-    let mut files = hook_preview.files;
-    files.push(HookInstallFilePreview {
-        path: settings_path.to_path_buf(),
-        existed: settings_original.is_some(),
-        original: settings_original,
-        candidate: settings_json::render_json(AGENT, &settings)?,
-    });
-    Ok(HookInstallPreview {
-        agent: AGENT,
-        files,
-        planned_events: event_names(),
-        status_line_change: Some(status_line_change),
-        plugin_dir: None,
-    })
-}
-
-pub(super) fn uninstall(hooks_path: &Path, settings_path: &Path) -> Result<HookUninstallReport> {
-    uninstall_with(hooks_path, settings_path, |path| {
-        COPILOT_MANAGED_SOURCE.uninstall_from(path)
-    })
-}
-
 pub(super) fn uninstall_with(
     hooks_path: &Path,
     settings_path: &Path,
@@ -192,12 +173,13 @@ pub(super) fn uninstall_with(
     let settings_candidate = stripped
         .then(|| settings_json::render_json(AGENT, &settings))
         .transpose()?;
-    settings_json::commit_pair(
+    settings_json::commit_writes_with(
         AGENT,
-        PendingWrite::optional(settings_path, settings_candidate.as_deref()),
-        PendingWrite::optional(hooks_path, None),
-        settings_original.as_deref(),
-        hooks_original.as_deref(),
+        &[(
+            PendingWrite::optional(settings_path, settings_candidate.as_deref()),
+            settings_original.as_deref(),
+        )],
+        provider_file::write_bytes,
     )?;
 
     let hook_report = match remove_hook(hooks_path) {
@@ -235,12 +217,13 @@ fn restore_settings(path: &Path, original: &Option<Vec<u8>>) -> Result<()> {
         agent: AGENT,
         reason: format!("cannot restore non-UTF-8 settings at {}", path.display()),
     })?;
-    settings_json::commit_pair(
+    settings_json::commit_writes_with(
         AGENT,
-        PendingWrite::required(path, original),
-        PendingWrite::optional(path, None),
-        Some(original.as_bytes()),
-        Some(original.as_bytes()),
+        &[(
+            PendingWrite::required(path, original),
+            Some(original.as_bytes()),
+        )],
+        provider_file::write_bytes,
     )
 }
 
@@ -275,14 +258,6 @@ fn incompatible_statusline(path: &Path) -> AgentErr {
             path.display()
         ),
     }
-}
-
-pub(super) fn installed(hooks_path: &Path, settings_path: &Path) -> bool {
-    COPILOT_MANAGED_SOURCE.installed_at(hooks_path) && statusline_installed(settings_path)
-}
-
-pub(super) fn managed(hooks_path: &Path, settings_path: &Path) -> bool {
-    COPILOT_MANAGED_SOURCE.managed_artifacts_at(hooks_path) || statusline_artifact(settings_path)
 }
 
 pub(super) fn statusline_installed(path: &Path) -> bool {
