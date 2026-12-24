@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::account::file_mtime_ms;
 use crate::agents::pricing::PricingRates;
-use crate::agents::spending::{ResponseTiming, origin_path, response_timing};
+use crate::agents::spending::{ResponseTiming, SpendUpdate, origin_path, response_timing};
 use crate::agents::transcript_fs::{
     bytes_contains, deserialize_optional_object_lossy, try_read_transcript_lines,
 };
@@ -174,19 +174,44 @@ pub(super) fn parse_codex_session(
     path: &Path,
     from_offset: u64,
     state: &mut CodexSpendState,
-) -> std::io::Result<(Vec<CodexTokenEvent>, u64)> {
-    let Some((content, next_offset)) = try_read_transcript_lines(path, from_offset)? else {
-        return Ok((Vec::new(), from_offset));
+) -> std::io::Result<(Vec<CodexTokenEvent>, u64, SpendUpdate)> {
+    let Some((mut content, mut next_offset)) = try_read_transcript_lines(path, from_offset)? else {
+        return Ok((Vec::new(), from_offset, SpendUpdate::Extend));
     };
+    if state.excluded_helper {
+        return Ok((Vec::new(), next_offset, SpendUpdate::Extend));
+    }
     let fallback_timestamp = millis_to_rfc3339(file_mtime_ms(path).unwrap_or(0));
     let mut out = Vec::new();
-    if !state.replay_checked {
-        state.replay_second = probe_replay(path);
-        state.skipping_replay = state.replay_second.is_some();
-        state.replay_checked = true;
+    let mut update = SpendUpdate::Extend;
+    let mut probed_this_call = false;
+    if !state.replay_checked && from_offset > 0 {
+        probed_this_call = true;
+        match probe_replay(path) {
+            ReplayProbe::NotCopy => {
+                state.replay_second = None;
+                state.skipping_replay = false;
+                state.replay_checked = true;
+            }
+            ReplayProbe::CopyAt(second) => {
+                let Some((full_content, full_offset)) = try_read_transcript_lines(path, 0)? else {
+                    return Ok((Vec::new(), from_offset, SpendUpdate::Extend));
+                };
+                *state = CodexSpendState {
+                    replay_checked: true,
+                    replay_second: Some(second),
+                    skipping_replay: true,
+                    ..CodexSpendState::default()
+                };
+                content = full_content;
+                next_offset = full_offset;
+                update = SpendUpdate::Replace;
+            }
+            ReplayProbe::Undecided => {}
+        }
     }
 
-    let mut session_meta_seen = from_offset != 0;
+    let mut session_meta_seen = from_offset != 0 && update != SpendUpdate::Replace;
     for line in content.split(|&b| b == b'\n') {
         if state.excluded_helper {
             break;
@@ -210,6 +235,10 @@ pub(super) fn parse_codex_session(
                 }
             }
             Some(CodexLineKind::Session) => {
+                if !state.replay_checked && !probed_this_call {
+                    probed_this_call = true;
+                    apply_replay_probe(path, state);
+                }
                 let Some(record) = decode_line(line) else {
                     continue;
                 };
@@ -227,6 +256,10 @@ pub(super) fn parse_codex_session(
                 visit_session_entry(record, state, &mut out);
             }
             Some(CodexLineKind::ResponseItem) => {
+                if !state.replay_checked && !probed_this_call {
+                    probed_this_call = true;
+                    apply_replay_probe(path, state);
+                }
                 let Some(record) = decode_line(line) else {
                     continue;
                 };
@@ -258,26 +291,61 @@ pub(super) fn parse_codex_session(
             *total = total.saturating_add(count);
         }
     }
-    Ok((out, next_offset))
+    Ok((out, next_offset, update))
 }
 
-fn probe_replay(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn apply_replay_probe(path: &Path, state: &mut CodexSpendState) {
+    match probe_replay(path) {
+        ReplayProbe::NotCopy => {
+            state.replay_second = None;
+            state.skipping_replay = false;
+            state.replay_checked = true;
+        }
+        ReplayProbe::CopyAt(second) => {
+            state.replay_second = Some(second);
+            state.skipping_replay = true;
+            state.replay_checked = true;
+        }
+        ReplayProbe::Undecided => {}
+    }
+}
+
+enum ReplayProbe {
+    NotCopy,
+    CopyAt(String),
+    Undecided,
+}
+
+fn probe_replay(path: &Path) -> ReplayProbe {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return ReplayProbe::Undecided;
+    };
     let mut prefix = [0_u8; 16 * 1024];
-    let read = file.read(&mut prefix).ok()?;
+    let Ok(read) = file.read(&mut prefix) else {
+        return ReplayProbe::Undecided;
+    };
+    if read == 0 {
+        return ReplayProbe::Undecided;
+    }
     let replay = bytes_contains(&prefix[..read], b"thread_spawn")
         || bytes_contains(&prefix[..read], b"forked_from_id");
     if !replay {
-        return None;
+        return ReplayProbe::NotCopy;
     }
 
-    let mut reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let Ok(file) = std::fs::File::open(path) else {
+        return ReplayProbe::Undecided;
+    };
+    let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     let mut first = None;
     loop {
         line.clear();
-        if reader.read_until(b'\n', &mut line).ok()? == 0 {
-            return None;
+        let Ok(read) = reader.read_until(b'\n', &mut line) else {
+            return ReplayProbe::Undecided;
+        };
+        if read == 0 {
+            return ReplayProbe::Undecided;
         }
         if !matches!(codex_line_kind(&line), Some(CodexLineKind::Session)) {
             continue;
@@ -293,8 +361,8 @@ fn probe_replay(path: &Path) -> Option<String> {
         };
         match first {
             None => first = Some(second),
-            Some(first) if first == second => return Some(first),
-            Some(_) => return None,
+            Some(first) if first == second => return ReplayProbe::CopyAt(first),
+            Some(_) => return ReplayProbe::NotCopy,
         }
     }
 }

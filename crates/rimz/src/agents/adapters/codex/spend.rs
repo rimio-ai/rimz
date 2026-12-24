@@ -60,7 +60,8 @@ pub(crate) fn parse_codex_spend(
     let mut state: CodexSpendState = resume.map(SpendCursor::state_as).unwrap_or_default();
     let read = parse_codex_session(path, from_offset, &mut state);
     let read_error = read.as_ref().err().map(std::io::Error::kind);
-    let (events, next_offset) = read.unwrap_or_else(|_| (Vec::new(), from_offset));
+    let (events, next_offset, update) =
+        read.unwrap_or_else(|_| (Vec::new(), from_offset, SpendUpdate::Extend));
     let mut out = Vec::with_capacity(events.len());
     let mut unknown_models = BTreeMap::new();
     for event in events {
@@ -95,7 +96,7 @@ pub(crate) fn parse_codex_spend(
         origin: state.cwd.clone(),
         cursor: SpendCursor::with_state(next_offset, &state),
         unknown_models,
-        update: SpendUpdate::Extend,
+        update,
         read_error,
     }
 }
@@ -124,6 +125,9 @@ pub(crate) fn resume_live_fold(
         fold = LocalSpendFold::default();
     }
     let parsed = parse_codex_spend(path, Some(&fold.cursor), prices);
+    if parsed.update == SpendUpdate::Replace {
+        fold = LocalSpendFold::default();
+    }
     fold.absorb(&parsed.entries);
     fold.record_pricing(!parsed.unknown_models.is_empty(), book_fingerprint);
     fold.cursor = parsed.cursor;
