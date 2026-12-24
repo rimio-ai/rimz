@@ -1326,3 +1326,37 @@ fn empty_and_malformed_extra_usage_yield_none_without_dropping_windows() {
     let disabled = parse_usage_response(r#"{"extra_usage":{"is_enabled":false}}"#).unwrap();
     assert_eq!(disabled.extra_credits, Some(ExtraCredits::Disabled));
 }
+
+#[test]
+fn mistyped_limit_reset_fields_preserve_usage_windows_and_fail_closed() {
+    let now: Timestamp = "2026-09-26T12:00:00Z".parse().unwrap();
+    for cedar_ember in [
+        r#"[]"#,
+        r#""none""#,
+        r#"{"eligible":null,"grants":[{"id":"g1","resets_left":1,"usable_now":true}]}"#,
+        r#"{"eligible":true,"at_limit":null,"next_grant_id":"g1","grants":null}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":123,"grants":[{"id":"g1","resets_left":1,"usable_now":true}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","cooldown_until":1790000000,"grants":[{"id":"g1","resets_left":1,"usable_now":true}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":true,"ends_at":1790000000}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":true,"starts_at":1790000000}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":true,"paused":"yes"}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":null}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":false,"use_requires_limit":null}]}"#,
+        r#"{"eligible":true,"at_limit":false,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":true,"use_requires_limit":"yes"}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":null,"usable_now":true}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":42,"resets_left":1,"usable_now":true}]}"#,
+        r#"{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[null,42]}"#,
+    ] {
+        let body = format!(
+            r#"{{"five_hour":{{"utilization":25.0}},"seven_day":{{"utilization":40.0}},"cedar_ember":{cedar_ember}}}"#
+        );
+        let usage = parse_usage_response(&body).unwrap_or_else(|err| panic!("{body}: {err}"));
+        let windows = usage.rate_limits.expect("windows preserved").windows;
+        assert_eq!(windows[0].used_percentage, Some(25), "{body}");
+        assert_eq!(windows[1].used_percentage, Some(40), "{body}");
+        let credits = usage.reset_credits.expect("settled reset credits");
+        assert!(credits.refusal(true, now).is_some(), "cached hold: {body}");
+        let wire: UsageWire = serde_json::from_str(&body).unwrap();
+        assert!(redemption_hold(&wire, now).is_some(), "live hold: {body}");
+    }
+}

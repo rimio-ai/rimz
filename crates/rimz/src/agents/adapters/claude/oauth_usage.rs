@@ -228,31 +228,43 @@ struct UsageWire {
     #[serde(deserialize_with = "deserialize_extra_usage")]
     extra_usage: Option<ExtraUsageWire>,
     limits: Vec<LimitWire>,
+    #[serde(deserialize_with = "deserialize_cedar_ember")]
     cedar_ember: Option<LimitResetsWire>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct LimitResetsWire {
+    #[serde(deserialize_with = "lenient")]
     eligible: bool,
+    #[serde(deserialize_with = "lenient")]
     ineligible_reason: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     at_limit: bool,
+    #[serde(deserialize_with = "lenient")]
     next_grant_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     cooldown_until: Option<String>,
+    #[serde(deserialize_with = "lenient_grants")]
     grants: Vec<ResetGrantWire>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ResetGrantWire {
+    #[serde(deserialize_with = "lenient")]
     id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     resets_left: u32,
     #[serde(deserialize_with = "lenient")]
     starts_at: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     ends_at: Option<String>,
     #[serde(deserialize_with = "lenient")]
     paused: bool,
+    #[serde(deserialize_with = "lenient")]
     usable_now: bool,
+    #[serde(deserialize_with = "lenient")]
     use_requires_limit: bool,
     #[serde(deserialize_with = "lenient")]
     label: Option<String>,
@@ -301,6 +313,55 @@ where
         return Ok(None);
     }
     Ok(serde_json::from_value(serde_json::Value::Object(obj)).ok())
+}
+
+fn deserialize_cedar_ember<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<LimitResetsWire>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let serde_json::Value::Object(obj) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if obj
+        .get("cooldown_until")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(serde_json::Value::Object(obj)).ok())
+}
+
+fn lenient_grants<'de, D>(deserializer: D) -> std::result::Result<Vec<ResetGrantWire>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let serde_json::Value::Object(obj) = item else {
+                return None;
+            };
+            let mistyped_gate = |key: &str, valid: fn(&serde_json::Value) -> bool| {
+                obj.get(key)
+                    .is_some_and(|value| !value.is_null() && !valid(value))
+            };
+            let hold = mistyped_gate("ends_at", serde_json::Value::is_string)
+                || mistyped_gate("starts_at", serde_json::Value::is_string)
+                || mistyped_gate("paused", serde_json::Value::is_boolean)
+                || mistyped_gate("use_requires_limit", serde_json::Value::is_boolean);
+            let mut grant =
+                serde_json::from_value::<ResetGrantWire>(serde_json::Value::Object(obj)).ok()?;
+            if hold {
+                grant.usable_now = false;
+            }
+            Some(grant)
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
