@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, Rows, params};
+use rusqlite::{Connection, Rows, Statement, params};
 use serde::Deserialize;
 
 use super::database::{MessageTime, open_readonly, read_snapshot};
@@ -106,17 +106,74 @@ pub(super) fn read_assistant_page(
 }
 
 pub(super) fn last_assistant_message(path: &Path, session_id: &AgentSessionId) -> Option<String> {
-    let end = position(path, Some(session_id))?;
-    if end == TranscriptPosition::START {
-        return None;
+    let mut conn = open_readonly(path).ok()?;
+    read_snapshot(&mut conn, |tx| {
+        let has_parts = tx.table_exists(None, "session_part").ok()?;
+        let sql = format!(
+            concat!(
+                "SELECT m.id, m.time_created, m.type, m.data ",
+                "FROM session_message m ",
+                "WHERE m.session_id = ?1 AND (m.type = 'user' OR ({})) ",
+                "ORDER BY m.rowid DESC"
+            ),
+            COMPLETE_ASSISTANT
+        );
+        let mut stmt = tx.prepare(&sql).ok()?;
+        let mut rows = stmt.query([session_id.as_str()]).ok()?;
+        let mut part_stmt = if has_parts {
+            Some(
+                tx.prepare(concat!(
+                    "SELECT p.data ",
+                    "FROM session_part p ",
+                    "WHERE p.session_id = ?1 AND p.message_id = ?2 AND p.type = 'text' ",
+                    "ORDER BY p.ordinal"
+                ))
+                .ok()?,
+            )
+        } else {
+            None
+        };
+        while let Some(row) = rows.next().ok()? {
+            let kind = row.get::<_, String>(2).ok()?;
+            if kind == "user" {
+                return None;
+            }
+            let message_id = row.get::<_, String>(0).ok()?;
+            let table_created = row.get::<_, Option<i64>>(1).ok()?;
+            let data = row.get::<_, String>(3).ok()?;
+            let part_rows = match part_stmt.as_mut() {
+                Some(stmt) => load_message_text_parts(stmt, session_id, &message_id).ok()?,
+                None => Vec::new(),
+            };
+            if let Some(message) = parse_message(&data, table_created, &kind, part_rows) {
+                return Some(message.text);
+            }
+        }
+        None
+    })
+    .ok()?
+}
+
+fn parse_text_part(data: &str) -> Option<String> {
+    serde_json::from_str::<PartData>(data).ok()?.text
+}
+
+fn load_message_text_parts(
+    stmt: &mut Statement<'_>,
+    session_id: &AgentSessionId,
+    message_id: &str,
+) -> io::Result<Vec<String>> {
+    let mut rows = stmt
+        .query(params![session_id.as_str(), message_id])
+        .map_err(sqlite_io)?;
+    let mut parts = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite_io)? {
+        let data = row.get::<_, String>(0).map_err(sqlite_io)?;
+        if let Some(text) = parse_text_part(&data) {
+            parts.push(text);
+        }
     }
-    read_assistant_page(
-        path,
-        Some(session_id),
-        TranscriptPosition::new(end.get().saturating_sub(1)),
-    )?
-    .messages
-    .pop()
+    Ok(parts)
 }
 
 fn load_session_text_parts(
@@ -143,10 +200,7 @@ fn load_session_text_parts(
     while let Some(row) = rows.next().map_err(sqlite_io)? {
         let message_id = row.get::<_, String>(0).map_err(sqlite_io)?;
         let data = row.get::<_, String>(1).map_err(sqlite_io)?;
-        let Ok(part) = serde_json::from_str::<PartData>(&data) else {
-            continue;
-        };
-        if let Some(text) = part.text {
+        if let Some(text) = parse_text_part(&data) {
             by_message.entry(message_id).or_default().push(text);
         }
     }
