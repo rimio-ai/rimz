@@ -354,8 +354,7 @@ pub(super) fn snake_event_token(event: &str) -> String {
 
 pub(super) fn hook_hash(event: &str, group: &toml::Value, handler: &toml::Value) -> Option<String> {
     let handler = handler.as_table()?;
-    if handler.get("type")?.as_str()? != "command" || handler.contains_key("additionalContextLimit")
-    {
+    if handler.get("type")?.as_str()? != "command" {
         return None;
     }
     let command = handler.get("command")?.as_str()?;
@@ -381,6 +380,23 @@ pub(super) fn hook_hash(event: &str, group: &toml::Value, handler: &toml::Value)
     ]);
     if let Some(status) = handler.get("statusMessage") {
         normalized.insert("statusMessage", status.as_str()?.into());
+    }
+    if let Some(on_failure) = handler.get("onFailure") {
+        let mode = on_failure.as_str()?;
+        if !matches!(mode, "continue" | "block") {
+            return None;
+        }
+        normalized.insert("onFailure", mode.into());
+    }
+    if let Some(limit) = handler.get("additionalContextLimit") {
+        let limit = u64::try_from(limit.as_integer()?).ok()?;
+        if matches!(
+            event,
+            "PreToolUse" | "PostToolUse" | "SessionStart" | "UserPromptSubmit" | "SubagentStart"
+        ) && limit != 2500
+        {
+            normalized.insert("additionalContextLimit", limit.into());
+        }
     }
     let matcher = match group.as_table()?.get("matcher") {
         Some(value) => Some(value.as_str()?),
