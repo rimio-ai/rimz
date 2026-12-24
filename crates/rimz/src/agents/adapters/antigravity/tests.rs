@@ -8343,6 +8343,47 @@ fn post_invocation_reports_each_prompt_taken_in_mid_turn_once() {
         .is_none(),
         "a read starting at a bare /compact row stops before its CHECKPOINT"
     );
+    let rewound_steer = vec![
+        user_record(0, AT_09, "turn 1"),
+        planner_record(1, AT_09, None),
+        user_record(2, AT_09, "old turn 2"),
+        planner_record(3, AT_10, None),
+        user_record(2, AT_11, "new turn 2"),
+        user_record(3, AT_11, "Also include POSTREWIND."),
+        planner_record(4, AT_11, None),
+    ];
+    assert_eq!(
+        post(&rewound_steer, 1, 3)
+            .and_then(|reported| reported.prompt.map(|prompt| prompt.to_string())),
+        Some("Also include POSTREWIND.".to_owned()),
+    );
+    let rewound_no_steer = vec![
+        user_record(0, AT_09, "turn 1"),
+        planner_record(1, AT_09, None),
+        user_record(2, AT_09, "old turn 2"),
+        user_record(3, AT_10, "stale steer before rewind"),
+        planner_record(4, AT_10, None),
+        user_record(2, AT_11, "new turn 2"),
+        planner_record(3, AT_11, None),
+    ];
+    assert!(post(&rewound_no_steer, 1, 3).is_none());
+    let rewound_over_checkpoint = vec![
+        user_record(0, AT_09, "turn 1"),
+        user_record(1, AT_09, "/compact"),
+        record(2, "SYSTEM", "CHECKPOINT", "DONE", AT_10, "old summary").to_string(),
+        user_record(3, AT_10, "old queued"),
+        planner_record(4, AT_10, None),
+        user_record(1, AT_11, "new turn after rewind"),
+        planner_record(2, AT_11, None),
+        user_record(3, AT_11, "Also include FRESHSTEER."),
+        planner_record(4, AT_11, None),
+    ];
+    let fresh_steer = post(&rewound_over_checkpoint, 1, 3).expect("fresh steer after rewind");
+    assert!(fresh_steer.is_state_snapshot());
+    assert_eq!(
+        fresh_steer.prompt.as_deref(),
+        Some("Also include FRESHSTEER.")
+    );
     let unreadable = with(
         &hook_payload(),
         [("invocationNum", json!(2)), ("initialNumSteps", json!(8))],
