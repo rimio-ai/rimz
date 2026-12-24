@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; the Write permission dialog was approved in the pane with its first option (Yes), and the turn then ended on its own. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:08:37Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "fb481627ba10faa3",
+  "trim_stamp": "73053c817b8a1d06",
   "steps": [
     {
       "kind": "input",
@@ -552,7 +552,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000001",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },

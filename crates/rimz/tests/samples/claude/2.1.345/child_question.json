@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #observed-event-sequences, #subagents-and-background-work, #schema, #field-reference, #transcript-jsonl); captured 2026-12-12 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default, launched with CLAUDE_CODE_FORK_SUBAGENT=1; the prompt asked for one Agent call with subagent_type fork whose task is one AskUserQuestion call. The Agent call launched in the background; the parent's turn ended parked on the running child, and the child's AskUserQuestion opened its dialog in the pane (PreToolUse and PermissionRequest carrying the child's agent_id and permission_mode bubble). The question was held, then answered in the pane with its first option (Red); the child's end came back as SubagentStop, then a <task-notification> UserPromptSubmit, then the next Stop. A SubagentStop hook with an empty agent_type follows each Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows of the session and of the child kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk; the child's rows are staged under the session's subagents directory, beside each version of its .meta.json sidecar. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-12T02:01:35Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "555e11f7a7be9e92",
+  "trim_stamp": "ce08bc61edb5ce1f",
   "steps": [
     {
       "kind": "input",
@@ -714,12 +714,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "bubble",
           "agent_id": "a0000000000000001",
-          "effort": {
-            "level": "medium"
-          },
-          "context_window": {
-            "context_window_size": 1000000
-          },
           "hook_event_name": "PermissionRequest",
           "tool_name": "AskUserQuestion",
           "tool_input": {}
@@ -811,7 +805,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000002",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },
@@ -1378,7 +1371,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000003",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },
