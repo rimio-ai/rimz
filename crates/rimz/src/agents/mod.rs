@@ -145,9 +145,7 @@ pub use lifecycle::{
     SubagentOutcome, ToolEffect, TurnPhase,
 };
 pub use locate::locate_binary;
-use locate::{
-    agent_config_path, agent_config_path_in, probe_descriptor_version, read_optional_file,
-};
+use locate::{agent_config_path_in, probe_descriptor_version, read_optional_file};
 pub use login::{
     AccountStatus, BirthLoginErr, LoginCatalog, LoginConfigErr, LoginSource, ProviderHomeLogin,
     ProviderLogin, RoomAccounts, RoomLoginErr, RoomLoginSet, ambient_env, provider_home_logins,

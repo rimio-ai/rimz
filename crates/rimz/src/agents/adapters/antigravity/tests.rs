@@ -11300,6 +11300,93 @@ fn a_named_accounts_uninstall_leaves_global_hooks_and_strips_account_settings() 
 }
 
 #[test]
+fn managed_integration_resolves_hooks_and_plugin_from_login_env() {
+    if std::env::var_os("RIMZ_TEST_ANTIGRAVITY_LOGIN_ENV").is_none() {
+        let rimz_home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agents::adapters::antigravity::tests::managed_integration_resolves_hooks_and_plugin_from_login_env",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", rimz_home.path())
+            .env("RIMZ_TEST_ANTIGRAVITY_LOGIN_ENV", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let process_home = dir.path().join("process-home");
+    let login_home = dir.path().join("login-home");
+    std::fs::create_dir_all(&process_home).unwrap();
+    std::fs::create_dir_all(&login_home).unwrap();
+    let process_env = BTreeMap::from([(
+        "HOME".to_owned(),
+        process_home.to_string_lossy().into_owned(),
+    )]);
+    let login_env =
+        BTreeMap::from([("HOME".to_owned(), login_home.to_string_lossy().into_owned())]);
+    let expected_plugin = login_home.join(".gemini/config/plugins/rimz");
+    let expected_mcp = expected_plugin.join("mcp_config.json");
+    let expected_config = login_home.join(".gemini/config/config.json");
+
+    crate::utils::env::with_frame(process_env, dir.path().to_path_buf(), || {
+        let preview = install::MANAGED_INTEGRATION
+            .preview(&login_env, Default::default())
+            .unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .all(|file| file.path.starts_with(&login_home)),
+            "preview must resolve under login HOME: {:?}",
+            preview.files
+        );
+        assert_eq!(
+            install::MANAGED_INTEGRATION
+                .shipped_mcp_server(&login_env)
+                .unwrap()
+                .config,
+            expected_mcp
+        );
+
+        install::MANAGED_INTEGRATION
+            .install(&login_env, Default::default())
+            .unwrap();
+        assert!(expected_plugin.join("plugin.json").exists());
+        assert!(!process_home.join(".gemini").exists());
+        assert!(install::MANAGED_INTEGRATION.installed(&login_env));
+        assert_eq!(
+            install::MANAGED_INTEGRATION
+                .shipped_mcp_server(&login_env)
+                .unwrap()
+                .state,
+            crate::agents::ShippedMcpState::Current
+        );
+
+        write_json(
+            &expected_config,
+            &json!({"plugins": {"rimz": {"enabled": false}}}),
+        );
+        assert!(
+            install::MANAGED_INTEGRATION
+                .hooks_disabled(&login_env)
+                .is_some()
+        );
+
+        install::MANAGED_INTEGRATION.uninstall(&login_env).unwrap();
+        assert!(!expected_plugin.exists());
+        assert!(!process_home.join(".gemini").exists());
+    });
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");

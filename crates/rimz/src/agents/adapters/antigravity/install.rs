@@ -6,8 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::agents::{
     AgentErr, AgentSpec, HookInstallFilePreview, HookInstallPreview, HookInstallReport,
     HookPreflightErr, HookUninstallReport, ManagedIntegration, Result, ShippedMcpServer,
-    ShippedMcpState, agent_config_path, agent_config_path_in, jsonc, provider_file,
-    read_optional_file,
+    ShippedMcpState, agent_config_path_in, jsonc, provider_file, read_optional_file,
     settings_json::{self, PendingWrite},
 };
 
@@ -78,7 +77,7 @@ impl AntigravityManagedIntegration {
             return Ok(paths.clone());
         }
         Ok(Paths {
-            hooks: hooks_path()?,
+            hooks: hooks_path_in(login_env)?,
             settings: settings_path(login_env)?,
             state: match super::session::mounted_view(login_env) {
                 Some((account, _)) => account.join("rimz-statusline.json"),
@@ -268,14 +267,6 @@ fn manifest_is_owned(bytes: &[u8]) -> bool {
 
 fn manifest_owned(dir: &Path) -> bool {
     std::fs::read(dir.join(MANIFEST)).is_ok_and(|bytes| manifest_is_owned(&bytes))
-}
-
-fn hooks_path() -> Result<PathBuf> {
-    agent_config_path(
-        AGENT,
-        "RIMZ_ANTIGRAVITY_HOOKS",
-        Path::new(".gemini/config/hooks.json"),
-    )
 }
 
 fn hooks_path_in(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
