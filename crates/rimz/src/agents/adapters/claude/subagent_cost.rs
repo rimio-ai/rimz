@@ -102,36 +102,31 @@ fn is_child_compact_boundary(line: &[u8], child_id: &str) -> bool {
 
 fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &PriceBook) {
     let main = request_split(&entry.message.usage);
-    if main.is_empty() {
-        return;
-    }
-    if let Some(call) = main
-        .cache_write
-        .checked_add(main.cache_write_1h)
-        .and_then(|cache_write| {
-            CallSplit::new(
-                Some(main.input),
-                Some(cache_write),
-                Some(main.cache_read),
-                Some(main.output),
-            )
-        })
+    if !main.is_empty()
+        && let Some(call) =
+            main.cache_write
+                .checked_add(main.cache_write_1h)
+                .and_then(|cache_write| {
+                    CallSplit::new(
+                        Some(main.input),
+                        Some(cache_write),
+                        Some(main.cache_read),
+                        Some(main.output),
+                    )
+                })
     {
         cursor.last_call = Some(AgentUsageSummary::from_reading(ContextReading::from_call(
             call,
             Timestamp::UNIX_EPOCH,
         )));
     }
-    let Some(mut request) = price_usage(
+    let mut request = price_usage(
         &entry.message.usage,
         entry.message.model.as_deref(),
         entry.cost_usd,
         prices,
         &mut cursor.unpriced,
-    ) else {
-        cursor.last_request = None;
-        return;
-    };
+    );
 
     for iteration in entry
         .message
@@ -142,17 +137,29 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
     {
         let Some(advisor) = price_usage(
             &iteration.usage,
-            iteration.model.as_deref(),
+            iteration.model.as_deref().map(str::trim),
             None,
             prices,
             &mut cursor.unpriced,
         ) else {
             continue;
         };
-        request.cost_usd += advisor.cost_usd;
-        request.token_total = request.token_total.saturating_add(advisor.token_total);
-        request.has_speed |= advisor.has_speed;
+        match &mut request {
+            Some(request) => {
+                request.cost_usd += advisor.cost_usd;
+                request.token_total = request.token_total.saturating_add(advisor.token_total);
+                request.has_speed |= advisor.has_speed;
+            }
+            None => request = Some(advisor),
+        }
     }
+
+    let Some(request) = request else {
+        if !main.is_empty() {
+            cursor.last_request = None;
+        }
+        return;
+    };
 
     let key = entry.message.id.as_deref().map(|message_id| {
         format!(

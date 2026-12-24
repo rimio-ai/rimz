@@ -879,3 +879,40 @@ fn zero_cache_creation_breakdown_falls_back_to_flat_tokens() {
     assert_eq!(empty_breakdown[0].cost_usd, flat[0].cost_usd);
     assert_eq!(zero_breakdown[0].cost_usd, flat[0].cost_usd);
 }
+
+#[test]
+fn advisor_iterations_price_when_main_usage_is_empty_missing_or_synthetic() {
+    let dir = TempDir::new().unwrap();
+    let prices = PriceBook::from_litellm_json(
+        r#"{"advisor-model":{"input_cost_per_token":2.0,"output_cost_per_token":5.0}}"#,
+    );
+    let path = write_jsonl(
+        dir.path(),
+        "advisor-only.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:00.000Z","cwd":"/work/repo","requestId":"r1","message":{"id":"m1","model":"advisor-model","usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"advisor-model","input_tokens":10}]}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:01.000Z","requestId":"r2","message":{"id":"m2","usage":{"input_tokens":5,"iterations":[{"type":"advisor_message","model":"advisor-model","input_tokens":3}]}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:02.000Z","requestId":"r3","message":{"id":"m3","model":"<synthetic>","usage":{"input_tokens":5,"iterations":[{"type":"advisor_message","model":"advisor-model","input_tokens":4}]}}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:03.000Z","requestId":"r4","message":{"id":"m4","model":"unknown-main","usage":{"input_tokens":5,"iterations":[{"type":"advisor_message","model":"advisor-model","input_tokens":6}]}}}"#,
+        ],
+    );
+
+    let parsed = ClaudeAdapter.parse_spend(&path, None, &prices);
+    assert_eq!(parsed.origin.as_deref(), Some(Path::new("/work/repo")));
+    assert!(parsed.unknown_models.contains_key("unknown-main"));
+    let summary: Vec<(Option<&str>, f64)> = parsed
+        .entries
+        .iter()
+        .map(|entry| (entry.message_id.as_deref(), entry.cost_usd))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (Some("m1:advisor:0"), 20.0),
+            (Some("m2:advisor:0"), 6.0),
+            (Some("m3:advisor:0"), 8.0),
+            (Some("m4"), 0.0),
+            (Some("m4:advisor:0"), 12.0),
+        ]
+    );
+}
