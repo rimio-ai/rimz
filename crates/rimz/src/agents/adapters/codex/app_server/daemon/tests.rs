@@ -830,3 +830,22 @@ fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
     assert_eq!(sessions_under(home, timeout), DaemonSessions::Clear);
     assert_eq!(daemon.connections(), 0);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dead_pid_record_returns_false_without_spawning_ps() {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").expect("boot id");
+    let before = crate::proc::testkit::spawn_count();
+    for record in [
+        serde_json::json!({"pid": u32::MAX, "processStartTime": "Mon Jul 13 02:03:45 2026"}),
+        serde_json::json!({
+            "pid": u32::MAX,
+            "processStartTime": "Mon Jul 13 02:03:45 2026",
+            "processIdentity": {"bootId": boot.trim(), "startTicks": 1}
+        }),
+    ] {
+        let record: PidRecord = serde_json::from_value(record).expect("record");
+        assert!(!pid_record_matches(&record));
+    }
+    assert_eq!(crate::proc::testkit::spawn_count(), before);
+}
