@@ -366,6 +366,12 @@ mod tests {
         }
     }
 
+    fn owes_answer(paths: &StatePaths, launch: &AgentSessionId) -> bool {
+        crate::store::call::load(paths, launch)
+            .unwrap()
+            .is_some_and(|record| record.owes_answer())
+    }
+
     #[test]
     fn a_fitting_answer_is_stored_and_a_misfit_or_schemaless_one_is_refused() {
         let (_dir, paths) = room();
@@ -377,7 +383,7 @@ mod tests {
             Err(SubmitErr::NoSchema)
         ));
         crate::store::call::create(&paths, &record(&launch, now)).unwrap();
-        assert!(crate::store::call::owes_answer(&paths, &launch).unwrap());
+        assert!(owes_answer(&paths, &launch));
 
         let misfit = submit(&paths, &launch, serde_json::json!({"note": 1}), now).unwrap_err();
         assert_eq!(
@@ -391,7 +397,7 @@ mod tests {
             None,
             "a refusal stores nothing"
         );
-        assert!(crate::store::call::owes_answer(&paths, &launch).unwrap());
+        assert!(owes_answer(&paths, &launch));
 
         let first = submit(&paths, &launch, serde_json::json!({"verdict": "ok"}), now).unwrap();
         assert!(!first, "first submission does not replace");
@@ -414,7 +420,7 @@ mod tests {
             None,
             "an answer from after the turn ended is a later turn's"
         );
-        assert!(!crate::store::call::owes_answer(&paths, &launch).unwrap());
+        assert!(!owes_answer(&paths, &launch));
 
         let misfit_after =
             submit(&paths, &launch, serde_json::json!({"note": 2}), later).unwrap_err();
@@ -456,7 +462,7 @@ mod tests {
         assert_eq!(timeout_failure(&claimed), "its 30m timeout stopped it");
         assert!(claim_timeout(&paths, &launch, due).unwrap().is_none());
         assert!(
-            !crate::store::call::owes_answer(&paths, &launch).unwrap(),
+            !owes_answer(&paths, &launch),
             "a stopped launch owes nothing"
         );
     }

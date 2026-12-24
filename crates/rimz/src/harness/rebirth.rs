@@ -964,7 +964,7 @@ fn snapshot_hibernating(
 ) -> BTreeMap<(AgentKind, AgentSessionId), crate::store::hibernate::Entry> {
     crate::store::hibernate::read(paths)
         .into_iter()
-        .filter(|entry| entry.stage() == crate::store::hibernate::Stage::Hibernating)
+        .filter(|entry| entry.stage == crate::store::hibernate::Stage::Hibernating)
         .map(|entry| ((entry.kind.clone(), entry.agent_id.clone()), entry))
         .collect()
 }
@@ -1583,12 +1583,11 @@ fn recovery_roster(
         .map(|agent| (agent.kind.clone(), agent.agent_id.clone()))
         .collect::<BTreeSet<_>>();
     let recoverable = roster
-        .agents
         .intersection(&audited)
         .cloned()
         .collect::<BTreeSet<_>>();
     tracing::debug!(
-        entries = roster.agents.len(),
+        entries = roster.len(),
         audited = recoverable.len(),
         "rebirth: live roster read"
     );
@@ -1659,9 +1658,7 @@ fn count_later_recovery(paths: &StatePaths, recovered: usize) {
 /// its agents wait for a decision. Birth must succeed here before creating a
 /// session whose producer can replace the roster.
 pub(crate) fn park_roster(paths: &StatePaths) -> Result<()> {
-    let roster = live_roster::read(&paths.live_roster)
-        .map(|roster| roster.agents)
-        .unwrap_or_default();
+    let roster = live_roster::read(&paths.live_roster).unwrap_or_default();
     if roster.is_empty() {
         return Ok(());
     }

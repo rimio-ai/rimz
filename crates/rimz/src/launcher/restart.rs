@@ -218,7 +218,7 @@ impl Restart<'_> {
                     .restart
                     .as_ref()
                     .filter(|standing| standing.ordered_at == order.ordered_at);
-                match (entry.stage(), ours) {
+                match (entry.stage, ours) {
                     (_, Some(standing)) if standing.tried => {
                         return Ok(Some(RestartOutcome::Refused(Box::new(entry))));
                     }

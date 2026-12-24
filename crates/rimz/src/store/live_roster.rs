@@ -25,17 +25,17 @@ use crate::ids::{AgentKind, AgentSessionId};
 
 const LIVE_ROSTER_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct LiveRoster {
-    pub version: u32,
-    pub written_at: Timestamp,
-    pub agents: BTreeSet<(AgentKind, AgentSessionId)>,
+#[derive(Serialize, Deserialize)]
+struct LiveRoster {
+    version: u32,
+    written_at: Timestamp,
+    agents: BTreeSet<(AgentKind, AgentSessionId)>,
 }
 
-pub(crate) fn read(path: &Path) -> Option<LiveRoster> {
+pub(crate) fn read(path: &Path) -> Option<BTreeSet<(AgentKind, AgentSessionId)>> {
     let bytes = std::fs::read(path).ok()?;
     let roster: LiveRoster = serde_json::from_slice(&bytes).ok()?;
-    (roster.version == LIVE_ROSTER_VERSION).then_some(roster)
+    (roster.version == LIVE_ROSTER_VERSION).then_some(roster.agents)
 }
 
 pub fn publish(path: &Path, agents: BTreeSet<(AgentKind, AgentSessionId)>) -> atomic::Result<()> {
@@ -68,9 +68,8 @@ mod tests {
         publish(&path, agents).expect("publish roster");
 
         let roster = read(&path).expect("read roster");
-        assert_eq!(roster.version, LIVE_ROSTER_VERSION);
         assert_eq!(
-            roster.agents,
+            roster,
             [(
                 AgentKind::new_unchecked("claude"),
                 AgentSessionId::from("sess-a"),

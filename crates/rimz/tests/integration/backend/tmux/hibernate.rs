@@ -67,7 +67,7 @@ impl HibernateFixture {
             .find(|entry| {
                 entry.agent_id.as_str() == self.session_id
                     && entry.pane_id == self.agent_pane
-                    && entry.stage() == Stage::Hibernating
+                    && entry.stage == Stage::Hibernating
                     && entry.wrapper_pid == Some(self.wrapper_pid)
             })?
             .wake_error
@@ -165,7 +165,7 @@ impl HibernateFixture {
             rimz::store::hibernate::read(self.env.store().paths())
                 .iter()
                 .any(|entry| entry.agent_id.as_str() == self.session_id
-                    && entry.stage() == Stage::Hibernating),
+                    && entry.stage == Stage::Hibernating),
             "{what} withdrew the entry"
         );
     }
@@ -825,7 +825,7 @@ fn manual_hibernate_stops_provider_keeps_wrapper_and_resumes_on_wake() {
         let store = fx.env.store();
         let entries = rimz::store::hibernate::read(store.paths());
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].stage(), Stage::Hibernating);
+        assert_eq!(entries[0].stage, Stage::Hibernating);
         assert_eq!(entries[0].wrapper_pid, Some(fx.wrapper_pid));
 
         let row = store
@@ -999,7 +999,7 @@ fn hibernate_fences_provider_session_end_hook_and_preserves_session_state() {
     );
     let entries = rimz::store::hibernate::read(store.paths());
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].stage(), Stage::Hibernating);
+    assert_eq!(entries[0].stage, Stage::Hibernating);
 }
 
 #[test]
@@ -2115,7 +2115,7 @@ fn message_to_hibernating_agent_resumes_and_delivers_once_after_provider_ready()
         assert!(
             rimz::store::hibernate::read(store.paths())
                 .iter()
-                .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Hibernating),
+                .any(|e| e.agent_id.as_str() == fx.session_id && e.stage == Stage::Hibernating),
             "{case}: agent must be hibernating before sending"
         );
 
@@ -2484,7 +2484,7 @@ fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
     let before_entries = rimz::store::hibernate::read(&state_paths);
     assert_eq!(before_entries.len(), 1);
     let before_entry = before_entries[0].clone();
-    assert_eq!(before_entry.stage(), Stage::Hibernating);
+    assert_eq!(before_entry.stage, Stage::Hibernating);
     assert_eq!(before_entry.pane_id, fx.agent_pane);
     let starts_before = std::fs::read_to_string(&fx.starts_log)
         .unwrap_or_default()
@@ -2535,7 +2535,7 @@ fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
         1,
         "mux crash must not withdraw the standing hibernating entry: {after_crash_entries:?}"
     );
-    assert_eq!(after_crash_entries[0].stage(), Stage::Hibernating);
+    assert_eq!(after_crash_entries[0].stage, Stage::Hibernating);
 
     // Rebirth the room unattended (`rimz --mux tmux start --no-attach`).
     let mut start_cmd = fx.rimz();
@@ -2552,7 +2552,7 @@ fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
         let entries = rimz::store::hibernate::read(&state_paths);
         if let Some(entry) = entries.into_iter().find(|e| {
             e.agent_id.as_str() == fx.session_id
-                && e.stage() == Stage::Hibernating
+                && e.stage == Stage::Hibernating
                 && e.wrapper_pid.is_some_and(|pid| {
                     pid != fx.wrapper_pid
                         && rimz::proc::process_liveness(pid, e.wrapper_start.as_deref())
@@ -2729,7 +2729,7 @@ fn hibernate_timeout_during_slow_drain_keeps_fence_and_finishes_hibernating() {
         let entries = rimz::store::hibernate::read(&state_paths);
         if entries
             .iter()
-            .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Hibernating)
+            .any(|e| e.agent_id.as_str() == fx.session_id && e.stage == Stage::Hibernating)
         {
             break;
         }
@@ -2786,7 +2786,7 @@ fn stop_and_restart_while_stopping_leave_no_entry_and_restart_keeps_the_pane() {
         let state_paths = fx.env.state_path_for(&fx.env.project_root);
         let entries = rimz::store::hibernate::read(&state_paths);
         assert!(
-            entries.iter().any(|entry| entry.stage() == Stage::Stopping),
+            entries.iter().any(|entry| entry.stage == Stage::Stopping),
             "{verb}: hibernation must still be draining: {entries:?}"
         );
         let before = start_count(&fx.starts_log);
@@ -3002,7 +3002,7 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             let returned = start_count(&fx.starts_log) > before_starts
                 && entries.iter().any(|e| {
                     e.agent_id.as_str() == fx.session_id
-                        && e.stage() == Stage::Hibernating
+                        && e.stage == Stage::Hibernating
                         && e.wake_error.is_some()
                 });
             let alt = fx.server.display(fx.agent_pane.raw(), "#{alternate_on}");
@@ -3172,7 +3172,7 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
     let entry = rimz::store::hibernate::read(store.paths())
         .pop()
         .expect("hibernating entry");
-    assert_eq!(entry.stage(), Stage::Hibernating);
+    assert_eq!(entry.stage, Stage::Hibernating);
 
     let before_wake = start_count(&fx.starts_log);
     assert_eq!(

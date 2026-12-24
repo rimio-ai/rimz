@@ -141,7 +141,7 @@ pub fn teardown_room(
     // A dying producer can publish after kill_session returns. Restore only
     // after the sweep's exit barrier, before callers touch workspace records.
     if let Some(roster) = roster
-        && let Err(err) = crate::store::live_roster::publish(&paths.live_roster, roster.agents)
+        && let Err(err) = crate::store::live_roster::publish(&paths.live_roster, roster)
     {
         tracing::warn!(error = %err, "could not restore the pre-teardown live roster");
     }

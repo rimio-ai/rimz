@@ -42,12 +42,6 @@ pub struct Entry {
     pub wrapper_start: Option<String>,
 }
 
-impl Entry {
-    pub fn stage(&self) -> Stage {
-        self.stage
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WireCurrentEntry {
     kind: AgentKind,
@@ -167,14 +161,7 @@ struct CachedRecord {
 impl<'de> Deserialize<'de> for CachedRecord {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = WireRecord::deserialize(deserializer)?;
-        let entries = wire
-            .entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                WireEntry::Current(entry) => Some(Entry::from(entry)),
-                WireEntry::Legacy(_) => None,
-            })
-            .collect();
+        let (entries, _) = split_wire_entries(wire.entries);
         Ok(Self {
             version: wire.version,
             entries: Arc::new(entries),
@@ -201,26 +188,24 @@ fn read_wire(paths: &StatePaths) -> Vec<WireEntry> {
     read_wire_checked(paths).unwrap_or_default()
 }
 
-pub fn read(paths: &StatePaths) -> Vec<Entry> {
-    read_wire(paths)
-        .into_iter()
-        .filter_map(|entry| match entry {
-            WireEntry::Current(entry) => Some(Entry::from(entry)),
-            WireEntry::Legacy(_) => None,
-        })
-        .collect()
-}
-
-pub fn read_with_legacy(paths: &StatePaths) -> Option<(Vec<Entry>, bool)> {
+fn split_wire_entries(wire: Vec<WireEntry>) -> (Vec<Entry>, bool) {
     let mut current = Vec::new();
     let mut has_legacy = false;
-    for entry in read_wire_checked(paths)? {
+    for entry in wire {
         match entry {
             WireEntry::Current(entry) => current.push(Entry::from(entry)),
             WireEntry::Legacy(_) => has_legacy = true,
         }
     }
-    Some((current, has_legacy))
+    (current, has_legacy)
+}
+
+pub fn read(paths: &StatePaths) -> Vec<Entry> {
+    split_wire_entries(read_wire(paths)).0
+}
+
+pub fn read_with_legacy(paths: &StatePaths) -> Option<(Vec<Entry>, bool)> {
+    Some(split_wire_entries(read_wire_checked(paths)?))
 }
 
 pub(crate) fn drop_legacy_entries(

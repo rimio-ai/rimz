@@ -48,14 +48,12 @@ pub fn read(paths: &StatePaths) -> Vec<IdleStopRequest> {
 
 /// Record `request`, replacing the session's earlier one.
 pub fn arm(paths: &StatePaths, request: IdleStopRequest) -> Result<(), IdleStopErr> {
-    update(
-        paths,
-        &request.kind.clone(),
-        &request.agent_id.clone(),
-        |_| true,
-        Some(request),
-    )?;
-    Ok(())
+    edit(paths, |requests| {
+        requests
+            .retain(|pending| pending.kind != request.kind || pending.agent_id != request.agent_id);
+        requests.push(request);
+        (true, ())
+    })
 }
 
 /// Record `request` unless the session has a request already; `false` when it kept that one.
@@ -63,91 +61,84 @@ pub(crate) fn arm_unless_pending(
     paths: &StatePaths,
     request: IdleStopRequest,
 ) -> Result<bool, IdleStopErr> {
-    let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut requests = read(paths);
-    if requests
-        .iter()
-        .any(|pending| pending.kind == request.kind && pending.agent_id == request.agent_id)
-    {
-        return Ok(false);
-    }
-    requests.push(request);
-    atomic::write_temp_then_rename(
-        &paths.idle_stop_requests,
-        &IdleStopRecord {
-            version: IDLE_STOP_VERSION,
-            requests,
-        },
-    )?;
-    Ok(true)
+    edit(paths, |requests| {
+        if has_request(requests, &request.kind, &request.agent_id) {
+            return (false, false);
+        }
+        requests.push(request);
+        (true, true)
+    })
 }
 
 /// Remove the session's request; `false` when it had none. Session
 /// retirement calls this on every end, so a session without a request costs
 /// one lock-free read.
-pub fn withdraw(
+pub(crate) fn withdraw(
     paths: &StatePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> Result<bool, IdleStopErr> {
-    if !read(paths)
-        .iter()
-        .any(|request| request.kind == *kind && request.agent_id == *agent_id)
-    {
+    if !has_request(&read(paths), kind, agent_id) {
         return Ok(false);
     }
-    Ok(update(paths, kind, agent_id, |_| true, None)?.is_some())
+    edit(paths, |requests| {
+        let before = requests.len();
+        requests.retain(|request| request.kind != *kind || request.agent_id != *agent_id);
+        let dropped = requests.len() != before;
+        (dropped, dropped)
+    })
 }
 
 /// Withdraw the session's request only when it was made strictly before `at`,
 /// the human turn's frame time; returns the removed stop. Rechecked under the
 /// lock, so a request re-armed after the prompt survives.
-pub fn withdraw_before(
+pub(crate) fn withdraw_before(
     paths: &StatePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     at: jiff::Timestamp,
 ) -> Result<Option<IdleStop>, IdleStopErr> {
-    if !read(paths)
-        .iter()
-        .any(|request| request.kind == *kind && request.agent_id == *agent_id)
-    {
+    if !has_request(&read(paths), kind, agent_id) {
         return Ok(None);
     }
-    update(paths, kind, agent_id, |stop| stop.requested_at < at, None)
+    edit(paths, |requests| {
+        let mut dropped = None;
+        requests.retain(|request| {
+            let drop = request.kind == *kind
+                && request.agent_id == *agent_id
+                && request.stop.requested_at < at;
+            if drop {
+                dropped = Some(request.stop.clone());
+            }
+            !drop
+        });
+        (dropped.is_some(), dropped)
+    })
 }
 
-/// Drop the session's request when `drops` admits it, then append
-/// `replacement`; returns the dropped stop.
-fn update(
+fn has_request(requests: &[IdleStopRequest], kind: &AgentKind, agent_id: &AgentSessionId) -> bool {
+    requests
+        .iter()
+        .any(|request| request.kind == *kind && request.agent_id == *agent_id)
+}
+
+fn edit<T>(
     paths: &StatePaths,
-    kind: &AgentKind,
-    agent_id: &AgentSessionId,
-    drops: impl Fn(&IdleStop) -> bool,
-    replacement: Option<IdleStopRequest>,
-) -> Result<Option<IdleStop>, IdleStopErr> {
+    mutate: impl FnOnce(&mut Vec<IdleStopRequest>) -> (bool, T),
+) -> Result<T, IdleStopErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
     let mut requests = read(paths);
-    let mut dropped = None;
-    requests.retain(|request| {
-        let drop = request.kind == *kind && request.agent_id == *agent_id && drops(&request.stop);
-        if drop {
-            dropped = Some(request.stop.clone());
-        }
-        !drop
-    });
-    if dropped.is_none() && replacement.is_none() {
-        return Ok(None);
+    let (changed, output) = mutate(&mut requests);
+    if changed {
+        atomic::write_temp_then_rename(
+            &paths.idle_stop_requests,
+            &IdleStopRecord {
+                version: IDLE_STOP_VERSION,
+                requests,
+            },
+        )?;
     }
-    requests.extend(replacement);
-    atomic::write_temp_then_rename(
-        &paths.idle_stop_requests,
-        &IdleStopRecord {
-            version: IDLE_STOP_VERSION,
-            requests,
-        },
-    )?;
-    Ok(dropped)
+    Ok(output)
 }
 
 #[cfg(test)]

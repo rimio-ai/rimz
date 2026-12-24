@@ -1357,7 +1357,7 @@ impl FetchWorker {
         roster: std::collections::BTreeSet<(crate::ids::AgentKind, crate::ids::AgentSessionId)>,
     ) {
         let dropped: Vec<_> = crate::store::live_roster::read(&state.live_roster)
-            .map(|prior| prior.agents.difference(&roster).cloned().collect())
+            .map(|prior| prior.difference(&roster).cloned().collect())
             .unwrap_or_default();
         if !dropped.is_empty() && !(self.session_listed)(self.config.mux, &self.config.session_name)
         {

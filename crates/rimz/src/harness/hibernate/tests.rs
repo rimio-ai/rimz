@@ -1723,7 +1723,7 @@ fn automatic_hibernation_via_run_batch_enforces_after_and_appends_assist() {
             .into_iter()
             .next()
             .expect("stopping entry present");
-        assert_eq!(entry.stage(), Stage::Stopping);
+        assert_eq!(entry.stage, Stage::Stopping);
         entry.stage = Stage::Hibernating;
         entry.since = jiff::Timestamp::now();
         entry.reclaimed_bytes = 8192;
@@ -1743,7 +1743,7 @@ fn automatic_hibernation_via_run_batch_enforces_after_and_appends_assist() {
 
     let entries = crate::store::hibernate::read(&paths);
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].stage(), Stage::Hibernating);
+    assert_eq!(entries[0].stage, Stage::Hibernating);
     assert_eq!(entries[0].reclaimed_bytes, 8192);
 
     assert_eq!(assists.len(), 1, "{assists:?}");
