@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::agents::capabilities::LaunchBlocker;
+use crate::agents::capabilities::{LaunchBlocker, LaunchCapability};
 
 pub(super) struct SettingsLayer {
     path: PathBuf,
@@ -50,10 +50,7 @@ pub(super) fn layers(cwd: Option<&Path>, env: &BTreeMap<String, String>) -> Vec<
             |path| resolve(PathBuf::from(path)),
         );
     let mut paths = vec![(defaults, false)];
-    if let Some(user) = super::install::qwen_home_from(
-        env.get("QWEN_HOME").map(std::ffi::OsStr::new),
-        home.as_deref().map(Path::as_os_str),
-    ) {
+    if let Some(user) = super::QwenAdapter.config_home(env) {
         paths.push((resolve(user).join("settings.json"), false));
     }
     if let Some(cwd) = cwd

@@ -37,16 +37,3 @@ pub(super) fn qwen_settings_path(login_env: &BTreeMap<String, String>) -> Result
             reason: "$QWEN_HOME and $HOME are not set; cannot resolve Qwen settings".to_owned(),
         })
 }
-
-pub(super) fn qwen_home_from(
-    configured: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-) -> Option<PathBuf> {
-    configured
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(".qwen"))
-        })
-}
