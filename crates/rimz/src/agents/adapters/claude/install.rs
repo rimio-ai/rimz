@@ -42,12 +42,14 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         let dir = claude_mod_dir_in(login_env);
         let blocked = mod_policy::blocker(login_env).is_some();
         let entry = rimz_mod::env_path(&dir, !blocked)?;
+        let entries = [entry];
+        SPEC.preview_at(&settings, &entries)?;
         let written = if blocked {
             Vec::new()
         } else {
             rimz_mod::write(&dir)?
         };
-        let mut report = SPEC.install_into(&settings, &[entry])?;
+        let mut report = SPEC.install_into(&settings, &entries)?;
         report.files.extend(written);
         report.plugin_dir = (!blocked).then_some(dir);
         Ok(report)

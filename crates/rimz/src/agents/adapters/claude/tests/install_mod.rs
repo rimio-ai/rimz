@@ -366,3 +366,25 @@ fn a_malformed_managed_file_installs_the_mod() {
     install(&fixture);
     assert!(fixture.mod_dir.join("hooks/rimz.ts").is_file());
 }
+
+#[test]
+fn refused_settings_leaves_mod_folder_unwritten() {
+    for before in [
+        "not json",
+        r#"{"env":"FOO=bar"}"#,
+        r#"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":["/mine"]}}"#,
+    ] {
+        let fixture = fixture();
+        std::fs::write(&fixture.settings, before).unwrap();
+        assert!(
+            MANAGED_INTEGRATION
+                .install(&fixture.env, HookInstallOptions::default())
+                .is_err(),
+            "{before}"
+        );
+        assert!(
+            !fixture.mod_dir.exists(),
+            "mod folder must not be created when settings refuse: {before}"
+        );
+    }
+}
