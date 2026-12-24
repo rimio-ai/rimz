@@ -1448,3 +1448,184 @@ fn far_future_row_does_not_hide_unpriced_model_from_chasing_or_healing() {
         NOW_SECS
     ));
 }
+
+#[test]
+fn parse_read_error_preserves_cached_spend_and_throttles_retries() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("opencode.db");
+    let key = path.to_string_lossy().into_owned();
+    let db = crate::testkit::opencode::OpenCodeDb::new(&path, true, false);
+    db.message(
+        "msg-1",
+        "ses",
+        "assistant",
+        1_750_000_000_000,
+        r#"{"cost":1.5,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000000000},"tokens":{"input":10,"output":5}}"#,
+    );
+    drop(db);
+
+    let files = [spending_file(opencode_adapter(), path.clone())];
+    let mut cache = SpendingDiskCache::default();
+    let run_walk = |files: &[SpendingFile], cache: &mut SpendingDiskCache, now_secs: u64| {
+        let mut parsed_paths = Vec::new();
+        let mut unread_paths = Vec::new();
+        let mut stats = WalkStats::default();
+        refresh_spending_cache(
+            files,
+            cache,
+            &PriceBook::default(),
+            now_secs,
+            &HashMap::new(),
+            &mut stats,
+            &mut RefreshCallbacks {
+                on_jobs_scheduled: &mut |_| {},
+                tick: &mut |_, _| {},
+                before_compact: &mut |_, parsed, unread, _| {
+                    parsed_paths.extend(parsed.iter().map(|file| file.path.clone()));
+                    unread_paths.extend(unread.iter().map(|file| file.path.clone()));
+                },
+            },
+        );
+        (parsed_paths, unread_paths, stats)
+    };
+
+    let (parsed_initial, unread_initial, stats_initial) = run_walk(&files, &mut cache, NOW_SECS);
+    assert_eq!(stats_initial.parse_jobs, 1);
+    assert_eq!(parsed_initial, std::slice::from_ref(&path));
+    assert!(unread_initial.is_empty());
+    let prior_stat = cache.files[&key].stat;
+    assert_eq!(cache.files[&key].entries.len(), 1);
+    assert!((cache.files[&key].entries[0].cost_usd - 1.5).abs() < 1e-9);
+    cache.dirty = false;
+
+    std::fs::write(&path, b"not a valid sqlite database").unwrap();
+    std::fs::write(dir.path().join("opencode.db-wal"), b"corrupt-wal").unwrap();
+    let (parsed_err, unread_err, stats_err) = run_walk(&files, &mut cache, NOW_SECS + 15);
+    assert_eq!(stats_err.parse_jobs, 1);
+    assert!(
+        parsed_err.is_empty(),
+        "failed parse must not appear in succeeded parsed files"
+    );
+    assert!(
+        unread_err.is_empty(),
+        "failed re-read of a cached file must not block closed-day recording via unread_files"
+    );
+    assert_eq!(
+        cache.files[&key].stat, prior_stat,
+        "failed parse must keep prior stat so a stamp change or retry window parses again"
+    );
+    assert_eq!(cache.files[&key].entries.len(), 1);
+    assert!((cache.files[&key].entries[0].cost_usd - 1.5).abs() < 1e-9);
+    assert!(!cache.dirty);
+
+    let (parsed_backoff, unread_backoff, stats_backoff) =
+        run_walk(&files, &mut cache, NOW_SECS + 30);
+    assert_eq!(
+        stats_backoff.parse_jobs, 0,
+        "unchanged failing stamp within retry window must skip parsing"
+    );
+    assert!(parsed_backoff.is_empty());
+    assert!(unread_backoff.is_empty());
+
+    let retry_now = NOW_SECS + 15 + super::super::refresh::FAILED_READ_RETRY_SECS;
+    let (parsed_retry, unread_retry, stats_retry) = run_walk(&files, &mut cache, retry_now);
+    assert_eq!(
+        stats_retry.parse_jobs, 1,
+        "unchanged failing stamp must retry once the bounded retry interval elapses"
+    );
+    assert!(parsed_retry.is_empty());
+    assert!(unread_retry.is_empty());
+    assert_eq!(cache.files[&key].stat, prior_stat);
+    assert!((cache.files[&key].entries[0].cost_usd - 1.5).abs() < 1e-9);
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(dir.path().join("opencode.db-wal"));
+    let _ = std::fs::remove_file(dir.path().join("opencode.db-shm"));
+    let recovered = crate::testkit::opencode::OpenCodeDb::new(&path, false, false);
+    recovered.message(
+        "msg-1",
+        "ses",
+        "assistant",
+        1_750_000_000_000,
+        r#"{"cost":1.5,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000000000},"tokens":{"input":10,"output":5}}"#,
+    );
+    recovered.message(
+        "msg-2",
+        "ses",
+        "assistant",
+        1_750_000_060_000,
+        r#"{"cost":2.0,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000060000},"tokens":{"input":20,"output":10}}"#,
+    );
+    drop(recovered);
+
+    let (parsed_recovered, unread_recovered, stats_recovered) =
+        run_walk(&files, &mut cache, retry_now + 15);
+    assert_eq!(
+        stats_recovered.parse_jobs, 1,
+        "changed stamp must bypass retry backoff and parse immediately"
+    );
+    assert_eq!(parsed_recovered, std::slice::from_ref(&path));
+    assert!(unread_recovered.is_empty());
+    let total_cost: f64 = cache.files[&key]
+        .entries
+        .iter()
+        .map(|entry| entry.cost_usd)
+        .sum();
+    assert!((total_cost - 3.5).abs() < 1e-9);
+
+    let first_unreadable = dir.path().join("unreadable.db");
+    std::fs::create_dir(&first_unreadable).unwrap();
+    let unreadable_files = [spending_file(opencode_adapter(), first_unreadable.clone())];
+    let (parsed_first, unread_first, stats_first) =
+        run_walk(&unreadable_files, &mut cache, retry_now + 30);
+    assert_eq!(stats_first.parse_jobs, 1);
+    assert!(parsed_first.is_empty());
+    assert_eq!(unread_first, std::slice::from_ref(&first_unreadable));
+    assert!(
+        !cache
+            .files
+            .contains_key(&first_unreadable.to_string_lossy().into_owned()),
+        "failed first read must not populate cache.files"
+    );
+
+    let (parsed_first_backoff, unread_first_backoff, stats_first_backoff) =
+        run_walk(&unreadable_files, &mut cache, retry_now + 45);
+    assert_eq!(
+        stats_first_backoff.parse_jobs, 0,
+        "unchanged uncached failing stamp within retry window must skip parsing"
+    );
+    assert!(parsed_first_backoff.is_empty());
+    assert_eq!(
+        unread_first_backoff,
+        std::slice::from_ref(&first_unreadable),
+        "skipped uncached failing file must stay in unread_files so recording still defers"
+    );
+
+    let first_retry_now = retry_now + 30 + super::super::refresh::FAILED_READ_RETRY_SECS;
+    let (_, unread_first_retry, stats_first_retry) =
+        run_walk(&unreadable_files, &mut cache, first_retry_now);
+    assert_eq!(stats_first_retry.parse_jobs, 1);
+    assert_eq!(unread_first_retry, std::slice::from_ref(&first_unreadable));
+
+    std::fs::remove_dir(&first_unreadable).unwrap();
+    let repaired = crate::testkit::opencode::OpenCodeDb::new(&first_unreadable, false, false);
+    repaired.message(
+        "msg-repaired",
+        "ses",
+        "assistant",
+        1_750_000_000_000,
+        r#"{"cost":4.0,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000000000},"tokens":{"input":10,"output":5}}"#,
+    );
+    drop(repaired);
+
+    let (parsed_repaired, unread_repaired, stats_repaired) =
+        run_walk(&unreadable_files, &mut cache, first_retry_now + 15);
+    assert_eq!(stats_repaired.parse_jobs, 1);
+    assert_eq!(parsed_repaired, std::slice::from_ref(&first_unreadable));
+    assert!(unread_repaired.is_empty());
+    assert!(
+        (cache.files[&first_unreadable.to_string_lossy().into_owned()].entries[0].cost_usd - 4.0)
+            .abs()
+            < 1e-9
+    );
+}
