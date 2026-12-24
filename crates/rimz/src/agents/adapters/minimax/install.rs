@@ -227,7 +227,7 @@ impl ManagedIntegration for MiniMaxIntegration {
     }
 
     fn managed_artifacts_present(&self, env: &BTreeMap<String, String>) -> bool {
-        package(env).is_ok_and(|path| path.exists())
+        package(env).is_ok_and(|path| path.exists() && check_package(&path).is_ok())
     }
 
     fn outdated_files(
