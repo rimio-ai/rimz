@@ -18,9 +18,6 @@ use super::super::SidebarSnapshot;
 
 pub(super) struct RowProjection {
     pub(super) rows: Vec<SidebarRow>,
-    /// Every live agent pane bound this fold, uncapped — the resolution source.
-    /// Built here at the binding site so it never inherits row capping, ordering,
-    /// or the standalone-ask rows that share the agent-card shape.
     pub(super) agent_panes: Vec<PaneAgent>,
     pub(super) diagnostics: Vec<DiagEvent>,
     pub(super) lazy_diagnostics: Vec<LazyAgentPairingDiagnostic>,
@@ -144,9 +141,6 @@ impl SidebarSnapshot {
             if parent_rendered {
                 agent_panes.push(pane_agent_from_agent(agent, pane));
             } else {
-                // A pane-backed child can outlive its launching parent. Keep the
-                // normal nested rendering while that parent has a row, but promote
-                // the live child rather than making its pane disappear with it.
                 agent_panes.push(push_agent_row(&mut rows, agent, pane, now));
                 if !pane.is_floating {
                     rendered_agents.push(agent);
@@ -169,8 +163,6 @@ fn pane_agent_from_sessionless(
     pane: &PaneRef,
     kind: &str,
 ) -> PaneAgent {
-    // A wired pane carries only its kind, pane, and directory's lane — no
-    // session, pet name, or ordinal until a lifecycle hook binds one.
     PaneAgent {
         checkout: row.checkout.clone(),
         root_lane: lane.is_some_and(crate::ids::Lane::is_trunk),
@@ -190,9 +182,6 @@ fn pane_agent_from_sessionless(
     }
 }
 
-/// Push a bound agent's row and return the [`PaneAgent`] for `agent_panes`. The
-/// pane comes from the live frame, not the session's own (often unstamped for a
-/// daemon-routed agent) record — so resolution reaches the bound pane.
 fn push_agent_row(
     rows: &mut Vec<SidebarRow>,
     agent: &AgentState,
@@ -231,11 +220,6 @@ fn pane_agent_from_agent(agent: &AgentState, pane: &PaneRef) -> PaneAgent {
 }
 
 pub(in crate::store::snapshot) fn row_from_agent(agent: &AgentState, now: Timestamp) -> SidebarRow {
-    // `SidebarRow.status` is the *displayed* status. The seed hides permission
-    // review; `project_display_status` projects it once the row knows its
-    // subagents and its account's rate-limit budget (stall → `failed`,
-    // spent-budget → `paused`); native prompts already live on the rollup.
-    // The rollup in `snapshot.agents` always keeps the true status.
     SidebarRow {
         id: agent.agent_id.to_string(),
         name: agent.kind.to_string(),

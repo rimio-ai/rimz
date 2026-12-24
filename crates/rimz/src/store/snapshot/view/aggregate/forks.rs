@@ -1,8 +1,6 @@
 use crate::agents::{AgentState, AgentStatus};
 use crate::store::snapshot::row::SidebarRow;
 
-/// Fold every other same-pane root's activity onto the bound row. Display-only —
-/// each conversation keeps its own durable projection and card fields.
 pub(super) fn fold_same_pane_activity_onto_bound_row(
     rows: &mut [SidebarRow],
     agents: &[AgentState],

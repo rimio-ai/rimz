@@ -29,7 +29,6 @@ pub(in crate::store::snapshot) use projection::row_from_agent;
 pub(crate) use projection::row_identity_violations;
 
 impl SidebarSnapshot {
-    /// Build provider-local discovery demands for one kind's admitted workspaces.
     pub(crate) fn pane_session_demands(
         &self,
         panes: &[PaneRef],
@@ -87,9 +86,6 @@ impl SidebarSnapshot {
             .collect()
     }
 
-    /// Merge provider-owned local sessions only after strict one-to-one binding
-    /// to the current pane incarnation. These agents are transient snapshot
-    /// rows: the durable rollup and event log remain untouched.
     pub(crate) fn with_local_sessions(
         self,
         panes: &[PaneRef],
@@ -99,9 +95,6 @@ impl SidebarSnapshot {
             .0
     }
 
-    /// Diagnostic-carrying form used by the shared enrichment spine: the
-    /// room host emits the events; callers with a disabled sink and direct
-    /// snapshot callers discard them.
     pub(crate) fn with_local_sessions_and_diagnostics(
         mut self,
         panes: &[PaneRef],
@@ -136,11 +129,6 @@ impl SidebarSnapshot {
         let live_panes: HashSet<_> = admitted.iter().map(|pane| &pane.pane_id).collect();
 
         for (observation_index, observation) in observations.iter().enumerate() {
-            // A hook-bound session already carries stronger identity than a
-            // provider's workspace-latest cache: the durable row stamped this
-            // exact live pane with the same `(kind, session id)`. Use that
-            // authority before command-line resume discovery, then leave the
-            // fresh-cache path below for sessions that registered no hook.
             let key = (
                 observation.kind.clone(),
                 observation.session_id.clone(),
@@ -150,9 +138,6 @@ impl SidebarSnapshot {
                 take_unused_pane(session_panes.stamped.get_mut(&key), &admitted, &used_panes)
             {
                 diagnostics.extend(ghost_session_bind(&binding_index, pane, observation));
-                // Exact durable identity consumes both sides before lifecycle
-                // freshness is considered, so a stale provider fold cannot
-                // later bind this pane to another same-cwd session.
                 used_panes.insert(&pane.pane_id);
                 bindings.push((observation_index, pane));
                 continue;
@@ -167,27 +152,14 @@ impl SidebarSnapshot {
             if let Some(index) = session_panes.co_resident.get(&key) {
                 let pane = admitted[*index];
                 diagnostics.extend(ghost_session_bind(&binding_index, pane, observation));
-                // This durable identity is co-resident but does not own the
-                // pane. Keep it out of cwd fallback without consuming the pane
-                // from the selected conversation's observation.
                 continue;
             }
-            // A durably ended or dead-owner-expelled session is not a live
-            // binding candidate: the store-blind provider cache
-            // re-discovers its rollout forever, and adopting an unclaimed
-            // same-worktree pane would graft that dead identity onto
-            // whichever agent the pane actually hosts.
             if self
                 .fenced_sessions
                 .contains(&(observation.kind.clone(), observation.session_id.clone()))
             {
                 continue;
             }
-            // A runtime-visible row can outlive its absent pane when it has
-            // no process owner or belongs to a still-live daemon. Hold that
-            // fresh fold rather than rebind it elsewhere. Mux rebirth
-            // clears pane stamps, so a reborn session re-enters here
-            // unstamped; a degraded frame only delays binding one cycle.
             if let Some(agent) = binding_index
                 .root_index(observation.kind.as_str(), observation.session_id.as_str())
                 .and_then(|index| binding_index.agent(index))
@@ -231,9 +203,6 @@ impl SidebarSnapshot {
                 }
             }
             let Some(pane) = unique_closest_pane(&viable) else {
-                // Record only a bind the old fail-open fallback would actually
-                // have selected, not every historical rollout rejected while
-                // scanning a busy same-cwd room.
                 if let Some(legacy_pane) = unique_closest_pane(&legacy_viable)
                     && let Some((_, reason)) = rejected
                         .iter()
@@ -264,9 +233,6 @@ impl SidebarSnapshot {
         (self, diagnostics)
     }
 
-    /// Fold live multiplexer panes into the sidebar view-model. This reducer is
-    /// pure: callers own pane discovery and pass the result in, so snapshot
-    /// building stays independent of any backend command.
     pub fn with_live_panes(self, panes: Vec<PaneRef>) -> Self {
         self.with_live_panes_and_diagnostics(&panes, None, &ParkDemotion::default(), None, &[])
             .0
@@ -393,13 +359,6 @@ impl SidebarSnapshot {
         changed
     }
 
-    /// Apply a fused pane-command change to every row on `pane_id`. A row whose
-    /// pane already shows `command` is left as pulled. A command that projects
-    /// nothing, or an agent of the kind the row already runs, keeps its tenant:
-    /// the row stays whole and only its pane command and process start change.
-    /// Any other projection is a new tenant that replaces the row and inherits
-    /// only the pane slot (`inherit_pane_slot`). A bare `rimz` waits for the
-    /// pulled argv.
     pub(crate) fn overlay_pane_command(&mut self, pane_id: &PaneId, command: &str) {
         if command.split_whitespace().count() == 1
             && crate::proc::command::program_label(command) == "rimz"
@@ -447,8 +406,6 @@ impl SidebarSnapshot {
         }
     }
 
-    /// Apply a fused session-focus transition. A single focused pane updates
-    /// the register and marks the pane viewed until the next pull.
     pub(crate) fn overlay_focus(&mut self, focused: &[PaneId], unfocused: &[PaneId]) -> bool {
         if focused.is_empty() && unfocused.is_empty() {
             return false;
@@ -474,12 +431,6 @@ impl SidebarSnapshot {
         changed
     }
 
-    /// The root agent, or otherwise a launched child, bound to this live pane.
-    /// Uses the same stamped-id + process-start rule as the sidebar's card
-    /// projection (`PaneBindingIndex`): a pane reused by the multiplexer for a shell
-    /// never inherits the agent that once ran there, and a pane shared by two
-    /// sessions resolves to the one the card shows. The CLI's `pane list`
-    /// overlay reads through this so its annotations match the rendered room.
     pub fn agent_bound_to_pane(&self, pane: &PaneRef) -> Option<&AgentState> {
         let index = PaneBindingIndex::new(&self.agents);
         index
@@ -487,15 +438,6 @@ impl SidebarSnapshot {
             .or_else(|| index.stamped_launched_child(pane))
     }
 
-    /// Fold per-agent activity heartbeats into the rollup. The agent's hook
-    /// touches its heartbeat on every progress-proving event, so the freshest
-    /// touch is a truer `last_activity` than the turn-grained event log — it
-    /// advances per tool call, which is what keeps a busy agent's row animated,
-    /// recovers an answered ask, and dates a genuine stall. Latency, not truth:
-    /// a missing or older heartbeat leaves the event-log value untouched.
-    ///
-    /// Apply this before [`Self::with_live_panes`] so age, ranking, the
-    /// ask-fold guard, and the stall window all read the accurate value.
     pub fn with_agent_activity(mut self, activity: &[AgentActivity]) -> Self {
         for agent in Arc::make_mut(&mut self.agents) {
             let Some(touch) = activity
@@ -531,10 +473,6 @@ fn named_session(agent: &AgentState) -> NamedSession {
     }
 }
 
-// Remove this compatibility path only after LocalSessionBindRejected diagnostics
-// from clocked, unsettled panes show legacy binding is unnecessary. Per-pane
-// discovery omits history for evidence-free panes and settled reservations, so
-// silence from those panes no longer supplies that evidence.
 fn legacy_fresh_pane_allows_bind(
     pane: &PaneRef,
     observation: &LocalSessionObservation,
@@ -554,8 +492,6 @@ fn fresh_pane_allows_bind(
 ) -> Result<(), LocalSessionBindRejectReason> {
     let launch = LocalPaneLaunch::new(binding_index, pane, &observation.kind);
     let launch_owner = launch.owner;
-    // The owner's stamp already matched this pane incarnation, and a fork's
-    // rollout can predate its own registration hook.
     if launch_owner.is_some_and(|owner| owner.agent_id == observation.session_id) {
         return Ok(());
     }
@@ -565,9 +501,6 @@ fn fresh_pane_allows_bind(
         return Err(LocalSessionBindRejectReason::PaneReserved);
     }
 
-    // The strongest known lower bound wins. A durable launch can postdate a
-    // shell-root process start, while a provider-process start can postdate an
-    // older retained launch stamp.
     let clock = launch
         .clock_inputs()
         .max()
@@ -772,9 +705,6 @@ impl LocalPaneFacts {
     }
 }
 
-/// Provider-local observations cannot create a card without stronger binding
-/// evidence. Once that evidence names the kind, accept its native ambiguous
-/// executable for liveness while generic pane presence continues to abstain.
 fn pane_may_host_kind(pane: &PaneRef, kind: &str) -> bool {
     pane.spawn_command
         .as_deref()
@@ -788,14 +718,8 @@ fn pane_may_host_kind(pane: &PaneRef, kind: &str) -> bool {
             .is_some_and(|hosted| hosted.as_str() == kind)
 }
 
-/// Flush-lag cushion before a local session-log fold overrides a hook-backed
-/// row for a kind that owns native lifecycle hooks (5x DeepSeek's 200 ms live
-/// flush timer).
 const NATIVE_HOOK_FALLBACK_LAG: jiff::SignedDuration = jiff::SignedDuration::from_secs(1);
 
-/// Whether a kind owns native hook signals for turns and blocking asks, so a
-/// hook-backed durable row stays authoritative inside its local-log flush-lag
-/// window before yielding to a strictly fresher log fold.
 fn kind_owns_native_lifecycle(kind: &str) -> bool {
     crate::agents::spec_by_kind(kind).is_some_and(|spec| {
         let signals = spec.capabilities.native_signals;
@@ -913,9 +837,6 @@ fn apply_local_lifecycle(
     projection: &LocalSessionState,
     preserve_subsecond_floor: bool,
 ) {
-    // Whole-second provider transcripts admitted by `local_observation_is_current` in the same
-    // second as a millisecond-precision hook must not regress `last_activity` or `waiting_since`
-    // below the hook's instant, or joining that hook's activity heartbeat falsely answers the ask.
     let effective_activity = if preserve_subsecond_floor {
         observation.last_activity.max(state.last_activity)
     } else {
@@ -944,7 +865,6 @@ fn apply_local_lifecycle(
     state.waiting_since = projection
         .waiting_since
         .map(|since| since.max(effective_activity));
-    // Provider-native approvals are observable but remain pane-only.
     state.open_ask = None;
     state.compacting_since = None;
     state.last_seen = if preserve_subsecond_floor {
@@ -966,8 +886,6 @@ fn clear_local_percentage_reading(state: &mut AgentState) {
     }
 }
 
-/// A new row for a session seen only through provider files, in the
-/// producer's own lane for its workspace.
 fn empty_local_agent(
     observation: &LocalSessionObservation,
     own_lanes: &BTreeMap<String, crate::ids::Lane>,
@@ -1000,11 +918,6 @@ fn stamp_unread_rows(
     }
 }
 
-/// Start `next` as the new tenant of `prior`'s pane. It inherits the pane slot
-/// and nothing else: the attention stamp, `prior`'s worktree when `next` has
-/// none, the sinks when `next` is a process row (a new agent starts awake), and
-/// the unread mark when `next` is an agent row under the same id. Everything
-/// else on the row belongs to the tenant.
 fn inherit_pane_slot(prior: &SidebarRow, mut next: SidebarRow) -> SidebarRow {
     next.attention_at_ms = prior.attention_at_ms;
     if next.worktree_path.is_none() {

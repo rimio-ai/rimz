@@ -101,7 +101,6 @@ impl<'a> AgentProjectionIndex<'a> {
         self.roots.get(key).copied()
     }
 
-    /// The launched child behind `key`, for a child rendered as its own row.
     fn launched(&self, key: &AgentKey) -> Option<&'a AgentState> {
         self.launched.get(key).copied()
     }
@@ -113,7 +112,6 @@ impl<'a> AgentProjectionIndex<'a> {
     }
 }
 
-/// What the sidebar groups a row by.
 fn row_entry(row: &SidebarRow) -> GroupEntry<'_> {
     GroupEntry {
         lane: row.lane.as_ref(),
@@ -122,32 +120,19 @@ fn row_entry(row: &SidebarRow) -> GroupEntry<'_> {
     }
 }
 
-/// The per-machine attention timing windows the row fold reads, bundled so the
-/// fold entry point stays under the argument cap and the knobs travel
-/// together from the config that owns them.
 #[derive(Clone, Copy)]
 pub(super) struct AttentionWindows {
-    /// Silent-`running` → actionable `!` projection window (`stalled_after_secs`).
     pub stalled_after_secs: u32,
-    /// Unfinished resting team stage → actionable `!` projection window
-    /// (`stage_stalled_after_secs`).
     pub stage_stalled_after_secs: u32,
-    /// Running turn with no model request → actionable `?` window (`no_request_after_secs`).
     pub no_request_after_secs: u32,
-    /// Identical-tool run length that projects a running row to `!`.
     pub tool_repeat_attention_after: u32,
-    /// No-activity → inactive-sink window (`inactive_after_secs`).
     pub inactive_after_secs: u32,
-    /// No-activity → archive-sink window (`archive_after_secs`).
     pub archive_after_secs: u32,
 }
 
 impl AttentionWindows {
     pub(super) fn from_config(config: &crate::config::AttentionConfig) -> Self {
         let inactive_after_secs = config.inactive_after_secs.get();
-        // `archive_after_secs` is a display knob. A value at or below the
-        // inactive window is interpreted as "just after inactive" instead of
-        // rejecting the config at startup.
         let archive_after_secs = config
             .archive_after_secs
             .get()
@@ -174,23 +159,11 @@ impl SidebarSnapshot {
         let now = self.now;
         let windows = AttentionWindows::from_config(&self.attention);
         let index = AgentProjectionIndex::new(&self.agents, &rows, now, demotion, windows);
-        // Nest each subagent under its parent root row before grouping. This is the
-        // one chokepoint every live (`rows_from_admitted_panes`) card flows through, so
-        // nesting behaves identically for process, agent, and attention rows.
         let delegated = subagents::attach_sub_agents_indexed(&mut rows, &index, |child| {
             self.live_agent_pane(&child.kind, &child.agent_id)
         });
-        // Same-pane conversations keep separate durable projections, so fold the
-        // hidden roots' clocks onto whichever one currently owns the pane. A fork
-        // is the same conversation to whoever prompts the pane next, so this runs
-        // first and its clock counts as the row's own.
         forks::fold_same_pane_activity_onto_bound_row(&mut rows, &self.agents);
-        // A delegating parent's work is its children's, so their activity advances
-        // the parent row's displayed clock before the stall check reads it. The
-        // clock it replaces stays on the card for the cache-age pin.
         subagents::fold_child_activity_onto_parents(&mut rows);
-        // Project the displayed status now that each row knows its subagents and
-        // the full agent set is in hand.
         status::project_display_status(&mut rows, &index, &delegated);
         stamp_attention(&mut rows, now, windows);
 
@@ -226,7 +199,6 @@ impl SidebarSnapshot {
                 .or_insert_with(|| (identity, Vec::new()));
         }
 
-        // An open pull request holds its listed worktree's group without rows.
         for root in open_pr_roots {
             let identity = resolver.resolve(GroupEntry {
                 lane: None,
@@ -301,11 +273,6 @@ impl SidebarSnapshot {
     }
 }
 
-/// Stamp attention ranking facts: no-activity age drives the inactive sink, the
-/// archive sink, and the fixed-point score every later presentation sort reads.
-/// Enrichment later ages process rows from their pane slot's active instant.
-/// Both boundaries are strict (`>`), so the configured second is the last
-/// member of the previous band.
 pub(super) fn stamp_attention(rows: &mut [SidebarRow], now: Timestamp, windows: AttentionWindows) {
     for row in rows {
         let age_secs = score::age_secs(now, row.last_activity);
@@ -326,7 +293,6 @@ mod tests {
         Timestamp::from_second(1_750_000_000).expect("fixed test instant is valid")
     }
 
-    /// An idle agent row whose only activity was `age_secs` before `now`.
     fn row_aged(age_secs: i64) -> SidebarRow {
         SidebarRow {
             checkout: None,
@@ -352,7 +318,6 @@ mod tests {
 
     #[test]
     fn inactive_window_is_threshold_driven_and_strict() {
-        // The same row sinks or stays live by the configured window alone.
         let mut rows = vec![row_aged(1_800)];
         stamp_attention(
             &mut rows,
@@ -387,7 +352,6 @@ mod tests {
             "the same row sinks under a twenty-minute window"
         );
 
-        // The boundary is strict: the configured window is the last live second.
         let mut exact = vec![row_aged(3_600)];
         stamp_attention(
             &mut exact,
