@@ -37,7 +37,7 @@ use crate::agents::{
     LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger, Result, SanitizedPrompt,
     SessionOrigin, SubagentIdentity, TranscriptMessage, TranscriptPage, TranscriptPosition,
     TranscriptStat, TurnErrorClass, non_empty_trimmed, optional_payload_string, pricing,
-    resolve_subagent_identity, sanitize_user_prompt,
+    resolve_subagent_identity,
 };
 use crate::ids::AgentSessionId;
 use crate::pane::keys::{KeyStep, NamedKey};
@@ -207,7 +207,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     },
 };
 
-pub(super) const DEEPSEEK_HOOKS: &[HookEventSpec] = &[
+const DEEPSEEK_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle(
         "session_start",
         r#"{"session_id":"sess-1","cwd":"/work/repo","source":"create","agent_version":"0.2.2-rc.5"}"#,
@@ -232,8 +232,7 @@ pub(super) const DEEPSEEK_HOOKS: &[HookEventSpec] = &[
         "approval_request",
         r#"{"session_id":"sess-1","tool_name":"bash","call_id":"call-2","reason":"run git push"}"#,
         AskKind::Permission,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "approval_resolved",
         r#"{"session_id":"sess-1","tool_name":"bash","call_id":"call-2"}"#,
@@ -243,8 +242,7 @@ pub(super) const DEEPSEEK_HOOKS: &[HookEventSpec] = &[
         "user_questions_request",
         r#"{"session_id":"sess-1","ask_kind":"question","request_id":"q-1","questions":[{"question":"Proceed?"}]}"#,
         AskKind::Question,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "user_questions_resolved",
         r#"{"session_id":"sess-1","ask_kind":"question","request_id":"q-1"}"#,
@@ -328,21 +326,14 @@ impl LaunchCapability for DeepSeekAdapter {
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         match classify_dsh_home(env) {
             DshHome::Valid(path) => Some(path),
-            DshHome::Invalid { .. } => {
-                env.get("HOME").filter(|home| !home.is_empty()).map(|home| {
-                    crate::utils::path::normalize_path_lexical(Path::new(home)).join(".dsh")
-                })
-            }
+            DshHome::Invalid { fallback, .. } => fallback,
             DshHome::UnsetNoHome => None,
         }
     }
 
     fn invalid_config_home(&self, env: &BTreeMap<String, String>) -> Option<(String, String)> {
         match classify_dsh_home(env) {
-            DshHome::Invalid { raw, reason } => Some((
-                format!("invalid DSH_HOME `{raw}`: {reason}"),
-                DSH_HOME_FIX.to_owned(),
-            )),
+            DshHome::Invalid { message, .. } => Some((message, DSH_HOME_FIX.to_owned())),
             DshHome::Valid(_) | DshHome::UnsetNoHome => None,
         }
     }
@@ -382,46 +373,44 @@ impl LaunchCapability for DeepSeekAdapter {
         }
         let argv = crate::proc::command::effective_argv(command);
         let args = argv.words.get(1..).unwrap_or(&[]);
-        parse_tui_args(args).is_some()
+        matches!(classify_tui_args(args), ParsedTuiArgs::Interactive { .. })
     }
 }
 
-pub(super) enum DshHome {
+enum DshHome {
     Valid(PathBuf),
-    Invalid { raw: String, reason: &'static str },
+    Invalid {
+        message: String,
+        fallback: Option<PathBuf>,
+    },
     UnsetNoHome,
 }
 
-pub(super) const DSH_HOME_FIX: &str = "set DSH_HOME to an absolute directory that is neither `/` nor `$HOME` or an ancestor of `$HOME`, or unset `DSH_HOME`";
+const DSH_HOME_FIX: &str = "set DSH_HOME to an absolute directory that is neither `/` nor `$HOME` or an ancestor of `$HOME`, or unset `DSH_HOME`";
 
-pub(super) fn classify_dsh_home(env: &BTreeMap<String, String>) -> DshHome {
+fn classify_dsh_home(env: &BTreeMap<String, String>) -> DshHome {
     let home = env
         .get("HOME")
         .filter(|home| !home.is_empty())
         .map(|home| crate::utils::path::normalize_path_lexical(Path::new(home)));
     if let Some(raw) = env.get("DSH_HOME").filter(|value| !value.is_empty()) {
+        let invalid = |reason| DshHome::Invalid {
+            message: format!("invalid DSH_HOME `{raw}`: {reason}"),
+            fallback: home.as_ref().map(|home| home.join(".dsh")),
+        };
         let path = Path::new(raw);
         if !path.is_absolute() {
-            return DshHome::Invalid {
-                raw: raw.clone(),
-                reason: "must be an absolute path",
-            };
+            return invalid("must be an absolute path");
         }
         let normalized = crate::utils::path::normalize_path_lexical(path);
         if normalized.parent().is_none() {
-            return DshHome::Invalid {
-                raw: raw.clone(),
-                reason: "cannot be the filesystem root `/`",
-            };
+            return invalid("cannot be the filesystem root `/`");
         }
         if home
             .as_ref()
             .is_some_and(|home| home.starts_with(&normalized))
         {
-            return DshHome::Invalid {
-                raw: raw.clone(),
-                reason: "cannot equal or contain `$HOME`",
-            };
+            return invalid("cannot equal or contain `$HOME`");
         }
         return DshHome::Valid(normalized);
     }
@@ -438,22 +427,11 @@ enum ParsedTuiArgs {
     ForeignBackend,
 }
 
-/// Parse `dsh-tui` / `dst` interactive arguments following `bin/dsh-tui.js`.
-/// Returns `None` when the invocation routes to a non-interactive subcommand,
-/// host dump/version switch, or non-`dsh` backend; otherwise `Some(explicit_resume_id)`.
-fn parse_tui_args(args: &[&str]) -> Option<Option<AgentSessionId>> {
-    match classify_tui_args(args) {
-        ParsedTuiArgs::Interactive { resume_id } => Some(resume_id),
-        ParsedTuiArgs::NonInteractive | ParsedTuiArgs::ForeignBackend => None,
-    }
-}
-
 /// Classify `dsh-tui` / `dst` arguments following `bin/dsh-tui.js`, distinguishing
 /// a non-`dsh` or malformed `--backend` from other non-interactive subcommands.
 fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
     // Stage 1: exact first-argument subcommand/help/version dispatch in `dsh-tui.js`.
     if let Some(&first) = args.first()
-        && first != "--"
         && matches!(
             first,
             "version"
@@ -593,7 +571,10 @@ impl SessionCapability for DeepSeekAdapter {
         if !DEEPSEEK_SPEC.launches_as(base) {
             return None;
         }
-        parse_tui_args(argv.words.get(1..).unwrap_or(&[]))?
+        match classify_tui_args(argv.words.get(1..).unwrap_or(&[])) {
+            ParsedTuiArgs::Interactive { resume_id } => resume_id,
+            ParsedTuiArgs::NonInteractive | ParsedTuiArgs::ForeignBackend => None,
+        }
     }
 }
 
@@ -665,21 +646,25 @@ impl ContextCapability for DeepSeekAdapter {
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<ContextObservation> {
         let parsed: payloads::DeepSeekHookPayload = decode_or_default(payload);
-        let agent_version = parsed
-            .agent_version
-            .as_deref()
-            .and_then(non_empty_trimmed)?;
-        let session_id = parsed
-            .parent_session_id
-            .as_deref()
-            .and_then(non_empty_trimmed)
-            .or_else(|| parsed.session_id.as_deref().and_then(non_empty_trimmed))?;
-        let context = AgentContext {
-            agent_version: Some(agent_version),
-            ..AgentContext::new(source, Timestamp::now())
-        };
-        ContextObservation::new(session_id, context)
+        observe_context_from(source, &parsed)
     }
+}
+
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value.as_deref().and_then(non_empty_trimmed)
+}
+
+fn observe_context_from(
+    source: &str,
+    parsed: &payloads::DeepSeekHookPayload,
+) -> Option<ContextObservation> {
+    let agent_version = trimmed(&parsed.agent_version)?;
+    let session_id = trimmed(&parsed.parent_session_id).or_else(|| trimmed(&parsed.session_id))?;
+    let context = AgentContext {
+        agent_version: Some(agent_version),
+        ..AgentContext::new(source, Timestamp::now())
+    };
+    ContextObservation::new(session_id, context)
 }
 
 enum RefreshPathOutcome {
@@ -816,16 +801,11 @@ impl HookCapability for DeepSeekAdapter {
                         HookRouting::split(Some(agent_id.clone()), Some(parent_agent_id.clone()))
                             .with_worktree(worktree),
                     );
-                    decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+                    decoded.set_observed_context(observe_context_from(self.spec().kind, &parsed));
                     let (signal, subagent_outcome) = if event_name == "subagent_start" {
                         (LifecycleSignal::SubagentStarted, None)
                     } else {
-                        decoded.set_final_message(
-                            parsed
-                                .last_assistant_message
-                                .as_deref()
-                                .and_then(non_empty_trimmed),
-                        );
+                        decoded.set_final_message(trimmed(&parsed.last_assistant_message));
                         let outcome = match parsed.stop_reason.as_deref() {
                             Some("error" | "max-tokens" | "refusal") => {
                                 Some(crate::agents::SubagentOutcome::Failed)
@@ -861,43 +841,49 @@ impl HookCapability for DeepSeekAdapter {
             return Ok(decoded);
         }
 
-        let session_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
+        let session_id = trimmed(&parsed.session_id);
         decoded.set_routing(
             HookRouting::session(session_id.as_deref().map(AgentSessionId::from))
                 .with_worktree(worktree),
         );
-        decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+        decoded.set_observed_context(observe_context_from(self.spec().kind, &parsed));
 
         let Some(session_id) = session_id else {
             return Ok(decoded);
         };
         let turn_id = parsed.turn.map(|turn| turn.to_string());
-        if event_name == "turn_start" && parsed.state_snapshot == Some(true) {
-            let Some(prompt) = SanitizedPrompt::new(parsed.prompt.as_deref()) else {
-                return Ok(decoded);
-            };
-            let mut observation = AgentLifecycleObservation::new(
-                Some(AgentSessionId::from(session_id.as_str())),
-                LifecycleSignal::TurnStarted { turn_id },
-            )
-            .with_worktree_from_payload(payload);
-            observation.state_snapshot = Some(true);
-            observation.prompt = Some(prompt);
-            decoded.attach_lifecycle(observation);
-            return Ok(decoded);
-        }
+        let is_state_snapshot = parsed.state_snapshot == Some(true);
+        let mut turn_prompt = None;
+        let awaiting = |kind, native_key, permission_tool| LifecycleSignal::AwaitingInput {
+            kind,
+            ask_id: None,
+            detail: None,
+            extra_questions: 0,
+            native_key,
+            granted_mode: None,
+            permission_tool,
+            plan_excerpt: None,
+        };
         let signal = match event_name {
             "session_start" => LifecycleSignal::Registered,
-            "turn_start" => LifecycleSignal::TurnStarted { turn_id },
+            "turn_start" => {
+                turn_prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+                if is_state_snapshot && turn_prompt.is_none() {
+                    return Ok(decoded);
+                }
+                LifecycleSignal::TurnStarted { turn_id }
+            }
             "tool_start" => {
-                let call_id = parsed.call_id.as_deref().and_then(non_empty_trimmed);
                 decoded.set_tool_start(crate::agent_activity::ToolUse::name_only(
                     parsed.tool_name.as_deref(),
                 ));
                 LifecycleSignal::ToolUsed {
                     effect: self.spec().tool_effect(payload),
                     name: None,
-                    native_key: Some(call_id.unwrap_or_else(|| "deepseek:tool_start".to_owned())),
+                    native_key: Some(
+                        trimmed(&parsed.call_id)
+                            .unwrap_or_else(|| "deepseek:tool_start".to_owned()),
+                    ),
                     turn_id: None,
                 }
             }
@@ -907,62 +893,41 @@ impl HookCapability for DeepSeekAdapter {
                 } else {
                     self.spec().tool_effect(payload)
                 },
-                name: parsed.tool_name.as_deref().and_then(non_empty_trimmed),
+                name: trimmed(&parsed.tool_name),
                 native_key: Some(
-                    parsed
-                        .call_id
-                        .as_deref()
-                        .and_then(non_empty_trimmed)
-                        .unwrap_or_else(|| "deepseek:tool_end".to_owned()),
+                    trimmed(&parsed.call_id).unwrap_or_else(|| "deepseek:tool_end".to_owned()),
                 ),
                 turn_id: None,
             },
             "approval_request" => {
                 let detail = session::format_approval_detail(
                     parsed.tool_name.as_deref(),
-                    parsed.approval_reason().as_deref(),
+                    payload.get("reason").and_then(Value::as_str),
                 );
-                decoded.set_ask(Vec::new(), detail.clone());
-                LifecycleSignal::AwaitingInput {
-                    kind: AskKind::Permission,
-                    ask_id: None,
-                    detail,
-                    extra_questions: 0,
-                    native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
-                    granted_mode: None,
-                    permission_tool: crate::agent_activity::ToolUse::name_only(
-                        parsed.tool_name.as_deref(),
-                    ),
-                    plan_excerpt: None,
-                }
+                decoded.set_ask(Vec::new(), detail);
+                awaiting(
+                    AskKind::Permission,
+                    trimmed(&parsed.call_id),
+                    crate::agent_activity::ToolUse::name_only(parsed.tool_name.as_deref()),
+                )
             }
             "approval_resolved" => LifecycleSignal::AskResolved {
-                native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
+                native_key: trimmed(&parsed.call_id),
             },
             "user_questions_request" => {
                 let kind = ask_kind.unwrap_or(AskKind::Question);
                 let questions =
                     question::questions(payload, question::PreviewPolicy::None).unwrap_or_default();
                 let total = questions.len();
-                let detail = parsed.detail.as_deref().and_then(non_empty_trimmed);
                 decoded.set_ask_with_total(
                     questions.into_iter().take(4).collect(),
                     total,
-                    detail.clone(),
+                    trimmed(&parsed.detail),
                 );
-                LifecycleSignal::AwaitingInput {
-                    kind,
-                    ask_id: None,
-                    detail,
-                    extra_questions: 0,
-                    native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
-                    granted_mode: None,
-                    permission_tool: None,
-                    plan_excerpt: None,
-                }
+                awaiting(kind, trimmed(&parsed.request_id), None)
             }
             "user_questions_resolved" => LifecycleSignal::AskResolved {
-                native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
+                native_key: trimmed(&parsed.request_id),
             },
             "compaction_start" => LifecycleSignal::Compacting,
             "compaction_end" => LifecycleSignal::CompactionEnded {
@@ -971,12 +936,7 @@ impl HookCapability for DeepSeekAdapter {
                 echo: false,
             },
             "turn_end" => {
-                decoded.set_final_message(
-                    parsed
-                        .last_assistant_message
-                        .as_deref()
-                        .and_then(non_empty_trimmed),
-                );
+                decoded.set_final_message(trimmed(&parsed.last_assistant_message));
                 match log::parse_turn_end_reason(Some(payload)) {
                     log::TurnEndOutcome::Completed => LifecycleSignal::TurnEnded {
                         errored: false,
@@ -1018,8 +978,12 @@ impl HookCapability for DeepSeekAdapter {
             };
         }
         if event_name == "turn_start" {
-            observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
-            observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+            if is_state_snapshot {
+                observation.state_snapshot = Some(true);
+            } else {
+                observation.task = turn_prompt.as_deref().map(str::to_owned);
+            }
+            observation.prompt = turn_prompt;
         }
         if matches!(event_name, "session_start" | "turn_end" | "session_end") {
             observation.transcript_path = self

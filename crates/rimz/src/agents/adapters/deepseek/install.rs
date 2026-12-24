@@ -31,9 +31,9 @@ use crate::agents::{
 
 use super::{DSH_HOME_FIX, DshHome, classify_dsh_home};
 
-pub(super) const PLUGIN_SOURCE: &str = include_str!("plugin.mjs");
-pub(super) const PLUGIN_ID: &str = "rimz-deepseek";
-pub(super) const MIN_ENGINE_VERSION: &str = "0.2.2-rc.5";
+const PLUGIN_SOURCE: &str = include_str!("plugin.mjs");
+const PLUGIN_ID: &str = "rimz-deepseek";
+const MIN_ENGINE_VERSION: &str = "0.2.2-rc.5";
 
 pub(super) static MANAGED_INTEGRATION: DeepSeekManagedIntegration = DeepSeekManagedIntegration;
 
@@ -257,13 +257,16 @@ impl ManagedIntegration for DeepSeekManagedIntegration {
     }
 
     fn hooks_disabled(&self, env: &BTreeMap<String, String>) -> Option<HookPreflightErr> {
-        if let DshHome::Invalid { raw, reason } = classify_dsh_home(env) {
-            return Some(HookPreflightErr::HooksDisabled {
-                reason: format!("invalid DSH_HOME `{raw}`: {reason}"),
-                fix: DSH_HOME_FIX.to_owned(),
-            });
-        }
-        let paths = resolve_paths(env).ok()?;
+        let paths = match classify_dsh_home(env) {
+            DshHome::Valid(home) => paths_for_home(&home),
+            DshHome::Invalid { message, .. } => {
+                return Some(HookPreflightErr::HooksDisabled {
+                    reason: message,
+                    fix: DSH_HOME_FIX.to_owned(),
+                });
+            }
+            DshHome::UnsetNoHome => return None,
+        };
         let mut state = EffectiveState::default();
         // dsh applies profile patches first, then global $DSH_HOME/cordis.patch.yml.
         for path in [&paths.patch, &paths.global_patch] {
@@ -289,36 +292,35 @@ impl ManagedIntegration for DeepSeekManagedIntegration {
     }
 }
 
-pub(super) fn plugin_path(home: &Path) -> PathBuf {
+fn plugin_path(home: &Path) -> PathBuf {
     home.join("profiles/dsh-tui/rimz.mjs")
 }
 
-pub(super) fn patch_path(home: &Path) -> PathBuf {
+fn patch_path(home: &Path) -> PathBuf {
     home.join("profiles/dsh-tui/cordis.patch.yml")
 }
 
-fn resolve_paths(env: &BTreeMap<String, String>) -> Result<DeepSeekPaths> {
-    let home = match classify_dsh_home(env) {
-        DshHome::Valid(path) => path,
-        DshHome::Invalid { raw, reason } => {
-            return Err(AgentErr::Install {
-                agent: "deepseek",
-                reason: format!("invalid DSH_HOME `{raw}`: {reason}; {DSH_HOME_FIX}"),
-            });
-        }
-        DshHome::UnsetNoHome => {
-            return Err(AgentErr::Install {
-                agent: "deepseek",
-                reason: "$HOME is not set; cannot resolve ~/.dsh/profiles/dsh-tui/cordis.patch.yml"
-                    .into(),
-            });
-        }
-    };
-    Ok(DeepSeekPaths {
-        plugin: plugin_path(&home),
-        patch: patch_path(&home),
+fn paths_for_home(home: &Path) -> DeepSeekPaths {
+    DeepSeekPaths {
+        plugin: plugin_path(home),
+        patch: patch_path(home),
         global_patch: home.join("cordis.patch.yml"),
-    })
+    }
+}
+
+fn resolve_paths(env: &BTreeMap<String, String>) -> Result<DeepSeekPaths> {
+    match classify_dsh_home(env) {
+        DshHome::Valid(home) => Ok(paths_for_home(&home)),
+        DshHome::Invalid { message, .. } => Err(AgentErr::Install {
+            agent: "deepseek",
+            reason: format!("{message}; {DSH_HOME_FIX}"),
+        }),
+        DshHome::UnsetNoHome => Err(AgentErr::Install {
+            agent: "deepseek",
+            reason: "$HOME is not set; cannot resolve ~/.dsh/profiles/dsh-tui/cordis.patch.yml"
+                .into(),
+        }),
+    }
 }
 
 fn version_blocker(env: &BTreeMap<String, String>) -> Option<String> {

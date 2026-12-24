@@ -1,9 +1,6 @@
 //! Resilient serde payload types for RimZ's DeepSeek Cordis plugin hooks.
 
 use serde::Deserialize;
-use serde_json::Value;
-
-use crate::agents::non_empty_trimmed;
 
 /// Wire payload emitted by `$DSH_HOME/profiles/dsh-tui/rimz.mjs` to
 /// `rimz hooks feed --source deepseek`.
@@ -25,19 +22,8 @@ pub(super) struct DeepSeekHookPayload {
     pub ask_kind: Option<String>,
     pub request_id: Option<String>,
     pub detail: Option<String>,
-    pub reason: Option<Value>,
     pub auto: Option<bool>,
     pub failed: Option<bool>,
     pub stop_reason: Option<String>,
     pub last_assistant_message: Option<String>,
-}
-
-impl DeepSeekHookPayload {
-    /// Extract a string approval reason when `reason` is a plain string.
-    pub(super) fn approval_reason(&self) -> Option<String> {
-        self.reason
-            .as_ref()
-            .and_then(Value::as_str)
-            .and_then(non_empty_trimmed)
-    }
 }
