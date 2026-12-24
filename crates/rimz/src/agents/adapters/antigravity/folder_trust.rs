@@ -87,7 +87,7 @@ fn read(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, Saved), (PathB
     let path = super::install::settings_path(login_env)
         .map_err(|err| (PathBuf::new(), err.to_string()))?;
     let saved = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
-        let text = original.as_deref().unwrap_or("{}");
+        let text = settings_text(original.as_deref());
         let value = crate::agents::jsonc::from_slice(text.as_bytes())
             .map_err(|err| format!("invalid JSON: {err}"))?;
         let Value::Object(root) = value else {
@@ -152,11 +152,19 @@ fn cover(cwd: &Path, linked: Option<&LinkedWorktree>, entries: &[String]) -> Cov
     }
 }
 
+fn settings_text(original: Option<&str>) -> &str {
+    let raw = original.unwrap_or("");
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if stripped.trim().is_empty() {
+        "{}"
+    } else {
+        stripped
+    }
+}
+
 fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, String> {
-    let text = original.as_deref().unwrap_or("{}");
-    let mut root: Map<String, Value> =
-        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
-            .map_err(|err| format!("invalid JSON: {err}"))?;
+    let mut root: Map<String, Value> = serde_json::from_str(settings_text(original.as_deref()))
+        .map_err(|err| format!("invalid JSON: {err}"))?;
     root.entry(TRUSTED)
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()

@@ -12163,6 +12163,34 @@ mod folder_trust {
     }
 
     #[test]
+    fn a_blank_settings_file_reads_as_empty_and_accepts_a_grant() {
+        for (label, body) in [
+            ("empty", ""),
+            ("whitespace", "  \n\t "),
+            ("bom whitespace", "\u{feff} \n "),
+        ] {
+            let f = Fixture::new();
+            let repo = f.repo();
+            f.write_settings(body);
+            let gap = f.gap(&repo, Some(&repo));
+            assert!(
+                gap.grant.is_ok(),
+                "{label}: expected grantable preview, got {:?}",
+                gap.grant
+            );
+            crate::agents::grant_folder_trust(&gap).unwrap();
+            assert_eq!(
+                f.decide(&repo, Some(&repo)),
+                FolderTrust::Decided,
+                "{label}"
+            );
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(f.settings()).unwrap()).unwrap();
+            assert_eq!(saved, json!({"trustedWorkspaces": [repo]}), "{label}");
+        }
+    }
+
+    #[test]
     fn launch_bridges_inherited_trust_into_the_one_settings_document() {
         let f = Fixture::new();
         let (repo, wt, pr) = (f.repo(), f.path("worktrees/wt"), f.path("worktrees/pr"));
