@@ -79,8 +79,8 @@ impl AntigravityManagedIntegration {
         Ok(Paths {
             hooks: hooks_path_in(login_env)?,
             settings: settings_path(login_env)?,
-            state: match super::session::mounted_view(login_env) {
-                Some((account, _)) => account.join("rimz-statusline.json"),
+            state: match standalone_account(login_env) {
+                Some(account) => account.join("rimz-statusline.json"),
                 None => crate::disk::paths::rimz_home().join("antigravity-statusline.json"),
             },
         })
@@ -117,7 +117,7 @@ impl ManagedIntegration for AntigravityManagedIntegration {
     fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         uninstall(
             &self.paths(login_env)?,
-            super::session::mounted_view(login_env).is_some(),
+            standalone_account(login_env).is_some(),
         )
     }
 
@@ -278,8 +278,12 @@ fn hooks_path_in(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     )
 }
 
+fn standalone_account(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    super::session::env_path(login_env, super::session::HOME_ENV)
+}
+
 pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    if let Some((account, _)) = super::session::mounted_view(login_env) {
+    if let Some(account) = standalone_account(login_env) {
         return Ok(account.join("settings.json"));
     }
     agent_config_path_in(

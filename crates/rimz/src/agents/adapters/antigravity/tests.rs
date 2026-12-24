@@ -11387,6 +11387,78 @@ fn managed_integration_resolves_hooks_and_plugin_from_login_env() {
 }
 
 #[test]
+fn standalone_account_settings_ignore_home_and_uninstall_keeps_global_hooks() {
+    let home = AgyHome::new();
+    let account = home._dir.path().join("accounts/work");
+    let default_settings = home._dir.path().join("default/settings.json");
+    let account_settings = account.join("settings.json");
+    let account_state = account.join("rimz-statusline.json");
+
+    let env_with_override = BTreeMap::from([
+        (
+            session::HOME_ENV.to_owned(),
+            account.to_string_lossy().into_owned(),
+        ),
+        (
+            "RIMZ_ANTIGRAVITY_SETTINGS".to_owned(),
+            default_settings.to_string_lossy().into_owned(),
+        ),
+    ]);
+    assert_eq!(
+        install::settings_path(&env_with_override).unwrap(),
+        account_settings
+    );
+    let env_only_home = BTreeMap::from([(
+        session::HOME_ENV.to_owned(),
+        account.to_string_lossy().into_owned(),
+    )]);
+    assert_eq!(
+        install::settings_path(&env_only_home).unwrap(),
+        account_settings
+    );
+
+    home.integration()
+        .install(&BTreeMap::new(), Default::default())
+        .unwrap();
+    write_json(
+        &home.paths.hooks,
+        &json!({"rimz": legacy_global_rimz_hook()}),
+    );
+    let global_hooks_before = std::fs::read(&home.paths.hooks).unwrap();
+    let original_statusline = json!({"type": "command", "command": "my-statusline"});
+    write_json(
+        &account_settings,
+        &json!({"statusLine": rimz_statusline(json!({"stack_with_default": false}))}),
+    );
+    write_json(&account_state, &json!({"statusLine": original_statusline}));
+
+    let uninstall_env = BTreeMap::from([
+        (
+            session::HOME_ENV.to_owned(),
+            account.to_string_lossy().into_owned(),
+        ),
+        (
+            "RIMZ_ANTIGRAVITY_HOOKS".to_owned(),
+            home.paths.hooks.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let report = install::MANAGED_INTEGRATION
+        .uninstall(&uninstall_env)
+        .unwrap();
+    assert!(report.removed_events.is_empty());
+    assert_eq!(
+        std::fs::read(&home.paths.hooks).unwrap(),
+        global_hooks_before
+    );
+    assert!(home.plugin.join("plugin.json").exists());
+    assert_eq!(
+        read_json(&account_settings),
+        json!({"statusLine": original_statusline})
+    );
+    assert!(!account_state.exists());
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
