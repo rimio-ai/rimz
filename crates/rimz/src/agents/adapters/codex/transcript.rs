@@ -743,15 +743,17 @@ fn death_warning_from_frame_scan(frame: &str) -> Option<DeathWarning> {
     let search_len = prompt_idx.unwrap_or(lines.len());
     for idx in (0..search_len).rev() {
         let line = trim_frame_line(lines[idx]);
-        let banner = line.starts_with('⚠');
+        let banner = line.starts_with(['⚠', '■']);
         if line.is_empty() || is_codex_input_prompt_text(line) {
             continue;
         }
-        let class = TurnErrorClass::classify_label(Some(line));
-        if !banner && !class.is_limit() {
+        if !banner && !TurnErrorClass::classify_label(Some(line)).is_limit() {
             continue;
         }
         let anchor = trim_banner_ornaments(line);
+        if anchor.is_empty() {
+            continue;
+        }
         let mut block = vec![anchor];
         for continuation in &lines[idx + 1..search_len] {
             let continuation = trim_frame_line(continuation);
@@ -766,7 +768,11 @@ fn death_warning_from_frame_scan(frame: &str) -> Option<DeathWarning> {
             }
             block.push(continuation);
         }
-        let label = cap_turn_error_label(&block.join(" "))?;
+        let joined = block.join(" ");
+        let Some(label) = cap_turn_error_label(&joined) else {
+            continue;
+        };
+        let class = TurnErrorClass::classify_label(Some(&joined));
         return Some(DeathWarning { label, class });
     }
     None

@@ -231,7 +231,7 @@ Only an error that ends the turn may release an open ask, because Codex can reco
 
 Codex 0.142 could also end a turn on a capacity or usage limit with no error in the rollout and no `Stop`. This has not been seen again on 0.177.1. Only the TUI shows the warning ([codex-reference.md](../../externals/agent-adapter/codex-reference.md#rollout-records)). What remains is a `task_complete` without a final message, which RimZ records as a death of unknown cause. Two steps then try to name the cause:
 
-1. RimZ reads the warning from the pane (`crates/rimz/src/agents/adapters/codex/transcript.rs::death_warning_from_frame_scan`). A line counts only when it starts with `⚠` or reads as a limit. Without that rule, an agent that writes about server errors would look like a provider warning.
+1. RimZ reads the warning from the pane (`crates/rimz/src/agents/adapters/codex/transcript.rs::death_warning_from_frame_scan`). A line counts only when it starts with `⚠` or `■`, or reads as a limit. Without that rule, an agent that writes about server errors would look like a provider warning.
 2. When the pane proves nothing, a spent rate-limit window counts as the cause (`crates/rimz/src/agents/adapters/codex/transcript.rs::infer_turn_death_from_spent_window`). RimZ reads no per-model window from Codex, so this check and the auto-continue deadline read the same windows and agree (`crates/rimz/src/agents/account.rs::AgentState::limit_refill`).
 
 Both steps repeat for a while, because the pane or the usage reading can arrive after the marker.

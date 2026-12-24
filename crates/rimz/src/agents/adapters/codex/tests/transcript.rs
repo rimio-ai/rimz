@@ -1896,6 +1896,38 @@ fn refine_turn_death_from_frame_parks_keyword_proven_and_adopts_banner() {
 }
 
 #[test]
+fn refine_turn_death_from_frame_classifies_wrapped_banners_and_skips_bare_ornaments() {
+    let at = "2026-07-03T12:55:00.000Z".parse().unwrap();
+    for (frame, class, label) in [
+        (
+            "⚠ You've hit your usage\nlimit. Try again later.\n› \n",
+            TurnErrorClass::PausedRateLimit,
+            "You've hit your usage limit. Try again later.",
+        ),
+        (
+            "■ You've hit your usage\nlimit. Try again later.\n› \n",
+            TurnErrorClass::PausedRateLimit,
+            "You've hit your usage limit. Try again later.",
+        ),
+        (
+            "⚠ Selected model is at capacity.\n⚠\n› \n",
+            TurnErrorClass::PausedOverloaded,
+            "Selected model is at capacity.",
+        ),
+        (
+            "■ Selected model is at capacity.\n■\n› \n",
+            TurnErrorClass::PausedOverloaded,
+            "Selected model is at capacity.",
+        ),
+    ] {
+        let mut err = generic_turn_error(at);
+        refine_turn_death_from_frame(&mut err, frame);
+        assert_eq!(err.class, class, "{frame:?}");
+        assert_eq!(err.label.as_deref(), Some(label), "{frame:?}");
+    }
+}
+
+#[test]
 fn infer_turn_death_from_spent_window_parks_only_generic_marker() {
     let now: jiff::Timestamp = "2026-07-07T10:17:26.638Z".parse().unwrap();
     let future_reset = now
