@@ -3011,7 +3011,10 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
             (Some(model), Some(model), effort, thinking)
         );
     }
-    for id in ["Orchestrator (Neon)", "  provider/model:id  "] {
+    for (id, expected) in [
+        ("Orchestrator (Neon)", "Orchestrator (Neon)"),
+        ("  provider/model:id  ", "provider/model:id"),
+    ] {
         let context = AntigravityAdapter
             .observe_context(
                 "antigravity",
@@ -3019,7 +3022,7 @@ fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
             )
             .unwrap()
             .context;
-        assert_eq!(context.model_id.as_deref(), Some(id));
+        assert_eq!(context.model_id.as_deref(), Some(expected));
     }
     for (id, model, effort, thinking) in [
         ("Gemini 3.1 Pro (High)", PRO, Some("high"), None),
