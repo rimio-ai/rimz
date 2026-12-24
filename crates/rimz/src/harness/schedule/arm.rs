@@ -378,25 +378,25 @@ fn release_session(
         crate::workspace::record::read(&paths.workspace_record).map_err(|err| err.to_string())?;
     let store = crate::Store::open_existing(paths.clone(), runtime.clone())
         .ok_or_else(|| "retiring raised attention requires a readable room record".to_owned())?;
-    let mut params = serde_json::json!({"ask_id": ask.ask_id, "cause": "retired"});
-    if let Some(caller) = crate::harness::ancestry::CallerIdentity::from_env() {
-        let actor = crate::store::message::MessageSender::Agent {
+    let actor = crate::harness::ancestry::CallerIdentity::from_env().map(|caller| {
+        crate::store::message::MessageSender::Agent {
             kind: caller.kind,
             agent_id: caller.launch_id,
             name: caller.name,
             profile: caller.profile,
             role: caller.role,
             channel: None,
-        };
-        params["actor"] = serde_json::json!(actor.render());
-    }
-    crate::store::raised::audit(
+        }
+        .render()
+    });
+    crate::store::raised::audit_closed(
         &store,
         &record.session_name,
-        "ask.closed",
         kind,
         session,
-        params,
+        &ask.ask_id,
+        crate::store::raised::CloseCause::Retired,
+        actor.as_deref(),
     )
     .map_err(|err| err.to_string())
 }

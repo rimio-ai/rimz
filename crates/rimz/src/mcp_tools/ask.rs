@@ -26,8 +26,9 @@ pub(super) fn arm(tools: &Tools, args: &AskArgs) -> Result<Answer, Failure> {
     let actor = caller
         .as_ref()
         .map(|_| sender_for(caller.as_ref(), channel.as_deref(), false).render());
-    let ask = raised::prepare_raise(
-        room.store.paths(),
+    let id = raised::raise_ask(
+        &room.store,
+        &room.workspace.session_name,
         agent,
         true,
         Some(args.brief.clone()),
@@ -35,8 +36,6 @@ pub(super) fn arm(tools: &Tools, args: &AskArgs) -> Result<Answer, Failure> {
         jiff::Timestamp::now(),
     )
     .map_err(anyhow::Error::from)?;
-    let id = raised::raise_audited(&room.store, &room.workspace.session_name, ask)
-        .map_err(anyhow::Error::from)?;
     Ok(Answer::data(&Armed {
         id: start::ask_id(&id),
         status: "armed",

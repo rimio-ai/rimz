@@ -704,14 +704,14 @@ fn record_raised_attention(
     let Some(agent_id) = recorded.observation.agent_id.as_ref() else {
         return;
     };
-    let params = serde_json::json!({"ask_id": ask.ask_id, "cause": cause.as_str()});
-    if let Err(error) = crate::store::raised::audit(
+    if let Err(error) = crate::store::raised::audit_closed(
         store,
         &workspace.session_name,
-        "ask.closed",
         &kind,
         agent_id,
-        params,
+        &ask.ask_id,
+        cause,
+        None,
     ) {
         warn!(%error, "lifecycle: could not record the raised ask close");
     }

@@ -3842,8 +3842,9 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
         .unwrap();
 
     // Seed an open ask raised under the previous session before the resumed restart's swap.
-    let prev_ask = raised::prepare_raise(
-        store.paths(),
+    let prev_ask_id = raised::raise_ask(
+        &store,
+        &workspace.session_name,
         &source,
         false,
         Some("Previous session question?".into()),
@@ -3851,7 +3852,6 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
         jiff::Timestamp::now(),
     )
     .unwrap();
-    let prev_ask_id = raised::raise_audited(&store, &workspace.session_name, prev_ask).unwrap();
     let prev_ask_ref = format!("ask:{}", prev_ask_id.shown().strip_prefix("ask_").unwrap());
     let before_record = raised::read(store.paths());
     assert!(
@@ -4882,8 +4882,9 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
         .iter()
         .find(|agent| agent.agent_id.as_str() == "peer-session")
         .unwrap();
-    let peer_ask = raised::prepare_raise(
-        env.store().paths(),
+    let peer_ask_id = raised::raise_ask(
+        &env.store(),
+        &workspace.session_name,
         peer,
         false,
         Some("Peer question?".into()),
@@ -4891,8 +4892,6 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
         jiff::Timestamp::now(),
     )
     .unwrap();
-    let peer_ask_id =
-        raised::raise_audited(&env.store(), &workspace.session_name, peer_ask).unwrap();
     let peer_id = format!("ask:{}", peer_ask_id.shown().strip_prefix("ask_").unwrap());
     let (refused, is_error) = server.answer(13, "stop", json!({"id": peer_id}));
     assert!(is_error, "{refused}");

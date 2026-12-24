@@ -290,17 +290,14 @@ fn answer_raised(
     )?
     .is_some()
     {
-        let mut params = serde_json::json!({"ask_id": detail.open.id, "cause": "answered"});
-        if let Some(actor) = actor {
-            params["actor"] = serde_json::json!(actor);
-        }
-        rimz::store::raised::audit(
+        rimz::store::raised::audit_closed(
             &ctx.store,
             &ctx.workspace.session_name,
-            "ask.closed",
             &agent.kind,
             &agent.agent_id,
-            params,
+            &detail.open.id,
+            rimz::store::raised::CloseCause::Answered,
+            actor.as_deref(),
         )?;
     }
     writeln!(
