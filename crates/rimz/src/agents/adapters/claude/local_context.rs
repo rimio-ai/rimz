@@ -128,10 +128,16 @@ pub(super) fn find_session_transcript_under(
     config_dirs: &[PathBuf],
     session_id: &str,
 ) -> Option<PathBuf> {
-    let file_name = format!("{}.jsonl", session_id.trim());
-    if session_id.trim().is_empty() {
+    let session_id = session_id.trim();
+    if session_id.is_empty()
+        || Path::new(session_id)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            != Some(session_id)
+    {
         return None;
     }
+    let file_name = format!("{session_id}.jsonl");
     config_dirs
         .iter()
         .filter_map(|config_dir| fs::read_dir(config_dir.join("projects")).ok())
