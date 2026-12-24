@@ -115,49 +115,50 @@ pub fn read_fresh_latest(paths: &StatePaths) -> Option<SidebarSnapshot> {
     let log_len = fs::metadata(&paths.events_log)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    // The freshness-vs-log check runs below on the live extent; only the
-    // *parse* is cached ([`ParseCache`]), keeping the 100–500 KB deserialize
-    // off the CPU on a delta storm — the read itself is page-cache-hot.
-    // Each runtime domain owns its copy, so generation validation also
-    // rejects views another domain's boundary could not retract.
-    let stamp_is_current = |snapshot: &SidebarSnapshot| {
-        snapshot
-            .reflects_log
-            .is_some_and(|extent| extent.generation == generation && extent.offset == log_len)
-    };
-    let snapshot_is_current = |snapshot: &SidebarSnapshot| {
-        stamp_is_current(snapshot) && snapshot.snapshot_version == SNAPSHOT_VERSION
-    };
     // `latest.json` is only ever replaced by atomic rename, so the full stamp
     // (device and inode included) keys the parse: a same-tick, equal-length
     // republish is a distinct inode and never serves the prior parse, whose
     // stale extent would decline the fast path until the next publish.
     let stamped = StampedPath::of(&path);
-    if let Some(snapshot) = LATEST_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
-        // The snapshot's projection clock is reader-local, so a shared cached
-        // parse becomes owned at this mutation point.
-        let mut snapshot = Arc::unwrap_or_clone(snapshot);
-        // Re-stamp the projection clock at the *read* instant: the parse cache
-        // can serve a clone for minutes in a quiet room, and the enrichment
-        // rebuilds (stall, compaction, reset windows) must fold against the
-        // reader's now, not the long-gone parse.
-        snapshot.now = Timestamp::now();
-        return snapshot_is_current(&snapshot).then_some(snapshot);
+    let snapshot = match LATEST_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
+        Some(snapshot) => snapshot,
+        None => {
+            let bytes = fs::read(&path).ok()?;
+            #[cfg(feature = "testkit")]
+            crate::testkit::WORK_COUNTERS
+                .latest_bytes_parsed
+                .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let snapshot = Arc::new(serde_json::from_slice::<SidebarSnapshot>(&bytes).ok()?);
+            // The parse cache is identity-keyed, not a freshness verdict — a
+            // stale-stamped snapshot is still worth caching so the next delta skips
+            // the re-parse.
+            LATEST_PARSE_CACHE.with(|cache| {
+                cache.store_stamped(&stamped, Arc::clone(&snapshot));
+            });
+            snapshot
+        }
+    };
+    // The freshness-vs-log check runs below on the live extent; only the
+    // *parse* is cached ([`ParseCache`]), keeping the 100–500 KB deserialize
+    // off the CPU on a delta storm — the read itself is page-cache-hot.
+    // Each runtime domain owns its copy, so generation validation also
+    // rejects views another domain's boundary could not retract.
+    let is_current = snapshot
+        .reflects_log
+        .is_some_and(|extent| extent.generation == generation && extent.offset == log_len)
+        && snapshot.snapshot_version == SNAPSHOT_VERSION;
+    if !is_current {
+        return None;
     }
-    let bytes = fs::read(&path).ok()?;
-    #[cfg(feature = "testkit")]
-    crate::testkit::WORK_COUNTERS
-        .latest_bytes_parsed
-        .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-    let mut snapshot: SidebarSnapshot = serde_json::from_slice(&bytes).ok()?;
+    // The snapshot's projection clock is reader-local, so a shared cached
+    // parse becomes owned at this mutation point.
+    let mut snapshot = Arc::unwrap_or_clone(snapshot);
+    // Re-stamp the projection clock at the *read* instant: the parse cache
+    // can serve a clone for minutes in a quiet room, and the enrichment
+    // rebuilds (stall, compaction, reset windows) must fold against the
+    // reader's now, not the long-gone parse.
     snapshot.now = Timestamp::now();
-    // The parse cache is identity-keyed, not a freshness verdict — a
-    // stale-stamped snapshot is still worth caching so the next delta skips
-    // the re-parse.
-    LATEST_PARSE_CACHE.with(|cache| {
-        cache.store_stamped(&stamped, Arc::new(snapshot.clone()));
-    });
-    snapshot_is_current(&snapshot).then_some(snapshot)
+    Some(snapshot)
 }
 
 thread_local! {
