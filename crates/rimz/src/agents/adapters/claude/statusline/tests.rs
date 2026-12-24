@@ -627,6 +627,52 @@ fn parse_messages_reads_user_assistant_and_timestamps() {
 }
 
 #[test]
+fn parse_messages_drops_exact_interrupt_markers_and_keeps_matching_prompts() {
+    let lines = concat!(
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:00.000Z","message":{"content":"[Request interrupted by user]"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:01.000Z","message":{"content":[{"type":"text","text":"  [Request interrupted by user]  "}]}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:02.000Z","message":{"content":"[Request interrupted by user for tool use]"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:03.000Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:04.000Z","message":{"content":"[Request interrupted by user] why did that stop?"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:05.000Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use] retry that tool"}]}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-06-04T03:00:06.000Z","message":{"content":[{"type":"text","text":"[Request interrupted by user]"},{"type":"text","text":"keep going"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","timestamp":"2026-06-04T03:00:07.000Z","message":{"content":[{"type":"text","text":"resuming"}]}}"#,
+        "\n",
+    );
+
+    let messages = parse_messages(lines);
+    let rendered: Vec<(TranscriptRole, &str)> = messages
+        .iter()
+        .map(|message| (message.role, message.text.as_str()))
+        .collect();
+    assert_eq!(
+        rendered,
+        vec![
+            (
+                TranscriptRole::User,
+                "[Request interrupted by user] why did that stop?"
+            ),
+            (
+                TranscriptRole::User,
+                "[Request interrupted by user for tool use] retry that tool"
+            ),
+            (
+                TranscriptRole::User,
+                "[Request interrupted by user]\nkeep going"
+            ),
+            (TranscriptRole::Assistant, "resuming"),
+        ]
+    );
+}
+
+#[test]
 fn turn_error_scan_tolerates_truncated_unclocked_and_empty_tail() {
     let tail = format!("age\":{{\"truncated\":true}}}}\n{API_ERROR_ENTRY}\n");
     assert!(detect_turn_error(&tail).is_some());

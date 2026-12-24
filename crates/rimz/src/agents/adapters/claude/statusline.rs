@@ -286,16 +286,24 @@ pub(super) fn last_assistant_message(tail: &str) -> Option<String> {
     None
 }
 
+const INTERRUPT_MARKERS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+
 pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
     lines
         .lines()
         .filter_map(|line| {
             let value = conversation_entry(line, &TranscriptScope::Root)?;
             let (role, text) = match value.get("type").and_then(Value::as_str) {
-                Some("user") if value.get("isMeta").and_then(Value::as_bool) != Some(true) => (
-                    TranscriptRole::User,
-                    sanitize_user_prompt(conversation_text(&value).as_deref())?,
-                ),
+                Some("user") if value.get("isMeta").and_then(Value::as_bool) != Some(true) => {
+                    let raw = conversation_text(&value)?;
+                    if INTERRUPT_MARKERS.contains(&raw.as_str()) {
+                        return None;
+                    }
+                    (TranscriptRole::User, sanitize_user_prompt(Some(&raw))?)
+                }
                 Some("assistant")
                     if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true) =>
                 {
