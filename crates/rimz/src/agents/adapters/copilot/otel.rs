@@ -679,4 +679,39 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn otel_boundary_tie_breaking_and_model_only_spans_are_pinned() {
+        let ts = Timestamp::from_second(1_783_955_610).unwrap();
+        let call = r#"{"type":"span","name":"chat","endTime":[1783955610,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"s","gen_ai.response.model":"gpt-5-mini","gen_ai.usage.input_tokens":500,"gen_ai.usage.output_tokens":20}}"#;
+        let boundary = r#"{"type":"span","name":"invoke_agent","endTime":[1783955610,0],"attributes":{"gen_ai.operation.name":"invoke_agent","gen_ai.conversation.id":"s"},"events":[{"name":"github.copilot.session.truncation","time":[1783955610,0]}]}"#;
+        let combined = r#"{"type":"span","name":"chat","endTime":[1783955610,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"s","gen_ai.response.model":"gpt-5-mini","gen_ai.usage.input_tokens":500,"gen_ai.usage.output_tokens":20},"events":[{"name":"github.copilot.session.truncation","time":[1783955610,0]}]}"#;
+        let model_only = r#"{"type":"span","name":"chat","endTime":[1783955610,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"s","gen_ai.response.model":"gpt-5-mini"}}"#;
+
+        let call_then_boundary = latest_chat_usage(&format!("{call}\n{boundary}\n"), "s").unwrap();
+        assert_eq!(call_then_boundary.model_id.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(call_then_boundary.reading, None);
+        assert_eq!(call_then_boundary.cleared_at, Some(ts));
+
+        let boundary_then_call = latest_chat_usage(&format!("{boundary}\n{call}\n"), "s").unwrap();
+        assert_eq!(boundary_then_call.model_id.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(
+            boundary_then_call
+                .reading
+                .and_then(|reading| reading.call()),
+            CallSplit::new(Some(500), None, None, Some(20))
+        );
+        assert_eq!(boundary_then_call.cleared_at, None);
+
+        let same_line = latest_chat_usage(combined, "s").unwrap();
+        assert_eq!(same_line.model_id.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(same_line.reading, None);
+        assert_eq!(same_line.cleared_at, Some(ts));
+
+        let model_and_boundary =
+            latest_chat_usage(&format!("{model_only}\n{boundary}\n"), "s").unwrap();
+        assert_eq!(model_and_boundary.model_id.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(model_and_boundary.reading, None);
+        assert_eq!(model_and_boundary.cleared_at, Some(ts));
+    }
 }

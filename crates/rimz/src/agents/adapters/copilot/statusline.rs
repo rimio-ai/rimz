@@ -707,4 +707,29 @@ mod tests {
         assert_eq!(reading.occupancy_percent(), Some(42.5));
         assert_eq!(reading.call(), None);
     }
+
+    #[test]
+    fn model_name_edge_cases_pin_effort_splitting_and_unresolved_auto() {
+        let cases = [
+            (None, " (high)", [None, None, Some("high")]),
+            (None, "(high)", [None, Some("(high)"), None]),
+            (None, "x (HIGH)", [None, Some("x"), Some("high")]),
+            (
+                Some("auto"),
+                "Auto (high)",
+                [Some("auto"), Some("Auto (high)"), None],
+            ),
+            (Some("auto"), "Auto", [Some("auto"), Some("Auto"), None]),
+        ];
+        let resolved = cases.map(|(id, raw, _)| {
+            let model = resolve_model(&Model {
+                id: id.map(str::to_owned),
+                display_name: Some(raw.to_owned()),
+            });
+            (id, raw, [model.id, model.display_name, model.effort])
+        });
+        let expected =
+            cases.map(|(id, raw, model)| (id, raw, model.map(|part| part.map(str::to_owned))));
+        assert_eq!(resolved, expected);
+    }
 }
