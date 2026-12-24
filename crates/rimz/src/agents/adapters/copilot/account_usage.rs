@@ -1,14 +1,14 @@
 //! Bounded Copilot account-plan and monthly-quota enrichment.
 
 use jiff::Timestamp;
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::agents::context::{
     AgentRateLimits, RateLimitWindow, RateLimitWindowScope, WindowSource, clamp_pct,
 };
 use crate::agents::credits::{AccountUsageFault, oauth_http_get};
+use crate::agents::transcript_fs::deserialize_optional_f64_lossy;
 use crate::agents::{AccountUsageIdentity, AccountUsageSnapshot, HttpErrKind};
 
 const ACCOUNT_KEY_DOMAIN: &[u8] = b"rimz/copilot-account-key/v1";
@@ -91,49 +91,27 @@ struct SelectedCredential {
 }
 
 pub(super) fn probe_usage() -> crate::agents::AccountUsageProbe {
-    let (config, credentials_stamp) = match process_config() {
-        Ok(config) => config,
-        Err(err) => {
-            return crate::agents::credits::map_account_usage_probe(
-                Err(err),
-                AccountUsageIdentity::default(),
-                "copilot",
-            );
+    let mut identity = AccountUsageIdentity::default();
+    let result = match super::account::load_process_config() {
+        Err(_) => Err(CopilotUsageErr::ConfigUnavailable),
+        Ok(loaded) => {
+            let (config, credentials_stamp) = match loaded {
+                Some((config, stamp)) => (Some(config), stamp),
+                None => (None, None),
+            };
+            identity.credentials_stamp = credentials_stamp;
+            select_credential(
+                config.as_ref(),
+                &CredentialEnv::from_process(),
+                credentials_stamp,
+            )
+            .and_then(|selected| {
+                identity = selected.identity;
+                fetch_usage_with_url(&usage_url(&selected.host), &selected.token)
+            })
         }
     };
-    let selected = match select_credential(
-        config.as_ref(),
-        &CredentialEnv::from_process(),
-        credentials_stamp,
-    ) {
-        Ok(selected) => selected,
-        Err(err) => {
-            return crate::agents::credits::map_account_usage_probe(
-                Err(err),
-                AccountUsageIdentity {
-                    credentials_stamp,
-                    ..Default::default()
-                },
-                "copilot",
-            );
-        }
-    };
-    let identity = selected.identity.clone();
-    crate::agents::credits::map_account_usage_probe(
-        fetch_usage_with_url(&usage_url(&selected.host), &selected.token),
-        identity,
-        "copilot",
-    )
-}
-
-fn process_config() -> Result<(Option<super::account::CopilotConfig>, Option<u64>)> {
-    match super::account::load_process_config() {
-        super::account::CopilotConfigLoad::Missing => Ok((None, None)),
-        super::account::CopilotConfigLoad::Unavailable(_) => {
-            Err(CopilotUsageErr::ConfigUnavailable)
-        }
-        super::account::CopilotConfigLoad::Loaded { config, stamp } => Ok((Some(config), stamp)),
-    }
+    crate::agents::credits::map_account_usage_probe(result, identity, "copilot")
 }
 
 fn select_credential(
@@ -260,13 +238,13 @@ struct QuotaSnapshots {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct QuotaWire {
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     entitlement: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     remaining: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     quota_remaining: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     percent_remaining: Option<f64>,
     unlimited: Option<bool>,
     #[serde(
@@ -281,9 +259,9 @@ struct QuotaWire {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct LegacyQuotas {
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     chat: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_optional_number")]
+    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     premium_interactions: Option<f64>,
 }
 
@@ -423,23 +401,6 @@ fn parse_reset(raw: &str) -> Option<Timestamp> {
         raw.parse::<jiff::civil::Date>().ok()?;
         format!("{raw}T00:00:00Z").parse::<Timestamp>().ok()
     })
-}
-
-fn deserialize_optional_number<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<f64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| {
-        let number = match value {
-            Value::Number(number) => number.as_f64(),
-            Value::String(raw) => raw.trim().parse::<f64>().ok(),
-            _ => None,
-        }?;
-        number.is_finite().then_some(number)
-    }))
 }
 
 #[cfg(test)]
