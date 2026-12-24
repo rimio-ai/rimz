@@ -863,3 +863,16 @@ fn third_party_provider_flags_require_truthy_values_while_traffic_switches_use_p
         assert_eq!(env_lookup(switch, "").traffic_switch, None);
     }
 }
+
+#[test]
+fn consent_pending_blocker_uses_dot_when_config_path_has_no_parent() {
+    let blocker = Issue::ConsentPending {
+        config_path: PathBuf::from(".claude.json"),
+    }
+    .blocker(&settings_path(), &BTreeMap::new());
+    assert!(
+        blocker.fixes[0].summary.contains("Make . writable"),
+        "{blocker}"
+    );
+    assert_eq!(blocker.fixes[0].command.as_deref(), Some("chmod u+w ."));
+}

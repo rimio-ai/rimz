@@ -324,7 +324,10 @@ impl Issue {
             }
             Self::ConsentPending { config_path } => {
                 let path = config_path.display();
-                let dir = config_path.parent().unwrap_or(Path::new("."));
+                let dir = config_path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
                 let chmod = shlex::try_join(["chmod", "u+w", &dir.to_string_lossy()]).ok();
                 problem(format!(
                     "RimZ could not record `remoteDialogSeen` in {path}."
