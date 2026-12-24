@@ -1,5 +1,3 @@
-//! Copilot whole-file hook and reversible statusline installer.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

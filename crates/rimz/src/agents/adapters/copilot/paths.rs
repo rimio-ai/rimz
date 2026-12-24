@@ -1,5 +1,3 @@
-//! Copilot home, transcript, hook, and optional telemetry path resolution.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};

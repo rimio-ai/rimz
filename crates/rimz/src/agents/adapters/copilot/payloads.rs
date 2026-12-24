@@ -1,5 +1,3 @@
-//! Typed GitHub Copilot CLI command-hook payloads.
-
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -78,9 +76,6 @@ pub(super) struct NormalizedToolCalls<'a> {
 }
 
 impl CopilotHookPayload {
-    /// Present both Copilot hook wire shapes through one adapter-local view.
-    /// A batched ask wins selection so lifecycle and detail extraction agree
-    /// even when another call appears first.
     pub(super) fn normalized_tool_calls(&self) -> NormalizedToolCalls<'_> {
         let legacy =
             (self.tool_name.is_some() || self.tool_args.is_some()).then_some(NormalizedToolCall {
@@ -99,11 +94,6 @@ impl CopilotHookPayload {
 }
 
 impl<'a> NormalizedToolCalls<'a> {
-    /// Key one shell call across hooks that carry no call id. A 1.0.83
-    /// `permissionRequest` narrows `toolInput` to `{command}` while the same
-    /// call's `postToolUse.toolArgs` adds `description`, `initial_wait`, and
-    /// `mode`, so the key digests only the tool name and command text. A
-    /// batch stays keyless: one key cannot name every call it completes.
     pub(super) fn command_key(&self) -> Option<String> {
         let [call] = self.calls.as_slice() else {
             return None;
@@ -122,7 +112,6 @@ impl<'a> NormalizedToolCalls<'a> {
             .or_else(|| self.calls.first().copied())
     }
 
-    /// The strongest effect over every named call, observed when none is.
     pub(super) fn strongest_effect(&self, tools: &ToolClassification) -> ToolEffect {
         self.calls
             .iter()
@@ -154,9 +143,6 @@ where
 {
     let value = Option::<Value>::deserialize(deserializer)?;
     Ok(value.map(|value| match value {
-        // Copilot's hook reference types this field as `unknown`, while its
-        // policy tutorial documents the native CLI form as a JSON string.
-        // Normalize either wire shape before the adapter inspects ask details.
         Value::String(raw) => serde_json::from_str(&raw).unwrap_or(Value::String(raw)),
         value => value,
     }))

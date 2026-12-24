@@ -1,5 +1,3 @@
-//! Tolerant projection of Copilot CLI's command-statusline JSON.
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -140,7 +138,6 @@ impl StatuslinePayload {
         .then_some(context)
     }
 
-    /// Session dollars from Copilot's metered AI credits, else the price book.
     pub(super) fn cost(&self, prices: &dyn Fn() -> std::sync::Arc<PriceBook>) -> Option<AgentCost> {
         let total_cost_usd = self
             .ai_used
@@ -305,8 +302,6 @@ fn resolve_model(model: &Model) -> ResolvedModel {
                 effort,
             };
         }
-        // An unresolved selector is still useful provider data. Keep it byte
-        // for byte instead of publishing part of a malformed target.
         return ResolvedModel {
             id: model.id.clone(),
             display_name: model.display_name.clone(),

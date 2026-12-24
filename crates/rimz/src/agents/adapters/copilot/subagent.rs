@@ -1,9 +1,3 @@
-//! Parent-transcript fold for Copilot child hook sessions.
-//!
-//! A child's hook `sessionId` is the top-level `agentId` of the parent's
-//! `subagent.started` record. Copilot CLI 1.0.83 mints a fresh UUID for it;
-//! 1.0.71 set it to the task `toolCallId`, which stays the fallback key.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 

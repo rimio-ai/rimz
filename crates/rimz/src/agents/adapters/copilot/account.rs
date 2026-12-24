@@ -1,5 +1,3 @@
-//! Secret-safe Copilot login-identity probe from local application state.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 

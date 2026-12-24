@@ -162,7 +162,6 @@ fn opencode_activity_filter_and_launch_commands_build() {
     );
 }
 
-/// One OpenCode launch's final environment edit over `inherited`, serving no MCP server.
 fn finalize(
     inherited: &BTreeMap<String, String>,
     env: &mut BTreeMap<String, String>,
@@ -347,7 +346,6 @@ fn unmanaged_core_config_is_untouched_without_prompt_or_delegation() {
     assert_eq!(actual, vec![(false, Vec::<String>::new()); 3]);
 }
 
-/// The composed core config and warnings of one OpenCode launch over an inherited value.
 fn code_mode_config(
     raw: Option<&str>,
     code_mode: Option<bool>,
@@ -462,9 +460,7 @@ fn code_mode_unset_takes_out_only_the_member_an_outer_launch_wrote() {
     let on = r#"{"theme":"dark","experimental":{"other":1,"full_codemode":true}}"#;
     let actual = [
         (Some(on), true),
-        // Without RimZ's marker the value is the user's own and passes through.
         (Some(on), false),
-        // An outer launch's forced off is released as its on is.
         (Some(r#"{"experimental":{"full_codemode":false}}"#), true),
         (Some(r#"{"experimental":{"full_codemode":"yes"}}"#), true),
         (None, true),
@@ -484,8 +480,6 @@ fn code_mode_unset_takes_out_only_the_member_an_outer_launch_wrote() {
         ]
     );
 
-    // A value the launch env sets itself (trusted `[[agents]] env` or home definition `env`) is
-    // the user's too.
     let inherited = BTreeMap::from([("OPENCODE_CONFIG_CONTENT".into(), on.into())]);
     let mut env = inherited.clone();
     let warnings = finalize(&inherited, &mut env, false, None, None, true);
@@ -498,9 +492,6 @@ fn code_mode_unset_takes_out_only_the_member_an_outer_launch_wrote() {
     );
 }
 
-/// What one OpenCode launch that takes RimZ's MCP server writes over `inherited`: the composed
-/// inline config, the RimZ plugin's per-tool loads, the variables it unsets, its warnings, and
-/// each mark it reports unapplied.
 #[derive(Debug, PartialEq)]
 struct Served {
     config: Option<Value>,
@@ -511,8 +502,6 @@ struct Served {
     unapplied: Vec<String>,
 }
 
-/// One OpenCode launch serving `served` (`None`: RimZ's server is off) with the `mcps` list,
-/// its routine grant, and code mode, over `inherited` and the launch env `env`.
 fn serve(
     inherited: &BTreeMap<String, String>,
     mut env: BTreeMap<String, String>,
@@ -597,8 +586,6 @@ fn opencode_takes_rimz_server_through_its_inline_config() {
     assert!(!OpencodeAdapter.serves_mcp_from_launch_env());
 }
 
-/// The `rimz` record and the routine grant join the composed inline config beside every
-/// member the user set, their own servers, policies, and permission rules included.
 #[test]
 fn rimz_record_and_grant_join_the_inline_config_keeping_the_users_members() {
     let user = json!({
@@ -607,7 +594,6 @@ fn rimz_record_and_grant_join_the_inline_config_keeping_the_users_members() {
         "policies": [{"action": "provider.use", "resource": "x", "effect": "deny"}],
         "permissions": [{"action": "bash", "resource": "*", "effect": "ask"}],
     });
-    // One rule per served tool, so no rule matches a user server's tool (`rimz_docs_x`).
     let grant: Vec<Value> = ["lsp", "watch", "tasks", "join", "stop", "guide"]
         .map(|tool| json!({"action": format!("rimz_{tool}"), "resource": "*", "effect": "allow"}))
         .into();
@@ -634,7 +620,6 @@ fn rimz_record_and_grant_join_the_inline_config_keeping_the_users_members() {
         Some(json!({"server": rimz_record(None), "permissions": grant.clone()}))
     );
 
-    // Without the grant RimZ writes no permission rule.
     let served = serve(
         &BTreeMap::new(),
         BTreeMap::new(),
@@ -648,7 +633,6 @@ fn rimz_record_and_grant_join_the_inline_config_keeping_the_users_members() {
         Some(json!({"mcp": {"servers": {"rimz": rimz_record(None)}}}))
     );
 
-    // A malformed inherited value warns once and the launch still serves.
     let mut actual = Vec::new();
     for (raw, problem, member, shape) in [
         ("not JSON", "is not valid JSONC", "mcp", "an object"),
@@ -703,8 +687,6 @@ fn rimz_record_and_grant_join_the_inline_config_keeping_the_users_members() {
     );
 }
 
-/// A launch that serves nothing and writes no list leaves the inherited value, valid or not,
-/// untouched, and drops an inherited plugin variable.
 #[test]
 fn a_launch_that_serves_nothing_leaves_the_inline_config_untouched() {
     for raw in [None, Some("not JSON"), Some(r#"{"theme":"dark"}"#)] {
@@ -727,8 +709,6 @@ fn a_launch_that_serves_nothing_leaves_the_inline_config_untouched() {
     }
 }
 
-/// Each cell of the mark mapping: the record's `codemode`, the plugin's per-tool loads, and the
-/// marks reported unapplied, for each code mode.
 #[test]
 fn marks_map_to_the_record_and_the_plugins_tool_loads_per_code_mode() {
     let tools: Vec<&str> = crate::mcp::catalog::tools_for(LSP_WATCH)
@@ -751,7 +731,6 @@ fn marks_map_to_the_record_and_the_plugins_tool_loads_per_code_mode() {
     let lsp_deferred = &["rimz:always", "rimz-lsp:deferred", "rimz-watch"][..];
     let deferred = &["rimz:deferred", "rimz-lsp:deferred", "rimz-watch"][..];
     let unmarked = &["rimz-lsp", "rimz-watch"][..];
-    // code-mode, the mcps list, then the record's `codemode`, the loads, and the unapplied marks.
     type Cell<'a> = (
         Option<bool>,
         &'a [&'a str],
@@ -841,7 +820,6 @@ fn marks_map_to_the_record_and_the_plugins_tool_loads_per_code_mode() {
         assert_eq!(served.warnings, Vec::<String>::new());
     }
 
-    // A mark on one of the user's servers is never applied, and RimZ's marks wait for its server.
     let user = "the mcps entry `github:always` is not applied: OpenCode takes a load mode only \
                 for RimZ's server and its capabilities";
     let served = serve(
@@ -872,10 +850,6 @@ fn marks_map_to_the_record_and_the_plugins_tool_loads_per_code_mode() {
     );
 }
 
-/// A list without `*` keeps RimZ's server and the user's servers it names through OpenCode
-/// `policies`, ahead of the user's own, so a user statement there still decides (the last match
-/// wins);
-/// a list holding `*` writes none.
 #[test]
 fn an_mcps_list_without_a_star_writes_server_policies() {
     let deny = json!({"action": "integration.use", "resource": "mcp:*", "effect": "deny"});
@@ -918,8 +892,6 @@ fn an_mcps_list_without_a_star_writes_server_policies() {
     assert_eq!(policies(None, Some(&["*", "github"])), None);
 }
 
-/// A launch from an OpenCode agent's environment takes back the record, policies, and grant
-/// rule its outer launch wrote, keeps the user's own members, and writes its own.
 #[test]
 fn a_nested_launch_takes_back_the_mcp_members_its_outer_launch_wrote() {
     let user = json!({
@@ -961,8 +933,6 @@ fn a_nested_launch_takes_back_the_mcp_members_its_outer_launch_wrote() {
     assert_eq!(nested.marker, Some(json!({"server": rimz_record(None)})));
     assert!(!nested.unset.contains("RIMZ_OPENCODE_MCP_CONFIG"));
 
-    // Without the marker, or under a value the launch env sets itself, the members are the
-    // user's own and pass through.
     let unmarked = config_env(&inherited["OPENCODE_CONFIG_CONTENT"]);
     assert_eq!(
         serve(&unmarked, BTreeMap::new(), None, None, true, None).config,
@@ -974,8 +944,6 @@ fn a_nested_launch_takes_back_the_mcp_members_its_outer_launch_wrote() {
         Some(serde_json::from_str(&unmarked["OPENCODE_CONFIG_CONTENT"]).unwrap())
     );
 
-    // The outer launch's policies lead the list, so the take-back removes the first run that
-    // matches them and leaves a user statement of the same text where the user put it.
     let deny = json!({"action": "integration.use", "resource": "mcp:*", "effect": "deny"});
     let user =
         json!({"policies": [{"action": "provider.use", "resource": "x", "effect": "deny"}, deny]});
@@ -1201,8 +1169,6 @@ fn install_blocker_refuses_only_old_opencode() {
         ("opencode v2.0.27", false),
         ("unknown", false),
     ] {
-        // The version probe memoizes per path and file stamp, so a same-length
-        // rewrite of one path within an mtime tick would read the last case's output.
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("opencode");
         std::fs::write(&binary, format!("#!/bin/sh\nprintf '%s\\n' '{banner}'\n")).unwrap();
@@ -1318,8 +1284,6 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
     );
     assert_eq!(reading.occupancy_tokens(), Some(170));
 
-    // A non-Claude session has no local fallback window. The plugin stamps
-    // the usable window and published total from the same catalog entry.
     let catalog_window = hook_lifecycle(
         &OpencodeAdapter,
         "chat_message",
@@ -1339,7 +1303,6 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
         &json!({ "session_id": "ses_2", "context_window": 200_000 }),
     );
     assert_eq!(older_plugin.usage.context_capacity, None);
-    // Without a stamped window, a non-Claude model stays unknown (Claude-only fallback).
     let unknown_window = hook_lifecycle(
         &OpencodeAdapter,
         "chat_message",
@@ -1877,12 +1840,9 @@ fn plugin_source_pins_rimz_wire_contract() {
             );
         }
     }
-    // Only the server reads a feed's stdout, and only for the deadline rung of a tool end.
     assert!(TUI_SOURCE.contains("stdio: [\"pipe\", \"ignore\", \"ignore\"]"));
     assert!(PLUGIN_SOURCE.contains("stdio: [\"pipe\", reply ? \"pipe\" : \"ignore\", \"ignore\"]"));
     assert!(PLUGIN_SOURCE.contains(".additional_context"));
-    // The per-tool loads ride one variable the server plugin claims once, applied to RimZ's
-    // tools alone.
     assert!(PLUGIN_SOURCE.contains("process.env.RIMZ_LAUNCH_MCP_TOOLS"));
     assert!(PLUGIN_SOURCE.contains("delete process.env.RIMZ_LAUNCH_MCP_TOOLS"));
     assert!(PLUGIN_SOURCE.contains("tool.options?.namespace !== \"rimz\""));

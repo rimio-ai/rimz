@@ -1,5 +1,3 @@
-//! Bounded Copilot account-plan and monthly-quota enrichment.
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

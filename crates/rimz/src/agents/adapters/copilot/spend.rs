@@ -1,9 +1,3 @@
-//! Read-only Copilot CLI shutdown-history spend parser.
-//!
-//! Copilot appends cumulative per-model counters to `session.shutdown`
-//! records. The cursor retains each model's last observed categories so a
-//! resumed parse emits only the growth at that shutdown's timestamp.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -233,8 +227,9 @@ struct CopilotSpendState {
     models: BTreeMap<String, ModelCounters>,
 }
 
-/// GitHub bills one AI credit, a billion nano AI units, at one US cent.
-const USD_PER_NANO_AIU: f64 = 0.01 / 1_000_000_000.0;
+const USD_PER_AI_CREDIT: f64 = 0.01;
+const NANO_AIU_PER_AI_CREDIT: f64 = 1_000_000_000.0;
+const USD_PER_NANO_AIU: f64 = USD_PER_AI_CREDIT / NANO_AIU_PER_AI_CREDIT;
 
 pub(super) fn ai_credit_usd(nano_aiu: u64) -> Option<f64> {
     (nano_aiu > 0).then_some(nano_aiu as f64 * USD_PER_NANO_AIU)
@@ -284,9 +279,6 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
                 };
                 for (model, current) in shutdown_models(*data) {
                     let baseline = state.models.entry(model.clone()).or_default();
-                    // A cursor written before credits were tracked has token
-                    // baselines but no credit baseline, so its first credit
-                    // delta would be the whole cumulative total.
                     let credits_have_baseline =
                         baseline.nano_aiu.is_some() || *baseline == ModelCounters::default();
                     let delta = current.delta_from(baseline);

@@ -290,6 +290,26 @@ fn respond(stream: &mut impl Write, status: u16, body: &str) {
     .unwrap();
 }
 
+fn accept_blocking_stream_from_nonblocking_listener(
+    listener: &TcpListener,
+    stopped: &mpsc::Receiver<()>,
+) -> Option<std::net::TcpStream> {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return Some(stream);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if stopped.recv_timeout(Duration::from_millis(5)).is_ok() {
+                    return None;
+                }
+            }
+            Err(error) => panic!("accept: {error}"),
+        }
+    }
+}
+
 fn fetch_from_server(
     usage_status: u16,
     usage_body: String,
@@ -304,19 +324,9 @@ fn fetch_from_server(
     let (stop, stopped) = mpsc::channel();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        loop {
-            let (mut stream, _) = match listener.accept() {
-                Ok(connection) => connection,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stopped.recv_timeout(Duration::from_millis(5)).is_ok() {
-                        return requests;
-                    }
-                    continue;
-                }
-                Err(error) => panic!("accept: {error}"),
-            };
-            // BSD `accept` copies the listener's `O_NONBLOCK`; Linux does not.
-            stream.set_nonblocking(false).unwrap();
+        while let Some(mut stream) =
+            accept_blocking_stream_from_nonblocking_listener(&listener, &stopped)
+        {
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -338,6 +348,7 @@ fn fetch_from_server(
             requests.push(request);
             respond(&mut stream, status, body);
         }
+        requests
     });
     let result = fetch_usage_with_url(&url, "private-token", org);
     stop.send(()).unwrap();

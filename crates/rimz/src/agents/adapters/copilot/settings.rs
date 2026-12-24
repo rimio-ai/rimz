@@ -1,5 +1,3 @@
-//! Read-only Copilot settings precedence for launch and hook health.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

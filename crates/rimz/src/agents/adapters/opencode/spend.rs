@@ -1,15 +1,3 @@
-//! OpenCode SQLite spend parser.
-//!
-//! OpenCode stores sessions and messages in one WAL-mode SQLite database under
-//! the XDG data root. The dashboard reads it directly through a read-only
-//! connection: positive stored `cost` values are authoritative, while zero-cost
-//! token rows are priced through RimZ's [`PriceBook`]. Only OpenCode 2's
-//! session-message store is read.
-//!
-//! Rows are mutable — a streaming assistant message is updated in place when it
-//! completes — so each refresh cold-folds the whole table and replaces this
-//! database's cache set rather than resuming from a cursor. See [`parse`].
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -29,8 +17,6 @@ use crate::agents::transcript_fs::{
     deserialize_optional_f64_lossy, deserialize_optional_object_lossy,
     deserialize_optional_string_lossy, deserialize_optional_u64_lossy,
 };
-
-// ── Parser ───────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct MessageData {
@@ -92,17 +78,6 @@ struct MessageCache {
     write: Option<u64>,
 }
 
-/// Cold-fold assistant and compaction `session_message` rows each refresh and atomically replace
-/// this database's cache set.
-///
-/// OpenCode rows are mutable: an assistant message is inserted before its
-/// response streams, then updated **in place** (same rowid) with tokens and cost
-/// when the turn completes. A monotonic rowid/byte resume cursor would advance
-/// past such a row while it was still incomplete — priced as nothing — and never
-/// revisit it once finalized, silently dropping that turn's spend whenever the
-/// database later grew. Like other rewind-prone transcript stores, every
-/// refresh reparses the full table and returns `SpendUpdate::Replace`, trading the
-/// append-only O(delta) read for correctness against an in-place store.
 pub(super) fn parse(path: &Path, prices: &PriceBook) -> SpendParse {
     let Ok(mut conn) = open_readonly(path) else {
         return empty_parse();
@@ -264,10 +239,6 @@ fn parse_message_entry(
         .as_ref()
         .and_then(|cache| cache.write)
         .unwrap_or(0);
-    // `total` is a reported grand total. Fold any excess over the itemized parts
-    // into output so it is both counted and priced as output — ccusage's
-    // `apply_total_token_fallback` behavior (rimz has no separate extra-total
-    // bucket, so the gap rides output rather than an unpriced side counter).
     let known = input
         .saturating_add(output)
         .saturating_add(cache_read)

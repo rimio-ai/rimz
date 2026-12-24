@@ -1,10 +1,3 @@
-//! OpenCode SQLite conversation normalization.
-//!
-//! Reads stay scoped to one session because every OpenCode agent on a
-//! machine shares the same database. Incremental output advances only across
-//! completed assistant messages, so an in-place update that completes a live
-//! message remains visible to the next poll.
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
