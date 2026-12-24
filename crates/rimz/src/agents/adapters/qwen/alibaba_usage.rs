@@ -1,5 +1,3 @@
-//! Experimental Alibaba Coding Plan API-key quota probe.
-
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -350,8 +348,6 @@ fn push_window(
         duration_mins: Some(duration_mins),
         observed_at: Some(observed_at),
         source: WindowSource::Authoritative,
-        // The bill month runs on the billing cycle; the 5h and week windows
-        // keep sliding-window detection.
         fixed_period: duration_mins == 43_200,
         ..Default::default()
     });
@@ -361,8 +357,6 @@ fn value_for<'a>(object: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Va
     keys.iter().find_map(|key| object.get(*key))
 }
 
-/// A request count. A fractional JSON number truncates, as CodexBar's reader
-/// does, rather than dropping the window; a negative one reads as zero.
 fn quota_amount(value: &Value) -> Option<u64> {
     value
         .as_u64()

@@ -1,5 +1,3 @@
-//! Tolerant projection of Qwen Code's command-statusline JSON.
-
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -130,7 +128,6 @@ fn model_display_name(value: Option<String>) -> Option<String> {
 
 impl StatuslinePayload {
     pub(super) fn cost(&self, prices: &dyn Fn() -> std::sync::Arc<PriceBook>) -> Option<AgentCost> {
-        // This provider statusline is the sanctioned live-card cost overlay.
         let prices = std::cell::LazyCell::new(prices);
         let mut total_cost_usd = 0.0;
         for (model, metrics) in &self.metrics.models {

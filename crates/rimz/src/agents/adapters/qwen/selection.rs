@@ -1,5 +1,3 @@
-//! Effective Qwen model-provider and credential selection.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -211,9 +209,6 @@ pub(super) fn resolve(login_env: &BTreeMap<String, String>) -> SelectionState {
     resolve_at(&settings_path, &dotenv_path, None, login_env)
 }
 
-/// Prove the exact Alibaba account selected by one fresh managed launch.
-/// Ambiguous Qwen configuration layers and mutable provider overrides remain
-/// unresolved rather than borrowing the passive dashboard selection.
 pub(super) fn resolve_managed_launch(
     cwd: &Path,
     env: &BTreeMap<String, String>,
