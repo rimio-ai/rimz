@@ -491,6 +491,89 @@ await test("session revert clears cached gauge on focused and unfocused tabs", a
   assert.equal(last().input_tokens, undefined, "session.revert.staged must clear unfocused tab gauge");
   assert.equal(last().total_tokens, undefined);
 });
+await test("enrich respects staged revert boundary on revisit, compaction, pagination, and missing boundary", async () => {
+  const priorUsage = { input: 40, output: 10, reasoning: 0, cache: { read: 5, write: 5 } };
+
+  const revisit = fixture();
+  await revisit.start();
+  await revisit.emit("session.step.started", { sessionID: "A", assistantMessageID: "a1", model, agent: "build" });
+  await revisit.emit("session.step.ended", { sessionID: "A", assistantMessageID: "a1", tokens: usage });
+  revisit.select("B"); await tick();
+  const stagedRows = [{ type: "user", id: "u1" }, assistant(usage, "a1")];
+  revisit.infos.get("A").revert = { messageID: "u1" };
+  revisit.messages.set("A", stagedRows);
+  revisit.ctx.client.message.list = async () => ({ data: [...stagedRows].reverse(), cursor: {} });
+  await revisit.emit("session.revert.staged", { sessionID: "A" });
+  revisit.select("A"); await tick();
+  assert.equal(last().hook_event_name, "client_idle");
+  assert.equal(last().session_id, "A");
+  assert.equal(last().input_tokens, undefined, "revisiting a session reverted to its first message must keep gauge cleared");
+  assert.equal(last().total_tokens, undefined);
+  assert.equal(last().model, "m");
+
+  const preRevert = fixture();
+  preRevert.infos.get("A").revert = { messageID: "u2" };
+  preRevert.messages.set("A", [
+    { type: "user", id: "u1" },
+    assistant(priorUsage, "a1"),
+    { type: "user", id: "u2" },
+    { type: "compaction", id: "cmp-reverted", status: "completed" },
+    assistant(usage, "a2"),
+  ]);
+  await preRevert.start();
+  assert.equal(last().input_tokens, 40, "staged revert to turn 2 must restore pre-revert assistant tokens and skip reverted compaction");
+  assert.equal(last().total_tokens, 60);
+
+  const preCompaction = fixture();
+  let historyCalls = 0;
+  preCompaction.ctx.client.message.list = async () => { historyCalls++; return { data: [assistant(usage, "old")], cursor: {} }; };
+  preCompaction.infos.get("A").revert = { messageID: "u2" };
+  preCompaction.messages.set("A", [
+    assistant(priorUsage, "a1"),
+    { type: "compaction", id: "cmp-kept", status: "completed" },
+    { type: "user", id: "u2" },
+    assistant(usage, "a2"),
+  ]);
+  await preCompaction.start();
+  assert.equal(last().input_tokens, undefined, "completed compaction before revert boundary must clear gauge");
+  assert.equal(last().total_tokens, undefined);
+  assert.equal(historyCalls, 0);
+
+  const paged = fixture();
+  const queries = [];
+  paged.infos.get("A").revert = { messageID: "u2" };
+  paged.messages.set("A", [assistant(usage, "a3")]);
+  paged.ctx.client.message.list = async (query) => {
+    queries.push(query);
+    if (!query.cursor) {
+      return { data: [assistant(usage, "a3"), assistant(usage, "a2")], cursor: { next: "p2" } };
+    }
+    return { data: [{ type: "user", id: "u2" }, assistant(priorUsage, "a1")], cursor: {} };
+  };
+  await paged.start();
+  assert.equal(last().input_tokens, 40, "server pagination must skip reverted page 1 and restore pre-boundary assistant on page 2");
+  assert.equal(last().total_tokens, 60);
+  assert.equal(queries.length, 2);
+
+  const missing = fixture();
+  missing.infos.get("A").revert = { messageID: "missing-id" };
+  missing.messages.set("A", [assistant(usage, "a1")]);
+  missing.ctx.client.message.list = async () => ({ data: [assistant(usage, "a1")], cursor: {} });
+  await missing.start();
+  assert.equal(last().input_tokens, undefined, "staged revert with missing boundary must clear gauge");
+  assert.equal(last().total_tokens, undefined);
+
+  const staleCached = fixture();
+  await staleCached.start();
+  await staleCached.emit("session.step.started", { sessionID: "A", assistantMessageID: "a1", model, agent: "build" });
+  await staleCached.emit("session.step.ended", { sessionID: "A", assistantMessageID: "a1", tokens: usage });
+  staleCached.select("B"); await tick();
+  staleCached.infos.get("A").revert = { messageID: "u1" };
+  staleCached.messages.set("A", [{ type: "user", id: "u1" }, assistant(usage, "a1")]);
+  staleCached.select("A"); await tick();
+  assert.equal(last().input_tokens, undefined, "enrich must clear a stale cached gauge when no step precedes a staged revert");
+  assert.equal(last().total_tokens, undefined);
+});
 await test("retry schedule, step, and clear on focused session", async () => {
   const f = fixture();
   await f.start();
