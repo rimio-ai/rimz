@@ -1,5 +1,3 @@
-//! Live message queue store backed by one JSONL file per workspace.
-
 use std::borrow::Borrow;
 use std::fs;
 use std::io;
@@ -21,7 +19,6 @@ thread_local! {
         crate::disk::parse_cache::KeyedParseCache::default();
 }
 
-/// Nontransactional projection reads only; queue writers keep using `read_queue`.
 pub(crate) fn cached_messages(
     paths: &crate::StatePaths,
     include_history: bool,
@@ -171,8 +168,6 @@ pub(super) fn read_record(
     )
 }
 
-/// The row for `message_id`, decoded as `T`: the live queue first, then every history bucket,
-/// newest first.
 fn find_row<T: serde::de::DeserializeOwned>(
     messages_dir: &Path,
     history_dir: &Path,
@@ -479,7 +474,6 @@ mod tests {
             append_history_many(&messages_dir, std::slice::from_ref(&message)).unwrap();
         }
 
-        // An unreadable older bucket proves the reader stops at its bound.
         fs::write(messages_dir.join("1970-01-01.jsonl"), b"invalid json\n").unwrap();
         let history = list_history(&messages_dir).unwrap();
         assert_eq!(history.len(), HISTORY_READ_LIMIT);
@@ -529,8 +523,6 @@ mod tests {
         assert!(serde_json::from_value::<MessageRecord>(value).is_err());
     }
 
-    /// Status has no catch-all, unlike a harness notice: a binary that
-    /// predates a status fails the whole history read on one such record.
     #[test]
     fn unknown_status_in_history_fails_the_read() {
         let dir = tempdir().unwrap();

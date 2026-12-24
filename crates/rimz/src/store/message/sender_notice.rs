@@ -1,5 +1,3 @@
-//! Sender resolution and prose for undelivered and long-queued messages.
-
 use std::time::Duration;
 
 use super::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
@@ -33,7 +31,6 @@ pub(crate) fn resolve_sender<'a>(
     let Some(second) = cards.next() else {
         return Some(first);
     };
-    // Team roles repeat a name across lanes, so only the recorded channel tells these apart.
     let channel = channel.as_ref()?;
     [first, second]
         .into_iter()
@@ -85,8 +82,6 @@ pub(crate) fn for_still_queued(
     ))
 }
 
-/// `close_reason` is the reason the closing transition gave; an `Archived` or `Expired` record
-/// already carries it as `last_error`.
 fn undelivered(record: &MessageRecord, close_reason: Option<&str>) -> String {
     let receiver = receiver_label(record);
     let status = if record.status == super::MessageStatus::TimedOut {

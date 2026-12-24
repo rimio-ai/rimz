@@ -169,6 +169,39 @@ fn a_continue_reads_the_park_of_its_holder_across_a_molt() {
     assert!(ended_park(&store, &resume, None).is_some());
 }
 
+#[test]
+fn an_unparseable_park_record_holds_provider_park_premise() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+    let store = Store::open(
+        crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        crate::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+    )
+    .unwrap();
+    let parked_since = Timestamp::now();
+    let holder = AgentState::stub("codex", "sess-new", AgentStatus::Idle);
+    crate::harness::auto_continue::arm_test_park(
+        store.runtime_paths(),
+        &holder.kind,
+        &holder.agent_id,
+        parked_since,
+    );
+    let path = store.runtime_paths().lane_path(format!(
+        "auto-continue.{}.json",
+        crate::store::sidecar::digest(holder.kind.as_str(), holder.agent_id.as_str())
+    ));
+    assert!(path.exists());
+    std::fs::write(&path, b"{not json").unwrap();
+    let mut resume = MessageRecord::new(
+        workspace_id,
+        &holder,
+        "continue".to_owned(),
+        DeliveryGate::Done,
+    );
+    resume.premises.push(Premise::ProviderPark { parked_since });
+    assert_eq!(ended_park(&store, &resume, Some(&holder)), None);
+}
+
 /// The head check judges a premised record on its agent's holder, never on the session a
 /// swap replaced.
 #[test]

@@ -94,7 +94,6 @@ fn expired_replay_and_resume_holds_arm_their_moved_retry_deadlines() {
         held.retry_after = retry_after;
         queue_wake_deadline(&[head.clone(), held], now)
     });
-    // An edit or a released claim clears `retry_after`; the past `until` keeps the wake due.
     assert_eq!(
         observed,
         [Some(retry), Some(retry), Some(until), Some(until)]
@@ -230,7 +229,6 @@ fn untagged_message_keeps_legacy_bytes_and_the_constant_enter_key() {
         serde_json::from_str(&legacy.replace("\"enter\":true", "\"enter\":false")).unwrap();
     assert_eq!(serde_json::to_string(&unsubmitted).unwrap(), legacy);
 
-    // A binary that still requires the key decodes a fresh record.
     #[derive(serde::Deserialize)]
     struct BeforeEnterRetired {
         text: String,
@@ -487,8 +485,6 @@ fn identical_in_flight_records_are_each_matched_once() {
     };
     let first = system("/compact");
     let second = system("/compact");
-    // Both headerless sections an aligned batch can leave behind — the
-    // composer text before it and after it — carry the same text here.
     let mut aligned = delivery_message(1, &agent("sess", None), DeliveryGate::Done, None)
         .with_sender(agent_sender("wire", None));
     aligned.text = "queued".to_owned();
@@ -1114,7 +1110,6 @@ fn prompts_and_operator_commands_never_expire() {
         assert_eq!(record.expires_at(), None);
         assert!(!record.expired(now));
     }
-    // A hand-off compaction's expiry is its cold cache, judged at typing.
     let mut hand_off = delivery_message(1, &agent("sess", None), DeliveryGate::Done, None)
         .with_body(MessageBody::Command)
         .with_automated(true)
@@ -1275,7 +1270,6 @@ fn message_record_round_trips_current_schema_and_reads_legacy_defaults() {
         "{json}"
     );
 
-    // An older binary's reply wait left these keys on disk; they decode and are dropped.
     let mut waited = serde_json::to_value(&record).unwrap();
     let fields = waited.as_object_mut().unwrap();
     fields.insert("reply_wait".to_owned(), serde_json::Value::Bool(true));
@@ -2064,7 +2058,6 @@ fn older_ready_blocker_names_claimed_and_sent_prompt_fifo_holds() {
         );
         blocker.not_before = Some(now + Duration::from_secs(60));
         let expected = match status {
-            // A written prompt already reached the pane: its own readiness no longer applies.
             MessageStatus::Sent => &blocker,
             _ => &queued,
         };
@@ -2190,8 +2183,6 @@ fn compaction_command_and_continue_order_across_all_rank_pairs() {
         }
     }
 
-    // With two older prompts and a newer compaction command, the blocker named for the second
-    // prompt is the compaction command (the record typed next), not the smaller-id prompt.
     let prompt_a = make("ordinary", 1, now);
     let prompt_b = make("ordinary", 2, now);
     let command = make("command", 3, now);
@@ -2209,7 +2200,6 @@ fn in_flight_records_hold_by_id_and_by_rank() {
     let receiver = agent("receiver", Some("coder"));
 
     for status in [MessageStatus::Claimed, MessageStatus::Sent] {
-        // Older in-flight prompt holds a newer compaction command.
         let mut older_prompt = delivery_message(1, &receiver, DeliveryGate::Done, None);
         older_prompt.status = status;
         older_prompt.last_attempt_at = Some(now);
@@ -2226,7 +2216,6 @@ fn in_flight_records_hold_by_id_and_by_rank() {
             "older {status:?} prompt must hold newer compaction command"
         );
 
-        // Younger in-flight prompt holds an older compaction continue.
         let mut continuation = delivery_message(1, &receiver, DeliveryGate::Done, None);
         continuation.soft_compact = Some(SoftCompactStep::Continue);
         let mut younger_prompt = delivery_message(2, &receiver, DeliveryGate::Done, None);
@@ -2243,7 +2232,6 @@ fn in_flight_records_hold_by_id_and_by_rank() {
             "younger {status:?} prompt must hold older continue"
         );
 
-        // Older in-flight continue holds a newer ordinary prompt.
         let mut in_flight_continue = delivery_message(1, &receiver, DeliveryGate::Done, None);
         in_flight_continue.soft_compact = Some(SoftCompactStep::Continue);
         in_flight_continue.status = status;
@@ -2272,7 +2260,6 @@ fn compaction_continue_never_batches_or_blocks_fresh_sends_while_queued() {
     continuation.soft_compact = Some(SoftCompactStep::Continue);
     assert!(!continuation.batchable());
 
-    // Prompts on both sides of a queued continue's id share one batch.
     let before = delivery_message(1, &receiver, DeliveryGate::Done, None);
     let after = delivery_message(3, &receiver, DeliveryGate::Done, None);
     let live = [before.clone(), continuation.clone(), after.clone()];
@@ -2282,7 +2269,6 @@ fn compaction_continue_never_batches_or_blocks_fresh_sends_while_queued() {
         "follower walk must step over a queued continue"
     );
 
-    // Prompts queued after a continue deliver together ahead of it.
     let mut earlier_continue = continuation.clone();
     earlier_continue.message_id = message_id(1);
     let first_after = delivery_message(2, &receiver, DeliveryGate::Done, None);
@@ -2297,7 +2283,6 @@ fn compaction_continue_never_batches_or_blocks_fresh_sends_while_queued() {
         Some(vec![1, 2])
     );
 
-    // A claimed continue is not stepped over.
     let mut claimed_continue = continuation.clone();
     claimed_continue.status = MessageStatus::Claimed;
     claimed_continue.last_attempt_at = Some(now);
@@ -2308,8 +2293,6 @@ fn compaction_continue_never_batches_or_blocks_fresh_sends_while_queued() {
         "a claimed continue must stop the follower walk"
     );
 
-    // A fresh send is not parked behind a queued continue, but still parks behind one claimed or
-    // sent, or behind a higher-ranked queued record beside it.
     assert_eq!(
         fresh_boundary_blocker([&continuation].into_iter(), card, now),
         None
@@ -2663,8 +2646,6 @@ pub(crate) fn when_condition(
     }
 }
 
-/// The removed user header, spelled in pieces so the tree holds neither
-/// token: a prompt an older binary pasted still reaches a new hook.
 const OLD_USER_HEADER: &str = concat!("Type: USER", "_MESSAGE\nFrom: @", "user\nContent:\n");
 
 #[test]
@@ -2826,8 +2807,6 @@ fn align_submitted_prompt_separates_stray_composer_text() {
         "second".to_owned(),
         crate::store::message::DeliveryGate::Done,
     );
-    // The first occurrence of "first" is not followed by the batch, so the
-    // aligner tries the next one, as the headered anchor loop does.
     let prompt = "noted first then first\n\nsecond after";
 
     let (leading, segments, trailing) =
@@ -2861,7 +2840,6 @@ fn labeled_agent_batch_aligns_and_strips_labels() {
         DeliveryGate::Done,
     );
     let labeled = "Type: AGENT_MESSAGE\nFrom: @calm-fox#docs (planner)\nContent:\nfirst";
-    // The user's record is queued second and pasted first.
     let prompt = format!("second\n\n{labeled}");
     let (leading, segments, trailing) =
         align_submitted_prompt(&prompt, &[&first, &second]).expect("labeled batch aligns");
@@ -3027,8 +3005,6 @@ fn align_submitted_prompt_requires_exact_system_text() {
     }
 }
 
-/// Every header `@rimz` sends, with an exhaustive match so a new variant fails
-/// to compile until it is listed here, round-tripped, and documented.
 fn every_named_harness_notice() -> Vec<HarnessNotice> {
     let all = vec![
         HarnessNotice::CacheKeepalive,
@@ -3064,7 +3040,6 @@ fn every_named_harness_notice() -> Vec<HarnessNotice> {
             | HarnessNotice::MessageUndelivered
             | HarnessNotice::MessageQueued
             | HarnessNotice::WorkflowReport => {}
-            // `Other` preserves unknown future notices; it names no header of its own.
             HarnessNotice::Other(_) => unreachable!("only named notices are listed"),
         }
     }
@@ -3275,7 +3250,6 @@ fn unknown_premise_round_trips_and_holds() {
     assert_eq!(unknown_only.broken_row_premise(None, now), None);
 }
 
-/// An older binary, whose `Premise` lacks the hand-off variant, keeps it verbatim and holds it.
 #[test]
 fn hand_off_premise_reads_as_unknown_to_an_older_binary() {
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -3355,8 +3329,6 @@ fn hand_off_premise_withdraws_below_the_limit_or_on_a_cold_cache() {
         ),
         None
     );
-    // An open turn holds whatever it reads; a row that asks keeps its turn open, and a row
-    // parked on background work or on a provider limit is at rest and judged.
     let mut open = row(Some(50), None, Some(at));
     open.status = AgentStatus::Running;
     assert_eq!(judge(&open, Some(lifetime), at + lifetime * 100), None);
