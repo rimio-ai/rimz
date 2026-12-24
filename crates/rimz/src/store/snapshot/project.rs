@@ -705,7 +705,6 @@ impl ReducerState {
         // illegal jump can't slip through unvalidated. Replay is silent here;
         // the ingestion path logs anomalies once per fresh event.
         let observation = &payload.observation;
-        let signal = observation.signal.clone();
         // Identity is required: a session-less event is quarantined (folded
         // to nothing), mirroring the malformed-subagent-identity rule —
         // never silently merged into a shared per-kind bucket where two
@@ -770,18 +769,9 @@ impl ReducerState {
             self.adopt_provisional(&kind, &key, observation, stamp)
         };
         let event_name = payload.event_name.as_deref();
-        let event_parent_agent_id =
-            non_empty_string(observation.parent_agent_id.as_deref()).map(AgentSessionId::from);
-        let event_task = non_empty_string(observation.task.as_deref());
         let prior_owned = self.map.get(&key).cloned().or(provisional_prior);
         let prior = prior_owned.as_deref();
-        if let Some(reason) = quarantine_reason(
-            &signal,
-            prior,
-            observation.compacted_from.is_some(),
-            event_parent_agent_id.as_ref(),
-            event_task.as_deref(),
-        ) {
+        if let Some(reason) = quarantine_reason(observation, prior) {
             debug!(
                 target: "rimz::agent::lifecycle",
                 event_id = %event.event_id,
@@ -793,30 +783,18 @@ impl ReducerState {
             );
             return;
         }
-        let establishes_identity = signal.establishes_identity();
-        if prior.is_none() && !establishes_identity {
+        if prior.is_none() && !observation.signal.establishes_identity() {
             debug!(
                 target: "rimz::agent::binding",
                 kind = %kind,
                 agent_id = %agent_id,
-                signal = ?signal,
+                signal = ?observation.signal,
                 event_name = event_name.unwrap_or(""),
                 "non-start lifecycle event created an unseen session in the reducer",
             );
         }
         let adopting_root = adopts_root(event_name, prior.map(|prior| &prior.parent_agent_id));
-        let mut state = assemble_agent_state(AgentStateInput {
-            kind: &kind,
-            agent_id: &agent_id,
-            event,
-            event_name,
-            observation,
-            signal,
-            prior,
-            event_parent_agent_id,
-            event_task,
-            establishes_identity,
-        });
+        let mut state = assemble_agent_state(&kind, &agent_id, event.timestamp, payload, prior);
         if !self.saw_session_rebirth
             && state.launch_id.is_none()
             && let Some(instance) = launch_instance_key(&state)
@@ -1083,27 +1061,25 @@ impl ReducerState {
 }
 
 fn quarantine_reason(
-    signal: &lifecycle::LifecycleSignal,
+    observation: &AgentLifecycleObservation,
     prior: Option<&AgentState>,
-    has_compaction_predecessor: bool,
-    event_parent_agent_id: Option<&AgentSessionId>,
-    event_task: Option<&str>,
 ) -> Option<&'static str> {
     if prior.is_some() {
         return None;
     }
-    match signal {
+    match &observation.signal {
         lifecycle::LifecycleSignal::Lost => {
             Some("lost marker for unknown session ignored by agent-state reducer")
         }
         lifecycle::LifecycleSignal::Compacting
         | lifecycle::LifecycleSignal::CompactionEnded { .. }
-            if !has_compaction_predecessor =>
+            if observation.compacted_from.is_none() =>
         {
             Some("compaction signal for unknown session ignored by agent-state reducer")
         }
         lifecycle::LifecycleSignal::SubagentStopped { .. }
-            if event_parent_agent_id.is_some() && event_task.is_none() =>
+            if non_empty_string(observation.parent_agent_id.as_deref()).is_some()
+                && non_empty_string(observation.task.as_deref()).is_none() =>
         {
             Some("typeless SubagentStop for unknown child — ignored")
         }
@@ -1267,19 +1243,6 @@ fn stamp_message(
     if payload.status == MessageStatus::Sent {
         agent.compacted_awaiting_prompt = Some(timestamp);
     }
-}
-
-struct AgentStateInput<'a> {
-    kind: &'a AgentKind,
-    agent_id: &'a AgentSessionId,
-    event: &'a EventEnvelope,
-    event_name: Option<&'a str>,
-    observation: &'a AgentLifecycleObservation,
-    signal: lifecycle::LifecycleSignal,
-    prior: Option<&'a AgentState>,
-    event_parent_agent_id: Option<AgentSessionId>,
-    event_task: Option<String>,
-    establishes_identity: bool,
 }
 
 /// The carried baseline: every carry-forward and identity field cloned from
@@ -1534,10 +1497,19 @@ fn strip_root_launch_identity(state: &mut AgentState) {
     state.task = None;
 }
 
-fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
-    let mode = crate::store::message::transition_mode(input.observation);
+fn assemble_agent_state(
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    timestamp: Timestamp,
+    payload: &AgentLifecyclePayload,
+    prior: Option<&AgentState>,
+) -> AgentState {
+    let event_name = payload.event_name.as_deref();
+    let observation = &payload.observation;
+    let signal = &observation.signal;
+    let mode = crate::store::message::transition_mode(observation);
     let snapshot = mode == TransitionMode::Snapshot;
-    let transition = AgentState::transition(input.prior, &input.signal, mode);
+    let transition = AgentState::transition(prior, signal, mode);
     // A late turn report for a turn a later start superseded is not activity of
     // the live turn: preserve the prior row whole (including `last_activity` so
     // an open keyless ask stays waiting) and update only the turn ids so
@@ -1546,94 +1518,65 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     if !snapshot
         && transition.ping.is_none()
         && transition.is_superseded_turn_report()
-        && let Some(prior) = input.prior
+        && let Some(prior) = prior
     {
         let mut state = prior.clone();
         (
             state.started_turn_id,
             state.superseded_turn_id,
             state.closed_turn_id,
-        ) = lifecycle::turn_ids_after(prior.turn_ids(), &input.signal, false);
+        ) = lifecycle::turn_ids_after(prior.turn_ids(), signal, false);
         return state;
     }
-    let mut state = carried_base(
-        input.kind,
-        input.agent_id,
-        input.prior,
-        input.event.timestamp,
-    );
-    let adopting_root = adopts_root(
-        input.event_name,
-        input.prior.map(|prior| &prior.parent_agent_id),
-    );
+    let mut state = carried_base(kind, agent_id, prior, timestamp);
+    let adopting_root = adopts_root(event_name, prior.map(|prior| &prior.parent_agent_id));
     if adopting_root {
         strip_root_launch_identity(&mut state);
     }
-    fold_launch_params(&mut state, &input.observation.launch, true);
-    state.resumed_at =
-        (input.event_name == Some("rimz.agent-resumed")).then_some(input.event.timestamp);
-    let ended_at =
-        matches!(&input.signal, lifecycle::LifecycleSignal::Ended).then_some(input.event.timestamp);
+    fold_launch_params(&mut state, &observation.launch, true);
+    state.resumed_at = (event_name == Some("rimz.agent-resumed")).then_some(timestamp);
+    let ended_at = matches!(signal, lifecycle::LifecycleSignal::Ended).then_some(timestamp);
     let ends_session_shells = !snapshot
         && matches!(
-            &input.signal,
+            signal,
             lifecycle::LifecycleSignal::Ended
                 | lifecycle::LifecycleSignal::Registered
                 | lifecycle::LifecycleSignal::SubagentStopped { .. }
         );
     let linked_continuation = !snapshot
-        && input.prior.is_none()
-        && input.observation.compacted_from.is_some()
+        && prior.is_none()
+        && observation.compacted_from.is_some()
         && matches!(
-            input.signal,
+            signal,
             lifecycle::LifecycleSignal::CompactionEnded { failed: false, .. }
         );
-    let is_compacting_signal = matches!(input.signal, lifecycle::LifecycleSignal::Compacting);
-    let is_turn_started_signal =
-        matches!(input.signal, lifecycle::LifecycleSignal::TurnStarted { .. });
-    let retires_usage = fold_lifecycle(
-        &mut state,
-        input.prior,
-        input.event.timestamp,
-        input.signal,
-        input.observation.subagent_outcome,
-        input.observation.prompt.as_deref(),
-        input.observation.ask_queue.as_ref(),
-        mode,
-        transition,
-    );
+    let is_compacting_signal = matches!(signal, lifecycle::LifecycleSignal::Compacting);
+    let is_turn_started_signal = matches!(signal, lifecycle::LifecycleSignal::TurnStarted { .. });
+    let retires_usage = fold_lifecycle(&mut state, prior, timestamp, observation, mode, transition);
     if linked_continuation {
-        state.compacted_at = Some(input.event.timestamp);
+        state.compacted_at = Some(timestamp);
         state.compaction_retired = true;
     }
     if ended_at.is_some()
         && crate::store::session_death::reaped_end_rests_at_idle(
-            input.event_name,
-            input.prior.map(|prior| prior.status),
+            event_name,
+            prior.map(|prior| prior.status),
         )
     {
         state.status = AgentStatus::Idle;
     }
-    state.finished_at = finish_clock(
-        input.prior,
-        state.status,
-        state.phase,
-        input.event.timestamp,
-    );
-    state.kept_verdict = kept_verdict(input.prior, state.status);
-    let default_window = crate::agents::spec_by_kind(input.kind.as_str())
+    state.finished_at = finish_clock(prior, state.status, state.phase, timestamp);
+    state.kept_verdict = kept_verdict(prior, state.status);
+    let default_window = crate::agents::spec_by_kind(kind.as_str())
         .and_then(|definition| definition.default_context_window);
-    let mut carried_usage = input.prior.map(|prior| prior.usage.clone());
-    let mut carried_reading_at = input.prior.and_then(|prior| prior.usage_reading_at);
-    let prior_compacting = input
-        .prior
-        .is_some_and(|prior| prior.compacting_since.is_some());
-    let prior_compacted_unmeasured = input.prior.is_some_and(|prior| prior.compacted_unmeasured);
+    let mut carried_usage = prior.map(|prior| prior.usage.clone());
+    let mut carried_reading_at = prior.and_then(|prior| prior.usage_reading_at);
+    let prior_compacting = prior.is_some_and(|prior| prior.compacting_since.is_some());
+    let prior_compacted_unmeasured = prior.is_some_and(|prior| prior.compacted_unmeasured);
     if !snapshot && transition.ping.is_none() {
         if is_compacting_signal && state.compacting_since.is_some() {
             if !prior_compacting {
-                state.pending_compaction_evidence = input
-                    .observation
+                state.pending_compaction_evidence = observation
                     .compaction_evidence
                     .filter(|evidence| *evidence != RetiredReading::default());
             }
@@ -1662,17 +1605,13 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
             }
             carried.clear_reading();
         }
-        carried_reading_at = Some(
-            carried_reading_at.map_or(input.event.timestamp, |at| at.max(input.event.timestamp)),
-        );
+        carried_reading_at = Some(carried_reading_at.map_or(timestamp, |at| at.max(timestamp)));
         let sidecar_evidence = opener_evidence.or_else(|| {
-            input
-                .observation
+            observation
                 .compaction_evidence
                 .filter(|evidence| *evidence != RetiredReading::default())
         });
-        let legacy_close_evidence = input
-            .observation
+        let legacy_close_evidence = observation
             .retired_context_tokens
             .and_then(RetiredReading::from_occupancy_tokens);
         let activated = if d_evidence.is_some() || sidecar_evidence.is_some() {
@@ -1690,8 +1629,8 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         state.retired_reading = activated;
         state.retired_context_tokens = activated.first_occupancy_tokens();
     }
-    let mut observed_usage = input.observation.usage.clone();
-    if carried_reading_at.is_some_and(|at| input.event.timestamp < at) {
+    let mut observed_usage = observation.usage.clone();
+    if carried_reading_at.is_some_and(|at| timestamp < at) {
         observed_usage.clear_reading();
         observed_usage.context_window = None;
         observed_usage.context_capacity = None;
@@ -1751,7 +1690,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         observed_usage.reading().is_some() || observed_usage.is_reading_cleared();
     let usage = observed_usage.merge(carried_usage.as_ref(), default_window);
     state.usage_reading_at = if incoming_updates_reading {
-        Some(input.event.timestamp)
+        Some(timestamp)
     } else {
         carried_reading_at
     };
@@ -1759,40 +1698,32 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     // the one path that converts a provisional root after provider evidence
     // became readable later than the child's own hooks.
     let parent_agent_id = parent_after(
-        input.prior.map(|prior| &prior.parent_agent_id),
-        input.event_name,
-        input.event_parent_agent_id,
+        prior.map(|prior| &prior.parent_agent_id),
+        event_name,
+        non_empty_string(observation.parent_agent_id.as_deref()).map(AgentSessionId::from),
     );
-    let worktree = worktree_projection(
-        input.observation,
-        input.prior,
-        input.establishes_identity,
-        input.event_name,
-    );
-    let runtime_owner = runtime_projection(input.observation, input.prior, input.agent_id);
+    let worktree = worktree_projection(observation, prior, event_name);
+    let runtime_owner = runtime_projection(observation, prior, agent_id);
     let provider_subagent = parent_agent_id.is_some()
-        && (adopting_root || input.prior.is_none_or(|prior| prior.launch_depth.is_none()));
+        && (adopting_root || prior.is_none_or(|prior| prior.launch_depth.is_none()));
     let task = task_projection(
-        input.observation,
-        (!adopting_root).then_some(input.prior).flatten(),
+        observation,
+        (!adopting_root).then_some(prior).flatten(),
         provider_subagent,
-        input.event_task,
     );
     state.ended_at = ended_at;
     state.end_reason = ended_at.and_then(|_| {
-        input.observation.end_reason.or_else(|| {
-            input
-                .prior
+        observation.end_reason.or_else(|| {
+            prior
                 .filter(|prior| prior.ended_at.is_some())
                 .and_then(|prior| prior.end_reason)
         })
     });
-    state.pane = pane_projection(input.observation, input.prior);
+    state.pane = pane_projection(observation, prior);
     state.runtime_owner = runtime_owner;
-    if input.observation.on_screen == Some(true) {
-        state.on_screen_at = Some(input.event.timestamp);
-    } else if input
-        .prior
+    if observation.on_screen == Some(true) {
+        state.on_screen_at = Some(timestamp);
+    } else if prior
         .is_some_and(|prior| !crate::store::session_death::same_agent_instance(prior, &state))
     {
         state.on_screen_at = None;
@@ -1805,24 +1736,24 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     }
     state.task = task;
     // An open ping's prompt is the harness's, not the agent's latest ask.
-    if let Some(prompt) = input.observation.prompt.as_deref()
+    if let Some(prompt) = observation.prompt.as_deref()
         && !state.ping_turn
     {
         state.observe_prompt(prompt, crate::store::message::prompt_is_wake_only(prompt));
     }
-    if let Some(description) = &input.observation.description {
+    if let Some(description) = &observation.description {
         state.description = Some(description.clone());
     }
-    if let Some(transcript_path) = &input.observation.transcript_path {
+    if let Some(transcript_path) = &observation.transcript_path {
         state.transcript_path = Some(transcript_path.clone());
     }
-    if let Some(origin) = input.observation.origin {
+    if let Some(origin) = observation.origin {
         state.origin = Some(origin);
     }
-    if let Some(account_key) = &input.observation.account_key {
+    if let Some(account_key) = &observation.account_key {
         state.account_key = Some(account_key.clone());
     }
-    if let Some(compacted_from) = &input.observation.compacted_from {
+    if let Some(compacted_from) = &observation.compacted_from {
         state.compacted_from = Some(compacted_from.clone());
     }
     state.usage = usage;
@@ -1833,14 +1764,14 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         state.background_shells.clear();
         state.background_scripts.clear();
     }
-    if !snapshot && let Some(report) = &input.observation.background_shells {
+    if !snapshot && let Some(report) = &observation.background_shells {
         report.apply(&mut state.background_shells);
     }
-    if !snapshot && let Some(report) = &input.observation.background_scripts {
+    if !snapshot && let Some(report) = &observation.background_scripts {
         report.apply(&mut state.background_scripts);
     }
     if !snapshot
-        && input.observation.script_ask
+        && observation.script_ask
         && let Some(key) = state
             .open_ask
             .as_ref()
@@ -2148,18 +2079,16 @@ pub(in crate::store) fn compaction_retires_usage(
 /// Returns whether this event completes a compaction (retiring prior usage,
 /// incrementing `compaction_count`, and stamping `compacted_at`), decided by
 /// [`compaction_retires_usage`].
-#[allow(clippy::too_many_arguments)]
 fn fold_lifecycle(
     state: &mut AgentState,
     prior: Option<&AgentState>,
     timestamp: Timestamp,
-    signal: lifecycle::LifecycleSignal,
-    subagent_outcome: Option<crate::agents::SubagentOutcome>,
-    prompt: Option<&str>,
-    ask_queue: Option<&crate::agents::AskQueueEdit>,
+    observation: &AgentLifecycleObservation,
     mode: TransitionMode,
     transition: Transition,
 ) -> bool {
+    let signal = &observation.signal;
+    let prompt = observation.prompt.as_deref();
     let turn_ids = prior.map(AgentState::turn_ids).unwrap_or_default();
     let Transition {
         next,
@@ -2200,12 +2129,12 @@ fn fold_lifecycle(
         }
         return false;
     }
-    state.subagent_outcome = match &signal {
+    state.subagent_outcome = match signal {
         lifecycle::LifecycleSignal::SubagentStopped { .. } => {
             if matches!(kind, lifecycle::TransitionKind::Ignored { .. }) {
                 prior.and_then(|prior| prior.subagent_outcome)
-            } else if subagent_outcome.is_some() {
-                subagent_outcome
+            } else if observation.subagent_outcome.is_some() {
+                observation.subagent_outcome
             } else if prior.is_some_and(|prior| {
                 matches!(prior.status, AgentStatus::Success | AgentStatus::Failed)
             }) {
@@ -2221,7 +2150,7 @@ fn fold_lifecycle(
     };
     state.compacting_since = next.compacting.then_some(timestamp);
     let completed_compaction =
-        compaction_retires_usage(state.kind.as_str(), prior, &signal, mode, transition);
+        compaction_retires_usage(state.kind.as_str(), prior, signal, mode, transition);
     state.compaction_count += u32::from(completed_compaction);
     // A registration (`/clear`) drops both marks so the reminder and stall
     // interrupt re-arm; an interrupt drops only the owed continue and leaves
@@ -2234,7 +2163,7 @@ fn fold_lifecycle(
         lifecycle::LifecycleSignal::TurnInterrupted { .. } => clear_owed_continue(state),
         _ => {}
     }
-    match &signal {
+    match signal {
         // An unfailed manual close, or an unfailed close landing at rest that
         // carries a known trigger, closes an open bracket (echo included), or
         // completes a compaction, compacted a context no prompt has used since.
@@ -2266,7 +2195,7 @@ fn fold_lifecycle(
     }
     if let lifecycle::LifecycleSignal::ToolUsed {
         name: Some(name), ..
-    } = &signal
+    } = signal
     {
         let name = name.trim();
         if !name.is_empty() {
@@ -2289,9 +2218,9 @@ fn fold_lifecycle(
     // retire.
     let resets_context = prior.is_some_and(|prior| prior.turn_started_at.is_some())
         && !matches!(next.status, AgentStatus::Running | AgentStatus::Waiting)
-        && (matches!(&signal, lifecycle::LifecycleSignal::Registered)
+        && (matches!(signal, lifecycle::LifecycleSignal::Registered)
             || (completed_compaction
-                && matches!(&signal, lifecycle::LifecycleSignal::CompactionEnded { .. })));
+                && matches!(signal, lifecycle::LifecycleSignal::CompactionEnded { .. })));
     if opened_turn || resets_context {
         state.turn_started_at = Some(timestamp);
     }
@@ -2369,14 +2298,14 @@ fn fold_lifecycle(
                 .unwrap_or(timestamp),
         );
     }
-    state.waiting_since = if matches!(&signal, lifecycle::LifecycleSignal::AwaitingInput { .. }) {
+    state.waiting_since = if matches!(signal, lifecycle::LifecycleSignal::AwaitingInput { .. }) {
         Some(timestamp)
     } else if next.status == AgentStatus::Waiting {
         prior.and_then(|p| p.waiting_since)
     } else {
         None
     };
-    state.open_ask = match &signal {
+    state.open_ask = match signal {
         lifecycle::LifecycleSignal::AwaitingInput {
             kind,
             ask_id: Some(id),
@@ -2404,7 +2333,7 @@ fn fold_lifecycle(
     state.queued_asks = prior
         .map(|state| state.queued_asks.clone())
         .unwrap_or_default();
-    if let Some(edit) = ask_queue {
+    if let Some(edit) = observation.ask_queue.as_ref() {
         if edit.clear_all {
             state.queued_asks.clear();
         }
@@ -2438,7 +2367,7 @@ fn fold_lifecycle(
         state.started_turn_id,
         state.superseded_turn_id,
         state.closed_turn_id,
-    ) = lifecycle::turn_ids_after(turn_ids, &signal, opened_turn);
+    ) = lifecycle::turn_ids_after(turn_ids, signal, opened_turn);
     // Keep `compaction_retired` set across consecutive `CompactionEnded`
     // signals so unflagged legacy records (written before `echo` existed)
     // still count and retire once per compaction in either logged order.
@@ -2452,7 +2381,7 @@ fn fold_lifecycle(
         // itself: the continue owed from before it has nothing left to bring about.
         let automatic = matches!(
             signal,
-            lifecycle::LifecycleSignal::CompactionEnded { auto, .. } if auto != Some(false)
+            lifecycle::LifecycleSignal::CompactionEnded { auto, .. } if *auto != Some(false)
         );
         if automatic && matches!(next.status, AgentStatus::Running | AgentStatus::Waiting) {
             clear_owed_continue(state);
@@ -2513,12 +2442,11 @@ struct WorktreeProjection {
 fn worktree_projection(
     observation: &AgentLifecycleObservation,
     prior: Option<&AgentState>,
-    establishes_identity: bool,
     event_name: Option<&str>,
 ) -> WorktreeProjection {
     let event_path = observation.worktree_path.clone();
     let prior_path = prior.and_then(|p| p.worktree_path.clone());
-    let event_first = establishes_identity || event_name.is_none();
+    let event_first = observation.signal.establishes_identity() || event_name.is_none();
     let path = if event_first {
         event_path.or(prior_path)
     } else {
@@ -2570,12 +2498,12 @@ fn task_projection(
     observation: &AgentLifecycleObservation,
     prior: Option<&AgentState>,
     is_subagent: bool,
-    event_task: Option<String>,
 ) -> Option<String> {
+    let event_task = non_empty_string(observation.task.as_deref());
     if is_subagent {
         event_task.or_else(|| prior.and_then(|p| p.task.clone()))
     } else {
-        non_empty_string(observation.task.as_deref())
+        event_task
     }
 }
 
