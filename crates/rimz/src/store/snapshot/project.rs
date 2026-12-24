@@ -3,6 +3,7 @@
 //! state forward.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -86,6 +87,7 @@ fn stamp_takes(stamp: Option<EventStamp<'_>>, provisional: &AgentState) -> bool 
 
 type AgentKey = (AgentKind, AgentSessionId);
 pub(super) type LaunchInstanceKey = (AgentKind, crate::ids::PaneId, u32);
+type EndedPaneKey = (AgentKind, PaneId);
 
 pub(super) fn row_key(agent: &AgentState) -> AgentKey {
     (agent.kind.clone(), agent.agent_id.clone())
@@ -98,50 +100,98 @@ pub(super) fn agent_mut(agent: &mut Arc<AgentState>) -> &mut AgentState {
     Arc::make_mut(agent)
 }
 
-#[derive(Default)]
-struct LaunchIdentityIndex {
-    by_instance: HashMap<LaunchInstanceKey, BTreeSet<AgentKey>>,
-    by_agent: HashMap<AgentKey, LaunchInstanceKey>,
+struct RowIndex<K> {
+    by_bucket: HashMap<K, BTreeSet<AgentKey>>,
+    by_agent: HashMap<AgentKey, K>,
 }
 
-impl LaunchIdentityIndex {
-    fn from_map(map: &BTreeMap<AgentKey, Arc<AgentState>>) -> Self {
-        let mut index = Self::default();
-        for (key, state) in map {
-            index.replace(key, state);
+impl<K> Default for RowIndex<K> {
+    fn default() -> Self {
+        Self {
+            by_bucket: HashMap::new(),
+            by_agent: HashMap::new(),
         }
-        index
+    }
+}
+
+impl<K: Eq + Hash + Clone> RowIndex<K> {
+    fn clear(&mut self) {
+        self.by_bucket.clear();
+        self.by_agent.clear();
     }
 
-    fn replace(&mut self, key: &AgentKey, state: &AgentState) {
-        let next = (!state.is_provider_subagent())
-            .then(|| launch_instance_key(state))
-            .flatten();
+    fn replace(&mut self, key: &AgentKey, next: Option<K>) {
         if self.by_agent.get(key) == next.as_ref() {
             return;
         }
         self.remove(key);
-        let Some(instance) = next else {
+        let Some(bucket) = next else {
             return;
         };
-        self.by_instance
-            .entry(instance.clone())
+        self.by_bucket
+            .entry(bucket.clone())
             .or_default()
             .insert(key.clone());
-        self.by_agent.insert(key.clone(), instance);
+        self.by_agent.insert(key.clone(), bucket);
     }
 
     fn remove(&mut self, key: &AgentKey) {
-        let Some(instance) = self.by_agent.remove(key) else {
+        let Some(bucket) = self.by_agent.remove(key) else {
             return;
         };
-        let Some(keys) = self.by_instance.get_mut(&instance) else {
+        let Some(keys) = self.by_bucket.get_mut(&bucket) else {
             return;
         };
         keys.remove(key);
         if keys.is_empty() {
-            self.by_instance.remove(&instance);
+            self.by_bucket.remove(&bucket);
         }
+    }
+
+    fn bucket(&self, bucket: &K) -> Option<&BTreeSet<AgentKey>> {
+        self.by_bucket.get(bucket)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_bucket.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct RowIndexes {
+    launch_identity: RowIndex<LaunchInstanceKey>,
+    ended_by_pane: Option<RowIndex<EndedPaneKey>>,
+}
+
+impl RowIndexes {
+    fn from_map(map: &BTreeMap<AgentKey, Arc<AgentState>>) -> Self {
+        let mut indexes = Self::default();
+        for (key, state) in map {
+            indexes
+                .launch_identity
+                .replace(key, launch_instance_key(state));
+        }
+        indexes
+    }
+
+    fn replace(&mut self, key: &AgentKey, state: &AgentState) {
+        self.launch_identity
+            .replace(key, launch_instance_key(state));
+        if let Some(ended) = &mut self.ended_by_pane {
+            ended.replace(key, ended_pane_key(state));
+        }
+    }
+
+    fn remove(&mut self, key: &AgentKey) {
+        self.launch_identity.remove(key);
+        if let Some(ended) = &mut self.ended_by_pane {
+            ended.remove(key);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.launch_identity.clear();
+        self.ended_by_pane = None;
     }
 
     fn predecessors<'a>(
@@ -152,8 +202,8 @@ impl LaunchIdentityIndex {
         let instance = launch_instance_key(successor)?;
         let (mut stamped, mut unstamped) = (None, None);
         for candidate in self
-            .by_instance
-            .get(&instance)?
+            .launch_identity
+            .bucket(&instance)?
             .iter()
             .filter(|key| key.0 == successor.kind && key.1 != successor.agent_id)
             .filter_map(|key| {
@@ -190,9 +240,47 @@ impl LaunchIdentityIndex {
         }
         stamped.or(unstamped)
     }
+
+    fn direct_predecessor_end_reason(
+        &mut self,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
+        carried: &[Arc<AgentState>],
+        identity: &CardIdentityAllocator,
+        successor: &AgentState,
+    ) -> Option<crate::agents::SessionEndReason> {
+        let pane = successor.pane.as_ref()?;
+        let ended = self.ended_by_pane.get_or_insert_with(|| {
+            let mut index = RowIndex::default();
+            for (key, state) in map {
+                index.replace(key, ended_pane_key(state));
+            }
+            index
+        });
+        if ended.is_empty() && carried.is_empty() {
+            return None;
+        }
+        let live_candidates = (!ended.is_empty())
+            .then(|| ended.bucket(&(successor.kind.clone(), pane.pane_id.clone())))
+            .flatten()
+            .into_iter()
+            .flat_map(|keys| keys.iter())
+            .filter(|key| key.1 != successor.agent_id)
+            .filter_map(|key| map.get(key))
+            .map(Arc::as_ref);
+        let carried_candidates = carried.iter().map(Arc::as_ref).filter(|candidate| {
+            candidate.agent_id != successor.agent_id
+                && !map.contains_key(&row_key(candidate))
+                && !identity.launch_consumed(&candidate.agent_id)
+                && !identity.is_side_session(&candidate.agent_id)
+        });
+        direct_predecessor_end_reason(live_candidates.chain(carried_candidates), successor)
+    }
 }
 
 pub(super) fn launch_instance_key(state: &AgentState) -> Option<LaunchInstanceKey> {
+    if state.is_provider_subagent() {
+        return None;
+    }
     let pane_id = state.pane.as_ref()?.pane_id.clone();
     let owner = state.runtime_owner.as_ref()?;
     (owner.kind == RuntimeOwnerKind::Agent).then(|| (state.kind.clone(), pane_id, owner.pid))
@@ -335,9 +423,7 @@ pub(super) fn agent_event_key(event: &FoldEvent<'_>) -> Option<(AgentKind, Agent
     ))
 }
 
-pub(super) type EndedPaneKey = (AgentKind, PaneId);
-
-pub(super) fn ended_pane_key(state: &AgentState) -> Option<EndedPaneKey> {
+pub(super) fn ended_pane_key(state: &AgentState) -> Option<(AgentKind, PaneId)> {
     (!state.is_provider_subagent() && state.ended_at.is_some())
         .then(|| {
             state
@@ -383,103 +469,10 @@ fn direct_predecessor_end_reason<'a>(
     same_process.then_some(reason)
 }
 
-#[derive(Default)]
-struct EndedByPaneIndex {
-    built: bool,
-    by_pane: HashMap<EndedPaneKey, BTreeSet<AgentKey>>,
-    by_agent: HashMap<AgentKey, EndedPaneKey>,
-}
-
-impl EndedByPaneIndex {
-    fn reset(&mut self) {
-        self.built = false;
-        self.by_pane.clear();
-        self.by_agent.clear();
-    }
-
-    fn ensure_built(&mut self, map: &BTreeMap<AgentKey, Arc<AgentState>>) {
-        if self.built {
-            return;
-        }
-        self.built = true;
-        for (key, state) in map {
-            self.replace(key, state);
-        }
-    }
-
-    fn replace(&mut self, key: &AgentKey, state: &AgentState) {
-        if !self.built {
-            return;
-        }
-        let next = ended_pane_key(state);
-        if self.by_agent.get(key) == next.as_ref() {
-            return;
-        }
-        self.remove(key);
-        let Some(bucket) = next else {
-            return;
-        };
-        self.by_pane
-            .entry(bucket.clone())
-            .or_default()
-            .insert(key.clone());
-        self.by_agent.insert(key.clone(), bucket);
-    }
-
-    fn remove(&mut self, key: &AgentKey) {
-        if !self.built {
-            return;
-        }
-        let Some(bucket) = self.by_agent.remove(key) else {
-            return;
-        };
-        let Some(keys) = self.by_pane.get_mut(&bucket) else {
-            return;
-        };
-        keys.remove(key);
-        if keys.is_empty() {
-            self.by_pane.remove(&bucket);
-        }
-    }
-
-    fn direct_predecessor_end_reason(
-        &mut self,
-        map: &BTreeMap<AgentKey, Arc<AgentState>>,
-        carried: &[Arc<AgentState>],
-        identity: &CardIdentityAllocator,
-        successor: &AgentState,
-    ) -> Option<crate::agents::SessionEndReason> {
-        let pane = successor.pane.as_ref()?;
-        self.ensure_built(map);
-        if self.by_pane.is_empty() && carried.is_empty() {
-            return None;
-        }
-        let live_candidates = (!self.by_pane.is_empty())
-            .then(|| {
-                self.by_pane
-                    .get(&(successor.kind.clone(), pane.pane_id.clone()))
-            })
-            .flatten()
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter(|key| key.1 != successor.agent_id)
-            .filter_map(|key| map.get(key))
-            .map(Arc::as_ref);
-        let carried_candidates = carried.iter().map(Arc::as_ref).filter(|candidate| {
-            candidate.agent_id != successor.agent_id
-                && !map.contains_key(&row_key(candidate))
-                && !identity.launch_consumed(&candidate.agent_id)
-                && !identity.is_side_session(&candidate.agent_id)
-        });
-        direct_predecessor_end_reason(live_candidates.chain(carried_candidates), successor)
-    }
-}
-
 struct ReducerState {
     map: BTreeMap<AgentKey, Arc<AgentState>>,
     identity: CardIdentityAllocator,
-    launch_identity: LaunchIdentityIndex,
-    ended_by_pane: EndedByPaneIndex,
+    indexes: RowIndexes,
     saw_session_rebirth: bool,
 }
 
@@ -495,8 +488,7 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
 ) {
     let mut state = ReducerState {
         identity: CardIdentityAllocator::from_map_and_state(&seed, identity_state),
-        launch_identity: LaunchIdentityIndex::from_map(&seed),
-        ended_by_pane: EndedByPaneIndex::default(),
+        indexes: RowIndexes::from_map(&seed),
         map: seed,
         saw_session_rebirth,
     };
@@ -507,8 +499,7 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
                 state.saw_session_rebirth = true;
                 unstamp_for_rebirth(state.map.values_mut());
                 state.identity.reset_ordinals();
-                state.launch_identity = LaunchIdentityIndex::from_map(&state.map);
-                state.ended_by_pane.reset();
+                state.indexes.clear();
             }
             EventKind::AgentLaunch(payload) => {
                 let kind = AgentKind::new_unchecked(envelope.source.clone());
@@ -532,9 +523,9 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
                     );
                     continue;
                 };
-                let agent = agent_mut(agent);
-                agent.launch_warnings.clone_from(&payload.warnings);
-                state.launch_identity.replace(&key, agent);
+                agent_mut(agent)
+                    .launch_warnings
+                    .clone_from(&payload.warnings);
             }
             EventKind::AgentTune(payload) => {
                 let key = (
@@ -586,8 +577,7 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
 
 impl ReducerState {
     fn insert(&mut self, key: AgentKey, state: AgentState) {
-        self.launch_identity.replace(&key, &state);
-        self.ended_by_pane.replace(&key, &state);
+        self.indexes.replace(&key, &state);
         self.map.insert(key, Arc::new(state));
     }
 
@@ -682,8 +672,7 @@ impl ReducerState {
         ) {
             state.on_screen_at = None;
         }
-        self.launch_identity.replace(&key, state);
-        self.ended_by_pane.replace(&key, state);
+        self.indexes.replace(&key, state);
     }
 
     fn hydrate_same_instance(&mut self, instance: &LaunchInstanceKey, carryover: &FoldCarryover) {
@@ -698,8 +687,7 @@ impl ReducerState {
                 continue;
             }
             self.identity.restore_carried_row(&key, carried);
-            self.launch_identity.replace(&key, carried);
-            self.ended_by_pane.replace(&key, carried);
+            self.indexes.replace(&key, carried);
             self.map.insert(key, Arc::clone(carried));
         }
     }
@@ -738,8 +726,7 @@ impl ReducerState {
         if observation.origin == Some(SessionOrigin::SideConversation) {
             self.identity.mark_side_session(agent_id.clone());
             self.map.remove(&key);
-            self.launch_identity.remove(&key);
-            self.ended_by_pane.remove(&key);
+            self.indexes.remove(&key);
             self.identity.release_key(&key);
         }
         if self.identity.is_side_session(&agent_id) {
@@ -832,7 +819,6 @@ impl ReducerState {
         });
         if !self.saw_session_rebirth
             && state.launch_id.is_none()
-            && !state.is_provider_subagent()
             && let Some(instance) = launch_instance_key(&state)
         {
             self.hydrate_same_instance(&instance, carryover);
@@ -891,16 +877,15 @@ impl ReducerState {
                 })
                 .flatten()
                 .unwrap_or(&[]);
-            inherit_predecessor_end_reason(
+            state.predecessor_end_reason = self.indexes.direct_predecessor_end_reason(
                 &self.map,
-                &mut self.ended_by_pane,
                 carried_ended,
                 &self.identity,
-                &mut state,
+                &state,
             );
         }
         inherit_compaction_registration(&self.map, &mut state);
-        inherit_launch_identity(&self.map, &self.launch_identity, &mut state, stamp);
+        inherit_launch_identity(&self.map, &self.indexes, &mut state, stamp);
         self.insert(key, state);
     }
 
@@ -1011,15 +996,13 @@ impl ReducerState {
             if !provisional.report_to.is_launcher() {
                 existing.report_to = provisional.report_to;
             }
-            self.launch_identity.replace(key, existing);
-            self.ended_by_pane.replace(key, existing);
+            self.indexes.replace(key, existing);
         }
     }
 
     fn retire_provisional(&mut self, key: &AgentKey) -> Option<Arc<AgentState>> {
         let prior = self.map.remove(key);
-        self.launch_identity.remove(key);
-        self.ended_by_pane.remove(key);
+        self.indexes.remove(key);
         self.identity.release_key(key);
         self.identity.consume_launch_key(key);
         prior
@@ -1871,23 +1854,6 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     state
 }
 
-fn inherit_predecessor_end_reason(
-    map: &BTreeMap<AgentKey, Arc<AgentState>>,
-    ended_by_pane: &mut EndedByPaneIndex,
-    carried_ended: &[Arc<AgentState>],
-    identity: &CardIdentityAllocator,
-    successor: &mut AgentState,
-) {
-    if successor.predecessor_end_reason.is_some()
-        || successor.is_provider_subagent()
-        || successor.ended_at.is_some()
-    {
-        return;
-    }
-    successor.predecessor_end_reason =
-        ended_by_pane.direct_predecessor_end_reason(map, carried_ended, identity, successor);
-}
-
 fn inherit_compaction_registration(
     map: &BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     continuation: &mut AgentState,
@@ -1929,18 +1895,14 @@ fn inherit_compaction_registration(
 /// new conversation row.
 fn inherit_launch_identity(
     map: &BTreeMap<AgentKey, Arc<AgentState>>,
-    launch_identity: &LaunchIdentityIndex,
+    indexes: &RowIndexes,
     successor: &mut AgentState,
     stamp: Option<EventStamp<'_>>,
 ) {
-    if successor.launch_id.is_some()
-        || successor.pane.is_none()
-        || successor.is_provider_subagent()
-        || successor.runtime_owner.as_ref().map(|owner| owner.kind) != Some(RuntimeOwnerKind::Agent)
-    {
+    if successor.launch_id.is_some() {
         return;
     }
-    let Some((predecessor, latest)) = launch_identity.predecessors(map, successor) else {
+    let Some((predecessor, latest)) = indexes.predecessors(map, successor) else {
         return;
     };
     let launch = predecessor.launch_key();
