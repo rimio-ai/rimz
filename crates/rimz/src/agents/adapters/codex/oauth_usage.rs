@@ -32,7 +32,11 @@ pub(in crate::agents) enum CodexOauthUsageErr {
     ApiKeyOnly,
     #[error("reading codex OAuth credentials: {0}")]
     Io(#[from] std::io::Error),
-    #[error("parsing codex OAuth credentials, config, or usage response: {0}")]
+    #[error("reading codex config.toml: {0}")]
+    ConfigIo(std::io::Error),
+    #[error("parsing codex config.toml: {0}")]
+    ConfigParse(String),
+    #[error("parsing codex OAuth credentials or usage response: {0}")]
     Parse(#[from] serde_json::Error),
     #[error("codex chatgpt_base_url refused (host {host})")]
     UntrustedBaseUrl { host: String },
@@ -56,7 +60,11 @@ impl crate::agents::credits::AccountUsageReportable for CodexOauthUsageErr {
                 AccountUsageFault::NoCredentials
             }
             Self::Http { kind, .. } if kind.is_auth_rejected() => AccountUsageFault::NoCredentials,
-            Self::Io(_) | Self::Parse(_) | Self::Http { .. } => AccountUsageFault::Transient,
+            Self::Io(_)
+            | Self::ConfigIo(_)
+            | Self::ConfigParse(_)
+            | Self::Parse(_)
+            | Self::Http { .. } => AccountUsageFault::Transient,
         }
     }
 }
@@ -309,7 +317,7 @@ fn configured_base_url(home: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let config: CodexConfig = toml::from_str(&text)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+                .map_err(|err| CodexOauthUsageErr::ConfigParse(err.message().to_owned()))?;
             let base_url = config.chatgpt_base_url.filter(|url| !url.trim().is_empty());
             if let Some(base_url) = base_url.as_deref()
                 && !trusted_usage_url(base_url, OFFICIAL_HOST)
@@ -321,7 +329,7 @@ fn configured_base_url(home: &Path) -> Result<Option<String>> {
             Ok(base_url)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(CodexOauthUsageErr::Io(err)),
+        Err(err) => Err(CodexOauthUsageErr::ConfigIo(err)),
     }
 }
 
