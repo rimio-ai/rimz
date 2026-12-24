@@ -735,9 +735,7 @@ fn settle_cell_preset(
     let model = cell.launch.model.clone();
     let rendered_effort = cell.launch.effort.is_some();
     crate::harness::plan::normalize_cell_preset(cell, adapter, model.as_deref(), models);
-    if rendered_effort {
-        crate::harness::plan::settle_effort_arg(cell, adapter, models)?;
-    }
+    crate::harness::plan::settle_effort_arg(cell, adapter, models, rendered_effort)?;
     Ok(())
 }
 

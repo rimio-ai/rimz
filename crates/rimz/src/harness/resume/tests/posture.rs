@@ -2353,6 +2353,40 @@ fn orchestrator_profile_effort_relaunches_without_effort() {
 }
 
 #[test]
+fn settle_cell_preset_strips_raw_effort_arg_for_orchestrator_without_declared_effort() {
+    let id = "gemini-pro-orchestrator-neon";
+    let adapter = find_definition("antigravity").unwrap();
+    let models = crate::config::models::ModelsConfig::default();
+
+    let mut cell =
+        ResumeLaunchPosture::default().into_cell(AgentKind::new_unchecked("antigravity"), None);
+    cell.launch.model = Some(id.to_owned());
+    cell.args = vec![
+        "--model".into(),
+        id.into(),
+        "--effort".into(),
+        "high".into(),
+    ];
+    settle_cell_preset(&mut cell, adapter, &models).unwrap();
+    assert_eq!(cell.args, ["--model", id]);
+
+    let mut capable =
+        ResumeLaunchPosture::default().into_cell(AgentKind::new_unchecked("antigravity"), None);
+    capable.launch.model = Some("gemini-4-neon".to_owned());
+    capable.args = vec![
+        "--model".into(),
+        "gemini-4-neon".into(),
+        "--effort".into(),
+        "high".into(),
+    ];
+    settle_cell_preset(&mut capable, adapter, &models).unwrap();
+    assert_eq!(
+        capable.args,
+        ["--model", "gemini-4-neon", "--effort", "high"]
+    );
+}
+
+#[test]
 fn invalid_record_effort_degrades_to_the_bare_posture() {
     let profiles = profiles("worker", profile("hermes"));
     let record = crate::agents::LaunchRecord {

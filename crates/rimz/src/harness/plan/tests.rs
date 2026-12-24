@@ -279,6 +279,59 @@ fn antigravity_orchestrator_launches_without_effort() {
     }
 }
 
+#[test]
+fn antigravity_orchestrator_strips_raw_effort_args_without_declared_effort() {
+    let id = "gemini-pro-orchestrator-neon";
+    for (cell_args, passthrough) in [
+        (&["--model", id, "--effort", "high"][..], &[][..]),
+        (&["--model", id][..], &["--effort", "high"][..]),
+    ] {
+        let mut layout = LayoutSpec::single(preset_cell("antigravity", cell_args, Some(id), None));
+        let passthrough: Vec<String> = passthrough.iter().map(|arg| (*arg).to_owned()).collect();
+        finalize_launch_layout(
+            &mut layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &Default::default(),
+                passthrough: &passthrough,
+                budget: None,
+                max_turns: None,
+                models: &Default::default(),
+            },
+        )
+        .unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        assert_eq!(cell.args, ["--model", id]);
+    }
+
+    let mut capable = LayoutSpec::single(preset_cell(
+        "antigravity",
+        &["--model", "gemini-4-neon"],
+        Some("gemini-4-neon"),
+        None,
+    ));
+    finalize_launch_layout(
+        &mut capable,
+        LaunchFinalizeOptions {
+            smart_compact: None,
+            harness: None,
+            permission_mode: None,
+            isolation: None,
+            preset: &Default::default(),
+            passthrough: &["--effort".to_owned(), "high".to_owned()],
+            budget: None,
+            max_turns: None,
+            models: &Default::default(),
+        },
+    )
+    .unwrap();
+    let cell = capable.agent_cells().next().unwrap();
+    assert_eq!(cell.args, ["--model", "gemini-4-neon", "--effort", "high"]);
+}
+
 /// A profile's effort beside an Orchestrator id launches when `--model` moves the launch to a
 /// model that takes effort, and argv and the record agree on it.
 #[test]
