@@ -669,4 +669,77 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn negative_and_fractional_quota_amounts_follow_parser_rules() {
+        let now = Timestamp::from_second(2_000_000_000).unwrap();
+
+        let neg_used = json!({"used": -5, "limit": 100});
+        let mut windows = Vec::new();
+        push_window(
+            &mut windows,
+            neg_used.as_object().unwrap(),
+            &["used"],
+            &["limit"],
+            &["reset"],
+            300,
+            now,
+        );
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].used_percentage, Some(0));
+        assert_eq!(
+            serde_json::to_value(&windows[0]).unwrap()["amount"],
+            json!({"used": 0, "limit": 100})
+        );
+
+        let neg_limit = json!({"used": 5, "limit": -10});
+        let mut dropped = Vec::new();
+        push_window(
+            &mut dropped,
+            neg_limit.as_object().unwrap(),
+            &["used"],
+            &["limit"],
+            &["reset"],
+            300,
+            now,
+        );
+        assert!(dropped.is_empty());
+
+        for bad_str in ["-5", "12.5"] {
+            let quota = json!({"used": bad_str, "limit": 100});
+            let mut out = Vec::new();
+            push_window(
+                &mut out,
+                quota.as_object().unwrap(),
+                &["used"],
+                &["limit"],
+                &["reset"],
+                300,
+                now,
+            );
+            assert_eq!(out.len(), 1, "used={bad_str}");
+            assert_eq!(out[0].used_percentage, None, "used={bad_str}");
+            assert_eq!(
+                serde_json::to_value(&out[0]).unwrap()["amount"],
+                Value::Null,
+                "used={bad_str}"
+            );
+        }
+
+        let frac_num = json!({"used": 12.9, "limit": 100});
+        let mut frac_out = Vec::new();
+        push_window(
+            &mut frac_out,
+            frac_num.as_object().unwrap(),
+            &["used"],
+            &["limit"],
+            &["reset"],
+            300,
+            now,
+        );
+        assert_eq!(
+            serde_json::to_value(&frac_out[0]).unwrap()["amount"],
+            json!({"used": 12, "limit": 100})
+        );
+    }
 }

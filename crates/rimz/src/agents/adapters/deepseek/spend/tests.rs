@@ -1588,3 +1588,181 @@ fn mid_file_zstd_io_error_defers_instead_of_publishing_partial_spend() {
         .expect("truncated trailing frame remains Ok with torn tail");
     assert!(torn_log.has_torn_tail());
 }
+
+#[test]
+fn zstd_log_cut_mid_frame_and_unexpected_eof_read_as_torn_not_error() {
+    struct UnexpectedEofAfter {
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl io::Read for UnexpectedEofAfter {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.pos < self.bytes.len() {
+                let n = (self.bytes.len() - self.pos).min(out.len());
+                out[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
+                self.pos += n;
+                return Ok(n);
+            }
+            Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "truncated mid-frame",
+            ))
+        }
+    }
+
+    let frame1 = frame(&[
+        header_line("sess-ueof", "/work"),
+        req_header(0, T0_MS + 1_000, "deepseek-account", "deepseek-flash"),
+        assistant_msg(
+            1,
+            T0_MS + 2_000,
+            1,
+            1,
+            "m-1",
+            json!({"kind": "model"}),
+            Some(json!({"inputTokens": 1_000_000, "outputTokens": 0})),
+            json!([]),
+        ),
+    ]);
+    let frame2 = frame(&[assistant_msg(
+        2,
+        T0_MS + 3_000,
+        2,
+        1,
+        "m-2",
+        json!({"kind": "model"}),
+        Some(json!({"inputTokens": 1_000_000, "outputTokens": 0})),
+        json!([]),
+    )]);
+
+    let mut mid_bytes = frame1.clone();
+    mid_bytes.extend_from_slice(&frame2[..frame2.len().min(8)]);
+    let mut skip_bytes = frame1.clone();
+    skip_bytes.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
+    skip_bytes.extend_from_slice(&16_u32.to_le_bytes());
+    skip_bytes.extend_from_slice(&[1, 2]);
+
+    for (label, bytes) in [
+        ("boundary", frame1.clone()),
+        ("mid-frame", mid_bytes.clone()),
+        ("skippable", skip_bytes),
+    ] {
+        let mut reader = io::BufReader::new(UnexpectedEofAfter { bytes, pos: 0 });
+        let decoded = super::super::log::read_zstd_log_result(&mut reader)
+            .unwrap_or_else(|err| panic!("{label}: UnexpectedEof must read as torn, got {err}"));
+        assert!(decoded.has_torn_tail(), "{label}");
+        assert_eq!(decoded.records_from(0).len(), 2, "{label}");
+    }
+
+    let dir = TempDir::new().unwrap();
+    let dsh_home = dir.path().join("dsh");
+    let zstd_path = dsh_home.join("sessions/--work--/sess-ueof/session.v4.jsonl.zstd");
+    fs::create_dir_all(zstd_path.parent().unwrap()).unwrap();
+    let mut full_bytes = frame1;
+    full_bytes.extend_from_slice(&frame2);
+    fs::write(&zstd_path, &full_bytes).unwrap();
+
+    let book = peak_book();
+    let full = DeepSeekAdapter.parse_spend(&zstd_path, None, &book);
+    assert_eq!(full.entries.len(), 2);
+    assert_eq!(full.read_error, None);
+
+    fs::write(&zstd_path, &mid_bytes).unwrap();
+    let cold_torn = DeepSeekAdapter.parse_spend(&zstd_path, None, &book);
+    assert_eq!(cold_torn.read_error, None);
+    assert_eq!(cold_torn.update, SpendUpdate::Replace);
+    assert_eq!(cold_torn.entries.len(), 1);
+    approx_eq(cold_torn.entries[0].cost_usd, 0.30);
+
+    let resumed_torn = DeepSeekAdapter.parse_spend(&zstd_path, Some(&full.cursor), &book);
+    assert_eq!(resumed_torn.read_error, None);
+    assert_eq!(resumed_torn.update, SpendUpdate::Extend);
+    assert!(resumed_torn.entries.is_empty());
+    assert_eq!(resumed_torn.cursor, full.cursor);
+}
+
+#[test]
+fn price_candidates_cover_prefixed_deepseek_and_prefixed_third_party_models() {
+    let dir = TempDir::new().unwrap();
+    let dsh_home = dir.path().join("dsh");
+    let write_case = |id: &str, provider: &str, model: &str| {
+        write_session_plain(
+            &dsh_home,
+            "--work--",
+            id,
+            &[
+                header_line(id, "/work"),
+                req_header(0, T0_MS + 1_000, provider, model),
+                assistant_msg(
+                    1,
+                    T0_MS + 2_000,
+                    1,
+                    1,
+                    &format!("m-{id}"),
+                    json!({"kind": "model", "provider": provider, "model": model}),
+                    Some(json!({"inputTokens": 1_000_000, "outputTokens": 0})),
+                    json!([]),
+                ),
+            ],
+        )
+    };
+
+    let empty_book = PriceBook::from_litellm_json("{}");
+    let prefixed_ds = write_case("ds-prefixed", "deepseek-account", "deepseek/deepseek-flash");
+    let unknown_ds = DeepSeekAdapter.parse_spend(&prefixed_ds, None, &empty_book);
+    assert_eq!(
+        unknown_ds.unknown_models,
+        BTreeMap::from([
+            ("deepseek-flash".to_owned(), T0_SECS + 2),
+            ("deepseek/deepseek-flash".to_owned(), T0_SECS + 2),
+        ])
+    );
+
+    let bare_only = PriceBook::from_litellm_json(
+        r#"{"deepseek-flash":{"input_cost_per_token":0.0000004,"output_cost_per_token":0.000001}}"#,
+    );
+    let parsed_bare = DeepSeekAdapter.parse_spend(&prefixed_ds, None, &bare_only);
+    approx_eq(parsed_bare.entries[0].cost_usd, 0.40);
+
+    let scoped_and_bare = PriceBook::from_litellm_json(
+        r#"{
+            "deepseek/deepseek-flash":{"input_cost_per_token":0.0000003,"output_cost_per_token":0.000001},
+            "deepseek-flash":{"input_cost_per_token":0.000009,"output_cost_per_token":0.000009}
+        }"#,
+    );
+    let parsed_scoped = DeepSeekAdapter.parse_spend(&prefixed_ds, None, &scoped_and_bare);
+    approx_eq(parsed_scoped.entries[0].cost_usd, 0.30);
+
+    let degenerate_ds = write_case("ds-empty-bare", "deepseek-account", "deepseek/");
+    let parsed_degen = DeepSeekAdapter.parse_spend(&degenerate_ds, None, &empty_book);
+    assert_eq!(
+        parsed_degen.unknown_models,
+        BTreeMap::from([("deepseek/".to_owned(), T0_SECS + 2)])
+    );
+
+    let other_slash_on_ds = write_case("ds-other-slash", "deepseek-account", "other/custom-model");
+    let parsed_other_slash = DeepSeekAdapter.parse_spend(&other_slash_on_ds, None, &empty_book);
+    assert_eq!(
+        parsed_other_slash.unknown_models,
+        BTreeMap::from([("other/custom-model".to_owned(), T0_SECS + 2)])
+    );
+
+    let prefixed_third_party =
+        write_case("tp-prefixed", "open-router", "open_router/claude-sonnet");
+    let parsed_tp_prefixed = DeepSeekAdapter.parse_spend(&prefixed_third_party, None, &empty_book);
+    assert_eq!(
+        parsed_tp_prefixed.unknown_models,
+        BTreeMap::from([("open_router/claude-sonnet".to_owned(), T0_SECS + 2)])
+    );
+
+    let unprefixed_third_party = write_case("tp-bare", "open-router", "claude-sonnet");
+    let parsed_tp_bare = DeepSeekAdapter.parse_spend(&unprefixed_third_party, None, &empty_book);
+    assert_eq!(
+        parsed_tp_bare.unknown_models,
+        BTreeMap::from([
+            ("claude-sonnet".to_owned(), T0_SECS + 2),
+            ("open_router/claude-sonnet".to_owned(), T0_SECS + 2),
+        ])
+    );
+}

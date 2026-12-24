@@ -1597,3 +1597,245 @@ fn pre_tool_use_emits_tool_start_and_excludes_asks_and_post_tool() {
     );
     assert_eq!(post.tool_start(), None);
 }
+
+#[test]
+fn hooks_non_array_refuses_and_managed_artifacts_track_owned_entries() {
+    use crate::agents::capabilities::InstallationCapability;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let frame_env = BTreeMap::from([(
+        "RIMZ_KIMI_CONFIG".to_owned(),
+        config.to_string_lossy().into_owned(),
+    )]);
+    let empty = BTreeMap::new();
+    let managed = KimiAdapter.managed_integration().unwrap();
+
+    crate::utils::env::with_frame(frame_env, dir.path().to_path_buf(), || {
+        assert!(!managed.managed_artifacts_present(&empty));
+
+        std::fs::write(
+            &config,
+            "[[hooks]]\nevent = 'SessionStart'\ncommand = 'echo foreign'\n",
+        )
+        .unwrap();
+        assert!(!managed.managed_artifacts_present(&empty));
+
+        let non_array = "hooks = \"text\"\n";
+        std::fs::write(&config, non_array).unwrap();
+        assert!(!managed.managed_artifacts_present(&empty));
+        for result in [
+            managed.install(&empty, Default::default()).map(|_| ()),
+            managed.preview(&empty, Default::default()).map(|_| ()),
+        ] {
+            let error = result
+                .expect_err("hooks = \"text\" must refuse")
+                .to_string();
+            assert!(
+                error.contains("must be an array of tables"),
+                "unexpected error: {error}"
+            );
+            assert!(error.contains("ignores every hook"), "{error}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), non_array);
+        }
+
+        std::fs::write(
+            &config,
+            "[[hooks]]\nevent = 'SessionStart'\ncommand = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source kimi'\n",
+        )
+        .unwrap();
+        assert!(managed.managed_artifacts_present(&empty));
+
+        managed.install(&empty, Default::default()).unwrap();
+        assert!(managed.managed_artifacts_present(&empty));
+        managed.uninstall(&empty).unwrap();
+        assert!(!managed.managed_artifacts_present(&empty));
+    });
+}
+
+#[test]
+fn subagent_start_and_stop_hooks_record_no_lifecycle() {
+    for event in ["SubagentStart", "SubagentStop"] {
+        let out = hook_output(
+            &KimiAdapter,
+            event,
+            &json!({
+                "session_id": "sid",
+                "cwd": "/repo",
+                "agent_id": "child-1"
+            }),
+        );
+        assert_eq!(out.class(), AgentHookClass::Unknown, "{event}");
+        assert!(out.lifecycle().is_none(), "{event}");
+        assert!(out.turn_error().is_none(), "{event}");
+        assert!(out.final_message().is_none(), "{event}");
+    }
+}
+
+#[test]
+fn session_scan_picks_newest_bucket_when_index_is_absent() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let older_wire = dir
+        .path()
+        .join("sessions/z-older/sid/agents/main/wire.jsonl");
+    let newer_wire = dir
+        .path()
+        .join("sessions/a-newer/sid/agents/main/wire.jsonl");
+    for wire in [&older_wire, &newer_wire] {
+        std::fs::create_dir_all(wire.parent().unwrap()).unwrap();
+        std::fs::write(wire, "{\"type\":\"metadata\"}\n").unwrap();
+        let state = wire
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("state.json");
+        std::fs::write(state, "{}").unwrap();
+    }
+
+    let now = SystemTime::now();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&newer_wire)
+        .unwrap()
+        .set_modified(now + Duration::from_secs(60))
+        .unwrap();
+
+    let env = BTreeMap::from([(
+        "KIMI_CODE_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    assert_eq!(
+        KimiAdapter.session_transcript("sid", None, &env),
+        Some(std::fs::canonicalize(&newer_wire).unwrap())
+    );
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&older_wire)
+        .unwrap()
+        .set_modified(now + Duration::from_secs(120))
+        .unwrap();
+    assert_eq!(
+        KimiAdapter.session_transcript("sid", None, &env),
+        Some(std::fs::canonicalize(&older_wire).unwrap())
+    );
+}
+
+#[test]
+fn install_preserves_symlinked_config_file() {
+    use crate::agents::capabilities::InstallationCapability;
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("shared-config.toml");
+    let link = dir.path().join("config.toml");
+    std::fs::write(&target, "default_model = \"keep\"\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let frame_env = BTreeMap::from([(
+        "RIMZ_KIMI_CONFIG".to_owned(),
+        link.to_string_lossy().into_owned(),
+    )]);
+    let managed = KimiAdapter.managed_integration().unwrap();
+    crate::utils::env::with_frame(frame_env, dir.path().to_path_buf(), || {
+        managed
+            .install(&BTreeMap::new(), Default::default())
+            .unwrap();
+    });
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    let written = std::fs::read_to_string(&target).unwrap();
+    assert!(written.contains("default_model = \"keep\""), "{written}");
+    assert!(
+        written.contains("rimz hooks feed --source kimi"),
+        "{written}"
+    );
+}
+
+const CHILD_FIRED_REREAD_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn session_with_open_step() -> (tempfile::TempDir, PathBuf, BTreeMap<String, String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("sessions/bucket/sid");
+    let wire = session.join("agents/main/wire.jsonl");
+    std::fs::create_dir_all(wire.parent().unwrap()).unwrap();
+    std::fs::write(session.join("state.json"), "{}").unwrap();
+    let spawn = json!({"type":"subagent.spawned","subagentId":"child","subagentName":"coder"});
+    let begin =
+        json!({"type":"context.append_loop_event","event":{"type":"step.begin","uuid":"step"}});
+    std::fs::write(&wire, format!("{spawn}\n{begin}\n")).unwrap();
+    let env = BTreeMap::from([(
+        "KIMI_CODE_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    (dir, wire, env)
+}
+
+#[test]
+fn child_fired_reread_clears_suppression_when_main_step_flushes() {
+    use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
+    let end = json!({"type":"context.append_loop_event","event":{"type":"step.end","uuid":"step"}});
+    let signal = (0..10)
+        .find_map(|_| {
+            let (_dir, wire, env) = session_with_open_step();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&wire)
+                .unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    barrier.wait();
+                    std::thread::sleep(Duration::from_millis(20));
+                    writeln!(file, "{end}").unwrap();
+                    Instant::now()
+                });
+                let started = Instant::now();
+                barrier.wait();
+                let output = KimiAdapter
+                    .decode_hook("Stop", &json!({"session_id": "sid"}), &env)
+                    .unwrap();
+                let flushed_after = writer.join().unwrap().duration_since(started);
+                (flushed_after < CHILD_FIRED_REREAD_BOUND)
+                    .then(|| output.lifecycle().map(|obs| obs.signal.clone()))
+            })
+        })
+        .expect("one of ten writers flushes before the last reread");
+
+    assert_eq!(
+        signal,
+        Some(LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        })
+    );
+}
+
+#[test]
+fn child_fired_reread_gives_up_after_its_bound_when_main_step_stays_open() {
+    let (_dir, _wire, env) = session_with_open_step();
+    let started = std::time::Instant::now();
+    let output = KimiAdapter
+        .decode_hook("Stop", &json!({"session_id": "sid"}), &env)
+        .unwrap();
+    let waited = started.elapsed();
+    let signal = output.lifecycle().map(|obs| obs.signal.clone());
+    assert_eq!(signal, None);
+    assert!(
+        waited >= CHILD_FIRED_REREAD_BOUND,
+        "gave up after {waited:?}"
+    );
+}

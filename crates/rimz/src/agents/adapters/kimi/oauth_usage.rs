@@ -478,4 +478,129 @@ mod tests {
             Err(Error::Schema { .. })
         ));
     }
+
+    #[test]
+    fn quota_probe_rejects_non_string_refresh_token_uses_named_slot_and_guards_custom_base() {
+        use std::collections::BTreeMap;
+
+        use crate::agents::AccountUsageProbe;
+        use crate::agents::capabilities::AccountCapability;
+
+        let dir = tempfile::tempdir().unwrap();
+        let now = Timestamp::now().as_second();
+
+        let kimi_home = dir.path().join("kimi-home");
+        let creds_dir = kimi_home.join("credentials");
+        std::fs::create_dir_all(&creds_dir).unwrap();
+        let config = kimi_home.join("config.toml");
+        let named_slot = creds_dir.join("kimi-code-env-slot1.json");
+        let default_slot = creds_dir.join("kimi-code.json");
+
+        std::fs::write(
+            &config,
+            concat!(
+                "[providers.\"managed:kimi-code\"]\n",
+                "base_url = \"https://api.kimi.ai/coding/v1\"\n",
+                "oauth = { key = \"oauth/kimi-code-env-slot1\" }\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &named_slot,
+            json!({
+                "access_token": "tok",
+                "refresh_token": 123,
+                "expires_at": now - 10
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let named_stamp = file_mtime_ms(&named_slot);
+        assert!(named_stamp.is_some());
+
+        let base_frame = BTreeMap::from([
+            (
+                "KIMI_CODE_HOME".to_owned(),
+                kimi_home.to_string_lossy().into_owned(),
+            ),
+            (
+                "RIMZ_KIMI_CONFIG".to_owned(),
+                config.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let empty = BTreeMap::new();
+
+        let slot_parse_err =
+            crate::utils::env::with_frame(base_frame.clone(), dir.path().to_path_buf(), || {
+                super::super::KimiAdapter.probe_account_usage(&empty)
+            });
+        match slot_parse_err {
+            AccountUsageProbe::Failed(identity) => {
+                assert_eq!(identity.credentials_stamp, named_stamp);
+            }
+            other => panic!("expected Failed on malformed named slot, got {other:?}"),
+        }
+
+        std::fs::write(
+            &named_slot,
+            json!({
+                "access_token": "expired",
+                "refresh_token": "ok",
+                "expires_at": now - 10
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(&default_slot, "{malformed").unwrap();
+        let expired_slot_stamp = file_mtime_ms(&named_slot);
+        let slot_expired =
+            crate::utils::env::with_frame(base_frame.clone(), dir.path().to_path_buf(), || {
+                super::super::KimiAdapter.probe_account_usage(&empty)
+            });
+        match slot_expired {
+            AccountUsageProbe::NoCredentials(identity) => {
+                assert_eq!(identity.credentials_stamp, expired_slot_stamp);
+            }
+            other => panic!("expected NoCredentials on expired named slot, got {other:?}"),
+        }
+
+        std::fs::write(
+            &config,
+            concat!(
+                "[providers.\"managed:kimi-code\"]\n",
+                "base_url = \"https://proxy.invalid/coding/v1\"\n",
+            ),
+        )
+        .unwrap();
+        let custom_config_base =
+            crate::utils::env::with_frame(base_frame.clone(), dir.path().to_path_buf(), || {
+                super::super::KimiAdapter.probe_account_usage(&empty)
+            });
+        assert!(
+            matches!(custom_config_base, AccountUsageProbe::NoCredentials(_)),
+            "custom config base must refuse before reading malformed token, got {custom_config_base:?}"
+        );
+
+        std::fs::write(
+            &config,
+            concat!(
+                "[providers.\"managed:kimi-code\"]\n",
+                "base_url = \"https://api.kimi.ai/coding/v1\"\n",
+            ),
+        )
+        .unwrap();
+        let mut env_override_frame = base_frame;
+        env_override_frame.insert(
+            "KIMI_CODE_BASE_URL".to_owned(),
+            "https://proxy.invalid/coding/v1".to_owned(),
+        );
+        let custom_env_base =
+            crate::utils::env::with_frame(env_override_frame, dir.path().to_path_buf(), || {
+                super::super::KimiAdapter.probe_account_usage(&empty)
+            });
+        assert!(
+            matches!(custom_env_base, AccountUsageProbe::NoCredentials(_)),
+            "custom env base must refuse before reading malformed token, got {custom_env_base:?}"
+        );
+    }
 }

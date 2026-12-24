@@ -196,4 +196,38 @@ oauth = { storage = "file", key = "oauth/kimi-code-env-0123456789abcdef", oauth_
         .unwrap();
         assert!(matches!(probe_at(&path), AccountProbe::LoggedOut));
     }
+
+    #[test]
+    fn non_string_refresh_token_fails_account_probe() {
+        use std::collections::BTreeMap;
+
+        use crate::agents::capabilities::AccountCapability;
+
+        let dir = tempfile::tempdir().unwrap();
+        let creds_dir = dir.path().join("credentials");
+        std::fs::create_dir_all(&creds_dir).unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        std::fs::write(
+            creds_dir.join("kimi-code.json"),
+            format!(
+                r#"{{"access_token":"tok","refresh_token":123,"expires_at":{}}}"#,
+                now + 3600
+            ),
+        )
+        .unwrap();
+        let frame_env = BTreeMap::from([(
+            "KIMI_CODE_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        let result = crate::utils::env::with_frame(frame_env, dir.path().to_path_buf(), || {
+            super::super::KimiAdapter.probe_account(&BTreeMap::new())
+        });
+        assert!(
+            matches!(
+                result,
+                AccountProbe::Unavailable(AccountProbeError::UnparseableOutput)
+            ),
+            "expected UnparseableOutput, got {result:?}"
+        );
+    }
 }
