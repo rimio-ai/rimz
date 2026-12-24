@@ -1,5 +1,3 @@
-//! Direct Kimi Code quota probe.
-
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -57,9 +55,6 @@ pub(super) fn probe() -> crate::agents::AccountUsageProbe {
     crate::agents::credits::map_account_usage_probe(result, identity, "kimi")
 }
 
-/// The managed base resolves like Kimi Code's own: `$KIMI_CODE_BASE_URL`, then the
-/// provider's configured base, then the mainland default. Only an official region
-/// base receives the managed bearer, so a custom endpoint never sees the token.
 fn official_usage_url(
     provider: Option<&super::account::ManagedProvider>,
 ) -> Result<&'static str, Error> {

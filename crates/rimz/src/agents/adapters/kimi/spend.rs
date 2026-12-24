@@ -1,5 +1,3 @@
-//! Read-only Kimi Wire token spend parser.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 

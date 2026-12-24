@@ -1,5 +1,3 @@
-//! Best-effort Kimi Code OAuth account probe.
-
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -15,7 +13,6 @@ pub(super) struct Credentials {
     pub(super) expires_at: Option<f64>,
 }
 
-/// The `[providers."managed:kimi-code"]` entry `kimi login` writes to `config.toml`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ManagedProvider {
@@ -30,9 +27,6 @@ struct OAuthRef {
 }
 
 impl ManagedProvider {
-    /// The token file name for this provider's OAuth key: `oauth/kimi-code` is the
-    /// default slot, and any other host and base pair (such as a kimi.ai login)
-    /// stores its token under `oauth/kimi-code-env-<hex>`.
     fn credential_name(&self) -> &str {
         self.oauth
             .as_ref()

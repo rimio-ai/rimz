@@ -1,5 +1,3 @@
-//! Kimi Code's flat durable agent-record log and session-index lookup.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -341,7 +339,6 @@ fn validate_session_dir(
     let state: Value =
         serde_json::from_slice(&std::fs::read(candidate.join("state.json")).ok()?).ok()?;
     state.as_object()?;
-    // Metadata version 2 records `cwd`; older sessions carry `workDir` until Kimi rewrites them.
     let recorded = ["cwd", "workDir"]
         .into_iter()
         .find_map(|key| state.get(key).and_then(Value::as_str))
@@ -479,8 +476,6 @@ fn records_from_bytes(bytes: &[u8]) -> Vec<WireRecord> {
         .collect()
 }
 
-/// One torn-write-safe full read of a live Kimi wire. The full record set owns
-/// cumulative spend while the logical tail preserves bounded context semantics.
 #[derive(Debug)]
 pub(super) struct WireSnapshot {
     records: Vec<WireRecord>,
