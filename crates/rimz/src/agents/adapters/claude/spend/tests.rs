@@ -754,3 +754,84 @@ fn fleet_parse_spend_omits_main_requests_from_cursor() {
         Some(Some("2026-01-01T10:00:00.000Z".parse().unwrap()))
     );
 }
+
+#[test]
+fn empty_home_and_xdg_never_resolve_relative_config_roots() {
+    assert!(claude_config_roots(&BTreeMap::new()).is_empty());
+
+    let empty_both = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), String::new()),
+    ]);
+    assert!(claude_config_roots(&empty_both).is_empty());
+
+    let empty_xdg = BTreeMap::from([
+        ("HOME".to_owned(), "/home/u".to_owned()),
+        ("XDG_CONFIG_HOME".to_owned(), String::new()),
+    ]);
+    assert_eq!(
+        claude_config_roots(&empty_xdg),
+        vec![
+            PathBuf::from("/home/u/.config/claude"),
+            PathBuf::from("/home/u/.claude"),
+        ]
+    );
+
+    let xdg_only = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), "/xdg".to_owned()),
+    ]);
+    assert_eq!(
+        claude_config_roots(&xdg_only),
+        vec![PathBuf::from("/xdg/claude")]
+    );
+
+    let tilde_without_home = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("CLAUDE_CONFIG_DIR".to_owned(), "~/work".to_owned()),
+    ]);
+    assert!(claude_config_roots(&tilde_without_home).is_empty());
+
+    let tilde_without_home_with_xdg = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), "/xdg".to_owned()),
+        ("CLAUDE_CONFIG_DIR".to_owned(), "~/work".to_owned()),
+    ]);
+    assert!(claude_config_roots(&tilde_without_home_with_xdg).is_empty());
+
+    let bare_tilde_with_xdg = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), "/xdg".to_owned()),
+        ("CLAUDE_CONFIG_DIR".to_owned(), "~".to_owned()),
+    ]);
+    assert!(claude_config_roots(&bare_tilde_with_xdg).is_empty());
+
+    let mixed_tilde_and_explicit = BTreeMap::from([
+        ("HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), "/xdg".to_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            "~/work, /explicit".to_owned(),
+        ),
+    ]);
+    assert_eq!(
+        claude_config_roots(&mixed_tilde_and_explicit),
+        vec![PathBuf::from("/explicit")]
+    );
+
+    for empty_config in ["", ",", " , "] {
+        let env = BTreeMap::from([
+            ("HOME".to_owned(), String::new()),
+            ("XDG_CONFIG_HOME".to_owned(), "/xdg".to_owned()),
+            ("CLAUDE_CONFIG_DIR".to_owned(), empty_config.to_owned()),
+        ]);
+        assert_eq!(
+            claude_config_roots(&env),
+            vec![PathBuf::from("/xdg/claude")],
+            "CLAUDE_CONFIG_DIR={empty_config:?}"
+        );
+    }
+
+    let bare_tilde_unset_home = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "~".to_owned())]);
+    assert!(claude_config_roots(&bare_tilde_unset_home).is_empty());
+}
