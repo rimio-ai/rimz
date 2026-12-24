@@ -17,7 +17,7 @@ use crate::ids::{AgentKind, AgentSessionId, EventId, RunId, WorkspaceId};
 use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
 use crate::store::event::{
     AgentAttachPayload, AgentLaunchPayload, AgentLaunchState, AgentLaunchWarningsPayload,
-    EventEnvelope, SIGNAL_METHOD, SignalEventPayload,
+    EventEnvelope, SignalEventPayload,
 };
 use crate::workspace::{ResolvedWorkspace, record};
 
@@ -677,13 +677,11 @@ impl Store {
     ) -> Result<bool> {
         self.commit(|txn| {
             let (_, agents, _) = snapshot::catch_up_rollup(txn.paths)?;
-            let event = EventEnvelope::new(
+            let event = EventEnvelope::agent_tune(
                 self.inner.paths.workspace_id.clone(),
                 session_name,
-                kind.as_str(),
-                "agent",
-                "agent.tune",
-                serde_json::to_value(payload).expect("tune payload contains only JSON fields"),
+                kind,
+                payload,
             );
             if payload.setting != crate::agents::state::TuneSetting::Budget {
                 let agent = agents
@@ -722,13 +720,10 @@ impl Store {
         session_name: &str,
         payload: SignalEventPayload,
     ) -> Result<EventId> {
-        let event = EventEnvelope::new(
+        let event = EventEnvelope::signal(
             self.inner.paths.workspace_id.clone(),
             session_name,
-            "rimz",
-            "signal",
-            SIGNAL_METHOD,
-            serde_json::to_value(payload).expect("signal payload is JSON-serializable"),
+            &payload,
         );
         let event_id = event.event_id.clone();
         self.commit(|txn| txn.append(&event))?;

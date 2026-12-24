@@ -22,9 +22,15 @@ use crate::store::message::{
 // intent folded through `agents::lifecycle::step`) in place of the legacy bare
 // `status` + `compacting`; signal-less lifecycle frames fold to nothing.
 pub const EVENT_SCHEMA_VERSION: &str = "rimz.event.v2";
-pub const AGENT_LIFECYCLE_METHOD: &str = "agent.lifecycle";
+pub(crate) const AGENT_LIFECYCLE_METHOD: &str = "agent.lifecycle";
 pub const SIGNAL_METHOD: &str = "signal.emit";
 pub const SOFT_COMPACT_CLAIMED_METHOD: &str = "agent.soft_compact_claimed";
+const AGENT_LAUNCHED_METHOD: &str = "agent.launched";
+const AGENT_ATTACHED_METHOD: &str = "agent.attached";
+const AGENT_LAUNCH_WARNINGS_METHOD: &str = "agent.launch_warnings";
+const AGENT_TUNE_METHOD: &str = "agent.tune";
+const SESSION_REBIRTH_METHOD: &str = "session.rebirth";
+const SESSION_DEATH_METHOD: &str = "session.death";
 
 macro_rules! lifetime_fields {
     ($transcript:ident; $($observation:ident),*; $($launch:ident),*) => {
@@ -482,7 +488,7 @@ pub struct MessageEventPayload {
 }
 
 impl MessageEventPayload {
-    pub fn from_record(message: &MessageRecord, reason: Option<&str>) -> Self {
+    pub(super) fn from_record(message: &MessageRecord, reason: Option<&str>) -> Self {
         Self {
             message_id: message.message_id.clone(),
             address: message.address.clone(),
@@ -510,7 +516,7 @@ impl MessageEventPayload {
         }
     }
 
-    pub fn unresolved(
+    fn unresolved(
         message_id: MessageId,
         address: String,
         channel: Option<crate::ids::LaneName>,
@@ -554,16 +560,6 @@ fn attributed_sender(sender: &MessageSender) -> Option<MessageSender> {
         | MessageSender::Harness { .. }
         | MessageSender::Subagent { .. }
         | MessageSender::System => Some(sender.clone()),
-    }
-}
-
-impl AgentLifecyclePayload {
-    pub fn new(event_name: impl Into<String>, observation: &AgentLifecycleObservation) -> Self {
-        Self {
-            event_name: Some(event_name.into()),
-            observation: observation.clone(),
-            replay: None,
-        }
     }
 }
 
@@ -698,6 +694,26 @@ impl EventEnvelope {
         serde_json::from_str(self.params.get()).expect("RawValue guarantees params JSON is valid")
     }
 
+    fn from_typed(
+        workspace_id: WorkspaceId,
+        session_name: impl Into<String>,
+        source: impl Into<String>,
+        source_kind: impl Into<String>,
+        method: impl Into<String>,
+        payload: &impl Serialize,
+    ) -> Self {
+        let params = serde_json::to_value(payload)
+            .expect("typed event payload contains only JSON-serializable fields");
+        Self::new(
+            workspace_id,
+            session_name,
+            source,
+            source_kind,
+            method,
+            params,
+        )
+    }
+
     /// Constructor for the `session.rebirth` boundary a genuine mux-session
     /// birth appends. A reborn session renumbers panes from zero, so every
     /// pane stamp recorded before this instant names a pane that no longer
@@ -711,7 +727,7 @@ impl EventEnvelope {
             session_name,
             "rimz",
             "runtime",
-            "session.rebirth",
+            SESSION_REBIRTH_METHOD,
             json!({}),
         )
     }
@@ -725,15 +741,13 @@ impl EventEnvelope {
         cause: SessionDeathCause,
         lost_agents: Vec<SessionDeathAgent>,
     ) -> Self {
-        let params = serde_json::to_value(SessionDeathPayload { cause, lost_agents })
-            .expect("SessionDeathPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             "rimz",
             "runtime",
-            "session.death",
-            params,
+            SESSION_DEATH_METHOD,
+            &SessionDeathPayload { cause, lost_agents },
         )
     }
 
@@ -743,15 +757,13 @@ impl EventEnvelope {
         kind: &AgentKind,
         payload: AgentLaunchPayload,
     ) -> Self {
-        let params = serde_json::to_value(&payload)
-            .expect("AgentLaunchPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             kind.as_str(),
             "agent",
-            "agent.launched",
-            params,
+            AGENT_LAUNCHED_METHOD,
+            &payload,
         )
     }
 
@@ -761,15 +773,13 @@ impl EventEnvelope {
         kind: &AgentKind,
         payload: AgentAttachPayload,
     ) -> Self {
-        let params = serde_json::to_value(&payload)
-            .expect("AgentAttachPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             kind.as_str(),
             "agent",
-            "agent.attached",
-            params,
+            AGENT_ATTACHED_METHOD,
+            &payload,
         )
     }
 
@@ -779,15 +789,44 @@ impl EventEnvelope {
         kind: &AgentKind,
         payload: AgentLaunchWarningsPayload,
     ) -> Self {
-        let params = serde_json::to_value(&payload)
-            .expect("AgentLaunchWarningsPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             kind.as_str(),
             "agent",
-            "agent.launch_warnings",
-            params,
+            AGENT_LAUNCH_WARNINGS_METHOD,
+            &payload,
+        )
+    }
+
+    pub(super) fn agent_tune(
+        workspace_id: WorkspaceId,
+        session_name: impl Into<String>,
+        kind: &AgentKind,
+        payload: &AgentTunePayload,
+    ) -> Self {
+        Self::from_typed(
+            workspace_id,
+            session_name,
+            kind.as_str(),
+            "agent",
+            AGENT_TUNE_METHOD,
+            payload,
+        )
+    }
+
+    pub(super) fn signal(
+        workspace_id: WorkspaceId,
+        session_name: impl Into<String>,
+        payload: &SignalEventPayload,
+    ) -> Self {
+        Self::from_typed(
+            workspace_id,
+            session_name,
+            "rimz",
+            "signal",
+            SIGNAL_METHOD,
+            payload,
         )
     }
 
@@ -797,83 +836,45 @@ impl EventEnvelope {
         kind: &AgentKind,
         claim: &SoftCompactClaim,
     ) -> Self {
-        let params = serde_json::to_value(claim)
-            .expect("SoftCompactClaim contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             kind.as_str(),
             "agent",
             SOFT_COMPACT_CLAIMED_METHOD,
-            params,
+            claim,
         )
     }
 
     pub fn kind(&self) -> EventKind<'_> {
+        self.decode_kind().unwrap_or(EventKind::Other {
+            method: self.method.as_str(),
+            params: &self.params,
+        })
+    }
+
+    fn decode_kind(&self) -> Option<EventKind<'_>> {
+        let raw = self.params.get();
         match self.method.as_str() {
-            AGENT_LIFECYCLE_METHOD => {
-                serde_json::from_str::<AgentLifecyclePayload>(self.params.get())
-                    .ok()
-                    .map(Box::new)
-                    .map(EventKind::AgentLifecycle)
-                    .unwrap_or(EventKind::Other {
-                        method: self.method.as_str(),
-                        params: &self.params,
-                    })
-            }
-            SIGNAL_METHOD => serde_json::from_str(self.params.get())
-                .map(EventKind::Signal)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "agent.launched" => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentLaunch)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "agent.attached" => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentAttach)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "agent.launch_warnings" => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentLaunchWarnings)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "agent.tune" => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentTune)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            SOFT_COMPACT_CLAIMED_METHOD => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentSoftCompactClaimed)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "session.rebirth" => EventKind::SessionRebirth,
-            "session.death" => serde_json::from_str(self.params.get())
-                .map(EventKind::SessionDeath)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            method => MessageEventMethod::parse(method)
-                .and_then(|method| {
-                    serde_json::from_str(self.params.get())
-                        .ok()
-                        .map(|payload| EventKind::Message { method, payload })
-                })
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
+            AGENT_LIFECYCLE_METHOD => Some(EventKind::AgentLifecycle(Box::new(
+                serde_json::from_str(raw).ok()?,
+            ))),
+            SIGNAL_METHOD => Some(EventKind::Signal(serde_json::from_str(raw).ok()?)),
+            AGENT_LAUNCHED_METHOD => Some(EventKind::AgentLaunch(serde_json::from_str(raw).ok()?)),
+            AGENT_ATTACHED_METHOD => Some(EventKind::AgentAttach(serde_json::from_str(raw).ok()?)),
+            AGENT_LAUNCH_WARNINGS_METHOD => Some(EventKind::AgentLaunchWarnings(
+                serde_json::from_str(raw).ok()?,
+            )),
+            AGENT_TUNE_METHOD => Some(EventKind::AgentTune(serde_json::from_str(raw).ok()?)),
+            SOFT_COMPACT_CLAIMED_METHOD => Some(EventKind::AgentSoftCompactClaimed(
+                serde_json::from_str(raw).ok()?,
+            )),
+            SESSION_REBIRTH_METHOD => Some(EventKind::SessionRebirth),
+            SESSION_DEATH_METHOD => Some(EventKind::SessionDeath(serde_json::from_str(raw).ok()?)),
+            method => Some(EventKind::Message {
+                method: MessageEventMethod::parse(method)?,
+                payload: serde_json::from_str(raw).ok()?,
+            }),
         }
     }
 
@@ -888,16 +889,17 @@ impl EventEnvelope {
         event_name: impl Into<String>,
         observation: &AgentLifecycleObservation,
     ) -> Self {
-        let agent_kind = agent_kind.into();
-        let params = serde_json::to_value(AgentLifecyclePayload::new(event_name, observation))
-            .expect("AgentLifecyclePayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
-            agent_kind.clone(),
+            agent_kind,
             "agent-hook",
             AGENT_LIFECYCLE_METHOD,
-            params,
+            &AgentLifecyclePayload {
+                event_name: Some(event_name.into()),
+                observation: observation.clone(),
+                replay: None,
+            },
         )
     }
 
@@ -907,15 +909,13 @@ impl EventEnvelope {
         method: MessageEventMethod,
         reason: Option<&str>,
     ) -> Self {
-        let params = serde_json::to_value(MessageEventPayload::from_record(message, reason))
-            .expect("MessageEventPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             message.workspace_id.clone(),
             session_name,
             "rimz",
             "cli",
             method.as_str(),
-            params,
+            &MessageEventPayload::from_record(message, reason),
         )
     }
 
@@ -930,17 +930,15 @@ impl EventEnvelope {
     ) -> Self {
         let message_id = MessageId::new();
         let at = Timestamp::now();
-        let params = serde_json::to_value(MessageEventPayload::unresolved(
-            message_id, address, channel, sender, text_len, reason, at,
-        ))
-        .expect("MessageEventPayload contains only JSON-serializable fields");
-        Self::new(
+        Self::from_typed(
             workspace_id,
             session_name,
             "rimz",
             "cli",
             MessageEventMethod::Errored.as_str(),
-            params,
+            &MessageEventPayload::unresolved(
+                message_id, address, channel, sender, text_len, reason, at,
+            ),
         )
     }
 }
