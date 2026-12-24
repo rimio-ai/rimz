@@ -675,3 +675,115 @@ fn a_replaced_process_late_interrupt_is_not_followed_from_the_log_or_the_seed() 
         "the live seed carries the row's epoch"
     );
 }
+
+#[test]
+fn subagent_adoption_clears_launch_and_epoch_so_old_launch_events_are_folded() {
+    let (_dir, _store, paths) = fixture();
+    let mut follower = EventFollower::open(paths.clone(), true).unwrap();
+    let mut adopted = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("s1")),
+        LifecycleSignal::Registered,
+    );
+    adopted.parent_agent_id = Some(AgentSessionId::from("parent-1"));
+    let adoption = crate::store::event::EventEnvelope::agent_lifecycle(
+        paths.workspace_id.clone(),
+        "room",
+        "claude",
+        "SubagentAdopted",
+        &adopted,
+    );
+    for event in [
+        stamped(&follower, 0, LifecycleSignal::Registered),
+        resume_attach(&follower, 1),
+        adoption,
+        stamped(&follower, 0, LifecycleSignal::TurnStarted { turn_id: None }),
+    ] {
+        event_log::append(&paths.events_log, &event).unwrap();
+    }
+
+    let batch = follower.poll().unwrap();
+    assert_eq!(batch.events.len(), 3, "{:?}", batch.events);
+    let FollowEvent::Lifecycle(last) = batch.events.last().unwrap() else {
+        panic!("lifecycle")
+    };
+    assert_eq!(last.status, AgentStatus::Running);
+    let key = (
+        AgentKind::new_unchecked("claude"),
+        AgentSessionId::from("s1"),
+    );
+    let state = &follower.states[&key];
+    assert_eq!(state.launch, None);
+    assert_eq!(state.epoch, 0);
+    assert_eq!(
+        state.parent_agent_id,
+        Some(AgentSessionId::from("parent-1"))
+    );
+}
+
+#[test]
+fn unterminated_rotated_archive_warns_launch_tail_only_and_delivers_prior_frames() {
+    use std::io::Write as _;
+
+    let (_dir, store, paths) = fixture();
+    append(&store, LifecycleSignal::Registered);
+    let mut follower = EventFollower::open(paths.clone(), false).unwrap();
+    let mut tail = LaunchTail::from_cursor(paths.clone(), follower.cursor);
+
+    append(&store, LifecycleSignal::TurnStarted { turn_id: None });
+    let rotated = store.rotate_event_log(1, None).unwrap();
+    let event_log::RotationOutcome::Rotated { archive_path, .. } = rotated.rotation else {
+        panic!("expected rotated archive");
+    };
+    let mut archive = fs::OpenOptions::new()
+        .append(true)
+        .open(&archive_path)
+        .unwrap();
+    archive.write_all(b"99 {\"partial\"").unwrap();
+    append(
+        &store,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+
+    let mut tail_signals = Vec::new();
+    let tail_warnings = tail
+        .poll(|event| {
+            if let EventKind::AgentLifecycle(payload) = event.kind() {
+                tail_signals.push(payload.observation.signal);
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        tail_warnings,
+        vec![format!(
+            "lifecycle event-log archive tail could not be read: {}",
+            archive_path.display()
+        )]
+    );
+    assert_eq!(
+        tail_signals,
+        vec![
+            LifecycleSignal::TurnStarted { turn_id: None },
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        ]
+    );
+
+    let batch = follower.poll().unwrap();
+    assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
+    let statuses: Vec<_> = batch
+        .events
+        .iter()
+        .map(|event| match event {
+            FollowEvent::Lifecycle(event) => event.status,
+            FollowEvent::Signal(_) => panic!("expected lifecycle event"),
+        })
+        .collect();
+    assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Success]);
+}

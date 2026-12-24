@@ -176,7 +176,13 @@ mod tests {
         let kind = AgentKind::new_unchecked("claude");
 
         assert!(read(&paths).is_empty());
-        assert!(!withdraw(&paths, &kind, &"a".into()).expect("withdraw nothing"));
+        let held = WorkspaceLock::acquire(&paths.workspace_lock).expect("hold the lock");
+        assert!(!withdraw(&paths, &kind, &"a".into()).expect("withdraw nothing, lock-free"));
+        assert_eq!(
+            withdraw_before(&paths, &kind, &"a".into(), Timestamp::MAX).expect("lock-free"),
+            None
+        );
+        drop(held);
         assert!(!paths.idle_stop_requests.exists());
 
         arm(&paths, request("a", 180)).expect("arm a");
@@ -248,5 +254,28 @@ mod tests {
         )
         .expect("write unknown version");
         assert!(read(&paths).is_empty());
+    }
+
+    #[test]
+    fn arm_unless_pending_stores_when_absent_and_preserves_existing_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
+            .expect("paths");
+
+        assert!(arm_unless_pending(&paths, request("a", 180)).expect("arm absent"));
+        assert_eq!(read(&paths), [request("a", 180)]);
+        let mut before = std::fs::read(&paths.idle_stop_requests).expect("bytes before");
+        before.extend_from_slice(b"\n \n");
+        std::fs::write(&paths.idle_stop_requests, &before).expect("a layout RimZ never writes");
+
+        assert!(!arm_unless_pending(&paths, request("a", 60)).expect("skip existing"));
+        assert_eq!(
+            std::fs::read(&paths.idle_stop_requests).expect("bytes after"),
+            before
+        );
+        assert_eq!(read(&paths), [request("a", 180)]);
+
+        assert!(arm_unless_pending(&paths, request("b", 60)).expect("arm second session"));
+        assert_eq!(read(&paths), [request("a", 180), request("b", 60)]);
     }
 }
