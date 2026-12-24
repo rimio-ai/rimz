@@ -202,7 +202,6 @@ fn lifecycle_carries_stable_fields_forward_when_event_omits_them() {
             description: None,
         },
     );
-    // SessionStart establishes the capability and progress lines.
     let start = raw_lifecycle(
         "codex",
         serde_json::json!({
@@ -219,7 +218,6 @@ fn lifecycle_carries_stable_fields_forward_when_event_omits_them() {
             "worktree_branch": "main",
         }),
     );
-    // A prompt-submit moves the agent to running but reports no model.
     let prompt = raw_lifecycle(
         "codex",
         serde_json::json!({
@@ -237,13 +235,9 @@ fn lifecycle_carries_stable_fields_forward_when_event_omits_them() {
     let agent = &agents[0];
     assert_eq!(agent.status, AgentStatus::Running);
     assert_eq!(agent.task.as_deref(), Some("fix auth flow"));
-    // Capability survives the prompt.
     assert_eq!(agent.model.as_deref(), Some("GPT-5.5"));
     assert_eq!(agent.effort.as_deref(), Some("high"));
     assert_eq!(agent.usage.context_window, Some(258_400));
-    // The gauge percentage is derived from the carried window and used split
-    // (cache_read + fresh_input = 10_200 of 258_400 ≈ 3%), so it stays
-    // consistent with the window label across an event that omits it.
     assert_eq!(
         agent.context_fill().and_then(|fill| fill.display_percent()),
         Some(3)
@@ -404,10 +398,6 @@ fn old_shape_lifecycle_with_nulls_and_runtime_owner_still_folds() {
 
 #[test]
 fn context_gauge_tracks_the_carried_window_across_a_marker_drop() {
-    // The exact drift bug: an early hook detects the 1M window from the `[1m]`
-    // marker, a later hook drops the marker and carries only token totals. The
-    // percentage must track the carried 1M window (164k of 1M ≈ 16%), never
-    // recompute against a 200k default and read 82%.
     let start = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -443,9 +433,6 @@ fn context_gauge_tracks_the_carried_window_across_a_marker_drop() {
 
 #[test]
 fn context_gauge_derives_from_the_descriptor_default_when_no_window_reported() {
-    // A bare-model Claude session that never sees the `[1m]` marker reports no
-    // window; the gauge derives against the 200k definition default (100k of
-    // 200k = 50%) so the bar still reads a percentage.
     let stop = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -469,10 +456,6 @@ fn context_gauge_derives_from_the_descriptor_default_when_no_window_reported() {
 
 #[test]
 fn model_label_holds_canonical_across_suffix_drop() {
-    // The live flip: SessionStart reports the suffixed id, the prompt omits
-    // model entirely, and the first Stop falls back to the transcript's
-    // bare id. Canonicalizing at reduce time keeps the label stable so the
-    // `[1m]` tag never appears and then vanishes.
     let start = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -507,8 +490,6 @@ fn model_label_holds_canonical_across_suffix_drop() {
 
 #[test]
 fn session_less_lifecycle_events_are_quarantined_not_merged() {
-    // Identity is required: an event without an agent_id folds to nothing
-    // rather than collapsing distinct session-less instances into one row.
     let event = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -571,8 +552,6 @@ fn report_to_survives_lifecycle_events_and_compaction_successor() {
         EventEnvelope::agent_lifecycle(workspace(), "session", "claude", "SessionStart", &reg);
     reg_ev.timestamp = Timestamp::from_second(101).unwrap();
 
-    // Hot lifecycle turn event strips lifetime fields (including `report_to`) and must keep
-    // `Nobody`.
     let mut turn = reg.clone();
     turn.signal = LifecycleSignal::TurnStarted { turn_id: None };
     turn.launch.report_to = ReportTo::Nobody;
@@ -587,7 +566,6 @@ fn report_to_survives_lifecycle_events_and_compaction_successor() {
     );
     turn_ev.timestamp = Timestamp::from_second(102).unwrap();
 
-    // Compaction successor in the same pane under the same runtime owner inherits `report_to`.
     let mut successor = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("sess-2")),
         LifecycleSignal::Registered,

@@ -1,6 +1,3 @@
-//! Pane binding: which store agent owns which live pane, the own-view
-//! projection, and the daemon-view predicates.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -112,10 +109,6 @@ impl<'a> PaneBindingIndex<'a> {
         self.stamped_matching(pane, |agent| agent.parent_agent_id.is_none())
     }
 
-    /// The newest RimZ launch, root or launched child, stamped on this live pane.
-    /// Unlike [`Self::stamped_agent`], this deliberately ignores the adapter's
-    /// same-pane primary policy: a later launch is the pane-incarnation clock
-    /// even while an older session remains retained in the rollup.
     pub(super) fn latest_launch_agent(
         &self,
         pane: &PaneRef,
@@ -159,9 +152,6 @@ impl<'a> PaneBindingIndex<'a> {
 
 pub(super) enum PaneBindingDisposition<'a> {
     Agent(&'a AgentState),
-    /// A pane-backed launched child remains addressable and normally renders
-    /// inside its root parent's card. The row projection promotes it when that
-    /// parent has no live row.
     NestedAgent(&'a AgentState),
     Idle(Box<SidebarRow>),
     NotTracked {
@@ -285,29 +275,15 @@ fn newborn_unknown_cwd(pane: &PaneRef, panes_produced_at_ms: Option<u64>) -> boo
         && super::process::pane_command_is_known(pane)
 }
 
-/// One sidebar's view of the panes sharing its tab/window. `None` on the
-/// snapshot means the count could not be determined (no `--exclude-pane-id`, or
-/// the caller's pane was absent from the live list); the renderer treats that
-/// as "never self-close".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarOwnView {
     pub sibling_count: usize,
-    /// The view's working (non-sidebar) sibling pane ids. Notify targeting,
-    /// self-close, and stranded-focus repair use this set. `#[serde(default)]`
-    /// keeps the wire shape stable.
     #[serde(default)]
     pub working_pane_ids: Vec<PaneId>,
-    /// Whether the caller's own view is a managed background view (`dashboard`
-    /// or `rimzd`): its siblings, after dropping any sidebar pane, are
-    /// non-empty and all background-view panes (`pane_is_host`).
-    /// `#[serde(default)]` keeps the wire shape stable for older producers.
     #[serde(default)]
     pub own_view_is_daemon: bool,
 }
 
-/// Whether `agent` is owned by a shared app-server daemon
-/// ([`crate::agents::codex::codex_daemon_pids`] today): a root (non-subagent)
-/// daemon-hooked session whose recorded hook owner is a daemon by kind or pid.
 pub(super) fn is_daemon_owned(agent: &AgentState, daemon_pids: &BTreeSet<u32>) -> bool {
     let daemon_hooked = crate::agents::spec_by_kind(agent.kind.as_str())
         .is_some_and(|definition| definition.capabilities.daemon_hooked_sessions);
@@ -319,9 +295,6 @@ pub(super) fn is_daemon_owned(agent: &AgentState, daemon_pids: &BTreeSet<u32>) -
     })
 }
 
-/// Admission feeds rows, agent_panes, rimz agents, and message addressing. A
-/// user can start a real agent in a background view (`dashboard` or `rimzd`),
-/// so those views require a stamped agent rather than blanket exclusion.
 pub(super) fn pane_admits_card(
     pane: &PaneRef,
     exclude: Option<&PaneId>,
@@ -347,15 +320,10 @@ pub(super) fn pane_admits_card(
     true
 }
 
-/// What a row's recorded owner says about the live pane its stamp names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnerProof {
-    /// The pane's root process is the owner or one of its recorded parents.
     Proven,
-    /// The owner's recorded parent chain does not reach the pane's root.
     Disproven,
-    /// No owner of this unended row, a daemon or script owner, another
-    /// subject, an empty chain, or a pane without a root pid.
     Unknown,
 }
 
@@ -383,14 +351,6 @@ fn owner_proof(agent: &AgentState, pane: &PaneRef) -> OwnerProof {
     }
 }
 
-/// The one gate a stamped row passes to bind the live pane its stamp names,
-/// for every agent kind. A proven owner binds with no clock or program
-/// evidence, a disproven one never binds, and an unknown one binds only while
-/// the pane's start, activity clocks and program agree with the row.
-/// Ancestry proves containment, not tenancy, so a pane whose hosted process
-/// names another kind rejects the row in every tier, and a proven row on a
-/// pane with no hosted kind is also rejected while the foreground command
-/// names another kind (a provider started beside a suspended one).
 fn stamped_agent_matches_live_pane(agent: &AgentState, stamped: &PaneRef, pane: &PaneRef) -> bool {
     if stamped.pane_id != pane.pane_id {
         return false;
@@ -417,9 +377,6 @@ fn stamped_agent_matches_live_pane(agent: &AgentState, stamped: &PaneRef, pane: 
     }
 }
 
-/// An unproven row holds its pane only while the pane's program names its
-/// kind and no clock shows the row belongs to an older instance: activity
-/// older than the pane's start or its hosted process's start.
 fn unproven_tenancy_holds(agent: &AgentState, pane: &PaneRef) -> bool {
     if !pane_start_allows_bind(agent.last_activity, pane)
         || pane
@@ -437,10 +394,6 @@ fn unproven_tenancy_holds(agent: &AgentState, pane: &PaneRef) -> bool {
     }
 }
 
-/// Defensive guard for exact-identity read-time binds: when the pane's process
-/// start is known, a session whose `last_activity` predates that start belongs
-/// to an older instance, not the process now in the pane. Fail-open on an
-/// unknown start; the lazy cwd fallback adds its own evidence gate on top.
 fn pane_start_allows_bind(last_activity: Timestamp, pane: &PaneRef) -> bool {
     pane.pane_process_start
         .is_none_or(|start| last_activity >= start)

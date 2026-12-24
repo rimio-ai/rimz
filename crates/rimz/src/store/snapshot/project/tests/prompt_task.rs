@@ -51,8 +51,6 @@ fn prompt_persists_past_stop_while_task_clears() {
         }),
     );
     let prompt_ts = prompt.timestamp;
-    // Stop carries neither task nor prompt: task is activity-bound and clears,
-    // but the prompt persists to label the unnamed session past its turn.
     let stop = raw_lifecycle(
         "claude",
         serde_json::json!({ "event_name": "Stop", "agent_id": "s1", "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false } }),

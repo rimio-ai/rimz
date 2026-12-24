@@ -455,7 +455,6 @@ fn next_lifecycle_signal_closes_missed_compaction_bracket() {
             ),
         ),
     ] {
-        // Derived kinds have no completion signal, so the next signal closes and counts.
         let derived = reduce_agent_states(&[
             lifecycle_at("droid", 0, "UserPromptSubmit", signal("turn_started")),
             lifecycle_at("droid", 1, "PreCompact", signal("compacting")),
@@ -464,7 +463,6 @@ fn next_lifecycle_signal_closes_missed_compaction_bracket() {
         assert_eq!(derived[0].compaction_count, 1, "derived {label}");
         assert!(derived[0].compacting_since.is_none(), "derived {label}");
 
-        // Native kinds lower the head on the next signal without counting or stamping.
         let native = reduce_agent_states(&[
             lifecycle_at("claude", 0, "UserPromptSubmit", signal("turn_started")),
             lifecycle_at("claude", 1, "PreCompact", signal("compacting")),
@@ -488,7 +486,6 @@ fn turn_started_at_is_stamped_when_progress_reconciles_a_turn_open() {
     );
 }
 
-/// A lifecycle event carrying a usage reading beside its signal.
 fn lifecycle_reading(
     event_name: &str,
     signal: serde_json::Value,
@@ -505,7 +502,6 @@ fn lifecycle_reading(
     raw_lifecycle("claude", params)
 }
 
-/// 85k input-side tokens of a 200k window, measured before the compaction.
 fn full_reading() -> serde_json::Value {
     serde_json::json!({
         "context_window": 200_000,
@@ -781,7 +777,6 @@ fn linked_continuation_without_a_prior_enters_the_gap() {
         assert!(agent.compacted_at.is_some(), "{label}");
         assert_eq!(agent.compacted_awaiting_prompt, None, "{label}");
 
-        // A later non-echo end immediately restating the creating compaction must not count.
         let restated = raw_lifecycle_at(
             "codex",
             2,
@@ -793,7 +788,6 @@ fn linked_continuation_without_a_prior_enters_the_gap() {
         let after_restate = reduce_agent_states(&[opening.clone(), restated.clone()]).remove(0);
         assert_eq!(after_restate.compaction_count, 0, "{label} restated");
 
-        // A genuinely new compaction on the successor row counts.
         let new_open = raw_lifecycle_at(
             "codex",
             3,
@@ -820,7 +814,6 @@ fn completed_compaction_retires_the_usage_measured_before_it() {
     let mut events = vec![
         lifecycle_reading("UserPromptSubmit", signal("turn_started"), full_reading()),
         lifecycle("claude", "PreCompact", signal("compacting")),
-        // Claude's close hook re-reads the same transcript record.
         lifecycle_reading("PostCompact", compaction_ended(Some(false)), full_reading()),
     ];
 
@@ -1030,7 +1023,6 @@ fn a_second_compaction_withholds_only_the_first_ones_stale_sidecar_estimate() {
     }
 }
 
-/// What Claude reports once the boundary record is on disk: a bare total.
 fn compacted_reading() -> serde_json::Value {
     serde_json::json!({ "total_tokens": 5_717 })
 }
@@ -1099,8 +1091,6 @@ fn in_turn_automatic_close_clears_unprompted_latch_but_parked_keeps_it() {
         envelope
     };
 
-    // Open Running turn: command Sent sets the unprompted latch, and an unbracketed
-    // automatic close clears it and counts the compaction once.
     let mut open_events = vec![
         lifecycle_at("antigravity", 1, "PreInvocation", signal("turn_started")),
         sent_command("antigravity", 2),
@@ -1127,7 +1117,6 @@ fn in_turn_automatic_close_clears_unprompted_latch_but_parked_keeps_it() {
     assert_eq!(after_echo.compaction_count, 1);
     assert_eq!(after_echo.compacted_awaiting_prompt, None);
 
-    // Parked row: the automatic close keeps the row parked and does not clear the latch.
     let parked_events = vec![
         lifecycle_at("antigravity", 1, "PreInvocation", signal("turn_started")),
         lifecycle_at(
@@ -1216,8 +1205,6 @@ fn end_after_an_early_close_keeps_the_retired_value_and_the_count() {
 
 #[test]
 fn second_end_of_one_compaction_keeps_the_fresh_figure() {
-    // Claude reports every compaction's end twice, as `PostCompact` and as a
-    // compact `SessionStart`; the second arrives with the bracket closed.
     let agent = reduce_agent_states(&[
         lifecycle_reading("UserPromptSubmit", signal("turn_started"), full_reading()),
         lifecycle("claude", "PreCompact", signal("compacting")),
@@ -1302,10 +1289,7 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         )
     };
 
-    // Kind-agnostic: both antigravity and claude retire whatever the event carries when prior hook
-    // usage gave none.
     for source in ["antigravity", "claude"] {
-        // Explicit bracketed close.
         let mut agent = reduce_agent_states(&[
             lifecycle(source, "PreInvocation", signal("turn_started")),
             lifecycle(source, "PreInvocation", signal("compacting")),
@@ -1326,7 +1310,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
             "{source}"
         );
 
-        // Unbracketed explicit close.
         let unbracketed = reduce_agent_states(&[
             lifecycle(source, "PreInvocation", signal("turn_started")),
             stamped_event(source, "Stop", compaction_ended(Some(false)), 26_700),
@@ -1334,7 +1317,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         .remove(0);
         assert_eq!(unbracketed.retired_context_tokens, Some(26_700), "{source}");
 
-        // On Native kinds, a bracket lowered by a non-end signal retires nothing.
         let lowered = reduce_agent_states(&[
             lifecycle(source, "PreInvocation", signal("turn_started")),
             lifecycle(source, "PreInvocation", signal("compacting")),
@@ -1344,7 +1326,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         assert_eq!(lowered.retired_context_tokens, None, "{source}");
         assert_eq!(lowered.compaction_count, 0, "{source}");
 
-        // Second compaction after a new reading replaces the retired figure.
         let second = reduce_agent_states(&[
             lifecycle(source, "PreInvocation", signal("turn_started")),
             lifecycle(source, "PreInvocation", signal("compacting")),
@@ -1356,7 +1337,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         .remove(0);
         assert_eq!(second.retired_context_tokens, Some(41_000), "{source}");
 
-        // Failed compaction retires nothing even if stamped.
         let failed = reduce_agent_states(&[
             lifecycle(source, "PreInvocation", signal("turn_started")),
             lifecycle(source, "PreInvocation", signal("compacting")),
@@ -1366,7 +1346,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         assert_eq!(failed.retired_context_tokens, None, "{source}");
     }
 
-    // Hook-carried usage still wins over a stamped value.
     let hook_wins = reduce_agent_states(&[
         lifecycle_reading("UserPromptSubmit", signal("turn_started"), full_reading()),
         lifecycle("claude", "PreCompact", signal("compacting")),
@@ -1540,7 +1519,6 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
     let fresh_after = || serde_json::json!({ "fresh_input_tokens": 6_000, "output_tokens": 40 });
     let ts = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();
 
-    // 1. Claude real order: PreCompact, echo SessionStart, then PostCompact (at rest and mid-turn).
     for (label, at_rest, auto) in [
         ("manual at rest", true, Some(false)),
         ("auto mid-turn", false, Some(true)),
@@ -1603,7 +1581,6 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         );
     }
 
-    // 2. Codex: PreCompact, PostCompact, then echo adjacent and with signals between.
     {
         let adjacent = reduce_agent_states(&[
             reading_at(
@@ -1670,7 +1647,6 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(separated.compacted_awaiting_prompt, None);
     }
 
-    // 3. Reused summary (no PreCompact open): echo then PostCompact.
     {
         let reused = reduce_agent_states(&[
             reading_at(
@@ -1698,7 +1674,6 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(reused.usage.reading_tokens(), Some(5_717));
     }
 
-    // 4. Head lowered early by a tool report, then echo and PostCompact.
     {
         let early_lowered = reduce_agent_states(&[
             reading_at(
@@ -1726,7 +1701,6 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(early_lowered.usage.reading_tokens(), Some(5_717));
     }
 
-    // 5. Legacy unflagged records (echo omitted / false) with adjacent ends in every order.
     let legacy_cases = [
         (
             "legacy claude order (SessionStart then PostCompact)",
@@ -1897,7 +1871,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
         })
     };
 
-    // Pre-reminder usage never creates a soft_compact mark.
     let pre = reduce_agent_states(&[reading_at(
         "claude",
         1,
@@ -1908,8 +1881,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     .remove(0);
     assert_eq!(pre.soft_compact, None);
 
-    // After reminder Sent, blank/retired events leave low_water as None
-    // (never inherited from pre-reminder usage).
     let retired_only = reduce_agent_states(&[
         reading_at(
             "claude",
@@ -1921,7 +1892,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
         wrap_up_sent("claude", 2),
         lifecycle_at("claude", 3, "PreCompact", signal("compacting")),
         lifecycle_at("claude", 4, "PostCompact", compaction_ended(Some(true))),
-        // Stale re-report of retired 50k is cleared before updating low-water.
         reading_at(
             "claude",
             5,
@@ -1941,8 +1911,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     );
     assert_eq!(mark.low_water_pct, None);
 
-    // Post-reminder readings keep their minimum, ignore blank events,
-    // and reset on the next reminder.
     let mut seq = vec![
         reading_at(
             "claude",
@@ -1982,7 +1950,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     assert_eq!(mark.low_water_tokens, Some(18_000));
     assert_eq!(mark.low_water_pct, Some(9));
 
-    // Sending a second reminder resets low-water to None.
     seq.push(wrap_up_sent("claude", 8));
     let reset = reduce_agent_states(&seq).remove(0);
     let mark = reset.soft_compact.expect("second reminder stamps mark");
@@ -1990,7 +1957,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     assert_eq!(mark.low_water_tokens, None);
     assert_eq!(mark.low_water_pct, None);
 
-    // Percent-only readings (Pi/OMP) track low_water_pct independently.
     let pi_pct = reduce_agent_states(&[
         reading_at(
             "pi",
@@ -2021,7 +1987,6 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     assert_eq!(mark.low_water_tokens, None);
     assert_eq!(mark.low_water_pct, Some(12));
 
-    // A linked continuation row resets compactions and both low-water fields.
     let continuation = raw_lifecycle_at(
         "codex",
         5,
@@ -2119,7 +2084,6 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
     let m2 = MessageId::new();
     let start = turn_started(1, Some("t1"), Some("initial task"));
 
-    // 1. First queued StallInterrupt wins; a second queued one does not overwrite it.
     let after_two_queues = reduce_agent_states(&[
         start.clone(),
         msg_event(10, &m1, "message.queued", "queued", None),
@@ -2137,8 +2101,6 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
         "first queued stall interrupt owns the mark"
     );
 
-    // 2. Second message ending leaves the first mark intact; first message ending untyped with no
-    //    key pressed drops it, while a key-pressed untyped ending keeps it and stamps settled_at.
     let after_m2_canceled = reduce_agent_states(&[
         start.clone(),
         msg_event(10, &m1, "message.queued", "queued", None),
@@ -2214,8 +2176,6 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
     assert!(after_pressed_cancel.ends_turn_for_rimz(ts(15)));
     assert!(!after_pressed_cancel.ends_turn_for_rimz(ts(20)));
 
-    // 3. Sent stamps typed_at; terminal TimedOut or Delivered afterward keeps the mark and stamps
-    //    settled_at so a later stop in the same turn does not count as RimZ's.
     for (method, status) in [
         ("message.delivered", "delivered"),
         ("message.timed_out", "timed_out"),
@@ -2270,8 +2230,6 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
         Some(ts(20))
     );
 
-    // 4. Typed mark is kept across promptless starts, note-only prompts, keepalive-only prompts,
-    //    and ignored transitions.
     let base_typed = vec![
         start.clone(),
         msg_event(10, &m1, "message.queued", "queued", None),
@@ -2336,8 +2294,6 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
         );
     }
 
-    // 5. Mark is dropped on human text, agent message, another notice, note joined with other text,
-    //    and registration.
     let agent_msg = "Type: AGENT_MESSAGE\nFrom: @peer\nContent:\nnext task";
     let wait_notice = "Type: WAIT\nFrom: @rimz\nContent:\nwatch fired";
     let joined_human = format!("actually do this\n\n{note_prompt}");

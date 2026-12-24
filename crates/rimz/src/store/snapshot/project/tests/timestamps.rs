@@ -320,7 +320,6 @@ fn a_kept_verdict_lasts_while_a_finished_row_rests_at_idle() {
         (row.status, row.finished_at, row.kept_verdict)
     };
 
-    // Every rest at Idle that follows the finish with no turn between keeps it.
     let mut events = finished();
     assert_eq!(fold(&events), (AgentStatus::Success, Some(at(3)), None));
     for (secs, event_name, rest) in [
@@ -363,7 +362,6 @@ fn a_kept_verdict_lasts_while_a_finished_row_rests_at_idle() {
         );
     }
 
-    // A turn that opens drops it, whatever that turn then rests on.
     events.push(lifecycle(21, "UserPromptSubmit", started()));
     assert_eq!(fold(&events), (AgentStatus::Running, None, None));
     for (event_name, end, after) in [
@@ -392,7 +390,6 @@ fn a_kept_verdict_lasts_while_a_finished_row_rests_at_idle() {
         );
     }
 
-    // A row folded before the field existed keeps its verdict on its first reopen.
     let mut prior = serde_json::to_value(reduce_agent_states(&finished()).remove(0)).unwrap();
     assert!(
         prior
@@ -1093,8 +1090,10 @@ fn launch_carries_or_restamps_start_clocks_but_drops_end_clock() {
                 prior.user_turn_started_at
             }
         );
-        // Reported launch asymmetry, not endorsed: lifecycle registration carries this clock.
-        assert_eq!(state.turn_ended_at, None);
+        assert_eq!(
+            state.turn_ended_at, None,
+            "agent.launched drops turn_ended_at, unlike lifecycle registration"
+        );
     }
 }
 
@@ -1278,8 +1277,6 @@ fn registered_at_stamps_first_event_and_survives_end_and_restart() {
 
     let agents = reduce_agent_states(&[start.clone(), prompt, stop]);
 
-    // Identity, never activity: the spawn key is the first event's instant and
-    // no later event re-stamps it — the sidebar's calm order stands on that.
     assert_eq!(agents[0].registered_at, Some(born));
 
     let end = raw_lifecycle_at(
@@ -1302,8 +1299,6 @@ fn registered_at_stamps_first_event_and_survives_end_and_restart() {
 
     let agents = reduce_agent_states(&[start, end, reborn]);
 
-    // Ending retains the durable session row, so a later lifecycle event under
-    // the same provider id clears the end stamp without replacing its identity.
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].registered_at, Some(born));
     assert_eq!(agents[0].last_seen, reborn_ts);
@@ -1601,6 +1596,9 @@ fn a_ping_only_turn_moves_only_the_cache_clock() {
         (
             state.status,
             state.phase,
+            state.prompt.clone(),
+            state.first_prompt.clone(),
+            state.prompt_wake_only,
             state.last_activity,
             state.turn_started_at,
             state.turn_ended_at,
@@ -1655,7 +1653,6 @@ fn a_ping_only_turn_moves_only_the_cache_clock() {
         assert!(!closed.ping_turn);
         assert_eq!(observable(&closed), observable(&before), "{opener:?}");
         assert_eq!(closed.pinged_at, Some(events[3].timestamp));
-        // The cache clock counts from the ping's open; the pacing key names it by its close.
         assert_eq!(closed.last_request_at(), Some(events[2].timestamp));
         assert_eq!(closed.request_key(), Some(events[3].timestamp));
         assert_eq!(closed.keepalive_since, open.keepalive_since);
@@ -1678,7 +1675,6 @@ fn a_ping_only_turn_moves_only_the_cache_clock() {
         assert_eq!(real.last_request_at(), Some(events[5].timestamp));
     }
 
-    // A ping that grows into work the user must see folds as that work.
     let base = vec![
         started(1, Some("do X"), "r1"),
         ended(2, "r1"),
@@ -1704,7 +1700,6 @@ fn a_ping_only_turn_moves_only_the_cache_clock() {
     assert!(!state.ping_turn);
     assert_eq!(state.status, AgentStatus::Waiting);
 
-    // A real turn's late report stays ignored while a ping is open.
     let late = vec![
         started(1, Some("do X"), "r1"),
         started(2, Some("again"), "r2"),
@@ -1717,8 +1712,6 @@ fn a_ping_only_turn_moves_only_the_cache_clock() {
     assert_eq!(state.turn_ended_at, Some(late[2].timestamp));
     assert_eq!(state.status, AgentStatus::Success);
 
-    // So does a duplicate verdict for the real turn the ping followed: only the
-    // ping's own close moves the cache clock, and the next real turn folds.
     let mut dup = late[..4].to_vec();
     let rested = fold(&dup[..3]);
     dup.extend([ended(5, "r2"), interrupted(6, "r2")]);
@@ -1801,7 +1794,6 @@ fn a_ping_on_a_row_parked_on_background_work_moves_only_the_cache_clock() {
     );
     assert_eq!(closed.pinged_at, Some(events[3].timestamp));
 
-    // A turn still in flight is no rest: the same prompt opens real work.
     let working = [started(1, Some("build it")), started(2, Some(ping))];
     let active = fold(&working);
     assert!(!active.ping_turn);
@@ -1830,8 +1822,6 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
     };
     let human = "keep going";
     let delivered = "Type: AGENT_MESSAGE\nFrom: @planner\nContent:\nPlease review.";
-    // The last real request: a prompt at 10, a tool at 18, the Stop at 20, which the
-    // provider recorded at 15. The view joins the tool clock and the context sidecar.
     let real = vec![started(10, human), ended(20, false)];
     let view = |events: &[EventEnvelope],
                 tool: Option<i64>,
@@ -1879,7 +1869,6 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
             for class in limits {
                 let row = view(&refused, tool, recorded, Some((class, 104)));
                 assert_eq!(clock(&row), before, "{class:?} {case}");
-                // What status, stall, recovery and auto-continue read stays as it was.
                 assert_eq!(
                     (
                         row.status,
@@ -1899,14 +1888,12 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
                     ),
                     "{class:?} {case}"
                 );
-                // A turn that ran a tool made requests.
                 let worked = view(&refused, Some(102), recorded, Some((class, 104)));
                 assert_eq!(
                     clock(&worked),
                     (Some(at(102)), false, Some(at(102))),
                     "{case}"
                 );
-                // Two refusals in a row still read the last real request.
                 let twice = [
                     refused.clone(),
                     vec![started(200, prompt), ended(201, true)],
@@ -1914,7 +1901,6 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
                 .concat();
                 let row = view(&twice, tool, recorded, Some((class, 201)));
                 assert_eq!(clock(&row), before, "{class:?} twice {case}");
-                // A real turn after the refusal moves the clock to it.
                 let resumed = [
                     refused.clone(),
                     vec![started(200, prompt), ended(210, false)],
@@ -1927,8 +1913,6 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
                 let row = view(&refused, tool, recorded, Some((class, 104)));
                 assert_eq!(clock(&row), today, "{class:?} {case}");
             }
-            // Before the class lands, and with a marker from an earlier turn, the prompt
-            // counts as today; once the marker lands the clock moves back to the request.
             assert_eq!(
                 clock(&view(&refused, tool, recorded, None)),
                 today,
@@ -1940,7 +1924,6 @@ fn a_limit_refused_prompt_keeps_the_cache_clock_on_the_last_real_request() {
                 today,
                 "{case}"
             );
-            // A clean end ran its request, whatever mid-turn marker the provider wrote.
             let clean = [real.clone(), vec![started(100, prompt), ended(104, false)]].concat();
             let marked = Some((TurnErrorClass::PausedRateLimit, 102));
             assert_eq!(
@@ -1969,9 +1952,6 @@ fn a_limit_refusal_left_running_keeps_the_record_of_the_last_request_that_ran() 
         None,
         json!({"signal": "turn_ended", "errored": false, "parked_on_background": false}),
     );
-    // The last turn that ran: a prompt at 10, a tool at 18, the Stop at 20. A refusal that ends
-    // no turn leaves the refused prompt at 100 running with a limit marker newer than its last
-    // activity.
     let refused = [started(10), ended, started(100)];
     let view = |events: &[EventEnvelope],
                 tool: i64,
@@ -2004,8 +1984,6 @@ fn a_limit_refusal_left_running_keeps_the_record_of_the_last_request_that_ran() 
     };
     let today = (Some(at(20)), false, Some(at(20)));
     let rate = TurnErrorClass::PausedRateLimit;
-    // An outright refusal reads the record of the last turn's request at 19; a refusal after
-    // a tool result at 103 reads the request at 101 that asked for the tool.
     for (case, tool, recorded) in [("outright", 18, 19), ("mid-turn", 103, 101)] {
         let row = view(&refused, tool, Some(recorded), rate, 105);
         assert_eq!(
@@ -2034,20 +2012,17 @@ fn a_limit_refusal_left_running_keeps_the_record_of_the_last_request_that_ran() 
             Some(at(recorded)),
             "{case} spend"
         );
-        // Without a record the open turn clamps to the last turn's end, as before.
         assert_eq!(
             clock(&view(&refused, tool, None, rate, 105)),
             today,
             "{case}"
         );
-        // An overload struck after its request ran, so the refused input stales the record.
         let overloaded = TurnErrorClass::PausedOverloaded;
         assert_eq!(
             clock(&view(&refused, tool, Some(recorded), overloaded, 105)),
             today,
             "{case} overload"
         );
-        // Activity after the marker ends the refusal's reading: a tool, or a later prompt.
         assert_eq!(
             clock(&view(&refused, 106, Some(recorded), rate, 105)),
             today,
@@ -2060,8 +2035,6 @@ fn a_limit_refusal_left_running_keeps_the_record_of_the_last_request_that_ran() 
             "{case} prompt after"
         );
     }
-    // A second refused prompt at 200 opens over the first, which never closed, so the row
-    // still reads the record of the last request that ran.
     let twice = [refused.to_vec(), vec![started(200)]].concat();
     assert_eq!(
         clock(&view(&twice, 18, Some(19), rate, 205)),
@@ -2151,9 +2124,6 @@ fn prompt_copy_premise_breaks_only_on_a_real_prompt_after_restart_or_launch_adop
     assert_eq!(held_after(&adopted, 1), [true, false]);
 }
 
-/// A steer or a background child's start restamps an open turn's start, while its close
-/// and its carry stay at the turn before: `prior_turn_for_next` keeps the carry of a turn
-/// that never closed. The no-request rung bounds a request record by that close.
 #[test]
 fn a_restamp_on_an_open_turn_keeps_the_earlier_close_and_carry() {
     let at = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();
@@ -2200,8 +2170,6 @@ fn a_restamp_on_an_open_turn_keeps_the_earlier_close_and_carry() {
     }
 }
 
-/// A keep-warm ping at rest moves only the ping stamps: the last turn's close stays where
-/// the turn before left it, so the ping's request record is newer than that close.
 #[test]
 fn a_ping_at_rest_moves_only_the_ping_stamps() {
     let at = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();

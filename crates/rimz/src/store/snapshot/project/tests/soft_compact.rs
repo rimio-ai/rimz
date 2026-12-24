@@ -17,7 +17,6 @@ fn message(at: i64, id: &str, tag: &str, status: MessageStatus) -> EventEnvelope
     rewrite(at, id, tag, status, method, None)
 }
 
-/// A message event `method` with `reason`, as a requeue, an edit, or a rebind writes one.
 fn rewrite(
     at: i64,
     id: &str,
@@ -42,14 +41,11 @@ fn rewrite(
     event
 }
 
-/// One message id per tag, so a tag's events in a test name the same record, as the
-/// rebind and every rewrite of one record do.
 fn tagged_id(tag: &str) -> MessageId {
     let digit = if tag == "continue" { 'c' } else { 'a' };
     MessageId::parse(&format!("msg_{}", digit.to_string().repeat(16))).unwrap()
 }
 
-/// `event` rewritten to name another record, a second continue beside the tag's own.
 fn naming(mut event: EventEnvelope, message_id: &MessageId) -> EventEnvelope {
     let mut params = event.params_value();
     params["message_id"] = json!(message_id.as_str());
@@ -57,7 +53,6 @@ fn naming(mut event: EventEnvelope, message_id: &MessageId) -> EventEnvelope {
     event
 }
 
-/// The mark's owed continue, the tag's record enqueued `at` seconds past the epoch.
 fn queued_at(at: i64) -> serde_json::Value {
     json!({
         "message_id": tagged_id("continue").as_str(),
@@ -65,7 +60,6 @@ fn queued_at(at: i64) -> serde_json::Value {
     })
 }
 
-/// A hook's claim of the reminder at `rung`, armed in epoch `compactions`.
 fn claimed(at: i64, id: &str, compactions: u32, rung: u8) -> EventEnvelope {
     let claim = crate::store::event::SoftCompactClaim {
         agent_id: id.into(),
@@ -472,7 +466,6 @@ fn owed_continue_settles_on_turn_started_after_command_sent_without_compaction_h
     let keepalive = "Type: CACHE_KEEPALIVE\nFrom: @rimz\nContent:\nKeep warm.";
     let owed = json!({"continue_owed": queued_at(3)});
 
-    // Harness prompt BEFORE command is sent leaves the continue owed.
     let base = vec![
         raw_lifecycle_at(
             "hermes",
@@ -496,7 +489,6 @@ fn owed_continue_settles_on_turn_started_after_command_sent_without_compaction_h
         "a harness turn before the command is sent leaves the continue owed"
     );
 
-    // Command Sent with no compaction hook: keepalive keeps it owed, any real turn settles it.
     let mut after_sent = base;
     after_sent.push(ended(4));
     after_sent.push(command_event(5, MessageStatus::Sent));

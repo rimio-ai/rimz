@@ -158,8 +158,6 @@ fn authoritative_ends_stay_failed_through_trailing_tool_hooks() {
 
 #[test]
 fn thinking_phase_follows_the_turn_through_the_reducer() {
-    // A legacy `permission_posture` param rides along unread — replay of an
-    // old log never errors on it.
     let start = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -168,6 +166,11 @@ fn thinking_phase_follows_the_turn_through_the_reducer() {
             "signal": { "signal": "registered" },
             "permission_posture": "plan",
         }),
+    );
+    assert_eq!(
+        reduce_agent_states(std::slice::from_ref(&start)).len(),
+        1,
+        "an old log's permission_posture param replays unread"
     );
     let prompt = raw_lifecycle(
         "claude",
@@ -185,7 +188,6 @@ fn thinking_phase_follows_the_turn_through_the_reducer() {
         "a fresh turn opens reasoning"
     );
 
-    // A mutating-but-not-editing tool (a shell command) keeps the head.
     let shell = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -201,7 +203,6 @@ fn thinking_phase_follows_the_turn_through_the_reducer() {
         "a shell command is not a file edit"
     );
 
-    // The turn's first file edit flips it to working.
     let edit = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -214,7 +215,6 @@ fn thinking_phase_follows_the_turn_through_the_reducer() {
     assert_eq!(working[0].status, AgentStatus::Running);
     assert_eq!(working[0].phase, TurnPhase::Acting);
 
-    // The turn end clears the head regardless.
     let stop = raw_lifecycle(
         "claude",
         serde_json::json!({

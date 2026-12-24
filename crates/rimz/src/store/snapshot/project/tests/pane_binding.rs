@@ -442,9 +442,6 @@ fn live_successor_keeps_its_launch_after_predecessor_picker_revive() {
 
 #[test]
 fn lifecycle_reduces_pane_id_and_carries_it_forward() {
-    // The hook stamps the mux pane id on every lifecycle event so the
-    // reducer can bind each agent to its own pane. A later event that omits
-    // pane_id must not unbind the agent.
     let start = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -471,9 +468,6 @@ fn lifecycle_reduces_pane_id_and_carries_it_forward() {
 
 #[test]
 fn rebirth_boundary_unstamps_prior_panes_and_resumes_split_or_whole() {
-    // A mux rebirth renumbers panes from zero, so the boundary must clear
-    // every stamp recorded before it — while a stamp recorded after it is the
-    // new incarnation's and stays, even on the very same reused pane id.
     let workspace = workspace();
     let boundary = EventEnvelope::session_rebirth(workspace.clone(), "session");
 
@@ -504,7 +498,6 @@ fn rebirth_boundary_unstamps_prior_panes_and_resumes_split_or_whole() {
         "the reborn incarnation's stamp on the reused id stays"
     );
 
-    // The cleared session re-stamps the moment a later event names a pane.
     let restamped = reduce_agent_states(&[
         stamped_start(&workspace, "sess-old", "zellij:terminal_6"),
         boundary,

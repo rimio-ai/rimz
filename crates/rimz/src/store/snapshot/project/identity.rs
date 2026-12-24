@@ -1,6 +1,3 @@
-//! Stable card identity allocation across launches, lifecycle observations,
-//! incremental folds, and log rotation.
-
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,13 +16,8 @@ pub(crate) struct AgentIdentityState {
     pub(super) names: BTreeMap<String, (AgentKind, AgentSessionId)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) next_ordinal: BTreeMap<AgentKind, u32>,
-    /// Provisional launch keys a session took over since the last rotation:
-    /// a later launch event for one is ignored, and its carryover row hidden.
-    /// Rotation staging clears the set with the rows it names.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) consumed_launches: BTreeSet<AgentSessionId>,
-    /// Ephemeral side-conversation ids, one per `/btw`, kept for the log's life
-    /// and not pruned.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) side_sessions: BTreeSet<AgentSessionId>,
 }
@@ -52,7 +44,6 @@ impl AgentIdentityState {
         self.side_sessions.contains(agent_id)
     }
 
-    /// Whether the fold retired this provisional launch key into a session.
     pub(crate) fn launch_consumed(&self, agent_id: &AgentSessionId) -> bool {
         self.consumed_launches.contains(agent_id)
     }
@@ -67,8 +58,6 @@ pub(crate) fn backfill_agent_identities(
     agents: &mut [Arc<AgentState>],
     state: AgentIdentityState,
 ) -> AgentIdentityState {
-    // The last row for a key is its lookup target, and an assigned row becomes
-    // the target for its key's later rows.
     let mut index_by_key: BTreeMap<(AgentKind, AgentSessionId), usize> = agents
         .iter()
         .enumerate()
@@ -110,10 +99,6 @@ fn has_card_identity(agent: &AgentState) -> bool {
     agent.name.as_deref().is_some_and(valid_agent_name) && agent.kind_ordinal.is_some()
 }
 
-/// The launch and epoch a name claim speaks for. A row of the launch that
-/// owns a name may use it; it takes the claim only from an owner at its own
-/// epoch or lower, so a replaced session's late event never moves the claim
-/// back from the session that holds the agent.
 #[derive(Clone, Copy, Debug)]
 struct Claimant<'a> {
     launch: &'a AgentSessionId,
@@ -167,8 +152,6 @@ impl CardIdentityAllocator {
         allocator
     }
 
-    /// Restore a hydrated carryover row's handle and ordinal claims without
-    /// evicting any active claim already seated in this allocator.
     pub(super) fn restore_carried_row(&mut self, key: &AgentKey, state: &AgentState) {
         if !state.is_provider_subagent()
             && let Some(name) = state.name.as_deref().filter(|name| valid_agent_name(name))
@@ -203,9 +186,6 @@ impl CardIdentityAllocator {
         self.state.next_ordinal.clear();
     }
 
-    /// After a swap, two rows of one launch carry its handle, and the owner need not be
-    /// the launch's holder: `Self::from_map_and_state` re-adds a handle whose owner
-    /// left the map from the first row in key order that carries it.
     pub(super) fn owner_for_name(&self, name: &str) -> Option<AgentKey> {
         self.state.names.get(name).cloned()
     }
@@ -308,9 +288,6 @@ impl CardIdentityAllocator {
         }
     }
 
-    /// Release any handle owned by a newly parented child and re-seat each
-    /// released name onto the first surviving non-subagent row holding it,
-    /// matching `from_map_and_state` so warm and cold folds agree.
     fn release_child_names(&mut self, key: &AgentKey, map: &BTreeMap<AgentKey, Arc<AgentState>>) {
         let released: Vec<String> = self
             .state
@@ -340,9 +317,6 @@ impl CardIdentityAllocator {
         map: &BTreeMap<AgentKey, Arc<AgentState>>,
     ) -> CardIdentity {
         let key = (kind.clone(), agent_id.clone());
-        // Only a swap's reservation, the launch event at an epoch above every
-        // row of its launch, claims its agent's handle through the launch; any
-        // other launch row takes a name only while no other row owns it.
         let claimant = payload.launch.epoch.map(|epoch| Claimant {
             launch: payload.launch_id.as_ref().unwrap_or(agent_id),
             epoch,
@@ -413,8 +387,6 @@ impl CardIdentityAllocator {
             .agent_name
             .as_deref()
             .filter(|name| valid_agent_name(name));
-        // A revived closed row keeps its recorded handle over the picker
-        // launch's stamp; a live row takes a later stamped name.
         let candidate = if prior.is_some_and(|state| state.ended_at.is_some()) {
             prior_name.or(stamped)
         } else {
