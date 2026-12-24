@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::project::{
-    AgentIdentityState, EndedPaneKey, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
+    AgentIdentityState, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
     backfill_agent_identities, decode_events, ended_pane_key, launch_instance_key,
     message_agent_key, reduce_agent_states_seeded_with_identity, row_key, unstamp_for_rebirth,
 };
@@ -133,6 +133,8 @@ fn write_carryover(path: &Path, carryover: &EventCarryover) -> Result<()> {
     Ok(())
 }
 
+type CarryoverIndex<K> = OnceLock<HashMap<K, Vec<Arc<AgentState>>>>;
+
 /// `agents.carryover.json` made fold-ready once per file identity: card
 /// identities backfilled and rows key-sorted with unique keys (the last row
 /// for a duplicated key wins, as the fold's keyed maps always did). Shared
@@ -148,8 +150,8 @@ pub(super) struct FoldCarryover {
     resume_outcomes: Vec<ResumeOutcome>,
     reborn: OnceLock<Arc<Self>>,
     provisionals: OnceLock<Vec<Arc<AgentState>>>,
-    by_instance: OnceLock<HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>>>,
-    ended_by_pane: OnceLock<HashMap<EndedPaneKey, Vec<Arc<AgentState>>>>,
+    by_instance: CarryoverIndex<LaunchInstanceKey>,
+    ended_by_pane: CarryoverIndex<(AgentKind, PaneId)>,
 }
 
 impl FoldCarryover {
@@ -203,7 +205,7 @@ impl FoldCarryover {
         self.by_instance
             .get_or_init(|| {
                 group_carryover(&self.agents, |agent| {
-                    (!agent.is_provider_subagent() && !agent.agent_id.is_provisional())
+                    (!agent.agent_id.is_provisional())
                         .then(|| launch_instance_key(agent))
                         .flatten()
                 })

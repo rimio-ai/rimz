@@ -1953,25 +1953,24 @@ fn side_registration_removes_preexisting_state_and_launch_index() {
         AgentKind::new_unchecked("codex"),
         AgentSessionId::from("side"),
     );
+    let map = BTreeMap::from([(
+        key.clone(),
+        indexed_launch_agent("side", "tmux:%2", 84, Some("launch_side")).into(),
+    )]);
     let mut reducer = ReducerState {
-        map: BTreeMap::from([(
-            key.clone(),
-            indexed_launch_agent("side", "tmux:%2", 84, Some("launch_side")).into(),
-        )]),
+        indexes: RowIndexes::from_map(&map),
+        map,
         identity: CardIdentityAllocator::default(),
-        launch_identity: LaunchIdentityIndex::default(),
-        ended_by_pane: EndedByPaneIndex::default(),
         saw_session_rebirth: false,
     };
-    reducer.launch_identity = LaunchIdentityIndex::from_map(&reducer.map);
-    assert!(reducer.launch_identity.by_agent.contains_key(&key));
+    assert!(reducer.indexes.launch_identity.by_agent.contains_key(&key));
     let EventKind::AgentLifecycle(payload) = side.kind() else {
         panic!("lifecycle")
     };
     reducer.reduce_lifecycle_event(&side, &payload, &FoldCarryover::default());
     assert!(reducer.map.is_empty());
-    assert!(reducer.launch_identity.by_agent.is_empty());
-    assert!(reducer.launch_identity.by_instance.is_empty());
+    assert!(reducer.indexes.launch_identity.by_agent.is_empty());
+    assert!(reducer.indexes.launch_identity.by_bucket.is_empty());
 }
 
 #[test]
