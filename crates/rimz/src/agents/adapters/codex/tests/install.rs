@@ -1109,3 +1109,34 @@ fn untrusted_hook_events_matches_custom_config_filename_behind_symlinked_dir() {
 
     assert!(untrusted_hook_events_at(&linked_config).is_empty());
 }
+
+#[test]
+fn codex_config_override_without_home_works_unless_rules_requested() {
+    use super::super::install::MANAGED_INTEGRATION;
+    use crate::agents::managed_source::ManagedIntegration;
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("override.toml");
+    let env = BTreeMap::from([("RIMZ_CODEX_CONFIG".into(), config.display().to_string())]);
+    let no_rules_opts = crate::agents::HookInstallOptions {
+        allow_routine_rimz: false,
+    };
+    let rules_opts = crate::agents::HookInstallOptions {
+        allow_routine_rimz: true,
+    };
+
+    assert!(MANAGED_INTEGRATION.preview(&env, rules_opts).is_err());
+    assert!(MANAGED_INTEGRATION.install(&env, rules_opts).is_err());
+    assert!(!config.exists());
+
+    let preview = MANAGED_INTEGRATION.preview(&env, no_rules_opts).unwrap();
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, config);
+
+    let installed = MANAGED_INTEGRATION.install(&env, no_rules_opts).unwrap();
+    assert_eq!(installed.files.len(), 1);
+    assert!(MANAGED_INTEGRATION.installed(&env));
+
+    let removed = MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    assert_eq!(removed.files.len(), 1);
+    assert!(!MANAGED_INTEGRATION.installed(&env));
+}

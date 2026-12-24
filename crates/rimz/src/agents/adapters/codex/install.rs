@@ -58,17 +58,23 @@ impl ManagedIntegration for CodexManagedIntegration {
         login_env: &BTreeMap<String, String>,
         options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        let rules_path = codex_rules_path(login_env)?;
-        let mut report = install_into(&codex_config_path(login_env)?)?;
-        let managed = RULES_SOURCE.installed_at(&rules_path);
-        let files = if options.allow_routine_rimz && (!rules_path.exists() || managed) {
-            RULES_SOURCE.install_into(&rules_path)?.files
-        } else if !options.allow_routine_rimz && managed {
-            RULES_SOURCE.uninstall_from(&rules_path)?.files
+        let rules_path = if options.allow_routine_rimz {
+            Some(codex_rules_path(login_env)?)
         } else {
-            Vec::new()
+            codex_rules_path(login_env).ok()
         };
-        report.files.extend(files);
+        let mut report = install_into(&codex_config_path(login_env)?)?;
+        if let Some(rules_path) = rules_path {
+            let managed = RULES_SOURCE.installed_at(&rules_path);
+            let files = if options.allow_routine_rimz && (!rules_path.exists() || managed) {
+                RULES_SOURCE.install_into(&rules_path)?.files
+            } else if !options.allow_routine_rimz && managed {
+                RULES_SOURCE.uninstall_from(&rules_path)?.files
+            } else {
+                Vec::new()
+            };
+            report.files.extend(files);
+        }
         Ok(report)
     }
 
@@ -77,26 +83,33 @@ impl ManagedIntegration for CodexManagedIntegration {
         login_env: &BTreeMap<String, String>,
         options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
+        let rules_path = if options.allow_routine_rimz {
+            Some(codex_rules_path(login_env)?)
+        } else {
+            codex_rules_path(login_env).ok()
+        };
         let mut preview = preview_install_at(&codex_config_path(login_env)?)?;
-        let path = codex_rules_path(login_env)?;
-        let managed = RULES_SOURCE.installed_at(&path);
-        if options.allow_routine_rimz && (!path.exists() || managed) {
-            preview.files.extend(RULES_SOURCE.preview_at(&path)?.files);
-        } else if !options.allow_routine_rimz && managed {
-            preview.files.push(HookInstallFilePreview {
-                original: read_optional_file("codex", &path)?,
-                path,
-                candidate: String::new(),
-                existed: true,
-            });
+        if let Some(path) = rules_path {
+            let managed = RULES_SOURCE.installed_at(&path);
+            if options.allow_routine_rimz && (!path.exists() || managed) {
+                preview.files.extend(RULES_SOURCE.preview_at(&path)?.files);
+            } else if !options.allow_routine_rimz && managed {
+                preview.files.push(HookInstallFilePreview {
+                    original: read_optional_file("codex", &path)?,
+                    path,
+                    candidate: String::new(),
+                    existed: true,
+                });
+            }
         }
         Ok(preview)
     }
 
     fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         let mut report = uninstall_from(&codex_config_path(login_env)?)?;
-        let path = codex_rules_path(login_env)?;
-        if RULES_SOURCE.installed_at(&path) {
+        if let Ok(path) = codex_rules_path(login_env)
+            && RULES_SOURCE.installed_at(&path)
+        {
             report
                 .files
                 .extend(RULES_SOURCE.uninstall_from(&path)?.files);
