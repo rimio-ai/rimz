@@ -75,35 +75,17 @@ fn binary_in_install_dirs(definition: &AgentSpec, home: &Path) -> Option<PathBuf
     })
 }
 
-pub(super) fn agent_config_path(
-    agent: &'static str,
-    override_env: &str,
-    rel: &Path,
-) -> Result<PathBuf> {
-    config_path_from(agent, override_env, rel, |key| {
-        crate::utils::env::var_os(key)
-    })
-}
-
 pub(super) fn agent_config_path_in(
     agent: &'static str,
     override_env: &str,
     rel: &Path,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<PathBuf> {
-    config_path_from(agent, override_env, rel, |key| env.get(key).map(Into::into))
-}
-
-fn config_path_from(
-    agent: &'static str,
-    override_env: &str,
-    rel: &Path,
-    var: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<PathBuf> {
-    if let Some(raw) = var(override_env).filter(|v| !v.is_empty()) {
+    if let Some(raw) = env.get(override_env).filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(raw));
     }
-    let home = var("HOME")
+    let home = env
+        .get("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| AgentErr::Install {
