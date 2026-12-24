@@ -57,6 +57,7 @@ pub(super) struct ClaudeRcSettings {
     env_auth_conflict: bool,
     oauth_token_env: bool,
     env_endpoint_conflict: bool,
+    env_third_party_provider: bool,
     env_traffic_switch: Option<&'static str>,
 }
 
@@ -104,6 +105,7 @@ fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
         env_auth_conflict: env_set(ANTHROPIC_API_KEY) || env_set(ANTHROPIC_AUTH_TOKEN),
         oauth_token_env: env_set(CLAUDE_CODE_OAUTH_TOKEN),
         env_endpoint_conflict: env.is_some_and(endpoint_conflict_in),
+        env_third_party_provider: env.is_some_and(third_party_provider_in),
         env_traffic_switch: TRAFFIC_SWITCHES.into_iter().find(|key| env_set(key)),
     }
 }
@@ -114,6 +116,7 @@ struct LaunchRcEnv {
     auth_token: bool,
     oauth_token: bool,
     endpoint_conflict: bool,
+    third_party_provider: bool,
     traffic_switch: Option<&'static str>,
 }
 
@@ -135,8 +138,8 @@ impl LaunchRcEnv {
             oauth_token: present(CLAUDE_CODE_OAUTH_TOKEN),
             endpoint_conflict: get(ANTHROPIC_BASE_URL)
                 .and_then(|value| value.into_string().ok())
-                .is_some_and(|value| endpoint_is_conflicting(&value))
-                || THIRD_PARTY_PROVIDER_VARS.iter().any(|key| truthy(key)),
+                .is_some_and(|value| endpoint_is_conflicting(&value)),
+            third_party_provider: THIRD_PARTY_PROVIDER_VARS.iter().any(|key| truthy(key)),
             traffic_switch: TRAFFIC_SWITCHES.iter().copied().find(|key| present(key)),
         }
     }
@@ -187,11 +190,11 @@ fn auth_conflict_sources(
             AuthConflictSource::SettingsEnv,
         ),
         (
-            endpoint_gated && launch_env.endpoint_conflict,
+            launch_env.third_party_provider || (endpoint_gated && launch_env.endpoint_conflict),
             AuthConflictSource::EndpointEnv,
         ),
         (
-            endpoint_gated && settings.env_endpoint_conflict,
+            settings.env_third_party_provider || (endpoint_gated && settings.env_endpoint_conflict),
             AuthConflictSource::SettingsEndpoint,
         ),
     ]
@@ -231,9 +234,12 @@ fn endpoint_conflict_in(env: &Map<String, Value>) -> bool {
     env.get(ANTHROPIC_BASE_URL)
         .and_then(Value::as_str)
         .is_some_and(endpoint_is_conflicting)
-        || THIRD_PARTY_PROVIDER_VARS
-            .iter()
-            .any(|key| env.get(*key).is_some_and(setting_flag_truthy))
+}
+
+fn third_party_provider_in(env: &Map<String, Value>) -> bool {
+    THIRD_PARTY_PROVIDER_VARS
+        .iter()
+        .any(|key| env.get(*key).is_some_and(setting_flag_truthy))
 }
 
 fn endpoint_is_conflicting(value: &str) -> bool {
