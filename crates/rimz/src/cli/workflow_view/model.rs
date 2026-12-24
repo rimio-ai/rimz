@@ -948,8 +948,7 @@ fn read_open_launch(
                 });
             let asking = launches
                 .iter()
-                .filter(|launch| step_agents.asking(launch))
-                .find_map(|launch| step_agents.agent(launch).cloned());
+                .find_map(|launch| step_agents.asking_agent(launch).cloned());
             (leader, asking)
         }
         None => (None, None),
@@ -1649,8 +1648,7 @@ fn live_focus_target(
     let step_agents = StepAgents::new(&runs, &snapshot.agents);
     let holder = launches
         .iter()
-        .filter(|launch| step_agents.asking(launch))
-        .find_map(|launch| step_agents.agent(launch))
+        .find_map(|launch| step_agents.asking_agent(launch))
         .or_else(|| launches.iter().find_map(|launch| step_agents.agent(launch)))
         .or_else(|| {
             leader_run.and_then(|run| {

@@ -55,8 +55,7 @@ fn step_agent(record: &Record, agents: &StepAgents<'_>) -> Option<(AgentKind, Ag
     let asking_agent = asking.then(|| {
         launches
             .iter()
-            .filter(|launch| agents.asking(launch))
-            .find_map(|launch| agents.agent(launch))
+            .find_map(|launch| agents.asking_agent(launch))
     });
     asking_agent
         .flatten()
