@@ -458,6 +458,39 @@ fn settings_path_rejects_an_empty_settings_stem() {
 }
 
 #[test]
+fn unchanged_telemetry_refresh_skips_reading_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript_path = dir.path().join("unchanged.jsonl");
+    let settings_path = dir.path().join("unchanged.settings.json");
+    std::fs::write(
+        &transcript_path,
+        format!(
+            "{{\"type\":\"session_start\",\"version\":2,\"cwd\":{}}}\n",
+            serde_json::to_string(&dir.path().to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+    std::fs::write(&settings_path, r#"{"model":"gpt-5"}"#).unwrap();
+
+    let before = transcript::settings_read_count();
+    let first = transcript::telemetry(&transcript_path, None).unwrap();
+    assert_eq!(transcript::settings_read_count(), before + 1);
+    assert!(transcript::telemetry(&transcript_path, Some(&first.stat)).is_none());
+    assert_eq!(transcript::settings_read_count(), before + 1);
+
+    let mut lines = std::fs::read_to_string(&transcript_path).unwrap();
+    lines.push_str(
+        "{\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-07-14T15:13:55Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n",
+    );
+    std::fs::write(&transcript_path, lines).unwrap();
+
+    let second = transcript::telemetry(&transcript_path, Some(&first.stat)).unwrap();
+    assert_eq!(transcript::settings_read_count(), before + 2);
+    assert!(transcript::telemetry(&transcript_path, Some(&second.stat)).is_none());
+    assert_eq!(transcript::settings_read_count(), before + 2);
+}
+
+#[test]
 fn local_refresh_prices_exact_cache_rows_and_fills_gauge_from_last_call() {
     let dir = tempfile::tempdir().unwrap();
     let transcript_path = dir.path().join("priced.jsonl");
