@@ -43,9 +43,7 @@ use super::definition::{
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
-use super::observation::{
-    payload_has_context_observation, payload_has_non_mode_context_observation, payload_total_tokens,
-};
+use super::observation::{payload_has_context_observation, payload_total_tokens};
 use super::pricing::PriceBook;
 use super::{
     AgentHookClass, AgentLifecycleObservation, AgentTurnError, BackgroundScript,
@@ -1233,18 +1231,12 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 payload_identity_ids(payload),
                 (Some(child), Some(parent)) if child != parent
             );
-        let has_context = if is_child {
-            payload_has_non_mode_context_observation(payload)
-        } else {
-            payload_has_context_observation(payload)
-        };
-        if has_context {
+        if !is_child && payload_has_context_observation(payload) {
             decoded.set_observed_context(observe_context_with_resting(
                 self.spec().kind,
                 payload,
                 is_stop.then_some(terminal_resting),
                 true,
-                !is_child,
             ));
         }
         let final_message = decoded
@@ -1384,7 +1376,7 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
-        observe_context_with_resting(source, payload, None, false, true)
+        observe_context_with_resting(source, payload, None, false)
     }
 
     fn observe_mod_report(&self, payload: &Value) -> Option<super::ModReport> {
@@ -1883,18 +1875,13 @@ fn observe_context_with_resting(
     payload: &Value,
     prefetched_resting: Option<Option<Option<statusline::RestingTurnOutcome>>>,
     require_fields: bool,
-    include_permission_mode: bool,
 ) -> Option<super::ContextObservation> {
     let (agent_id, mut context) = statusline::parse_context(payload, source, Timestamp::now())?;
-    let permission_mode_observed = include_permission_mode
-        && payload
-            .get("permission_mode")
-            .and_then(Value::as_str)
-            .is_some_and(|raw| !raw.trim().is_empty());
-    let live_mode = context
-        .permission_mode
-        .take()
-        .filter(|_| include_permission_mode);
+    let permission_mode_observed = payload
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .is_some_and(|raw| !raw.trim().is_empty());
+    let live_mode = context.permission_mode.take();
     let has_non_mode_fields =
         context != crate::agents::AgentContext::new(source, context.observed_at);
     context.permission_mode = live_mode;

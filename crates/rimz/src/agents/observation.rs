@@ -1362,7 +1362,7 @@ pub(in crate::agents) fn payload_has_context_observation(payload: &Value) -> boo
     payload_has_non_mode_context_observation(payload) || payload.get("permission_mode").is_some()
 }
 
-pub(in crate::agents) fn payload_has_non_mode_context_observation(payload: &Value) -> bool {
+fn payload_has_non_mode_context_observation(payload: &Value) -> bool {
     NON_MODE_CONTEXT_OBSERVATION_KEYS
         .iter()
         .any(|key| payload.get(key).is_some())

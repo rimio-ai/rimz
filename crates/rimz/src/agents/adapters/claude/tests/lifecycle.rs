@@ -2053,21 +2053,10 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             "context_window": { "context_window_size": 1_000_000 },
         }),
     );
-    let child_obs = child_with_context
-        .observed_context()
-        .expect("child hook with non-mode context fields keeps root context");
-    assert_eq!(child_obs.context.effort.as_deref(), Some("medium"));
     assert_eq!(
-        child_obs
-            .context
-            .tokens
-            .as_ref()
-            .and_then(|tokens| tokens.context_window_size),
-        Some(1_000_000)
-    );
-    assert_eq!(
-        child_obs.context.permission_mode, None,
-        "child hook permission_mode stays isolated off the root"
+        child_with_context.observed_context(),
+        None,
+        "child hook with non-mode context fields must not emit root observed_context"
     );
 }
 
@@ -2107,13 +2096,10 @@ fn unmapped_live_permission_mode_clears_stored_mode_without_affecting_omitted_or
             "effort": { "level": "medium" },
         }),
     )
-    .take_observed_context()
-    .expect("child hook with effort emits observed context");
-    record.merge_context_observation("claude", child_bubble, at);
+    .take_observed_context();
     assert_eq!(
-        record.context.permission_mode,
-        Some(LivePermissionMode::Yolo),
-        "child hook must not clear root live permission mode"
+        child_bubble, None,
+        "child hook must not emit observed context or clear root live permission mode"
     );
 
     let omitted = hook_output(
