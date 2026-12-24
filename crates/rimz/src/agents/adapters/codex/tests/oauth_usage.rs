@@ -789,7 +789,7 @@ fn reset_credit_redeemer_pins_offer_consume_codes_and_refresh() {
         ]
     }"#;
 
-    let (_dir, env) = temp_login(None);
+    let (dir, env) = temp_login(None);
     let make_offer = || {
         let _guard = http_replay::enter(BTreeMap::from([
             (usage_url(None), ok(offer_usage)),
@@ -859,6 +859,10 @@ fn reset_credit_redeemer_pins_offer_consume_codes_and_refresh() {
             assert_eq!(result.refresh_error, None);
             let (identity, refreshed) = result.refreshed.expect("refreshed snapshot");
             assert_eq!(identity.account_key.as_deref(), Some("acct-1"));
+            assert_eq!(
+                identity.credentials_stamp,
+                file_mtime_ms(&dir.path().join("auth.json"))
+            );
             assert_eq!(
                 refreshed.rate_limits.as_ref().unwrap().windows[0].used_percentage,
                 Some(0)

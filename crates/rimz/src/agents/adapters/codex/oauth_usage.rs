@@ -205,9 +205,13 @@ pub(super) fn redeem_reset_credit(
     let home = CodexAdapter
         .config_home(login_env)
         .ok_or_else(|| CodexOauthUsageErr::NoCredentials.to_string())?;
+    let credentials_stamp = file_mtime_ms(&home.join("auth.json"));
     let (credentials, base_url) =
         load_configured_credentials_in(&home).map_err(|error| error.to_string())?;
-    let identity = credentials.account_usage_identity();
+    let identity = AccountUsageIdentity {
+        credentials_stamp,
+        ..credentials.account_usage_identity()
+    };
     let usage = fetch_usage_with_url(&usage_url(base_url.as_deref()), &credentials)
         .map_err(|error| error.to_string())?;
     let (credits, details) =
