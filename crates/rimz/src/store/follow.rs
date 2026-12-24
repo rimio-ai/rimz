@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
+use std::path::Path;
 
 use crate::agents::lifecycle::{
     LifecycleEvent, LifecycleSignal, LifecycleState, PriorTurnIds, step, turn_ids_after,
@@ -20,21 +21,39 @@ type AgentKey = (AgentKind, AgentSessionId);
 const ENDED_STATES_RETAINED: usize = 256;
 
 /// Fold-free raw event tail starting at a caller's saved extent.
-pub struct LaunchTail {
+pub(crate) struct LaunchTail {
     paths: StatePaths,
     cursor: event_log::LogExtent,
 }
 
 impl LaunchTail {
     /// Preserve the startup cursor, including rotations before the first poll.
-    pub fn from_cursor(paths: StatePaths, cursor: event_log::LogExtent) -> Self {
+    pub(crate) fn from_cursor(paths: StatePaths, cursor: event_log::LogExtent) -> Self {
         Self { paths, cursor }
     }
 
     /// Visit new frames in archive-to-active order and return archive warnings.
-    pub fn poll(
+    pub(crate) fn poll(
+        &mut self,
+        visit: impl FnMut(crate::store::event::EventEnvelope),
+    ) -> Result<Vec<String>, EventFollowErr> {
+        self.poll_with(visit, |archive, end| {
+            let length = fs::metadata(archive)
+                .map_err(event_log::EventLogErr::io(archive))?
+                .len();
+            Ok((end != length).then(|| {
+                format!(
+                    "lifecycle event-log archive tail could not be read: {}",
+                    archive.display()
+                )
+            }))
+        })
+    }
+
+    fn poll_with(
         &mut self,
         mut visit: impl FnMut(crate::store::event::EventEnvelope),
+        mut after_archive: impl FnMut(&Path, u64) -> Result<Option<String>, EventFollowErr>,
     ) -> Result<Vec<String>, EventFollowErr> {
         let generation = snapshot::lifecycle_log_generation(&self.paths);
         let mut warnings = Vec::new();
@@ -62,14 +81,8 @@ impl LaunchTail {
                     0
                 };
                 let end = event_log::visit_from_offset(archive, start, &mut visit)?;
-                let length = fs::metadata(archive)
-                    .map_err(event_log::EventLogErr::io(archive))?
-                    .len();
-                if end != length {
-                    warnings.push(format!(
-                        "lifecycle event-log archive tail could not be read: {}",
-                        archive.display()
-                    ));
+                if let Some(warning) = after_archive(archive, end)? {
+                    warnings.push(warning);
                 }
             }
             self.cursor = event_log::LogExtent {
@@ -128,8 +141,12 @@ pub enum EventFollowErr {
 
 /// Cursor that projects durable `agent.lifecycle` frames into public envelopes.
 pub struct EventFollower {
-    paths: StatePaths,
-    cursor: event_log::LogExtent,
+    tail: LaunchTail,
+    agents: FollowedAgents,
+}
+
+#[derive(Default)]
+struct FollowedAgents {
     states: BTreeMap<AgentKey, FollowState>,
     // Only ended states are evicted; live agents retain their turn history.
     ended: VecDeque<AgentKey>,
@@ -139,14 +156,13 @@ impl EventFollower {
     /// Start at the live edge, or replay the current active generation from zero.
     pub fn open(paths: StatePaths, replay: bool) -> Result<Self, EventFollowErr> {
         if replay {
+            let cursor = event_log::LogExtent {
+                generation: snapshot::lifecycle_log_generation(&paths),
+                offset: 0,
+            };
             return Ok(Self {
-                cursor: event_log::LogExtent {
-                    generation: snapshot::lifecycle_log_generation(&paths),
-                    offset: 0,
-                },
-                paths,
-                states: BTreeMap::new(),
-                ended: VecDeque::new(),
+                tail: LaunchTail::from_cursor(paths, cursor),
+                agents: FollowedAgents::default(),
             });
         }
         let (cursor, agents) = snapshot::lifecycle_follow_seed(&paths)?;
@@ -173,16 +189,29 @@ impl EventFollower {
             .collect();
         // The rollup is key-sorted; eviction must drop the oldest endings first.
         ended.sort();
-        let mut follower = Self {
-            paths,
-            cursor,
+        let mut agents = FollowedAgents {
             states,
             ended: ended.into_iter().map(|(_, key)| key).collect(),
         };
-        follower.prune_ended();
-        Ok(follower)
+        agents.prune_ended();
+        Ok(Self {
+            tail: LaunchTail::from_cursor(paths, cursor),
+            agents,
+        })
     }
 
+    /// Read every lifecycle frame appended since the prior poll.
+    pub fn poll(&mut self) -> Result<EventFollowBatch, EventFollowErr> {
+        let mut events = Vec::new();
+        let warnings = self.tail.poll_with(
+            |envelope| events.extend(self.agents.fold(&envelope)),
+            |_, _| Ok(None),
+        )?;
+        Ok(EventFollowBatch { events, warnings })
+    }
+}
+
+impl FollowedAgents {
     fn prune_ended(&mut self) {
         while self.ended.len() > ENDED_STATES_RETAINED {
             if let Some(key) = self.ended.pop_front() {
@@ -191,208 +220,133 @@ impl EventFollower {
         }
     }
 
-    /// Read every lifecycle frame appended since the prior poll.
-    pub fn poll(&mut self) -> Result<EventFollowBatch, EventFollowErr> {
-        let generation = snapshot::lifecycle_log_generation(&self.paths);
-        let mut batch = EventFollowBatch::default();
-        if generation > self.cursor.generation {
-            self.drain_rotated(generation, &mut batch)?;
-        } else if generation < self.cursor.generation {
-            batch.warnings.push(format!(
-                "lifecycle event-log generation moved backward from {} to {}; resuming at the active log",
-                self.cursor.generation, generation
-            ));
-            self.cursor = event_log::LogExtent {
-                generation,
-                offset: 0,
-            };
+    fn fold(&mut self, envelope: &crate::store::event::EventEnvelope) -> Option<FollowEvent> {
+        if let Some(signal) = SignalEvent::from_envelope(envelope) {
+            return Some(FollowEvent::Signal(signal));
         }
-
-        let active_len = event_log::log_len(&self.paths.events_log)?;
-        if active_len < self.cursor.offset {
-            // Rotation publishes the archive before it bumps the generation.
-            // Wait for that durable generation marker rather than aliasing the
-            // old cursor into the shorter active file.
-            return Ok(batch);
-        }
-        let (events, end) =
-            event_log::read_from_offset(&self.paths.events_log, self.cursor.offset)?;
-        self.cursor.offset = end;
-        batch.events.extend(self.fold(events));
-        Ok(batch)
-    }
-
-    fn drain_rotated(
-        &mut self,
-        generation: u64,
-        batch: &mut EventFollowBatch,
-    ) -> Result<(), EventFollowErr> {
-        let delta = generation.saturating_sub(self.cursor.generation);
-        let needed = usize::try_from(delta).unwrap_or(usize::MAX);
-        let archives = event_log::newest_archives(&self.paths.events_archive_dir, needed)?;
-        let complete = archives.len() == needed;
-        if !complete {
-            batch.warnings.push(format!(
-                "lifecycle event-log archive gap: needed {needed} generation(s), found {}",
-                archives.len()
-            ));
-        }
-        for (index, archive) in archives.iter().enumerate() {
-            if !archive.is_file() {
-                batch.warnings.push(format!(
-                    "lifecycle event-log archive disappeared before it could be read: {}",
-                    archive.display()
-                ));
-                continue;
+        let payload = match envelope.kind() {
+            EventKind::AgentLifecycle(payload) => payload,
+            EventKind::AgentAttach(attach) => {
+                self.fold_attach(&envelope.source, &attach);
+                return None;
             }
-            let start = if complete && index == 0 {
-                self.cursor.offset
-            } else {
-                0
-            };
-            let (events, _end) = event_log::read_from_offset(archive, start)?;
-            batch.events.extend(self.fold(events));
-        }
-        self.cursor = event_log::LogExtent {
-            generation,
-            offset: 0,
+            _ => return None,
         };
-        Ok(())
-    }
-
-    fn fold(&mut self, envelopes: Vec<crate::store::event::EventEnvelope>) -> Vec<FollowEvent> {
-        let mut events = Vec::new();
-        for envelope in envelopes {
-            if let Some(signal) = SignalEvent::from_envelope(&envelope) {
-                events.push(FollowEvent::Signal(signal));
-                continue;
-            }
-            let payload = match envelope.kind() {
-                EventKind::AgentLifecycle(payload) => payload,
-                EventKind::AgentAttach(attach) => {
-                    self.fold_attach(&envelope.source, &attach);
-                    continue;
-                }
-                _ => continue,
-            };
-            let observation = &payload.observation;
-            if observation.origin == Some(SessionOrigin::SideConversation) {
-                continue;
-            }
-            let Some(agent_id) = observation.agent_id.clone() else {
-                continue;
-            };
-            let kind = AgentKind::new_unchecked(envelope.source.clone());
-            let key = (kind.clone(), agent_id.clone());
-            let prior = self.states.get(&key);
-            if prior.is_some_and(|state| {
-                snapshot::observation_stale_at(observation, state.launch.as_ref(), state.epoch)
-            }) {
-                continue;
-            }
-            let event_name = payload.event_name.as_deref();
-            let prior_parent = prior.map(|state| &state.parent_agent_id);
-            let (launch, epoch) = if snapshot::adopts_root(event_name, prior_parent) {
-                (None, 0)
-            } else {
-                launch_after(prior, observation)
-            };
-            let parent_agent_id = snapshot::parent_after(
-                prior_parent,
-                event_name,
-                observation
-                    .parent_agent_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|parent| !parent.is_empty())
-                    .map(AgentSessionId::from),
-            );
-            if observation.is_state_snapshot() {
-                let next = AgentState::snapshot_transition(
-                    prior.map(|state| &state.lifecycle),
-                    &observation.signal,
-                )
-                .next;
-                let state = self.states.entry(key.clone()).or_insert(FollowState {
-                    lifecycle: next,
-                    open_ask_key: None,
-                    started_turn_id: None,
-                    superseded_turn_id: None,
-                    closed_turn_id: None,
-                    launch: None,
-                    epoch: 0,
-                    parent_agent_id: None,
-                });
-                state.lifecycle = next;
-                state.open_ask_key = None;
-                (state.launch, state.epoch) = (launch, epoch);
-                state.parent_agent_id = parent_agent_id;
-                self.ended.retain(|ended| ended != &key);
-                continue;
-            }
-            let turn_ids = PriorTurnIds {
-                started: prior.and_then(|state| state.started_turn_id.as_deref()),
-                superseded: prior.and_then(|state| state.superseded_turn_id.as_deref()),
-                closed: prior.and_then(|state| state.closed_turn_id.as_deref()),
-            };
-            let mut transition = step(
-                prior.map(|state| &state.lifecycle),
-                prior.and_then(|state| state.open_ask_key.as_deref()),
-                turn_ids,
-                &observation.signal,
-            );
-            if matches!(observation.signal, LifecycleSignal::Ended)
-                && session_death::reaped_end_rests_at_idle(
-                    payload.event_name.as_deref(),
-                    prior.map(|state| state.lifecycle.status),
-                )
-            {
-                transition.next.status = AgentStatus::Idle;
-            }
-            events.push(FollowEvent::Lifecycle(Box::new(LifecycleEvent::new(
-                envelope.event_id.clone(),
-                envelope.timestamp,
-                envelope.workspace_id.clone(),
-                kind,
-                agent_id,
-                observation.agent_name.clone(),
-                observation.parent_agent_id.clone(),
-                observation.signal.clone(),
-                prior.map(|state| state.lifecycle.status),
-                transition,
-            ))));
-            let open_ask_key = match &observation.signal {
-                LifecycleSignal::AwaitingInput {
-                    ask_id: Some(_),
-                    native_key,
-                    ..
-                } => native_key.clone(),
-                LifecycleSignal::AwaitingInput { ask_id: None, .. } => None,
-                _ if transition.next.status != crate::agents::AgentStatus::Waiting => None,
-                _ => prior.and_then(|state| state.open_ask_key.clone()),
-            };
-            let (started_turn_id, superseded_turn_id, closed_turn_id) =
-                turn_ids_after(turn_ids, &observation.signal, transition.opened_turn);
-            self.states.insert(
-                key.clone(),
-                FollowState {
-                    lifecycle: transition.next,
-                    open_ask_key,
-                    started_turn_id,
-                    superseded_turn_id,
-                    closed_turn_id,
-                    launch,
-                    epoch,
-                    parent_agent_id,
-                },
-            );
-            self.ended.retain(|ended| ended != &key);
-            if matches!(observation.signal, LifecycleSignal::Ended) {
-                self.ended.push_back(key);
-            }
-            self.prune_ended();
+        let observation = &payload.observation;
+        if observation.origin == Some(SessionOrigin::SideConversation) {
+            return None;
         }
-        events
+        let agent_id = observation.agent_id.clone()?;
+        let kind = AgentKind::new_unchecked(envelope.source.clone());
+        let key = (kind.clone(), agent_id.clone());
+        let prior = self.states.get(&key);
+        if prior.is_some_and(|state| {
+            snapshot::observation_stale_at(observation, state.launch.as_ref(), state.epoch)
+        }) {
+            return None;
+        }
+        let event_name = payload.event_name.as_deref();
+        let prior_parent = prior.map(|state| &state.parent_agent_id);
+        let (launch, epoch) = if snapshot::adopts_root(event_name, prior_parent) {
+            (None, 0)
+        } else {
+            launch_after(prior, observation)
+        };
+        let parent_agent_id = snapshot::parent_after(
+            prior_parent,
+            event_name,
+            observation
+                .parent_agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|parent| !parent.is_empty())
+                .map(AgentSessionId::from),
+        );
+        if observation.is_state_snapshot() {
+            let next = AgentState::snapshot_transition(
+                prior.map(|state| &state.lifecycle),
+                &observation.signal,
+            )
+            .next;
+            let state = self.states.entry(key.clone()).or_insert(FollowState {
+                lifecycle: next,
+                open_ask_key: None,
+                started_turn_id: None,
+                superseded_turn_id: None,
+                closed_turn_id: None,
+                launch: None,
+                epoch: 0,
+                parent_agent_id: None,
+            });
+            state.lifecycle = next;
+            state.open_ask_key = None;
+            (state.launch, state.epoch) = (launch, epoch);
+            state.parent_agent_id = parent_agent_id;
+            self.ended.retain(|ended| ended != &key);
+            return None;
+        }
+        let turn_ids = PriorTurnIds {
+            started: prior.and_then(|state| state.started_turn_id.as_deref()),
+            superseded: prior.and_then(|state| state.superseded_turn_id.as_deref()),
+            closed: prior.and_then(|state| state.closed_turn_id.as_deref()),
+        };
+        let mut transition = step(
+            prior.map(|state| &state.lifecycle),
+            prior.and_then(|state| state.open_ask_key.as_deref()),
+            turn_ids,
+            &observation.signal,
+        );
+        if matches!(observation.signal, LifecycleSignal::Ended)
+            && session_death::reaped_end_rests_at_idle(
+                payload.event_name.as_deref(),
+                prior.map(|state| state.lifecycle.status),
+            )
+        {
+            transition.next.status = AgentStatus::Idle;
+        }
+        let event = FollowEvent::Lifecycle(Box::new(LifecycleEvent::new(
+            envelope.event_id.clone(),
+            envelope.timestamp,
+            envelope.workspace_id.clone(),
+            kind,
+            agent_id,
+            observation.agent_name.clone(),
+            observation.parent_agent_id.clone(),
+            observation.signal.clone(),
+            prior.map(|state| state.lifecycle.status),
+            transition,
+        )));
+        let open_ask_key = match &observation.signal {
+            LifecycleSignal::AwaitingInput {
+                ask_id: Some(_),
+                native_key,
+                ..
+            } => native_key.clone(),
+            LifecycleSignal::AwaitingInput { ask_id: None, .. } => None,
+            _ if transition.next.status != crate::agents::AgentStatus::Waiting => None,
+            _ => prior.and_then(|state| state.open_ask_key.clone()),
+        };
+        let (started_turn_id, superseded_turn_id, closed_turn_id) =
+            turn_ids_after(turn_ids, &observation.signal, transition.opened_turn);
+        self.states.insert(
+            key.clone(),
+            FollowState {
+                lifecycle: transition.next,
+                open_ask_key,
+                started_turn_id,
+                superseded_turn_id,
+                closed_turn_id,
+                launch,
+                epoch,
+                parent_agent_id,
+            },
+        );
+        self.ended.retain(|ended| ended != &key);
+        if matches!(observation.signal, LifecycleSignal::Ended) {
+            self.ended.push_back(key);
+        }
+        self.prune_ended();
+        Some(event)
     }
 
     /// A wrapper's attach raises a known row's launch and epoch, as the fold
