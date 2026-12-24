@@ -29,31 +29,17 @@ pub(super) struct CopilotIdentity {
     pub(super) login: String,
 }
 
-pub(super) enum CopilotConfigLoad {
-    Missing,
-    Loaded {
-        config: CopilotConfig,
-        stamp: Option<u64>,
-    },
-    Unavailable(AccountProbeError),
-}
-
 pub(super) fn probe() -> AccountProbe {
-    probe_home(super::paths::process_copilot_home().as_deref())
+    probe_loaded(load_process_config())
 }
 
-fn probe_home(home: Option<&Path>) -> AccountProbe {
-    let Some(home) = home else {
-        return AccountProbe::LoggedOut;
-    };
-    probe_at(&home.join("config.json"))
-}
-
-fn probe_at(path: &Path) -> AccountProbe {
-    let (config, stamp) = match load_config(path) {
-        CopilotConfigLoad::Missing => return AccountProbe::LoggedOut,
-        CopilotConfigLoad::Unavailable(cause) => return AccountProbe::Unavailable(cause),
-        CopilotConfigLoad::Loaded { config, stamp } => (config, stamp),
+fn probe_loaded(
+    loaded: Result<Option<(CopilotConfig, Option<u64>)>, AccountProbeError>,
+) -> AccountProbe {
+    let (config, stamp) = match loaded {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => return AccountProbe::LoggedOut,
+        Err(cause) => return AccountProbe::Unavailable(cause),
     };
     let Some(account_id) = config.account_id() else {
         return AccountProbe::LoggedOut;
@@ -61,27 +47,23 @@ fn probe_at(path: &Path) -> AccountProbe {
     found_account(account_id, stamp)
 }
 
-pub(super) fn load_process_config() -> CopilotConfigLoad {
+pub(super) fn load_process_config()
+-> Result<Option<(CopilotConfig, Option<u64>)>, AccountProbeError> {
     let Some(home) = super::paths::process_copilot_home() else {
-        return CopilotConfigLoad::Missing;
+        return Ok(None);
     };
     load_config(&home.join("config.json"))
 }
 
-pub(super) fn load_config(path: &Path) -> CopilotConfigLoad {
+fn load_config(path: &Path) -> Result<Option<(CopilotConfig, Option<u64>)>, AccountProbeError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return CopilotConfigLoad::Missing;
-        }
-        Err(_) => return CopilotConfigLoad::Unavailable(AccountProbeError::ReadFailed),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(AccountProbeError::ReadFailed),
     };
     match crate::agents::jsonc::from_slice::<CopilotConfig>(&bytes) {
-        Ok(config) => CopilotConfigLoad::Loaded {
-            config,
-            stamp: crate::agents::account::file_mtime_ms(path),
-        },
-        Err(_) => CopilotConfigLoad::Unavailable(AccountProbeError::UnparseableOutput),
+        Ok(config) => Ok(Some((config, crate::agents::account::file_mtime_ms(path)))),
+        Err(_) => Err(AccountProbeError::UnparseableOutput),
     }
 }
 
@@ -224,6 +206,10 @@ mod tests {
         }
     }
 
+    fn probe_at(path: &Path) -> AccountProbe {
+        probe_loaded(load_config(path))
+    }
+
     #[test]
     fn logged_in_config_uses_last_identity_and_ignores_tokens() {
         let dir = tempfile::tempdir().unwrap();
@@ -298,7 +284,10 @@ mod tests {
             probe_at(&dir.path().join("missing.json")),
             AccountProbe::LoggedOut
         ));
-        assert!(matches!(probe_home(None), AccountProbe::LoggedOut));
+        assert!(matches!(
+            crate::utils::env::with_frame(BTreeMap::new(), dir.path().to_path_buf(), probe),
+            AccountProbe::LoggedOut
+        ));
     }
 
     #[test]
