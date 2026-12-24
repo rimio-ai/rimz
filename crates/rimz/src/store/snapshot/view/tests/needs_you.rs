@@ -1112,3 +1112,33 @@ fn inbox_key_lifts_failed_native_child_to_failed_key_at_row_activity() {
     assert_eq!(key, row_inbox_key(direct_fail_row, None, 7));
     assert_eq!(key.tier(), InboxTier::NeedsYou);
 }
+
+#[test]
+fn needs_you_rowless_child_copies_raised_ask_detail() {
+    use crate::agents::AskKind;
+    use crate::store::snapshot::view::model::{NeedsYouAsk, WaitClock};
+
+    let mut state = agent("claude", "rowless_raised_detail", AgentStatus::Success, 40);
+    state.raised_ask = Some(open_raised_ask("Ship this path?", ago(20)));
+    let mut child = sub_agent_from_state(&state, epoch(), false, default_stall_secs() as u32);
+    child.status = AgentStatus::Waiting;
+
+    let attention = needs_you(&state, None, Some(&child), &Default::default(), epoch())
+        .expect("rowless child with raised ask");
+    assert_eq!(
+        (
+            attention.status,
+            attention.clock,
+            attention.ask,
+            attention.since,
+            attention.reason.as_deref(),
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Raised,
+            Some(NeedsYouAsk::Kind(AskKind::Question)),
+            ago(20),
+            Some("Ship this path?"),
+        )
+    );
+}
