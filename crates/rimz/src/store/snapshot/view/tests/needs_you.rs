@@ -1065,3 +1065,24 @@ fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
         ]
     );
 }
+
+#[test]
+fn inbox_key_lifts_failed_native_child_to_failed_key_at_row_activity() {
+    use crate::store::snapshot::view::model::{InboxTier, inbox_key};
+
+    let snapshot = room_with_agent_panes(vec![
+        agent_in("parent", "/repo/main", AgentStatus::Success, 1_000).active_ago(45),
+        child_state("parent", "native_child", AgentStatus::Failed, 30),
+        agent_in("direct_fail", "/repo/main", AgentStatus::Failed, 1_000).active_ago(30),
+    ]);
+    let parent_row = row(&snapshot, "parent");
+    let direct_fail_row = row(&snapshot, "direct_fail");
+    assert_eq!(parent_row.status(), Some(AgentStatus::Success));
+    assert_eq!(parent_row.attention_status(), Some(AgentStatus::Failed));
+    assert_eq!(parent_row.last_activity, ago(30));
+    assert_eq!(direct_fail_row.last_activity, ago(30));
+
+    let key = inbox_key(parent_row, None, 7);
+    assert_eq!(key, inbox_key(direct_fail_row, None, 7));
+    assert_eq!(key.tier(), InboxTier::NeedsYou);
+}

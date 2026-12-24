@@ -537,17 +537,36 @@ fn landed_active_groups_follow_unlanded_groups() {
         agent_in("unknown", "/repo/unknown", AgentStatus::Idle, 1_000),
         agent_in("merged", "/repo/merged", AgentStatus::Idle, 1_000),
         agent_in("dirty", "/repo/dirty", AgentStatus::Idle, 1_000),
+        agent_in(
+            "dirty-merged",
+            "/repo/dirty-merged",
+            AgentStatus::Idle,
+            1_000,
+        ),
+        agent_in(
+            "merged-unknown",
+            "/repo/merged-unknown",
+            AgentStatus::Idle,
+            1_000,
+        ),
         agent_in("clean", "/repo/clean", AgentStatus::Idle, 1_000),
     ]);
     for group in std::sync::Arc::make_mut(&mut snapshot.worktree_groups) {
         match group.label.as_str() {
             "dirty" => group.clean = Some(false),
+            "dirty-merged" => {
+                group.clean = Some(false);
+                group.trunk_sync = Some(WorktreeTrunkSync::Merged);
+            }
             "clean" => {
                 group.clean = Some(true);
                 group.landed = Some(false);
             }
             "merged" => {
                 group.clean = Some(true);
+                group.trunk_sync = Some(WorktreeTrunkSync::Merged);
+            }
+            "merged-unknown" => {
                 group.trunk_sync = Some(WorktreeTrunkSync::Merged);
             }
             "unknown" => {}
@@ -558,7 +577,14 @@ fn landed_active_groups_follow_unlanded_groups() {
 
     assert_eq!(
         labels(&snapshot),
-        vec!["clean", "dirty", "unknown", "merged"],
+        vec![
+            "clean",
+            "dirty",
+            "dirty-merged",
+            "unknown",
+            "merged",
+            "merged-unknown",
+        ],
         "unlanded groups use labels at equal launch times, ahead of landed work"
     );
 }
