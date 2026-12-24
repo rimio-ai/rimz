@@ -115,10 +115,23 @@ pub(super) struct TranscriptRecord {
     #[serde(default, deserialize_with = "deserialize_optional_object_lossy")]
     pub(super) usage_metadata: Option<TranscriptUsage>,
     pub(super) message: TranscriptContent,
-    pub(super) is_sidechain: Option<bool>,
-    pub(super) agent_id: Option<String>,
+    is_sidechain: Option<bool>,
+    agent_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_object_lossy")]
     system_payload: Option<TranscriptSystemPayload>,
+}
+
+impl TranscriptRecord {
+    pub(super) fn is_sidechain(&self) -> bool {
+        self.is_sidechain == Some(true) || self.agent_id.is_some()
+    }
+}
+
+pub(super) fn parse_transcript_records(text: &str) -> impl Iterator<Item = TranscriptRecord> + '_ {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_str::<TranscriptRecord>(line).ok())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -140,7 +153,7 @@ pub(super) struct TranscriptUsage {
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
     pub(super) thoughts_token_count: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
-    pub(super) total_token_count: Option<u64>,
+    total_token_count: Option<u64>,
 }
 
 impl TranscriptUsage {
@@ -209,7 +222,7 @@ impl FoldedTranscript {
 
     pub(super) fn latest_active_usage(&self) -> LatestActiveUsage<'_> {
         for record in self.active_root().rev() {
-            if record.agent_id.is_some() || record.is_sidechain == Some(true) {
+            if record.is_sidechain() {
                 continue;
             }
             if record.r#type.as_deref() == Some("system")
@@ -225,7 +238,7 @@ impl FoldedTranscript {
     }
 
     #[cfg(test)]
-    pub(super) fn latest_active_assistant_with_usage(&self) -> Option<&TranscriptRecord> {
+    fn latest_active_assistant_with_usage(&self) -> Option<&TranscriptRecord> {
         match self.latest_active_usage() {
             LatestActiveUsage::Assistant(record) => Some(record),
             LatestActiveUsage::Compressed | LatestActiveUsage::None => None,
@@ -253,18 +266,13 @@ impl FoldedTranscript {
 /// Parse complete JSONL and select the latest root record's UUID ancestry.
 /// Legacy transcripts without a usable root UUID retain physical ordering.
 pub(super) fn fold_transcript(text: &str) -> FoldedTranscript {
-    let physical = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_str::<TranscriptRecord>(line).ok())
-        .collect::<Vec<_>>();
+    let physical = parse_transcript_records(text).collect::<Vec<_>>();
     let mut by_uuid = HashMap::new();
     let mut tail = None;
     for (index, record) in physical.iter().enumerate() {
         if let Some(uuid) = record.uuid.as_deref().filter(|uuid| !uuid.is_empty()) {
             by_uuid.insert(uuid, index);
-            if record.agent_id.is_none() && record.is_sidechain != Some(true) {
+            if !record.is_sidechain() {
                 tail = Some(index);
             }
         }

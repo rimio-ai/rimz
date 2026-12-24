@@ -592,10 +592,14 @@ impl crate::agents::capabilities::LaunchCapability for QwenAdapter {
     }
 
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        install::qwen_home_from(
-            env.get("QWEN_HOME").map(std::ffi::OsStr::new),
-            env.get("HOME").map(std::ffi::OsStr::new),
-        )
+        env.get("QWEN_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env.get("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".qwen"))
+            })
     }
 
     fn skills_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -875,7 +879,7 @@ fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
     payloads::fold_transcript(lines)
         .active_root()
         .filter_map(|record| {
-            if record.is_sidechain == Some(true) || record.agent_id.is_some() {
+            if record.is_sidechain() {
                 return None;
             }
             let role = match record.r#type.as_deref() {
@@ -903,16 +907,8 @@ fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
 }
 
 fn parse_physical_assistant_messages(lines: &str) -> Vec<String> {
-    lines
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_str::<payloads::TranscriptRecord>(line).ok())
-        .filter(|record| {
-            record.r#type.as_deref() == Some("assistant")
-                && record.is_sidechain != Some(true)
-                && record.agent_id.is_none()
-        })
+    payloads::parse_transcript_records(lines)
+        .filter(|record| record.r#type.as_deref() == Some("assistant") && !record.is_sidechain())
         .filter_map(|record| non_empty_trimmed(&record.message.visible_text()))
         .collect()
 }
@@ -959,8 +955,7 @@ fn usage_from_transcript(path: &str) -> TranscriptUsage {
                 .find(|candidate| {
                     candidate.r#type.as_deref() == Some("user")
                         && candidate.subtype.as_deref() != Some("mid_turn_user_message")
-                        && candidate.agent_id.is_none()
-                        && candidate.is_sidechain != Some(true)
+                        && !candidate.is_sidechain()
                 })
                 .and_then(|opener| opener.prompt_id.clone())
                 .filter(|_| !awaits_final_call);

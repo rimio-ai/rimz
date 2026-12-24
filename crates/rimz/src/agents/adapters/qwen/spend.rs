@@ -65,12 +65,12 @@ pub(super) fn parse_qwen_spend(
     let mut unknown_models = BTreeMap::new();
     for record in folded
         .active_root()
-        .filter(|record| record.is_sidechain != Some(true) && record.agent_id.is_none())
+        .filter(|record| !record.is_sidechain())
         .chain(
             folded
                 .physical
                 .iter()
-                .filter(|record| record.is_sidechain == Some(true) || record.agent_id.is_some()),
+                .filter(|record| record.is_sidechain()),
         )
     {
         let Some(entry) = priced_entry(record, prices, &mut unknown_models) else {
@@ -120,7 +120,7 @@ fn priced_entry(
     Some(CachedEntry {
         message_id: record.uuid.clone().map(String::into_boxed_str),
         thread_id: record.session_id.clone().map(String::into_boxed_str),
-        is_sidechain: record.is_sidechain == Some(true) || record.agent_id.is_some(),
+        is_sidechain: record.is_sidechain(),
         model: Some(model.into()),
         ..CachedEntry::new(timestamp, cost_usd, &split)
     })
