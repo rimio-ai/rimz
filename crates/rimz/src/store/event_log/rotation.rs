@@ -11,9 +11,9 @@ use super::{EventLogErr, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RotationOutcome {
-    /// Active log is below the configured threshold; no archive written.
-    Skipped { current_bytes: u64 },
-    /// Active log was atomically renamed into the archive directory.
+    Skipped {
+        current_bytes: u64,
+    },
     Rotated {
         archive_path: PathBuf,
         bytes_rotated: u64,
@@ -32,13 +32,6 @@ impl RotationOutcome {
     }
 }
 
-/// Rotate `events_log` into `archive_dir` when it crosses `min_bytes`.
-///
-/// The active log is renamed (atomic on the same filesystem) to
-/// `events.<uuidv7>.jsonl` inside the archive directory; UUIDv7 names sort
-/// chronologically. Returns `Skipped` if the log is missing, empty, or below
-/// the threshold so the caller can decide whether to prune archives without a
-/// full lock dance.
 #[must_use = "durability barrier; check the result"]
 pub fn rotate(events_log: &Path, archive_dir: &Path, min_bytes: u64) -> Result<RotationOutcome> {
     let current_bytes = super::log_len(events_log)?;
@@ -48,8 +41,6 @@ pub fn rotate(events_log: &Path, archive_dir: &Path, min_bytes: u64) -> Result<R
 
     fs::create_dir_all(archive_dir).map_err(EventLogErr::io(archive_dir))?;
 
-    // Relaxed appends leave the newest frames riding the page cache; flush
-    // them before the rename publishes this file as the immutable archive.
     atomic::sync_file_data(events_log)?;
     let name = format!("events.{}.jsonl", Uuid::now_v7().simple());
     let archive_path = archive_dir.join(&name);
@@ -65,11 +56,6 @@ pub fn rotate(events_log: &Path, archive_dir: &Path, min_bytes: u64) -> Result<R
     })
 }
 
-/// Remove archived event logs older than `older_than`.
-///
-/// Only files whose names match the archive pattern (`events.<uuid>.jsonl`) are
-/// considered; foreign files are ignored so a misconfigured operator can't
-/// lose data by dropping unrelated content into the archive directory.
 #[must_use = "maintenance report; surface it to the caller"]
 pub fn prune_archive(archive_dir: &Path, older_than: Duration) -> Result<PruneOutcome> {
     let paths = archive_paths(archive_dir)?;
@@ -117,7 +103,6 @@ fn is_archive_name(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("events.") && name.ends_with(".jsonl"))
 }
 
-/// Return up to `limit` newest archive logs in chronological order.
 pub fn newest_archives(archive_dir: &Path, limit: usize) -> Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = archive_paths(archive_dir)?.collect::<Result<_>>()?;
     paths.sort();

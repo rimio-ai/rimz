@@ -45,11 +45,9 @@ fn crc_mismatch_is_a_skipped_tail_and_a_hard_middle_error() {
     let committed = fs::metadata(&path).unwrap().len();
     append(&path, &test_event("event.second")).unwrap();
 
-    // Flip one payload byte of the trailing frame in place — the length still
-    // matches, only the CRC catches it.
     let mut bytes = fs::read(&path).unwrap();
     let len = bytes.len();
-    let flip = len - 3; // inside the tail frame's JSON payload
+    let flip = len - 3;
     bytes[flip] = if bytes[flip] == b'x' { b'y' } else { b'x' };
     fs::write(&path, &bytes).unwrap();
 
@@ -57,7 +55,6 @@ fn crc_mismatch_is_a_skipped_tail_and_a_hard_middle_error() {
     assert_eq!(events.len(), 1, "the corrupt tail frame is skipped");
     assert_eq!(end, committed);
 
-    // The same corruption mid-file is a hard error.
     append(&path, &test_event("event.third")).unwrap();
     let err = read_all(&path).unwrap_err();
     assert!(matches!(err, EventLogErr::Crc { .. }), "got {err:?}");

@@ -11,26 +11,19 @@ use super::classes::collect_empty_agent_dirs;
 use super::collect::Sweep;
 use super::{GcErr, Result, is_real_dir, read_dir_entries};
 
-/// Why a workspace directory was reaped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PruneReason {
-    /// `workspace.json` records a project root that no longer exists on disk.
     ProjectRootGone,
-    /// No usable `workspace.json` and no durable history — an abandoned
-    /// `rimz start` scaffold.
     AbandonedScaffold,
-    /// The room was written under an incompatible layout.
     IncompatibleLayout,
 }
 
-/// A workspace store removed by [`super::prune_dead_workspaces`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedWorkspace {
     pub workspace_id: Option<WorkspaceId>,
     pub dir_name: String,
     pub reason: PruneReason,
     pub bytes: u64,
-    /// The recorded project root, when the record was readable.
     pub project_root: Option<PathBuf>,
 }
 
@@ -45,21 +38,15 @@ pub struct WorkspacePruneReport {
     pub removed: Vec<RemovedWorkspace>,
     pub failed: Vec<FailedWorkspace>,
     pub kept: usize,
-    /// Dirs with an unreadable record that still hold history, kept for the
-    /// operator to inspect rather than silently deleted: `(directory name, error)`.
     pub retained_unreadable: Vec<(String, String)>,
-    /// Every orphan tree visited, including one where nothing was removed yet.
     pub empty_dirs: Vec<OrphanEmptyTree>,
 }
 
-/// An `empty/<workspace-dir>/` tree whose room store is gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrphanEmptyTree {
     pub dir_name: String,
-    /// Files inside the agent directories removed, or that would be removed.
     pub files_removed: usize,
     pub bytes: u64,
-    /// Agent directories kept because their mtime is within the grace.
     pub agent_dirs_kept: usize,
 }
 
@@ -73,14 +60,6 @@ impl WorkspacePruneReport {
     }
 }
 
-/// A workspace is removed when it is *provably dead*:
-/// 1. its record uses an incompatible layout, or
-/// 2. its `workspace.json` reads and the recorded `project_root` no longer exists, or
-/// 3. it has no usable record (missing or unparseable `workspace.json`) **and** no durable history
-///    — an abandoned start scaffold.
-///
-/// A dir with an unreadable record that still holds history is kept and
-/// reported, never deleted.
 #[must_use = "maintenance report; surface it to the caller"]
 pub(super) fn prune_dead_workspaces_under(
     workspaces_root: &Path,
@@ -167,7 +146,6 @@ fn collect_orphan_empty_trees(
     Ok(trees)
 }
 
-/// `None` when the entry is not a directory or its room store still exists.
 fn collect_orphan_empty_tree(
     workspaces_root: &Path,
     path: &Path,
@@ -226,12 +204,7 @@ fn classify_workspace(path: &Path) -> Verdict {
     }
 }
 
-/// Whether a workspace dir holds durable history worth preserving.
 fn workspace_has_history(path: &Path) -> bool {
-    // `owned/runs` is not history here: a run record exists only after its
-    // launch recorded the workspace, so a dir holding one classifies as
-    // recorded. Guarded by
-    // `loop_schedule::loop_stop_cancels_a_spawn_run_in_an_unroomed_project`.
     let history = crate::StatePaths::history_paths(path);
     history.events_log.exists() || dir_has_entries(&history.events_archive_dir)
 }
@@ -240,9 +213,6 @@ fn dir_has_entries(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-/// Removes a dead workspace's state dir with `workspace.json` last, so a
-/// removal that fails part-way leaves the record that classifies the dir as
-/// dead and the next sweep retries it rather than retaining its history.
 fn remove_state_dir(path: &Path) -> Result<()> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
@@ -350,20 +320,16 @@ mod tests {
         let runtime = temp.path().join("runtime/rimz/ws");
         fs::create_dir_all(&workspaces).unwrap();
 
-        // 1. Alive: record points at a project root that still exists.
         let alive_root = temp.path().join("alive");
         fs::create_dir_all(&alive_root).unwrap();
         let alive_id = WorkspaceId::from_project_root(&alive_root);
         write_record(&workspaces.join("alive-abcd"), &alive_id, &alive_root);
 
-        // 2. Dead root: recorded project root is gone; runtime dir present too.
         let gone_root = temp.path().join("gone");
         let gone_id = WorkspaceId::from_project_root(&gone_root);
         write_record(&workspaces.join("gone-abcd"), &gone_id, &gone_root);
         fs::create_dir_all(runtime.join("gone-abcd")).unwrap();
 
-        // 3. Abandoned scaffold: the classed dirs `ensure_dirs` creates plus
-        // the lock dir, all empty, and no record.
         let scaffold = StatePaths::under_named(
             WorkspaceId::from_project_root(&temp.path().join("unfinished")),
             WorkspaceDirName::parse("unfinished-abcd").unwrap(),
@@ -373,7 +339,6 @@ mod tests {
         fs::create_dir_all(scaffold.workspace_lock.parent().unwrap()).unwrap();
         let scaffold_dir = scaffold.root;
 
-        // 4. Unreadable record but real history: retained, never deleted.
         let history_dir = workspaces.join("history");
         let history = StatePaths::history_paths(&history_dir);
         fs::create_dir_all(history.events_log.parent().unwrap()).unwrap();
@@ -484,7 +449,6 @@ mod tests {
             fs::create_dir_all(events_log.parent().unwrap()).unwrap();
             fs::write(&events_log, b"").unwrap();
             if locked_state {
-                // State entries require `is_dir()`, so only mode 555 fails (root bypasses it).
                 fs::create_dir_all(&locked).unwrap();
                 fs::write(locked.join("file"), b"cached").unwrap();
                 fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
@@ -529,7 +493,6 @@ mod tests {
                 assert_eq!(report.bytes_removed(), good.bytes);
             }
             if survived && locked_state {
-                // The record outlives a partial removal, so the fixed dir is retried, not retained.
                 let retry = prune_dead_workspaces_under(
                     &workspaces,
                     &runtime,
@@ -690,8 +653,6 @@ mod tests {
         }
     }
 
-    /// A tree `remove_dir_all` cannot delete (a read-only subdir, as a Go
-    /// module cache leaves) costs only that tree, never the prune report.
     #[cfg(unix)]
     #[test]
     fn an_undeletable_orphan_tree_spares_the_workspace_report_and_other_trees() {
@@ -714,7 +675,6 @@ mod tests {
 
         let result =
             prune_dead_workspaces_under(&workspaces, &temp.path().join("runtime"), &empty, false);
-        // Root bypasses the mode bits and deletes the tree; only a survivor needs restoring.
         if locked.exists() {
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         }

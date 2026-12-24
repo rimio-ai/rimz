@@ -143,7 +143,6 @@ fn collect_sock(dir: &Path, sweep: &mut Sweep) -> Result<()> {
         }
         let address = UnixAddr::new(&path).map_err(GcErr::io(&path))?;
         for kind in [SockType::Datagram, SockType::Stream] {
-            // nix has no non-blocking `SockFlag` on Darwin, so `fcntl` sets it portably.
             let probe = socket(AddressFamily::Unix, kind, SockFlag::empty(), None)
                 .and_then(|probe| {
                     fcntl(&probe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
@@ -201,8 +200,6 @@ pub(super) fn collect_locks(dir: &Path, sweep: &mut Sweep) -> Result<()> {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        // Lock subdirectories stay like class roots: a waiter reopening an
-        // unlinked lock recreates only the file, never its parent.
         if file_type.is_dir() {
             collect_locks(&path, sweep)?;
             continue;
@@ -221,11 +218,6 @@ pub(super) fn collect_locks(dir: &Path, sweep: &mut Sweep) -> Result<()> {
     Ok(())
 }
 
-/// Reap stale provider probe-throttle markers in the runtime `shared/` dir.
-///
-/// Live sessions re-touch these stamps within their throttle interval. Session
-/// context stamps have a shorter dead-session TTL; other bounded probes use
-/// `older_than`.
 fn collect_stale_probe_markers(
     shared_dir: &Path,
     older_than: Duration,
@@ -475,8 +467,6 @@ impl Sweep {
     }
 }
 
-/// A file that vanished between the listing and the stat (a concurrent sweep
-/// or an atomic publish renaming its temp) is not a candidate.
 pub(super) fn is_older_than(path: &Path, older_than: Duration) -> Result<bool> {
     Ok(file_age(path, SystemTime::now)?.is_some_and(|age| age >= older_than))
 }

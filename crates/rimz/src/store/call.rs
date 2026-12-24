@@ -1,9 +1,3 @@
-//! The call record: one per launch asked for a `schema`, a `timeout`, or a rest, keyed by the
-//! launch id of the launch's leader at `owned/calls/<launch-id>.json`. It is written before the
-//! launch's provider starts and holds the answer schema, the deadline, the rest, every seat the
-//! launch opened, and once handed in, the answer. Each change is a locked read-modify-write
-//! published by atomic rename.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,14 +33,12 @@ pub enum CallStoreErr {
 
 type Result<T> = std::result::Result<T, CallStoreErr>;
 
-/// One seat a launch opened, by its own launch id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seat {
     pub kind: AgentKind,
     pub launch_id: AgentSessionId,
 }
 
-/// An answer handed in for the call's schema, and when.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HandedAnswer {
     pub value: Value,
@@ -55,43 +47,27 @@ pub struct HandedAnswer {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallRecord {
-    /// The launch id of the launch's leader: the agent's own, or the team leader's.
     pub launch_id: AgentSessionId,
-    /// Every seat the launch opened, the leader first.
     pub seats: Vec<Seat>,
-    /// Whether the `agent` call's `stay` keeps the agent past its turn end; a team's call and
-    /// a rest stay.
     pub stay: bool,
-    /// A rest stay's rest: once the launch's first turn ends, the agent closes after resting
-    /// this long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_secs: Option<u64>,
-    /// When the launch's first turn end booked the rest's close; at most once, so a later turn
-    /// end books nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_booked_at: Option<Timestamp>,
-    /// Verbatim type string the agent's answer must fit. Records written by an older build only
-    /// carry the retired `schema` map; this build ignores it for answer checks (so those calls owe
-    /// no answer here) while preserving it verbatim across rewrites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_type: Option<String>,
     pub created_at: Timestamp,
-    /// When the launch is stopped: `created_at` plus the call's `timeout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<HandedAnswer>,
-    /// The one notice that tells an agent whose turn ended with no answer how to hand it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<MessageId>,
-    /// When the deadline's stop claimed the launch; at most once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed_out_at: Option<Timestamp>,
 }
 
 impl CallRecord {
-    /// Whether the launch is a `stay: false` agent that still owes its answer, so its turn end
-    /// leaves it open: it has an answer type and no answer, and no deadline has stopped it.
     pub fn owes_answer(&self) -> bool {
         !self.stay
             && self.answer_type.is_some()
@@ -104,20 +80,16 @@ pub(super) fn call_path(paths: &StatePaths, launch_id: &AgentSessionId) -> PathB
     paths.calls_dir.join(format!("{launch_id}.json"))
 }
 
-/// Publish a new launch's record, the first one creating `owned/calls/` with its entry synced.
 pub fn create(paths: &StatePaths, record: &CallRecord) -> Result<()> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
     crate::disk::atomic::create_dir_all_mode(&paths.calls_dir, 0o700)?;
     write(&call_path(paths, &record.launch_id), record, None)
 }
 
-/// The record of the launch `launch_id`, if it has one.
 pub fn load(paths: &StatePaths, launch_id: &AgentSessionId) -> Result<Option<CallRecord>> {
     Ok(read(&call_path(paths, launch_id))?.map(|disk| disk.record))
 }
 
-/// Every call record in the room; one that cannot be read or parsed warns and is skipped, so
-/// it never holds up the passes over the rest.
 pub(crate) fn list(paths: &StatePaths) -> Result<Vec<CallRecord>> {
     let dir = paths.calls_dir.clone();
     let entries = match fs::read_dir(&dir) {
@@ -143,8 +115,6 @@ pub(crate) fn list(paths: &StatePaths) -> Result<Vec<CallRecord>> {
     Ok(records)
 }
 
-/// Change the record of `launch_id` under the workspace lock: `change` returns whether it
-/// changed it, and only then is it written. None when the launch has no record.
 pub fn update<T>(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
@@ -170,9 +140,6 @@ struct DiskRead {
     schema: Option<serde_json::Map<String, Value>>,
 }
 
-/// Write `record` to `path`, preserving any retired `"schema"` map carried from disk verbatim and
-/// otherwise emitting `"schema": {}` beside `answer_type` so an older binary sharing the store
-/// still sees the call owe an answer and accepts whatever fits.
 fn write(
     path: &Path,
     record: &CallRecord,

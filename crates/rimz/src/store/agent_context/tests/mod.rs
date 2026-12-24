@@ -460,7 +460,6 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         refill_at: None,
     };
 
-    // Hook marker lands before the first statusline push (so no model stamp yet).
     assert!(merge_turn_error(&runtime, "antigravity", "sess-1", marker.clone()).unwrap());
     let mut first_push = ctx(Timestamp::from_second(1_001).unwrap());
     first_push.model_id = Some("gemini-4-neon-high".into());
@@ -478,7 +477,6 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         "an unobserved push keeps the stored marker and stamps its model before stamp_model"
     );
 
-    // A later unobserved push on another model keeps both the marker and its first model stamp.
     let mut second_push = ctx(Timestamp::from_second(1_002).unwrap());
     second_push.model_id = Some("gemini-4-hydrogen-high".into());
     write(&runtime, "antigravity", "sess-1", &second_push, None, false).unwrap();
@@ -492,7 +490,6 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         "a kept marker keeps the model it was first stamped with"
     );
 
-    // An observed push carrying no marker (Claude with a clean readable tail) clears it.
     let clear_push = ctx(Timestamp::from_second(1_003).unwrap());
     write(&runtime, "antigravity", "sess-1", &clear_push, None, true).unwrap();
     assert_eq!(
@@ -504,8 +501,6 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         "an observed push with turn_error == None clears the stored marker"
     );
 
-    // Qwen and Copilot statusline observations leave turn_error_observed false, so hook markers
-    // survive.
     for (kind, payload) in [
         (
             "qwen",
@@ -585,17 +580,14 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
         (applied, emitted)
     };
 
-    // Relay frame: sets display-only NativeWait without setting permission_ask_pending.
     assert_eq!(push(&obs(t0, true, Some(false)), true), (true, vec![]));
     let stored = read_one(&runtime, "antigravity", "sess-edge").unwrap();
     assert!(stored.context.has_waiting_settle());
     assert!(!stored.permission_ask_pending);
 
-    // Duplicate relay frame and non-ask clear both emit no permission edge.
     let t1 = t0 + SignedDuration::from_secs(1);
     assert_eq!(push(&obs(t1, true, Some(false)), true), (true, vec![]));
 
-    // A root card immediately after a relay is NOT masked by the relay's NativeWait.
     let t2 = t0 + SignedDuration::from_secs(2);
     assert_eq!(
         push(&obs(t2, true, Some(true)), true),
@@ -607,8 +599,6 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             .permission_ask_pending
     );
 
-    // An intervening local refresh keeps permission_ask_pending intact and does not block a newer
-    // rich push.
     let t3 = t0 + SignedDuration::from_secs(3);
     let spec = crate::agents::spec_by_kind("antigravity").unwrap();
     merge_local_context(
@@ -626,11 +616,9 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
     )
     .unwrap();
 
-    // Duplicate root card emits no second open edge.
     let t4 = t0 + SignedDuration::from_secs(4);
     assert_eq!(push(&obs(t4, true, Some(true)), true), (true, vec![]));
 
-    // Older clear (t1 < t4) is rejected without emitting an edge or clearing the flag.
     assert_eq!(push(&obs(t1, false, Some(false)), true), (false, vec![]));
     assert!(
         read_one(&runtime, "antigravity", "sess-edge")
@@ -638,7 +626,6 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             .permission_ask_pending
     );
 
-    // Failed close keeps permission_ask_pending true so the next clear retries.
     let t5 = t0 + SignedDuration::from_secs(5);
     assert_eq!(
         push(&obs(t5, false, Some(false)), false),
@@ -650,7 +637,6 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             .permission_ask_pending
     );
 
-    // Clearing frame retries, emits close, and resets permission_ask_pending to false.
     let t6 = t0 + SignedDuration::from_secs(6);
     assert_eq!(
         push(&obs(t6, false, Some(false)), true),
@@ -662,9 +648,34 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             .permission_ask_pending
     );
 
-    // Follow-up frame emits nothing.
     let t7 = t0 + SignedDuration::from_secs(7);
     assert_eq!(push(&obs(t7, false, Some(false)), true), (true, vec![]));
+}
+
+#[test]
+fn read_cached_one_preserves_deferred_records_in_projection_cache() {
+    let (_dir, runtime) = runtime();
+    let now = Timestamp::now();
+    write(&runtime, "claude", "due", &ctx(now), None, false).unwrap();
+    write(&runtime, "claude", "deferred", &ctx(now), None, false).unwrap();
+
+    let seeded = read_for_keys(&runtime, [("claude", "due"), ("claude", "deferred")]);
+    assert_eq!(seeded.len(), 2);
+
+    assert_eq!(
+        read_cached_one(&runtime, "claude", "due")
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "due"
+    );
+
+    let held = read_for_keys_with_holds(
+        &runtime,
+        [("claude", "due", false), ("claude", "deferred", true)],
+    );
+    let ids: Vec<_> = held.iter().map(|record| record.agent_id.as_str()).collect();
+    assert_eq!(ids, vec!["due", "deferred"]);
 }
 
 mod merge;

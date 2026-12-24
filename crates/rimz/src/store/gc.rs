@@ -1,24 +1,3 @@
-//! Lifetime-class garbage collection for known rooms, plus orphan write temps and dead workspaces.
-//!
-//! [`collect_classes`] previews or applies state and runtime retention, reporting files and bytes
-//! per room and class. Runtime exporter protection and the renderer claim clock live beside the
-//! shared class sweeps. Watcher liveness is supplied by the harness caller; store owns the file
-//! removals.
-//!
-//! [`collect_orphan_temps`] removes or previews atomic-write temp siblings left
-//! behind by a process killed between create and rename.
-//!
-//! [`prune_dead_workspaces`] reaps or previews durable workspace stores that
-//! can hold no recoverable value: a recorded project root that no longer
-//! exists, or an abandoned `rimz start` scaffold with no history. A dir whose
-//! record is unreadable but still holds history is kept and reported, never
-//! deleted — durable history stays the correctness source.
-//! It also sweeps orphan empty-dir trees left by rooms removed now or earlier, applying the
-//! per-agent owned grace and removing each room directory once empty. Every sweep over the
-//! workspaces area (the dead-workspace prune, orphan empty-dir sweep, and per-room class sweep)
-//! isolates I/O errors per entry, so one bad entry is skipped rather than disabling machine GC; the
-//! prune also reports a workspace it cannot remove as a failed row.
-
 use std::collections::BTreeSet;
 use std::fs::ReadDir;
 use std::io;
@@ -158,7 +137,6 @@ pub struct GcPolicy {
     pub team_notes_open: fn(&Path) -> bool,
 }
 
-/// Sweep one room's state and runtime classes without visiting other rooms or shared runtime files.
 #[must_use = "maintenance report; surface it to the caller"]
 pub fn collect_room<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
     paths: &paths::StatePaths,
@@ -209,7 +187,6 @@ fn collect_room_under<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
     Ok(report)
 }
 
-/// Sweep atomic-write temps only under this room's two roots.
 #[must_use = "maintenance report; surface it to the caller"]
 pub fn collect_room_orphan_temps(
     paths: &paths::StatePaths,

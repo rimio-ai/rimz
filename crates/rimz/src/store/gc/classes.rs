@@ -8,7 +8,6 @@ use crate::config::HistoryRetention;
 use crate::disk::paths::Class;
 use crate::disk::retention;
 
-/// Whether a state class has no sweep under that notes archive's retention.
 pub fn never_swept(class: Class, notes_retention: HistoryRetention) -> bool {
     match class {
         Class::Cache | Class::Shared => true,
@@ -245,9 +244,6 @@ fn owned_expired(
         .is_some_and(|ended| expired(ended, now, retention::OWNED_GRACE))
 }
 
-/// Remove each per-handle directory under `dir` by [`owned_expired`] against
-/// the newest row holding that handle that a swap has not replaced, so a late
-/// end of a replaced session leaves its agent's directory alone.
 fn collect_units(
     dir: &Path,
     agents: &crate::store::snapshot::AgentRollup,
@@ -297,9 +293,6 @@ fn collect_owned(
             sweep.remove_file_if_exists(&path)?;
         }
     }
-    // A call record goes past the grace once no seat of its launch is live and its deadline,
-    // if any, has passed: a live seat still hands in its answer or is still owed its stop, and
-    // a seat resumed under its launch id before the deadline is still to be stopped.
     let now = jiff::Timestamp::now();
     for call in crate::store::call::list(paths)? {
         let path = crate::store::call::call_path(paths, &call.launch_id);
@@ -317,10 +310,6 @@ fn collect_owned(
             sweep.remove_file_if_exists(&path)?;
         }
     }
-    // A script run's home goes once the tick no longer needs it (ended, owing no report and no
-    // stop) and its record is past the grace; an entry with no record, a staged home a start or a
-    // resume left included, goes once it is past the grace itself. A record this RimZ cannot read
-    // stays, since another RimZ version may still run it.
     let runs_dir = paths.workflow_runs_dir();
     let entries = match std::fs::read_dir(&runs_dir) {
         Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>(),
@@ -348,9 +337,6 @@ fn collect_owned(
             sweep.remove_tree(&path)?;
         }
     }
-    // A home in the older live or finished directory, where only a table-format run an older
-    // RimZ left lives, goes once its record, or the home when it has none, is past the grace;
-    // the move into the finished directory keeps the record's mtime.
     for home in paths
         .workflow_runs()?
         .into_iter()
@@ -368,7 +354,6 @@ fn collect_owned(
     Ok(())
 }
 
-/// Temp units use their own grace; a shared unit keeps every owner's hold.
 fn collect_tmp(
     paths: &crate::StatePaths,
     agents: &crate::store::snapshot::AgentRollup,
@@ -445,8 +430,6 @@ pub(super) fn collect_empty_agent_dirs(
     Ok(kept)
 }
 
-/// Result files past the grace: a wait's once its watcher is gone, a
-/// response once no run record names its agent; then empty reader dirs.
 fn collect_out(
     paths: &crate::StatePaths,
     watcher_is_live: &impl Fn(&str) -> std::io::Result<bool>,
@@ -496,9 +479,6 @@ fn collect_out(
             if sweep.remove_file_if_exists(&path)? {
                 *waits_removed += usize::from(is_wait);
             }
-            // A shell's sidecar directory (`context.json`, `verdict.json`), named by its
-            // output's stem (`harness::schedule::signal::wait_context_dir`), goes with the
-            // output.
             let context = path.with_extension("");
             if is_wait && context.is_dir() {
                 sweep.remove_tree(&context)?;

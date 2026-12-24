@@ -556,7 +556,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
     let window = Duration::from_secs(1);
     let t0: Timestamp = "2026-06-01T00:00:10Z".parse().unwrap();
 
-    // First frame of class A is admitted; another inside the window is shed.
     assert!(admit_sampled(
         &runtime,
         &kind,
@@ -574,7 +573,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 
-    // A different class inside the same window is admitted independently.
     assert!(admit_sampled(
         &runtime,
         &kind,
@@ -592,7 +590,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 
-    // Once the window passes, class A is admitted again.
     let t1 = t0 + Duration::from_secs(1);
     assert!(admit_sampled(
         &runtime,
@@ -611,8 +608,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 
-    // Clear removes every class of the session; writing one class after clear
-    // must leave other classes absent so their next edge is admitted.
     clear_sampled(&runtime, &kind, session);
     assert!(admit_sampled(
         &runtime,
@@ -631,7 +626,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 
-    // Future-dated entry reads as absent and admits.
     let future = t1 + Duration::from_secs(30);
     record_sampled(&runtime, &kind, session, "root:post-edit", future);
     assert!(admit_sampled(
@@ -643,7 +637,6 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 
-    // Corrupt/unreadable entry reads as absent and admits.
     let sample_dir = runtime.live_path("hook-sample");
     let mut corrupted = 0;
     for entry in fs::read_dir(&sample_dir).unwrap() {

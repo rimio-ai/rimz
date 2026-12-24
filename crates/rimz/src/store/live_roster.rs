@@ -1,19 +1,3 @@
-//! Persisted sidebar live roster: the current incarnation's live set.
-//!
-//! The room host writes the pane-backed root-agent set its mux
-//! session would lose if it died, and drops an agent from it only while the mux
-//! still lists that session. The next room birth reads this snapshot before
-//! the new producer starts, parks its agents in the pending-recovery record
-//! (`pending_recovery.rs`), where they wait for the user's decision, then
-//! clears it at the rebirth boundary.
-//!
-//! It lives in the records class because nothing rebuilds it and a reset must
-//! not drop it before the rebirth that parks it. The room host's fetch worker
-//! still writes it from the sidebar graph, on every final fold of a fresh
-//! production; a cached final leaves it as it is, and a write lost to a crash
-//! only narrows one recovery. Room teardown restores the roster it read before
-//! its sweep, since a dying producer can publish after the session is gone.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 

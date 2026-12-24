@@ -1,10 +1,3 @@
-//! Pending `rimz agents stop --when-idle` requests, at most one per session.
-//!
-//! The CLI arms or withdraws a request, a rest stay's first turn end arms one, the hook drainer
-//! withdraws it on a human prompt, and session retirement removes it, each a read-modify-write
-//! from its own process, so every writer takes the workspace lock and publishes durably. Readers
-//! stay lock-free; an absent or unreadable record reads as no requests.
-
 use serde::{Deserialize, Serialize};
 
 use crate::agents::state::IdleStop;
@@ -46,7 +39,6 @@ pub fn read(paths: &StatePaths) -> Vec<IdleStopRequest> {
         .unwrap_or_default()
 }
 
-/// Record `request`, replacing the session's earlier one.
 pub fn arm(paths: &StatePaths, request: IdleStopRequest) -> Result<(), IdleStopErr> {
     edit(paths, |requests| {
         requests
@@ -56,7 +48,6 @@ pub fn arm(paths: &StatePaths, request: IdleStopRequest) -> Result<(), IdleStopE
     })
 }
 
-/// Record `request` unless the session has a request already; `false` when it kept that one.
 pub(crate) fn arm_unless_pending(
     paths: &StatePaths,
     request: IdleStopRequest,
@@ -70,9 +61,6 @@ pub(crate) fn arm_unless_pending(
     })
 }
 
-/// Remove the session's request; `false` when it had none. Session
-/// retirement calls this on every end, so a session without a request costs
-/// one lock-free read.
 pub(crate) fn withdraw(
     paths: &StatePaths,
     kind: &AgentKind,
@@ -89,9 +77,6 @@ pub(crate) fn withdraw(
     })
 }
 
-/// Withdraw the session's request only when it was made strictly before `at`,
-/// the human turn's frame time; returns the removed stop. Rechecked under the
-/// lock, so a request re-armed after the prompt survives.
 pub(crate) fn withdraw_before(
     paths: &StatePaths,
     kind: &AgentKind,

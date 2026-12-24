@@ -6,26 +6,18 @@ use crate::store::event::EventEnvelope;
 
 use super::{EventLogErr, Result, frame};
 
-/// What a repair found and cut.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RepairOutcome {
-    /// Valid frames surviving ahead of the cut (the whole log when intact).
     pub frames_kept: usize,
-    /// Bytes removed from the first invalid frame to end of file; `0` when
-    /// the log was already intact.
     pub bytes_truncated: u64,
 }
 
 impl RepairOutcome {
-    /// Whether the repair cut anything. An invalid frame always has bytes, so
-    /// a cut is exactly a non-zero truncation.
     pub fn truncated(&self) -> bool {
         self.bytes_truncated > 0
     }
 }
 
-/// Truncate the log at its first invalid frame — the post-power-cut corpse a
-/// mid-file framing/CRC error indicates — keeping the valid prefix.
 #[must_use = "durability barrier; check the result"]
 pub fn repair(path: &Path) -> Result<RepairOutcome> {
     let rows = frame::read_rows(path, 0)?;

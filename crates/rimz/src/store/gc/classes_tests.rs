@@ -398,8 +398,6 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
         }
         path
     };
-    // A shell's sidecars (`context.json`, `verdict.json`) live in a directory named by its
-    // output file's stem.
     let sidecar = |dir: &Path, name: &str, filename: &str, aged: bool| {
         fs::create_dir_all(dir.join(name)).unwrap();
         file(&dir.join(name), filename, aged)
@@ -458,7 +456,6 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
     assert!(!emptied.exists(), "an emptied reader dir goes");
     assert!(reader.exists());
 
-    // Once verdict.json also ages past OWNED_GRACE, both the output file and sidecar dir go.
     fs::File::open(&fresh_verdict)
         .unwrap()
         .set_modified(old)
@@ -604,7 +601,6 @@ fn tmp_errors_do_not_abort_other_units() {
     }
     fs::set_permissions(&readable, fs::Permissions::from_mode(0o500)).unwrap();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-    // Permissions do not bind root, so there is nothing to prove.
     if fs::write(readable.join("probe"), b"").is_ok() {
         return;
     }
@@ -672,8 +668,6 @@ fn owned_units_and_terminal_runs_expire_together() {
     assert!(!orphan.exists() && !terminal.exists() && running.exists());
 }
 
-/// A call record outlives the grace while a seat of its launch is live or its deadline is still
-/// to stop it, the host down at the deadline included; it goes once neither holds.
 #[test]
 fn a_call_record_goes_only_with_no_live_seat_and_no_deadline_to_come() {
     let temp = tempfile::tempdir().unwrap();
@@ -692,11 +686,8 @@ fn a_call_record_goes_only_with_no_live_seat_and_no_deadline_to_come() {
     let mut revived = crate::testkit::agent_state("claude", "revived", now);
     revived.launch_id = Some("call-revived-later".into());
     revived.prior_launch_ids = vec!["call-revived".into()];
-    // Each record: its launch, its deadline, whether that deadline was claimed, whether its
-    // file is past the grace, and whether it goes.
     let cases = [
         ("call-live", None, false, true, false),
-        // A launch that ended before its deadline leaves it unclaimed, with nothing to stop.
         ("call-unclaimed", Some(past), false, true, true),
         ("call-to-come", Some(to_come), false, true, false),
         ("call-claimed", Some(past), true, true, true),
@@ -794,8 +785,6 @@ fn script_run_homes_go_once_aged_and_ended_owing_nothing_or_recordless() {
         serde_json::to_vec(&record).unwrap()
     };
     let wrong_version = br#"{"version": 999}"#.to_vec();
-    // Each entry: its name (a run id when none), its record (none for a recordless home), whether
-    // it is aged, and whether GC removes it.
     let cases = vec![
         (None, Some(record(ended(), false, vec![])), true, true),
         (None, Some(record(ended(), false, vec![])), false, false),
@@ -844,7 +833,6 @@ fn script_run_homes_go_once_aged_and_ended_owing_nothing_or_recordless() {
 
 #[test]
 fn older_workflow_homes_expire_by_age_whatever_wrote_them() {
-    // The last record version the table engine wrote, whose homes GC still collects.
     const TABLE_VERSION: u32 = 19;
     let temp = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::under(
@@ -855,8 +843,6 @@ fn older_workflow_homes_expire_by_age_whatever_wrote_them() {
     paths.ensure_dirs().unwrap();
     let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
     let set_old = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
-    // Each home: its record (none for a recordless home), whether it is aged, and whether it
-    // sits in the finished directory.
     let mut cases: Vec<(Option<Vec<u8>>, bool, bool)> = Vec::new();
     for (state, report) in [
         ("done", "sent"),
