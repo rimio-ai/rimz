@@ -502,3 +502,28 @@ fn concurrent_resolutions_fetch_and_report_one_move() {
     );
     assert!(results.iter().all(|(result, _)| result.id == "gpt-6.1-sol"));
 }
+
+#[test]
+fn empty_catalog_and_partial_family_preserve_known_model_and_fresh_rung() {
+    let mut empty = Fixture::new(Some(Vec::new()));
+    let baked = empty.resolve("sol", None);
+    assert_eq!(baked.rung, ModelAliasRung::Baked);
+    assert_eq!(
+        known_model(&empty.paths, &empty.login.key(), "gpt-6-sol"),
+        None
+    );
+    assert_eq!(empty.cache()["fetched_at"], 0);
+
+    let without_astra: Vec<_> = catalog()
+        .into_iter()
+        .filter(|entry| !entry.id.contains("astra"))
+        .collect();
+    let mut partial = Fixture::new(Some(without_astra));
+    let missing = partial.resolve("astra", None);
+    assert_eq!(missing.rung, ModelAliasRung::Baked);
+    let present = partial.resolve("sol", None);
+    assert_eq!(present.id, "gpt-6.1-sol");
+    assert_eq!(present.rung, ModelAliasRung::FreshCatalog);
+    assert!(present.warnings.is_empty(), "{:?}", present.warnings);
+    assert_eq!(partial.source.calls, 1);
+}
