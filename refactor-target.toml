@@ -135,6 +135,10 @@ path = "crates/rimz/src/agents/adapters/copilot"
 surface-budget = 1
 
 [[module]]
+path = "crates/rimz/src/agents/adapters/deepseek"
+surface-budget = 1
+
+[[module]]
 path = "crates/rimz/src/agents/adapters/kimi"
 surface-budget = 1
 
@@ -1196,8 +1200,8 @@ reason = "The map tracks unknown models; pricing, CachedEntry, deduplication, an
 
 [[verdict]]
 kind = "shape"
-key = "auto_flag+awaiting+blocking_tool_kind+optional_payload_string+session_start_compaction_echo+stop_payload_errored+tool_effect"
-reason = "The callees live once in AgentSpec, payload, SessionSource, and CompactTrigger; the claude and codex mappers each match their own hook enum and keep per-event provider policy: the native ask key, granted mode, Cursor exception and background parking for Claude, and turn ids, proposed plans and interrupts for Codex (pass 2; re-keyed pass r1-021)."
+key = "auto_flag+session_start_compaction_echo+stop_payload_errored+tool_effect"
+reason = "The callees live once in AgentSpec, payload, SessionSource, and CompactTrigger; the claude, codex and qwen mappers each match their own hook enum and keep per-event provider policy: the native ask key, granted mode, Cursor exception and background parking for Claude, turn ids, proposed plans and interrupts for Codex, and the blank continuation prompt, separate tool-failure event and background parking for Qwen (pass 2; re-keyed passes r1-021 and r1-024)."
 
 [[verdict]]
 kind = "guard"
@@ -1793,11 +1797,6 @@ reason = "Qwen projects scalar occupancy and a complete routed-model cost estima
 kind = "item"
 key = "agents::adapters::kimi::spend::parse"
 reason = "Kimi retains append/cursor attribution and a full-snapshot path; Qwen cold-folds rewinds and replaces entries. spending already shares pricing/cache policy, and moving parser helpers outside spend.rs would widen the filename-scoped read-only invariant (pass 19c)."
-
-[[verdict]]
-kind = "item"
-key = "agents::adapters::kimi::install::MANAGED_INTEGRATION"
-reason = "Kimi's additive TOML hook merger and Qwen's existing ManagedSource over JSON/statusline machinery are distinct installs. The pass-2 report_files duplication belongs to Copilot/Antigravity, not these adapters (pass 19c)."
 
 [[verdict]]
 kind = "item"
@@ -2507,7 +2506,7 @@ reason = "The three tail readers stay separate: read_transcript_tail serves 19 p
 [[verdict]]
 kind = "item"
 key = "agents::transcript_fs::read_transcript_lines"
-reason = "Kept as the Option form of try_read_transcript_lines: 5 production call sites across 3 files (agents::capabilities, agents::adapters::droid, agents::adapters::kimi::wire) treat a failed read and no complete line alike, and would each repeat .ok().flatten() (pass r1-017)."
+reason = "Kept as the Option form of try_read_transcript_lines: its production callers (agents::capabilities, agents::adapters::droid, agents::adapters::kimi::wire) treat a failed read and no complete line alike, and would each repeat .ok().flatten() (pass r1-017)."
 
 [[verdict]]
 kind = "item"
@@ -2543,3 +2542,38 @@ reason = "Antigravity's check_plugin inspects a flat plugin directory (manifest,
 kind = "item"
 key = "store::snapshot::row::SidebarSubAgent::value_state"
 reason = "The per-value state readings on SidebarRow, SidebarSubAgent, SidebarProviderPanel and SidebarWorktreeGroup stay though only tests read most of them (ec6799e647): each names what counts as reported for its value and resolves it through agents::value_state_for_kind, the lookup the renderer's context gauge and tokens use, and docs/internals/sidebar/sidebar.md names them as the design; whether a surface draws the rest is an open ledger deferral (pass r1-029)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::DeepSeekAdapter"
+reason = "Registry registration is the only outside-provider interface and provider-neutral capabilities hide the implementation. The session, spend and context folds over SessionLog stay separate because no caller runs all three over one log and merging pulls PriceBook into local session discovery; keeping context.rs, transcript.rs, payloads.rs and session.rs apart preserves existing anchors in sibling internals pages (mod.rs, log.rs, spend.rs, context.rs) and avoids moving code between files without shrinking what callers hold (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::log::resolve_target_log_path"
+reason = "Keeps the directory-input branch (06f769b4d3) although production callers pass a resolved log file path: agents::adapters::deepseek::tests::reader_decodes_plain_jsonl_and_drops_partial_trailing_line passes a session directory directly to read_session_log (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::log::read_session_log"
+reason = "Option pass-through over read_session_log_result (06f769b4d3): callers in mod.rs, session.rs, spend.rs and tests treat an I/O error and an invalid log alike as absent, so inlining repeats .ok() across each caller (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::log::read_session_header"
+reason = "Option pass-through over read_session_header_result (06f769b4d3): callers in log.rs, session.rs, spend.rs and tests treat an I/O error and an invalid or missing header alike, so inlining repeats .ok().flatten() across each caller (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::account::StoredGrant"
+reason = "Keeps its manual redacted Debug implementation (6a426f4107) although nothing formats StoredGrant: it guards the raw OAuth token against accidental logging or a future derive(Debug) (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::deepseek::account::fetch_balance_with_url"
+reason = "Keeps the url parameter and Error::UntrustedUsageUrl although probe_usage always passes USER_SUMMARY_URL (6a426f4107): account::tests::fetch_balance_sends_auth_header_refuses_untrusted_urls_and_redirects_and_maps_401 exercises real ureq transport, auth headers, redirect refusal and 401 mapping against a local listener that credits::http_replay bypasses (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::kimi::payloads::KimiHookPayload"
+reason = "Keeps the unread pub(super) response field (0022abeca3) because its Option<String> type check decides whether malformed payloads with a non-string response decode or fall back to Default under decode_or_default (pass r1-024)."
