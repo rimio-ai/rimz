@@ -674,17 +674,14 @@ impl Store {
             if !queue.undelivered.is_empty() {
                 let agents = self.snapshot()?.agents;
                 for (record, reason, session_name) in std::mem::take(&mut queue.undelivered) {
-                    let Some(sender) = sender_notice::resolve_sender(&record.sender, &agents)
-                    else {
+                    let Some(notice) = sender_notice::for_undelivered(
+                        self.inner.paths.workspace_id.clone(),
+                        &record,
+                        reason.as_deref(),
+                        &agents,
+                    ) else {
                         continue;
                     };
-                    let notice = sender_notice::compose(
-                        self.inner.paths.workspace_id.clone(),
-                        sender,
-                        HarnessNotice::MessageUndelivered,
-                        sender_notice::undelivered(&record, reason.as_deref()),
-                        crate::store::message::Premise::NONE,
-                    );
                     queue.stage_event(EventEnvelope::message_event(
                         &notice,
                         session_name,

@@ -23,16 +23,16 @@ pub(in crate::store) use codec::{
     append_history_many, list_history, list_pending, read_queue, write_queue,
 };
 
-pub const DEFAULT_DELIVERY_WINDOW: Duration = Duration::from_secs(30);
-pub const DELIVERY_WINDOW_ENV: &str = "RIMZ_MESSAGE_DELIVERY_WINDOW_MS";
-pub const QUEUED_NOTICE_IDLE_DELAY: Duration = Duration::from_secs(5 * 60);
-pub const QUEUED_NOTICE_IDLE_ENV: &str = "RIMZ_MESSAGE_QUEUED_NOTICE_IDLE_MS";
-pub const QUEUED_NOTICE_BUSY_DELAY: Duration = Duration::from_secs(20 * 60);
-pub const QUEUED_NOTICE_BUSY_ENV: &str = "RIMZ_MESSAGE_QUEUED_NOTICE_BUSY_MS";
-pub const DEFAULT_COMMAND_DELIVERY_WINDOW: Duration = Duration::from_secs(180);
-pub const COMMAND_DELIVERY_WINDOW_ENV: &str = "RIMZ_MESSAGE_COMMAND_DELIVERY_WINDOW_MS";
-pub const DEFAULT_COMMAND_VALIDITY: Duration = Duration::from_secs(600);
-pub const COMMAND_VALIDITY_ENV: &str = "RIMZ_MESSAGE_COMMAND_VALIDITY_MS";
+const DEFAULT_DELIVERY_WINDOW: Duration = Duration::from_secs(30);
+const DELIVERY_WINDOW_ENV: &str = "RIMZ_MESSAGE_DELIVERY_WINDOW_MS";
+pub(crate) const QUEUED_NOTICE_IDLE_DELAY: Duration = Duration::from_secs(5 * 60);
+pub(crate) const QUEUED_NOTICE_IDLE_ENV: &str = "RIMZ_MESSAGE_QUEUED_NOTICE_IDLE_MS";
+pub(crate) const QUEUED_NOTICE_BUSY_DELAY: Duration = Duration::from_secs(20 * 60);
+pub(crate) const QUEUED_NOTICE_BUSY_ENV: &str = "RIMZ_MESSAGE_QUEUED_NOTICE_BUSY_MS";
+const DEFAULT_COMMAND_DELIVERY_WINDOW: Duration = Duration::from_secs(180);
+const COMMAND_DELIVERY_WINDOW_ENV: &str = "RIMZ_MESSAGE_COMMAND_DELIVERY_WINDOW_MS";
+pub(crate) const DEFAULT_COMMAND_VALIDITY: Duration = Duration::from_secs(600);
+const COMMAND_VALIDITY_ENV: &str = "RIMZ_MESSAGE_COMMAND_VALIDITY_MS";
 /// Cap for pre-send delivery failures after a queued claim.
 pub const MAX_DELIVERY_ATTEMPTS: u32 = 5;
 pub(super) const CLAIM_TTL: Duration = Duration::from_secs(15);
@@ -297,7 +297,7 @@ impl AutoCompact {
     }
 
     /// Parse a native auto-compaction window: 100k through 1M tokens, never a percentage.
-    pub fn parse_native_window(raw: &str) -> Result<u64, String> {
+    pub(crate) fn parse_native_window(raw: &str) -> Result<u64, String> {
         match Self::parse(raw)? {
             Self::Tokens(tokens) if (100_000..=1_000_000).contains(&tokens) => Ok(tokens),
             _ => Err("auto-compact must be a token count from 100k through 1M".to_owned()),
@@ -316,7 +316,7 @@ impl AutoCompact {
 
     /// Whether `agent`'s current context fill has reached this threshold. An
     /// unknown fill never triggers — a missing reading is not a full window.
-    pub fn triggered(self, agent: &AgentState) -> bool {
+    pub(crate) fn triggered(self, agent: &AgentState) -> bool {
         let Some(fill) = agent.context_fill() else {
             return false;
         };
@@ -425,15 +425,6 @@ impl MessageBody {
             }
         }
     }
-
-    /// Whether an unconfirmed pane write may be repeated. Duplicate prompts are
-    /// recoverable; duplicate commands such as `/compact` can destroy context.
-    pub const fn resends_unconfirmed(self) -> bool {
-        match self {
-            Self::Prompt => true,
-            Self::Command => false,
-        }
-    }
 }
 
 impl std::fmt::Display for MessageBody {
@@ -475,12 +466,12 @@ pub struct WhenCondition {
 }
 
 impl AfterCondition {
-    pub fn card_ref(&self) -> AgentCardRef<'_> {
+    pub(crate) fn card_ref(&self) -> AgentCardRef<'_> {
         AgentCardRef::new(&self.kind, &self.agent_id, self.agent_name.as_deref())
             .with_launch(self.launch_id.as_ref())
     }
 
-    pub fn expiry_reason(&self) -> String {
+    pub(in crate::store) fn expiry_reason(&self) -> String {
         format!(
             "watched agent {} ended before it finished its queued work",
             self.address
@@ -489,12 +480,12 @@ impl AfterCondition {
 }
 
 impl WhenCondition {
-    pub fn card_ref(&self) -> AgentCardRef<'_> {
+    pub(crate) fn card_ref(&self) -> AgentCardRef<'_> {
         AgentCardRef::new(&self.kind, &self.agent_id, self.agent_name.as_deref())
             .with_launch(self.launch_id.as_ref())
     }
 
-    pub fn expiry_reason(&self) -> String {
+    pub(crate) fn expiry_reason(&self) -> String {
         format!(
             "watched agent {} ended before '{} {}' was met",
             self.address,
@@ -816,7 +807,7 @@ pub enum SoftCompactStep {
 impl MessageRecord {
     /// `Errored` stays out: a send failure errors inside the sender's own `rimz message` call,
     /// which reports it.
-    pub(crate) fn wants_undelivered_notice(&self) -> bool {
+    pub(in crate::store) fn wants_undelivered_notice(&self) -> bool {
         matches!(self.sender, MessageSender::Agent { .. })
             && matches!(
                 self.status,
@@ -845,7 +836,7 @@ impl MessageRecord {
     }
 
     /// Written to the pane and not yet finalized.
-    pub fn in_flight(&self) -> bool {
+    pub(crate) fn in_flight(&self) -> bool {
         self.status == MessageStatus::Sent || self.awaiting_late_ack()
     }
 
@@ -1010,7 +1001,7 @@ impl MessageRecord {
 
     /// Attach the messages that opened the authoring turn.
     #[must_use]
-    pub fn with_in_reply_to(mut self, in_reply_to: Vec<MessageId>) -> Self {
+    pub(crate) fn with_in_reply_to(mut self, in_reply_to: Vec<MessageId>) -> Self {
         self.in_reply_to = in_reply_to;
         self
     }
@@ -1030,7 +1021,7 @@ impl MessageRecord {
     /// Attach a context-fill threshold that delivers a `/compact` ahead of the
     /// text when the window is full enough at delivery time.
     #[must_use]
-    pub fn with_auto_compact(mut self, auto_compact: Option<AutoCompact>) -> Self {
+    pub(crate) fn with_auto_compact(mut self, auto_compact: Option<AutoCompact>) -> Self {
         self.auto_compact = auto_compact;
         self
     }
@@ -1043,7 +1034,7 @@ impl MessageRecord {
 
     /// Deliver past Waiting at the boundary, mirroring `message --force`.
     #[must_use]
-    pub fn with_force(mut self, force: bool) -> Self {
+    pub(crate) fn with_force(mut self, force: bool) -> Self {
         self.force = force;
         self
     }
@@ -1095,7 +1086,7 @@ impl MessageRecord {
             .with_launch(self.launch_id.as_ref())
     }
 
-    pub fn same_card(&self, card: AgentCardRef<'_>) -> bool {
+    pub(crate) fn same_card(&self, card: AgentCardRef<'_>) -> bool {
         self.card_ref().matches(card)
     }
 
@@ -1106,7 +1097,7 @@ impl MessageRecord {
     /// Whether a blocking wait run by `card` stops on this record at `now`: a
     /// person's or an agent's prompt for that card, `Queued` and deliverable.
     /// The wait's read and the stamp under the queue lock both judge by it.
-    pub fn announces_to(&self, card: &AgentState, now: Timestamp) -> bool {
+    pub(crate) fn announces_to(&self, card: &AgentState, now: Timestamp) -> bool {
         self.sender.is_conversation()
             && self.body == MessageBody::Prompt
             && self.status == MessageStatus::Queued
@@ -1139,7 +1130,7 @@ impl MessageRecord {
     }
 
     /// The receiver as the sender addressed it, or its card name when the record kept no address.
-    pub(crate) fn receiver_address(&self) -> String {
+    pub(in crate::store) fn receiver_address(&self) -> String {
         self.address.clone().unwrap_or_else(|| {
             format!(
                 "@{}",
@@ -1152,7 +1143,7 @@ impl MessageRecord {
     /// happened, then a fresh launch to replace the child, since resending only resumes the same
     /// session again. The command keeps `<profile>` as a placeholder: a team role, an exact
     /// allowlist or a renamed profile can make any name the row stored refuse there.
-    pub(crate) fn failed_resume_reason(&self, kind: &str, what: &str) -> String {
+    pub(in crate::store) fn failed_resume_reason(&self, kind: &str, what: &str) -> String {
         format!(
             "{}'s resumed {kind} {what}; launch a fresh child with rimz subagents <profile> <task>",
             self.receiver_address()
@@ -1356,25 +1347,18 @@ impl MessageRecord {
         self.lifespan_until().is_some_and(|until| now >= until)
     }
 
-    pub fn is_ready(&self, now: Timestamp) -> bool {
+    pub(crate) fn is_ready(&self, now: Timestamp) -> bool {
         self.not_before.is_none_or(|not_before| not_before <= now)
     }
 
-    pub fn after_met(&self) -> bool {
+    pub(crate) fn conditions_met(&self) -> bool {
         self.after
             .iter()
             .all(|condition| condition.met_at.is_some())
+            && self.when.iter().all(|condition| condition.met_at.is_some())
     }
 
-    pub fn when_met(&self) -> bool {
-        self.when.iter().all(|condition| condition.met_at.is_some())
-    }
-
-    pub fn conditions_met(&self) -> bool {
-        self.after_met() && self.when_met()
-    }
-
-    pub fn is_deliverable(&self, now: Timestamp) -> bool {
+    pub(crate) fn is_deliverable(&self, now: Timestamp) -> bool {
         self.soft_compact != Some(SoftCompactStep::WrapUp)
             && self.is_ready(now)
             && self.conditions_met()
@@ -1386,7 +1370,7 @@ impl MessageRecord {
         self.status.is_open() && self.is_deliverable(now)
     }
 
-    pub fn perishable(&self) -> bool {
+    fn perishable(&self) -> bool {
         self.body == MessageBody::Command && self.automated && self.hand_off_threshold().is_none()
     }
 
@@ -1395,7 +1379,7 @@ impl MessageRecord {
             .then(|| self.enqueued_at + command_validity())
     }
 
-    pub fn expired(&self, now: Timestamp) -> bool {
+    pub(crate) fn expired(&self, now: Timestamp) -> bool {
         self.status == MessageStatus::Queued && self.expires_at().is_some_and(|at| now >= at)
     }
 
@@ -1427,10 +1411,17 @@ impl MessageRecord {
     ///
     /// Submitted text proves consumption regardless of elapsed time. A queued
     /// record has no competing write; a new claim supersedes this state.
-    pub fn awaiting_late_ack(&self) -> bool {
+    pub(crate) fn awaiting_late_ack(&self) -> bool {
         self.status == MessageStatus::Queued
             && self.unconfirmed_sends > 0
             && self.last_sent_at.is_some()
+    }
+
+    fn independent_queued_deadlines(&self, now: Timestamp) -> impl Iterator<Item = Timestamp> {
+        self.expires_at()
+            .into_iter()
+            .chain(self.lifespan_until())
+            .chain(self.register_by.filter(|deadline| *deadline > now))
     }
 
     /// Next time the elder should sweep this record, or `None` if it arms nothing.
@@ -1440,7 +1431,7 @@ impl MessageRecord {
     /// withdraws at. `queue_wake_deadline` adds active typing holds and expired-hold
     /// retries for replay and resume records. Claimed and sent resume records still arm recovery.
     /// Steer-only reminders arm cleanup after the claim TTL, including while queued.
-    pub fn wake_deadline(&self, now: Timestamp) -> Option<Timestamp> {
+    pub(in crate::store) fn wake_deadline(&self, now: Timestamp) -> Option<Timestamp> {
         match self.status {
             MessageStatus::Queued if self.soft_compact == Some(SoftCompactStep::WrapUp) => {
                 Some(self.updated_at + CLAIM_TTL)
@@ -1453,10 +1444,7 @@ impl MessageRecord {
                     .or(self.retry_after)
                     .unwrap_or(self.updated_at);
                 Some(
-                    self.expires_at()
-                        .into_iter()
-                        .chain(self.lifespan_until())
-                        .chain(self.register_by.filter(|register_by| *register_by > now))
+                    self.independent_queued_deadlines(now)
                         .fold(deadline, Timestamp::min),
                 )
             }
@@ -1468,7 +1456,7 @@ impl MessageRecord {
         }
     }
 
-    pub fn batchable(&self) -> bool {
+    fn batchable(&self) -> bool {
         self.body == MessageBody::Prompt
             && !self.forced_keepalive
             && self.soft_compact != Some(SoftCompactStep::Continue)
@@ -1486,7 +1474,7 @@ impl MessageRecord {
     /// typing a second slash command or second stall interrupt would double-act
     /// on a turn that may still be running.
     pub(in crate::store) fn resends_unconfirmed(&self) -> bool {
-        self.body.resends_unconfirmed()
+        self.body == MessageBody::Prompt
             && !matches!(
                 self.sender,
                 MessageSender::Harness {
@@ -1538,7 +1526,7 @@ pub(crate) fn idle_compaction_edge(agent: &AgentState) -> Option<Timestamp> {
     agent.turn_started_at.max(agent.turn_ended_at)
 }
 
-pub fn gate_open(gate: DeliveryGate, status: AgentStatus) -> bool {
+pub(crate) fn gate_open(gate: DeliveryGate, status: AgentStatus) -> bool {
     match gate {
         DeliveryGate::Done => matches!(
             status,
@@ -1596,12 +1584,7 @@ pub(super) fn queue_wake_deadline(pending: &[MessageRecord], now: Timestamp) -> 
                 && queue_head(pending.iter(), message.card_ref(), now)
                     .is_some_and(|head| head.message_id != message.message_id);
             let deadline = if follower {
-                message
-                    .expires_at()
-                    .into_iter()
-                    .chain(message.lifespan_until())
-                    .chain(message.register_by.filter(|deadline| *deadline > now))
-                    .min()
+                message.independent_queued_deadlines(now).min()
             } else {
                 message.wake_deadline(now)
             };
@@ -1646,7 +1629,7 @@ pub(crate) fn fresh_boundary_blocker<'a>(
 }
 
 /// A non-`Resume` unexpired claim or `Sent` prompt a fresh boundary send parks behind.
-pub(crate) fn in_flight_claim<'a>(
+fn in_flight_claim<'a>(
     pending: impl IntoIterator<Item = &'a MessageRecord>,
     card: AgentCardRef<'_>,
     now: Timestamp,
@@ -1661,15 +1644,10 @@ pub(crate) fn in_flight_claim<'a>(
     })
 }
 
-/// Highest-precedence ready record ahead of `candidate` in the same
-/// logical-card lane. Callers choose what readiness means: Store claims use
-/// durable stamps, while diagnosis can use currently true dynamic conditions
-/// for the candidate.
 pub(crate) fn older_ready_blocker<'a>(
     pending: impl IntoIterator<Item = &'a MessageRecord>,
     candidate: &MessageRecord,
     now: Timestamp,
-    ready: impl Fn(&MessageRecord) -> bool,
 ) -> Option<&'a MessageRecord> {
     pending
         .into_iter()
@@ -1678,7 +1656,7 @@ pub(crate) fn older_ready_blocker<'a>(
                 && message.same_card(candidate.card_ref())
                 && same_delivery_lane(candidate.gate, message.gate)
                 && ahead_in_fifo(message, candidate)
-                && (message.status == MessageStatus::Sent || ready(message))
+                && (message.status == MessageStatus::Sent || message.is_deliverable(now))
         })
         .min_by_key(|message| queue_order_key(message))
 }
@@ -1696,7 +1674,7 @@ fn ahead_in_fifo(other: &MessageRecord, candidate: &MessageRecord) -> bool {
             && other.message_id.as_str() < candidate.message_id.as_str())
 }
 
-pub(crate) fn same_delivery_lane(candidate: DeliveryGate, queued: DeliveryGate) -> bool {
+fn same_delivery_lane(candidate: DeliveryGate, queued: DeliveryGate) -> bool {
     match candidate {
         DeliveryGate::Resume => queued == DeliveryGate::Resume,
         DeliveryGate::Done | DeliveryGate::Any => queued != DeliveryGate::Resume,
@@ -1708,7 +1686,7 @@ pub(crate) fn same_delivery_lane(candidate: DeliveryGate, queued: DeliveryGate) 
 /// continues never join a batch and are stepped over during follower selection;
 /// a [`crate::agents::CompactContinuation::InlineNextPrompt`] command claims its
 /// continue only when no other open record ranks between the two.
-pub(crate) fn delivery_batch_indices(
+pub(in crate::store) fn delivery_batch_indices(
     live: &[MessageRecord],
     target_id: &MessageId,
     status: AgentStatus,
@@ -1722,13 +1700,7 @@ pub(crate) fn delivery_batch_indices(
         || !head.is_deliverable(now)
         || (!head.forced_keepalive && head.typing_hold.is_some_and(|hold| hold.until > now))
         || !claim_expired(head.last_attempt_at, now)
-        || live.iter().any(|message| {
-            holds_boundary(message, now)
-                && message.same_card(head.card_ref())
-                && same_delivery_lane(head.gate, message.gate)
-                && ahead_in_fifo(message, head)
-                && (message.status == MessageStatus::Sent || message.is_deliverable(now))
-        })
+        || older_ready_blocker(live, head, now).is_some()
     {
         return None;
     }
@@ -1854,7 +1826,7 @@ pub(crate) fn env_ms(key: &str) -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-pub fn claim_expired(last_attempt_at: Option<Timestamp>, now: Timestamp) -> bool {
+pub(in crate::store) fn claim_expired(last_attempt_at: Option<Timestamp>, now: Timestamp) -> bool {
     let Some(last) = last_attempt_at else {
         return true;
     };
@@ -1956,23 +1928,28 @@ pub fn split_batched_prompt(text: &str) -> Vec<&str> {
 /// which is where a paste puts the user's own messages ([`paste_order`]) and
 /// where composer text sits, makes the prompt the user's. Text appended to a
 /// header's body remains part of that message.
-pub(crate) fn prompt_is_harness_delivered(prompt: &str) -> bool {
+pub(in crate::store) fn prompt_is_harness_delivered(prompt: &str) -> bool {
     if prompt.trim().is_empty() {
         return false;
     }
-    classify_submitted_prompt(prompt, &[], &[])
+    classify_submitted_prompt_with_pool(prompt, &[], &mut Vec::new())
         .into_iter()
         .all(|section| section.origin != SectionOrigin::Human)
+}
+
+fn all_sections_match(prompt: &str, matches: impl Fn(HeaderKind) -> bool) -> bool {
+    !prompt.trim().is_empty()
+        && split_batched_prompt(prompt).into_iter().all(|section| {
+            parse_message_header(section.trim_start()).is_some_and(|(kind, ..)| matches(kind))
+        })
 }
 
 /// True when every section of a non-blank prompt is a `CACHE_KEEPALIVE` notice, so the turn it
 /// opens is no work of the agent's.
 pub fn prompt_is_keepalive_only(prompt: &str) -> bool {
-    !prompt.trim().is_empty()
-        && split_batched_prompt(prompt).into_iter().all(|section| {
-            parse_message_header(section.trim_start())
-                .is_some_and(|(kind, ..)| kind == HeaderKind::Notice(HarnessNotice::CacheKeepalive))
-        })
+    all_sections_match(prompt, |kind| {
+        kind == HeaderKind::Notice(HarnessNotice::CacheKeepalive)
+    })
 }
 
 /// How the lifecycle reads an observation: a state snapshot first, then a
@@ -1987,16 +1964,13 @@ pub(super) fn transition_mode(observation: &AgentLifecycleObservation) -> Transi
 }
 
 /// True when every section of a non-blank prompt is a `WAIT` or `SIGNAL` wake notice.
-pub(crate) fn prompt_is_wake_only(prompt: &str) -> bool {
-    !prompt.trim().is_empty()
-        && split_batched_prompt(prompt).into_iter().all(|section| {
-            parse_message_header(section.trim_start()).is_some_and(|(kind, ..)| {
-                matches!(
-                    kind,
-                    HeaderKind::Notice(HarnessNotice::Wait | HarnessNotice::Signal)
-                )
-            })
-        })
+pub(in crate::store) fn prompt_is_wake_only(prompt: &str) -> bool {
+    all_sections_match(prompt, |kind| {
+        matches!(
+            kind,
+            HeaderKind::Notice(HarnessNotice::Wait | HarnessNotice::Signal)
+        )
+    })
 }
 
 /// True when a submitted prompt carries at least one non-empty section that is neither a
@@ -2019,16 +1993,16 @@ pub(in crate::store) fn prompt_rearms_stall_interrupt(prompt: &str) -> bool {
 }
 
 /// A classified section and the queue record that supplied it, when known.
-pub struct PromptSection<'a> {
-    pub text: String,
-    pub origin: SectionOrigin,
-    pub record: Option<&'a MessageRecord>,
+pub(crate) struct PromptSection<'a> {
+    pub(crate) text: String,
+    pub(crate) origin: SectionOrigin,
+    pub(crate) record: Option<&'a MessageRecord>,
 }
 
 /// Whether a root, unsupervised turn was opened by human input rather than a
 /// delivery. The raw payload retains task notices that sanitized prompt text
 /// omits.
-pub fn human_opened_turn(
+pub(crate) fn human_opened_turn(
     observation: &crate::agents::AgentLifecycleObservation,
     payload: &serde_json::Value,
     sections: &[PromptSection<'_>],
@@ -2099,7 +2073,8 @@ pub(crate) fn human_answer_for_prompt_sections<'a>(
 /// Every notice header uses the same origin mapping as its recorded sender;
 /// unknown uppercase types from exactly `From: @rimz` are notices too.
 /// Human is the residue when neither a header nor a record accounts for the text.
-pub fn classify_submitted_prompt<'a>(
+#[cfg(test)]
+pub(crate) fn classify_submitted_prompt<'a>(
     prompt: &str,
     delivered: &[&'a MessageRecord],
     in_flight: &[&'a MessageRecord],
@@ -2111,15 +2086,13 @@ pub fn classify_submitted_prompt<'a>(
     classify_submitted_prompt_with_pool(prompt, delivered, &mut unmatched)
 }
 
-/// Same as [`classify_submitted_prompt`], consuming in-flight matches from a caller-owned
-/// `unmatched` pool so consecutive calls across one prompt never bind one record to two sections.
-pub fn classify_submitted_prompt_with_pool<'a>(
+pub(crate) fn classify_submitted_prompt_with_pool<'a>(
     prompt: &str,
     delivered: &[&'a MessageRecord],
     unmatched: &mut Vec<&'a MessageRecord>,
 ) -> Vec<PromptSection<'a>> {
     let delivered = paste_order(delivered.iter().copied());
-    let aligned = align_submitted_prompt(prompt, &delivered);
+    let aligned = align_paste_ordered(prompt, &delivered);
     let batch_aligned = aligned.is_some();
     let segments = if let Some((leading, aligned, trailing)) = aligned {
         leading
@@ -2198,6 +2171,18 @@ pub(crate) fn paste_order<'a>(
     user.into_iter().chain(rest).collect()
 }
 
+fn header_prefix(sender: &MessageSender) -> Option<String> {
+    match sender {
+        MessageSender::Agent { .. } => Some("Type: AGENT_MESSAGE\nFrom: @".to_owned()),
+        MessageSender::Subagent { .. } => Some("Type: SUBAGENT_REPORT\nFrom: @".to_owned()),
+        MessageSender::Harness { notice } => Some(format!(
+            "Type: {}\nFrom: @rimz\nContent:\n",
+            notice.header_type()
+        )),
+        MessageSender::Human | MessageSender::System => None,
+    }
+}
+
 /// Align one submitted pane paste with the records written as its batch.
 ///
 /// `records` come in queue order and are matched in `paste_order`, which is
@@ -2210,25 +2195,25 @@ pub(crate) fn paste_order<'a>(
 /// a user record matches only where no recognized header line comes before it,
 /// so the user's text inside another sender's block is not its paste, and a
 /// batch led by a system record must be the whole prompt.
-pub fn align_submitted_prompt<'a>(
+pub(crate) fn align_submitted_prompt<'a>(
     prompt: &'a str,
     records: &[&MessageRecord],
 ) -> Option<(Option<&'a str>, Vec<&'a str>, Option<&'a str>)> {
     let records = paste_order(records.iter().copied());
+    align_paste_ordered(prompt, &records)
+}
+
+fn align_paste_ordered<'a>(
+    prompt: &'a str,
+    records: &[&MessageRecord],
+) -> Option<(Option<&'a str>, Vec<&'a str>, Option<&'a str>)> {
     let first = records.first()?;
     let prompt = prompt.trim();
-    let anchor = match &first.sender {
-        MessageSender::Agent { .. } => "Type: AGENT_MESSAGE\nFrom: @".to_owned(),
-        MessageSender::Subagent { .. } => "Type: SUBAGENT_REPORT\nFrom: @".to_owned(),
-        MessageSender::Harness { notice } => {
-            format!("Type: {}\nFrom: @rimz\nContent:\n", notice.header_type())
-        }
-        MessageSender::Human => first.text.trim().to_owned(),
-        MessageSender::System => {
-            let (segments, trailing) = align_submitted_prompt_from(prompt, &records)?;
-            return trailing.is_empty().then_some((None, segments, None));
-        }
-    };
+    if first.sender == MessageSender::System {
+        let (segments, trailing) = align_submitted_prompt_from(prompt, records)?;
+        return trailing.is_empty().then_some((None, segments, None));
+    }
+    let anchor = header_prefix(&first.sender).unwrap_or_else(|| first.text.trim().to_owned());
     if anchor.is_empty() {
         return None;
     }
@@ -2237,7 +2222,7 @@ pub fn align_submitted_prompt<'a>(
         if first.sender == MessageSender::Human && header_line_before(prompt, start) {
             break;
         }
-        let Some((segments, trailing)) = align_submitted_prompt_from(&prompt[start..], &records)
+        let Some((segments, trailing)) = align_submitted_prompt_from(&prompt[start..], records)
         else {
             continue;
         };
@@ -2273,24 +2258,13 @@ fn align_submitted_prompt_from<'a>(
     for (index, record) in records.iter().enumerate() {
         let segment = remaining;
         let mut body = segment;
-        match &record.sender {
-            MessageSender::Agent { .. } => {
-                let attributed = body.strip_prefix("Type: AGENT_MESSAGE\nFrom: @")?;
-                let (handle, text) = attributed.split_once("\nContent:\n")?;
+        if let Some(header) = header_prefix(&record.sender) {
+            body = body.strip_prefix(&header)?;
+            if !matches!(record.sender, MessageSender::Harness { .. }) {
+                let (handle, text) = body.split_once("\nContent:\n")?;
                 parse_sender_handle(handle)?;
                 body = text;
             }
-            MessageSender::Subagent { .. } => {
-                let attributed = body.strip_prefix("Type: SUBAGENT_REPORT\nFrom: @")?;
-                let (handle, text) = attributed.split_once("\nContent:\n")?;
-                parse_sender_handle(handle)?;
-                body = text;
-            }
-            MessageSender::Harness { notice } => {
-                let header = format!("Type: {}\nFrom: @rimz\nContent:\n", notice.header_type());
-                body = body.strip_prefix(&header)?;
-            }
-            MessageSender::Human | MessageSender::System => {}
         }
         let first = index == 0;
         let last = index + 1 == records.len();

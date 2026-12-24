@@ -108,13 +108,24 @@ fn a_provider_subagent_never_stands_in_for_its_named_sender() {
 #[test]
 fn sender_notice_prose_carries_evidence_without_a_blind_resend() {
     let q = Queue::new();
-    let mut record = q.record(1).with_address(Some("@receiver#docs".into()));
+    let card = register_sender(&q, false);
+    let mut record = q
+        .record(1)
+        .with_address(Some("@receiver#docs".into()))
+        .with_sender(sender());
     record.status = MessageStatus::TimedOut;
     record.attempts = 3;
     record.unconfirmed_sends = 2;
     record.last_sent_at = Some(Timestamp::now());
     record.text = format!("recognize\nthis {}", "x".repeat(100));
-    let text = sender_notice::undelivered(&record, Some("delivery unconfirmed"));
+    let text = sender_notice::for_undelivered(
+        q.workspace_id.clone(),
+        &record,
+        Some("delivery unconfirmed"),
+        std::slice::from_ref(&card),
+    )
+    .expect("live sender resolves")
+    .text;
     assert!(!text.contains(record.message_id.as_str()), "{text}");
     for evidence in [
         format!("Message {} to", record.message_id.shown()),
@@ -131,7 +142,15 @@ fn sender_notice_prose_carries_evidence_without_a_blind_resend() {
     }
     assert!(!text.contains(&"x".repeat(81)));
     assert!(!text.contains("rimz message @"));
-    let queued = sender_notice::still_queued(&record, "busy in a turn", Duration::from_secs(1200));
+    let notice = sender_notice::for_still_queued(
+        q.workspace_id.clone(),
+        &record,
+        "busy in a turn",
+        Duration::from_secs(1200),
+        std::slice::from_ref(&card),
+    )
+    .expect("live sender resolves");
+    let queued = &notice.text;
     assert!(queued.contains("@receiver#docs"));
     assert!(queued.contains("20m"));
     assert!(queued.contains("busy in a turn"));
@@ -141,13 +160,6 @@ fn sender_notice_prose_carries_evidence_without_a_blind_resend() {
         "rimz message cancel {}",
         record.message_id.shown()
     )));
-    let notice = sender_notice::compose(
-        q.workspace_id.clone(),
-        &agent(),
-        HarnessNotice::MessageQueued,
-        queued,
-        crate::store::message::Premise::NONE,
-    );
     assert_eq!(
         notice.sender,
         MessageSender::Harness {
@@ -416,13 +428,14 @@ fn queued_notice_stamp_and_record_commit_once() {
     let q = Queue::new();
     let card = register_sender(&q, false);
     let original = q.queue_with(1, |record| record.sender = sender());
-    let notice = sender_notice::compose(
+    let notice = sender_notice::for_still_queued(
         q.workspace_id.clone(),
-        &card,
-        HarnessNotice::MessageQueued,
-        "still queued".into(),
-        crate::store::message::Premise::NONE,
-    );
+        &original,
+        "still queued",
+        Duration::from_secs(60),
+        std::slice::from_ref(&card),
+    )
+    .expect("live sender resolves");
     assert_eq!(q.by_id(&original.message_id).queued_notice_at, None);
     assert!(
         q.queue_still_queued_notice(&original.message_id, &notice, "session")
@@ -433,13 +446,14 @@ fn queued_notice_stamp_and_record_commit_once() {
     assert_eq!(q.by_id(&notice.message_id), notice);
     assert_eq!(q.count("message.queued"), 2);
     let events = serde_json::to_value(q.events()).unwrap();
-    let duplicate = sender_notice::compose(
+    let duplicate = sender_notice::for_still_queued(
         q.workspace_id.clone(),
-        &card,
-        HarnessNotice::MessageQueued,
-        "duplicate".into(),
-        crate::store::message::Premise::NONE,
-    );
+        &original,
+        "duplicate",
+        Duration::from_secs(60),
+        std::slice::from_ref(&card),
+    )
+    .expect("live sender resolves");
     assert!(
         !q.queue_still_queued_notice(&original.message_id, &duplicate, "session")
             .unwrap()
@@ -467,13 +481,14 @@ fn queued_notice_refuses_a_claimed_sent_or_terminal_record() {
         if status.is_terminal() {
             q.settle(&record.message_id, status, None);
         }
-        let notice = sender_notice::compose(
+        let notice = sender_notice::for_still_queued(
             q.workspace_id.clone(),
-            &card,
-            HarnessNotice::MessageQueued,
-            "not queued".into(),
-            crate::store::message::Premise::NONE,
-        );
+            &record,
+            "not queued",
+            Duration::from_secs(60),
+            std::slice::from_ref(&card),
+        )
+        .expect("live sender resolves");
         let live = q.live();
         let events = serde_json::to_value(q.events()).unwrap();
         assert!(
@@ -567,29 +582,51 @@ fn announced_stamp_commits_once_and_only_on_queued_records() {
 #[test]
 fn archived_and_expired_notices_use_records_last_error_over_close_reason() {
     let q = Queue::new();
+    let card = register_sender(&q, false);
     for status in [MessageStatus::Archived, MessageStatus::Expired] {
-        let mut with_error = q.record(1);
+        let mut with_error = q.record(1).with_sender(sender());
         with_error.status = status;
         with_error.last_error = Some("record error".into());
-        let text = sender_notice::undelivered(&with_error, Some("caller reason"));
+        let text = sender_notice::for_undelivered(
+            q.workspace_id.clone(),
+            &with_error,
+            Some("caller reason"),
+            std::slice::from_ref(&card),
+        )
+        .expect("live sender resolves")
+        .text;
         assert!(
             text.contains("Reason: record error\n"),
             "{status:?}: {text}"
         );
         assert!(!text.contains("caller reason"), "{status:?}: {text}");
 
-        let mut without_error = q.record(2);
+        let mut without_error = q.record(2).with_sender(sender());
         without_error.status = status;
         without_error.last_error = None;
-        let text = sender_notice::undelivered(&without_error, Some("caller reason"));
+        let text = sender_notice::for_undelivered(
+            q.workspace_id.clone(),
+            &without_error,
+            Some("caller reason"),
+            std::slice::from_ref(&card),
+        )
+        .expect("live sender resolves")
+        .text;
         assert!(!text.contains("Reason:"), "{status:?}: {text}");
         assert!(!text.contains("caller reason"), "{status:?}: {text}");
     }
     for status in [MessageStatus::TimedOut, MessageStatus::Abandoned] {
-        let mut record = q.record(3);
+        let mut record = q.record(3).with_sender(sender());
         record.status = status;
         record.last_error = Some("record error".into());
-        let text = sender_notice::undelivered(&record, Some("caller reason"));
+        let text = sender_notice::for_undelivered(
+            q.workspace_id.clone(),
+            &record,
+            Some("caller reason"),
+            std::slice::from_ref(&card),
+        )
+        .expect("live sender resolves")
+        .text;
         assert!(
             text.contains("Reason: caller reason\n"),
             "{status:?}: {text}"

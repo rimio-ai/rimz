@@ -919,18 +919,15 @@ fn notify_long_queued(
         if waited < delay {
             continue;
         }
-        let Some(sender) = sender_notice::resolve_sender(&record.sender, agents) else {
+        let Some(notice) = sender_notice::for_still_queued(
+            workspace.workspace_id.clone(),
+            record,
+            &cause,
+            waited,
+            agents,
+        ) else {
             continue;
         };
-        let notice = sender_notice::compose(
-            workspace.workspace_id.clone(),
-            sender,
-            HarnessNotice::MessageQueued,
-            sender_notice::still_queued(record, &cause, waited),
-            vec![crate::store::message::Premise::StillQueued {
-                message_id: record.message_id.clone(),
-            }],
-        );
         store.queue_still_queued_notice(&record.message_id, &notice, &workspace.session_name)?;
     }
     Ok(())
@@ -1000,10 +997,7 @@ pub fn sweep(
             let snapshot = sweep_snapshot(&mut built, workspace, store, mux, &runtime)?;
             let report = if policy == DeliveryPolicy::Boundary
                 && !head.typing_hold.is_some_and(|hold| hold.until > now)
-                && older_ready_blocker(live.iter(), head, now, |message| {
-                    message.is_deliverable(now)
-                })
-                .is_some()
+                && older_ready_blocker(live.iter(), head, now).is_some()
             {
                 DeliveryReport::Stopped
             } else {
@@ -1454,8 +1448,7 @@ fn evaluate_delivery<'a>(
     let when_ready = when.iter().all(|condition| condition.check.met);
     let fifo =
         if message.status == MessageStatus::Queued && schedule.ready && after_ready && when_ready {
-            match older_ready_blocker(pending, message, now, |pending| pending.is_deliverable(now))
-            {
+            match older_ready_blocker(pending, message, now) {
                 Some(head) => FifoCheck {
                     head: false,
                     blocker: Some(head.message_id.clone()),
