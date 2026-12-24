@@ -107,12 +107,12 @@ enum Payload {
     #[serde(rename = "session_metadata")]
     SessionMetadata {
         key: Option<String>,
-        value: Option<ContextUsage>,
+        value: Option<serde_json::Value>,
     },
     #[serde(rename = "session_event")]
     SessionEvent {
         category: Option<String>,
-        context: Option<SessionEventContext>,
+        context: Option<serde_json::Value>,
     },
     #[serde(other)]
     Unknown,
@@ -126,17 +126,6 @@ enum UserSource {
     #[default]
     #[serde(other)]
     User,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContextUsage {
-    usage_percentage: Option<f64>,
-}
-
-#[derive(Deserialize)]
-struct SessionEventContext {
-    status: Option<String>,
 }
 
 struct ValidatedSession {
@@ -429,12 +418,14 @@ impl FoldedSession {
         }
     }
 
-    fn apply_context_metadata(&mut self, key: Option<String>, value: Option<ContextUsage>) {
+    fn apply_context_metadata(&mut self, key: Option<String>, value: Option<serde_json::Value>) {
         if key.as_deref() != Some("contextUsage") {
             return;
         }
         let Some(context_pct) = value
-            .and_then(|value| value.usage_percentage)
+            .as_ref()
+            .and_then(|value| value.get("usagePercentage"))
+            .and_then(serde_json::Value::as_f64)
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(0.0, 100.0))
         else {
@@ -456,10 +447,14 @@ impl FoldedSession {
     fn apply_successful_pause(
         &mut self,
         category: Option<String>,
-        context: Option<SessionEventContext>,
+        context: Option<serde_json::Value>,
     ) {
         if category.as_deref() == Some("session_pause")
-            && context.and_then(|context| context.status).as_deref() == Some("success")
+            && context
+                .as_ref()
+                .and_then(|context| context.get("status"))
+                .and_then(serde_json::Value::as_str)
+                == Some("success")
             && self.pending.is_empty()
         {
             self.turn = TurnState::Success;
