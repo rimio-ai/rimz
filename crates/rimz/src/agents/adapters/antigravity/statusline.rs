@@ -99,7 +99,10 @@ impl<'a> StatuslinePayload<'a> {
     }
 
     pub(super) fn live_mode_observation(self) -> (bool, Option<crate::agents::LivePermissionMode>) {
-        if let Some(raw) = str_field(self.0, "cycle_mode").filter(|raw| !raw.trim().is_empty()) {
+        if let Some(raw) = str_field(self.0, "cycle_mode")
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+        {
             return (true, decode_live_mode(raw));
         }
         if self.is_settled_mode_frame() {
