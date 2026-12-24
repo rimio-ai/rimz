@@ -593,10 +593,15 @@ fn stale_updater_pid(
 }
 
 fn managed_executable(home: &Path, executable: &Path) -> bool {
-    NAMESPACES
-        .iter()
-        .any(|namespace| executable.starts_with(home.join(namespace.package)))
-        && executable.file_name() == Some(OsStr::new("codex"))
+    if executable.file_name() != Some(OsStr::new("codex")) {
+        return false;
+    }
+    NAMESPACES.iter().any(|namespace| {
+        let package_dir = home.join(namespace.package);
+        executable.starts_with(&package_dir)
+            || std::fs::canonicalize(&package_dir)
+                .is_ok_and(|canonical| executable.starts_with(canonical))
+    })
 }
 
 fn updater_argv(home: &Path, argv: &[OsString]) -> bool {

@@ -172,6 +172,41 @@ fn dedicated_updater_can_recover() {
     assert!(!managed_executable(home, Path::new("/tmp/codex")));
 }
 
+#[cfg(unix)]
+#[test]
+fn managed_executable_accepts_resolved_paths_behind_a_symlinked_home() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let real = root.join("real");
+    let other = root.join("other");
+    let standalone_dir = real.join("packages/standalone/releases/1");
+    let dedicated_dir = real.join("packages/app-server-daemon/releases/1");
+    let other_dir = other.join("packages/standalone/releases/1");
+    std::fs::create_dir_all(&standalone_dir).expect("mkdir standalone");
+    std::fs::create_dir_all(&dedicated_dir).expect("mkdir dedicated");
+    std::fs::create_dir_all(&other_dir).expect("mkdir other");
+    let link = root.join("link");
+    symlink(&real, &link).expect("symlink");
+
+    let resolved_standalone = standalone_dir.join("codex");
+    let resolved_dedicated = dedicated_dir.join("codex");
+    let linked_standalone = link.join("packages/standalone/releases/1/codex");
+    assert!(managed_executable(&link, &resolved_standalone));
+    assert!(managed_executable(&link, &resolved_dedicated));
+    assert!(managed_executable(&link, &linked_standalone));
+    assert!(!managed_executable(&link, &other_dir.join("codex")));
+
+    let mut snapshot = stale_snapshot(&link);
+    snapshot.updater_exe = resolved_standalone;
+    snapshot.updater_argv[0] = linked_standalone.into_os_string();
+    assert_eq!(
+        stale_updater_pid(&link, &pid_record(42), &pid_record(41), &snapshot),
+        Some(41)
+    );
+}
+
 #[test]
 fn updater_skew_compares_release_not_launcher() {
     let root = Path::new("/home/u/.codex/packages/app-server-daemon/releases");
