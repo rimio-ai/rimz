@@ -26,6 +26,7 @@ use crate::store::message::{
 
 mod identity;
 
+use super::fold::FoldCarryover;
 pub(crate) use identity::AgentIdentityState;
 pub(super) use identity::backfill_agent_identities;
 use identity::{CardIdentity, CardIdentityAllocator};
@@ -59,17 +60,9 @@ impl<'a> EventStamp<'a> {
     }
 }
 
-/// Whether the fold keeps `observation` without effect on `row`: a root event
-/// stamped with an epoch a later swap of `row`'s launch moved past.
-pub(in crate::store) fn observation_stale_on(
-    observation: &AgentLifecycleObservation,
-    row: &AgentState,
-) -> bool {
-    observation_stale_at(observation, row.launch_id.as_ref(), row.epoch)
-}
-
-/// [`observation_stale_on`] for a row known only by its `launch` and
-/// `epoch`, as the lifecycle follower tracks it.
+/// Whether the fold keeps `observation` without effect on a row at
+/// `(launch, epoch)`: a root event stamped with an epoch a later swap of
+/// `launch` moved past.
 pub(in crate::store) fn observation_stale_at(
     observation: &AgentLifecycleObservation,
     launch: Option<&AgentSessionId>,
@@ -255,6 +248,8 @@ pub(super) fn reduce_agent_states(events: &[EventEnvelope]) -> Vec<AgentState> {
         BTreeMap::new(),
         AgentIdentityState::default(),
         &events,
+        false,
+        &FoldCarryover::default(),
     )
     .0
     .into_values()
@@ -309,11 +304,17 @@ pub(super) fn reduce_agent_states_seeded(
         .into_iter()
         .map(|(key, row)| (key, Arc::new(row)))
         .collect();
-    reduce_agent_states_seeded_with_identity(seed, AgentIdentityState::default(), &events)
-        .0
-        .into_iter()
-        .map(|(key, row)| (key, Arc::unwrap_or_clone(row)))
-        .collect()
+    reduce_agent_states_seeded_with_identity(
+        seed,
+        AgentIdentityState::default(),
+        &events,
+        false,
+        &FoldCarryover::default(),
+    )
+    .0
+    .into_iter()
+    .map(|(key, row)| (key, Arc::unwrap_or_clone(row)))
+    .collect()
 }
 
 /// The agent key for every event kind that needs its carried row hydrated
@@ -486,27 +487,8 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
     seed: BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     identity_state: AgentIdentityState,
     events: &[FoldEvent<'_>],
-) -> (
-    BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
-    AgentIdentityState,
-) {
-    reduce_agent_states_with_same_instance(
-        seed,
-        identity_state,
-        events,
-        false,
-        &|_| &[],
-        &|_, _| &[],
-    )
-}
-
-pub(super) fn reduce_agent_states_with_same_instance<'c>(
-    seed: BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
-    identity_state: AgentIdentityState,
-    events: &[FoldEvent<'_>],
     saw_session_rebirth: bool,
-    same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
-    ended_on_pane: &(dyn Fn(&AgentKind, &PaneId) -> &'c [Arc<AgentState>] + 'c),
+    carryover: &FoldCarryover,
 ) -> (
     BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     AgentIdentityState,
@@ -579,7 +561,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
                 }
             }
             EventKind::AgentLifecycle(payload) => {
-                state.reduce_lifecycle_event(envelope, payload, same_instance, ended_on_pane);
+                state.reduce_lifecycle_event(envelope, payload, carryover);
             }
             EventKind::Message { method, payload } => {
                 stamp_message(&mut state.map, *method, payload, envelope.timestamp);
@@ -704,12 +686,8 @@ impl ReducerState {
         self.ended_by_pane.replace(&key, state);
     }
 
-    fn hydrate_same_instance<'c>(
-        &mut self,
-        instance: &LaunchInstanceKey,
-        same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
-    ) {
-        for carried in same_instance(instance) {
+    fn hydrate_same_instance(&mut self, instance: &LaunchInstanceKey, carryover: &FoldCarryover) {
+        for carried in carryover.same_instance(instance) {
             if self.identity.launch_consumed(&carried.agent_id)
                 || self.identity.is_side_session(&carried.agent_id)
             {
@@ -726,12 +704,11 @@ impl ReducerState {
         }
     }
 
-    fn reduce_lifecycle_event<'c>(
+    fn reduce_lifecycle_event(
         &mut self,
         event: &EventEnvelope,
         payload: &AgentLifecyclePayload,
-        same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
-        ended_on_pane: &(dyn Fn(&AgentKind, &PaneId) -> &'c [Arc<AgentState>] + 'c),
+        carryover: &FoldCarryover,
     ) {
         let kind = AgentKind::new_unchecked(event.source.clone());
         // The agent-agnostic lifecycle intent this event carries. The status
@@ -858,7 +835,7 @@ impl ReducerState {
             && !state.is_provider_subagent()
             && let Some(instance) = launch_instance_key(&state)
         {
-            self.hydrate_same_instance(&instance, same_instance);
+            self.hydrate_same_instance(&instance, carryover);
         }
         let card_identity = self.identity.assign(
             &kind,
@@ -910,7 +887,7 @@ impl ReducerState {
                     state
                         .pane
                         .as_ref()
-                        .map(|pane| ended_on_pane(&state.kind, &pane.pane_id))
+                        .map(|pane| carryover.ended_on_pane(&state.kind, &pane.pane_id))
                 })
                 .flatten()
                 .unwrap_or(&[]);

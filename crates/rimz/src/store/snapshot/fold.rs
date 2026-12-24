@@ -16,8 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::project::{
     AgentIdentityState, EndedPaneKey, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
     backfill_agent_identities, decode_events, ended_pane_key, launch_instance_key,
-    message_agent_key, reduce_agent_states_seeded_with_identity,
-    reduce_agent_states_with_same_instance, row_key, unstamp_for_rebirth,
+    message_agent_key, reduce_agent_states_seeded_with_identity, row_key, unstamp_for_rebirth,
 };
 use super::{Result, SnapshotErr};
 use crate::agents::AgentState;
@@ -142,7 +141,7 @@ fn write_carryover(path: &Path, carryover: &EventCarryover) -> Result<()> {
 /// Rotation staging writes these labels and backfilled identities into the
 /// durable carryover.
 #[derive(Clone, Debug, Default)]
-struct FoldCarryover {
+pub(super) struct FoldCarryover {
     agents: Vec<Arc<AgentState>>,
     /// The file's identity state as written — the cold fold's seed.
     agent_identity: AgentIdentityState,
@@ -197,7 +196,7 @@ impl FoldCarryover {
     /// Non-provisional, non-subagent rows indexed by `(kind, pane_id, agent_pid)`,
     /// built once per carryover parse on the first pre-rebirth placed lifecycle
     /// lookup.
-    fn same_instance(&self, instance: &LaunchInstanceKey) -> &[Arc<AgentState>] {
+    pub(super) fn same_instance(&self, instance: &LaunchInstanceKey) -> &[Arc<AgentState>] {
         if self.agents.is_empty() {
             return &[];
         }
@@ -213,7 +212,7 @@ impl FoldCarryover {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn ended_on_pane(&self, kind: &AgentKind, pane_id: &PaneId) -> &[Arc<AgentState>] {
+    pub(super) fn ended_on_pane(&self, kind: &AgentKind, pane_id: &PaneId) -> &[Arc<AgentState>] {
         if self.agents.is_empty() {
             return &[];
         }
@@ -716,16 +715,12 @@ fn fold_delta(
             }
         }
         let saw_session_rebirth = rebirth_precedes_delta || starts_with_rebirth;
-        let same_instance = |instance: &LaunchInstanceKey| carryover.same_instance(instance);
-        let ended_on_pane =
-            |kind: &AgentKind, pane_id: &PaneId| carryover.ended_on_pane(kind, pane_id);
-        (seed.agents, seed.identity) = reduce_agent_states_with_same_instance(
+        (seed.agents, seed.identity) = reduce_agent_states_seeded_with_identity(
             seed.agents,
             seed.identity,
             delta,
             saw_session_rebirth,
-            &same_instance,
-            &ended_on_pane,
+            &carryover,
         );
     }
 
@@ -859,6 +854,8 @@ pub(in crate::store) fn catch_up_with_pending(
         seed,
         rollup.base.agent_identity.clone(),
         &decode_events(pending),
+        false,
+        &FoldCarryover::default(),
     );
     Ok(Rollup {
         base: rollup.base,
