@@ -133,6 +133,15 @@ pub(super) fn discover_panes(
     login_env: &std::collections::BTreeMap<String, String>,
     now: Timestamp,
 ) -> Vec<LocalSessionObservation> {
+    let demand: Vec<PaneSessionDemand> = demand
+        .iter()
+        .filter(|item| item.workspace.is_absolute())
+        .map(|item| {
+            let mut item = item.clone();
+            item.workspace = crate::utils::path::normalize_path_lexical(&item.workspace);
+            item
+        })
+        .collect();
     if demand.is_empty() {
         return Vec::new();
     }
@@ -148,7 +157,7 @@ pub(super) fn discover_panes(
             .entry(home.clone())
             .or_insert_with(|| (tick, CodexPaneDiscovery::default()));
         *last_used = tick;
-        snapshot.refresh(&home, today, demand, tick)
+        snapshot.refresh(&home, today, &demand, tick)
     })
 }
 
