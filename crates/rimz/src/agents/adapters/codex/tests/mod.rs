@@ -71,13 +71,27 @@ fn host_skills_replace_cli_config_and_use_frontmatter_names() {
     let broken = root.path().join("broken");
     std::fs::create_dir(&broken).unwrap();
     std::fs::write(broken.join("SKILL.md"), "---\nname: [unclosed\n---\n").unwrap();
-    let fallback = host_skill_key(&SkillDir {
+    let recovered = host_skill_key(&SkillDir {
         name: "broken".into(),
         path: broken.clone(),
         source: broken,
     })
     .unwrap();
-    assert_eq!(fallback.as_str(), "broken");
+    assert_eq!(recovered.as_str(), "[unclosed");
+    let nameless = root.path().join("nameless");
+    std::fs::create_dir(&nameless).unwrap();
+    std::fs::write(
+        nameless.join("SKILL.md"),
+        "---\ndescription: [unclosed\n---\n",
+    )
+    .unwrap();
+    let fallback = host_skill_key(&SkillDir {
+        name: "nameless".into(),
+        path: nameless.clone(),
+        source: nameless,
+    })
+    .unwrap();
+    assert_eq!(fallback.as_str(), "nameless");
     let mut args = vec![
         "--config=skills.config=[]".into(),
         "-c".into(),
@@ -94,6 +108,66 @@ fn host_skills_replace_cli_config_and_use_frontmatter_names() {
       "skills.config=[{name=\"provider-name\",enabled=false}]"
     ]
     "#);
+}
+
+#[test]
+fn host_skill_key_recovers_name_from_malformed_frontmatter() {
+    use crate::agents::skills::SkillDir;
+    let root = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "d-colon-desc",
+            "---\nname: colon-desc-name\ndescription: Use when: x\n---\n",
+            "colon-desc-name",
+        ),
+        (
+            "d-comment",
+            "---\nname: cm-name # note\ndescription: [beta] does things\n---\n",
+            "cm-name",
+        ),
+        (
+            "d-quoted",
+            "---\nname: \"dq-name\"\ndescription: @x\n---\n",
+            "dq-name",
+        ),
+        (
+            "d-folded",
+            "---\nname: >-\n  folded-name\ndescription: Use when: x\n---\n",
+            "folded-name",
+        ),
+        (
+            "d-after",
+            "---\ndescription: Use when: x\nname: after-bad\n---\n",
+            "after-bad",
+        ),
+        (
+            "d-colon-name",
+            "---\nname: a: b # note\ndescription: ok\n---\n",
+            "a: b",
+        ),
+        (
+            "d-nested",
+            "---\nmetadata:\n  name: nested\ndescription: Use when: x\n---\n",
+            "d-nested",
+        ),
+        (
+            "d-nameless",
+            "---\ndescription: Use when: x\n---\n",
+            "d-nameless",
+        ),
+    ];
+    for (dir_name, body, expected) in cases {
+        let dir = root.path().join(dir_name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        let key = host_skill_key(&SkillDir {
+            name: dir_name.into(),
+            path: dir.clone(),
+            source: dir,
+        })
+        .unwrap();
+        assert_eq!(key.as_str(), expected, "{dir_name}");
+    }
 }
 
 #[test]

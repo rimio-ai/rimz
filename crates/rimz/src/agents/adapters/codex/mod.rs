@@ -503,19 +503,52 @@ fn host_skill_key(
         path: path.clone(),
         reason: error.to_string(),
     })?;
+    let name = crate::config::definitions::frontmatter::split(&path, &text)
+        .ok()
+        .and_then(|(yaml, _)| frontmatter_name(yaml));
+    Ok(ProviderSkillKey::new(
+        name.unwrap_or_else(|| skill.name.clone()),
+    ))
+}
+
+fn frontmatter_name(yaml: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Metadata {
         name: Option<String>,
     }
-    let name = crate::config::definitions::frontmatter::split(&path, &text)
-        .ok()
-        .and_then(|(yaml, _)| serde_saphyr::from_str::<Option<Metadata>>(yaml).ok())
-        .flatten()
-        .and_then(|metadata| metadata.name)
-        .filter(|name| !name.trim().is_empty());
-    Ok(ProviderSkillKey::new(
-        name.unwrap_or_else(|| skill.name.clone()),
-    ))
+    if let Ok(metadata) = serde_saphyr::from_str::<Option<Metadata>>(yaml) {
+        return metadata
+            .and_then(|metadata| metadata.name)
+            .filter(|name| !name.trim().is_empty());
+    }
+    let lines: Vec<&str> = yaml.lines().collect();
+    let (index, rest) = lines.iter().enumerate().find_map(|(index, line)| {
+        let rest = line.strip_prefix("name:")?;
+        (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some((index, rest))
+    })?;
+    let mut block = String::from(lines[index]);
+    for line in &lines[index + 1..] {
+        if line.is_empty() || line.starts_with([' ', '\t']) {
+            block.push('\n');
+            block.push_str(line);
+        } else {
+            break;
+        }
+    }
+    if let Ok(Some(metadata)) = serde_saphyr::from_str::<Option<Metadata>>(&block) {
+        return metadata.name.filter(|name| !name.trim().is_empty());
+    }
+    let value = strip_yaml_inline_comment(rest).trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn strip_yaml_inline_comment(value: &str) -> &str {
+    value
+        .find(" #")
+        .into_iter()
+        .chain(value.find("\t#"))
+        .min()
+        .map_or(value, |index| &value[..index])
 }
 
 fn config_key_matcher(key: &str) -> crate::agents::PresetArgMatcher {
