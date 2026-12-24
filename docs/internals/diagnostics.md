@@ -178,7 +178,7 @@ One condition can write several records, and one record can stand for many occur
 - **Wrapper lease transitions.** Both drainer-gap kinds use the normal sink limits. Identity includes agent kind, optional name and `since_ms`, plus the unreachable phase, so distinct gaps and crossing/recovery do not suppress one another. More than `DIAG_KIND_CEILING` transitions of one kind in a window can still hit the ceiling.
 - **Kinds that skip the identity limit.** For the kinds in `crates/rimz/src/diag/record.rs::DiagEvent::skips_identity_limit` only the kind ceiling applies, so each occurrence is its own line. Fetch windows emit at most once per minute per host.
 - **The observer adds no rate limit of its own.** The host's writer emits drafts through the sink. `dropped_msgs` separately counts drafts the full channel shed.
-- **Audit retention.** The room's audit sweep removes the oldest files under `audit/`, logs and captures alike, while any is older than 30 days or the directory exceeds 64 MiB (`disk::retention::AUDIT_RETENTION`, `AUDIT_MAX_BYTES`). Copy `audit/diag-frames/` pairs out at the start of an investigation.
+- **Audit retention.** The room's audit sweep removes logs and captures alike, oldest first, by the `audit/` rule in [store.md](./store.md#what-is-on-disk). Copy `audit/diag-frames/` pairs out at the start of an investigation.
 
 ### Daemon logs
 
