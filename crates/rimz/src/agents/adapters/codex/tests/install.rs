@@ -1240,3 +1240,309 @@ fn codex_config_override_without_home_works_unless_rules_requested() {
     assert_eq!(removed.files.len(), 1);
     assert!(!MANAGED_INTEGRATION.installed(&env));
 }
+
+#[test]
+fn install_preview_uninstall_and_adopt_preserve_comments_and_key_order() {
+    use super::super::install::{MANAGED_INTEGRATION, adopt_config};
+    use crate::agents::managed_source::ManagedIntegration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let original = "\
+# top comment
+z_model = \"gpt-6\" # inline comment
+a_flag = true
+inline = { second = 2, first = 1 }
+
+# user hook comment
+[[hooks.PreToolUse]]
+matcher = \"^Bash$\"
+
+[[hooks.PreToolUse.hooks]]
+command = \"echo user\"
+type = \"command\"
+
+# trailing comment
+";
+    std::fs::write(&path, original).unwrap();
+
+    let env = BTreeMap::from([("RIMZ_CODEX_CONFIG".into(), path.display().to_string())]);
+    let no_rules = crate::agents::HookInstallOptions {
+        allow_routine_rimz: false,
+    };
+
+    let noop_uninstall = uninstall_from(&path).unwrap();
+    assert!(noop_uninstall.removed_events.is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    let preview = MANAGED_INTEGRATION.preview(&env, no_rules).unwrap();
+    let candidate = &preview.files[0].candidate;
+    for snippet in [
+        "# top comment",
+        "z_model = \"gpt-6\" # inline comment",
+        "a_flag = true",
+        "inline = { second = 2, first = 1 }",
+        "# user hook comment",
+        "# trailing comment",
+    ] {
+        assert!(
+            candidate.contains(snippet),
+            "preview dropped {snippet:?}:\n{candidate}"
+        );
+    }
+    assert!(
+        candidate.find("z_model").unwrap() < candidate.find("a_flag").unwrap(),
+        "preview reordered top-level keys:\n{candidate}"
+    );
+
+    install_into(&path).unwrap();
+    let installed_once = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(installed_once, *candidate);
+    install_into(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), installed_once);
+
+    uninstall_from(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    let source = temp.path().join("source.toml");
+    install_into(&source).unwrap();
+    trust_event(&source, "stop");
+    let target = temp.path().join("target.toml");
+    let target_original = "\
+# target header
+z_key = \"keep\" # keep inline
+a_key = 1
+";
+    std::fs::write(&target, target_original).unwrap();
+    adopt_config(&source, &target).unwrap();
+    let adopted = std::fs::read_to_string(&target).unwrap();
+    for snippet in [
+        "# target header",
+        "z_key = \"keep\" # keep inline",
+        "a_key = 1",
+    ] {
+        assert!(
+            adopted.contains(snippet),
+            "adopt dropped {snippet:?}:\n{adopted}"
+        );
+    }
+    assert!(
+        adopted.find("z_key").unwrap() < adopted.find("a_key").unwrap(),
+        "adopt reordered target keys:\n{adopted}"
+    );
+}
+
+#[test]
+fn strip_and_reinstall_preserve_comments_attached_to_rimz_blocks_and_handlers() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "comment above rimz group at end of file",
+            "\
+[tui]
+b=2
+
+# before rimz
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+command='RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type='command'
+timeout=2
+",
+            &["# before rimz"],
+        ),
+        (
+            "comment above rimz group between two user sections",
+            "\
+[tui]
+b = 2
+
+# before rimz
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+command = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type = 'command'
+timeout = 2
+
+# before later
+[later]
+c = 3
+",
+            &["# before rimz", "# before later"],
+        ),
+        (
+            "comment above rimz group with user hook before and section after",
+            "\
+[tui]
+b = 2
+
+[[hooks.PreToolUse]]
+matcher = \"^Bash$\"
+
+[[hooks.PreToolUse.hooks]]
+command = \"echo user\"
+type = \"command\"
+
+# before rimz stop
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+command = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type = 'command'
+timeout = 2
+
+# before later
+[later]
+c = 3
+",
+            &["# before rimz stop", "# before later"],
+        ),
+        (
+            "comment above rimz handler in mixed group",
+            "\
+[[hooks.Stop]]
+# above rimz handler
+[[hooks.Stop.hooks]]
+command = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type = 'command'
+timeout = 2
+
+# above user handler
+[[hooks.Stop.hooks]]
+command = 'echo user'
+type = 'command'
+
+# trailing rimz handler
+[[hooks.Stop.hooks]]
+command = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type = 'command'
+timeout = 2
+
+[later]
+c = 3
+",
+            &[
+                "# above rimz handler",
+                "# above user handler",
+                "# trailing rimz handler",
+            ],
+        ),
+        (
+            "comment above legacy rimz block",
+            "\
+[tui]
+b = 2
+
+# before legacy
+[hooks.rimz]
+events = [\"Stop\"]
+
+# before later
+[later]
+c = 3
+",
+            &["# before legacy", "# before later"],
+        ),
+        (
+            "comment above inline rimz handler and event array",
+            "\
+[hooks]
+# before inline stop
+Stop = [
+    # before inline rimz group
+    { hooks = [
+        # before inline rimz handler
+        { type = \"command\", command = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\", timeout = 2 },
+    ] },
+]
+# before user key
+other = 1
+",
+            &[
+                "# before inline stop",
+                "# before inline rimz group",
+                "# before inline rimz handler",
+                "# before user key",
+            ],
+        ),
+        (
+            "comment above dotted hooks key",
+            "\
+a = 1
+# before dotted rimz
+hooks.rimz.events = [\"Stop\"]
+# before b
+b = 2
+",
+            &["# before dotted rimz", "# before b"],
+        ),
+        (
+            "comment above only rimz block in file",
+            "\
+# lone comment before rimz
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+command = 'RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex'
+type = 'command'
+timeout = 2
+",
+            &["# lone comment before rimz"],
+        ),
+    ];
+
+    for (label, input, snippets) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let install_path = dir.path().join("install.toml");
+        std::fs::write(&install_path, input).unwrap();
+        install_into(&install_path).unwrap();
+        let first = std::fs::read_to_string(&install_path).unwrap();
+        assert!(
+            toml::from_str::<toml::Table>(&first).is_ok(),
+            "{label}: first install produced invalid TOML:\n{first}"
+        );
+        for snippet in *snippets {
+            assert!(
+                first.contains(snippet),
+                "{label}: first install dropped {snippet:?}:\n{first}"
+            );
+        }
+        install_into(&install_path).unwrap();
+        let second = std::fs::read_to_string(&install_path).unwrap();
+        assert_eq!(second, first, "{label}: second install differed from first");
+        uninstall_from(&install_path).unwrap();
+        let after_install_uninstall = std::fs::read_to_string(&install_path).unwrap();
+        assert!(
+            toml::from_str::<toml::Table>(&after_install_uninstall).is_ok(),
+            "{label}: uninstall after install produced invalid TOML:\n{after_install_uninstall}"
+        );
+        for snippet in *snippets {
+            assert!(
+                after_install_uninstall.contains(snippet),
+                "{label}: uninstall after install dropped {snippet:?}:\n{after_install_uninstall}"
+            );
+        }
+
+        let uninstall_path = dir.path().join("uninstall.toml");
+        std::fs::write(&uninstall_path, input).unwrap();
+        uninstall_from(&uninstall_path).unwrap();
+        let uninstalled = std::fs::read_to_string(&uninstall_path).unwrap();
+        assert!(
+            toml::from_str::<toml::Table>(&uninstalled).is_ok(),
+            "{label}: direct uninstall produced invalid TOML:\n{uninstalled}"
+        );
+        for snippet in *snippets {
+            assert!(
+                uninstalled.contains(snippet),
+                "{label}: direct uninstall dropped {snippet:?}:\n{uninstalled}"
+            );
+        }
+        for pair in snippets.windows(2) {
+            assert!(
+                uninstalled.find(pair[0]).unwrap() < uninstalled.find(pair[1]).unwrap(),
+                "{label}: direct uninstall reordered {pair:?}:\n{uninstalled}"
+            );
+        }
+    }
+}

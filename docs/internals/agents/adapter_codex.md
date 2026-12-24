@@ -56,7 +56,7 @@ To verify or re-pin the golden, install with the branch binary under an isolated
 `config.toml` has no field that marks a handler as RimZ's, so RimZ recognizes its handlers by command text. It uses two different matches:
 
 - "Installed" needs the exact current command for every event, so an older form counts as missing hooks (`crates/rimz/src/agents/adapters/codex/install.rs::is_current_rimz_hook_handler`).
-- Install and uninstall remove every handler that contains the RimZ marker, so older forms never pile up (`crates/rimz/src/agents/adapters/codex/install.rs::is_rimz_hook_handler`).
+- Install and uninstall remove every handler that contains the RimZ marker, so older forms never pile up (`crates/rimz/src/agents/adapters/codex/install.rs::is_rimz_doc_handler`).
 
 A reinstall removes the managed group and appends it again. User groups that were added after it then move to earlier slots, and RimZ's own group moves to the last one. Codex keys trust by slot, so the user must trust both again.
 
