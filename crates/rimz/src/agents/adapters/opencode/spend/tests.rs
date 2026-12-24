@@ -114,8 +114,6 @@ fn insert_message_for_session(path: &Path, session_id: &str, data: &str) {
     );
 }
 
-/// Rewrite the newest row's `data` in place, as OpenCode does when a
-/// streaming assistant message completes.
 fn update_last_message(path: &Path, data: &str) {
     let db = crate::testkit::opencode::OpenCodeDb::new(path, false, false);
     let id: String = db
@@ -422,8 +420,6 @@ fn drop_rules_hold_and_each_refresh_replaces_the_cache_set() {
     }
     let first = parse(&path, &prices());
     assert!(first.entries.is_empty());
-    // A mutable store is cold-folded whole: no resume cursor, and the fold is
-    // authoritative for the file so it replaces the cache set.
     assert_eq!(first.update, SpendUpdate::Replace);
     assert_eq!(first.cursor, SpendCursor::default());
 
@@ -438,11 +434,6 @@ fn drop_rules_hold_and_each_refresh_replaces_the_cache_set() {
 
 #[test]
 fn in_place_completion_is_counted_after_the_row_updates() {
-    // Guards the resumed-spend data loss: an assistant row is inserted while
-    // streaming (no tokens yet), then updated in place with tokens and cost
-    // when the turn completes. A rowid resume cursor would have advanced past
-    // the incomplete row and skipped its finalized cost forever; the full
-    // reparse counts it.
     let dir = TempDir::new().unwrap();
     let path = create_db(dir.path(), "opencode.db");
     insert_message(
@@ -452,9 +443,6 @@ fn in_place_completion_is_counted_after_the_row_updates() {
     let mid_stream = parse(&path, &prices());
     assert!(mid_stream.entries.is_empty());
 
-    // The turn completes: the same row is rewritten with tokens+cost, and a
-    // later row lands so the database grows — the condition that used to pick
-    // the lossy resume path.
     update_last_message(
         &path,
         r#"{"model":{"id":"gpt-priced","providerID":"openai"},"cost":0.5,"tokens":{"input":10,"output":5}}"#,
@@ -471,8 +459,6 @@ fn in_place_completion_is_counted_after_the_row_updates() {
 
 #[test]
 fn total_token_gap_folds_into_output_when_parts_are_nonzero() {
-    // `total` exceeds the itemized parts while output is already nonzero: the
-    // excess is counted and priced as output rather than silently dropped.
     let dir = TempDir::new().unwrap();
     let path = create_db(dir.path(), "opencode.db");
     insert_message(
@@ -482,7 +468,6 @@ fn total_token_gap_folds_into_output_when_parts_are_nonzero() {
     let parsed = parse(&path, &prices());
     assert_eq!(parsed.entries.len(), 1);
     let entry = &parsed.entries[0];
-    // missing = 200 - (100 + 20 + 30) = 50 → output = 20 + 50 = 70.
     assert_eq!((entry.input, entry.output, entry.cache_read), (100, 70, 30));
     let expected = 100.0 * 0.000001 + 70.0 * 0.000002 + 30.0 * 0.0000001;
     assert!((entry.cost_usd - expected).abs() < 1e-12);

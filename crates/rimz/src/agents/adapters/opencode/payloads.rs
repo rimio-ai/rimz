@@ -1,20 +1,11 @@
-//! Typed OpenCode plugin wire structs.
-//!
-//! RimZ owns the OpenCode wire: [`index.ts`](./index.ts) and [`tui.ts`](./tui.ts)
-//! flatten the in-process OpenCode hook and bus payloads into this snake_case envelope
-//! before spawning `rimz hooks feed --source opencode`. Upstream drift is
-//! contained inside the plugin; Rust receives the stable adapter-local shape.
-
 use serde::Deserialize;
 
-/// The flattened payload the RimZ OpenCode plugin posts for every event.
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct OpencodeHookPayload {
     pub session_id: Option<String>,
     pub reason: Option<String>,
     pub request_id: Option<String>,
     pub on_screen: Option<bool>,
-    /// Set by `index.ts` on the `tool_after` whose reply it reads; `tui.ts` never sets it.
     pub reads_reply: Option<bool>,
     pub parent_session_id: Option<String>,
     pub prompt: Option<String>,

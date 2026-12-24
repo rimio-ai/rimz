@@ -1,12 +1,3 @@
-//! GitHub Copilot CLI command-hook adapter.
-//!
-//! Copilot's native camelCase command hooks provide lifecycle truth and its
-//! synchronous permission/question gates. RimZ owns one whole hook file at
-//! `$COPILOT_HOME/hooks/rimz.json`; commands guard feed failures with `|| true`.
-//! Decision stdout stays empty; post-tool replies may carry deadline context.
-//! A reversible managed statusline supplies live context, with
-//! metadata-only OTel chat spans as the fallback when that bridge is unhealthy.
-
 mod account;
 mod account_usage;
 mod install;
@@ -247,8 +238,6 @@ const COPILOT_HOOKS: &[HookEventSpec] = &[
     .session_ended(),
 ];
 
-// If Copilot starts rejecting unknown top-level keys, move the ownership
-// marker into the first hook entry's `env` overlay after live verification.
 const HOOK_SOURCE: &str = include_str!("hooks.json");
 
 const COPILOT_MANAGED_SOURCE: ManagedSource = ManagedSource::new(
@@ -772,8 +761,6 @@ fn room_env_from(
     ])
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for CopilotAdapter {}
 impl crate::agents::capabilities::SessionCapability for CopilotAdapter {}
 

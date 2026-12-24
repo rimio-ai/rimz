@@ -1,12 +1,3 @@
-//! Marker-free statusline ownership for providers that rewrite their settings.
-//!
-//! A provider that drops unknown keys from its `statusLine` object cannot carry
-//! an ownership marker there. Installed means the command equals RimZ's, owned
-//! means the command contains RimZ's marker, and the displaced original lives
-//! in a RimZ-home record holding `{"statusLine": <original>}` and nothing else.
-//! The legacy `_rimz_managed` and `_rimz_wrapped` keys are read as a fallback
-//! and never written.
-
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -19,8 +10,6 @@ use crate::agents::{HookInstallFilePreview, read_optional_file};
 const STATUS_LINE_KEY: &str = "statusLine";
 const LEGACY_WRAPPED_KEY: &str = "_rimz_wrapped";
 
-/// One provider's statusline: whose it is, what RimZ writes, and which of the
-/// displaced object's rendering keys RimZ's statusline keeps.
 pub(super) struct OwnedStatusLine {
     pub(super) agent: &'static str,
     pub(super) command: &'static str,
@@ -29,8 +18,6 @@ pub(super) struct OwnedStatusLine {
 }
 
 impl OwnedStatusLine {
-    /// The settings root with RimZ's statusline written, and the original the
-    /// write displaces, if any.
     pub(super) fn install_candidate(
         &self,
         path: &Path,
@@ -70,7 +57,6 @@ impl OwnedStatusLine {
         Ok((root, displaced))
     }
 
-    /// An owned statusline that differs from what install would write.
     pub(super) fn outdated_at(&self, path: &Path) -> bool {
         let Ok(root) = settings_json::read_json_object(self.agent, path) else {
             return false;
@@ -106,8 +92,6 @@ impl OwnedStatusLine {
             .map(ToOwned::to_owned)
     }
 
-    /// The displaced statusline's command, from the record or else a legacy
-    /// `_rimz_wrapped`; never RimZ's own.
     pub(super) fn wrapped_command_at(
         &self,
         config_path: &Path,
@@ -156,9 +140,6 @@ impl OwnedStatusLine {
         }
     }
 
-    /// Restores an owned statusline from the record, else from a legacy
-    /// `_rimz_wrapped`, else removes the key; a statusline RimZ does not own
-    /// stays.
     pub(super) fn strip(&self, root: &mut Map<String, Value>, state_path: &Path) -> Result<()> {
         let Some(current) = root.get(STATUS_LINE_KEY) else {
             return Ok(());
@@ -215,8 +196,6 @@ impl OwnedStatusLine {
         Ok(root.remove(STATUS_LINE_KEY))
     }
 
-    /// What an install does to the record at `state_path`, given what it
-    /// displaces from the settings at `config_path`.
     pub(super) fn state_change(
         &self,
         config_path: &Path,
@@ -244,7 +223,6 @@ impl OwnedStatusLine {
         }
     }
 
-    /// The record's dry-run row; a removal is an empty candidate.
     pub(super) fn state_preview(
         &self,
         state_path: &Path,
@@ -281,14 +259,9 @@ impl OwnedStatusLine {
     }
 }
 
-/// What an install does to the displaced-statusline record, so that the
-/// record describes exactly what that install displaced or is absent.
 pub(super) enum StateChange {
-    /// RimZ's own statusline, or nothing recorded: the record stays as it is.
     Keep,
-    /// Anyone else's statusline: the record holds it.
     Write(Value),
-    /// No statusline: a record would forward to and restore a deleted one.
     Remove,
 }
 

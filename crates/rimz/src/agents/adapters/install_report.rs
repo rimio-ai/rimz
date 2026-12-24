@@ -1,5 +1,3 @@
-//! Per-file install and uninstall report rows for multi-file installers.
-
 use std::path::Path;
 
 use super::HookInstallFileReport;

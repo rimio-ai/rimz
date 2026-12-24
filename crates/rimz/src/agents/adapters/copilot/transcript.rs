@@ -1,5 +1,3 @@
-//! Normalization of Copilot's append-only per-session conversation events.
-
 use std::path::Path;
 
 use jiff::Timestamp;

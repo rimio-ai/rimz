@@ -1,5 +1,3 @@
-//! Checked model selection through a short-lived private OpenCode server.
-
 use super::*;
 use base64::Engine as _;
 use serde::Deserialize;
@@ -34,8 +32,6 @@ enum CheckErr {
     Name(String),
     #[error("{0}")]
     Effort(String),
-    /// OpenCode's own message for an HTTP error no OpenCode version explains, such as a
-    /// vanished session.
     #[error("{0}")]
     Answer(String),
     #[error("{0}")]
@@ -103,8 +99,6 @@ fn prepare(request: &SessionStepRequest<'_>, deadline: Instant) -> CheckResult<S
         .header("Authorization", &auth)
         .call()?;
     if !response.status().is_success() {
-        // An OpenCode older than the verified version can lack this route, so even its own
-        // message keeps the version note.
         return Err(status_error("model list", response, CheckErr::Helper));
     }
     let bytes = response
@@ -144,7 +138,6 @@ fn prepare(request: &SessionStepRequest<'_>, deadline: Instant) -> CheckResult<S
     let session = request.session.cloned().unwrap_or_else(mint_session_id);
     let (url, body) = if request.session.is_some() {
         let mut url = origin;
-        // URL segments encode a provider session id without changing the route.
         url.path_segments_mut()
             .map_err(|_| CheckErr::Helper("invalid helper origin".into()))?
             .clear()
@@ -287,8 +280,6 @@ fn helper_env(inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .and_then(|value| value.as_object().cloned())
         .filter(|object| object.get("policies").is_none_or(Value::is_array))
         .unwrap_or_default();
-    // The launch's own server would start beside the helper; the deny below hides it only on a
-    // release that reads `policies`.
     if let Some(servers) = config
         .get_mut("mcp")
         .and_then(|mcp| mcp.get_mut("servers"))
@@ -447,8 +438,6 @@ impl Helper {
 }
 
 impl Drop for Helper {
-    // A worker the helper started outlives a clean exit in its group, whose id stays
-    // reserved while any member lives, so the group is killed on every path.
     fn drop(&mut self) {
         drop(self.child.stdin.take());
         #[cfg(unix)]

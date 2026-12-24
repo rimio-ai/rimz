@@ -1,5 +1,3 @@
-//! OpenCode storage discovery and read-only SQLite access.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -9,12 +7,6 @@ use serde::Deserialize;
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
 use crate::agents::{TranscriptCompanionStat, TranscriptStat};
 
-/// Durable identity of the logical SQLite store read through `path`.
-///
-/// SQLite merges committed frames from the optional WAL when opening the main
-/// database, so the WAL participates in invalidation without becoming a
-/// separately discovered parse source. The shared-memory file carries only
-/// coordination state and intentionally stays outside this stamp.
 pub(super) fn logical_stat(path: &Path) -> Option<TranscriptStat> {
     let mut stat = TranscriptStat::from_path(path)?;
     let mut wal_path = path.as_os_str().to_os_string();

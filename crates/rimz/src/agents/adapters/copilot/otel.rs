@@ -1,5 +1,3 @@
-//! Bounded, metadata-only Copilot OpenTelemetry chat-span enrichment.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -55,9 +53,6 @@ struct ChatUsage {
 }
 
 pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
-    // Hook refreshes can carry the provider transcript before a context
-    // sidecar exists. Keep that conversation file out of the telemetry slot;
-    // subsequent refreshes carry the sidecar's OTel path here instead.
     let prior_otel_path = ctx
         .prior_transcript_path
         .map(Path::new)
@@ -692,5 +687,48 @@ mod tests {
         assert_eq!(model_and_boundary.model_id.as_deref(), Some("gpt-5-mini"));
         assert_eq!(model_and_boundary.reading, None);
         assert_eq!(model_and_boundary.cleared_at, Some(ts));
+    }
+
+    #[test]
+    fn otel_refresh_ignores_provider_transcript_in_prior_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("session-state").join("session-fixture");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let transcript = session_dir.join("events.jsonl");
+        std::fs::write(
+            &transcript,
+            r#"{"type":"user.message","data":{"content":"hi"}}"#,
+        )
+        .unwrap();
+        let otel_path = dir.path().join("copilot-otel.jsonl");
+        std::fs::write(&otel_path, FIXTURE).unwrap();
+        let pricing = dir.path().join("pricing.json");
+        let login_env = std::collections::BTreeMap::from([(
+            "COPILOT_OTEL_FILE_EXPORTER_PATH".to_owned(),
+            otel_path.to_string_lossy().into_owned(),
+        )]);
+
+        let refreshed = refresh(&LocalContextRefreshCtx {
+            open_permission_since: None,
+            prior_permission_settle: None,
+            login_env: &login_env,
+            agent_id: "session-fixture",
+            model_hint: None,
+            prior_session_name: None,
+            prior_model_display_name: None,
+            current_transcript_path: None,
+            prior_transcript_path: Some(transcript.to_str().unwrap()),
+            prior_transcript_stat: None,
+            prior_spend_fold: None,
+            prior_model_context_limits_key: None,
+            shared_pricing_cache_path: &pricing,
+        })
+        .unwrap();
+
+        assert_eq!(refreshed.transcript_path.as_deref(), otel_path.to_str());
+        assert_eq!(
+            refreshed.context.model_id.as_set().map(String::as_str),
+            Some("gpt-5-mini")
+        );
     }
 }

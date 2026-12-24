@@ -196,8 +196,6 @@ fn helper_environment_is_private_and_keeps_authored_config() {
     }
     assert_eq!(inherited["RIMZ_LAUNCH_REMINDERS"], "reminder");
 
-    // A launch's own `rimz` record never reaches the helper, on any release, and the helper's
-    // deny is the last `mcp:` statement of the document.
     let github = json!({"type": "local", "command": ["gh"]});
     let served = json!({
         "mcp": {"servers": {
@@ -276,4 +274,37 @@ fn deadline_kills_and_reaps_the_helper_group() {
         nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid), None),
         Err(nix::errno::Errno::ECHILD)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_exit_still_kills_workers_in_the_helper_group() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("opencode");
+    let worker_pipe = root.path().join("worker.pipe");
+    nix::unistd::mkfifo(&worker_pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nexec 3>\"$WORKER_PIPE\"\nsleep 30 </dev/null >&3 2>/dev/null &\nexec 3>&-\nprintf 'ready\\n'\ncat >/dev/null\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = BTreeMap::from([("WORKER_PIPE".into(), worker_pipe.display().to_string())]);
+    let (send, worker_gone) = mpsc::channel();
+    std::thread::spawn(move || send.send(std::fs::read(worker_pipe)));
+    let helper = Helper::spawn(program.to_str().unwrap(), root.path(), &env).unwrap();
+    let line = helper
+        .ready
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(line, b"ready\n");
+    helper
+        .finish(Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    worker_gone
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the worker outlived a clean helper exit")
+        .unwrap();
 }

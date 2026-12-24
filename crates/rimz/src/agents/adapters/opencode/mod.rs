@@ -1,28 +1,3 @@
-//! OpenCode 2 hook adapter.
-//!
-//! RimZ launches OpenCode with `--standalone`. Its private serve child loads
-//! `index.ts` through `{ id, setup }`; the plugin reads session and model
-//! context through the v2 context API, stamps its parent PID as the pane TUI,
-//! then shells out to
-//! `rimz hooks feed --source opencode`, posts a RimZ-owned snake_case payload
-//! on stdin. Current permission and question prompts arrive through
-//! `permission.asked` and `form.created` events. The plugin reads RimZ's stdout
-//! only on a root `tool_after`, which it marks `reads_reply`: the hook context
-//! there (a supervised run's deadline rung, the smart-compaction reminder) joins
-//! the system text of that turn's later model requests. Native reply bus events record
-//! answers and clear waiting after the user responds in OpenCode's own TUI.
-//! A root `session_idle` after a plan-agent turn derives a native plan-approval
-//! wait that the next prompt clears after the user switches modes in the TUI.
-//! `/new` registers a fresh root inside the same live process; follow-latest
-//! succession hands pane and card ownership to the new conversation.
-//! `session.deleted` and the activation cleanup sweep normalize to one
-//! per-session `session_ended` event, with pane liveness as the crash backstop.
-//! Full-TUI shared-service clients use `tui.ts` instead: the selected conversation
-//! carries an on-screen stamp, arrivals report state without lifecycle edges,
-//! and background tabs report native asks, replies and deletion of an ask's session.
-//! The client half discards the feed's stdout, so its `tool_after` claims no
-//! smart-compaction reminder.
-
 mod database;
 pub(in crate::agents) mod go_usage;
 mod payloads;
@@ -185,7 +160,6 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
                 crate::agents::PermissionMode::Yolo,
             ],
             auto_approve: super::AutoApproveSupport::RunsAsYolo,
-            // v2.0.27 `PermissionParams`: the hidden spellings act as `--auto`.
             flags: &["--auto", "--yolo", "--dangerously-skip-permissions"],
             ..super::LaunchPermissionArgs::EMPTY
         },
@@ -305,7 +279,6 @@ impl crate::agents::capabilities::CoreCapability for OpencodeAdapter {
                     data: r#"{"cost":0.42,"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":1780394400000},"tokens":{"input":100,"output":50}}"#,
                 },
             }),
-            // The plugin sends the model's variant as the effort, beside its id.
             context_model: vec![super::ContextModelFixture {
                 effort: "xhigh",
                 producer: super::ContextModelProducer::Hook {
@@ -395,9 +368,6 @@ impl crate::agents::capabilities::LaunchCapability for OpencodeAdapter {
         true
     }
 
-    /// The `rimz` record, the list's policies, and the grant rule ride `OPENCODE_CONFIG_CONTENT`
-    /// (`finalize_launch_env`), which compiles before this runs, so this only reports the marks
-    /// the launch cannot apply.
     fn mcp_server_args(
         &self,
         launch: &McpLaunch<'_>,
@@ -430,13 +400,9 @@ impl crate::agents::capabilities::LaunchCapability for OpencodeAdapter {
 }
 
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
-/// The RimZ plugin's per-tool loads (`index.ts`), which it claims once.
 const MCP_TOOL_LOADS_ENV: &str = "RIMZ_LAUNCH_MCP_TOOLS";
-/// The MCP members a launch wrote into `OPENCODE_CONFIG_CONTENT`, so a nested launch can take
-/// them back out.
 const MCP_MEMBERS_ENV: &str = "RIMZ_OPENCODE_MCP_CONFIG";
 
-/// Sets `key` for the launch, or drops it, inherited or not.
 fn set_or_unset(
     env: &mut BTreeMap<String, String>,
     unset: &mut std::collections::BTreeSet<String>,
@@ -455,13 +421,10 @@ fn set_or_unset(
     }
 }
 
-/// How OpenCode loads one of RimZ's tools, as the RimZ plugin sets its `options.codemode`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToolLoad {
     Native,
-    /// Behind `execute`, its signature always in the initial Code Mode catalog.
     Pinned,
-    /// Behind `execute`, found through its `search`.
     Code,
 }
 
@@ -475,20 +438,13 @@ impl ToolLoad {
     }
 }
 
-/// RimZ's MCP members of one launch's inline config and the plugin's per-tool loads.
 #[derive(Default)]
 struct McpEdit {
-    /// What the launch writes: `server` (the `rimz` record), `policies`, and `permissions`.
     members: serde_json::Map<String, Value>,
-    /// Each served tool whose load differs from the record's, by its RimZ name.
     loads: serde_json::Map<String, Value>,
 }
 
 impl McpEdit {
-    /// The record and loads for the marks the launch applies: `code-mode off`, or auto with
-    /// `rimz:always`, makes the record native; per tool, `:always` (or `launch.always` for an
-    /// unmarked capability) is native under auto and pinned under on, and a capability's own mark
-    /// wins over the `rimz` mark.
     fn new(launch: &McpLaunch<'_>) -> Self {
         use crate::mcp::catalog::{Capability, LoadMode, SERVER_NAME};
         let entries = launch.mcps.unwrap_or_default();
@@ -523,7 +479,6 @@ impl McpEdit {
             } else {
                 ToolLoad::Code
             };
-            // `serve_args` names each served capability after `--only`, and none for all.
             let only: Vec<Capability> = server
                 .args
                 .windows(2)
@@ -549,9 +504,6 @@ impl McpEdit {
             }
             edit.members.insert("server".to_owned(), record);
             if server.grant {
-                // One rule per served tool: OpenCode's action for an MCP tool is the server name,
-                // `.` made `_`, then `_<tool>`, so `rimz_*` would also grant a user server
-                // named `rimz_docs` or `rimz.dev`.
                 let rules = crate::mcp::catalog::tools_for(&only)
                     .map(|tool| {
                         serde_json::json!({
@@ -566,9 +518,6 @@ impl McpEdit {
             }
         }
         if crate::config::mcps_limit(launch.mcps) {
-            // The legacy spelling `session_step::helper_env` writes: OpenCode reads top-level
-            // `policies` from v2.0.29 (under `experimental` on v2.0.25 to v2.0.28) and folds
-            // `mcp:<name>` into `mcp.use` from v2.2.3; an older release ignores the key.
             let policy = |resource: String, effect: &str| serde_json::json!({"action": "integration.use", "resource": resource, "effect": effect});
             let kept = launch
                 .server
@@ -590,8 +539,6 @@ impl McpEdit {
     }
 }
 
-/// Removes from `config` each MCP member an outer launch wrote, as its `outer` members record
-/// them, returning whether any was there.
 fn take_back_mcp_members(
     config: &mut serde_json::Map<String, Value>,
     outer: &serde_json::Map<String, Value>,
@@ -616,7 +563,6 @@ fn take_back_mcp_members(
         if written.is_empty() {
             continue;
         }
-        // Policies were written first and the grant rule last (`edit_core_config`).
         let mut windows = list.windows(written.len());
         let matches = |window: &[Value]| window == written.as_slice();
         let start = if key == "policies" {
@@ -632,11 +578,6 @@ fn take_back_mcp_members(
     found
 }
 
-/// Writes `OPENCODE_CONFIG_CONTENT` when this launch switches native delegation off,
-/// delivers a system prompt, turns Full Code Mode on or forces it off, writes RimZ's MCP
-/// `members`, or takes back the Full Code Mode or MCP members an outer launch wrote into the
-/// inherited value, keeping every other inherited key.
-/// Otherwise the inherited value, valid or not, passes through untouched.
 fn edit_core_config(
     login_env: &BTreeMap<String, String>,
     env: &mut BTreeMap<String, String>,
@@ -651,8 +592,6 @@ fn edit_core_config(
         code_mode,
         ..
     } = *edit;
-    // A value the launch env sets itself (trusted `[[agents]] env` or home definition `env`) is
-    // the user's own.
     let inherited = (!env.contains_key(CONFIG_ENV))
         .then(|| login_env.get(CONFIG_ENV))
         .flatten()
@@ -738,8 +677,6 @@ fn edit_core_config(
                     .to_owned(),
             );
         }
-        // parse_inline_config admitted agents and agents.build only as objects or absent,
-        // so indexing creates the missing levels and cannot hit a non-object.
         config["agents"]["build"]["system"] = Value::String(format!("{{file:{}}}", path.display()));
     }
     if let Some(on) = code_mode {
@@ -754,7 +691,6 @@ fn edit_core_config(
                  or change code-mode in the profile for new launches"
             ));
         }
-        // parse_inline_config admitted experimental only as an object or absent.
         config["experimental"]["full_codemode"] = Value::Bool(on);
     } else if release_code_mode
         && let Some(experimental) = config
@@ -763,14 +699,9 @@ fn edit_core_config(
     {
         experimental.remove("full_codemode");
     }
-    // parse_inline_config admitted each member written here only in the shape it is indexed as,
-    // or absent.
     if let Some(record) = members.get("server") {
         config["mcp"]["servers"][crate::mcp::catalog::SERVER_NAME] = record.clone();
     }
-    // Within one document OpenCode applies the last matching statement: RimZ's policies lead the
-    // list so an inherited top-level statement still decides (one under `experimental.policies`
-    // comes first and does not), and its grant rules close it so they decide.
     for key in ["policies", "permissions"] {
         let Some(Value::Array(written)) = members.get(key) else {
             continue;
@@ -787,14 +718,11 @@ fn edit_core_config(
     warnings
 }
 
-/// Switches OpenCode's tab bar off, keeping every other key of its CLI config.
 fn hide_tabs(
     login_env: &BTreeMap<String, String>,
     env: &mut BTreeMap<String, String>,
 ) -> Option<String> {
     const CONFIG_ENV: &str = "OPENCODE_CLI_CONFIG_CONTENT";
-    // OpenCode reads this variable only when it is non-empty, unlike
-    // OPENCODE_CONFIG_CONTENT, so `""` is absent here rather than malformed.
     let raw = login_env
         .get(CONFIG_ENV)
         .map(String::as_str)
@@ -813,9 +741,6 @@ fn hide_tabs(
 
 type InlineConfigMember = (&'static str, &'static str, fn(&Value) -> bool);
 
-/// Parses inline config against the nonempty list of member pointers this launch edits.
-/// Content that fails is replaced by an empty object, with a warning naming the first
-/// member that failed, or the first member listed when the content itself is malformed.
 fn parse_inline_config(
     name: &str,
     raw: Option<&str>,
@@ -846,8 +771,6 @@ fn parse_inline_config(
 }
 
 impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
-    /// Only the server plugin (`index.ts`) reads a reply, and it marks the `tool_after` it
-    /// awaits; the shared-service client (`tui.ts`) discards the feed's stdout.
     fn reads_hook_reply(&self, payload: &Value) -> bool {
         decode_or_default::<payloads::OpencodeHookPayload>(payload).reads_reply == Some(true)
     }
@@ -1434,7 +1357,6 @@ impl crate::agents::capabilities::TranscriptCapability for OpencodeAdapter {
 }
 
 impl crate::agents::capabilities::ContextCapability for OpencodeAdapter {
-    // OpenCode v2.2.5's default ceiling (`calculateCeiling` with no buffer configured).
     fn native_compaction(
         &self,
         _configured: Option<u64>,
@@ -1553,10 +1475,6 @@ impl crate::agents::capabilities::SpendingCapability for OpencodeAdapter {
     }
 }
 
-/// Offline fallback window when the plugin's catalog-resolved
-/// [`context_window`](payloads::OpencodeHookPayload::context_window) is absent —
-/// Claude-family only. Every other model resolves through the plugin's model
-/// catalog ([`index.ts`](./index.ts) or [`tui.ts`](./tui.ts)); a bare id here stays unknown.
 fn context_window_for(model: Option<&str>) -> Option<u64> {
     let model = model?.trim().to_ascii_lowercase();
     if model.is_empty() {
@@ -1607,8 +1525,6 @@ impl crate::agents::capabilities::SessionCapability for OpencodeAdapter {
     }
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for OpencodeAdapter {}
 
 #[cfg(test)]

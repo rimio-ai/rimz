@@ -1,5 +1,3 @@
-//! Read-only Zen Go usage with best-effort Console OAuth tier enrichment.
-
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -14,6 +12,7 @@ use crate::agents::credits::{
 
 const DEFAULT_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 const URL_ENV: &str = "RIMZ_OPENCODE_GO_USAGE_URL";
+const FIVE_HOUR_WINDOW_MINS: u32 = 300;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::agents) enum GoUsageErr {
@@ -127,10 +126,14 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
     let value: Value = serde_json::from_str(body).map_err(|_| schema("body", "not JSON"))?;
     let body = object(Some(&value), "body")?;
     let usage = object(body.get("usage"), "usage")?;
-    let windows = [("rolling", 300), ("weekly", 10_080), ("monthly", 43_200)]
-        .into_iter()
-        .map(|(name, duration)| window(usage, name, duration, observed_at))
-        .collect::<Result<Vec<_>>>()?;
+    let windows = [
+        ("rolling", FIVE_HOUR_WINDOW_MINS),
+        ("weekly", 10_080),
+        ("monthly", 43_200),
+    ]
+    .into_iter()
+    .map(|(name, duration)| window(usage, name, duration, observed_at))
+    .collect::<Result<Vec<_>>>()?;
     Ok(AccountUsageSnapshot {
         rate_limits: Some(AgentRateLimits { windows }),
         ..Default::default()
@@ -174,9 +177,7 @@ fn window(
         duration_mins: Some(duration_mins),
         observed_at: Some(observed_at),
         source: WindowSource::Authoritative,
-        // Week and month follow Go's calendar and billing schedule; only the
-        // five-hour clock starts at first use.
-        fixed_period: duration_mins != 300,
+        fixed_period: duration_mins != FIVE_HOUR_WINDOW_MINS,
         ..Default::default()
     })
 }
@@ -190,7 +191,7 @@ fn clear_inactive_five_hour(
         .rate_limits
         .iter_mut()
         .flat_map(|limits| &mut limits.windows);
-    for window in windows.filter(|window| window.duration_mins == Some(300)) {
+    for window in windows.filter(|window| window.duration_mins == Some(FIVE_HOUR_WINDOW_MINS)) {
         if window.resets_at.is_some_and(|reset| reset <= now) || window.not_started(observed_at) {
             window.used_percentage = Some(0);
             window.resets_at = None;
