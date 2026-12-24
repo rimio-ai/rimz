@@ -775,9 +775,13 @@ fn helper_sources_emit_no_spend_and_other_sources_keep_identical_entries() {
         let parsed = parse_codex_spend(&path, None, &prices);
         assert_eq!(parsed.entries, expected.entries, "{meta}");
         assert_eq!(parsed.unknown_models, expected.unknown_models, "{meta}");
+        let mut expected_state = expected.cursor.state_as::<serde_json::Value>();
+        if meta.contains("thread_spawn") {
+            expected_state["replay_checked"] = json!(false);
+        }
         assert_eq!(
             parsed.cursor.state_as::<serde_json::Value>(),
-            expected.cursor.state_as::<serde_json::Value>(),
+            expected_state,
             "{meta}",
         );
     }
@@ -807,6 +811,11 @@ fn helper_sources_emit_no_spend_and_other_sources_keep_identical_entries() {
         assert!(parsed.unknown_models.is_empty(), "{meta}");
         assert_eq!(parsed.read_error, None);
         assert_eq!(parsed.cursor.offset, std::fs::metadata(path).unwrap().len());
+        assert_eq!(
+            parsed.cursor.state_as::<serde_json::Value>()["replay_checked"],
+            json!(false),
+            "{meta}",
+        );
     }
 }
 
@@ -1416,4 +1425,65 @@ fn trailing_and_carried_tools_keep_saturating_counts() {
     let saturated = parse_codex_spend(&path, Some(&cursor), &gpt5_book());
     assert!(saturated.entries.is_empty());
     assert_eq!(pending(&saturated), json!({"shell": u32::MAX}));
+}
+
+#[test]
+fn forked_rollout_keeps_replay_probe_open_across_incremental_writes() {
+    let meta = r#"{"timestamp":"2026-01-01T10:00:00.000Z","type":"session_meta","payload":{"id":"fork-1","forked_from_id":"parent-1"}}"#;
+    let copy_a = r#"{"timestamp":"2026-01-01T10:00:00.100Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":50},"total_token_usage":{"input_tokens":100,"output_tokens":50}}}}"#;
+    let copy_b = r#"{"timestamp":"2026-01-01T10:00:00.200Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"output_tokens":80},"total_token_usage":{"input_tokens":300,"output_tokens":130}}}}"#;
+    let real = r#"{"timestamp":"2026-01-01T10:00:05.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":40,"output_tokens":20},"total_token_usage":{"input_tokens":340,"output_tokens":150}}}}"#;
+
+    let (_dir, path) = write_session("fork-incremental.jsonl", &[meta]);
+    let mut state = CodexSpendState::default();
+    let (first_events, offset, first_update) = parse_codex_session(&path, 0, &mut state).unwrap();
+    assert!(first_events.is_empty());
+    assert_eq!(first_update, SpendUpdate::Extend);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{copy_a}").unwrap();
+    writeln!(file, "{copy_b}").unwrap();
+    writeln!(file, "{real}").unwrap();
+
+    let (second_events, _, second_update) = parse_codex_session(&path, offset, &mut state).unwrap();
+    assert_eq!(second_update, SpendUpdate::Replace);
+    assert_eq!(second_events.len(), 1);
+    assert_eq!(second_events[0].input_tokens, 40);
+    assert_eq!(second_events[0].output_tokens, 20);
+
+    let (_dir, split_path) = write_session("fork-late-settle.jsonl", &[meta, copy_a]);
+    let prices = gpt5_book();
+    let first_spend = parse_codex_spend(&split_path, None, &prices);
+    assert_eq!(first_spend.entries.len(), 1);
+    let first_fold = live_fold(&split_path, None, &prices);
+    assert_eq!(first_fold.input, 100);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&split_path)
+        .unwrap();
+    writeln!(file, "{copy_b}").unwrap();
+    writeln!(file, "{real}").unwrap();
+    drop(file);
+
+    let second_spend = parse_codex_spend(&split_path, Some(&first_spend.cursor), &prices);
+    let cold_spend = parse_codex_spend(&split_path, None, &prices);
+    assert_eq!(second_spend.update, SpendUpdate::Replace);
+    assert_eq!(second_spend.entries, cold_spend.entries);
+    assert_eq!(second_spend.entries.len(), 1);
+    assert_eq!(
+        (
+            second_spend.entries[0].input,
+            second_spend.entries[0].output
+        ),
+        (40, 20)
+    );
+
+    let resumed_fold = live_fold(&split_path, Some(&first_fold), &prices);
+    let cold_fold = live_fold(&split_path, None, &prices);
+    assert_eq!(resumed_fold, cold_fold);
+    assert_eq!((resumed_fold.input, resumed_fold.output), (40, 20));
 }
