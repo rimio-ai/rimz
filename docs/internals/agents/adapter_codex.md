@@ -60,7 +60,7 @@ To verify or re-pin the golden, install with the branch binary under an isolated
 
 A reinstall removes the managed group and appends it again. User groups that were added after it then move to earlier slots, and RimZ's own group moves to the last one. Codex keys trust by slot, so the user must trust both again.
 
-Hook install, hook trust, room-root grants, and directory trust all resolve `config.toml` through `crates/rimz/src/agents/adapters/codex/install.rs::codex_config_path`. It reads the login env that its caller passes, never the process env. Two accounts can still share one file: a named account's `config.toml` is a link to the native one ([logins.md](./logins.md#what-happens-to-each-entry)), and an exported `RIMZ_CODEX_CONFIG` replaces the path for every account.
+Hook install, hook trust, room-root grants, and directory trust all resolve `config.toml` through `crates/rimz/src/agents/adapters/codex/install.rs::codex_config_path`. It reads the login env that its caller passes, never the process env. Two accounts can still share one file: a named account's `config.toml` is a link to the native one ([logins.md](./logins.md#what-happens-to-each-entry)), and an exported `RIMZ_CODEX_CONFIG` replaces the path for the default account while named accounts drop it.
 
 ### Hook trust
 

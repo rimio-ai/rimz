@@ -1117,6 +1117,10 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         &["CODEX_HOME"]
     }
 
+    fn named_login_unset_env_keys(&self) -> &'static [&'static str] {
+        &["RIMZ_CODEX_CONFIG"]
+    }
+
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         if let Some(raw) = env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(raw));

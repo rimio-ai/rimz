@@ -388,10 +388,9 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
                 panic!("missing decision")
             };
             let expected = match (row.kind, overrides) {
-                ("codex", false) => home.join("config.toml"),
+                ("codex", _) => home.join("config.toml"),
                 ("claude", false) => home.join(".claude.json"),
                 ("grok", _) => home.join("trusted_folders.toml"),
-                ("codex", true) => dir.path().join("override.toml"),
                 ("claude", true) => dir.path().join("override.json"),
                 ("qoder", _) => dir.path().join("ambient/.qoder/settings.json"),
                 ("antigravity", _) => dir
@@ -423,6 +422,15 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
                 .collect::<Vec<_>>(),
             ["default", "work"]
         );
+        let expected_default = if overrides {
+            dir.path().join("override.toml")
+        } else {
+            dir.path().join("ambient/.codex/config.toml")
+        };
+        let FolderTrust::Undecided(default_gap) = &rows[0].trust else {
+            panic!("missing decision")
+        };
+        assert_eq!(default_gap.path, expected_default);
     }
 }
 
