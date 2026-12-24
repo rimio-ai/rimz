@@ -50,25 +50,21 @@ fn stock_patch_install_and_uninstall_round_trips_byte_identical() {
     fs::write(&patch, STOCK_PATCH).unwrap();
 
     let env = env_for(temp.path(), Some(&dsh_home), None);
-    assert!(!MANAGED_INTEGRATION.installed(&env));
-    assert!(!MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    assert!(!DeepSeekAdapter.installed(&env));
+    assert!(!DeepSeekAdapter.managed_artifacts_present(&env));
 
-    let preview = MANAGED_INTEGRATION
-        .preview(&env, Default::default())
-        .unwrap();
+    let preview = DeepSeekAdapter.preview(&env, Default::default()).unwrap();
     assert_eq!(preview.agent, "deepseek");
     assert_eq!(preview.files.len(), 2);
     assert_eq!(preview.files[0].path, plugin);
     assert_eq!(preview.files[1].path, patch);
 
-    let report = MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    let report = DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert_eq!(report.files.len(), 2);
-    assert!(MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    assert!(DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.managed_artifacts_present(&env));
     assert!(
-        MANAGED_INTEGRATION
+        DeepSeekAdapter
             .outdated_files(&env, Default::default())
             .is_empty()
     );
@@ -87,12 +83,10 @@ fn stock_patch_install_and_uninstall_round_trips_byte_identical() {
     assert!(installed_patch.starts_with("# User patches for profile \"dsh-tui\".\n"));
 
     // Idempotent re-install leaves bytes unchanged.
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), installed_patch);
 
-    let uninstall = MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    let uninstall = DeepSeekAdapter.uninstall(&env).unwrap();
     assert!(!uninstall.removed_events.is_empty());
     let uninstalled: Vec<_> = uninstall.files.iter().map(|file| &file.path).collect();
     assert_eq!(
@@ -101,8 +95,8 @@ fn stock_patch_install_and_uninstall_round_trips_byte_identical() {
         "uninstall reports in install order"
     );
     assert!(!plugin.exists());
-    assert!(!MANAGED_INTEGRATION.installed(&env));
-    assert!(!MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    assert!(!DeepSeekAdapter.installed(&env));
+    assert!(!DeepSeekAdapter.managed_artifacts_present(&env));
     assert_eq!(
         fs::read_to_string(&patch).unwrap(),
         STOCK_PATCH,
@@ -128,9 +122,7 @@ fn preserves_user_entries_and_comments_on_install_and_uninstall() {
     fs::write(&patch, user_yaml).unwrap();
 
     let env = env_for(temp.path(), Some(&dsh_home), None);
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     let installed = fs::read_to_string(&patch).unwrap();
     assert!(installed.contains("# top comment\n"));
     assert!(installed.contains("# inline entry comment\n"));
@@ -144,7 +136,7 @@ fn preserves_user_entries_and_comments_on_install_and_uninstall() {
         plugin.to_string_lossy().as_ref()
     );
 
-    MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(
         fs::read_to_string(&patch).unwrap(),
         user_yaml,
@@ -158,16 +150,14 @@ fn fresh_dsh_home_installs_without_creating_profile_package_json() {
     let dsh_home = temp.path().join("fresh-dsh");
     let env = env_for(temp.path(), Some(&dsh_home), None);
 
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert!(plugin_path(&dsh_home).is_file());
     assert!(patch_path(&dsh_home).is_file());
     assert!(
         !dsh_home.join("profiles/dsh-tui/package.json").exists(),
         "must not create package.json so dsh-tui still bootstraps its profile on first run"
     );
-    assert!(MANAGED_INTEGRATION.installed(&env));
+    assert!(DeepSeekAdapter.installed(&env));
 }
 
 #[test]
@@ -176,11 +166,9 @@ fn detects_outdated_plugin_source_and_patch_path() {
     let dsh_home = temp.path().join("dsh");
     let env = env_for(temp.path(), Some(&dsh_home), None);
 
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert!(
-        MANAGED_INTEGRATION
+        DeepSeekAdapter
             .outdated_files(&env, Default::default())
             .is_empty()
     );
@@ -191,15 +179,13 @@ fn detects_outdated_plugin_source_and_patch_path() {
     )
     .unwrap();
     assert_eq!(
-        MANAGED_INTEGRATION.outdated_files(&env, Default::default()),
+        DeepSeekAdapter.outdated_files(&env, Default::default()),
         vec![plugin_path(&dsh_home)]
     );
 
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert!(
-        MANAGED_INTEGRATION
+        DeepSeekAdapter
             .outdated_files(&env, Default::default())
             .is_empty()
     );
@@ -209,19 +195,17 @@ fn detects_outdated_plugin_source_and_patch_path() {
         "- insert:\n    - id: rimz-deepseek\n      name: \"/old/path/rimz.mjs\"\n",
     )
     .unwrap();
-    assert!(!MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    assert!(!DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.managed_artifacts_present(&env));
     assert_eq!(
-        MANAGED_INTEGRATION.outdated_files(&env, Default::default()),
+        DeepSeekAdapter.outdated_files(&env, Default::default()),
         vec![patch_path(&dsh_home)]
     );
 
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
-    assert!(MANAGED_INTEGRATION.installed(&env));
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
+    assert!(DeepSeekAdapter.installed(&env));
     assert!(
-        MANAGED_INTEGRATION
+        DeepSeekAdapter
             .outdated_files(&env, Default::default())
             .is_empty()
     );
@@ -237,22 +221,14 @@ fn refuses_unmanaged_plugin_file_without_overwriting_or_deleting() {
     fs::write(&plugin, custom).unwrap();
 
     let env = env_for(temp.path(), Some(&dsh_home), None);
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_some());
-    assert!(
-        MANAGED_INTEGRATION
-            .preview(&env, Default::default())
-            .is_err()
-    );
-    assert!(
-        MANAGED_INTEGRATION
-            .install(&env, Default::default())
-            .is_err()
-    );
+    assert!(DeepSeekAdapter.install_blocker(&env).is_some());
+    assert!(DeepSeekAdapter.preview(&env, Default::default()).is_err());
+    assert!(DeepSeekAdapter.install(&env, Default::default()).is_err());
     assert_eq!(fs::read_to_string(&plugin).unwrap(), custom);
-    assert!(!MANAGED_INTEGRATION.installed(&env));
-    assert!(!MANAGED_INTEGRATION.managed_artifacts_present(&env));
+    assert!(!DeepSeekAdapter.installed(&env));
+    assert!(!DeepSeekAdapter.managed_artifacts_present(&env));
 
-    MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&plugin).unwrap(), custom);
 }
 
@@ -291,10 +267,10 @@ fn refuses_unsafe_yaml_without_writing() {
 
         let env = env_for(temp.path(), Some(&dsh_home), None);
         assert!(
-            MANAGED_INTEGRATION.install_blocker(&env).is_some(),
+            DeepSeekAdapter.install_blocker(&env).is_some(),
             "{label}: install_blocker must report preview refusal"
         );
-        let err = MANAGED_INTEGRATION
+        let err = DeepSeekAdapter
             .install(&env, Default::default())
             .expect_err(&format!("{label}: install must refuse unsafe YAML"));
         assert!(
@@ -329,12 +305,10 @@ fn preserves_sibling_anchors_aliases_and_custom_tags_and_detects_flow_sequences(
     fs::write(&patch, original).unwrap();
     let env = env_for(temp.path(), Some(&dsh_home), None);
 
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_none());
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
-    assert!(MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.install_blocker(&env).is_none());
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
+    assert!(DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
     let after_install = fs::read_to_string(&patch).unwrap();
     assert!(after_install.starts_with(original), "{after_install}");
 
@@ -346,12 +320,12 @@ fn preserves_sibling_anchors_aliases_and_custom_tags_and_detects_flow_sequences(
     )
     .unwrap();
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
     fs::remove_file(&global_patch).unwrap();
 
-    MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), original);
 
     // Non-empty flow sequence refuses editing yet still reports installed() and hooks_disabled().
@@ -366,12 +340,12 @@ fn preserves_sibling_anchors_aliases_and_custom_tags_and_detects_flow_sequences(
         format!("[{{insert: [{{id: rimz-deepseek, name: {quoted}, disabled: true}}]}}]\n"),
     )
     .unwrap();
-    assert!(MANAGED_INTEGRATION.installed(&env));
+    assert!(DeepSeekAdapter.installed(&env));
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_some());
+    assert!(DeepSeekAdapter.install_blocker(&env).is_some());
 }
 
 #[test]
@@ -396,7 +370,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
         format!("- id: rimz-deepseek\n  disabled: true\n- insert:\n    - id: rimz-deepseek\n      name: {quoted}\n"),
     )
     .unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     // Override with mismatched name does not disable the inserted plugin.
     fs::write(
@@ -404,7 +378,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
         "- id: rimz-deepseek\n  name: \"/other/rimz.mjs\"\n  disabled: true\n",
     )
     .unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     // Non-literal tagged disabled value is not treated as literal bool true.
     fs::write(
@@ -412,7 +386,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
         "- id: rimz-deepseek\n  disabled: !!js/string true\n",
     )
     .unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     // Override with matching name disables it.
     fs::write(
@@ -421,7 +395,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     )
     .unwrap();
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 
@@ -433,7 +407,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
         ),
     )
     .unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     // Nested insert into a declared group counts as inserted for later overrides.
     fs::remove_file(&global_patch).unwrap();
@@ -445,7 +419,7 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     )
     .unwrap();
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 }
@@ -456,29 +430,25 @@ fn inline_disabled_key_on_rimz_insert_is_recognized_preserved_and_uninstalled() 
     let dsh_home = temp.path().join("dsh");
     let patch = patch_path(&dsh_home);
     let env = env_for(temp.path(), Some(&dsh_home), None);
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     let quoted = serde_json::to_string(&plugin_path(&dsh_home).to_string_lossy()).unwrap();
     let disabled_patch =
         format!("- insert:\n    - id: rimz-deepseek\n      name: {quoted}\n      disabled: true\n");
     fs::write(&patch, &disabled_patch).unwrap();
 
-    assert!(MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_none());
+    assert!(DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.install_blocker(&env).is_none());
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 
     // Idempotent reinstall preserves the user's disabled: true flag.
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), disabled_patch);
 
     // Uninstall cleanly removes the disabled RimZ entry.
-    MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), "[]\n");
     assert!(!plugin_path(&dsh_home).exists());
 }
@@ -493,15 +463,13 @@ fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
         fs::create_dir_all(patch.parent().unwrap()).unwrap();
         fs::write(&patch, "[\n  # keep me\n]\n").unwrap();
         let env = env_for(temp.path(), Some(&dsh_home), None);
-        MANAGED_INTEGRATION
-            .install(&env, Default::default())
-            .unwrap();
+        DeepSeekAdapter.install(&env, Default::default()).unwrap();
         let installed = fs::read_to_string(&patch).unwrap();
         assert!(
             installed.starts_with("  # keep me\n- insert:\n"),
             "{installed}"
         );
-        MANAGED_INTEGRATION.uninstall(&env).unwrap();
+        DeepSeekAdapter.uninstall(&env).unwrap();
         assert_eq!(fs::read_to_string(&patch).unwrap(), "  # keep me\n[]\n");
     }
 
@@ -514,16 +482,14 @@ fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
         let original = "# header\r\n- id: foo\r\n  disabled: false\r\n";
         fs::write(&patch, original).unwrap();
         let env = env_for(temp.path(), Some(&dsh_home), None);
-        MANAGED_INTEGRATION
-            .install(&env, Default::default())
-            .unwrap();
+        DeepSeekAdapter.install(&env, Default::default()).unwrap();
         let installed = fs::read_to_string(&patch).unwrap();
         assert!(installed.starts_with(original));
         assert!(
             installed.ends_with("\r\n") && !installed.replace("\r\n", "").contains('\n'),
             "install must preserve CRLF: {installed:?}"
         );
-        MANAGED_INTEGRATION.uninstall(&env).unwrap();
+        DeepSeekAdapter.uninstall(&env).unwrap();
         assert_eq!(fs::read_to_string(&patch).unwrap(), original);
     }
 
@@ -536,15 +502,13 @@ fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
         let original = "- id: foo\n  disabled: false";
         fs::write(&patch, original).unwrap();
         let env = env_for(temp.path(), Some(&dsh_home), None);
-        MANAGED_INTEGRATION
-            .install(&env, Default::default())
-            .unwrap();
+        DeepSeekAdapter.install(&env, Default::default()).unwrap();
         let installed = fs::read_to_string(&patch).unwrap();
         assert!(
             !installed.ends_with('\n'),
             "must preserve missing trailing newline: {installed:?}"
         );
-        MANAGED_INTEGRATION.uninstall(&env).unwrap();
+        DeepSeekAdapter.uninstall(&env).unwrap();
         assert_eq!(fs::read_to_string(&patch).unwrap(), original);
     }
 }
@@ -556,7 +520,7 @@ fn rejects_invalid_dsh_home_without_falling_back_to_user_home() {
     let fallback_dsh = home.join(".dsh");
     fs::create_dir_all(&fallback_dsh).unwrap();
     let valid_env = env_for(&home, None, None);
-    MANAGED_INTEGRATION
+    DeepSeekAdapter
         .install(&valid_env, Default::default())
         .unwrap();
 
@@ -571,34 +535,27 @@ fn rejects_invalid_dsh_home_without_falling_back_to_user_home() {
             ("DSH_HOME".to_owned(), bad.clone()),
             ("PATH".to_owned(), String::new()),
         ]);
-        assert!(!MANAGED_INTEGRATION.installed(&env), "bad={bad}");
+        assert!(!DeepSeekAdapter.installed(&env), "bad={bad}");
+        assert!(DeepSeekAdapter.install_blocker(&env).is_some(), "bad={bad}");
         assert!(
-            MANAGED_INTEGRATION.install_blocker(&env).is_some(),
+            DeepSeekAdapter.preview(&env, Default::default()).is_err(),
             "bad={bad}"
         );
         assert!(
-            MANAGED_INTEGRATION
-                .preview(&env, Default::default())
-                .is_err(),
+            DeepSeekAdapter.install(&env, Default::default()).is_err(),
             "bad={bad}"
         );
-        assert!(
-            MANAGED_INTEGRATION
-                .install(&env, Default::default())
-                .is_err(),
-            "bad={bad}"
-        );
-        assert!(MANAGED_INTEGRATION.uninstall(&env).is_err(), "bad={bad}");
+        assert!(DeepSeekAdapter.uninstall(&env).is_err(), "bad={bad}");
         assert!(
             matches!(
-                MANAGED_INTEGRATION.hooks_disabled(&env),
+                DeepSeekAdapter.hooks_disabled(&env),
                 Some(HookPreflightErr::HooksDisabled { .. })
             ),
             "bad={bad}"
         );
     }
     // Real fallback ~/.dsh stayed untouched.
-    assert!(MANAGED_INTEGRATION.installed(&valid_env));
+    assert!(DeepSeekAdapter.installed(&valid_env));
 }
 
 #[test]
@@ -606,27 +563,25 @@ fn detects_disabled_plugin_in_profile_or_global_patch_layer() {
     let temp = tempfile::tempdir().unwrap();
     let dsh_home = temp.path().join("dsh");
     let env = env_for(temp.path(), Some(&dsh_home), None);
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     let global_patch = dsh_home.join("cordis.patch.yml");
     fs::write(&global_patch, "- id: rimz-deepseek\n  disabled: true\n").unwrap();
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 
     fs::remove_file(&global_patch).unwrap();
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     let profile_patch = patch_path(&dsh_home);
     let mut text = fs::read_to_string(&profile_patch).unwrap();
     text.push_str("- id: rimz-deepseek\n  disabled: true\n");
     fs::write(&profile_patch, text).unwrap();
     assert!(matches!(
-        MANAGED_INTEGRATION.hooks_disabled(&env),
+        DeepSeekAdapter.hooks_disabled(&env),
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 }
@@ -647,7 +602,7 @@ fn engine_version_floor_blocks_below_0_2_2_rc_5_with_semver_prerelease_order() {
         write_dsh_shim(&bin_dir, version);
         let env = env_for(temp.path(), Some(&dsh_home), Some(&bin_dir));
 
-        let blocker = MANAGED_INTEGRATION.install_blocker(&env);
+        let blocker = DeepSeekAdapter.install_blocker(&env);
         assert_eq!(
             blocker.is_some(),
             expected_blocked,
@@ -655,17 +610,13 @@ fn engine_version_floor_blocks_below_0_2_2_rc_5_with_semver_prerelease_order() {
         );
         if expected_blocked {
             assert!(
-                MANAGED_INTEGRATION
-                    .install(&env, Default::default())
-                    .is_err(),
+                DeepSeekAdapter.install(&env, Default::default()).is_err(),
                 "version {version}: install must refuse below floor"
             );
             assert!(!plugin_path(&dsh_home).exists());
         } else {
-            MANAGED_INTEGRATION
-                .install(&env, Default::default())
-                .unwrap();
-            assert!(MANAGED_INTEGRATION.installed(&env));
+            DeepSeekAdapter.install(&env, Default::default()).unwrap();
+            assert!(DeepSeekAdapter.installed(&env));
         }
     }
 }
@@ -719,12 +670,10 @@ fn semantic_read_tolerates_custom_tags_non_string_sibling_keys_and_rejects_tagge
         "        timeout: 1\n",
     );
     fs::write(&patch, complex_siblings).unwrap();
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_none());
-    MANAGED_INTEGRATION
-        .install(&env, Default::default())
-        .unwrap();
-    assert!(MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.hooks_disabled(&env).is_none());
+    assert!(DeepSeekAdapter.install_blocker(&env).is_none());
+    DeepSeekAdapter.install(&env, Default::default()).unwrap();
+    assert!(DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
     for non_literal in ["!!bool true", "\"true\"", "null", "1"] {
         fs::write(
@@ -733,13 +682,13 @@ fn semantic_read_tolerates_custom_tags_non_string_sibling_keys_and_rejects_tagge
         )
         .unwrap();
         assert!(
-            MANAGED_INTEGRATION.hooks_disabled(&env).is_none(),
+            DeepSeekAdapter.hooks_disabled(&env).is_none(),
             "non-literal disabled `{non_literal}` must not read as literal bool true"
         );
     }
     fs::remove_file(&global_patch).unwrap();
 
-    MANAGED_INTEGRATION.uninstall(&env).unwrap();
+    DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), complex_siblings);
 
     // Duplicate keys inside RimZ's own insert item are rejected as unsafe mixed YAML.
@@ -756,8 +705,8 @@ fn semantic_read_tolerates_custom_tags_non_string_sibling_keys_and_rejects_tagge
         ),
     )
     .unwrap();
-    assert!(!MANAGED_INTEGRATION.installed(&env));
-    assert!(MANAGED_INTEGRATION.install_blocker(&env).is_some());
+    assert!(!DeepSeekAdapter.installed(&env));
+    assert!(DeepSeekAdapter.install_blocker(&env).is_some());
 }
 
 #[test]

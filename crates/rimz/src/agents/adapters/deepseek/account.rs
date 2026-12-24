@@ -53,11 +53,6 @@ impl fmt::Debug for StoredGrant {
     }
 }
 
-enum LoadError {
-    Io,
-    Parse,
-}
-
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error("deepseek platform credentials not found")]
@@ -127,16 +122,16 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
         return AccountProbe::LoggedOut;
     };
     match load_grant(&path) {
-        Ok(Some(grant)) => AccountProbe::Found(AgentAccount {
+        Ok(grant) => AccountProbe::Found(AgentAccount {
             scope: ProviderAccountScope::KindWide,
             account_key: Some(account_key(&grant.token)),
             metered: Some(false),
             credentials_updated_at_ms: grant.mtime_ms,
             ..AgentAccount::default()
         }),
-        Ok(None) => AccountProbe::LoggedOut,
-        Err(LoadError::Io) => AccountProbe::Unavailable(AccountProbeError::ReadFailed),
-        Err(LoadError::Parse) => AccountProbe::Unavailable(AccountProbeError::UnparseableOutput),
+        Err(Error::NoCredentials) => AccountProbe::LoggedOut,
+        Err(Error::CredentialsIo) => AccountProbe::Unavailable(AccountProbeError::ReadFailed),
+        Err(_) => AccountProbe::Unavailable(AccountProbeError::UnparseableOutput),
     }
 }
 
@@ -186,16 +181,11 @@ pub(super) fn probe_usage(login_env: &BTreeMap<String, String>) -> AccountUsageP
         account_key: None,
         credentials_stamp: mtime_ms,
     };
-    let result = match load_grant(&path) {
-        Ok(Some(grant)) => {
-            identity.account_key = Some(account_key(&grant.token));
-            identity.credentials_stamp = grant.mtime_ms.or(mtime_ms);
-            fetch_balance_with_url(USER_SUMMARY_URL, &grant.token)
-        }
-        Ok(None) => Err(Error::NoCredentials),
-        Err(LoadError::Io) => Err(Error::CredentialsIo),
-        Err(LoadError::Parse) => Err(Error::CredentialsParse),
-    };
+    let result = load_grant(&path).and_then(|grant| {
+        identity.account_key = Some(account_key(&grant.token));
+        identity.credentials_stamp = grant.mtime_ms.or(mtime_ms);
+        fetch_balance_with_url(USER_SUMMARY_URL, &grant.token)
+    });
     map_account_usage_probe(result, identity, "deepseek")
 }
 
@@ -215,29 +205,33 @@ fn yaml_options() -> Options {
     opts
 }
 
-fn load_grant(path: &Path) -> Result<Option<StoredGrant>, LoadError> {
+fn load_grant(path: &Path) -> Result<StoredGrant, Error> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => return Err(LoadError::Parse),
-        Err(_) => return Err(LoadError::Io),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::NoCredentials);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(Error::CredentialsParse);
+        }
+        Err(_) => return Err(Error::CredentialsIo),
     };
     if comments_and_blank_lines_only(&text) {
-        return Ok(None);
+        return Err(Error::NoCredentials);
     }
-    let parsed: CredentialsFile =
-        serde_saphyr::from_str_with_options(&text, yaml_options()).map_err(|_| LoadError::Parse)?;
+    let parsed: CredentialsFile = serde_saphyr::from_str_with_options(&text, yaml_options())
+        .map_err(|_| Error::CredentialsParse)?;
     if parsed.version.is_some_and(|version| version != 1) {
-        return Err(LoadError::Parse);
+        return Err(Error::CredentialsParse);
     }
     let Some(record) = parsed.records.and_then(|records| records.default_grant) else {
-        return Ok(None);
+        return Err(Error::NoCredentials);
     };
     if record.kind != "grant" || record.payload.version != 1 {
-        return Err(LoadError::Parse);
+        return Err(Error::CredentialsParse);
     }
     if record.payload.token.trim().is_empty() {
-        return Ok(None);
+        return Err(Error::NoCredentials);
     }
     if !record
         .payload
@@ -245,15 +239,15 @@ fn load_grant(path: &Path) -> Result<Option<StoredGrant>, LoadError> {
         .bytes()
         .all(|byte| (0x21..=0x7e).contains(&byte))
     {
-        return Err(LoadError::Parse);
+        return Err(Error::CredentialsParse);
     }
     if !is_official_issuer(&record.payload.issuer) {
-        return Ok(None);
+        return Err(Error::NoCredentials);
     }
-    Ok(Some(StoredGrant {
+    Ok(StoredGrant {
         token: record.payload.token,
         mtime_ms: file_mtime_ms(path),
-    }))
+    })
 }
 
 fn is_official_issuer(raw: &str) -> bool {

@@ -25,19 +25,15 @@ use crate::agents::yaml_splice::{
     marker_byte_offset,
 };
 use crate::agents::{
-    AgentErr, AgentSpec, HookInstallFilePreview, HookInstallFileReport, HookInstallOptions,
+    AgentErr, HookInstallFilePreview, HookInstallFileReport, HookInstallOptions,
     HookInstallPreview, HookInstallReport, HookPreflightErr, HookUninstallReport, Result,
 };
 
-use super::{DSH_HOME_FIX, DshHome, classify_dsh_home};
+use super::{DSH_HOME_FIX, DeepSeekAdapter, DshHome, classify_dsh_home};
 
 const PLUGIN_SOURCE: &str = include_str!("plugin.mjs");
 const PLUGIN_ID: &str = "rimz-deepseek";
 const MIN_ENGINE_VERSION: &str = "0.2.2-rc.5";
-
-pub(super) static MANAGED_INTEGRATION: DeepSeekManagedIntegration = DeepSeekManagedIntegration;
-
-pub(super) struct DeepSeekManagedIntegration;
 
 struct DeepSeekPaths {
     plugin: PathBuf,
@@ -45,7 +41,7 @@ struct DeepSeekPaths {
     global_patch: PathBuf,
 }
 
-impl ManagedIntegration for DeepSeekManagedIntegration {
+impl ManagedIntegration for DeepSeekAdapter {
     fn install(
         &self,
         env: &BTreeMap<String, String>,
@@ -83,23 +79,17 @@ impl ManagedIntegration for DeepSeekManagedIntegration {
         _options: HookInstallOptions,
     ) -> Result<HookInstallPreview> {
         if let Some(reason) = version_blocker(env) {
-            return Err(AgentErr::Install {
-                agent: "deepseek",
-                reason,
-            });
+            return Err(install_err(reason));
         }
         let paths = resolve_paths(env)?;
         let plugin_original = read_regular_optional(&paths.plugin)?;
         if let Some(existing) = plugin_original.as_deref()
             && !file_is_rimz_managed(existing)
         {
-            return Err(AgentErr::Install {
-                agent: "deepseek",
-                reason: format!(
-                    "{} exists and is not managed by RimZ; move or remove it before running `rimz hooks install deepseek`",
-                    paths.plugin.display()
-                ),
-            });
+            return Err(install_err(format!(
+                "{} exists and is not managed by RimZ; move or remove it before running `rimz hooks install deepseek`",
+                paths.plugin.display()
+            )));
         }
         let patch_original = read_regular_optional(&paths.patch)?;
         let patch_text = patch_original.as_deref().unwrap_or_default();
@@ -215,39 +205,38 @@ impl ManagedIntegration for DeepSeekManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: HookInstallOptions,
     ) -> Vec<PathBuf> {
-        if !self.managed_artifacts_present(env) {
-            return Vec::new();
-        }
         let Ok(paths) = resolve_paths(env) else {
             return Vec::new();
         };
+        let plugin = read_regular_optional(&paths.plugin);
+        let plugin_managed = matches!(&plugin, Ok(Some(content)) if file_is_rimz_managed(content));
+        let patch = read_regular_optional(&paths.patch);
+        let patch_text = patch.as_ref().ok().and_then(Option::as_deref);
+        let patch_has_rimz = !plugin_managed
+            && patch_text
+                .and_then(parse_semantic_items)
+                .is_some_and(|items| has_any_rimz_insert(&items));
+        if !plugin_managed && !patch_has_rimz {
+            return Vec::new();
+        }
         let mut outdated = Vec::new();
-        match read_regular_optional(&paths.plugin) {
-            Ok(Some(content)) if file_is_rimz_managed(&content) && content != PLUGIN_SOURCE => {
+        match plugin {
+            Ok(Some(content)) if plugin_managed && content != PLUGIN_SOURCE => {
                 outdated.push(paths.plugin.clone());
             }
             Ok(None) => outdated.push(paths.plugin.clone()),
             _ => {}
         }
-        if let Ok(patch_original) = read_regular_optional(&paths.patch)
-            && let patch_text = patch_original.as_deref().unwrap_or_default()
-            && let Ok(parsed) = PatchFile::parse_editable(patch_text, &paths.patch)
-            && let Ok(candidate) = parsed.render_install(patch_text, &paths.plugin, &paths.patch)
-            && patch_original.as_deref() != Some(candidate.as_str())
-        {
-            outdated.push(paths.patch);
+        if patch.is_ok() {
+            let text = patch_text.unwrap_or_default();
+            if let Ok(parsed) = PatchFile::parse_editable(text, &paths.patch)
+                && let Ok(candidate) = parsed.render_install(text, &paths.plugin, &paths.patch)
+                && patch_text != Some(candidate.as_str())
+            {
+                outdated.push(paths.patch);
+            }
         }
         outdated
-    }
-
-    fn wiring_input_paths(
-        &self,
-        _spec: &AgentSpec,
-        _env: &BTreeMap<String, String>,
-    ) -> Vec<PathBuf> {
-        // DeepSeek declares LocalSessionDiscovery::FullScan, so pane admission
-        // does not depend on provider hook files (matching ManagedSource::wiring_input_paths).
-        Vec::new()
     }
 
     fn install_blocker(&self, env: &BTreeMap<String, String>) -> Option<String> {
@@ -308,18 +297,20 @@ fn paths_for_home(home: &Path) -> DeepSeekPaths {
     }
 }
 
+fn install_err(reason: impl Into<String>) -> AgentErr {
+    AgentErr::Install {
+        agent: "deepseek",
+        reason: reason.into(),
+    }
+}
+
 fn resolve_paths(env: &BTreeMap<String, String>) -> Result<DeepSeekPaths> {
     match classify_dsh_home(env) {
         DshHome::Valid(home) => Ok(paths_for_home(&home)),
-        DshHome::Invalid { message, .. } => Err(AgentErr::Install {
-            agent: "deepseek",
-            reason: format!("{message}; {DSH_HOME_FIX}"),
-        }),
-        DshHome::UnsetNoHome => Err(AgentErr::Install {
-            agent: "deepseek",
-            reason: "$HOME is not set; cannot resolve ~/.dsh/profiles/dsh-tui/cordis.patch.yml"
-                .into(),
-        }),
+        DshHome::Invalid { message, .. } => Err(install_err(format!("{message}; {DSH_HOME_FIX}"))),
+        DshHome::UnsetNoHome => Err(install_err(
+            "$HOME is not set; cannot resolve ~/.dsh/profiles/dsh-tui/cordis.patch.yml",
+        )),
     }
 }
 
@@ -356,13 +347,10 @@ fn read_regular_optional(path: &Path) -> Result<Option<String>> {
                     source,
                 })
         }
-        Ok(_) => Err(AgentErr::Install {
-            agent: "deepseek",
-            reason: format!(
-                "{} is not a regular file; refusing to edit it",
-                path.display()
-            ),
-        }),
+        Ok(_) => Err(install_err(format!(
+            "{} is not a regular file; refusing to edit it",
+            path.display()
+        ))),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(AgentErr::InstallIo {
             agent: "deepseek",
@@ -373,13 +361,10 @@ fn read_regular_optional(path: &Path) -> Result<Option<String>> {
 }
 
 fn patch_refusal(path: &Path) -> AgentErr {
-    AgentErr::Install {
-        agent: "deepseek",
-        reason: format!(
-            "cannot safely edit this YAML; edit {} by hand: add a block-sequence `- insert:` entry for `{PLUGIN_ID}` (no multi-document streams, non-empty flow sequences, or anchors/aliases/tags on the root sequence or `{PLUGIN_ID}` items)",
-            path.display()
-        ),
-    }
+    install_err(format!(
+        "cannot safely edit this YAML; edit {} by hand: add a block-sequence `- insert:` entry for `{PLUGIN_ID}` (no multi-document streams, non-empty flow sequences, or anchors/aliases/tags on the root sequence or `{PLUGIN_ID}` items)",
+        path.display()
+    ))
 }
 
 fn semantic_options() -> Options {
@@ -484,16 +469,8 @@ impl<'de> Deserialize<'de> for RawValue {
                 Ok(RawValue::Bool(v))
             }
 
-            fn visit_char<E>(self, v: char) -> std::result::Result<RawValue, E> {
-                Ok(RawValue::Str(v.to_string()))
-            }
-
             fn visit_str<E>(self, v: &str) -> std::result::Result<RawValue, E> {
                 Ok(RawValue::Str(v.to_owned()))
-            }
-
-            fn visit_string<E>(self, v: String) -> std::result::Result<RawValue, E> {
-                Ok(RawValue::Str(v))
             }
 
             fn visit_none<E>(self) -> std::result::Result<RawValue, E> {
@@ -527,9 +504,6 @@ impl<'de> Deserialize<'de> for RawValue {
                 Ok(RawValue::Other)
             }
             fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<RawValue, E> {
-                Ok(RawValue::Other)
-            }
-            fn visit_byte_buf<E>(self, _: Vec<u8>) -> std::result::Result<RawValue, E> {
                 Ok(RawValue::Other)
             }
 
@@ -723,23 +697,17 @@ fn classify_patch_item(item: &SemanticItem, has_forbidden: bool) -> ItemOwnershi
     let Some(map) = item.as_map() else {
         return ItemOwnership::User;
     };
-    let Some(entries) = map.insert.as_deref() else {
+    let Some(entries) = map.insert.as_deref().filter(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.as_map().and_then(|m| m.id.as_deref()) == Some(PLUGIN_ID))
+    }) else {
         return if !map.strict_keys && map.mentions_rimz {
             ItemOwnership::UnsafeMixed
         } else {
             ItemOwnership::User
         };
     };
-    let mentions_rimz = entries
-        .iter()
-        .any(|entry| entry.as_map().and_then(|m| m.id.as_deref()) == Some(PLUGIN_ID));
-    if !mentions_rimz {
-        return if !map.strict_keys && map.mentions_rimz {
-            ItemOwnership::UnsafeMixed
-        } else {
-            ItemOwnership::User
-        };
-    }
     if map.strict_keys
         && map.key_count == 1
         && entries.len() == 1
@@ -783,7 +751,7 @@ fn has_any_rimz_insert(items: &[SemanticItem]) -> bool {
 
 struct PatchItem {
     ownership: ItemOwnership,
-    range: Option<Range<usize>>,
+    range: Range<usize>,
 }
 
 enum PatchShape {
@@ -819,7 +787,7 @@ impl PatchFile {
         let mut flow_open_start = 0usize;
         let mut flow_close_end = 0usize;
         let mut styles: Vec<StructureStyle> = Vec::new();
-        let mut spans: Vec<(Option<Range<usize>>, bool)> = Vec::new();
+        let mut spans: Vec<(Range<usize>, bool)> = Vec::new();
         let mut current_span: Option<(usize, usize)> = None;
         let mut current_forbidden = false;
         let mut search_floor = 0usize;
@@ -836,14 +804,9 @@ impl PatchFile {
                         return Err(patch_refusal(path));
                     }
                 }
-                Event::SequenceStart {
-                    style,
-                    anchor_id,
-                    tag,
-                    ..
-                } if depth == 0 => {
+                Event::SequenceStart { style, .. } if depth == 0 => {
                     root_style = Some(style);
-                    root_forbidden = anchor_id != 0 || tag.is_some();
+                    root_forbidden = forbidden;
                     seq_indent = span.start.col();
                     if style == StructureStyle::Flow {
                         flow_open_start = offset(span.start);
@@ -861,13 +824,14 @@ impl PatchFile {
                 }
                 Event::MappingStart { style, .. } | Event::SequenceStart { style, .. } => {
                     if depth == 1 {
-                        current_forbidden = forbidden;
-                        if root_style == Some(StructureStyle::Block) {
-                            let start =
-                                find_block_item_line_start(text, search_floor, offset(span.start))
-                                    .ok_or_else(|| patch_refusal(path))?;
-                            current_span = Some((start, offset(span.end)));
+                        if root_style != Some(StructureStyle::Block) {
+                            return Err(patch_refusal(path));
                         }
+                        current_forbidden = forbidden;
+                        let start =
+                            find_block_item_line_start(text, search_floor, offset(span.start))
+                                .ok_or_else(|| patch_refusal(path))?;
+                        current_span = Some((start, offset(span.end)));
                     } else {
                         current_forbidden |= forbidden;
                         if let Some((_, end)) = &mut current_span {
@@ -884,15 +848,10 @@ impl PatchFile {
                         *end = (*end).max(offset(span.end));
                     }
                     if styles.is_empty() {
-                        let range = if root_style == Some(StructureStyle::Block) {
-                            let (start, end) =
-                                current_span.take().ok_or_else(|| patch_refusal(path))?;
-                            let r = extend_span_to_line_end(text, start, end);
-                            search_floor = r.end;
-                            Some(r)
-                        } else {
-                            None
-                        };
+                        let (start, end) =
+                            current_span.take().ok_or_else(|| patch_refusal(path))?;
+                        let range = extend_span_to_line_end(text, start, end);
+                        search_floor = range.end;
                         spans.push((range, current_forbidden));
                         current_forbidden = false;
                     }
@@ -904,16 +863,14 @@ impl PatchFile {
                             *end = (*end).max(offset(span.end));
                         }
                     } else {
-                        let range = if root_style == Some(StructureStyle::Block) {
-                            let start =
-                                find_block_item_line_start(text, search_floor, offset(span.start))
-                                    .ok_or_else(|| patch_refusal(path))?;
-                            let r = extend_span_to_line_end(text, start, offset(span.end));
-                            search_floor = r.end;
-                            Some(r)
-                        } else {
-                            None
-                        };
+                        if root_style != Some(StructureStyle::Block) {
+                            return Err(patch_refusal(path));
+                        }
+                        let start =
+                            find_block_item_line_start(text, search_floor, offset(span.start))
+                                .ok_or_else(|| patch_refusal(path))?;
+                        let range = extend_span_to_line_end(text, start, offset(span.end));
+                        search_floor = range.end;
                         spans.push((range, forbidden));
                     }
                 }
@@ -957,7 +914,6 @@ impl PatchFile {
     fn render_install(&self, original: &str, plugin: &Path, path: &Path) -> Result<String> {
         let expected_name = plugin.to_string_lossy();
         let eol = detect_line_ending(original);
-        let had_trailing_newline = original.is_empty() || original.ends_with('\n');
         let candidate = match &self.shape {
             PatchShape::EmptyCommentsOnly => {
                 let block = format_insert_block(0, &expected_name, eol)?;
@@ -980,19 +936,7 @@ impl PatchFile {
                 )
             }
             PatchShape::Block { indent, items } => {
-                if items
-                    .iter()
-                    .any(|item| matches!(item.ownership, ItemOwnership::UnsafeMixed))
-                {
-                    return Err(patch_refusal(path));
-                }
-                let rimz_indices: Vec<usize> = items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, item)| {
-                        matches!(item.ownership, ItemOwnership::RimzInsert { .. }).then_some(idx)
-                    })
-                    .collect();
+                let rimz_indices = editable_rimz_indices(items, path)?;
                 if rimz_indices.len() == 1
                     && let ItemOwnership::RimzInsert { plugin_name } =
                         &items[rimz_indices[0]].ownership
@@ -1002,10 +946,7 @@ impl PatchFile {
                 }
                 let block = format_insert_block(*indent, &expected_name, eol)?;
                 if rimz_indices.is_empty() {
-                    let insert_pos = items
-                        .last()
-                        .and_then(|item| item.range.as_ref())
-                        .map_or(original.len(), |range| range.end);
+                    let insert_pos = items.last().map_or(original.len(), |item| item.range.end);
                     let prefix = if insert_pos > 0
                         && original.as_bytes().get(insert_pos - 1) != Some(&b'\n')
                     {
@@ -1019,69 +960,81 @@ impl PatchFile {
                         &original[insert_pos..]
                     )
                 } else {
-                    let mut out = original.to_owned();
-                    for &idx in rimz_indices.iter().rev() {
-                        let range = items[idx]
-                            .range
-                            .clone()
-                            .ok_or_else(|| patch_refusal(path))?;
-                        let replacement = if idx == rimz_indices[0] {
-                            block.as_str()
-                        } else {
-                            ""
-                        };
-                        out.replace_range(range, replacement);
-                    }
-                    out
+                    splice_rimz_items(original, items, &rimz_indices, &block)
                 }
             }
         };
-        let candidate = finish_trailing_newline(candidate, had_trailing_newline, eol);
-        Self::parse_editable(&candidate, path)?;
-        Ok(candidate)
+        finalize_patch(candidate, original, eol, path)
     }
 
     fn render_uninstall(&self, original: &str, path: &Path) -> Result<(String, bool)> {
         let PatchShape::Block { indent, items } = &self.shape else {
             return Ok((original.to_owned(), false));
         };
-        if items
-            .iter()
-            .any(|item| matches!(item.ownership, ItemOwnership::UnsafeMixed))
-        {
-            return Err(patch_refusal(path));
-        }
-        let rimz_indices: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, item)| {
-                matches!(item.ownership, ItemOwnership::RimzInsert { .. }).then_some(idx)
-            })
-            .collect();
+        let rimz_indices = editable_rimz_indices(items, path)?;
         if rimz_indices.is_empty() {
             return Ok((original.to_owned(), false));
         }
         let eol = detect_line_ending(original);
-        let had_trailing_newline = original.is_empty() || original.ends_with('\n');
-        let leaves_empty = rimz_indices.len() == items.len();
-        let empty_replacement = format!("{}[]{eol}", " ".repeat(*indent));
-        let mut out = original.to_owned();
-        for &idx in rimz_indices.iter().rev() {
-            let range = items[idx]
-                .range
-                .clone()
-                .ok_or_else(|| patch_refusal(path))?;
-            let replacement = if leaves_empty && idx == rimz_indices[0] {
-                empty_replacement.as_str()
-            } else {
-                ""
-            };
-            out.replace_range(range, replacement);
-        }
-        let out = finish_trailing_newline(out, had_trailing_newline, eol);
-        Self::parse_editable(&out, path)?;
-        Ok((out, true))
+        let empty_replacement =
+            (rimz_indices.len() == items.len()).then(|| format!("{}[]{eol}", " ".repeat(*indent)));
+        let out = splice_rimz_items(
+            original,
+            items,
+            &rimz_indices,
+            empty_replacement.as_deref().unwrap_or(""),
+        );
+        Ok((finalize_patch(out, original, eol, path)?, true))
     }
+}
+
+fn editable_rimz_indices(items: &[PatchItem], path: &Path) -> Result<Vec<usize>> {
+    if items
+        .iter()
+        .any(|item| matches!(item.ownership, ItemOwnership::UnsafeMixed))
+    {
+        return Err(patch_refusal(path));
+    }
+    Ok(items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            matches!(item.ownership, ItemOwnership::RimzInsert { .. }).then_some(idx)
+        })
+        .collect())
+}
+
+fn splice_rimz_items(
+    original: &str,
+    items: &[PatchItem],
+    rimz_indices: &[usize],
+    first_replacement: &str,
+) -> String {
+    let mut out = original.to_owned();
+    for &idx in rimz_indices.iter().rev() {
+        let replacement = if idx == rimz_indices[0] {
+            first_replacement
+        } else {
+            ""
+        };
+        out.replace_range(items[idx].range.clone(), replacement);
+    }
+    out
+}
+
+fn finalize_patch(mut text: String, original: &str, eol: &str, path: &Path) -> Result<String> {
+    if !original.is_empty() && !original.ends_with('\n') {
+        if let Some(stripped) = text.strip_suffix(eol) {
+            text.truncate(stripped.len());
+        } else if text.ends_with('\n') {
+            text.pop();
+            if text.ends_with('\r') {
+                text.pop();
+            }
+        }
+    }
+    PatchFile::parse_editable(&text, path)?;
+    Ok(text)
 }
 
 fn parse_empty_flow_span(
@@ -1136,24 +1089,9 @@ fn detect_line_ending(text: &str) -> &'static str {
     }
 }
 
-fn finish_trailing_newline(mut text: String, had_trailing_newline: bool, eol: &str) -> String {
-    if !had_trailing_newline {
-        if let Some(stripped) = text.strip_suffix(eol) {
-            text.truncate(stripped.len());
-        } else if text.ends_with('\n') {
-            text.pop();
-            if text.ends_with('\r') {
-                text.pop();
-            }
-        }
-    }
-    text
-}
-
 fn format_insert_block(indent: usize, plugin_name: &str, eol: &str) -> Result<String> {
-    let quoted = serde_json::to_string(plugin_name).map_err(|_| AgentErr::Install {
-        agent: "deepseek",
-        reason: "could not serialize DeepSeek plugin path for cordis.patch.yml".into(),
+    let quoted = serde_json::to_string(plugin_name).map_err(|_| {
+        install_err("could not serialize DeepSeek plugin path for cordis.patch.yml")
     })?;
     let pad = " ".repeat(indent);
     Ok(format!(
