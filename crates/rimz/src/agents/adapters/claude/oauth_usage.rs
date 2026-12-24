@@ -332,7 +332,7 @@ enum ClaimCode {
 
 struct ClaudeResetCreditAction {
     usage_url: String,
-    claim_url: String,
+    claim_url: Option<String>,
     access_token: String,
     grant_id: Option<String>,
     identity: crate::agents::AccountUsageIdentity,
@@ -341,7 +341,13 @@ struct ClaudeResetCreditAction {
 pub(super) fn prepare_reset_credit(
     login_env: &BTreeMap<String, String>,
 ) -> Result<ResetCreditOffer> {
-    let usage_url = usage_url()?;
+    prepare_reset_credit_with_url(login_env, usage_url()?)
+}
+
+fn prepare_reset_credit_with_url(
+    login_env: &BTreeMap<String, String>,
+    usage_url: String,
+) -> Result<ResetCreditOffer> {
     let credentials_stamp = credentials_stamp(login_env);
     let credentials = load_credentials(login_env)?;
     // usage_url already parsed and validated the resolved URL.
@@ -350,38 +356,33 @@ pub(super) fn prepare_reset_credit(
     let usage: UsageWire =
         serde_json::from_str(&http_get(preview_url.as_str(), &credentials.access_token)?)?;
     let hold = redemption_hold(&usage, Timestamp::now());
-    let grant_id = if hold.is_none() {
-        usage
+    let (grant_id, claim_url) = if hold.is_none() {
+        let grant_id = usage
             .cedar_ember
             .as_ref()
-            .and_then(|resets| resets.next_grant_id.clone())
+            .and_then(|resets| resets.next_grant_id.clone());
+        let profile_url = endpoint_url(&usage_url, &["api", "oauth", "profile"])?;
+        let profile: ProfileWire = serde_json::from_str(
+            &oauth_http_get(
+                &profile_url,
+                &oauth_headers(&credentials.access_token),
+                "claude: fetching OAuth account profile",
+            )
+            .map_err(|error| ClaudeOauthUsageErr::ProfileHttp {
+                kind: error.kind,
+                host: error.host,
+            })?,
+        )?;
+        let org_uuid = non_empty_trimmed(&profile.organization.uuid)
+            .ok_or(ClaudeOauthUsageErr::EmptyOrganization)?;
+        let claim_url = endpoint_url(
+            &usage_url,
+            &["api", "organizations", &org_uuid, "reset_rate_limits"],
+        )?;
+        (grant_id, Some(claim_url))
     } else {
-        None
+        (None, None)
     };
-    let profile_url = endpoint_url(&usage_url, &["api", "oauth", "profile"])?;
-    let profile: ProfileWire = serde_json::from_str(
-        &oauth_http_get(
-            &profile_url,
-            &oauth_headers(&credentials.access_token),
-            "claude: fetching OAuth account profile",
-        )
-        .map_err(|error| ClaudeOauthUsageErr::ProfileHttp {
-            kind: error.kind,
-            host: error.host,
-        })?,
-    )?;
-    if profile.organization.uuid.trim().is_empty() {
-        return Err(ClaudeOauthUsageErr::EmptyOrganization);
-    }
-    let claim_url = endpoint_url(
-        &usage_url,
-        &[
-            "api",
-            "organizations",
-            &profile.organization.uuid,
-            "reset_rate_limits",
-        ],
-    )?;
     let identity = crate::agents::AccountUsageIdentity {
         account_key: Some(credentials.account_key),
         credentials_stamp,
@@ -420,9 +421,13 @@ impl ResetCreditAction for ClaudeResetCreditAction {
             .grant_id
             .as_deref()
             .ok_or_else(|| "no grant selected".to_owned())?;
+        let claim_url = self
+            .claim_url
+            .as_deref()
+            .ok_or_else(|| "no claim URL prepared".to_owned())?;
         let body = serde_json::json!({"program": "cedar_ember", "grant_id": grant_id, "request_id": request_id});
         let response = oauth_http_post_json_once(
-            &self.claim_url,
+            claim_url,
             &oauth_headers(&self.access_token),
             &body,
             "claude: claiming a limit reset",
