@@ -585,3 +585,9 @@ fn discovery_skips_subagent_dirs_and_non_uuid_files_before_cap() {
         [root_id]
     );
 }
+
+#[test]
+fn project_directory_name_replaces_non_ascii_per_character() {
+    assert_eq!(project_directory_name(Path::new("/tmp/café")), "-tmp-caf-");
+    assert_eq!(project_directory_name(Path::new("/tmp/日本語")), "-tmp----");
+}
