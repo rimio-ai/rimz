@@ -68,6 +68,8 @@ struct ShutdownData {
     cache_read_tokens: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
     cache_write_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
+    total_nano_aiu: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,7 +356,7 @@ fn shutdown_models(data: ShutdownData) -> Vec<(String, ModelCounters)> {
         .map(|model| {
             vec![(
                 model,
-                ModelCounters::from_parts(usage, data.token_details, None),
+                ModelCounters::from_parts(usage, data.token_details, data.total_nano_aiu),
             )]
         })
         .unwrap_or_default()
@@ -648,5 +650,48 @@ mod tests {
         let resumed = parse(&path, Some(&first.cursor), &PriceBook::fixture());
         assert_eq!(resumed.entries.len(), 1);
         assert_eq!(resumed.entries[0].output, 1);
+    }
+
+    #[test]
+    fn top_level_fallback_shutdown_prices_from_total_nano_aiu() {
+        let (_dir, path) = transcript(
+            r#"{"type":"session.shutdown","id":"top-1","timestamp":"2026-07-14T06:00:00Z","data":{"model":{"id":"unlisted-copilot-model"},"inputTokens":100,"cacheReadTokens":20,"outputTokens":10,"totalNanoAiu":2500000000}}
+"#,
+        );
+        let prices = PriceBook::from_litellm_json("{}");
+        let first = parse(&path, None, &prices);
+        assert_eq!(first.entries.len(), 1);
+        assert_eq!(
+            first.entries[0].model.as_deref(),
+            Some("unlisted-copilot-model")
+        );
+        assert_eq!(
+            (
+                first.entries[0].input,
+                first.entries[0].cache_read,
+                first.entries[0].output
+            ),
+            (80, 20, 10)
+        );
+        assert!((first.entries[0].cost_usd - 0.025).abs() < 1e-12);
+        assert!(first.unknown_models.is_empty());
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"session.shutdown","id":"top-2","timestamp":"2026-07-14T06:05:00Z","data":{"model":"unlisted-copilot-model","inputTokens":150,"cacheReadTokens":20,"outputTokens":25,"totalNanoAiu":4000000000}}
+"#,
+        )
+        .unwrap();
+        let resumed = parse(&path, Some(&first.cursor), &prices);
+        assert_eq!(resumed.entries.len(), 1);
+        assert_eq!(
+            (resumed.entries[0].input, resumed.entries[0].output),
+            (50, 15)
+        );
+        assert!((resumed.entries[0].cost_usd - 0.015).abs() < 1e-12);
+        assert!(resumed.unknown_models.is_empty());
     }
 }
