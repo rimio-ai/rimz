@@ -2330,7 +2330,7 @@ fn claude_redeem_holds_do_not_reserve_or_record() {
             usage["cedar_ember"][field] = value;
         }
         let (url, server) =
-            claude_redeem_fixture(&env, usage, 200, 200, "reset", 2, Default::default());
+            claude_redeem_fixture(&env, usage, 200, 200, "reset", 1, Default::default());
         let output = claude_redeem_command(&env, &url, "", "--yes");
         assert_eq!(
             output.status.code(),
@@ -2350,7 +2350,7 @@ fn claude_redeem_holds_do_not_reserve_or_record() {
         assert!(!claude_redeem_stamp(&env, "default").exists());
         assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
         assert!(quota_redeem_records(&env).is_empty());
-        assert_eq!(server.join().unwrap().len(), 2);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 }
 
@@ -2555,7 +2555,7 @@ fn auto_redeem_declines_a_held_claude_offer_and_keeps_the_producer_stamp() {
     let mut usage = claude_dying_usage();
     usage["cedar_ember"]["cooldown_until"] = "2100-01-01T00:00:00Z".into();
     let (url, server) =
-        claude_redeem_fixture(&env, usage, 200, 200, "reset", 2, Default::default());
+        claude_redeem_fixture(&env, usage, 200, 200, "reset", 1, Default::default());
     let request_id = uuid::Uuid::now_v7();
     let stamp = claude_redeem_stamp(&env, "default");
     std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
@@ -2583,6 +2583,7 @@ fn auto_redeem_declines_a_held_claude_offer_and_keeps_the_producer_stamp() {
     );
     assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
     let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(
         requests.iter().all(|request| request.starts_with("GET ")),
         "{requests:?}"
@@ -2734,7 +2735,7 @@ fn claude_redeem_cooldown_uses_local_preview_time() {
     let mut usage = claude_redeem_usage();
     usage["cedar_ember"]["cooldown_until"] = "2100-01-01T00:00:00Z".into();
     let (url, server) =
-        claude_redeem_fixture(&env, usage, 200, 200, "reset", 2, Default::default());
+        claude_redeem_fixture(&env, usage, 200, 200, "reset", 1, Default::default());
     let output = env
         .rimz()
         .args(["accounts", "redeem", "claude", "--yes"])
@@ -2754,7 +2755,7 @@ fn claude_redeem_cooldown_uses_local_preview_time() {
         "{stdout}"
     );
     assert!(!claude_redeem_stamp(&env, "default").exists());
-    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 #[test]

@@ -1243,3 +1243,60 @@ fn profile_fingerprint_and_account_key_match_pinned_hashes() {
         "c6ac29765e850e7e9d08758e8179df6143077aa1c007e4574b2982ee6c16a293"
     );
 }
+
+#[test]
+fn prepare_reset_credit_skips_profile_when_held_and_trims_org_uuid() {
+    use crate::agents::credits::http_replay::{self, CapturedHttp};
+
+    let temp = tempfile::tempdir().unwrap();
+    let creds = temp.path().join(".credentials.json");
+    std::fs::write(
+        &creds,
+        r#"{"claudeAiOauth":{"accessToken":"tok_1","expiresAt":4102444800000,"scopes":["user:profile"]}}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        temp.path().display().to_string(),
+    )]);
+
+    let origin = "http://127.0.0.1:1";
+    let usage_url = format!("{origin}/api/oauth/usage?cedar_ember=1");
+    let preview_url = format!("{usage_url}&skip_spend=1");
+    let response = |body: &str| CapturedHttp {
+        status: 200,
+        body: body.to_owned(),
+    };
+    {
+        let _replay = http_replay::enter(BTreeMap::from([(
+            preview_url.clone(),
+            response(r#"{"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}"#),
+        )]));
+        let held_offer = prepare_reset_credit_with_url(&env, usage_url.clone()).unwrap();
+        assert!(held_offer.hold.is_some());
+    }
+
+    let _replay = http_replay::enter(BTreeMap::from([
+        (
+            preview_url,
+            response(
+                r#"{"cedar_ember":{"eligible":true,"at_limit":true,"next_grant_id":"g1","grants":[{"id":"g1","resets_left":1,"usable_now":true}]}}"#,
+            ),
+        ),
+        (
+            format!("{origin}/api/oauth/profile"),
+            response(r#"{"organization":{"uuid":" org-123 "}}"#),
+        ),
+        (
+            format!("{origin}/api/organizations/org-123/reset_rate_limits"),
+            response(r#"{"result":"already_used","cleared":[]}"#),
+        ),
+    ]));
+    let offer = prepare_reset_credit_with_url(&env, usage_url).unwrap();
+    assert!(offer.hold.is_none());
+    let result = offer.consume("req-1").unwrap();
+    assert_eq!(
+        result.outcome,
+        crate::agents::account::RedemptionCode::AlreadyRedeemed
+    );
+}
