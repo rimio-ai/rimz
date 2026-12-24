@@ -596,6 +596,57 @@ mod tests {
         assert_eq!(messages[0].message_id, message.message_id);
     }
 
+    #[test]
+    fn cached_messages_clears_history_on_one_unreadable_bucket_and_keeps_live_records() {
+        let dir = tempdir().unwrap();
+        let paths =
+            crate::StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
+                .unwrap();
+        let agent = agent();
+        let mut live = MessageRecord::new(
+            paths.workspace_id.clone(),
+            &agent,
+            "live".to_owned(),
+            DeliveryGate::Done,
+        );
+        live.message_id = fixed_message_id(10);
+        write_queue(&paths.messages_dir, std::slice::from_ref(&live)).unwrap();
+
+        let mut archived = MessageRecord::new(
+            paths.workspace_id.clone(),
+            &agent,
+            "history".to_owned(),
+            DeliveryGate::Done,
+        );
+        archived.message_id = fixed_message_id(2);
+        archived.status = MessageStatus::Delivered;
+        archived.updated_at = jiff::Timestamp::from_second(604_800).unwrap();
+        append_history_many(&paths.message_history_dir, std::slice::from_ref(&archived)).unwrap();
+
+        let before = cached_messages(&paths, true);
+        assert_eq!(
+            before
+                .iter()
+                .map(|record| &record.message_id)
+                .collect::<Vec<_>>(),
+            vec![&live.message_id, &archived.message_id]
+        );
+
+        fs::write(
+            paths.message_history_dir.join("1970-01-01.jsonl"),
+            b"invalid json\n",
+        )
+        .unwrap();
+        let after = cached_messages(&paths, true);
+        assert_eq!(
+            after
+                .iter()
+                .map(|record| &record.message_id)
+                .collect::<Vec<_>>(),
+            vec![&live.message_id]
+        );
+    }
+
     fn fixed_message_id(value: u64) -> MessageId {
         MessageId::parse(&format!("msg_{value:016}")).unwrap()
     }

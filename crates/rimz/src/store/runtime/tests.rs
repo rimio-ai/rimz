@@ -1046,3 +1046,155 @@ fn project_runtime_row_matches_full_runtime_projection_and_reap() {
         "missing id returns None"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn audit_with_fenced_matches_runtime_from_refs_ended_and_expelled_sets() {
+    let dead = |subject: &str| {
+        Some(RuntimeOwner::new(
+            RuntimeOwnerKind::Agent,
+            subject,
+            u32::MAX,
+            None,
+        ))
+    };
+
+    let mut active = agent(None);
+    active.agent_id = "sess-active".into();
+
+    let mut ended_root = agent(None);
+    ended_root.agent_id = "sess-ended".into();
+    ended_root.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let mut dead_root = agent(dead("dead-root"));
+    dead_root.agent_id = "sess-dead".into();
+
+    let mut replaced_prev = agent(None);
+    replaced_prev.agent_id = "sess-replaced".into();
+    replaced_prev.launch_id = Some("launch-swap".into());
+
+    let mut swap_holder = agent(None);
+    swap_holder.agent_id = "sess-holder".into();
+    swap_holder.launch_id = Some("launch-swap".into());
+    swap_holder.epoch = 1;
+    swap_holder.launch_bound = true;
+
+    let mut failed_holder = agent(dead("failed-holder"));
+    failed_holder.agent_id = "launch_failed".into();
+    failed_holder.launch_id = Some("launch-failed".into());
+    failed_holder.epoch = 1;
+    failed_holder.launch_bound = true;
+    failed_holder.status = AgentStatus::Failed;
+
+    let mut kept_child = agent(dead("kept-child"));
+    kept_child.agent_id = "sess-kept-child".into();
+    kept_child.parent_agent_id = Some(active.agent_id.clone());
+    kept_child.launch_depth = Some(1);
+    kept_child.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let mut dropped_child = agent(dead("dropped-child"));
+    dropped_child.agent_id = "sess-dropped-child".into();
+    dropped_child.parent_agent_id = Some(dead_root.agent_id.clone());
+    dropped_child.launch_depth = Some(1);
+
+    let rows = vec![
+        active,
+        ended_root,
+        dead_root,
+        replaced_prev,
+        swap_holder,
+        failed_holder,
+        kept_child,
+        dropped_child,
+    ];
+    let audit = RuntimeProjection::audit_with_fenced(&rows, Vec::new());
+    let runtime = RuntimeProjection::runtime_from_refs(&rows, Vec::new());
+
+    let key = |id: &str| (AgentKind::new_unchecked("claude"), AgentSessionId::from(id));
+    let expected_ended: BTreeSet<_> = [key("sess-ended"), key("sess-kept-child")].into();
+    let expected_expelled: BTreeSet<_> = [
+        key("sess-dead"),
+        key("sess-replaced"),
+        key("sess-dropped-child"),
+    ]
+    .into();
+
+    assert_eq!(audit.ended, expected_ended);
+    assert_eq!(runtime.ended, expected_ended);
+    assert_eq!(audit.expelled, expected_expelled);
+    assert_eq!(runtime.expelled, expected_expelled);
+    assert_eq!(audit.agents.len(), rows.len());
+    assert!(
+        audit
+            .agents
+            .iter()
+            .find(|row| row.agent_id.as_str() == "sess-replaced")
+            .unwrap()
+            .replaced
+    );
+    assert!(
+        !runtime
+            .agents
+            .iter()
+            .any(|row| row.agent_id.as_str() == "sess-replaced")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn launched_child_kept_after_owner_died_clears_owner_ancestry() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let parent = agent(None);
+
+    let mut dead_owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, "child", u32::MAX, None);
+    dead_owner.ancestors = vec![10, 20];
+    let mut unended_child = agent(Some(dead_owner.clone()));
+    unended_child.agent_id = "sess-dead-child".into();
+    unended_child.parent_agent_id = Some(parent.agent_id.clone());
+    unended_child.launch_depth = Some(1);
+    unended_child.last_activity = now;
+
+    let mut ended_child = agent(Some(dead_owner));
+    ended_child.agent_id = "sess-ended-child".into();
+    ended_child.parent_agent_id = Some(parent.agent_id.clone());
+    ended_child.launch_depth = Some(1);
+    ended_child.ended_at = Some(now);
+    ended_child.last_activity = now;
+
+    let rows = vec![parent, unended_child.clone(), ended_child.clone()];
+    let projection = RuntimeProjection::runtime_from_refs(&rows, Vec::new());
+    let rollup = AgentRollup::from(rows);
+
+    for id in ["sess-dead-child", "sess-ended-child"] {
+        let projected = projection
+            .agents
+            .iter()
+            .find(|row| row.agent_id.as_str() == id)
+            .expect("launched child stays visible under visible parent");
+        assert!(
+            projected
+                .runtime_owner
+                .as_ref()
+                .expect("owner retained")
+                .ancestors
+                .is_empty(),
+            "runtime_from_refs must clear ancestry for {id}"
+        );
+        let single = project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from(id),
+            now,
+        )
+        .expect("project_runtime_row keeps launched child");
+        assert!(
+            single
+                .runtime_owner
+                .as_ref()
+                .expect("owner retained")
+                .ancestors
+                .is_empty(),
+            "project_runtime_row must clear ancestry for {id}"
+        );
+    }
+}

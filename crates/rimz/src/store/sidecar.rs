@@ -632,4 +632,51 @@ mod tests {
             "same-stamp malformed bytes stay negative-cached"
         );
     }
+
+    #[test]
+    fn declining_update_leaves_missing_absent_and_existing_bytes_untouched() {
+        let dir = tempdir().unwrap();
+        let runtime = RuntimePaths::under(
+            crate::ids::WorkspaceId::from_project_root(dir.path()),
+            dir.path(),
+        )
+        .unwrap();
+        let record_path = path(dir.path(), "test", "codex", "sess-decline");
+
+        assert!(
+            !update(
+                &runtime,
+                dir.path(),
+                "codex",
+                "sess-decline",
+                || record("sess-decline", 1),
+                |rec, existed| {
+                    assert!(!existed);
+                    rec.note = "should-not-write".to_owned();
+                    false
+                },
+            )
+            .unwrap()
+        );
+        assert!(!record_path.exists());
+
+        let original_bytes = serde_json::to_vec(&record("sess-decline", 10)).unwrap();
+        std::fs::write(&record_path, &original_bytes).unwrap();
+        assert!(
+            !update(
+                &runtime,
+                dir.path(),
+                "codex",
+                "sess-decline",
+                || record("sess-decline", 2),
+                |rec, existed| {
+                    assert!(existed);
+                    rec.note = "mutated-but-declined".to_owned();
+                    false
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(std::fs::read(&record_path).unwrap(), original_bytes);
+    }
 }

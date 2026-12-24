@@ -110,3 +110,81 @@ fn version_one_manifest_without_a_kind_reads_as_a_team() {
         "{result:?}"
     );
 }
+
+#[test]
+fn allocate_writes_exact_run_json_bytes_with_and_without_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    let at: Timestamp = "2026-11-07T00:23:36Z".parse().unwrap();
+    let checkout = Path::new("/repo/lane");
+
+    let plain = allocate(
+        &paths,
+        Kind::Team {
+            team: "forge".into(),
+            worktree: None,
+        },
+        checkout,
+        at,
+    )
+    .unwrap();
+    let plain_bytes =
+        fs::read_to_string(paths.team_notes_dir.join(&plain).join("run.json")).unwrap();
+    assert_eq!(
+        plain_bytes,
+        "{\n  \"version\": 2,\n  \"created_at\": \"2026-11-07T00:23:36Z\",\n  \"checkout\": \"/repo/lane\",\n  \"kind\": \"team\",\n  \"team\": \"forge\"\n}\n"
+    );
+
+    let with_worktree = allocate(
+        &paths,
+        Kind::Team {
+            team: "forge".into(),
+            worktree: Some(Worktree {
+                name: "feat".into(),
+                branch: "feat/x".into(),
+                base_branch: Some("main".into()),
+                from_pr: Some(42),
+                repo_root: PathBuf::from("/repo"),
+            }),
+        },
+        checkout,
+        at,
+    )
+    .unwrap();
+    let worktree_bytes =
+        fs::read_to_string(paths.team_notes_dir.join(&with_worktree).join("run.json")).unwrap();
+    assert_eq!(
+        worktree_bytes,
+        "{\n  \"version\": 2,\n  \"created_at\": \"2026-11-07T00:23:36Z\",\n  \"checkout\": \"/repo/lane\",\n  \"kind\": \"team\",\n  \"team\": \"forge\",\n  \"name\": \"feat\",\n  \"branch\": \"feat/x\",\n  \"base_branch\": \"main\",\n  \"from_pr\": 42,\n  \"repo_root\": \"/repo\"\n}\n"
+    );
+}
+
+#[test]
+fn manifest_of_another_kind_fails_both_reads() {
+    for raw in [
+        br#"{"version":2,"created_at":"2026-11-07T00:23:36Z","checkout":"/repo","kind":"workflow","team":"forge"}"#.as_slice(),
+        br#"{"version":1,"created_at":"2026-11-07T00:23:36Z","checkout":"/repo","kind":"loop","team":"forge"}"#.as_slice(),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("run.json"), raw).unwrap();
+        let manifest_err = Manifest::read(temp.path()).unwrap_err();
+        assert_eq!(manifest_err.kind(), io::ErrorKind::InvalidData);
+        let kind_err = Kind::read(temp.path()).unwrap_err();
+        assert_eq!(kind_err.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[test]
+fn team_only_manifest_still_names_its_team() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("run.json"), br#"{"team":"forge"}"#).unwrap();
+    let result = Kind::read(temp.path());
+    assert!(
+        matches!(&result, Ok(Kind::Team { team, worktree: None }) if team == "forge"),
+        "{result:?}"
+    );
+}

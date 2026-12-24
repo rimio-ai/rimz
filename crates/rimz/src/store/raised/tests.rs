@@ -473,3 +473,54 @@ fn awaiting_ask_matches_armed_and_open_unanswered_asks_and_attach_slice_overlays
         "human turn strictly after basis_at closes awaiting ask"
     );
 }
+
+#[test]
+fn ask_closed_audit_params_match_exact_shape_with_and_without_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(paths.workspace_id.clone(), dir.path()).unwrap();
+    let store = crate::Store::open(paths, runtime).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("a");
+
+    let cases = [
+        ("answered", None),
+        ("answered", Some("@lead")),
+        ("retired", None),
+        ("retired", Some("@lead")),
+        (CloseCause::UserTurn.as_str(), None),
+        (CloseCause::TurnFailed.as_str(), None),
+        (CloseCause::TurnUnseen.as_str(), None),
+    ];
+
+    let mut expected = Vec::new();
+    for (cause, actor) in cases {
+        let ask_id = AskId::new();
+        let mut params = serde_json::json!({"ask_id": ask_id, "cause": cause});
+        if let Some(actor) = actor {
+            params["actor"] = serde_json::json!(actor);
+        }
+        audit(&store, "test", "ask.closed", &kind, &agent_id, params).unwrap();
+        let wire = match actor {
+            Some(actor) => format!(
+                r#"{{"actor":"{actor}","agent_id":"a","ask_id":"{ask_id}","cause":"{cause}","kind":"claude"}}"#
+            ),
+            None => format!(
+                r#"{{"agent_id":"a","ask_id":"{ask_id}","cause":"{cause}","kind":"claude"}}"#
+            ),
+        };
+        expected.push(wire);
+    }
+
+    let actual: Vec<_> = store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| {
+            assert_eq!(event.method, "ask.closed");
+            event.params.get().to_owned()
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}

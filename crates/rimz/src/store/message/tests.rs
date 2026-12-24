@@ -4147,3 +4147,159 @@ fn human_answer_for_prompt_sections_matches_only_unattributed_human_section() {
         );
     }
 }
+
+#[test]
+fn two_identical_headerless_sections_bind_two_distinct_in_flight_records() {
+    let system = |id: u64, text: &str| {
+        let mut record = delivery_message(id, &agent("sess", None), DeliveryGate::Done, None)
+            .with_sender(MessageSender::System);
+        record.text = text.to_owned();
+        record.status = MessageStatus::Sent;
+        record
+    };
+    let first = system(1, "/compact");
+    let second = system(2, "/compact");
+    assert_ne!(first.message_id, second.message_id);
+    let mut aligned = delivery_message(3, &agent("sess", None), DeliveryGate::Done, None)
+        .with_sender(agent_sender("wire", None));
+    aligned.text = "queued".to_owned();
+    let sections = classify_submitted_prompt(
+        "/compact\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueued/compact",
+        &[&aligned],
+        &[&first, &second],
+    );
+    assert_eq!(
+        sections
+            .iter()
+            .map(|section| (section.text.as_str(), section.record.map(|r| &r.message_id)))
+            .collect::<Vec<_>>(),
+        vec![
+            ("/compact", Some(&first.message_id)),
+            ("queued", Some(&aligned.message_id)),
+            ("/compact", Some(&second.message_id)),
+        ]
+    );
+}
+
+#[test]
+fn agent_subagent_and_notice_headers_align_as_first_and_following_records() {
+    let recipient = agent("sess", None);
+    let mut human = delivery_message(1, &recipient, DeliveryGate::Done, None);
+    human.text = "lead".to_owned();
+
+    let mut agent_rec = delivery_message(2, &recipient, DeliveryGate::Done, None)
+        .with_sender(agent_sender("coder", None));
+    agent_rec.text = "from agent".to_owned();
+
+    let mut subagent_rec = delivery_message(3, &recipient, DeliveryGate::Done, None).with_sender(
+        MessageSender::Subagent {
+            kind: AgentKind::new_unchecked("claude"),
+            name: "worker".to_owned(),
+        },
+    );
+    subagent_rec.text = "from child".to_owned();
+
+    let mut notice_rec = delivery_message(4, &recipient, DeliveryGate::Done, None).with_sender(
+        MessageSender::Harness {
+            notice: HarnessNotice::Wait,
+        },
+    );
+    notice_rec.text = "from rimz".to_owned();
+
+    let cases = [
+        (
+            &agent_rec,
+            "Type: AGENT_MESSAGE\nFrom: @coder\nContent:\nfrom agent",
+            "Type: SUBAGENT_REPORT\nFrom: @coder\nContent:\nfrom agent",
+        ),
+        (
+            &subagent_rec,
+            "Type: SUBAGENT_REPORT\nFrom: @worker\nContent:\nfrom child",
+            "Type: AGENT_MESSAGE\nFrom: @worker\nContent:\nfrom child",
+        ),
+        (
+            &notice_rec,
+            "Type: WAIT\nFrom: @rimz\nContent:\nfrom rimz",
+            "Type: SIGNAL\nFrom: @rimz\nContent:\nfrom rimz",
+        ),
+    ];
+
+    for (record, block, wrong) in cases {
+        let embedded = format!("pre{block}post");
+        assert_eq!(
+            align_submitted_prompt(&embedded, &[record]),
+            Some((Some("pre"), vec![block], Some("post"))),
+            "{:?}",
+            record.sender
+        );
+        assert_eq!(align_submitted_prompt(wrong, &[record]), None);
+
+        let following = format!("lead\n\n{block}");
+        assert_eq!(
+            align_submitted_prompt(&following, &[&human, record]),
+            Some((None, vec!["lead", block], None)),
+            "{:?}",
+            record.sender
+        );
+        let wrong_following = format!("lead\n\n{wrong}");
+        assert_eq!(
+            align_submitted_prompt(&wrong_following, &[&human, record]),
+            None
+        );
+    }
+}
+
+#[test]
+fn undeliverable_queued_blocker_does_not_hold_the_lane() {
+    let now = Timestamp::from_second(1_700_000_100).unwrap();
+    let receiver = agent("receiver", Some("coder"));
+    let head = delivery_message(2, &receiver, DeliveryGate::Done, None);
+
+    let mut future = delivery_message(1, &receiver, DeliveryGate::Done, None);
+    future.not_before = Some(now + Duration::from_secs(60));
+
+    let mut unmet_after = delivery_message(1, &receiver, DeliveryGate::Done, None);
+    unmet_after.after.push(AfterCondition {
+        kind: AgentKind::new_unchecked("codex"),
+        agent_id: "upstream".into(),
+        agent_name: None,
+        launch_id: None,
+        address: "@upstream".to_owned(),
+        met_at: None,
+    });
+
+    for unready in [future, unmet_after] {
+        assert_eq!(
+            older_ready_blocker([&unready, &head], &head, now, |message| {
+                message.is_deliverable(now)
+            }),
+            None
+        );
+        assert_eq!(
+            delivery_batch_indices(
+                &[unready, head.clone()],
+                &head.message_id,
+                AgentStatus::Idle,
+                now,
+            ),
+            Some(vec![1])
+        );
+    }
+
+    let ready = delivery_message(1, &receiver, DeliveryGate::Done, None);
+    assert_eq!(
+        older_ready_blocker([&ready, &head], &head, now, |message| {
+            message.is_deliverable(now)
+        }),
+        Some(&ready)
+    );
+    assert_eq!(
+        delivery_batch_indices(
+            &[ready, head.clone()],
+            &head.message_id,
+            AgentStatus::Idle,
+            now
+        ),
+        None
+    );
+}
