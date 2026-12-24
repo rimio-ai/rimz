@@ -40,6 +40,12 @@ pub(in crate::agents) fn response_timing(output: u64, ms: u64) -> Option<Respons
         .then_some(ResponseTiming { ms, output })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct FailedRead {
+    pub(super) stat: TranscriptStat,
+    pub(super) failed_at_secs: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SpendingDiskCache {
     #[serde(default)]
@@ -54,6 +60,8 @@ pub struct SpendingDiskCache {
     pub dirty: bool,
     #[serde(skip)]
     pub generation: u64,
+    #[serde(skip)]
+    pub(super) failed_reads: HashMap<String, FailedRead>,
 }
 
 impl SpendingDiskCache {

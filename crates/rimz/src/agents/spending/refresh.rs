@@ -16,12 +16,13 @@ use super::aggregate::{
     within_widest_window_age,
 };
 use super::cache::{
-    CachedEntry, FileCacheEntry, SpendCursor, SpendParse, SpendUpdate, SpendingDiskCache,
-    compact_spending_cache,
+    CachedEntry, FailedRead, FileCacheEntry, SpendCursor, SpendParse, SpendUpdate,
+    SpendingDiskCache, compact_spending_cache,
 };
-use super::{FastHashMap, SpendProgress, WalkStats};
+use super::{FastHashMap, FastHashSet, SpendProgress, WalkStats};
 
 const MAX_SPENDING_PARSE_WORKERS: usize = 8;
+pub(super) const FAILED_READ_RETRY_SECS: u64 = 15 * 60;
 
 type BeforeCompact<'a> =
     dyn FnMut(&mut SpendingDiskCache, &[&SpendingFile], &[&SpendingFile], &[(LoginKey, u64)]) + 'a;
@@ -87,27 +88,40 @@ pub(crate) fn refresh_spending_cache(
             };
             match refresh_decision(entry, stat, heals, now_secs) {
                 RefreshDecision::Parse { resume } => {
-                    let parse_origin = override_origin()
-                        .or_else(|| entry.and_then(|entry| entry.origin_path.clone()));
-                    stats.parse_jobs = stats.parse_jobs.saturating_add(1);
-                    stats.parse_bytes = stats.parse_bytes.saturating_add(
-                        resume
-                            .as_ref()
-                            .map_or(stat.len, |cursor| stat.len.saturating_sub(cursor.offset)),
-                    );
-                    parsed_files.push(spending_file);
-                    jobs.push(SpendingParseJob {
-                        adapter,
-                        file,
-                        key: key.into_owned(),
-                        stat,
-                        resume,
-                        parse_origin,
-                        now_secs,
-                    });
-                    continue;
+                    if cache
+                        .failed_reads
+                        .get(key.as_ref())
+                        .is_some_and(|failed| suppresses_failed_read(*failed, stat, now_secs))
+                    {
+                        if entry.is_none() {
+                            unread_files.push(spending_file);
+                        }
+                    } else {
+                        let parse_origin = override_origin()
+                            .or_else(|| entry.and_then(|entry| entry.origin_path.clone()));
+                        stats.parse_jobs = stats.parse_jobs.saturating_add(1);
+                        stats.parse_bytes = stats.parse_bytes.saturating_add(
+                            resume
+                                .as_ref()
+                                .map_or(stat.len, |cursor| stat.len.saturating_sub(cursor.offset)),
+                        );
+                        parsed_files.push(spending_file);
+                        jobs.push(SpendingParseJob {
+                            adapter,
+                            file,
+                            key: key.into_owned(),
+                            stat,
+                            resume,
+                            parse_origin,
+                            now_secs,
+                        });
+                        continue;
+                    }
                 }
                 RefreshDecision::Unchanged => {
+                    if !cache.failed_reads.is_empty() {
+                        cache.failed_reads.remove(key.as_ref());
+                    }
                     if let Some(origin) = override_origin()
                         && let Some(entry) = cache.files.get_mut(key.as_ref())
                         && stamp_file_origin(entry, &origin)
@@ -115,10 +129,19 @@ pub(crate) fn refresh_spending_cache(
                         cache.mark_changed();
                     }
                 }
-                RefreshDecision::SkipOutOfWindow => {}
+                RefreshDecision::SkipOutOfWindow => {
+                    if !cache.failed_reads.is_empty() {
+                        cache.failed_reads.remove(key.as_ref());
+                    }
+                }
             }
-        } else if entry.is_none() {
-            unread_files.push(spending_file);
+        } else {
+            if entry.is_none() {
+                unread_files.push(spending_file);
+            }
+            if !cache.failed_reads.is_empty() {
+                cache.failed_reads.remove(key.as_ref());
+            }
         }
         finished_files += 1;
         (callbacks.tick)(
@@ -137,18 +160,53 @@ pub(crate) fn refresh_spending_cache(
             .collect::<Vec<_>>()
     });
     (callbacks.on_jobs_scheduled)(stats);
-    let _ = refresh_spending_cache_jobs(
+    let failed_jobs: BTreeSet<usize> = refresh_spending_cache_jobs(
         &jobs,
         cache,
         prices,
         &mut finished_files,
         total_files,
         callbacks.tick,
-    );
+    )
+    .into_iter()
+    .collect();
+    let mut succeeded_files =
+        Vec::with_capacity(parsed_files.len().saturating_sub(failed_jobs.len()));
+    for (index, (file, job)) in parsed_files.iter().copied().zip(&jobs).enumerate() {
+        if failed_jobs.contains(&index) {
+            cache.failed_reads.insert(
+                job.key.clone(),
+                FailedRead {
+                    stat: job.stat,
+                    failed_at_secs: now_secs,
+                },
+            );
+            if !cache.files.contains_key(&job.key) {
+                unread_files.push(file);
+            }
+        } else {
+            if !cache.failed_reads.is_empty() {
+                cache.failed_reads.remove(&job.key);
+            }
+            succeeded_files.push(file);
+        }
+    }
+    if !cache.failed_reads.is_empty() {
+        let present: FastHashSet<_> = files
+            .iter()
+            .map(|file| file.path.to_string_lossy())
+            .collect();
+        cache
+            .failed_reads
+            .retain(|key, _| present.contains(key.as_str()));
+    }
 
     let mut growth = BTreeSet::new();
     if let Some(before) = before {
-        for (file, before) in parsed_files.iter().zip(before) {
+        for ((index, file), before) in parsed_files.iter().enumerate().zip(before) {
+            if failed_jobs.contains(&index) {
+                continue;
+            }
             for (day, (tokens, usd)) in file_day_usage(cache, file) {
                 let (prior_tokens, prior_usd) = before.get(&day).copied().unwrap_or_default();
                 if tokens > prior_tokens || (tokens == 0 && usd > prior_usd) {
@@ -158,7 +216,7 @@ pub(crate) fn refresh_spending_cache(
         }
     }
     let growth = growth.into_iter().collect::<Vec<_>>();
-    (callbacks.before_compact)(cache, &parsed_files, &unread_files, &growth);
+    (callbacks.before_compact)(cache, &succeeded_files, &unread_files, &growth);
     if compact_spending_cache(cache, files, now_secs) {
         cache.mark_changed();
     }
@@ -264,7 +322,7 @@ pub(super) fn reparse_spending_files(
         finished_files: 0,
         total_files,
     });
-    let unread = refresh_spending_cache_jobs(
+    let _ = refresh_spending_cache_jobs(
         &jobs,
         &mut cache,
         prices,
@@ -272,9 +330,6 @@ pub(super) fn reparse_spending_files(
         total_files,
         &mut |_, tick| progress(tick),
     );
-    for key in unread {
-        cache.files.remove(&key);
-    }
     cache
 }
 
@@ -285,7 +340,7 @@ fn refresh_spending_cache_jobs(
     finished_files: &mut usize,
     total_files: usize,
     tick: &mut dyn FnMut(&SpendingDiskCache, SpendProgress),
-) -> Vec<String> {
+) -> Vec<usize> {
     let mut unread = Vec::new();
     if jobs.is_empty() {
         return unread;
@@ -334,10 +389,11 @@ fn refresh_spending_cache_jobs(
         for (job_index, parsed) in rx {
             let job = &jobs[job_index];
             if parsed.read_error.is_some() {
-                unread.push(job.key.clone());
+                unread.push(job_index);
+            } else {
+                fold_spending_parse_job(cache, job, parsed);
+                cache.mark_changed();
             }
-            fold_spending_parse_job(cache, job, parsed);
-            cache.mark_changed();
             *finished_files += 1;
             tick(
                 cache,
@@ -357,6 +413,12 @@ fn spending_parse_workers(job_count: usize) -> usize {
         .unwrap_or(4)
         .min(job_count)
         .min(MAX_SPENDING_PARSE_WORKERS)
+}
+
+fn suppresses_failed_read(failed: FailedRead, stat: TranscriptStat, now_secs: u64) -> bool {
+    failed.stat == stat
+        && now_secs >= failed.failed_at_secs
+        && now_secs - failed.failed_at_secs < FAILED_READ_RETRY_SECS
 }
 
 fn fold_spending_parse_job(
