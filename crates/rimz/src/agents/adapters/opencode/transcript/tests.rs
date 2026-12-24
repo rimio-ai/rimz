@@ -512,3 +512,260 @@ fn assistant_page_advances_past_trailing_rows_without_visible_text() {
     assert_eq!(second.next, position(&path, Some(&session_id)).unwrap());
     assert_eq!(second.next.get(), 3);
 }
+
+#[test]
+fn last_assistant_message_scans_past_trailing_rows_without_visible_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.db");
+    let db = crate::testkit::opencode::OpenCodeDb::new(&path, false, false);
+
+    let inline_session = AgentSessionId::from("ses-inline");
+    db.message(
+        "msg-inline-visible",
+        inline_session.as_str(),
+        "assistant",
+        1_000,
+        r#"{"time":{"created":1000,"completed":1100},"finish":"stop","content":[{"type":"text","text":"inline reply"}]}"#,
+    );
+    db.message(
+        "msg-inline-tool",
+        inline_session.as_str(),
+        "assistant",
+        2_000,
+        r#"{"time":{"created":2000,"completed":2100},"finish":"tool-calls","content":[]}"#,
+    );
+    db.message(
+        "msg-inline-reasoning",
+        inline_session.as_str(),
+        "assistant",
+        3_000,
+        r#"{"time":{"created":3000,"completed":3100},"finish":"stop","content":[{"type":"reasoning","text":"hidden"}]}"#,
+    );
+    assert_eq!(
+        last_assistant_message(&path, &inline_session).as_deref(),
+        Some("inline reply")
+    );
+    assert_eq!(
+        OpencodeAdapter
+            .decode_hook(
+                "session_idle",
+                &serde_json::json!({"session_id": inline_session.as_str(), "transcript_path": path}),
+                &std::collections::BTreeMap::new(),
+            )
+            .expect("test hook decodes")
+            .final_message(),
+        Some("inline reply")
+    );
+
+    let parts_session = AgentSessionId::from("ses-parts");
+    db.message(
+        "msg-parts-visible",
+        parts_session.as_str(),
+        "assistant",
+        1_000,
+        r#"{"time":{"created":1000,"completed":1100},"finish":"stop","content":[]}"#,
+    );
+    db.part(
+        "msg-parts-visible",
+        parts_session.as_str(),
+        1,
+        "text",
+        1_050,
+        r#"{"type":"text","text":"Second line"}"#,
+    );
+    db.part(
+        "msg-parts-visible",
+        parts_session.as_str(),
+        0,
+        "text",
+        1_020,
+        r#"{"type":"text","text":"First line"}"#,
+    );
+    db.message(
+        "msg-parts-tool",
+        parts_session.as_str(),
+        "assistant",
+        2_000,
+        r#"{"time":{"created":2000,"completed":2100},"finish":"tool-calls","content":[]}"#,
+    );
+    db.part(
+        "msg-parts-tool",
+        parts_session.as_str(),
+        0,
+        "tool",
+        2_050,
+        r#"{"type":"tool","id":"call_1","name":"read","state":{"status":"completed"}}"#,
+    );
+    db.message(
+        "msg-parts-reasoning",
+        parts_session.as_str(),
+        "assistant",
+        2_500,
+        r#"{"time":{"created":2500,"completed":2600},"finish":"stop","content":[]}"#,
+    );
+    db.part(
+        "msg-parts-reasoning",
+        parts_session.as_str(),
+        0,
+        "reasoning",
+        2_550,
+        r#"{"type":"reasoning","text":"hidden"}"#,
+    );
+    db.message(
+        "msg-parts-incomplete",
+        parts_session.as_str(),
+        "assistant",
+        3_000,
+        r#"{"time":{"created":3000},"content":[{"type":"text","text":"streaming"}]}"#,
+    );
+    assert_eq!(
+        last_assistant_message(&path, &parts_session).as_deref(),
+        Some("First line\nSecond line")
+    );
+
+    let empty_session = AgentSessionId::from("ses-empty");
+    db.message(
+        "msg-empty-tool",
+        empty_session.as_str(),
+        "assistant",
+        1_000,
+        r#"{"time":{"created":1000,"completed":1100},"finish":"tool-calls","content":[]}"#,
+    );
+    db.message(
+        "msg-empty-reasoning",
+        empty_session.as_str(),
+        "assistant",
+        2_000,
+        r#"{"time":{"created":2000,"completed":2100},"finish":"stop","content":[{"type":"reasoning","text":"hidden"}]}"#,
+    );
+    assert_eq!(last_assistant_message(&path, &empty_session), None);
+
+    let legacy_path = dir.path().join("legacy.db");
+    let legacy = rusqlite::Connection::open(&legacy_path).unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, type TEXT, time_created INTEGER);",
+        )
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO session_message (id, session_id, data, type, time_created) VALUES (?1, ?2, ?3, 'assistant', ?4)",
+            rusqlite::params![
+                "legacy-visible",
+                "ses-legacy-only",
+                r#"{"time":{"created":1000,"completed":1100},"finish":"stop","content":[{"type":"text","text":"legacy visible"}]}"#,
+                1_000_i64,
+            ],
+        )
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO session_message (id, session_id, data, type, time_created) VALUES (?1, ?2, ?3, 'assistant', ?4)",
+            rusqlite::params![
+                "legacy-tool",
+                "ses-legacy-only",
+                r#"{"time":{"created":2000,"completed":2100},"finish":"tool-calls","content":[]}"#,
+                2_000_i64,
+            ],
+        )
+        .unwrap();
+    drop(legacy);
+    assert_eq!(
+        last_assistant_message(&legacy_path, &AgentSessionId::from("ses-legacy-only")).as_deref(),
+        Some("legacy visible")
+    );
+
+    let errored_turn_session = AgentSessionId::from("ses-errored-turn");
+    db.message(
+        "msg-err-u1",
+        errored_turn_session.as_str(),
+        "user",
+        1_000,
+        r#"{"text":"first prompt","time":{"created":1000}}"#,
+    );
+    db.message(
+        "msg-err-a1",
+        errored_turn_session.as_str(),
+        "assistant",
+        1_100,
+        r#"{"time":{"created":1100,"completed":1200},"finish":"stop","content":[{"type":"text","text":"done"}]}"#,
+    );
+    db.message(
+        "msg-err-u2",
+        errored_turn_session.as_str(),
+        "user",
+        2_000,
+        r#"{"text":"second prompt","time":{"created":2000}}"#,
+    );
+    db.message(
+        "msg-err-a2",
+        errored_turn_session.as_str(),
+        "assistant",
+        2_100,
+        r#"{"time":{"created":2100,"completed":2200},"finish":"error","error":{"name":"ProviderError"},"content":[]}"#,
+    );
+    assert_eq!(last_assistant_message(&path, &errored_turn_session), None);
+    assert_eq!(
+        OpencodeAdapter
+            .decode_hook(
+                "session_error",
+                &serde_json::json!({
+                    "session_id": errored_turn_session.as_str(),
+                    "transcript_path": path,
+                    "error": "provider error"
+                }),
+                &std::collections::BTreeMap::new(),
+            )
+            .expect("test hook decodes")
+            .final_message(),
+        None
+    );
+
+    let same_turn_session = AgentSessionId::from("ses-same-turn-with-user");
+    db.message(
+        "msg-same-u1",
+        same_turn_session.as_str(),
+        "user",
+        1_000,
+        r#"{"text":"turn 1","time":{"created":1000}}"#,
+    );
+    db.message(
+        "msg-same-a1",
+        same_turn_session.as_str(),
+        "assistant",
+        1_100,
+        r#"{"time":{"created":1100,"completed":1200},"finish":"stop","content":[{"type":"text","text":"earlier turn"}]}"#,
+    );
+    db.message(
+        "msg-same-u2",
+        same_turn_session.as_str(),
+        "user",
+        2_000,
+        r#"{"text":"turn 2","time":{"created":2000}}"#,
+    );
+    db.message(
+        "msg-same-a2",
+        same_turn_session.as_str(),
+        "assistant",
+        2_100,
+        r#"{"time":{"created":2100,"completed":2200},"finish":"stop","content":[{"type":"text","text":"current turn reply"}]}"#,
+    );
+    db.message(
+        "msg-same-a3",
+        same_turn_session.as_str(),
+        "assistant",
+        2_300,
+        r#"{"time":{"created":2300,"completed":2400},"finish":"tool-calls","content":[]}"#,
+    );
+    db.message(
+        "msg-same-idle",
+        same_turn_session.as_str(),
+        "idle",
+        2_500,
+        r#"{"time":{"created":2500}}"#,
+    );
+    assert_eq!(
+        last_assistant_message(&path, &same_turn_session).as_deref(),
+        Some("current turn reply")
+    );
+}
