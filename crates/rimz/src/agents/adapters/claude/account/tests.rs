@@ -505,3 +505,22 @@ fn padded_subscription_auth_method_still_builds_profile_fingerprint() {
         clean_account.profile_fingerprint
     );
 }
+
+#[test]
+fn console_login_succeeds_without_claude_home_or_settings_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("anthropic");
+    std::fs::create_dir_all(store.join("configs")).unwrap();
+    std::fs::create_dir_all(store.join("credentials")).unwrap();
+    std::fs::write(
+        store.join("configs/default.json"),
+        r#"{"authentication":{"type":"user_oauth"}}"#,
+    )
+    .unwrap();
+    std::fs::write(store.join("credentials/default.json"), "synthetic").unwrap();
+    let env = BTreeMap::from([(
+        "ANTHROPIC_CONFIG_DIR".to_owned(),
+        store.to_str().unwrap().to_owned(),
+    )]);
+    assert_eq!(metered("oauth_token", &env), Some(false));
+}
