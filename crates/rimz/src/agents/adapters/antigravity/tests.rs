@@ -4391,7 +4391,8 @@ mod spend_rows {
     #[test]
     fn token_rows_become_one_entry_each_keyed_by_conversation_and_step() {
         let dir = tempfile::tempdir().unwrap();
-        let parsed = parse(&write_transcript(dir.path(), SESSION_ID), NEON);
+        let path = write_transcript(dir.path(), SESSION_ID);
+        let parsed = parse(&path, NEON);
         let summary: Vec<_> = parsed
             .entries
             .iter()
@@ -4409,10 +4410,14 @@ mod spend_rows {
                 )
             })
             .collect();
+        let step2_offset = std::fs::read_to_string(&path)
+            .unwrap()
+            .find("{\"step_index\":2")
+            .unwrap();
         assert_eq!(
             summary,
             [(
-                Some(format!("{SESSION_ID}:2")),
+                Some(format!("{SESSION_ID}:2:{step2_offset}")),
                 Some(SESSION_ID.to_owned()),
                 Some("gemini-4-neon".to_owned()),
                 (1200, 300, 34, 0),
@@ -4436,8 +4441,41 @@ mod spend_rows {
             .collect();
         assert_eq!(
             ids,
-            [Some(format!("{SESSION_ID}:1")), Some(format!("{OTHER}:1"))]
+            [
+                Some(format!("{SESSION_ID}:1:0")),
+                Some(format!("{OTHER}:1:0"))
+            ]
         );
+    }
+
+    #[test]
+    fn rewound_reused_step_indices_count_identically_in_history_and_live_fold() {
+        use crate::agents::RefreshTrigger;
+        use crate::agents::spending::session_entries;
+
+        let rows = [
+            token_row(1, "gemini-4-neon-high", 1000, 0, 100),
+            token_row(3, "gemini-4-neon-high", 2000, 500, 200),
+            token_row(3, "gemini-4-neon-high", 3000, 400, 150),
+            token_row(1, "gemini-4-neon-high", 4000, 300, 120),
+        ];
+        let mut live = LiveCost::new();
+        let path = live.write(&rows);
+        let parsed = parse(&path, NEON);
+        let history = session_entries(&parsed.entries, SESSION_ID);
+        let history_usd: f64 = history.iter().map(|entry| entry.cost_usd).sum();
+        let expected_usd = neon_cost(1000, 0, 100)
+            + neon_cost(2000, 500, 200)
+            + neon_cost(3000, 400, 150)
+            + neon_cost(4000, 300, 120);
+
+        let patch = live.refresh(RefreshTrigger::Tick).expect("live refresh");
+        let live_usd = cost_of(&patch).expect("live cost");
+
+        assert_eq!(history.len(), 4);
+        assert!((history_usd - expected_usd).abs() < 1e-12);
+        assert!((live_usd - expected_usd).abs() < 1e-12);
+        assert!((history_usd - live_usd).abs() < 1e-12);
     }
 
     #[test]
@@ -5493,11 +5531,10 @@ mod spend_rows {
                 );
                 if split == 7 {
                     assert!(
-                        resumed
-                            .entries
-                            .iter()
-                            .all(|entry| entry.message_id.as_deref()
-                                != Some(&format!("{SESSION_ID}:6"))),
+                        resumed.entries.iter().all(|entry| !entry
+                            .message_id
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with(&format!("{SESSION_ID}:6:")))),
                         "untimed row must not re-emit at split {split} (newline={trailing_newline})"
                     );
                 }
@@ -5582,6 +5619,55 @@ mod spend_rows {
         assert!(
             (cost_of(&with_row5).unwrap() - three_usd).abs() < 1e-12,
             "batched follower + next model row counts each once"
+        );
+    }
+
+    #[test]
+    fn resuming_legacy_message_key_fold_with_pending_follower_counts_response_once() {
+        use crate::agents::RefreshTrigger;
+
+        const AT_15: &str = "2026-07-13T23:23:15Z";
+        const AT_20: &str = "2026-07-13T23:23:20Z";
+
+        let mut live = LiveCost::new();
+        let row1 = timed_model_row(1, AT_10, 200);
+        live.write(std::slice::from_ref(&row1));
+        let first = live.refresh(RefreshTrigger::Tick).expect("priced at once");
+        let first_usd = neon_cost(100, 0, 200);
+        assert!((cost_of(&first).unwrap() - first_usd).abs() < 1e-12);
+
+        let crate::agents::FieldPatch::Set(fold1) = &first.spend_fold else {
+            panic!("first fold stored: {:?}", first.spend_fold);
+        };
+        let mut legacy_json = serde_json::to_value(fold1).unwrap();
+        let legacy_key = format!("{SESSION_ID}:1");
+        legacy_json["last_requests"][0]["key"][0] = json!(legacy_key);
+        legacy_json["last_requests"][0]["group"]["Message"] = json!(legacy_key);
+        let legacy_fold: crate::agents::LocalSpendFold =
+            serde_json::from_value(legacy_json).unwrap();
+        live.prior.as_mut().unwrap().spend_fold = crate::agents::FieldPatch::Set(legacy_fold);
+
+        let follower1 = generic_row(2, "DONE", AT_15);
+        live.write(&[row1.clone(), follower1.clone()]);
+        let after_follower = live.refresh(RefreshTrigger::Watch).expect("grown");
+        assert!(
+            (cost_of(&after_follower).unwrap() - first_usd).abs() < 1e-12,
+            "upgraded fold with legacy key must count response once, got {:?}",
+            cost_of(&after_follower)
+        );
+        let crate::agents::FieldPatch::Set(fold2) = &after_follower.spend_fold else {
+            panic!("second fold stored: {:?}", after_follower.spend_fold);
+        };
+        assert_eq!((fold2.input, fold2.output), (100, 200));
+
+        let row3 = timed_model_row(3, AT_20, 150);
+        live.write(&[row1, follower1, row3]);
+        let with_row3 = live.refresh(RefreshTrigger::Watch).expect("row3 priced");
+        let two_usd = first_usd + neon_cost(100, 0, 150);
+        assert!(
+            (cost_of(&with_row3).unwrap() - two_usd).abs() < 1e-12,
+            "subsequent turn after replay counts cleanly, got {:?}",
+            cost_of(&with_row3)
         );
     }
 

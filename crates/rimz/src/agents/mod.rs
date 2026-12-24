@@ -888,6 +888,15 @@ impl LocalSpendFold {
         self.cursor.offset > 0 && !self.dedup_window_ready
     }
 
+    fn last_message_ids(&self) -> impl Iterator<Item = &str> {
+        self.last_requests.iter().filter_map(|request| {
+            request
+                .key
+                .as_ref()
+                .map(|(message_id, _)| message_id.as_str())
+        })
+    }
+
     fn has_unpriced(&self) -> bool {
         self.unpriced
     }

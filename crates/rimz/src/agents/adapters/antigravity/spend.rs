@@ -37,6 +37,13 @@ pub(super) fn refresh(
         return None;
     }
     let mut fold = LocalSpendFold::resume(prior_fold, stat.len);
+    if let Some(conversation) = conversation_id(path)
+        && fold
+            .last_message_ids()
+            .any(|message_id| !is_current_message_key(message_id, conversation))
+    {
+        fold = LocalSpendFold::default();
+    }
     let mut from = fold.cursor.offset;
     let mut resumed = prior_fold.is_some_and(|prior| prior.cursor.offset == from);
     if resumed && from == stat.len && !fold.has_unpriced() {
@@ -234,13 +241,7 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
     if next <= from {
         return ParsedTranscript::without_model(SpendParse::stalled(resume));
     }
-    let Some(conversation) = path
-        .ancestors()
-        .nth(3)
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .filter(|id| super::session::valid_conversation_id(id))
-    else {
+    let Some(conversation) = conversation_id(path) else {
         return ParsedTranscript::without_model(SpendParse {
             cursor: SpendCursor::new(next),
             ..SpendParse::default()
@@ -292,8 +293,14 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
                 .and_then(|secs| secs.checked_mul(1_000))
                 .and_then(|ms| response_timing(prev.row.output_tokens, ms));
             if (!prev.emitted || timing.is_some())
-                && let Some(built) =
-                    entry(conversation, &prev.row, timing, prices, &mut unknown_models)
+                && let Some(built) = entry(
+                    conversation,
+                    prev.start,
+                    &prev.row,
+                    timing,
+                    prices,
+                    &mut unknown_models,
+                )
             {
                 entries.push(built);
             }
@@ -318,14 +325,28 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
                 start: line_start,
                 emitted: false,
             });
-        } else if let Some(built) = entry(conversation, &row, None, prices, &mut unknown_models) {
+        } else if let Some(built) = entry(
+            conversation,
+            line_start,
+            &row,
+            None,
+            prices,
+            &mut unknown_models,
+        ) {
             entries.push(built);
         }
     }
 
     if let Some(last) = &pending
         && !last.emitted
-        && let Some(built) = entry(conversation, &last.row, None, prices, &mut unknown_models)
+        && let Some(built) = entry(
+            conversation,
+            last.start,
+            &last.row,
+            None,
+            prices,
+            &mut unknown_models,
+        )
     {
         entries.push(built);
     }
@@ -350,8 +371,30 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
     }
 }
 
+fn conversation_id(path: &Path) -> Option<&str> {
+    path.ancestors()
+        .nth(3)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|id| super::session::valid_conversation_id(id))
+}
+
+fn is_current_message_key(key: &str, conversation: &str) -> bool {
+    let Some(rest) = key
+        .strip_prefix(conversation)
+        .and_then(|rest| rest.strip_prefix(':'))
+    else {
+        return false;
+    };
+    let Some((step, line_start)) = rest.split_once(':') else {
+        return false;
+    };
+    step.parse::<u64>().is_ok() && line_start.parse::<u64>().is_ok()
+}
+
 fn entry(
     conversation: &str,
+    line_start: u64,
     row: &TokenRow,
     timing: Option<ResponseTiming>,
     prices: &PriceBook,
@@ -377,7 +420,9 @@ fn entry(
         _ => 0.0,
     };
     Some(CachedEntry {
-        message_id: Some(format!("{conversation}:{}", row.step_index).into_boxed_str()),
+        message_id: Some(
+            format!("{conversation}:{}:{line_start}", row.step_index).into_boxed_str(),
+        ),
         thread_id: Some(conversation.into()),
         model: base.map(Into::into),
         timing,
