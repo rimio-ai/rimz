@@ -28,11 +28,12 @@ use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::mux::room_settings::{RoomKeysRecord, RoomKeysState};
 use rimz::proc::stream::EndKind;
 use rimz::store::snapshot::{
-    AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
-    ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
-    SidebarWorktreeKind, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
-    inbox_key, needs_you,
+    CardDescription, InboxKey, InboxTier, NeedsYouAsk, PrStack, ProcessState, SidebarRow,
+    SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup, SidebarWorktreeKind, WaitClock,
+    WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState, inbox_key, needs_you,
 };
+#[cfg(test)]
+use rimz::store::snapshot::{ProcessCard, RowCard};
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
 use serde::{Deserialize, Serialize};
@@ -676,40 +677,6 @@ fn format_age_bucket(since: Timestamp, now: Timestamp, approx: bool) -> String {
     if approx { format!("~{body}") } else { body }
 }
 
-fn synth_inbox_key(
-    status: Option<AgentStatus>,
-    unread: bool,
-    last_activity: Timestamp,
-    needs: Option<&NeedsYou>,
-    ordinal: usize,
-) -> InboxKey {
-    let card = match status {
-        Some(status) => RowCard::Agent(std::sync::Arc::new(AgentCard {
-            status,
-            ..Default::default()
-        })),
-        None => RowCard::Process(ProcessCard::default()),
-    };
-    let row = SidebarRow {
-        id: String::new(),
-        name: String::new(),
-        pane: None,
-        worktree_path: None,
-        checkout: None,
-        worktree_branch: None,
-        channel: None,
-        lane: None,
-        unread,
-        inactive: false,
-        archived: false,
-        attention_score: 0,
-        attention_at_ms: None,
-        last_activity,
-        card,
-    };
-    inbox_key(&row, needs, ordinal)
-}
-
 #[cfg(test)]
 pub(super) fn status_head_from_str(agent: bool, status: &str) -> RowStatusHead {
     if !agent {
@@ -757,7 +724,7 @@ pub(super) fn status_head_from_str(agent: bool, status: &str) -> RowStatusHead {
 }
 
 pub(super) fn rest_inbox_key(ordinal: usize) -> InboxKey {
-    synth_inbox_key(
+    inbox_key(
         Some(AgentStatus::Idle),
         false,
         Timestamp::UNIX_EPOCH,
@@ -1909,7 +1876,13 @@ fn row_card(
     let key = if delegated_to_own_card {
         rest_inbox_key(ordinal)
     } else {
-        inbox_key(row, needs.as_ref(), ordinal)
+        inbox_key(
+            row.attention_status(),
+            row.unread,
+            row.last_activity,
+            needs.as_ref(),
+            ordinal,
+        )
     };
     let focus_target = (!delegated_to_own_card && key.tier() == InboxTier::NeedsYou)
         .then(|| row.attention_pane())
@@ -2229,7 +2202,7 @@ fn child_card(
         rimz::theme::agent_status_head(eff)
     };
     let key = if child.pane.is_some() {
-        synth_inbox_key(
+        inbox_key(
             Some(eff),
             false,
             child.last_activity,
@@ -2237,13 +2210,7 @@ fn child_card(
             ordinal,
         )
     } else {
-        synth_inbox_key(
-            Some(AgentStatus::Idle),
-            false,
-            child.last_activity,
-            None,
-            ordinal,
-        )
+        rest_inbox_key(ordinal)
     };
     let age_clock = if head == AnimationRole::Compacting {
         RowAgeClock::None
