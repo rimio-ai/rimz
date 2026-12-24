@@ -108,7 +108,6 @@ pub(super) fn read_tool_response(tool_name: &str, _response: &Value) -> Option<V
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexStop {
-    pub(super) stop_hook_active: Option<bool>,
     pub(super) last_assistant_message: Option<String>,
 }
 
@@ -117,7 +116,16 @@ pub(super) struct CodexStop {
 pub(super) struct CodexCompaction {
     #[serde(flatten)]
     pub(super) thread: CodexThread,
+    #[serde(deserialize_with = "deserialize_compact_trigger")]
     pub(super) trigger: CompactTrigger,
+}
+
+fn deserialize_compact_trigger<'de, D>(deserializer: D) -> Result<CompactTrigger, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(CompactTrigger::deserialize(value).unwrap_or(CompactTrigger::Unknown))
 }
 
 pub(super) enum CodexHook {
@@ -270,5 +278,32 @@ mod tests {
         }));
         assert_eq!(stop.common.common.session_id.as_deref(), Some("s1"));
         assert_eq!(stop.identity.agent_id.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn mistyped_stop_and_compaction_fields_preserve_valid_fields() {
+        let stop: CodexStop = decode_or_default(&json!({
+            "stop_hook_active": "yes",
+            "last_assistant_message": "done",
+        }));
+        assert_eq!(stop.last_assistant_message.as_deref(), Some("done"));
+
+        for bad_trigger in [json!(123), json!(true), json!(null), json!({})] {
+            let compact: CodexCompaction = decode_or_default(&json!({
+                "session_id": "s1",
+                "agent_id": "c1",
+                "trigger": bad_trigger,
+            }));
+            assert_eq!(
+                compact.thread.common.common.session_id.as_deref(),
+                Some("s1")
+            );
+            assert_eq!(compact.thread.identity.agent_id.as_deref(), Some("c1"));
+            assert_eq!(compact.trigger, CompactTrigger::Unknown);
+        }
+        assert_eq!(
+            decode_or_default::<CodexCompaction>(&json!({"trigger": "auto"})).trigger,
+            CompactTrigger::Auto
+        );
     }
 }
