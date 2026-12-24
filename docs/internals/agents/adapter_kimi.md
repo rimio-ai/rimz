@@ -69,7 +69,7 @@ Questions and permissions carry `tool_call_id` as their native key. `PostToolUse
 
 `Stop` is blockable upstream. RimZ's hook writes empty stdout and exits 0, so a normal stop stays a clean boundary. A user interrupt skips `Stop` and fires `Interrupt`, and a fatal turn fires `StopFailure`. `kimi_turn_error` labels the failure from `error_message`, else `error_type`, capped by `cap_turn_error_label`, and classifies the label with `TurnErrorClass::classify_label`.
 
-On `Stop` and `StopFailure`, `kimi_final_message` reads the main wire and returns the latest assistant message that follows the newest user prompt (`transcript::latest_assistant_from_records`). A stop whose turn produced no answer yet returns none, and never an answer to an earlier prompt.
+On `Stop` and `StopFailure`, `kimi_final_message` reads the main wire and returns the latest assistant message that follows the newest user prompt (`transcript::latest_assistant`). A stop whose turn produced no answer yet returns none, and never an answer to an earlier prompt.
 
 ### Child-fired hooks
 

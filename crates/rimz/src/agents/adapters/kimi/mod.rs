@@ -713,19 +713,7 @@ fn refresh_wire_path(
 
 fn valid_main_wire(path: &Path, session_id: &str) -> bool {
     path.is_file()
-        && path.file_name().is_some_and(|name| name == "wire.jsonl")
-        && path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "main")
-        && path
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "agents")
-        && path
-            .parent()
-            .and_then(Path::parent)
+        && wire::main_wire_agents_dir(path)
             .and_then(Path::parent)
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())

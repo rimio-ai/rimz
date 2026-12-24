@@ -653,7 +653,7 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
         ),
     )
     .unwrap();
-    let records = wire::read_records(&path, 0).unwrap().0;
+    let records = wire::read_records(&path).unwrap();
     assert_eq!(wire::usage_records(&records).len(), 3);
     let stat = TranscriptStat::from_path(&path).unwrap();
     let cache = dir.path().join("prices.json");
