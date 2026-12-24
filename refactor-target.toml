@@ -409,7 +409,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 700
+surface-budget = 691
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -669,7 +669,7 @@ allowed-dependencies = [
     "wakeup",
     "workspace",
 ]
-surface-budget = 22
+surface-budget = 21
 
 [[module]]
 path = "crates/rimz/src/store/mod.rs"
@@ -1701,7 +1701,7 @@ reason = "Fork, launch, restart, supervised run and resume assemble session, cwd
 [[verdict]]
 kind = "item"
 key = "store::event::message_event"
-reason = "The queue writer passes dynamic method and reason at seven sites; named per-method constructors would add lines (pass 21b)."
+reason = "Every queue-writer step that logs a message change shares it: most name a fixed method (queued, sent or edited), the terminal close derives its method from the final status, and the bulk update passes on the one it was given. A constructor per method adds items and still leaves this one for those two (pass 21b; reworded pass r1-026)."
 
 [[verdict]]
 kind = "item"
@@ -1712,6 +1712,11 @@ reason = "The pending and removed serde aliases are load-bearing: 20f455f0b kept
 kind = "guard"
 key = "$0==AgentStatus::Running"
 reason = "Three decisions, not one predicate: lifecycle normalizes an idle phase, the snapshot stamps turn start, the binary filters display. AgentState::holds_open_turn is richer and not a substitute (pass 23a)."
+
+[[verdict]]
+kind = "guard"
+key = "$0.origin==Some(SessionOrigin::SideConversation)"
+reason = "Three outcomes, not one predicate: the event follower skips the event, the snapshot fold removes the row and quarantines the session's later events, and receipt recovery answers with a side-conversation receipt. A shared predicate would rename the comparison and hide none of them (pass r1-026)."
 
 [[verdict]]
 kind = "item"
@@ -2135,8 +2140,8 @@ reason = "Queue outcome remains distinct from policy and the memory fit predicat
 
 [[verdict]]
 kind = "shape"
-key = "path+std::fs::read_dir+to_str"
-reason = "Four read_dir walkers share only directory iteration and UTF-8 name checks while keeping distinct error types and entry policies: agents::skills::skill_paths maps I/O errors to SkillErr, skips non-UTF-8 names and filters directories (plus optional symlinks); sandbox::skills::list_dir maps I/O errors to SandboxErr, rejects non-UTF-8 names as InvalidPath, skips broken symlinks and classifies owned links, symlinks and binds; agents::agent_file::prune and store::gc::temp_sweep::sweep_orphan_temps_under ignore I/O errors to prune stale agent files and aged orphan temps respectively. One owner needs per-caller error mappers and entry callbacks and saves no lines (pass 31d; re-keyed pass r1-017)."
+key = "BTreeMap::new+is_symlink+kind+path+std::fs::read_dir+to_str"
+reason = "Two read_dir walkers over skill folders with different error types and entry policies: agents::skills::skill_paths maps I/O errors to SkillErr, skips non-UTF-8 names and keeps directories (plus symlinks on request); sandbox::skills::list_dir maps I/O errors to SandboxErr, rejects non-UTF-8 names as InvalidPath, skips broken symlinks and sorts entries into owned links, symlinks and binds. One owner needs per-caller error mappers and entry callbacks and saves no lines (pass 31d; re-keyed pass r1-017 and pass r1-026)."
 
 [[verdict]]
 kind = "guard"
