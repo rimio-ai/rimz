@@ -405,7 +405,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 729
+surface-budget = 701
 
 [[module]]
 path = "crates/rimz/src/theme"
