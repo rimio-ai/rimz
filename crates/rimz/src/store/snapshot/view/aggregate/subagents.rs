@@ -28,10 +28,6 @@ pub(super) fn attach_sub_agents_indexed(
     rows: &mut [SidebarRow],
     index: &AgentProjectionIndex<'_>,
     live_pane: impl Fn(&AgentState) -> Option<PaneId>,
-    now: Timestamp,
-    demotion: &ParkDemotion,
-    stalled_after_secs: u32,
-    no_request_after_secs: u32,
 ) -> DelegatedChildren {
     let mut delegated_parks = BTreeMap::new();
     let mut delegated_waits = BTreeMap::new();
@@ -86,13 +82,9 @@ pub(super) fn attach_sub_agents_indexed(
             }
             let Some(entry) = project_sub_agent_for_parent(
                 child,
-                index.agents(),
+                index,
                 live_pane(child),
                 parent_user_turn_started_at,
-                now,
-                demotion,
-                stalled_after_secs,
-                no_request_after_secs,
             ) else {
                 continue;
             };
@@ -103,7 +95,11 @@ pub(super) fn attach_sub_agents_indexed(
                 let handle = entry.petname.clone().unwrap_or_else(|| entry.name.clone());
                 // The no-request alert the line shows, so the wait names its reason and start.
                 let alert = child
-                    .no_request_alert(AgentStatus::Running, now, no_request_after_secs)
+                    .no_request_alert(
+                        AgentStatus::Running,
+                        index.now,
+                        index.windows.no_request_after_secs,
+                    )
                     .filter(|(_, label)| entry.turn_error_label.as_ref() == Some(label));
                 let detail = child
                     .open_ask
@@ -126,7 +122,7 @@ pub(super) fn attach_sub_agents_indexed(
                 );
             }
             let park = (!entry.prior_turn)
-                .then(|| launched_child_park(child, demotion, now))
+                .then(|| launched_child_park(child, index.demotion, index.now))
                 .flatten();
             if let Some((status, label)) = park
                 && delegated_parks.get(parent_key).is_none_or(|(current, _)| {
@@ -139,11 +135,6 @@ pub(super) fn attach_sub_agents_indexed(
             parent.sub_agents.push(entry);
         }
         parent.delegated_cost_usd = delegated_cost_usd;
-    }
-    for agent in rows.iter_mut().filter_map(SidebarRow::as_agent_mut) {
-        agent.sub_agents.sort_by(|a, b| {
-            cmp_start_asc(a.registered_at, b.registered_at).then_with(|| a.id.cmp(&b.id))
-        });
     }
     DelegatedChildren {
         parks: delegated_parks,
@@ -268,20 +259,10 @@ pub(in crate::store::snapshot) fn attach_sub_agents(
     agents: &[AgentState],
     now: Timestamp,
 ) {
-    let index = AgentProjectionIndex::new(agents, rows);
-    attach_sub_agents_indexed(
-        rows,
-        &index,
-        |_| None,
-        now,
-        &ParkDemotion::default(),
-        crate::config::AttentionConfig::default()
-            .stalled_after_secs
-            .get(),
-        crate::config::AttentionConfig::default()
-            .no_request_after_secs
-            .get(),
-    );
+    let demotion = ParkDemotion::default();
+    let windows = super::AttentionWindows::from_config(&crate::config::AttentionConfig::default());
+    let index = AgentProjectionIndex::new(agents, rows, now, &demotion, windows);
+    attach_sub_agents_indexed(rows, &index, |_| None);
 }
 
 /// Advance each parent row's *displayed* `last_activity` to its freshest
@@ -328,22 +309,14 @@ pub(super) fn fold_child_activity_onto_parents(rows: &mut [SidebarRow]) {
 /// Project a child under its parent, applying the launched-child round rule
 /// or the provider-native retention rule, and returning `None` when a
 /// provider-native prior child is dropped.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "projection inputs stay explicit rather than adding a one-shot parameter struct"
-)]
 fn project_sub_agent_for_parent(
     child: &AgentState,
-    agents: &[AgentState],
+    index: &AgentProjectionIndex<'_>,
     pane: Option<PaneId>,
     parent_user_turn_started_at: Option<Timestamp>,
-    now: Timestamp,
-    demotion: &ParkDemotion,
-    stalled_after_secs: u32,
-    no_request_after_secs: u32,
 ) -> Option<SidebarSubAgent> {
     if !child.is_launched_child() {
-        let prior_turn = !provider_child_is_current(child, parent_user_turn_started_at, now);
+        let prior_turn = !provider_child_is_current(child, parent_user_turn_started_at, index.now);
         if prior_turn
             && !matches!(
                 child.display_rest_status(child.status),
@@ -352,27 +325,9 @@ fn project_sub_agent_for_parent(
         {
             return None;
         }
-        return Some(project_sub_agent(
-            child,
-            agents,
-            pane,
-            now,
-            prior_turn,
-            demotion,
-            stalled_after_secs,
-            no_request_after_secs,
-        ));
+        return Some(project_sub_agent(child, index, pane, prior_turn));
     }
-    let mut entry = project_sub_agent(
-        child,
-        agents,
-        pane,
-        now,
-        false,
-        demotion,
-        stalled_after_secs,
-        no_request_after_secs,
-    );
+    let mut entry = project_sub_agent(child, index, pane, false);
     let at_rest = child.is_at_rest(
         entry.status,
         entry.phase,
@@ -389,25 +344,14 @@ fn project_sub_agent_for_parent(
 /// A child `AgentState` projected to the compact summary the parent's expanded
 /// card paints. A live launched child takes the row's no-request alert ahead of its silence check,
 /// as the alert outranks the stall on a row.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "projection inputs stay explicit rather than adding a one-shot parameter struct"
-)]
 fn project_sub_agent(
     child: &AgentState,
-    agents: &[AgentState],
+    index: &AgentProjectionIndex<'_>,
     pane: Option<PaneId>,
-    now: Timestamp,
     prior_turn: bool,
-    demotion: &ParkDemotion,
-    stalled_after_secs: u32,
-    no_request_after_secs: u32,
 ) -> SidebarSubAgent {
     let name = if child.is_launched_child() {
-        child.profile.as_deref().map_or_else(
-            || child.kind.as_str().to_owned(),
-            |profile| crate::config::display_profile_name(profile).to_owned(),
-        )
+        crate::agents::pane_title::short_label(child.profile.as_deref(), &child.kind).to_owned()
     } else {
         child
             .name_explicit
@@ -426,11 +370,11 @@ fn project_sub_agent(
             })
     };
     let verdict = child.nested_child_verdict(
-        agents,
-        demotion,
-        now,
-        stalled_after_secs,
-        no_request_after_secs,
+        index.agents(),
+        index.demotion,
+        index.now,
+        index.windows.stalled_after_secs,
+        index.windows.no_request_after_secs,
     );
     let started_at = child.subagent_started_at.or(child.registered_at);
     let tokens = child_tokens(child);
@@ -455,7 +399,7 @@ fn project_sub_agent(
         let until = if (child.status == AgentStatus::Running || lifted)
             && !matches!(status, AgentStatus::Success | AgentStatus::Failed)
         {
-            now
+            index.now
         } else if lifted {
             activity
         } else if child.is_launched_child() && child.status == AgentStatus::Idle {
@@ -528,18 +472,12 @@ pub(in crate::store::snapshot) fn sub_agent_from_state(
     prior_turn: bool,
     stalled_after_secs: u32,
 ) -> SidebarSubAgent {
-    project_sub_agent(
-        child,
-        &[],
-        None,
-        now,
-        prior_turn,
-        &ParkDemotion::default(),
-        stalled_after_secs,
-        crate::config::AttentionConfig::default()
-            .no_request_after_secs
-            .get(),
-    )
+    let demotion = ParkDemotion::default();
+    let mut windows =
+        super::AttentionWindows::from_config(&crate::config::AttentionConfig::default());
+    windows.stalled_after_secs = stalled_after_secs;
+    let index = AgentProjectionIndex::new(&[], &[], now, &demotion, windows);
+    project_sub_agent(child, &index, None, prior_turn)
 }
 
 /// Prefer window occupancy; otherwise use the session spend fold or an

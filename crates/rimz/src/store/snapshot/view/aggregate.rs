@@ -7,12 +7,11 @@ use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::snapshot::row::SidebarRow;
 
 use super::layout::{
-    GroupEntry, GroupResolver, compare_groups, group_branch_label, sort_rows, status_counts,
+    GroupEntry, GroupIdentity, GroupResolver, compare_groups, group_branch_label, sort_rows,
+    status_counts,
 };
 use super::score;
-use super::{
-    SidebarPlace, SidebarSnapshot, SidebarWorktreeGroup, SidebarWorktreeKind, cohort_team,
-};
+use super::{SidebarSnapshot, SidebarWorktreeGroup, SidebarWorktreeKind, cohort_team};
 
 mod forks;
 mod status;
@@ -28,10 +27,19 @@ struct AgentProjectionIndex<'a> {
     roots: BTreeMap<AgentKey, &'a AgentState>,
     launched: BTreeMap<AgentKey, &'a AgentState>,
     children: BTreeMap<AgentKey, Vec<&'a AgentState>>,
+    now: Timestamp,
+    demotion: &'a ParkDemotion,
+    windows: AttentionWindows,
 }
 
 impl<'a> AgentProjectionIndex<'a> {
-    fn new(agents: &'a [AgentState], rows: &[SidebarRow]) -> Self {
+    fn new(
+        agents: &'a [AgentState],
+        rows: &[SidebarRow],
+        now: Timestamp,
+        demotion: &'a ParkDemotion,
+        windows: AttentionWindows,
+    ) -> Self {
         let mut roots = BTreeMap::new();
         let mut launched = BTreeMap::new();
         let mut children: BTreeMap<AgentKey, Vec<&AgentState>> = BTreeMap::new();
@@ -79,6 +87,9 @@ impl<'a> AgentProjectionIndex<'a> {
             roots,
             launched,
             children,
+            now,
+            demotion,
+            windows,
         }
     }
 
@@ -101,14 +112,6 @@ impl<'a> AgentProjectionIndex<'a> {
             .map(|(key, children)| (key, children.as_slice()))
     }
 }
-
-type GroupSeed = (
-    String,
-    SidebarWorktreeKind,
-    bool,
-    Vec<SidebarRow>,
-    Option<SidebarPlace>,
-);
 
 /// What the sidebar groups a row by.
 fn row_entry(row: &SidebarRow) -> GroupEntry<'_> {
@@ -170,19 +173,13 @@ impl SidebarSnapshot {
     ) -> Vec<SidebarWorktreeGroup> {
         let now = self.now;
         let windows = AttentionWindows::from_config(&self.attention);
-        let agent_index = AgentProjectionIndex::new(&self.agents, &rows);
+        let index = AgentProjectionIndex::new(&self.agents, &rows, now, demotion, windows);
         // Nest each subagent under its parent root row before grouping. This is the
         // one chokepoint every live (`rows_from_admitted_panes`) card flows through, so
         // nesting behaves identically for process, agent, and attention rows.
-        let delegated = subagents::attach_sub_agents_indexed(
-            &mut rows,
-            &agent_index,
-            |child| self.live_agent_pane(&child.kind, &child.agent_id),
-            now,
-            demotion,
-            windows.stalled_after_secs,
-            windows.no_request_after_secs,
-        );
+        let delegated = subagents::attach_sub_agents_indexed(&mut rows, &index, |child| {
+            self.live_agent_pane(&child.kind, &child.agent_id)
+        });
         // Same-pane conversations keep separate durable projections, so fold the
         // hidden roots' clocks onto whichever one currently owns the pane. A fork
         // is the same conversation to whoever prompts the pane next, so this runs
@@ -194,36 +191,19 @@ impl SidebarSnapshot {
         subagents::fold_child_activity_onto_parents(&mut rows);
         // Project the displayed status now that each row knows its subagents and
         // the full agent set is in hand.
-        status::project_display_status(
-            &mut rows,
-            &agent_index,
-            demotion,
-            &delegated.parks,
-            &delegated.waits,
-            now,
-            windows.stalled_after_secs,
-            windows.no_request_after_secs,
-            windows.tool_repeat_attention_after,
-        );
+        status::project_display_status(&mut rows, &index, &delegated);
         stamp_attention(&mut rows, now, windows);
 
         let resolver = GroupResolver::new(self, rows.iter().map(row_entry));
 
-        let mut by_group: BTreeMap<String, GroupSeed> = BTreeMap::new();
+        let mut by_group: BTreeMap<String, (GroupIdentity, Vec<SidebarRow>)> = BTreeMap::new();
         for row in rows {
             let identity = resolver.resolve(row_entry(&row));
             by_group
-                .entry(identity.key)
-                .and_modify(|(_, _, _, rows, _)| rows.push(row.clone()))
-                .or_insert_with(|| {
-                    (
-                        identity.label,
-                        identity.kind,
-                        identity.root_lane,
-                        vec![row],
-                        identity.place,
-                    )
-                });
+                .entry(identity.key.clone())
+                .or_insert_with(|| (identity, Vec::new()))
+                .1
+                .push(row);
         }
 
         let mut runs_by_group = BTreeMap::<_, Vec<super::SidebarWorkflow>>::new();
@@ -236,20 +216,14 @@ impl SidebarSnapshot {
             if identity.kind == SidebarWorktreeKind::External {
                 continue;
             }
-            let key = identity.key;
+            let key = identity.key.clone();
             runs_by_group
                 .entry(key.clone())
                 .or_default()
                 .push(run.clone());
-            by_group.entry(key).or_insert_with(|| {
-                (
-                    identity.label,
-                    identity.kind,
-                    identity.root_lane,
-                    Vec::new(),
-                    identity.place,
-                )
-            });
+            by_group
+                .entry(key)
+                .or_insert_with(|| (identity, Vec::new()));
         }
 
         // An open pull request holds its listed worktree's group without rows.
@@ -262,24 +236,18 @@ impl SidebarSnapshot {
             if identity.root_lane || identity.kind == SidebarWorktreeKind::External {
                 continue;
             }
-            by_group.entry(identity.key).or_insert_with(|| {
-                (
-                    identity.label,
-                    identity.kind,
-                    identity.root_lane,
-                    Vec::new(),
-                    identity.place,
-                )
-            });
+            by_group
+                .entry(identity.key.clone())
+                .or_insert_with(|| (identity, Vec::new()));
         }
 
         let mut groups = by_group
-            .into_iter()
-            .map(|(key, (label, kind, root_lane, mut rows, place))| {
+            .into_values()
+            .map(|(identity, mut rows)| {
                 sort_rows(&mut rows);
                 let branch = group_branch_label(
-                    kind,
-                    place.as_ref(),
+                    identity.kind,
+                    identity.place.as_ref(),
                     rows.iter().map(|row| row.worktree_branch.as_deref()),
                 );
                 let status_counts = status_counts(&rows);
@@ -292,17 +260,17 @@ impl SidebarSnapshot {
                     stalled_since: None,
                     pr_stack: Default::default(),
                     workflows: runs_by_group
-                        .remove(&key)
+                        .remove(&identity.key)
                         .map(|mut runs| {
                             runs.sort_by_key(|run| run.created_at);
                             runs
                         })
                         .unwrap_or_default(),
-                    key,
-                    label,
+                    key: identity.key,
+                    label: identity.label,
                     label_qualifier: None,
                     branch,
-                    kind,
+                    kind: identity.kind,
                     team,
                     cohort_effort: None,
                     pipeline: None,
@@ -313,8 +281,8 @@ impl SidebarSnapshot {
                     commits_ahead: None,
                     commits_behind: None,
                     trunk: None,
-                    place,
-                    root_lane,
+                    place: identity.place,
+                    root_lane: identity.root_lane,
                     inactive: None,
                     clean: None,
                     landed: None,
