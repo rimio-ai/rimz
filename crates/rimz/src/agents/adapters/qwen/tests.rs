@@ -1711,3 +1711,745 @@ fn exit_plan_mode_emits_full_plan_body_and_bounded_signal_excerpt() {
         }
     }
 }
+
+#[test]
+fn statusline_cost_handles_thoughts_and_missing_prompt_count() {
+    let prices = PriceBook::from_litellm_json(
+        r#"{
+            "model-a": {
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002,
+                "cache_read_input_token_cost": 0.0000001
+            }
+        }"#,
+    );
+    let cost_of = |payload: Value| {
+        QwenAdapter.context_cost(&payload, &|| std::sync::Arc::new(prices.clone()))
+    };
+
+    let additive_thoughts = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"prompt": 100, "cached": 20, "completion": 30, "thoughts": 50}}
+            }
+        }
+    }))
+    .expect("additive thoughts cost");
+    assert_eq!(additive_thoughts.coverage, CostCoverage::Session);
+    assert!(
+        (additive_thoughts.total_cost_usd.unwrap() - 0.000_242).abs() < 1e-15,
+        "got {:?}",
+        additive_thoughts.total_cost_usd
+    );
+
+    let overlapping_thoughts = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"prompt": 100, "completion": 60, "thoughts": 20}}
+            }
+        }
+    }))
+    .expect("overlapping thoughts cost");
+    assert!(
+        (overlapping_thoughts.total_cost_usd.unwrap() - 0.000_220).abs() < 1e-15,
+        "got {:?}",
+        overlapping_thoughts.total_cost_usd
+    );
+
+    let total_wins = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"prompt": 100, "completion": 30, "thoughts": 50, "total": 170}}
+            }
+        }
+    }))
+    .expect("total takes precedence");
+    assert!(
+        (total_wins.total_cost_usd.unwrap() - 0.000_240).abs() < 1e-15,
+        "got {:?}",
+        total_wins.total_cost_usd
+    );
+
+    let no_prompt_with_cached = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"cached": 40, "completion": 30, "thoughts": 50, "total": 120}}
+            }
+        }
+    }))
+    .expect("cached-only without prompt prices cache reads");
+    assert!(
+        (no_prompt_with_cached.total_cost_usd.unwrap() - 0.000_004).abs() < 1e-15,
+        "got {:?}",
+        no_prompt_with_cached.total_cost_usd
+    );
+
+    let no_prompt_no_cached = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"completion": 30, "thoughts": 50, "total": 120}}
+            }
+        }
+    }));
+    assert_eq!(no_prompt_no_cached, None);
+
+    let ignored_unknown_without_prompt = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"prompt": 100, "total": 120}},
+                "unknown": {"tokens": {"completion": 30, "thoughts": 50, "total": 120}}
+            }
+        }
+    }))
+    .expect("unknown without prompt or cache is skipped");
+    assert!(
+        (ignored_unknown_without_prompt.total_cost_usd.unwrap() - 0.000_140).abs() < 1e-15,
+        "got {:?}",
+        ignored_unknown_without_prompt.total_cost_usd
+    );
+
+    let blocking_unknown_with_cached = cost_of(json!({
+        "metrics": {
+            "models": {
+                "model-a": {"tokens": {"prompt": 100, "total": 120}},
+                "unknown": {"tokens": {"cached": 40}}
+            }
+        }
+    }));
+    assert_eq!(blocking_unknown_with_cached, None);
+}
+
+#[test]
+fn selection_dotenv_empty_value_differs_between_config_and_credential_and_skips_malformed_when_env_answers()
+ {
+    use crate::agents::account::{
+        AccountProbe, AccountProbeError, ManagedLaunchState, file_mtime_ms,
+    };
+    use crate::agents::capabilities::AccountCapability;
+
+    let alibaba_settings = |extra_env: &str| {
+        format!(
+            r#"{{
+                "security": {{"auth": {{"selectedType": "openai"}}}},
+                "model": {{"name": "qwen3-coder-plus"}},
+                "modelProviders": {{
+                    "openai": [{{
+                        "id": "qwen3-coder-plus",
+                        "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+                        "envKey": "BAILIAN_CODING_PLAN_API_KEY"
+                    }}]
+                }},
+                "env": {{{extra_env}}}
+            }}"#
+        )
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let settings_path = dir.path().join("settings.json");
+    let dotenv_path = dir.path().join(".env");
+    fs::write(
+        &settings_path,
+        alibaba_settings(
+            r#""BAILIAN_CODING_PLAN_API_KEY": "secret", "QWEN_MODEL": "conflicting-model""#,
+        ),
+    )
+    .unwrap();
+    fs::write(&dotenv_path, "QWEN_MODEL=\n").unwrap();
+
+    let env = BTreeMap::from([(
+        "RIMZ_QWEN_SETTINGS".to_owned(),
+        settings_path.display().to_string(),
+    )]);
+    let argv = vec!["qwen".to_owned(), "--model=qwen3-coder-plus".to_owned()];
+
+    let bound_with_empty_dotenv =
+        QwenAdapter.resolve_managed_launch(&work, &env, Some("qwen3-coder-plus"), &argv);
+    let ManagedLaunchState::Bound(binding) = bound_with_empty_dotenv else {
+        panic!(
+            "empty QWEN_MODEL= in .env must stop config fallback, got {bound_with_empty_dotenv:?}"
+        );
+    };
+    let expected_key = binding.account_key().to_owned();
+    assert_eq!(expected_key.len(), 64);
+
+    fs::remove_file(&dotenv_path).unwrap();
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(&work, &env, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Unresolved
+    );
+
+    fs::write(
+        &settings_path,
+        alibaba_settings(r#""BAILIAN_CODING_PLAN_API_KEY": "secret""#),
+    )
+    .unwrap();
+    fs::write(&dotenv_path, "BAILIAN_CODING_PLAN_API_KEY=\n").unwrap();
+    let settings_mtime = file_mtime_ms(&settings_path);
+    match QwenAdapter.probe_account(&env) {
+        AccountProbe::Found(account) => {
+            assert_eq!(account.credentials_updated_at_ms, settings_mtime);
+        }
+        other => panic!("empty credential in .env must fall through to settings, got {other:?}"),
+    }
+
+    fs::write(&dotenv_path, "UNTERMINATED=\"quote\n").unwrap();
+    let mut env_with_alibaba_key = env.clone();
+    env_with_alibaba_key.insert(
+        "BAILIAN_CODING_PLAN_API_KEY".to_owned(),
+        "secret".to_owned(),
+    );
+    assert!(
+        matches!(
+            QwenAdapter.probe_account(&env_with_alibaba_key),
+            AccountProbe::Found(_)
+        ),
+        "env credential must skip malformed .env"
+    );
+    assert!(
+        matches!(
+            QwenAdapter.probe_account(&env),
+            AccountProbe::Unavailable(AccountProbeError::SourceUnavailable)
+        ),
+        "missing env credential must hit malformed .env"
+    );
+
+    fs::write(
+        &settings_path,
+        r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
+    )
+    .unwrap();
+    let mut env_with_openai = env.clone();
+    env_with_openai.insert(
+        "OPENAI_BASE_URL".to_owned(),
+        "https://api.openai.com/v1".to_owned(),
+    );
+    env_with_openai.insert("OPENAI_API_KEY".to_owned(), "sk-test".to_owned());
+    assert!(
+        matches!(
+            QwenAdapter.probe_account(&env_with_openai),
+            AccountProbe::Found(_)
+        ),
+        "env config + credential must skip malformed .env"
+    );
+    env_with_openai.remove("OPENAI_BASE_URL");
+    assert!(
+        matches!(
+            QwenAdapter.probe_account(&env_with_openai),
+            AccountProbe::Unavailable(AccountProbeError::SourceUnavailable)
+        ),
+        "absent env config must hit malformed .env"
+    );
+}
+
+#[test]
+fn managed_launch_returns_unresolved_with_ancestor_project_settings() {
+    use crate::agents::account::ManagedLaunchState;
+    use crate::agents::capabilities::AccountCapability;
+
+    let dir = tempfile::tempdir().unwrap();
+    let user_home = dir.path().join("home");
+    let user_settings = user_home.join(".qwen/settings.json");
+    fs::create_dir_all(user_settings.parent().unwrap()).unwrap();
+    fs::write(
+        &user_settings,
+        r#"{
+            "security": {"auth": {"selectedType": "openai"}},
+            "model": {"name": "qwen3-coder-plus"},
+            "modelProviders": {
+                "openai": [{
+                    "id": "qwen3-coder-plus",
+                    "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+                    "envKey": "BAILIAN_CODING_PLAN_API_KEY"
+                }]
+            },
+            "env": {"BAILIAN_CODING_PLAN_API_KEY": "stable-secret"}
+        }"#,
+    )
+    .unwrap();
+
+    let work_root = dir.path().join("workspace");
+    let deep = work_root.join("nested/deep");
+    fs::create_dir_all(&deep).unwrap();
+    let home_sub = user_home.join("sub");
+    fs::create_dir_all(&home_sub).unwrap();
+
+    let env = BTreeMap::from([("HOME".to_owned(), user_home.display().to_string())]);
+    let argv = vec!["qwen".to_owned(), "--model=qwen3-coder-plus".to_owned()];
+
+    let from_settings =
+        QwenAdapter.resolve_managed_launch(&deep, &env, Some("qwen3-coder-plus"), &argv);
+    let ManagedLaunchState::Bound(settings_binding) = from_settings else {
+        panic!("clean workspace must bind, got {from_settings:?}");
+    };
+    let mut env_secret = env.clone();
+    env_secret.insert(
+        "BAILIAN_CODING_PLAN_API_KEY".to_owned(),
+        "stable-secret".to_owned(),
+    );
+    let ManagedLaunchState::Bound(env_binding) =
+        QwenAdapter.resolve_managed_launch(&deep, &env_secret, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("same secret in env must bind");
+    };
+    assert_eq!(settings_binding.account_key(), env_binding.account_key());
+
+    assert!(matches!(
+        QwenAdapter.resolve_managed_launch(&home_sub, &env, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Bound(_)
+    ));
+
+    let ancestor_settings = work_root.join(".qwen/settings.json");
+    fs::create_dir_all(ancestor_settings.parent().unwrap()).unwrap();
+    fs::write(&ancestor_settings, "{}").unwrap();
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(&deep, &env, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Unresolved
+    );
+}
+
+#[test]
+fn probe_account_reports_found_logged_out_and_unavailable() {
+    use crate::agents::account::{AccountProbe, AccountProbeError};
+    use crate::agents::capabilities::AccountCapability;
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let env = BTreeMap::from([(
+        "RIMZ_QWEN_SETTINGS".to_owned(),
+        settings.display().to_string(),
+    )]);
+
+    assert!(
+        matches!(QwenAdapter.probe_account(&env), AccountProbe::LoggedOut),
+        "missing settings must be LoggedOut"
+    );
+
+    fs::write(&settings, "{}").unwrap();
+    assert!(
+        matches!(QwenAdapter.probe_account(&env), AccountProbe::LoggedOut),
+        "empty settings must be LoggedOut"
+    );
+
+    fs::write(&settings, "{not-json").unwrap();
+    assert!(
+        matches!(
+            QwenAdapter.probe_account(&env),
+            AccountProbe::Unavailable(AccountProbeError::SourceUnavailable)
+        ),
+        "malformed settings must be SourceUnavailable"
+    );
+
+    fs::write(
+        &settings,
+        r#"{
+            "security": {"auth": {"selectedType": "openai"}},
+            "model": {"name": "qwen3-coder-plus"},
+            "modelProviders": {
+                "openai": [{
+                    "id": "qwen3-coder-plus",
+                    "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+                    "envKey": "BAILIAN_CODING_PLAN_API_KEY"
+                }]
+            },
+            "env": {"BAILIAN_CODING_PLAN_API_KEY": "secret"}
+        }"#,
+    )
+    .unwrap();
+    match QwenAdapter.probe_account(&env) {
+        AccountProbe::Found(account) => {
+            assert_eq!(
+                account.sub_provider.as_deref(),
+                Some("Alibaba Coding Plan (International)")
+            );
+            assert_eq!(account.metered, Some(true));
+            assert_eq!(account.plan, None);
+            assert!(account.credentials_updated_at_ms.is_some());
+        }
+        other => panic!("expected Found, got {other:?}"),
+    }
+}
+
+#[test]
+fn user_prompt_submit_handles_absent_submitted_prompt() {
+    let with_prompt_only = hook_lifecycle(
+        &QwenAdapter,
+        "UserPromptSubmit",
+        &json!({"session_id": "s1", "prompt": "fix the parser"}),
+    );
+    assert_eq!(
+        with_prompt_only.signal,
+        LifecycleSignal::TurnStarted { turn_id: None }
+    );
+    assert_eq!(with_prompt_only.prompt.as_deref(), Some("fix the parser"));
+
+    let with_neither = hook_lifecycle(
+        &QwenAdapter,
+        "UserPromptSubmit",
+        &json!({"session_id": "s1"}),
+    );
+    assert_eq!(
+        with_neither.signal,
+        LifecycleSignal::TurnStarted { turn_id: None }
+    );
+    assert_eq!(with_neither.prompt, None);
+}
+
+#[test]
+fn hook_path_strips_provider_decoration_from_model() {
+    let decorated = hook_lifecycle(
+        &QwenAdapter,
+        "SessionStart",
+        &json!({"session_id": "s1", "model": "[Alibaba] qwen3-coder-plus"}),
+    );
+    assert_eq!(decorated.launch.model.as_deref(), Some("qwen3-coder-plus"));
+
+    let bracket_only = hook_lifecycle(
+        &QwenAdapter,
+        "SessionStart",
+        &json!({"session_id": "s1", "model": "[Provider]   "}),
+    );
+    assert_eq!(bracket_only.launch.model.as_deref(), Some("[Provider]"));
+}
+
+#[test]
+fn stop_failure_maps_every_error_variant_class_and_label() {
+    let cases = [
+        (
+            Some("rate_limit"),
+            TurnErrorClass::PausedRateLimit,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("server_error"),
+            TurnErrorClass::PausedOverloaded,
+            TurnErrorClass::PausedOverloaded,
+        ),
+        (
+            Some("loop_detected"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::Failed,
+        ),
+        (
+            Some("authentication_failed"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("billing_error"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("invalid_request"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("max_output_tokens"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("unknown"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            Some("future_error"),
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+        (
+            None,
+            TurnErrorClass::Failed,
+            TurnErrorClass::PausedRateLimit,
+        ),
+    ];
+
+    for (code, plain_class, rate_text_class) in cases {
+        let mut bare = json!({"session_id": "s1"});
+        let mut generic = json!({"session_id": "s1", "last_assistant_message": "boom"});
+        let mut rate_text =
+            json!({"session_id": "s1", "last_assistant_message": "429 rate limit exceeded"});
+        if let Some(code) = code {
+            bare["error"] = json!(code);
+            generic["error"] = json!(code);
+            rate_text["error"] = json!(code);
+        }
+
+        let bare_err = hook_output(&QwenAdapter, "StopFailure", &bare)
+            .turn_error()
+            .cloned()
+            .expect("bare turn error");
+        assert_eq!(bare_err.class, plain_class, "bare code={code:?}");
+        assert_eq!(bare_err.label, None, "bare code={code:?}");
+
+        let generic_err = hook_output(&QwenAdapter, "StopFailure", &generic)
+            .turn_error()
+            .cloned()
+            .expect("generic turn error");
+        assert_eq!(generic_err.class, plain_class, "generic code={code:?}");
+        assert_eq!(
+            generic_err.label.as_deref(),
+            Some("boom"),
+            "generic code={code:?}"
+        );
+
+        let rate_err = hook_output(&QwenAdapter, "StopFailure", &rate_text)
+            .turn_error()
+            .cloned()
+            .expect("rate text turn error");
+        assert_eq!(rate_err.class, rate_text_class, "rate text code={code:?}");
+        assert_eq!(
+            rate_err.label.as_deref(),
+            Some("429 rate limit exceeded"),
+            "rate text code={code:?}"
+        );
+    }
+}
+
+#[test]
+fn managed_launch_enforces_override_layers_and_stable_account_key_digest() {
+    use crate::agents::account::{AccountProbe, AccountProbeError, ManagedLaunchState};
+    use crate::agents::capabilities::AccountCapability;
+
+    let settings_json = |endpoint: &str, env_key: &str, extra_env: &str| {
+        format!(
+            r#"{{
+                "security": {{"auth": {{"selectedType": "openai"}}}},
+                "model": {{"name": "qwen3-coder-plus"}},
+                "modelProviders": {{
+                    "openai": [{{
+                        "id": "qwen3-coder-plus",
+                        "baseUrl": "{endpoint}",
+                        "envKey": "{env_key}"
+                    }}]
+                }},
+                "env": {{{extra_env}}}
+            }}"#
+        )
+    };
+
+    let intl = "https://coding-intl.dashscope.aliyuncs.com/v1";
+    let cn = "https://coding.dashscope.aliyuncs.com/v1";
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let settings_path = dir.path().join("settings.json");
+    let dotenv_path = dir.path().join(".env");
+    let base_env = BTreeMap::from([(
+        "RIMZ_QWEN_SETTINGS".to_owned(),
+        settings_path.display().to_string(),
+    )]);
+    let argv = vec!["qwen".to_owned(), "--model=qwen3-coder-plus".to_owned()];
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            intl,
+            "BAILIAN_CODING_PLAN_API_KEY",
+            r#""BAILIAN_CODING_PLAN_API_KEY": "stable-secret""#,
+        ),
+    )
+    .unwrap();
+    let ManagedLaunchState::Bound(intl_settings) =
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("expected Bound for intl settings");
+    };
+    let intl_key = intl_settings.account_key().to_owned();
+
+    fs::write(&dotenv_path, "BAILIAN_CODING_PLAN_API_KEY=stable-secret\n").unwrap();
+    let ManagedLaunchState::Bound(intl_dotenv) =
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("expected Bound for intl dotenv");
+    };
+    assert_eq!(intl_dotenv.account_key(), intl_key);
+    fs::remove_file(&dotenv_path).unwrap();
+
+    let mut env_secret = base_env.clone();
+    env_secret.insert(
+        "BAILIAN_CODING_PLAN_API_KEY".to_owned(),
+        "stable-secret".to_owned(),
+    );
+    let ManagedLaunchState::Bound(intl_env) =
+        QwenAdapter.resolve_managed_launch(&work, &env_secret, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("expected Bound for intl env");
+    };
+    assert_eq!(intl_env.account_key(), intl_key);
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            cn,
+            "BAILIAN_CODING_PLAN_API_KEY",
+            r#""BAILIAN_CODING_PLAN_API_KEY": "stable-secret""#,
+        ),
+    )
+    .unwrap();
+    let ManagedLaunchState::Bound(cn_settings) =
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("expected Bound for cn settings");
+    };
+    let cn_key = cn_settings.account_key().to_owned();
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            intl,
+            "CUSTOM_CODING_KEY",
+            r#""CUSTOM_CODING_KEY": "stable-secret""#,
+        ),
+    )
+    .unwrap();
+    let ManagedLaunchState::Bound(custom_settings) =
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv)
+    else {
+        panic!("expected Bound for custom key settings");
+    };
+    let custom_key = custom_settings.account_key().to_owned();
+
+    assert_eq!(
+        (intl_key.as_str(), cn_key.as_str(), custom_key.as_str()),
+        (
+            "0adca2bce533daca547e66bc5ac80929da30c6f8ca5fb1c4f6bac4b182bcc781",
+            "2f110cafdcc411ff0c7c7f1c62bae4dc34937d7c79749e8e83420feaa345f6a3",
+            "e4a325189c5d116bf85ebe207c8b1d7feb32addc4816974db0b7f371bae72d2e",
+        )
+    );
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            intl,
+            "BAILIAN_CODING_PLAN_API_KEY",
+            r#""BAILIAN_CODING_PLAN_API_KEY": "stable-secret""#,
+        ),
+    )
+    .unwrap();
+
+    for key in [
+        "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
+        "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+    ] {
+        let mut override_env = base_env.clone();
+        override_env.insert(key.to_owned(), "https://override.example".to_owned());
+        assert_eq!(
+            QwenAdapter.resolve_managed_launch(
+                &work,
+                &override_env,
+                Some("qwen3-coder-plus"),
+                &argv
+            ),
+            ManagedLaunchState::Unresolved,
+            "env {key} must force Unresolved"
+        );
+
+        let mut blank_env = base_env.clone();
+        blank_env.insert(key.to_owned(), "   ".to_owned());
+        assert!(
+            matches!(
+                QwenAdapter.resolve_managed_launch(
+                    &work,
+                    &blank_env,
+                    Some("qwen3-coder-plus"),
+                    &argv
+                ),
+                ManagedLaunchState::Bound(_)
+            ),
+            "blank env {key} must not force Unresolved"
+        );
+    }
+
+    fs::write(&dotenv_path, "ANTHROPIC_BASE_URL=https://proxy.example\n").unwrap();
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Unresolved
+    );
+    fs::remove_file(&dotenv_path).unwrap();
+
+    for key in ["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"] {
+        fs::write(
+            &settings_path,
+            settings_json(
+                intl,
+                "BAILIAN_CODING_PLAN_API_KEY",
+                &format!(
+                    r#""BAILIAN_CODING_PLAN_API_KEY": "stable-secret", "{key}": "https://proxy.example""#
+                ),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv),
+            ManagedLaunchState::Unresolved,
+            "settings.env {key} must force Unresolved"
+        );
+    }
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            intl,
+            "BAILIAN_CODING_PLAN_API_KEY",
+            r#""BAILIAN_CODING_PLAN_API_KEY": "stable-secret""#,
+        ),
+    )
+    .unwrap();
+    let mut conflicting_model = base_env.clone();
+    conflicting_model.insert("OPENAI_MODEL".to_owned(), "other-model".to_owned());
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(
+            &work,
+            &conflicting_model,
+            Some("qwen3-coder-plus"),
+            &argv
+        ),
+        ManagedLaunchState::Unresolved
+    );
+    let mut matching_model = base_env.clone();
+    matching_model.insert("OPENAI_MODEL".to_owned(), "qwen3-coder-plus".to_owned());
+    assert!(matches!(
+        QwenAdapter.resolve_managed_launch(&work, &matching_model, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Bound(_)
+    ));
+
+    fs::write(
+        &settings_path,
+        settings_json(
+            intl,
+            "BAILIAN_CODING_PLAN_API_KEY",
+            r#""BAILIAN_CODING_PLAN_API_KEY": "$SECRET_REF""#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(&work, &base_env, Some("qwen3-coder-plus"), &argv),
+        ManagedLaunchState::Unresolved
+    );
+    assert!(matches!(
+        QwenAdapter.probe_account(&base_env),
+        AccountProbe::Unavailable(AccountProbeError::SourceUnavailable)
+    ));
+
+    fs::write(
+        &settings_path,
+        r#"{"security":{"auth":{"selectedType":"openai"}},"env":{"OPENAI_API_KEY":"sk-direct"}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        QwenAdapter.probe_account(&base_env),
+        AccountProbe::Found(_)
+    ));
+    assert_eq!(
+        QwenAdapter.resolve_managed_launch(&work, &base_env, None, &["qwen".to_owned()]),
+        ManagedLaunchState::Unresolved
+    );
+}

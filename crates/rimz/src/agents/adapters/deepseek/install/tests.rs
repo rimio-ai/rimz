@@ -759,3 +759,97 @@ fn semantic_read_tolerates_custom_tags_non_string_sibling_keys_and_rejects_tagge
     assert!(!MANAGED_INTEGRATION.installed(&env));
     assert!(MANAGED_INTEGRATION.install_blocker(&env).is_some());
 }
+
+#[test]
+fn missing_plugin_beside_flow_sequence_patch_reports_plugin_alone_outdated() {
+    use crate::agents::capabilities::InstallationCapability;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dsh_home = temp.path().join("dsh");
+    let patch = patch_path(&dsh_home);
+    let plugin = plugin_path(&dsh_home);
+    fs::create_dir_all(patch.parent().unwrap()).unwrap();
+    fs::write(
+        &patch,
+        "[{insert: [{id: rimz-deepseek, name: \"/stale/rimz.mjs\"}]}]\n",
+    )
+    .unwrap();
+
+    let env = env_for(temp.path(), Some(&dsh_home), None);
+    let managed = super::super::DeepSeekAdapter.managed_integration().unwrap();
+    assert!(managed.managed_artifacts_present(&env));
+    assert!(!managed.installed(&env));
+    assert_eq!(
+        managed.outdated_files(&env, Default::default()),
+        vec![plugin]
+    );
+}
+
+#[test]
+fn leading_document_marker_and_comment_after_dash_survive_install_and_uninstall() {
+    use crate::agents::capabilities::InstallationCapability;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dsh_home = temp.path().join("dsh");
+    let patch = patch_path(&dsh_home);
+    let plugin = plugin_path(&dsh_home);
+    fs::create_dir_all(patch.parent().unwrap()).unwrap();
+    let original = concat!(
+        "---\n",
+        "- # comment between dash and item\n",
+        "  id: some-plugin\n",
+        "  disabled: false\n",
+    );
+    fs::write(&patch, original).unwrap();
+
+    let env = env_for(temp.path(), Some(&dsh_home), None);
+    let managed = super::super::DeepSeekAdapter.managed_integration().unwrap();
+    managed.install(&env, Default::default()).unwrap();
+    let after_install = fs::read_to_string(&patch).unwrap();
+    assert!(
+        after_install.starts_with(original),
+        "install altered prefix: {after_install:?}"
+    );
+    assert!(managed.installed(&env));
+
+    managed.uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&patch).unwrap(), original);
+
+    let quoted = serde_json::to_string(&plugin.to_string_lossy()).unwrap();
+    let stale_rimz_first = concat!(
+        "---\n",
+        "- # comment before rimz insert\n",
+        "  insert:\n",
+        "    - id: rimz-deepseek\n",
+        "      name: \"/stale/rimz.mjs\"\n",
+        "- # comment between dash and item\n",
+        "  id: some-plugin\n",
+        "  disabled: false\n",
+    );
+    fs::write(&patch, stale_rimz_first).unwrap();
+    managed.install(&env, Default::default()).unwrap();
+    let after_replace = fs::read_to_string(&patch).unwrap();
+    assert!(
+        after_replace.starts_with("---\n"),
+        "install must preserve leading document marker: {after_replace:?}"
+    );
+    assert!(
+        after_replace
+            .contains("- # comment between dash and item\n  id: some-plugin\n  disabled: false\n"),
+        "install must preserve commented user item: {after_replace:?}"
+    );
+    assert!(
+        !after_replace.contains("# comment before rimz insert"),
+        "install must replace old rimz item including its dash-comment line: {after_replace:?}"
+    );
+    assert!(managed.installed(&env));
+
+    let commented_rimz_first = format!(
+        "---\n- # comment before rimz insert\n  insert:\n    - id: rimz-deepseek\n      name: {quoted}\n- # comment between dash and item\n  id: some-plugin\n  disabled: false\n"
+    );
+    fs::write(&patch, &commented_rimz_first).unwrap();
+    fs::write(&plugin, PLUGIN_SOURCE).unwrap();
+    assert!(managed.installed(&env));
+    managed.uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&patch).unwrap(), original);
+}

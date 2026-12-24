@@ -4755,6 +4755,76 @@ fn hook_mid_turn_state_snapshot_carries_prompt_without_task_or_empty_lifecycle()
         )
         .unwrap();
     assert!(blank_prompt.lifecycle().is_none());
+
+    let mut with_cwd = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "cwd": "/work/snap",
+                "turn": 3,
+                "prompt": "refine patch",
+                "state_snapshot": true
+            }),
+            &empty,
+        )
+        .unwrap();
+    let cwd_obs = with_cwd.take_lifecycle().expect("snapshot with cwd");
+    assert_eq!(cwd_obs.worktree_path.as_deref(), Some("/work/snap"));
+    assert_eq!(cwd_obs.state_snapshot, Some(true));
+    assert_eq!(cwd_obs.prompt.as_deref(), Some("refine patch"));
+    assert_eq!(cwd_obs.task, None);
+
+    let missing_prompt = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "turn": 3,
+                "state_snapshot": true
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert!(missing_prompt.lifecycle().is_none());
+
+    let control_prompt = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "turn": 3,
+                "prompt": format!("{}internal", CONTROL_TAG_PREFIXES[0]),
+                "state_snapshot": true
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert!(control_prompt.lifecycle().is_none());
+
+    let mut normal_blank = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "turn": 4,
+                "prompt": "   "
+            }),
+            &empty,
+        )
+        .unwrap();
+    let normal_obs = normal_blank
+        .take_lifecycle()
+        .expect("normal turn_start with blank prompt");
+    assert_eq!(
+        normal_obs.signal,
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("4".to_owned())
+        }
+    );
+    assert_eq!(normal_obs.state_snapshot, None);
+    assert_eq!(normal_obs.prompt, None);
+    assert_eq!(normal_obs.task, None);
 }
 
 #[test]
@@ -5049,4 +5119,469 @@ fn subagent_end_reports_native_child_outcome() {
             "stop_reason={stop_reason:?}"
         );
     }
+}
+
+#[test]
+fn turn_end_reasons_and_missing_reason_match_across_hook_and_log_fold() {
+    use crate::agents::TurnErrorClass;
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::LifecycleSignal;
+    use crate::agents::session::LocalSessionLookup;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dsh_home = temp.path().join("dsh");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let empty = BTreeMap::new();
+
+    struct TurnEndCase {
+        name: &'static str,
+        reason: Option<serde_json::Value>,
+        status: AgentStatus,
+        label: Option<&'static str>,
+        signal: LifecycleSignal,
+        expect_turn_error: bool,
+    }
+
+    let cases = [
+        TurnEndCase {
+            name: "completed",
+            reason: Some(json!({ "kind": "completed" })),
+            status: AgentStatus::Success,
+            label: None,
+            signal: LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: false,
+        },
+        TurnEndCase {
+            name: "aborted",
+            reason: Some(json!({ "kind": "aborted" })),
+            status: AgentStatus::Idle,
+            label: None,
+            signal: LifecycleSignal::TurnInterrupted {
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: false,
+        },
+        TurnEndCase {
+            name: "interrupted",
+            reason: Some(json!({ "kind": "interrupted" })),
+            status: AgentStatus::Idle,
+            label: None,
+            signal: LifecycleSignal::TurnInterrupted {
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: false,
+        },
+        TurnEndCase {
+            name: "blocked",
+            reason: Some(json!({ "kind": "blocked" })),
+            status: AgentStatus::Failed,
+            label: Some("blocked"),
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "max-tokens",
+            reason: Some(json!({ "kind": "max-tokens" })),
+            status: AgentStatus::Failed,
+            label: Some("max-tokens"),
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "forked",
+            reason: Some(json!({ "kind": "forked" })),
+            status: AgentStatus::Failed,
+            label: Some("forked"),
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "error-message",
+            reason: Some(json!({
+                "kind": "error",
+                "error": { "code": "rate_limit", "message": "  too\tmany\nrequests  " }
+            })),
+            status: AgentStatus::Failed,
+            label: Some("too many requests"),
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "error-code-only",
+            reason: Some(json!({
+                "kind": "error",
+                "error": { "code": "  TOOL_FAILED  ", "message": "   " }
+            })),
+            status: AgentStatus::Failed,
+            label: Some("TOOL_FAILED"),
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "error-empty",
+            reason: Some(json!({ "kind": "error", "error": {} })),
+            status: AgentStatus::Failed,
+            label: None,
+            signal: LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: true,
+        },
+        TurnEndCase {
+            name: "unknown-kind",
+            reason: Some(json!({ "kind": "future-reason" })),
+            status: AgentStatus::Idle,
+            label: None,
+            signal: LifecycleSignal::TurnInterrupted {
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: false,
+        },
+        TurnEndCase {
+            name: "missing-reason",
+            reason: None,
+            status: AgentStatus::Idle,
+            label: None,
+            signal: LifecycleSignal::TurnInterrupted {
+                turn_id: Some("1".to_owned()),
+            },
+            expect_turn_error: false,
+        },
+    ];
+
+    for TurnEndCase {
+        name,
+        reason,
+        status: expected_status,
+        label: expected_label,
+        signal: expected_signal,
+        expect_turn_error,
+    } in cases
+    {
+        let mut hook_payload = json!({ "session_id": name, "turn": 1 });
+        let mut log_data = json!({ "turn": 1 });
+        if let Some(reason) = reason {
+            hook_payload["reason"] = reason.clone();
+            log_data["reason"] = reason;
+        }
+
+        let mut decoded = DeepSeekAdapter
+            .decode_hook("turn_end", &hook_payload, &empty)
+            .unwrap();
+        let hook_err = decoded
+            .turn_error()
+            .map(|err| (err.class, err.ended_turn, err.label.clone()));
+        let expected_err = expect_turn_error.then(|| {
+            (
+                TurnErrorClass::Failed,
+                true,
+                expected_label.map(str::to_owned),
+            )
+        });
+        assert_eq!(hook_err, expected_err, "hook error mismatch for {name}");
+        let obs = decoded.take_lifecycle().expect("turn_end lifecycle");
+        assert_eq!(
+            obs.signal, expected_signal,
+            "hook signal mismatch for {name}"
+        );
+
+        let session_dir = bucket.join(name);
+        fs::create_dir_all(&session_dir).unwrap();
+        let content = format!(
+            "{}\n{}\n{}\n",
+            header_line(name, 1_760_000_000_000, "/work/repo"),
+            event_line("turn/start", 0, 1_760_000_001_000, json!({ "turn": 1 })),
+            event_line("turn/end", 1, 1_760_000_002_000, log_data),
+        );
+        fs::write(session_dir.join(PLAIN_LOG_FILENAME), content).unwrap();
+
+        let LocalSessionLookup::Found(located) =
+            DeepSeekAdapter.locate_session(&AgentSessionId::from(name), &env)
+        else {
+            panic!("session {name} must be located");
+        };
+        let LocalSessionProjection::Lifecycle(state) = located.projection else {
+            panic!("session {name} must project lifecycle");
+        };
+        assert_eq!(
+            state.status, expected_status,
+            "log status mismatch for {name}"
+        );
+        assert_eq!(
+            state.phase,
+            TurnPhase::Idle,
+            "log phase mismatch for {name}"
+        );
+        assert_eq!(
+            state.native_prompt_detail.as_deref(),
+            expected_label,
+            "log label mismatch for {name}"
+        );
+    }
+}
+
+#[test]
+fn hook_ask_detail_and_extra_questions_cover_approval_many_and_empty() {
+    use crate::agents::AskKind;
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::LifecycleSignal;
+
+    let empty = BTreeMap::new();
+    let decode_ask = |event: &str, payload: serde_json::Value| {
+        let mut out = DeepSeekAdapter
+            .decode_hook(event, &payload, &empty)
+            .unwrap();
+        let q_len = out.questions().len();
+        let signal = out.take_lifecycle().expect("ask lifecycle").signal;
+        match signal {
+            LifecycleSignal::AwaitingInput {
+                kind,
+                detail,
+                extra_questions,
+                ..
+            } => (kind, q_len, detail, extra_questions),
+            other => panic!("expected AwaitingInput for {event}, got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        decode_ask(
+            "approval_request",
+            json!({
+                "session_id": "s1",
+                "tool_name": "bash",
+                "call_id": "c1",
+                "reason": "  run \n git   push  "
+            })
+        ),
+        (
+            AskKind::Permission,
+            0,
+            Some("bash: run git push".to_owned()),
+            0
+        )
+    );
+    assert_eq!(
+        decode_ask(
+            "approval_request",
+            json!({
+                "session_id": "s1",
+                "tool_name": "bash",
+                "call_id": "c2",
+                "reason": { "nested": true }
+            })
+        ),
+        (AskKind::Permission, 0, Some("bash".to_owned()), 0)
+    );
+    assert_eq!(
+        decode_ask(
+            "approval_request",
+            json!({
+                "session_id": "s1",
+                "tool_name": "   ",
+                "call_id": "c3",
+                "reason": "  confirm delete  "
+            })
+        ),
+        (AskKind::Permission, 0, Some("confirm delete".to_owned()), 0)
+    );
+    assert_eq!(
+        decode_ask(
+            "approval_request",
+            json!({ "session_id": "s1", "call_id": "c4" })
+        ),
+        (AskKind::Permission, 0, None, 0)
+    );
+
+    assert_eq!(
+        decode_ask(
+            "user_questions_request",
+            json!({
+                "session_id": "s1",
+                "ask_kind": "question",
+                "request_id": "q5",
+                "detail": "fallback detail",
+                "questions": [
+                    { "question": "First?" },
+                    { "question": "Second?" },
+                    { "question": "Third?" },
+                    { "question": "Fourth?" },
+                    { "question": "Fifth?" }
+                ]
+            })
+        ),
+        (AskKind::Question, 4, Some("First?".to_owned()), 4)
+    );
+    assert_eq!(
+        decode_ask(
+            "user_questions_request",
+            json!({
+                "session_id": "s1",
+                "ask_kind": "question",
+                "request_id": "q4",
+                "questions": [
+                    { "question": "One?" },
+                    { "question": "Two?" },
+                    { "question": "Three?" },
+                    { "question": "Four?" }
+                ]
+            })
+        ),
+        (AskKind::Question, 4, Some("One?".to_owned()), 3)
+    );
+    assert_eq!(
+        decode_ask(
+            "user_questions_request",
+            json!({
+                "session_id": "s1",
+                "ask_kind": "question",
+                "request_id": "q0-detail",
+                "detail": "  Confirm selection  ",
+                "questions": []
+            })
+        ),
+        (
+            AskKind::Question,
+            0,
+            Some("Confirm selection".to_owned()),
+            0
+        )
+    );
+    assert_eq!(
+        decode_ask(
+            "user_questions_request",
+            json!({
+                "session_id": "s1",
+                "ask_kind": "question",
+                "request_id": "q0-none",
+                "questions": []
+            })
+        ),
+        (AskKind::Question, 0, None, 0)
+    );
+}
+
+#[test]
+fn first_event_at_and_last_activity_ignore_replaced_tool_result_non_user_and_attempt() {
+    use crate::agents::session::LocalSessionLookup;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dsh_home = temp.path().join("dsh");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let created_ms = 1_760_000_000_000_i64;
+    let ts = |ms: i64| Timestamp::from_millisecond(ms).unwrap();
+
+    let locate = |id: &str, lines: &[serde_json::Value]| {
+        let dir = bucket.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let body = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(dir.join(PLAIN_LOG_FILENAME), body).unwrap();
+        let LocalSessionLookup::Found(obs) =
+            DeepSeekAdapter.locate_session(&AgentSessionId::from(id), &env)
+        else {
+            panic!("session {id} must be located");
+        };
+        obs
+    };
+
+    let replaced_tool_result = |seq: u64, time_ms: i64| {
+        json!({
+            "type": "tool/result",
+            "seq": seq,
+            "time": time_ms,
+            "surfaceOp": { "op": "replace", "startSeq": 0, "endSeq": 0 },
+            "data": { "message": { "toolCallId": "c1" } }
+        })
+    };
+    let attempt = |seq: u64, time_ms: i64| {
+        event_line(
+            "assistant/attempt",
+            seq,
+            time_ms,
+            json!({ "turn": 1, "step": 1, "stream": [] }),
+        )
+    };
+
+    let only_ignored = locate(
+        "sess-only-ignored",
+        &[
+            header_line("sess-only-ignored", created_ms, "/work/repo"),
+            user_message_line(0, created_ms + 1_000, "runtime-context", "injected"),
+            replaced_tool_result(1, created_ms + 2_000),
+            event_line(
+                "tool/result",
+                2,
+                created_ms + 2_500,
+                json!({ "message": { "toolCallId": "c2" } }),
+            ),
+            attempt(3, created_ms + 3_000),
+        ],
+    );
+    assert_eq!(only_ignored.first_event_at, None);
+    assert_eq!(only_ignored.last_activity, ts(created_ms));
+
+    let after_real = locate(
+        "sess-after-real",
+        &[
+            header_line("sess-after-real", created_ms, "/work/repo"),
+            user_message_line(0, created_ms + 1_000, "user", "real prompt"),
+            replaced_tool_result(1, created_ms + 2_000),
+            user_message_line(2, created_ms + 3_000, "skill-catalog", "skills"),
+            attempt(3, created_ms + 4_000),
+        ],
+    );
+    assert_eq!(after_real.first_event_at, Some(ts(created_ms + 1_000)));
+    assert_eq!(after_real.last_activity, ts(created_ms + 1_000));
+
+    let append_tool_result = locate(
+        "sess-append-result",
+        &[
+            header_line("sess-append-result", created_ms, "/work/repo"),
+            json!({
+                "type": "tool/result",
+                "seq": 0,
+                "time": created_ms + 5_000,
+                "surfaceOp": "append",
+                "data": { "message": { "toolCallId": "c3" } }
+            }),
+        ],
+    );
+    assert_eq!(
+        append_tool_result.first_event_at,
+        Some(ts(created_ms + 5_000))
+    );
+    assert_eq!(append_tool_result.last_activity, ts(created_ms + 5_000));
 }
