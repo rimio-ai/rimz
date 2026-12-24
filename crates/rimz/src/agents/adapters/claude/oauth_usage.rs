@@ -619,10 +619,7 @@ pub(super) fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Re
     match std::fs::read(&path) {
         Ok(bytes) => Ok(bytes),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if names_config_dir(login_env) {
-                return Err(ClaudeOauthUsageErr::NoCredentials);
-            }
-            read_keychain_credentials_bytes()
+            read_keychain_credentials_bytes(&keychain_service_name(login_env))
         }
         Err(err) => Err(ClaudeOauthUsageErr::Io(err)),
     }
@@ -642,22 +639,24 @@ pub(super) fn parse_max_rate_limit_tier(bytes: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn names_config_dir(login_env: &BTreeMap<String, String>) -> bool {
-    super::remote_consent::configured_dir(login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str))
-        .is_some()
+const KEYCHAIN_SERVICE_BASE: &str = "Claude Code-credentials";
+
+fn keychain_service_name(login_env: &BTreeMap<String, String>) -> String {
+    let Some(dir) = super::remote_consent::configured_dir(
+        login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+    ) else {
+        return KEYCHAIN_SERVICE_BASE.to_owned();
+    };
+    let digest = hex::encode(Sha256::digest(dir.as_os_str().as_encoded_bytes()));
+    format!("{KEYCHAIN_SERVICE_BASE}-{}", &digest[..8])
 }
 
-fn read_keychain_credentials_bytes() -> Result<Vec<u8>> {
+fn read_keychain_credentials_bytes(service: &str) -> Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
         let mut command = crate::child_process::command("/usr/bin/security");
         command
-            .args([
-                "find-generic-password",
-                "-s",
-                "Claude Code-credentials",
-                "-w",
-            ])
+            .args(["find-generic-password", "-s", service, "-w"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -670,6 +669,7 @@ fn read_keychain_credentials_bytes() -> Result<Vec<u8>> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = service;
         Err(ClaudeOauthUsageErr::NoCredentials)
     }
 }

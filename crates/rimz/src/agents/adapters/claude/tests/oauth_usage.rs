@@ -1211,17 +1211,6 @@ fn limit_reset_grants_drop_spent_flag_paused_and_survive_mistyped_detail() {
 }
 
 #[test]
-fn keychain_skip_follows_the_config_dir_that_config_home_resolves() {
-    let env = |value: &str| BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), value.to_owned())]);
-    assert!(names_config_dir(&env("/named")));
-    assert!(names_config_dir(&env(" , /named")));
-    assert!(!names_config_dir(&env("")));
-    assert!(!names_config_dir(&env(",")));
-    assert!(!names_config_dir(&env(" , ")));
-    assert!(!names_config_dir(&BTreeMap::new()));
-}
-
-#[test]
 fn profile_fingerprint_and_account_key_match_pinned_hashes() {
     assert_eq!(
         super::super::account::profile_fingerprint(
@@ -1359,4 +1348,24 @@ fn mistyped_limit_reset_fields_preserve_usage_windows_and_fail_closed() {
         let wire: UsageWire = serde_json::from_str(&body).unwrap();
         assert!(redemption_hold(&wire, now).is_some(), "live hold: {body}");
     }
+}
+
+#[test]
+fn keychain_service_name_hashes_configured_config_dir() {
+    let env = |value: &str| BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), value.to_owned())]);
+    for unset in [BTreeMap::new(), env(""), env(","), env(" , ")] {
+        assert_eq!(keychain_service_name(&unset), "Claude Code-credentials");
+    }
+    assert_eq!(
+        keychain_service_name(&env("/named")),
+        "Claude Code-credentials-a6ded09b"
+    );
+    assert_eq!(
+        keychain_service_name(&env(" , /named , /other")),
+        "Claude Code-credentials-a6ded09b"
+    );
+    assert_ne!(
+        keychain_service_name(&env("/named")),
+        keychain_service_name(&env("/other"))
+    );
 }
