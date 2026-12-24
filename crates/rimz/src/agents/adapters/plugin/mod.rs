@@ -662,11 +662,9 @@ fn normalize_plugin_percent(raw: f64) -> Option<f64> {
 }
 
 fn envelope_token_wire(payload: &Value, envelope: &Envelope) -> Option<PluginTokenWire> {
-    let used_percentage = payload
-        .get("context_pct")
-        .or_else(|| payload.get("context_window_pct"))
-        .and_then(Value::as_u64)
-        .or(envelope.context_pct)
+    let used_percentage = envelope
+        .context_pct
+        .or_else(|| payload.get("context_window_pct").and_then(Value::as_u64))
         .map(|pct| f64::from(pct.min(100) as u8));
     let current_context_tokens = payload_total_tokens(payload, envelope.total_tokens);
     let current_usage = (envelope.input_tokens.is_some()
@@ -718,23 +716,16 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     let observed_at = Timestamp::now();
     let object = payload.as_object()?;
     let wire = PluginContextWire::deserialize(payload).ok()?;
-    let model_id = if object.contains_key("model_id") {
-        wire.model_id
-    } else {
-        envelope.model.clone()
-    };
-    let cost = if object.contains_key("cost") {
-        wire.cost
-    } else {
+    let model_id = wire.model_id.or_else(|| envelope.model.clone());
+    let cost = wire.cost.or_else(|| {
         envelope.total_cost_usd.map(|total_cost_usd| AgentCost {
             total_cost_usd: Some(total_cost_usd),
             ..AgentCost::default()
         })
-    };
+    });
     let token_wire = match object.get("tokens") {
-        Some(Value::Null) => None,
+        None | Some(Value::Null) => envelope_token_wire(payload, envelope),
         Some(tokens) => Some(PluginTokenWire::deserialize(tokens).ok()?),
-        None => envelope_token_wire(payload, envelope),
     };
     let mut context = AgentContext::new(source, observed_at);
     context.session_name = wire.session_name;

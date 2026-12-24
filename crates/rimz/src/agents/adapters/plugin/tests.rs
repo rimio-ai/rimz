@@ -2154,8 +2154,9 @@ fn context_observation_pins_pct_precedence_cap_and_rate_limits_stamping() {
     );
     assert_eq!(
         pct_of(json!({ "context_pct": Value::Null, "context_window_pct": 55 })),
-        (None, None)
+        (Some(55.0), Some(55.0))
     );
+    assert_eq!(pct_of(json!({ "context_pct": Value::Null })), (None, None));
     assert_eq!(
         pct_of(json!({ "context_pct": 150 })),
         (Some(100.0), Some(100.0))
@@ -2164,6 +2165,85 @@ fn context_observation_pins_pct_precedence_cap_and_rate_limits_stamping() {
         pct_of(json!({ "context_window_pct": 150 })),
         (Some(100.0), Some(100.0))
     );
+
+    let contexts_of = |extra: Value| {
+        let mut payload = json!({
+            "protocol": 1,
+            "hook_event_name": "context",
+            "session_id": "root",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        [
+            adapter
+                .observe_context("testbot", &payload)
+                .expect("observe_context")
+                .context,
+            adapter
+                .decode_hook("context", &payload, &BTreeMap::new())
+                .expect("decode_hook")
+                .observed_context()
+                .expect("hook observed_context")
+                .context
+                .clone(),
+        ]
+    };
+
+    for context in contexts_of(json!({
+        "model_id": Value::Null,
+        "model": "env-model",
+        "cost": Value::Null,
+        "total_cost_usd": 1.25,
+        "tokens": Value::Null,
+        "total_tokens": 4200,
+        "context_window": 10000,
+    })) {
+        assert_eq!(context.model_id.as_deref(), Some("env-model"));
+        assert_eq!(
+            context.cost.as_ref().and_then(|cost| cost.total_cost_usd),
+            Some(1.25)
+        );
+        assert_eq!(
+            context
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.reading())
+                .and_then(|reading| reading.occupancy_tokens()),
+            Some(4200)
+        );
+        assert_eq!(
+            context
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.context_window_size),
+            Some(10000)
+        );
+    }
+
+    for context in contexts_of(json!({
+        "model_id": "explicit-model",
+        "model": "env-model",
+        "cost": { "total_cost_usd": 2.5 },
+        "total_cost_usd": 1.25,
+        "tokens": { "current_context_tokens": 1000, "context_window_size": 10000 },
+        "total_tokens": 4200,
+        "context_window": 10000,
+    })) {
+        assert_eq!(context.model_id.as_deref(), Some("explicit-model"));
+        assert_eq!(
+            context.cost.as_ref().and_then(|cost| cost.total_cost_usd),
+            Some(2.5)
+        );
+        assert_eq!(
+            context
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.reading())
+                .and_then(|reading| reading.occupancy_tokens()),
+            Some(1000)
+        );
+    }
 
     let stamped_payload = json!({
         "protocol": 1,
