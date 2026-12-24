@@ -237,7 +237,6 @@ fn antigravity_shell_hooks_fold_across_parked_stop_kill_finish_and_idle_repair()
         ]
     );
 
-    // manage_task kill via PostToolUse:observed drops task-4.
     events.push(decode_event(
         2,
         "PostToolUse:observed",
@@ -256,7 +255,6 @@ fn antigravity_shell_hooks_fold_across_parked_stop_kill_finish_and_idle_repair()
         vec![(task2.as_str(), t2.parse::<Timestamp>().unwrap().as_second())]
     );
 
-    // run_command PostToolUse:mutating drops task-2.
     events.push(decode_event(
         3,
         "PostToolUse:mutating",
@@ -272,7 +270,6 @@ fn antigravity_shell_hooks_fold_across_parked_stop_kill_finish_and_idle_repair()
     let agents = reduce_agent_states(&events);
     assert!(agents[0].background_shells.is_empty());
 
-    // Missed finish: re-parked Stop lists both again, then fullyIdle: true empties the list.
     events.push(decode_event(
         4,
         "Stop",
@@ -303,9 +300,6 @@ fn antigravity_shell_hooks_fold_across_parked_stop_kill_finish_and_idle_repair()
 
 #[test]
 fn subagent_stopped_clears_background_shells_and_scripts_so_closed_child_rests() {
-    // Replays live case-c: child parks on a background shell, is killed without
-    // firing its own unparked Stop, and parent's unparked RimzProviderRest closes
-    // it through SubagentReconciled (subagent_stopped, no background_shells field).
     let parent_id = "96f57d1b-763b-41a9-9810-81de0eb36c58";
     let child_id = "cd31b7f8-acde-4fb9-8034-3bcc0d7d9b7e";
     let events = [
@@ -402,7 +396,6 @@ fn subagent_stopped_clears_background_shells_and_scripts_so_closed_child_rests()
         ),
     ];
 
-    // While parked, the child holds its background shell and script.
     let mid = reduce_agent_states(&events[..5]);
     let mid_child = mid.iter().find(|a| a.agent_id == child_id).unwrap();
     assert_eq!(mid_child.status, AgentStatus::Running);
@@ -410,8 +403,6 @@ fn subagent_stopped_clears_background_shells_and_scripts_so_closed_child_rests()
     assert_eq!(mid_child.background_shells.len(), 1);
     assert_eq!(mid_child.background_scripts.len(), 1);
 
-    // After SubagentReconciled (subagent_stopped), the child holds neither shell
-    // nor script, and the projected view rests both child and parent at Success.
     let final_agents = reduce_agent_states(&events);
     let child = final_agents
         .iter()

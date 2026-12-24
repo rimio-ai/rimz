@@ -5,8 +5,6 @@ use crate::ids::{AgentKind, MuxName, PaneId};
 use crate::store::snapshot::SidebarSnapshot;
 use crate::store::snapshot::testkit::{AgentStateFx, agent, ago, room};
 
-/// A pane fixture with an explicit command and optional window name, so a
-/// test can build daemon hosts, sidebars, and working shells across views.
 fn pane_cmd(raw: &str, view: &str, command: &str, view_name: Option<&str>) -> PaneRef {
     PaneRef {
         pane_id: PaneId::from_parts(MuxName::Zellij, raw),
@@ -369,8 +367,6 @@ fn owner(id: &str, pid: u32, ancestors: &[u32]) -> crate::pane::RuntimeOwner {
     }
 }
 
-/// A live tmux pane rooted at `root`, started 60 s before the epoch, running
-/// `command` and hosting no classified process.
 fn rooted(raw: &str, root: Option<u32>, command: &str) -> PaneRef {
     PaneRef {
         pane_id: PaneId::from_parts(MuxName::Tmux, raw),
@@ -578,7 +574,6 @@ fn an_unknown_owner_binds_an_eager_kind_only_with_its_program_and_fresh_clocks()
     }
 }
 
-/// A foreground program that names a built-in kind other than `kind`.
 fn other_kind_program(kind: &str) -> &'static str {
     let program = if kind == "claude" { "codex" } else { "claude" };
     assert_eq!(
@@ -666,9 +661,6 @@ fn a_dead_owners_child_kept_for_display_is_judged_unknown() {
     );
 }
 
-/// The tenant rule of `crates/rimz/src/sidebar/AGENTS.md`: each row a pane can
-/// show between its shell row and its bound card, read for an Unknown eager
-/// row (no owner) and a Proven one (the owner's chain holds the root).
 #[test]
 fn tenant_rows_between_shell_and_card_follow_the_verdict() {
     let zellij = PaneRef {
@@ -729,8 +721,6 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
         }
     }
 
-    // A `CommandChanged` overlay rebuilds the row from the event's command
-    // alone, whatever the verdict; the next pull judges the card again.
     for (verdict, recorded, command) in [
         ("unknown", None, "claude"),
         ("proven", Some(owner("sess", 90, &[84, 12])), "zsh"),
@@ -759,8 +749,6 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
         );
     }
 
-    // On the next pull, a Proven row whose pane now runs another kind in the
-    // foreground (no hosted kind) gives the pane up.
     let mut row = agent("claude", "sess", AgentStatus::Idle, 1)
         .worktree("/repo/main")
         .active_ago(5)

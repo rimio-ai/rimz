@@ -370,7 +370,6 @@ fn attach_login_moves_the_stamp_and_an_absent_one_keeps_it() {
 
     let born = attach(Some("work"));
     assert_eq!(stamp(std::slice::from_ref(&born)), "codex@work");
-    // An event written before the field replays to the previous stamp.
     assert_eq!(stamp(&[born.clone(), attach(None)]), "codex@work");
     assert_eq!(
         stamp(&[born.clone(), attach(Some("personal"))]),
@@ -753,9 +752,6 @@ fn serialized_lifecycle_event_folds_like_constructed_event() {
     );
 }
 
-/// A duplicated key reads its last row as prior, and each assigned row
-/// becomes the prior for that key's later rows: both copies land on the
-/// last row's name and share one ordinal.
 #[test]
 fn backfill_duplicate_keys_read_the_last_row_then_the_assigned_one() {
     let first = agent("claude", "dup", AgentStatus::Idle, 1);
@@ -901,9 +897,6 @@ fn carries_codex_origin_forward() {
 
 #[test]
 fn bound_launch_creates_a_running_card_and_keeps_the_starting_ordinal() {
-    // A Bound launch with a prompt mints one Running/Reasoning card pinned to
-    // the bound pane at ordinal 1 — and a prior Starting launch that already
-    // claimed that ordinal must not bump it.
     for (label, launches) in [
         (
             "bound only",
@@ -1182,8 +1175,6 @@ fn explicit_name_collision_remint_clears_explicit_bit() {
 
 #[test]
 fn launch_description_without_prompt_creates_idle_card() {
-    // Interactive launch (no prompt) must be Idle so a card-only description
-    // does not make the agent look busy.
     let agents = reduce_agent_states(&[launch_event(
         "codex",
         AgentLaunchPayload {
@@ -2648,7 +2639,6 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
     let stale_pane = PaneId::parse("tmux:%9").unwrap();
     let prov_pane = PaneId::parse("tmux:%3").unwrap();
 
-    // 1. An unseen non-provisional session still takes its row and minted handle from Bound.
     let unseen_bound = launch_event(
         "claude",
         AgentLaunchPayload {
@@ -2668,8 +2658,6 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
         Some(&unseen_pane)
     );
 
-    // 2. A hook-registered (unbound) non-provisional session still folds Starting and its first
-    //    Bound.
     let unbound_setup = vec![
         raw_lifecycle_at(
             "claude",
@@ -2775,8 +2763,6 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
     );
     let ended_at = before.ended_at.expect("ended timestamp");
 
-    // 3. Duplicate (same epoch) and stale (lower / omitted epoch) Bounds for the same launch are
-    //    ignored.
     let mut replay = setup.clone();
     for (offset, epoch_val) in [(10, Some(2)), (11, Some(1)), (12, None)] {
         let mut bound = launch_event(
@@ -2802,7 +2788,6 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
         .expect("real-sess row after duplicate/stale Bound");
     assert_eq!(after_same_launch, before);
 
-    // 4. A higher-epoch Bound, a Bound for another launch, and a non-Bound Failed event still fold.
     let mut higher_epoch = setup.clone();
     higher_epoch.push(launch_event(
         "claude",
@@ -2869,7 +2854,6 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
         .expect("real-sess row after Failed");
     assert_eq!(after_failed.status, AgentStatus::Failed);
 
-    // 5. A provisional launch row still updates from Starting to Bound.
     let prov = reduce_agent_states(&[
         raw_launch(AgentLaunchState::Starting, "launch_p", "lucid-atlas", None),
         launch_event(
@@ -2895,8 +2879,6 @@ fn absorbed_and_inherited_sessions_ignore_duplicate_bound() {
     let pane_2 = PaneId::parse("tmux:%2").unwrap();
     let stale_pane = PaneId::parse("tmux:%9").unwrap();
 
-    // 1. A hand-started session absorbing a bound swap reservation takes `launch_bound`, so a
-    // later reservationless resume `Bound` at that epoch or lower preserves turn state and epoch.
     let absorb_setup = vec![
         raw_lifecycle_at(
             "claude",
@@ -2989,8 +2971,6 @@ fn absorbed_and_inherited_sessions_ignore_duplicate_bound() {
         .expect("hand-sess after duplicate Bound");
     assert_eq!(hand_after, hand_before);
 
-    // 2. A `/clear` successor in the same process inherits `launch_bound` from its bound
-    // predecessor, so a reservationless resume `Bound` preserves its completed turn.
     let mut initial = launch_payload("launch_root", "coder");
     initial.launch_id = Some("launch_root".into());
     initial.pane_id = Some(pane_1.clone());
@@ -3286,8 +3266,6 @@ fn hand_started_clear_links_successor_chains_and_guards_process_and_subagent() {
     .collect();
     assert_eq!(members, vec!["hand-1", "hand-2", "hand-3"]);
 
-    // A root that ends after its successor registered (a provider with no end
-    // hook at /clear) is not handed its own session id back by that successor.
     let late_end = [
         same_process_registration("hand-1", "hand-card-1", 1, "tmux:%1", 41),
         same_process_registration("hand-2", "hand-card-2", 2, "tmux:%1", 41),
@@ -3336,8 +3314,6 @@ fn stamped_predecessor_wins_over_earlier_unstamped_root_on_same_instance() {
 #[test]
 fn stamped_successor_blocks_mismatched_session_id_link_and_allows_matching_stamp() {
     let mut events = resumed_fork_events("tmux:%1");
-    // Drop the provider-owned attach and single fork from `resumed_fork_events`
-    // so two forks register on the provider pid before the provider attach lands.
     let provider_attach = events.remove(4);
     let _single_fork = events.pop().expect("fork");
     let stamped_fork = |secs: i64, id: &str, name: &str| {
@@ -3406,8 +3382,6 @@ fn stamped_successor_blocks_mismatched_session_id_link_and_allows_matching_stamp
         assert_eq!(fork.team.as_deref(), Some("forge"), "{id}");
     }
 
-    // A resumed hand-started session whose hooks carry its own session id as
-    // the launch stamp still links its /clear successor to that root.
     let hand_events = [
         same_process_registration("hand-root", "hand-card", 1, "tmux:%2", 60),
         raw_lifecycle_at(
@@ -3519,9 +3493,6 @@ fn earlier_unstamped_root_never_inverts_onto_later_unlinked_same_instance_sessio
         "an earlier unstamped root must never invert onto a later unlinked session"
     );
 
-    // Equal timestamps (same-second tests and compaction continuations) still
-    // link the successor to its predecessor, and a strictly later successor
-    // still links to the earlier root.
     let same_second = [
         same_process_registration("root-eq", "card-1", 1, "tmux:%2", 61),
         same_process_registration("succ-eq", "card-2", 1, "tmux:%2", 61),

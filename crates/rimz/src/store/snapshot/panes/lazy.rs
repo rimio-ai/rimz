@@ -57,17 +57,12 @@ pub enum LazyAgentPairingMethod {
     DeterministicFallback,
 }
 
-/// Lifecycle phase whose hook may recover a missing pane stamp. Follow-latest
-/// registrations and first turn-start signals may adopt an occupied pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookPaneRecoveryPhase {
     Registered,
     TurnStarted,
 }
 
-/// Typed prior-rollup context for pure hook pane recovery. Construction derives
-/// registration chronology once; [`Self::already_stamped`] stays cheap enough
-/// for CLI to avoid live mux probes on later turns.
 pub struct HookPaneRecoveryContext<'a> {
     kind: &'a AgentKind,
     agent_id: &'a AgentSessionId,
@@ -286,10 +281,6 @@ impl<'a> HookPaneRecoveryContext<'a> {
         }
     }
 
-    /// Daemon-hooked kinds adopt until the incoming id carries a pane stamp or
-    /// has entered a turn. A pane-less registration record therefore remains
-    /// eligible for its first turn start. Follow-latest kinds may retry until the
-    /// incoming id carries a pane stamp.
     fn can_share_occupied_pane(&self) -> bool {
         let Some(definition) = crate::agents::spec_by_kind(self.kind.as_str()) else {
             return false;
@@ -665,10 +656,6 @@ fn lazy_pairing_diagnostic(
     }
 }
 
-/// The common live-pane identity for agent commands: foreground command names a
-/// known agent kind, the pane is not marked as a foreign-user elevated agent,
-/// and the pane has a non-empty worktree path from the mux cwd or RimZ's
-/// supervised-wrapper manifest.
 pub(super) fn agent_pane_identity(
     pane: &PaneRef,
 ) -> Option<(&'static str, &'static AgentSpec, &str)> {
@@ -688,9 +675,6 @@ fn pane_has_untracked_frontend(pane: &PaneRef, kind: &str) -> bool {
         .is_some_and(|cmdline| crate::agents::is_untracked_frontend(kind, cmdline))
 }
 
-/// The resting row for a wired agent pane that no session claimed: `○ <kind>`
-/// with adapter-owned model/window defaults when known, in the producer's own
-/// lane for its directory.
 fn idle_agent_row(
     pane: &PaneRef,
     definition: &AgentSpec,
@@ -772,9 +756,6 @@ pub(super) fn untracked_mode_fix(pane: &PaneRef, kind: &str) -> Option<String> {
     crate::agents::find_definition(kind)?.untracked_mode_fix(command)
 }
 
-/// Project a realtime command overlay for an already frame-admitted pane. This
-/// uses the same agent-pane identity gate as the verified pull path, but only
-/// projects the unbound not-tracked or idle row before ordinary process rows.
 pub(in crate::store::snapshot) fn row_from_frame_pane(
     pane: &PaneRef,
     wiring: &super::PaneWiring<'_>,

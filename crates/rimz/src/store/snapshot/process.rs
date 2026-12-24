@@ -1,6 +1,3 @@
-//! Non-agent process rows: command classification past launchers, sudo, RimZ's
-//! supervised agent wrapper, and the agent-kind sniffing for wrapped commands.
-
 use jiff::Timestamp;
 
 use super::row::{ProcessCard, ProcessState, RowCard, SidebarRow};
@@ -8,18 +5,10 @@ use crate::agents::registry::command_agent_kind;
 use crate::pane::PaneRef;
 use crate::proc::command::{command_program_basename, program_label, rimz_exec_worktree_path};
 
-/// Whether a pane no agent has bound carries enough identity to render a
-/// process row. Foreground display wins, but a spawn command also admits the
-/// pane so a single foreground race cannot erase a known pane.
 pub(super) fn pane_command_is_known(pane: &PaneRef) -> bool {
     display_command(pane).is_some()
 }
 
-/// Worktree path for a pane row: prefer the mux-reported cwd when it is
-/// non-empty, then fall back to RimZ's supervised agent wrapper manifest from
-/// the spawn command and finally the foreground command. Used by both process
-/// rows and the agent-pane ladder so empty-cwd races do not diverge between
-/// the two projections.
 pub(crate) fn pane_worktree_path(pane: &PaneRef) -> Option<&str> {
     pane.cwd
         .as_deref()
@@ -68,11 +57,6 @@ pub(super) fn row_from_process(pane: &PaneRef, now: Timestamp) -> SidebarRow {
     } else {
         ProcessState::Idle
     };
-    // An active pane anchors its primary line on the shell that owns it (its root
-    // process), so the line stays put as commands come and go while the live
-    // command rides the second line. Launch plumbing keeps that shell label idle;
-    // other idle panes keep their foreground program. Where the process backend
-    // can't name the shell, fall back to the program.
     let name = if elevated.is_some() {
         program.clone()
     } else if state.is_busy() || launch_plumbing {
@@ -88,9 +72,6 @@ pub(super) fn row_from_process(pane: &PaneRef, now: Timestamp) -> SidebarRow {
     } else {
         program.clone()
     };
-    // The command earns a second line only when it adds something past the
-    // primary label — an absolute program path trimmed to its basename, arguments
-    // verbatim.
     let command_detail = pane
         .foreground_cmdline
         .as_deref()
@@ -143,8 +124,6 @@ pub(super) fn pane_row(
         archived: false,
         attention_score: 0,
         attention_at_ms: None,
-        // A stable stamp before the fold clock: a clock here makes every idle
-        // fold differ and defeats clock-only delivery.
         last_activity: pane
             .pane_process_start
             .or_else(|| {
@@ -156,10 +135,6 @@ pub(super) fn pane_row(
     }
 }
 
-/// Agent identity named by live foreground truth, then a producer-confirmed
-/// hosted process, and finally pane birth argv while its root program is still
-/// live. Birth argv comes last because muxes retain it after an agent returns
-/// to a shell.
 pub fn pane_agent_kind(pane: &PaneRef) -> Option<&'static str> {
     pane.command
         .as_deref()
@@ -200,23 +175,12 @@ fn uid_marker(uid: u32) -> String {
         .unwrap_or_else(|| format!("#{uid}"))
 }
 
-/// Whether a `process` pane is doing genuine work — worth the running spinner —
-/// rather than sitting idle. Classified by the program it runs (past any
-/// `sudo`): bare shells and the interactive TUIs a user just sits in stay
-/// quiet; everything else reads as active, so real work never hides as idle
-/// chrome. An unknown command is active by default.
 pub(crate) fn process_is_active(command: &str) -> bool {
-    // A known agent kind (claude/codex) or the shared `node` host is a transient
-    // pre-enrichment state that becomes a proper agent row — never animate it as
-    // a process.
     if command_agent_kind(command).is_some() {
         return false;
     }
     const IDLE: &[&str] = &[
-        // Shells — a bare prompt is presence, not work.
-        "zsh", "bash", "fish", "sh", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh",
-        // The shared agent host before hook enrichment claims the pane.
-        "node", // Interactive TUIs the user lives in, not work in flight.
+        "zsh", "bash", "fish", "sh", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh", "node",
         "vim", "nvim", "vi", "nano", "emacs", "helix", "hx", "less", "more", "most", "man", "top",
         "htop", "btop", "btm", "atop", "lazygit", "gitui", "tig", "k9s",
     ];
@@ -289,7 +253,6 @@ mod tests {
 
     #[test]
     fn process_activity_follows_the_real_program() {
-        // A sudo-wrapped build is real work; an agent host and bare shells are not.
         assert!(process_is_active("sudo npm install -g @openai/codex"));
         assert!(process_is_active("cargo build --release"));
         assert!(process_is_active("sh -c 'cd /repo && cargo build'"));
@@ -317,8 +280,6 @@ mod tests {
 
     #[test]
     fn process_row_carries_the_full_command_only_when_active() {
-        // Active: line 2 shows the command; line 1 falls back to the program when
-        // The process backend can't name the owning shell (no pid in tests).
         let active = row_from_process(
             &pane("%1", "sudo npm install -g @openai/codex", "/repo"),
             Timestamp::now(),
@@ -345,7 +306,6 @@ mod tests {
             Some("target/debug/xtask install-dev")
         );
 
-        // Idle shell: one clean line, no detail.
         let idle = row_from_process(&pane("%2", "zsh", "/repo"), Timestamp::now());
         assert_eq!(idle.name, "zsh");
         assert_eq!(idle.process_state(), Some(ProcessState::Idle));
@@ -355,7 +315,6 @@ mod tests {
             None
         );
 
-        // An active command already equal to its label adds no redundant line.
         let bare = row_from_process(&pane("%3", "cargo", "/repo"), Timestamp::now());
         assert_eq!(bare.process_state(), Some(ProcessState::Busy));
         assert_eq!(
@@ -452,5 +411,34 @@ mod tests {
         let display_only = row_from_process(&display_only, Timestamp::now());
         assert_eq!(display_only.name, "node");
         assert_eq!(display_only.process_state(), Some(ProcessState::Idle));
+    }
+
+    #[test]
+    fn process_row_activity_prefers_process_start_then_first_seen_then_now() {
+        let process_start = ago(120);
+        let first_seen = ago(60);
+        let now = ago(0);
+        let first_seen_ms = u64::try_from(first_seen.as_millisecond()).unwrap();
+
+        let mut with_both = pane("%1", "zsh", "/repo");
+        with_both.pane_process_start = Some(process_start);
+        with_both.first_seen_at_ms = Some(first_seen_ms);
+        assert_eq!(
+            row_from_process(&with_both, now).last_activity,
+            process_start
+        );
+
+        let mut first_seen_only = pane("%2", "zsh", "/repo");
+        first_seen_only.pane_process_start = None;
+        first_seen_only.first_seen_at_ms = Some(first_seen_ms);
+        assert_eq!(
+            row_from_process(&first_seen_only, now).last_activity,
+            first_seen
+        );
+
+        let mut neither = pane("%3", "zsh", "/repo");
+        neither.pane_process_start = None;
+        neither.first_seen_at_ms = None;
+        assert_eq!(row_from_process(&neither, now).last_activity, now);
     }
 }

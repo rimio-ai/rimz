@@ -1,7 +1,3 @@
-//! Swaps of one agent: a launch whose reservation keeps the agent's launch
-//! id and handle at a higher epoch, folded through the fences that keep a
-//! replaced process's late events off the agent.
-
 use super::*;
 use crate::agents::state::{AgentEnd, LaunchHolders, agent_end, launch_holder, launch_members};
 use crate::store::runtime::{RuntimeProjection, RuntimeScope};
@@ -13,7 +9,6 @@ fn at(secs: i64) -> Timestamp {
     Timestamp::from_second(epoch().as_second() + secs).expect("offset from the test epoch")
 }
 
-/// A launch event for the agent's launch under row key `key` at `epoch`.
 fn launch(
     secs: i64,
     state: AgentLaunchState,
@@ -31,8 +26,6 @@ fn launch(
     event
 }
 
-/// A hook event of `session` on `pane`, stamped with the agent's launch at
-/// `stamp`, or unstamped as an event written before the stamp existed.
 fn hook(
     secs: i64,
     session: &str,
@@ -57,7 +50,6 @@ fn hook(
     raw_lifecycle_at("codex", secs, params)
 }
 
-/// The agent at epoch 0: launched and registered as `s1` on pane `%1`.
 fn first_session() -> Vec<EventEnvelope> {
     vec![
         launch(0, AgentLaunchState::Bound, LAUNCH, 0, Some("tmux:%1")),
@@ -65,8 +57,6 @@ fn first_session() -> Vec<EventEnvelope> {
     ]
 }
 
-/// The first session plus a swap reservation `launch_b` at epoch 1, bound
-/// on `pane` when given.
 fn swapped(pane: Option<&str>) -> Vec<EventEnvelope> {
     let mut events = first_session();
     events.push(launch(2, AgentLaunchState::Starting, "launch_b", 1, None));
@@ -113,10 +103,6 @@ fn attach(secs: i64, session: &str, epoch: Option<u32>, pane: &str) -> EventEnve
     attach
 }
 
-/// What the replacement's wrapper writes, in the order
-/// `launch_and_supervise` writes it: the reservation's bind on `pane`, on a
-/// resume the attach of `session` at the new epoch, then `session`'s first
-/// hook stamped with that epoch.
 fn wrapper_writes(secs: i64, session: &str, resumed: bool, pane: &str) -> Vec<EventEnvelope> {
     let mut writes = vec![launch(
         secs,
@@ -132,8 +118,6 @@ fn wrapper_writes(secs: i64, session: &str, resumed: bool, pane: &str) -> Vec<Ev
     writes
 }
 
-/// The first session and a swap's reservation, then the replacement's
-/// wrapper writes for `session`.
 fn swapped_into(session: &str, resumed: bool, pane: &str) -> Vec<EventEnvelope> {
     let mut events = swapped(None);
     events.extend(wrapper_writes(3, session, resumed, pane));

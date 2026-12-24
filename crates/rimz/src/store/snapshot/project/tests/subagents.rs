@@ -64,7 +64,6 @@ fn harness_prompt_keeps_finished_children_listed() {
             .iter()
             .find(|agent| agent.agent_id == "parent")
             .unwrap();
-        // A ping from rest is no turn of the agent's, so it moves no stamp.
         let opened = if header == "CACHE_KEEPALIVE" { 1 } else { 5 };
         assert_eq!(parent.turn_started_at, Some(events[opened].timestamp));
         assert_eq!(parent.user_turn_started_at, Some(events[1].timestamp));
@@ -434,8 +433,6 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "signal": { "signal": "turn_started" },
         }),
     );
-    // Child-A fires two unjoined hooks carrying parent's inherited env; the second
-    // hook steals `"coder"` in the name registry because prior.launch_id matches parent's.
     let child_a_hook_1 = raw_lifecycle_at(
         "antigravity",
         2,
@@ -457,7 +454,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "signal": { "signal": "turn_started" },
         }),
     );
-    let child_a_hook_2 = raw_lifecycle_at(
+    let child_a_hook_stealing_parent_handle = raw_lifecycle_at(
         "antigravity",
         3,
         serde_json::json!({
@@ -477,7 +474,6 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "signal": { "signal": "tool_used", "effect": "observed" },
         }),
     );
-    // Child-B also fires an unjoined hook with parent env, then is adopted with no agent_name.
     let child_b_hook = raw_lifecycle_at(
         "antigravity",
         4,
@@ -526,20 +522,18 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
         parent_launch,
         parent_start,
         child_a_hook_1,
-        child_a_hook_2,
+        child_a_hook_stealing_parent_handle,
         child_b_hook,
         adopt_a,
         adopt_b,
     ];
     let decoded = decode_events(&raw);
 
-    // Cold single-pass fold.
     let (cold_agents, cold_identity) = reduce_agent_states_seeded_with_identity(
         BTreeMap::new(),
         AgentIdentityState::default(),
         &decoded,
     );
-    // Warm incremental event-by-event fold.
     let (mut warm_agents, mut warm_identity) = (BTreeMap::new(), AgentIdentityState::default());
     for event in &decoded {
         let (next_agents, next_identity) = reduce_agent_states_seeded_with_identity(
@@ -689,8 +683,6 @@ fn subagent_start_reduces_identity_that_survives_stop() {
             "task": "Explore",
         }),
     );
-    // SubagentStop omits the parent link and carries a blank task — the
-    // reducer carries identity forward instead of degrading the child label.
     let stop = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -706,15 +698,12 @@ fn subagent_start_reduces_identity_that_survives_stop() {
         .find(|a| a.agent_id == "child-1")
         .expect("child row");
     assert_eq!(child.parent_agent_id.as_deref(), Some("sess-root"));
-    // The bare `subagent_stopped` wire shape (no `errored` bit) replays as a
-    // clean finish.
     assert_eq!(child.status, AgentStatus::Success);
     assert_eq!(
         child.task.as_deref(),
         Some("Explore"),
         "a task-less SubagentStop must not wipe the carried-forward type",
     );
-    // The projected sidebar row reads the type, never the hash placeholder.
     let now = Timestamp::from_second(1_700_000_100).unwrap();
     assert_eq!(
         sub_agent_from_state(child, now, false, 1_800).name,
@@ -831,10 +820,6 @@ fn repeated_running_subagent_start_enriches_without_resetting_identity() {
 
 #[test]
 fn subagent_stop_without_start_keeps_parent_link_and_spares_the_parent() {
-    // Claude can report a typed child only at `SubagentStop`. That Stop
-    // still carries `parent_agent_id`; adopting it keeps the finished child
-    // nested instead of letting it supersede the parent as a newer root on
-    // the same pane.
     let pane = "tmux:%1";
     let root_start = raw_lifecycle(
         "claude",
@@ -891,10 +876,6 @@ fn subagent_stop_without_start_keeps_parent_link_and_spares_the_parent() {
 
 #[test]
 fn typeless_subagent_stop_without_start_is_ignored() {
-    // Claude can also emit extra SubagentStop hooks for task ids that never
-    // had a SubagentStart and carry an empty task label. Those are not useful
-    // child identity; reducing them used to mint `subagent <hash>` entries in
-    // the parent's expanded card.
     let root_start = raw_lifecycle(
         "claude",
         serde_json::json!({
@@ -1038,8 +1019,6 @@ fn finished_subagent_verdict_survives_the_parked_wait() {
 
 #[test]
 fn context_reset_folds_prior_turn_subagents() {
-    // Manual resets advance the user-turn boundary and fold finished children
-    // into history; automatic mid-turn compaction keeps current entries open.
     let history = |resets: Vec<EventEnvelope>| {
         let mut events = vec![
             raw_lifecycle_at(
@@ -1086,7 +1065,6 @@ fn context_reset_folds_prior_turn_subagents() {
         reduce_agent_states(&events)
     };
 
-    // `/compact`: PreCompact opens the bracket, PostCompact (manual) closes it.
     let manual_compact = vec![
         raw_lifecycle_at(
             "claude",
@@ -1107,7 +1085,6 @@ fn context_reset_folds_prior_turn_subagents() {
             }),
         ),
     ];
-    // `/clear`: a fresh `SessionStart` carrying the `registered` signal.
     let clear = vec![raw_lifecycle_at(
         "claude",
         40,
@@ -1117,8 +1094,6 @@ fn context_reset_folds_prior_turn_subagents() {
             "signal": { "signal": "registered" },
         }),
     )];
-    // Automatic compaction *mid-turn* resumes the same turn (the parent never
-    // ended it), so the boundary holds and the finished child stays listed.
     let auto_compact = vec![
         raw_lifecycle_at(
             "claude",

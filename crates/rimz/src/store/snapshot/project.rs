@@ -1,7 +1,3 @@
-//! The agent-lifecycle reducer: folds `agent.lifecycle` events into
-//! [`AgentState`] rollups, carrying turn, phase, subagent, and model
-//! state forward.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
@@ -32,9 +28,6 @@ pub(crate) use identity::AgentIdentityState;
 pub(super) use identity::backfill_agent_identities;
 use identity::{CardIdentity, CardIdentityAllocator};
 
-/// The launch and epoch a lifecycle event's process ran under, from the
-/// observation's captured launch id. The fold's fences read it alone: it
-/// never assigns a row's launch identity.
 #[derive(Clone, Copy)]
 struct EventStamp<'a> {
     launch: &'a AgentSessionId,
@@ -49,21 +42,15 @@ impl<'a> EventStamp<'a> {
         })
     }
 
-    /// A row of this launch that a later swap moved past: the event is stale.
     fn stale_on(self, row: &AgentState) -> bool {
         self.stale_at(row.launch_id.as_ref(), row.epoch)
     }
 
-    /// A row of `launch` at `epoch` that a later swap of this event's launch
-    /// moved past.
     fn stale_at(self, launch: Option<&AgentSessionId>, epoch: u32) -> bool {
         launch == Some(self.launch) && epoch > self.epoch
     }
 }
 
-/// Whether the fold keeps `observation` without effect on a row at
-/// `(launch, epoch)`: a root event stamped with an epoch a later swap of
-/// `launch` moved past.
 pub(in crate::store) fn observation_stale_at(
     observation: &AgentLifecycleObservation,
     launch: Option<&AgentSessionId>,
@@ -73,9 +60,6 @@ pub(in crate::store) fn observation_stale_at(
         && EventStamp::of(observation).is_some_and(|stamp| stamp.stale_at(launch, epoch))
 }
 
-/// Whether an event may adopt or release `provisional`: a stamped event only
-/// the reservation of its own launch and epoch, an unstamped one only an
-/// epoch-0 launch.
 fn stamp_takes(stamp: Option<EventStamp<'_>>, provisional: &AgentState) -> bool {
     match stamp {
         Some(stamp) => {
@@ -307,11 +291,6 @@ mod launch_identity_testkit {
     }
 }
 
-/// Strip a trailing capability tag (`claude-opus-4-8[1m]` → `claude-opus-4-8`)
-/// so the sidebar shows one stable model id per agent. The tag rides only on a
-/// fresh-launch SessionStart payload — it is absent after `/clear`, the
-/// transcript records the bare id, and no model env var exposes it — so it can
-/// never be shown reliably. Idempotent on an already-bare id.
 fn canonical_model(model: &str) -> String {
     match model.split_once('[') {
         Some((base, _)) => base.trim_end().to_owned(),
@@ -319,16 +298,6 @@ fn canonical_model(model: &str) -> String {
     }
 }
 
-/// Fold `agent.lifecycle` events into the latest [`AgentState`] per
-/// agent_id, keyed by `(agent_kind, agent_id)`. A session-less event is
-/// quarantined (logged, folded to nothing) — identity is required. Events
-/// are walked in log order, so the newest observation wins.
-///
-/// Each event is a *partial* update: `status` always comes from the event,
-/// but the stable capability/identity fields (`model`, `effort`,
-/// `context_window`, worktree, pane) carry forward from the prior state when
-/// the event omits them. A `UserPromptSubmit` therefore moves the agent to
-/// running without erasing its model line.
 #[cfg(test)]
 pub(super) fn reduce_agent_states(events: &[EventEnvelope]) -> Vec<AgentState> {
     let events = decode_events(events);
@@ -360,10 +329,6 @@ pub(super) fn decode_events(events: &[EventEnvelope]) -> Vec<FoldEvent<'_>> {
         .collect()
 }
 
-/// A mux rebirth renumbers panes from zero, so every stamp recorded before
-/// the boundary names a pane that no longer exists and the reborn session can
-/// reuse it. Sessions stay alive across the boundary; pane, on-screen and
-/// ordinal stamps are retired.
 pub(super) fn unstamp_for_rebirth<'a>(agents: impl IntoIterator<Item = &'a mut Arc<AgentState>>) {
     for agent in agents {
         if agent.pane.is_none() && agent.on_screen_at.is_none() && agent.kind_ordinal.is_none() {
@@ -376,12 +341,6 @@ pub(super) fn unstamp_for_rebirth<'a>(agents: impl IntoIterator<Item = &'a mut A
     }
 }
 
-/// [`reduce_agent_states`] resuming from a prior fold map. Each lifecycle
-/// event reads only its own key's prior state, and the rebirth boundary is a
-/// pointwise transform of the whole map at its log position — either way,
-/// folding a delta onto the map the earlier prefix produced equals folding
-/// the whole log from scratch, the property the incremental
-/// [`catch_up_rollup`] and the rotation carryover both stand on.
 #[cfg(test)]
 pub(super) fn reduce_agent_states_seeded(
     seed: BTreeMap<(AgentKind, AgentSessionId), AgentState>,
@@ -405,8 +364,6 @@ pub(super) fn reduce_agent_states_seeded(
     .collect()
 }
 
-/// The agent key for every event kind that needs its carried row hydrated
-/// before reduction, whether the event creates the row or only updates it.
 pub(super) fn agent_event_key(event: &FoldEvent<'_>) -> Option<(AgentKind, AgentSessionId)> {
     let agent_id = match &event.kind {
         EventKind::AgentLifecycle(payload) => payload.observation.agent_id.clone()?,
@@ -415,7 +372,11 @@ pub(super) fn agent_event_key(event: &FoldEvent<'_>) -> Option<(AgentKind, Agent
         EventKind::AgentLaunchWarnings(payload) => payload.agent_id.clone(),
         EventKind::AgentTune(payload) => payload.agent_id.clone(),
         EventKind::AgentSoftCompactClaimed(claim) => claim.agent_id.clone(),
-        _ => return None,
+        EventKind::Message { .. }
+        | EventKind::SessionRebirth
+        | EventKind::SessionDeath(_)
+        | EventKind::Signal(_)
+        | EventKind::Other { .. } => return None,
     };
     Some((
         AgentKind::new_unchecked(event.envelope.source.clone()),
@@ -611,9 +572,6 @@ impl ReducerState {
             );
             return;
         }
-        // A discovered provider session may have no prior RimZ event. The resume
-        // wrapper knows enough durable identity to seed it before the provider
-        // process starts, so the process can launch children immediately.
         self.map.entry(key.clone()).or_insert_with(|| {
             Arc::new(AgentState::seed(
                 kind.clone(),
@@ -622,9 +580,6 @@ impl ReducerState {
                 event.timestamp,
             ))
         });
-        // A resume wrapper's attach at a swap's epoch makes this session the
-        // reservation's: the session row takes it here, before its stamped
-        // hooks arrive at an epoch the row already holds.
         if !payload.agent_id.is_provisional()
             && let (Some(launch), Some(epoch)) = (&payload.launch_id, payload.epoch)
             && let Some(provisional_key) =
@@ -699,18 +654,7 @@ impl ReducerState {
         carryover: &FoldCarryover,
     ) {
         let kind = AgentKind::new_unchecked(event.source.clone());
-        // The agent-agnostic lifecycle intent this event carries. The status
-        // and the phase/compacting heads are all derived from it through the
-        // shared `AgentState::transition` decision — never taken verbatim — so an
-        // illegal jump can't slip through unvalidated. Replay is silent here;
-        // the ingestion path logs anomalies once per fresh event.
         let observation = &payload.observation;
-        // Identity is required: a session-less event is quarantined (folded
-        // to nothing), mirroring the malformed-subagent-identity rule —
-        // never silently merged into a shared per-kind bucket where two
-        // distinct instances would collapse into one row. The ingestion path
-        // warns once with the event in hand; here a `debug!` keeps every
-        // cold rebuild's re-fold quiet.
         let Some(agent_id) = observation.agent_id.clone() else {
             debug!(
                 target: "rimz::agent::lifecycle",
@@ -758,9 +702,6 @@ impl ReducerState {
             return;
         }
         let provisional_prior = if event_is_child {
-            // Exact child IDs are authoritative. A child may share its type label
-            // and pane with siblings or its parent, so neither is an adoption or
-            // provisional-release key.
             None
         } else if self.map.contains_key(&key) {
             self.release_stamped_provisional_for_existing(&kind, &key, observation, stamp);
@@ -898,8 +839,6 @@ impl ReducerState {
         self.retire_provisional(&provisional_key)
     }
 
-    /// The reservation a stamped event speaks for: the provisional row of its
-    /// kind, launch, and epoch.
     fn stamped_provisional(&self, kind: &AgentKind, stamp: EventStamp<'_>) -> Option<AgentKey> {
         self.map
             .iter()
@@ -909,11 +848,6 @@ impl ReducerState {
             .map(|(owner, _)| owner.clone())
     }
 
-    /// Give a provisional launch to the existing session row it registers as.
-    /// A stamped event of the row's own launch at a later epoch (a resumed
-    /// swap) releases its reservation whatever the row's pane or end; any
-    /// other event releases only into a paneless or ended row, by pane, and
-    /// only a provisional its stamp may take.
     fn release_stamped_provisional_for_existing(
         &mut self,
         kind: &AgentKind,
@@ -950,8 +884,6 @@ impl ReducerState {
         }
     }
 
-    /// Retire `provisional_key` into the existing row `key`, which takes its
-    /// epoch, launch, and launch settings.
     fn absorb_provisional(&mut self, key: &AgentKey, provisional_key: &AgentKey) {
         if let Some(provisional) = self.retire_provisional(provisional_key)
             && let Some(existing) = self.map.get_mut(key)
@@ -1009,13 +941,6 @@ impl ReducerState {
         }
         let launch = payload.launch_id.as_ref().unwrap_or(&payload.agent_id);
         let epoch = payload.launch.epoch.unwrap_or(0);
-        // A reservationless resume re-emits `Bound` under the resumed session's
-        // own key. Once that non-provisional row has already folded a bind for
-        // the same launch at this epoch or later, skip it: `agent.attached`
-        // places it behind its epoch fence and `rimz.agent-resumed` revives it,
-        // without wiping turn state, epoch, or handle. An unseen or unbound
-        // session, another launch, a higher epoch, or a non-`Bound` state still
-        // folds.
         if !payload.agent_id.is_provisional()
             && payload.state == AgentLaunchState::Bound
             && self.map.get(&key).is_some_and(|row| {
@@ -1024,11 +949,6 @@ impl ReducerState {
         {
             return;
         }
-        // A launch a row of it already holds at this epoch or later is a
-        // re-announce, whichever of its rows owns the handle. A swap's
-        // reservation, at an epoch above every row of its launch, keeps its
-        // agent's handle. A launch under a handle another launch owns is
-        // consumed.
         if payload.agent_id.is_provisional()
             && (self.map.iter().any(|(row_key, row)| {
                 row_key.0 == *kind
@@ -1128,9 +1048,6 @@ pub(super) fn message_agent_key<'a>(
     Some(row_key(agent))
 }
 
-/// Spends the reminder rung claimed in epoch `compactions` (`None`: a legacy wrap-up, rung 1). A
-/// claim armed before the row's latest compaction spends nothing; a later rung in the same epoch
-/// raises the spent one.
 fn stamp_reminder(agent: &mut AgentState, compactions: u32, rung: Option<u8>) {
     if compactions < agent.compaction_count {
         return;
@@ -1159,12 +1076,8 @@ fn stamp_message(
         return;
     };
     let agent = agent_mut(agent);
-    // Only the enqueue owes a continue. A rewrite back to queued (a released
-    // claim, a requeue, an edit, the Codex rebind) carries a reason and must
-    // not re-owe one an interrupt or a user prompt already cleared.
     let enqueued = method == MessageEventMethod::Queued && payload.reason.is_none();
     match (payload.soft_compact, payload.status) {
-        // Only older binaries sharing the store still write a wrap-up message.
         (Some(SoftCompactStep::WrapUp), MessageStatus::Sent) => {
             stamp_reminder(agent, agent.compaction_count, None);
         }
@@ -1175,8 +1088,6 @@ fn stamp_message(
                 past_stop: payload.past_stop,
             });
         }
-        // Only the owed continue's own ending settles it: an older continue, its
-        // command canceled, can end after a newer compaction queued the one owed.
         (Some(SoftCompactStep::Continue), status) if status.is_terminal() => {
             if let Some(mark) = &mut agent.soft_compact
                 && mark
@@ -1196,8 +1107,6 @@ fn stamp_message(
         })
     ) {
         match payload.status {
-            // First enqueue claims the turn's interrupt mark; a racing second
-            // attempt sees the mark and withdraws before delivery.
             MessageStatus::Queued if enqueued && agent.stall_interrupt.is_none() => {
                 agent.stall_interrupt = Some(StallInterruptMark {
                     message_id: payload.message_id.clone(),
@@ -1214,10 +1123,6 @@ fn stamp_message(
                     mark.typed_at = Some(timestamp);
                 }
             }
-            // An untyped ending drops the mark only when no interrupt key went;
-            // once the key was pressed or the note was typed, the mark stays
-            // spent and stamps `settled_at` so later stops on this turn are no
-            // longer RimZ's.
             status if status.is_terminal() => {
                 if let Some(mark) = &mut agent.stall_interrupt
                     && mark.message_id == payload.message_id
@@ -1238,17 +1143,11 @@ fn stamp_message(
     if let Some(tokens) = payload.compacted_context_tokens {
         agent.last_compact_command_tokens = Some(tokens);
     }
-    // The lifecycle hook is recorded before its acknowledgement. A delayed
-    // Delivered event must not undo a newer prompt's clear.
     if payload.status == MessageStatus::Sent {
         agent.compacted_awaiting_prompt = Some(timestamp);
     }
 }
 
-/// The carried baseline: every carry-forward and identity field cloned from
-/// `prior`, activity fields cleared, enrichment sidecars left for projection.
-/// This is the lifetime table's code home; see docs/internals/agents/model.md
-/// § The rollup.
 fn carried_base(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
@@ -1320,9 +1219,6 @@ fn carried_base(
     state
 }
 
-/// A registration's lane is the checkout its process reports, so it never
-/// lands on a lane-less row displaced into an empty directory: that row keeps
-/// its old reading until a launch event brings its lane.
 fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registration: bool) {
     if let Some(automation) = &launch.automation {
         state.automation = Some(automation.clone());
@@ -1426,11 +1322,6 @@ fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registratio
     }
 }
 
-/// Whether `event_name` attaches a row whose prior parent is `prior_parent` (`None`
-/// for an unseen row) to a parent as an adopted root, which drops the launch
-/// identity the root copied from its parent's process environment
-/// ([`strip_root_launch_identity`]). The reducer and the lifecycle follower both
-/// decide it here.
 pub(in crate::store) fn adopts_root(
     event_name: Option<&str>,
     prior_parent: Option<&Option<AgentSessionId>>,
@@ -1438,9 +1329,6 @@ pub(in crate::store) fn adopts_root(
     event_name == Some("SubagentAdopted") && prior_parent.is_some_and(Option::is_none)
 }
 
-/// The parent a row holds after `event_name` carrying `event_parent`, given its prior parent
-/// (`None` for an unseen row): an established parent stays, and the event's parent takes on
-/// an unseen row or a root the event adopts ([`adopts_root`]).
 pub(in crate::store) fn parent_after(
     prior_parent: Option<&Option<AgentSessionId>>,
     event_name: Option<&str>,
@@ -1454,9 +1342,6 @@ pub(in crate::store) fn parent_after(
     }
 }
 
-/// Drop launch-scoped identity that an unjoined provider subagent copied from
-/// its parent's process environment or inherited as a provisional root before
-/// `SubagentAdopted` attached it to its parent.
 fn strip_root_launch_identity(state: &mut AgentState) {
     state.launch_id = None;
     state.prior_launch_ids.clear();
@@ -1510,11 +1395,6 @@ fn assemble_agent_state(
     let mode = crate::store::message::transition_mode(observation);
     let snapshot = mode == TransitionMode::Snapshot;
     let transition = AgentState::transition(prior, signal, mode);
-    // A late turn report for a turn a later start superseded is not activity of
-    // the live turn: preserve the prior row whole (including `last_activity` so
-    // an open keyless ask stays waiting) and update only the turn ids so
-    // trailing tools from the superseded turn still correlate against
-    // `closed_turn_id`.
     if !snapshot
         && transition.ping.is_none()
         && transition.is_superseded_turn_report()
@@ -1694,9 +1574,6 @@ fn assemble_agent_state(
     } else {
         carried_reading_at
     };
-    // Established lineage stays authoritative. The explicit adoption event is
-    // the one path that converts a provisional root after provider evidence
-    // became readable later than the child's own hooks.
     let parent_agent_id = parent_after(
         prior.map(|prior| &prior.parent_agent_id),
         event_name,
@@ -1735,7 +1612,6 @@ fn assemble_agent_state(
         state.worktree_branch = Some(branch);
     }
     state.task = task;
-    // An open ping's prompt is the harness's, not the agent's latest ask.
     if let Some(prompt) = observation.prompt.as_deref()
         && !state.ping_turn
     {
@@ -1757,9 +1633,6 @@ fn assemble_agent_state(
         state.compacted_from = Some(compacted_from.clone());
     }
     state.usage = usage;
-    // A shell or script never outlives its session or native subagent: an end,
-    // a subagent stop, or a real registration drops the lists before this
-    // event's own reports land. Snapshots keep them.
     if ends_session_shells {
         state.background_shells.clear();
         state.background_scripts.clear();
@@ -1808,22 +1681,6 @@ fn inherit_compaction_registration(
     }
 }
 
-/// Carry state across an in-place provider conversation change. Launch-scoped
-/// routing and ancestry copy from the chain's first predecessor: the earliest
-/// same-instance root holding a launch id, or the earliest same-instance root
-/// when none holds one, taking its launch key (`AgentState::launch_key`, which
-/// is a hand-started root's own session id). That root's row is never written:
-/// its later events find only its own successors, and an unstamped root
-/// registered strictly earlier than an unlinked candidate takes nothing from
-/// it. A successor whose lifecycle event carries a launch stamp naming another
-/// launch takes no session id, so roots registering before a resume wrapper's
-/// provider-owned attach wait for the real launch id instead of latching onto
-/// one another. Per-conversation state (`tune`) copies from the latest
-/// predecessor instead. Card naming stays session-scoped, and only an explicit
-/// compaction edge inherits registration primacy. A field that pins a row to
-/// its launch (team, loop task, workflow attempt, lane, channel) is copied
-/// here; a field missing from this list is lost when `/clear` gives the pane a
-/// new conversation row.
 fn inherit_launch_identity(
     map: &BTreeMap<AgentKey, Arc<AgentState>>,
     indexes: &RowIndexes,
@@ -1837,9 +1694,6 @@ fn inherit_launch_identity(
         return;
     };
     let launch = predecessor.launch_key();
-    // A later event of a session-id launch's root finds its own successors here,
-    // and an unstamped root registered strictly earlier than an unlinked
-    // candidate never inverts onto that later session.
     if *launch == successor.agent_id
         || (predecessor.launch_id.is_none()
             && (stamp.is_some_and(|stamp| stamp.launch != launch)
@@ -1887,8 +1741,6 @@ fn inherit_launch_identity(
     successor.launch_group.clone_from(&predecessor.launch_group);
     successor.launch_ordinal = predecessor.launch_ordinal;
     successor.molted_from.clone_from(&predecessor.molted_from);
-    // A displaced lane-less predecessor keeps reading through its checkout, so
-    // its successor takes no lane from the directory it registered in.
     successor.lane = match &predecessor.lane {
         Some(lane) => Some(lane.clone()),
         None if predecessor.checkout.is_some() => None,
@@ -1907,9 +1759,6 @@ fn inherit_launch_identity(
         .clone_from(&predecessor.parent_agent_kind);
 }
 
-/// The instant a row first came to rest on a verdict, kept while it rests there: a
-/// terminal status, or a clean turn end parked on background work, which reads as
-/// success. Any other status clears it.
 fn finish_clock(
     prior: Option<&AgentState>,
     status: AgentStatus,
@@ -1921,9 +1770,6 @@ fn finish_clock(
     rests_on_verdict.then(|| prior.and_then(|prior| prior.finished_at).unwrap_or(at))
 }
 
-/// The verdict a row resting at `Idle` keeps: the one `prior` rests on, or the one a `prior`
-/// already at `Idle` keeps. A turn always leaves `Idle`, so one that opened since the verdict
-/// shows as a `prior` in another status, and drops it.
 fn kept_verdict(prior: Option<&AgentState>, status: AgentStatus) -> Option<KeptVerdict> {
     let prior = prior.filter(|_| status == AgentStatus::Idle)?;
     match prior.status {
@@ -2007,31 +1853,12 @@ fn assemble_launch_state(
     state
 }
 
-/// Drop the continue a compaction command owes this row: the queue withdraws it at delivery
-/// (`MessageRecord::broken_row_premise`).
 fn clear_owed_continue(state: &mut AgentState) {
     if let Some(mark) = &mut state.soft_compact {
         mark.continue_owed = None;
     }
 }
 
-/// Whether folding `signal` with `transition` over `prior` completes a
-/// compaction (incrementing `compaction_count`, stamping `compacted_at`, and
-/// retiring prior context occupancy).
-///
-/// A first event with no prior row (a linked continuation seeded by
-/// `compacted_from`) returns false: the predecessor already counted that
-/// compaction and the new row has no prior usage to retire.
-///
-/// For a kind whose `native_signals.compaction_ended` capability is true, only
-/// an unfailed, non-echo `CompactionEnded` that does not follow an already-retired
-/// end (`compaction_retired`) completes a compaction, whether or not a bracket
-/// is open; any other signal after `Compacting` only lowers the head. Every
-/// other kind, a kind with no installed spec included, also completes an open
-/// bracket on any signal other than a failed or echo `CompactionEnded`.
-///
-/// Shared by the fold and the lifecycle writer's lagging-sidecar stamp so both
-/// agree on every close edge.
 pub(in crate::store) fn compaction_retires_usage(
     kind: &str,
     prior: Option<&AgentState>,
@@ -2076,9 +1903,6 @@ pub(in crate::store) fn compaction_retires_usage(
     )
 }
 
-/// Returns whether this event completes a compaction (retiring prior usage,
-/// incrementing `compaction_count`, and stamping `compacted_at`), decided by
-/// [`compaction_retires_usage`].
 fn fold_lifecycle(
     state: &mut AgentState,
     prior: Option<&AgentState>,
@@ -2152,9 +1976,6 @@ fn fold_lifecycle(
     let completed_compaction =
         compaction_retires_usage(state.kind.as_str(), prior, signal, mode, transition);
     state.compaction_count += u32::from(completed_compaction);
-    // A registration (`/clear`) drops both marks so the reminder and stall
-    // interrupt re-arm; an interrupt drops only the owed continue and leaves
-    // the compaction epoch spent.
     match signal {
         lifecycle::LifecycleSignal::Registered => {
             state.soft_compact = None;
@@ -2164,13 +1985,6 @@ fn fold_lifecycle(
         _ => {}
     }
     match signal {
-        // An unfailed manual close, or an unfailed close landing at rest that
-        // carries a known trigger, closes an open bracket (echo included), or
-        // completes a compaction, compacted a context no prompt has used since.
-        // An unfailed non-echo automatic close landing in an open non-parked
-        // turn continues work and clears the marker. A failed close, or an
-        // unbracketed triggerless echo or linked continuation (which inherits
-        // its predecessor's marker instead), leaves the marker as it was.
         lifecycle::LifecycleSignal::CompactionEnded {
             auto,
             failed: false,
@@ -2203,19 +2017,6 @@ fn fold_lifecycle(
             *total = total.saturating_add(1);
         }
     }
-    // A context reset that lands the agent at rest retires the prior turn's
-    // subagents: a manual `/compact` summarizes away the turn the children
-    // belonged to, and a `/clear` (`Registered`) drops it outright. Advancing
-    // the subagent boundary here makes a user-typed reset behave like automatic
-    // compaction from a rested state, which already opens a turn. The rest gate
-    // is load-bearing: automatic compaction *mid-turn* resumes the same turn
-    // (stays `running`), so its in-flight children stay listed.
-    // Checking `completed_compaction` handles completions whose bracket was
-    // missed or already lowered while keeping echoes and duplicates inert. A
-    // first-event `Registered` leaves `turn_started_at` unset because the
-    // session has never opened a turn; pane recovery reads that absence as
-    // first-turn-start eligibility. A reset before any turn has nothing to
-    // retire.
     let resets_context = prior.is_some_and(|prior| prior.turn_started_at.is_some())
         && !matches!(next.status, AgentStatus::Running | AgentStatus::Waiting)
         && (matches!(signal, lifecycle::LifecycleSignal::Registered)
@@ -2224,8 +2025,6 @@ fn fold_lifecycle(
     if opened_turn || resets_context {
         state.turn_started_at = Some(timestamp);
     }
-    // The cache clock reads the stamps a turn opened over while that turn reads as a
-    // limit refusal; a context reset leaves no request to read back to.
     if resets_context {
         state.prior_turn = None;
     } else if opened_turn {
@@ -2244,27 +2043,18 @@ fn fold_lifecycle(
     } else {
         prior.and_then(|p| p.turn_ended_at)
     };
-    // A ping stays open across a report the machine ignored; anything else it
-    // grew into folds as that work.
     state.ping_turn = prior.is_some_and(|prior| prior.ping_turn)
         && matches!(kind, lifecycle::TransitionKind::Ignored { .. });
-    // A delivered prompt opens a provider turn but continues the user's task.
     let harness_prompt = matches!(signal, lifecycle::LifecycleSignal::TurnStarted { .. })
         && prompt.is_some_and(crate::store::message::prompt_is_harness_delivered);
     if (opened_turn && !harness_prompt) || resets_context {
         state.user_turn_started_at = Some(timestamp);
     }
-    // A run of keepalive-only turns keeps the last real request it followed.
-    // Any other prompt ends the run even when it resumes a parked row. An inert
-    // ping opens its run in `carry_across_ping`, including on a parked row.
     let turn_started = matches!(signal, lifecycle::LifecycleSignal::TurnStarted { .. });
     let keepalive_turn = turn_started && mode == TransitionMode::KeepaliveEdge;
     if turn_started && !keepalive_turn {
         state.last_prompt_at = Some(timestamp);
     }
-    // A turn the user opened takes over from the compaction's owed continue, and so does any
-    // turn that starts after a compaction or a typed compaction command later than the continue's
-    // enqueue: the agent is working again. A harness notice landing before that leaves it owed.
     let compacted_since = state
         .compacted_at
         .max(prior.and_then(|prior| prior.compacted_awaiting_prompt));
@@ -2281,8 +2071,6 @@ fn fold_lifecycle(
     {
         clear_owed_continue(state);
     }
-    // A real turn start carrying non-stall, non-keepalive prompt text re-arms
-    // the stall interrupt.
     if turn_started
         && !matches!(kind, lifecycle::TransitionKind::Ignored { .. })
         && prompt.is_some_and(crate::store::message::prompt_rearms_stall_interrupt)
@@ -2368,17 +2156,12 @@ fn fold_lifecycle(
         state.superseded_turn_id,
         state.closed_turn_id,
     ) = lifecycle::turn_ids_after(turn_ids, signal, opened_turn);
-    // Keep `compaction_retired` set across consecutive `CompactionEnded`
-    // signals so unflagged legacy records (written before `echo` existed)
-    // still count and retire once per compaction in either logged order.
     let already_retired = prior.is_some_and(|prior| prior.compaction_retired);
     state.compaction_retired = completed_compaction
         || (already_retired
             && matches!(signal, lifecycle::LifecycleSignal::CompactionEnded { .. }));
     if completed_compaction {
         state.compacted_at = Some(timestamp);
-        // An automatic compaction that ends inside the open turn leaves the agent working on by
-        // itself: the continue owed from before it has nothing left to bring about.
         let automatic = matches!(
             signal,
             lifecycle::LifecycleSignal::CompactionEnded { auto, .. } if *auto != Some(false)
@@ -2390,8 +2173,6 @@ fn fold_lifecycle(
     completed_compaction
 }
 
-/// A ping-only turn's edge: the agent reads exactly as `prior` left it, and
-/// only the open-ping flag and the ping stamps move.
 fn carry_across_ping(
     state: &mut AgentState,
     prior: &AgentState,
@@ -2404,7 +2185,6 @@ fn carry_across_ping(
     } else {
         prior.pinged_at
     };
-    // A run of pings keeps the last real request it followed: the clock the keepalive cap reads.
     if edge == lifecycle::PingEdge::Open {
         state.keepalive_since = prior.keepalive_since.or(prior.last_request_at());
         state.ping_opened_at = Some(timestamp);

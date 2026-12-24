@@ -5,7 +5,6 @@ fn named(home: LaneHome, path: &str, name: &str) -> Lane {
     Lane::own(home, path).named(name.parse().expect("lane name"))
 }
 
-/// A launch event; a `channel` in `launch` is written as an older binary's stamp.
 fn lane_launch(state: AgentLaunchState, launch: LaunchParams) -> EventEnvelope {
     let stamp = launch.channel.clone();
     let mut event = launch_event(
@@ -84,8 +83,6 @@ fn the_first_lane_stands_against_registration_bound_launch_and_old_channel() {
 #[test]
 fn a_lane_less_row_takes_the_first_lane_as_it_is_whatever_its_old_stamp() {
     let trunk = Lane::own(LaneHome::Trunk, "/repo");
-    // Neither `root`, historical `main`, nor any other old channel stamp makes a lane-less row
-    // trunk.
     for stamp in ["root", "main", "repo", "design"] {
         let old = lane_launch(
             AgentLaunchState::Starting,
