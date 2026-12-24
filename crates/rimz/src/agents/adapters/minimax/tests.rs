@@ -688,3 +688,38 @@ fn managed_artifacts_present_ignores_symlinked_and_foreign_packages() {
         .unwrap();
     assert!(managed.managed_artifacts_present(&env));
 }
+
+#[cfg(unix)]
+#[test]
+fn install_and_preview_refuse_symlinked_package_files_while_uninstall_removes_them() {
+    let managed = adapter().managed_integration().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([("MINIMAX_DATA_DIR".into(), root.path().display().to_string())]);
+    let opts = crate::agents::HookInstallOptions::default();
+
+    managed.install(&env, opts).unwrap();
+    let hooks_file = root.path().join("plugins/rimz/hooks/rimz.json");
+    let target = elsewhere.path().join("hooks-target.json");
+    let original_bytes = std::fs::read(&hooks_file).unwrap();
+    std::fs::write(&target, &original_bytes).unwrap();
+    std::fs::remove_file(&hooks_file).unwrap();
+    std::os::unix::fs::symlink(&target, &hooks_file).unwrap();
+
+    let preview_err = managed.preview(&env, opts).unwrap_err().to_string();
+    assert!(preview_err.contains("not a regular file"), "{preview_err}");
+    let install_err = managed.install(&env, opts).unwrap_err().to_string();
+    assert!(install_err.contains("not a regular file"), "{install_err}");
+    assert!(
+        std::fs::symlink_metadata(&hooks_file)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), original_bytes);
+
+    assert!(managed.managed_artifacts_present(&env));
+    managed.uninstall(&env).unwrap();
+    assert!(!root.path().join("plugins/rimz").exists());
+    assert_eq!(std::fs::read(&target).unwrap(), original_bytes);
+}

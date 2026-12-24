@@ -141,6 +141,30 @@ fn check_package(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn check_package_files(path: &Path) -> Result<()> {
+    for (relative, _) in files() {
+        let file = path.join(relative);
+        let metadata = match std::fs::symlink_metadata(&file) {
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.map_err(|source| AgentErr::InstallIo {
+                agent: AGENT,
+                path: file.clone(),
+                source,
+            })?,
+        };
+        if !metadata.is_file() {
+            return Err(AgentErr::Install {
+                agent: AGENT,
+                reason: format!(
+                    "{} is not a regular file; move it aside before installing",
+                    file.display()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl ManagedIntegration for MiniMaxIntegration {
     fn install(
         &self,
@@ -149,6 +173,7 @@ impl ManagedIntegration for MiniMaxIntegration {
     ) -> Result<HookInstallReport> {
         let path = package(env)?;
         check_package(&path)?;
+        check_package_files(&path)?;
         let mut report = Vec::new();
         for (relative, candidate) in files() {
             let file = path.join(relative);
@@ -176,6 +201,7 @@ impl ManagedIntegration for MiniMaxIntegration {
     ) -> Result<HookInstallPreview> {
         let path = package(env)?;
         check_package(&path)?;
+        check_package_files(&path)?;
         let mut previews = Vec::new();
         for (relative, candidate) in files().into_iter().skip(1) {
             let file = path.join(relative);
