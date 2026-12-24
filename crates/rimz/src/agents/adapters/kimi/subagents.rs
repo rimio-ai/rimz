@@ -1,5 +1,3 @@
-//! Read-only child lifecycle observations from Kimi's durable main wire.
-
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::time::Duration;

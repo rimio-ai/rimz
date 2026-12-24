@@ -1,5 +1,3 @@
-//! Non-destructive Kimi `[[hooks]]` config merge.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -382,7 +380,6 @@ fn validate_hooks(path: &Path, root: &toml::Table) -> Result<()> {
                 "command must be a nonempty string".to_owned(),
             ));
         }
-        // Kimi's TOML parser yields a JS number, so `10.0` passes its `.int()` check.
         if hook.get("timeout").is_some_and(|value| {
             !value
                 .as_integer()

@@ -1,5 +1,3 @@
-//! Kimi Code command-hook and durable agent-record adapter.
-
 mod account;
 mod install;
 mod oauth_usage;
@@ -745,8 +743,6 @@ fn configured_context_window_at(path: &Path, model_hint: Option<&str>) -> Option
         .and_then(|value| u64::try_from(value).ok())
 }
 
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
 impl crate::agents::capabilities::RuntimeControlCapability for KimiAdapter {}
 impl crate::agents::capabilities::SessionCapability for KimiAdapter {}
 

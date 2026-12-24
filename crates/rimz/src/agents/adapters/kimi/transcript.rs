@@ -1,8 +1,3 @@
-//! Kimi Code durable conversation normalization.
-//!
-//! Human turns and assistant steps arrive as typed Wire events. Model-facing
-//! context, thinking, and tool plumbing stay out of visible conversation.
-
 use jiff::Timestamp;
 
 use super::super::{TranscriptMessage, TranscriptRole, sanitize_user_prompt};

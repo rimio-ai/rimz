@@ -1,5 +1,3 @@
-//! Tolerant typed Kimi command-hook payload.
-
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 

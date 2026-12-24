@@ -705,8 +705,6 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
     );
     assert_eq!(refresh.transcript_path.as_deref(), path.to_str());
 
-    // A compaction leaves the older step's split in the tail; the count it
-    // reports is the window, and the scalar outranks that split downstream.
     let compacted = dir.path().join("compacted.jsonl");
     let mut lines = std::fs::read_to_string(&path).unwrap();
     lines.push_str(
