@@ -1068,3 +1068,44 @@ fn malformed_config_leaves_managed_rules_untouched() {
         "malformed config must not remove managed rules"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn untrusted_hook_events_matches_custom_config_filename_behind_symlinked_dir() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let real = root.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = root.join("link");
+    symlink(&real, &link).unwrap();
+
+    let linked_config = link.join("custom.toml");
+    let canonical_config = real.join("custom.toml");
+    install_into(&linked_config).unwrap();
+
+    let mut table: toml::Table = std::fs::read_to_string(&linked_config)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut state = toml::Table::new();
+    for (hook, hash) in CODEX_HOOKS.iter().zip(FROZEN_HOOK_HASHES) {
+        let token = super::super::install::snake_event_token(hook.event);
+        let key = format!("{}:{token}:0:0", canonical_config.display());
+        state.insert(
+            key,
+            toml::Value::Table(toml::Table::from_iter([
+                ("trusted_hash".into(), toml::Value::String((*hash).into())),
+                ("enabled".into(), toml::Value::Boolean(true)),
+            ])),
+        );
+    }
+    table["hooks"]
+        .as_table_mut()
+        .unwrap()
+        .insert("state".into(), toml::Value::Table(state));
+    std::fs::write(&linked_config, toml::to_string(&table).unwrap()).unwrap();
+
+    assert!(untrusted_hook_events_at(&linked_config).is_empty());
+}
