@@ -285,7 +285,8 @@ fn untrusted_hook_events(path: &Path, include: impl Fn(&HookEventSpec) -> bool) 
     let canonical = path
         .parent()
         .and_then(|home| home.canonicalize().ok())
-        .map(|home| home.join("config.toml"));
+        .zip(path.file_name())
+        .map(|(home, name)| home.join(name));
     CODEX_HOOKS
         .iter()
         .filter(|hook| include(hook))
