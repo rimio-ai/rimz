@@ -105,7 +105,7 @@ fn an_earlier_read_cannot_remove_a_later_alert_and_a_tied_read_can() {
             raised_by: None,
         },
     };
-    set_alert(&paths, alert.clone()).unwrap();
+    set_alert(&paths, &alert.kind, &alert.agent_id, alert.value.clone()).unwrap();
     clear_alert(&paths, &alert.kind, &alert.agent_id, Timestamp::UNIX_EPOCH).unwrap();
     assert_eq!(
         read(&paths).alerts,
@@ -206,14 +206,12 @@ fn alerts_replace_and_retirement_removes_all_session_records() {
     for text in ["first", "look here"] {
         set_alert(
             &paths,
-            Entry {
-                kind: first.kind.clone(),
-                agent_id: first.agent_id.clone(),
-                value: CardAlert {
-                    text: text.into(),
-                    raised_at: Timestamp::UNIX_EPOCH,
-                    raised_by: Some("@lead".into()),
-                },
+            &first.kind,
+            &first.agent_id,
+            CardAlert {
+                text: text.into(),
+                raised_at: Timestamp::UNIX_EPOCH,
+                raised_by: Some("@lead".into()),
             },
         )
         .unwrap();
@@ -485,29 +483,25 @@ fn ask_closed_audit_params_match_exact_shape_with_and_without_actor() {
     let agent_id = AgentSessionId::from("a");
 
     let cases = [
-        ("answered", None),
-        ("answered", Some("@lead")),
-        ("retired", None),
-        ("retired", Some("@lead")),
-        (CloseCause::UserTurn.as_str(), None),
-        (CloseCause::TurnFailed.as_str(), None),
-        (CloseCause::TurnUnseen.as_str(), None),
+        (CloseCause::Answered, "answered", None),
+        (CloseCause::Answered, "answered", Some("@lead")),
+        (CloseCause::Retired, "retired", None),
+        (CloseCause::Retired, "retired", Some("@lead")),
+        (CloseCause::UserTurn, "user_turn", None),
+        (CloseCause::TurnFailed, "turn_failed", None),
+        (CloseCause::TurnUnseen, "turn_unseen", None),
     ];
 
     let mut expected = Vec::new();
-    for (cause, actor) in cases {
+    for (cause, label, actor) in cases {
         let ask_id = AskId::new();
-        let mut params = serde_json::json!({"ask_id": ask_id, "cause": cause});
-        if let Some(actor) = actor {
-            params["actor"] = serde_json::json!(actor);
-        }
-        audit(&store, "test", "ask.closed", &kind, &agent_id, params).unwrap();
+        audit_closed(&store, "test", &kind, &agent_id, &ask_id, cause, actor).unwrap();
         let wire = match actor {
             Some(actor) => format!(
-                r#"{{"actor":"{actor}","agent_id":"a","ask_id":"{ask_id}","cause":"{cause}","kind":"claude"}}"#
+                r#"{{"actor":"{actor}","agent_id":"a","ask_id":"{ask_id}","cause":"{label}","kind":"claude"}}"#
             ),
             None => format!(
-                r#"{{"agent_id":"a","ask_id":"{ask_id}","cause":"{cause}","kind":"claude"}}"#
+                r#"{{"agent_id":"a","ask_id":"{ask_id}","cause":"{label}","kind":"claude"}}"#
             ),
         };
         expected.push(wire);

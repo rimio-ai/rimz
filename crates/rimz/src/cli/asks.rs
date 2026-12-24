@@ -219,15 +219,15 @@ fn raise(first: Option<String>, text: Option<String>, globals: &GlobalFlags) -> 
         .is_some_and(|source| source.kind == agent.kind && source.agent_id == agent.agent_id);
     let sender = rimz::launcher::context::sender_for(caller.as_ref(), ctx.channel(), false);
     let actor = caller.as_ref().map(|_| sender.render());
-    let ask = raised::prepare_raise(
-        ctx.store.paths(),
+    let ask_id = raised::raise_ask(
+        &ctx.store,
+        &ctx.workspace.session_name,
         agent,
         is_self,
         text,
         actor,
         jiff::Timestamp::now(),
     )?;
-    let ask_id = raised::raise_audited(&ctx.store, &ctx.workspace.session_name, ask)?;
     let peers = rimz::address::addressable_agents(&snapshot);
     let handle = rimz::address::named_handle(agent, &peers, true);
     let suffix = if is_self {

@@ -502,8 +502,9 @@ fn idle_close_enforces_every_condition_and_ignores_parent_turn_state() {
         .find(|agent| agent.agent_id.as_str() == "child")
         .cloned()
         .unwrap();
-    let ask = rimz::store::raised::prepare_raise(
-        store.paths(),
+    rimz::store::raised::raise_ask(
+        &store,
+        &context.session_name,
         &resting,
         false,
         Some("Ship now?".into()),
@@ -511,7 +512,6 @@ fn idle_close_enforces_every_condition_and_ignores_parent_turn_state() {
         jiff::Timestamp::now(),
     )
     .unwrap();
-    rimz::store::raised::raise(store.paths(), ask).unwrap();
     assert!(
         !run_receipt_once_with(&context, false, bound_at, linger, || after_linger(
             settled_at

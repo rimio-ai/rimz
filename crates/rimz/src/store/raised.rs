@@ -38,14 +38,18 @@ pub enum CloseCause {
     UserTurn,
     TurnFailed,
     TurnUnseen,
+    Answered,
+    Retired,
 }
 
 impl CloseCause {
-    pub fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::UserTurn => "user_turn",
             Self::TurnFailed => "turn_failed",
             Self::TurnUnseen => "turn_unseen",
+            Self::Answered => "answered",
+            Self::Retired => "retired",
         }
     }
 }
@@ -65,8 +69,8 @@ impl<T> Entry<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HumanTurn {
-    pub at: Timestamp,
+pub(crate) struct HumanTurn {
+    pub(crate) at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +78,7 @@ pub struct RaisedRecord {
     version: u32,
     pub asks: Vec<Entry<RaisedAsk>>,
     pub alerts: Vec<Entry<CardAlert>>,
-    pub human_turns: Vec<Entry<HumanTurn>>,
+    pub(crate) human_turns: Vec<Entry<HumanTurn>>,
 }
 
 impl Default for RaisedRecord {
@@ -103,9 +107,12 @@ impl RaisedRecord {
     }
 
     fn answered(&self, ask: &Entry<RaisedAsk>) -> bool {
-        self.human_turns.iter().any(|turn| {
-            turn.matches(&ask.kind, &ask.agent_id) && turn.value.at > ask.value.basis_at
-        })
+        answered_by(
+            &self.human_turns,
+            &ask.kind,
+            &ask.agent_id,
+            ask.value.basis_at,
+        )
     }
 
     /// Return the agent's awaiting raised ask (`Open`, or `Armed` and unanswered), if any.
@@ -133,12 +140,25 @@ impl RaisedRecord {
     fn prune_closed(&mut self, kind: &AgentKind, agent_id: &AgentSessionId) {
         let turns = &self.human_turns;
         self.asks.retain(|ask| {
-            !ask.matches(kind, agent_id)
-                || !turns
-                    .iter()
-                    .any(|turn| turn.matches(kind, agent_id) && turn.value.at > ask.value.basis_at)
+            !ask.matches(kind, agent_id) || !answered_by(turns, kind, agent_id, ask.value.basis_at)
         });
     }
+}
+
+fn answered_by(
+    turns: &[Entry<HumanTurn>],
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    basis_at: Timestamp,
+) -> bool {
+    turns
+        .iter()
+        .any(|turn| turn.matches(kind, agent_id) && turn.value.at > basis_at)
+}
+
+fn replace_entry<T>(entries: &mut Vec<Entry<T>>, entry: Entry<T>) {
+    entries.retain(|prior| !prior.matches(&entry.kind, &entry.agent_id));
+    entries.push(entry);
 }
 
 pub fn read(paths: &StatePaths) -> RaisedRecord {
@@ -166,7 +186,7 @@ fn overlays(record: &RaisedRecord, agent: &AgentState) -> (Option<RaisedAsk>, Op
 
 /// Fill each row's raised ask and alert from the record, copying the shared
 /// rows only when some overlay changes, so a cached snapshot stays shared.
-pub fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
+pub(crate) fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
     let record = read(paths);
     if agents.iter().all(|agent| {
         let (ask, alert) = overlays(&record, agent);
@@ -187,7 +207,7 @@ pub(crate) fn attach_slice(agents: &mut [AgentState], paths: &StatePaths) {
     }
 }
 
-pub fn prepare_raise(
+fn prepare_raise(
     paths: &StatePaths,
     agent: &AgentState,
     is_self: bool,
@@ -256,21 +276,22 @@ pub fn raise(paths: &StatePaths, ask: Entry<RaisedAsk>) -> Result<(), RaisedErr>
         if record.answered(&ask) {
             return Err(RaisedErr::AlreadyAnswered);
         }
-        record
-            .asks
-            .retain(|prior| !prior.matches(&ask.kind, &ask.agent_id));
-        record.asks.push(ask);
+        replace_entry(&mut record.asks, ask);
         Ok(())
     })
 }
 
-/// Raise `ask`, then append its `ask.raised` event, naming the raiser as its actor when the
-/// ask records one; answers the ask's id.
-pub fn raise_audited(
+#[must_use = "durability barrier; check the result"]
+pub fn raise_ask(
     store: &super::Store,
     session_name: &str,
-    ask: Entry<RaisedAsk>,
+    agent: &AgentState,
+    is_self: bool,
+    brief: Option<String>,
+    raised_by: Option<String>,
+    at: Timestamp,
 ) -> Result<AskId, RaisedErr> {
+    let ask = prepare_raise(store.paths(), agent, is_self, brief, raised_by, at)?;
     let (kind, agent_id) = (ask.kind.clone(), ask.agent_id.clone());
     let ask_id = ask.value.ask_id.clone();
     let mut params = serde_json::json!({"ask_id": ask_id});
@@ -280,6 +301,24 @@ pub fn raise_audited(
     raise(store.paths(), ask)?;
     audit(store, session_name, "ask.raised", &kind, &agent_id, params)?;
     Ok(ask_id)
+}
+
+#[must_use = "durability barrier; check the result"]
+pub fn audit_closed(
+    store: &super::Store,
+    session_name: &str,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    ask_id: &AskId,
+    cause: CloseCause,
+    actor: Option<&str>,
+) -> Result<(), RaisedErr> {
+    let mut params = serde_json::json!({"ask_id": ask_id, "cause": cause.as_str()});
+    if let Some(actor) = actor {
+        params["actor"] = serde_json::json!(actor);
+    }
+    audit(store, session_name, "ask.closed", kind, agent_id, params)?;
+    Ok(())
 }
 
 #[must_use = "durability barrier; check the result"]
@@ -322,13 +361,22 @@ pub fn withdraw_audited(
 }
 
 #[must_use = "durability barrier; check the result"]
-pub fn set_alert(paths: &StatePaths, alert: Entry<CardAlert>) -> Result<(), RaisedErr> {
+pub fn set_alert(
+    paths: &StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    alert: CardAlert,
+) -> Result<(), RaisedErr> {
     update(paths, |record| {
-        record.prune_closed(&alert.kind, &alert.agent_id);
-        record
-            .alerts
-            .retain(|prior| !prior.matches(&alert.kind, &alert.agent_id));
-        record.alerts.push(alert);
+        record.prune_closed(kind, agent_id);
+        replace_entry(
+            &mut record.alerts,
+            Entry {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                value: alert,
+            },
+        );
         Ok(())
     })
 }
@@ -402,7 +450,7 @@ fn update<T>(
 }
 
 #[must_use = "durability barrier; check the result"]
-pub fn observe(
+pub(crate) fn observe(
     paths: &StatePaths,
     kind: &AgentKind,
     observation: &crate::agents::AgentLifecycleObservation,
@@ -501,7 +549,7 @@ pub fn observe(
                     parked_on_background: false,
                     ..
                 }
-            ) && record.awaits_user(&prior)
+            ) && !record.answered(&prior)
             {
                 let mut opened = prior.value;
                 opened.state = RaisedAskState::Open;
@@ -521,12 +569,14 @@ pub fn observe(
                         }
                     };
                 }
-                record.asks.retain(|ask| !ask.matches(kind, agent_id));
-                record.asks.push(Entry {
-                    kind: kind.clone(),
-                    agent_id: agent_id.clone(),
-                    value: opened,
-                });
+                replace_entry(
+                    &mut record.asks,
+                    Entry {
+                        kind: kind.clone(),
+                        agent_id: agent_id.clone(),
+                        value: opened,
+                    },
+                );
                 return Ok(None);
             }
         }

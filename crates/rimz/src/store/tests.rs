@@ -882,14 +882,12 @@ fn runtime_agent_with_context_matches_full_projection_across_visibility_rules() 
                 .unwrap();
                 raised::set_alert(
                     store.paths(),
-                    raised::Entry {
-                        kind: kind.clone(),
-                        agent_id: target.clone(),
-                        value: CardAlert {
-                            text: "stalled".to_owned(),
-                            raised_at: now,
-                            raised_by: Some("tester".to_owned()),
-                        },
+                    &kind,
+                    &target,
+                    CardAlert {
+                        text: "stalled".to_owned(),
+                        raised_at: now,
+                        raised_by: Some("tester".to_owned()),
                     },
                 )
                 .unwrap();

@@ -278,14 +278,12 @@ impl Marking<'_> {
             Mark::Unread => marks::unread(ctx.runtime(), rows, &diag, at.as_millisecond())?,
             Mark::Alert => rimz::store::raised::set_alert(
                 ctx.store.paths(),
-                rimz::store::raised::Entry {
-                    kind: agent.kind.clone(),
-                    agent_id: agent.agent_id.clone(),
-                    value: rimz::agents::state::CardAlert {
-                        text: self.text.unwrap_or_default().to_owned(),
-                        raised_at: at,
-                        raised_by: self.actor.clone(),
-                    },
+                &agent.kind,
+                &agent.agent_id,
+                rimz::agents::state::CardAlert {
+                    text: self.text.unwrap_or_default().to_owned(),
+                    raised_at: at,
+                    raised_by: self.actor.clone(),
                 },
             )?,
         }
