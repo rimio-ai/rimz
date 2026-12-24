@@ -1766,10 +1766,10 @@ fn build_claude_observation(
         },
     };
     let model = match hook {
-        ClaudeHook::SessionStart { model, .. } => model.clone(),
+        ClaudeHook::SessionStart { model, .. } => model.as_deref().and_then(non_empty_trimmed),
         _ => None,
     }
-    .or_else(|| optional_payload_string(payload, &["model"]))
+    .or_else(|| non_blank_payload_string(payload, &["model"]))
     .or(usage.model);
     let context_window = extended_context_window(model.as_deref());
     let mut observation =
@@ -1911,10 +1911,16 @@ fn transcript_tail_from_payload(payload: &Value) -> Option<String> {
     read_transcript_tail(Path::new(&path))
 }
 
+fn non_blank_payload_string(payload: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| payload.get(*key).and_then(Value::as_str))
+        .find_map(non_empty_trimmed)
+}
+
 fn claude_task(payload: &Value, subagent_agent_type: Option<Option<&str>>) -> Option<String> {
     match subagent_agent_type {
-        Some(agent_type) => agent_type.map(str::to_owned).or_else(|| {
-            optional_payload_string(payload, &["subagent_type", "description", "task"])
+        Some(agent_type) => agent_type.and_then(non_empty_trimmed).or_else(|| {
+            non_blank_payload_string(payload, &["subagent_type", "description", "task"])
         }),
         None => {
             sanitize_user_prompt(optional_payload_string(payload, &["task", "prompt"]).as_deref())
@@ -1928,8 +1934,8 @@ fn claude_effort(payload: &Value, hook: &ClaudeHook) -> Option<String> {
         ClaudeHook::SubagentStop { effort, .. } => effort.as_deref(),
         _ => None,
     }
-    .map(str::to_owned)
-    .or_else(|| optional_payload_string(payload, &["thinking_level"]))
+    .and_then(non_empty_trimmed)
+    .or_else(|| non_blank_payload_string(payload, &["thinking_level"]))
 }
 
 fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<BackgroundShellReport> {
