@@ -524,3 +524,55 @@ fn console_login_succeeds_without_claude_home_or_settings_path() {
     )]);
     assert_eq!(metered("oauth_token", &env), Some(false));
 }
+
+#[test]
+fn user_oauth_requires_readable_non_blank_credentials_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("anthropic");
+    std::fs::create_dir_all(store.join("configs")).unwrap();
+    std::fs::create_dir_all(store.join("credentials")).unwrap();
+    std::fs::write(
+        store.join("configs/default.json"),
+        r#"{"authentication":{"type":"user_oauth"}}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([(
+        "ANTHROPIC_CONFIG_DIR".to_owned(),
+        store.to_str().unwrap().to_owned(),
+    )]);
+
+    std::fs::write(store.join("credentials/default.json"), " \n\t ").unwrap();
+    assert_eq!(metered("oauth_token", &env), Some(true));
+
+    let cred_dir = store.join("credentials/as-dir");
+    std::fs::create_dir_all(&cred_dir).unwrap();
+    std::fs::write(
+        store.join("configs/default.json"),
+        serde_json::json!({"authentication":{"type":"user_oauth","credentials_path":cred_dir}})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(metered("oauth_token", &env), Some(true));
+
+    std::fs::write(
+        store.join("configs/default.json"),
+        r#"{"authentication":{"type":"user_oauth"}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let unreadable = store.join("credentials/default.json");
+        std::fs::write(&unreadable, r#"{"token":"ok"}"#).unwrap();
+        let mode =
+            |bits| std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(bits));
+        mode(0o000).unwrap();
+        if std::fs::read(&unreadable).is_err() {
+            assert_eq!(metered("oauth_token", &env), Some(true));
+        }
+        mode(0o644).unwrap();
+    }
+    std::fs::write(store.join("credentials/default.json"), r#"{"token":"ok"}"#).unwrap();
+    assert_eq!(metered("oauth_token", &env), Some(false));
+}

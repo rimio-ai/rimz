@@ -220,7 +220,9 @@ fn is_console_login(login_env: &BTreeMap<String, String>) -> bool {
                 Some(Value::String(path)) => PathBuf::from(path),
                 _ => return false,
             };
-            std::fs::metadata(credentials).is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+            std::fs::metadata(&credentials).is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+                && std::fs::read(&credentials)
+                    .is_ok_and(|bytes| !bytes.iter().all(u8::is_ascii_whitespace))
         }
         _ => false,
     }
