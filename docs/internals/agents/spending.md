@@ -169,6 +169,8 @@ The commit that bumps a constant records why. `version` stays the first serializ
 
 A cursor bump discards the cursor's rows for absent files, but never the separately recorded closed days.
 
+A cursor bump also never reaches the live card's fold. `crates/rimz/src/agents/mod.rs::LocalSpendFold` is saved without a version on the agent context sidecar (`crates/rimz/src/agents/context/record.rs::AgentContextRecord::spend_fold`), and Antigravity, Claude, and Codex resume it across an upgrade, while DeepSeek refolds the whole session whenever one of its logs changes. When a change to a resuming adapter's cursor state or `message_id` format leaves older folds incompatible, that adapter's live refresh must recognize such a fold and replay from byte zero, or a response that is emitted again after the upgrade can count twice. `crates/rimz/src/agents/adapters/antigravity/spend.rs::refresh` does this for message ids without a line offset.
+
 Writers refuse a schema downgrade after a cheap leading-version probe. A long-lived build of a lower version therefore cannot blank a newer build's aggregate or force cursor cold walks: a bump costs one recompute, and the higher version holds.
 
 ### Response timing
