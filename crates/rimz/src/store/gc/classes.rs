@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::collect::Sweep;
-use super::{GcErr, GcPolicy, GcReport, Result, read_dir_if_exists};
+use super::{GcErr, GcPolicy, Result, is_real_dir, owner_is_live, read_dir_entries};
 use crate::config::HistoryRetention;
 use crate::disk::paths::Class;
 use crate::disk::retention;
@@ -47,7 +47,6 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
     let mut classes = Vec::new();
     let mut waits_removed = 0;
     for class in Class::STATE {
-        let mut report = GcReport::default();
         let mut sweep = Sweep::new(dry_run);
         let mut bytes_retained = None;
         let result = match class {
@@ -55,50 +54,37 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
                 &paths.events_archive_dir,
                 retention::DEFAULT_RETENTION,
                 &mut sweep,
-                &mut report,
             ),
-            Class::Audit => collect_audit(paths, &mut sweep, &mut report)
-                .map(|bytes| bytes_retained = Some(bytes)),
+            Class::Audit => {
+                collect_audit(paths, &mut sweep).map(|bytes| bytes_retained = Some(bytes))
+            }
             Class::TeamNotes => collect_team_notes(
                 paths,
                 policy.team_notes_retention,
                 &mut sweep,
-                &mut report,
                 &mut newest_entry_modified,
                 &policy.team_notes_open,
             )
             .map(|bytes| bytes_retained = Some(bytes)),
-            Class::Locks => {
-                super::collect::collect_locks(&paths.lock_path(""), &mut sweep, &mut report)
-            }
+            Class::Locks => super::collect::collect_locks(&paths.lock_path(""), &mut sweep),
             Class::Owned => match &agents {
-                Some(agents) => collect_owned(paths, agents, &mut sweep, &mut report),
+                Some(agents) => collect_owned(paths, agents, &mut sweep),
                 None => Ok(()),
             },
             Class::Tmp => match &agents {
-                Some(agents) => {
-                    let owner = temp_owners(agents);
-                    collect_tmp(
-                        paths,
-                        agents,
-                        policy.tmp_grace,
-                        &|agent, _| owner(agent),
-                        &mut sweep,
-                        &mut report,
-                    )
-                }
+                Some(agents) => collect_tmp(
+                    paths,
+                    agents,
+                    policy.tmp_grace,
+                    &temp_owners(agents),
+                    &mut sweep,
+                ),
                 None => Ok(()),
             },
-            Class::Out => {
-                let result = collect_out(paths, watcher_is_live, &mut sweep, &mut report);
-                waits_removed = report.wait_outputs_removed;
-                result
-            }
-            Class::Records => sweep.remove_file_if_exists(
-                &paths.retired_channels_record(),
-                |report| report.sidecar_files_removed += 1,
-                &mut report,
-            ),
+            Class::Out => collect_out(paths, watcher_is_live, &mut sweep, &mut waits_removed),
+            Class::Records => sweep
+                .remove_file_if_exists(&paths.retired_channels_record())
+                .map(|_| ()),
             Class::Cache
             | Class::Shared
             | Class::Sock
@@ -109,55 +95,28 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
         if let Err(err) = result {
             tracing::warn!(workspace = %paths.dir_name, class = class.dir_name(), error = %err, "class gc stopped at unreadable state");
         }
-        classes.push(super::ClassReport {
-            class: class.dir_name().to_owned(),
-            files_removed: report.sidecar_files_removed,
-            bytes_removed: report.bytes_removed,
-            locks_would_check: report.locks_would_check,
-            bytes_retained,
-        });
+        classes.push(sweep.tally().class_report(class.dir_name(), bytes_retained));
     }
-    let mut report = GcReport::default();
+    let mut sweep = Sweep::new(dry_run);
     if let Some(agents) = &agents
-        && let Err(err) = collect_empty(paths, agents, &mut Sweep::new(dry_run), &mut report)
+        && let Err(err) = collect_empty(paths, agents, &mut sweep)
     {
         tracing::warn!(workspace = %paths.dir_name, error = %err, "empty-dir gc stopped at unreadable state");
     }
-    classes.push(super::ClassReport {
-        class: "empty".to_owned(),
-        files_removed: report.sidecar_files_removed,
-        bytes_removed: report.bytes_removed,
-        locks_would_check: report.locks_would_check,
-        bytes_retained: None,
-    });
-    let mut report = GcReport::default();
-    let bytes_retained = match collect_transcript(
-        paths,
-        policy.transcript_retention,
-        &mut Sweep::new(dry_run),
-        &mut report,
-    ) {
+    classes.push(sweep.tally().class_report("empty", None));
+    let mut sweep = Sweep::new(dry_run);
+    let bytes_retained = match collect_transcript(paths, policy.transcript_retention, &mut sweep) {
         Ok(bytes) => Some(bytes),
         Err(err) => {
             tracing::warn!(workspace = %paths.dir_name, error = %err, "transcript gc stopped at unreadable state");
             None
         }
     };
-    classes.push(super::ClassReport {
-        class: "transcript".to_owned(),
-        files_removed: report.sidecar_files_removed,
-        bytes_removed: report.bytes_removed,
-        locks_would_check: report.locks_would_check,
-        bytes_retained,
-    });
+    classes.push(sweep.tally().class_report("transcript", bytes_retained));
     Ok((classes, waits_removed))
 }
 
-fn collect_audit(
-    paths: &crate::StatePaths,
-    sweep: &mut Sweep,
-    report: &mut GcReport,
-) -> Result<u64> {
+fn collect_audit(paths: &crate::StatePaths, sweep: &mut Sweep) -> Result<u64> {
     let dir = paths.audit_path("");
     let mut files =
         sweep.files_under_except(&dir, &[&paths.transcript_dir, &paths.message_history_dir])?;
@@ -170,10 +129,10 @@ fn collect_audit(
         {
             break;
         }
-        sweep.remove_file_if_exists(&path, |report| report.sidecar_files_removed += 1, report)?;
+        sweep.remove_file_if_exists(&path)?;
         bytes = bytes.saturating_sub(size);
     }
-    sweep.remove_empty_dirs(&dir, None, report)?;
+    sweep.remove_empty_dirs(&dir, None)?;
     Ok(bytes)
 }
 
@@ -181,23 +140,14 @@ fn collect_transcript(
     paths: &crate::StatePaths,
     retention: HistoryRetention,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<u64> {
     let mut bytes = 0;
     for dir in [&paths.transcript_dir, &paths.message_history_dir] {
-        match fs::symlink_metadata(dir) {
-            Ok(metadata) if !metadata.is_dir() => continue,
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(GcErr::Io {
-                    path: dir.clone(),
-                    source,
-                });
-            }
+        if !is_real_dir(dir)? {
+            continue;
         }
         if let HistoryRetention::Duration(ttl) = retention {
-            super::collect::collect_ttl(dir, ttl, sweep, report)?;
+            super::collect::collect_ttl(dir, ttl, sweep)?;
         }
         bytes += sweep.retained_bytes(dir)?;
     }
@@ -212,56 +162,28 @@ fn collect_team_notes(
     paths: &crate::StatePaths,
     retention: HistoryRetention,
     sweep: &mut Sweep,
-    report: &mut GcReport,
     newest: &mut impl FnMut(&Path) -> Result<Option<SystemTime>>,
     is_open: &impl Fn(&Path) -> bool,
 ) -> Result<u64> {
-    collect_notes(
-        &paths.team_notes_dir,
-        retention,
-        sweep,
-        report,
-        newest,
-        &|run| {
-            let Ok(manifest) = crate::store::notes::Manifest::read(run) else {
-                return Ok(None);
-            };
-            let runtime = crate::RuntimePaths::for_state(paths)?;
-            let guard =
-                crate::disk::lock::WorkspaceLock::acquire(&runtime.board_lock(&manifest.checkout))?;
-            Ok((!is_open(run)).then_some(guard))
-        },
-    )
-}
-
-fn collect_notes(
-    dir: &Path,
-    retention: HistoryRetention,
-    sweep: &mut Sweep,
-    report: &mut GcReport,
-    newest: &mut impl FnMut(&Path) -> Result<Option<SystemTime>>,
-    closed_guard: &impl Fn(&Path) -> Result<Option<crate::disk::lock::WorkspaceLock>>,
-) -> Result<u64> {
-    match fs::symlink_metadata(dir) {
-        Ok(metadata) if !metadata.is_dir() => return Ok(0),
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(source) => {
-            return Err(GcErr::Io {
-                path: dir.to_owned(),
-                source,
-            });
-        }
+    let dir = &paths.team_notes_dir;
+    if !is_real_dir(dir)? {
+        return Ok(0);
     }
     let mut bytes = sweep.retained_bytes(dir)?;
     let HistoryRetention::Duration(ttl) = retention else {
         return Ok(bytes);
     };
     let now = SystemTime::now();
-    let folders = crate::store::notes::enumerate(dir).map_err(|source| GcErr::ReadDir {
-        path: dir.to_owned(),
-        source,
-    })?;
+    let folders = crate::store::notes::enumerate(dir).map_err(GcErr::read_dir(dir))?;
+    let closed_guard = |run: &Path| -> Result<Option<crate::disk::lock::WorkspaceLock>> {
+        let Ok(manifest) = crate::store::notes::Manifest::read(run) else {
+            return Ok(None);
+        };
+        let runtime = crate::RuntimePaths::for_state(paths)?;
+        let guard =
+            crate::disk::lock::WorkspaceLock::acquire(&runtime.board_lock(&manifest.checkout))?;
+        Ok((!is_open(run)).then_some(guard))
+    };
     for path in folders.runs {
         if newest(&path)?.is_none_or(|modified| !expired(modified, now, ttl))
             || closed_guard(&path)?.is_none()
@@ -270,7 +192,7 @@ fn collect_notes(
         }
         let files = sweep.files_under(&path)?;
         let mut guard = None;
-        let removed = sweep.remove_tree_if(&path, files.len(), report, || {
+        let removed = sweep.remove_tree_if(&path, files.len(), || {
             guard = closed_guard(&path)?;
             Ok(guard.is_some()
                 && newest(&path)?.is_some_and(|modified| expired(modified, SystemTime::now(), ttl)))
@@ -281,7 +203,7 @@ fn collect_notes(
         }
     }
     for date in folders.dates {
-        sweep.remove_dir_if_empty(&date, report)?;
+        sweep.remove_dir_if_empty(&date)?;
     }
     Ok(bytes)
 }
@@ -290,24 +212,12 @@ fn newest_entry_modified(path: &Path) -> Result<Option<SystemTime>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(GcErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+        Err(source) => return Err(GcErr::io(path)(source)),
     };
-    let mut newest = metadata.modified().map_err(|source| GcErr::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let mut newest = metadata.modified().map_err(GcErr::io(path))?;
     if metadata.is_dir() {
-        for entry in read_dir_if_exists(path)?.into_iter().flatten() {
-            let entry = entry.map_err(|source| GcErr::ReadDir {
-                path: path.to_path_buf(),
-                source,
-            })?;
-            if let Some(modified) = newest_entry_modified(&entry.path())? {
+        for entry in read_dir_entries(path)? {
+            if let Some(modified) = newest_entry_modified(&entry?.path())? {
                 newest = newest.max(modified);
             }
         }
@@ -326,9 +236,7 @@ fn owned_expired(
     let Some(agent) = agent else {
         return true;
     };
-    if agent.runtime_owner.as_ref().is_some_and(|owner| {
-        crate::store::runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
-    }) {
+    if owner_is_live(agent) {
         return false;
     }
     agent
@@ -344,20 +252,13 @@ fn collect_units(
     dir: &Path,
     agents: &crate::store::snapshot::AgentRollup,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<()> {
     let now = SystemTime::now();
     let holders = crate::agents::state::LaunchHolders::new(agents.iter());
-    for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: dir.to_owned(),
-            source,
-        })?;
+    for entry in read_dir_entries(dir)? {
+        let entry = entry?;
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|source| GcErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let metadata = fs::symlink_metadata(&path).map_err(GcErr::io(&path))?;
         if !metadata.is_dir() {
             continue;
         }
@@ -367,27 +268,16 @@ fn collect_units(
             .filter(|agent| agent.name.as_deref().is_some_and(|handle| name == handle))
             .filter(|agent| !holders.replaced(agent))
             .max_by_key(|agent| agent.last_seen);
-        let mut modified = metadata.modified().map_err(|source| GcErr::Io {
-            path: path.clone(),
-            source,
-        })?;
-        for child in read_dir_if_exists(&path)?.into_iter().flatten() {
-            let child = child.map_err(|source| GcErr::ReadDir {
-                path: path.clone(),
-                source,
-            })?;
-            let child_path = child.path();
+        let mut modified = metadata.modified().map_err(GcErr::io(&path))?;
+        for child in read_dir_entries(&path)? {
+            let child_path = child?.path();
             let child_modified = fs::symlink_metadata(&child_path)
                 .and_then(|metadata| metadata.modified())
-                .map_err(|source| GcErr::Io {
-                    path: child_path,
-                    source,
-                })?;
+                .map_err(GcErr::io(&child_path))?;
             modified = modified.max(child_modified);
         }
         if owned_expired(agent, modified, now) {
-            let files = sweep.files_under(&path)?.len();
-            sweep.remove_tree(&path, files, report)?;
+            sweep.remove_tree(&path)?;
         }
     }
     Ok(())
@@ -397,19 +287,14 @@ fn collect_owned(
     paths: &crate::StatePaths,
     agents: &crate::store::snapshot::AgentRollup,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<()> {
-    collect_units(&paths.agents_dir, agents, sweep, report)?;
+    collect_units(&paths.agents_dir, agents, sweep)?;
     let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
     for run in crate::store::run::listing(&paths.runs_dir)?.iter() {
         let path = crate::store::run::run_path(&paths.runs_dir, &run.run_id);
         if run.status.is_terminal() && super::collect::is_older_than(&path, retention::OWNED_GRACE)?
         {
-            sweep.remove_file_if_exists(
-                &path,
-                |report| report.sidecar_files_removed += 1,
-                report,
-            )?;
+            sweep.remove_file_if_exists(&path)?;
         }
     }
     // A call record goes past the grace once no seat of its launch is live and its deadline,
@@ -429,11 +314,7 @@ fn collect_owned(
             && call.deadline.is_none_or(|deadline| deadline <= now)
             && super::collect::is_older_than(&path, retention::OWNED_GRACE)?
         {
-            sweep.remove_file_if_exists(
-                &path,
-                |report| report.sidecar_files_removed += 1,
-                report,
-            )?;
+            sweep.remove_file_if_exists(&path)?;
         }
     }
     // A script run's home goes once the tick no longer needs it (ended, owing no report and no
@@ -446,10 +327,7 @@ fn collect_owned(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
-    .map_err(|source| GcErr::Io {
-        path: runs_dir.clone(),
-        source,
-    })?;
+    .map_err(GcErr::io(&runs_dir))?;
     for entry in entries {
         let path = entry.path();
         let id = entry
@@ -467,8 +345,7 @@ fn collect_owned(
             None => path.clone(),
         };
         if super::collect::is_older_than(&aged, retention::OWNED_GRACE)? {
-            let files = sweep.files_under(&path)?.len();
-            sweep.remove_tree(&path, files, report)?;
+            sweep.remove_tree(&path)?;
         }
     }
     // A home in the older live or finished directory, where only a table-format run an older
@@ -479,24 +356,16 @@ fn collect_owned(
         .into_iter()
         .chain(paths.finished_workflow_runs()?)
     {
-        let aged = if exists(&home.record)? {
+        let aged = if home.record.try_exists().map_err(GcErr::io(&home.record))? {
             &home.record
         } else {
             &home.home
         };
         if super::collect::is_older_than(aged, retention::OWNED_GRACE)? {
-            let files = sweep.files_under(&home.home)?.len();
-            sweep.remove_tree(&home.home, files, report)?;
+            sweep.remove_tree(&home.home)?;
         }
     }
     Ok(())
-}
-
-fn exists(path: &Path) -> Result<bool> {
-    path.try_exists().map_err(|source| GcErr::Io {
-        path: path.to_path_buf(),
-        source,
-    })
 }
 
 /// Temp units use their own grace; a shared unit keeps every owner's hold.
@@ -504,22 +373,15 @@ fn collect_tmp(
     paths: &crate::StatePaths,
     agents: &crate::store::snapshot::AgentRollup,
     tmp_grace: Duration,
-    temp_owner: &impl Fn(
-        &crate::agents::AgentState,
-        &crate::store::snapshot::AgentRollup,
-    ) -> Option<String>,
+    temp_owner: &impl Fn(&crate::agents::AgentState) -> Option<String>,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<()> {
     let now = SystemTime::now();
     for unit in super::tmp_inventory(paths, agents, temp_owner)? {
         if !unit.past_grace(now, tmp_grace) {
             continue;
         }
-        let result = sweep
-            .files_under(&unit.path)
-            .and_then(|files| sweep.remove_tree(&unit.path, files.len(), report));
-        if let Err(error) = result {
+        if let Err(error) = sweep.remove_tree(&unit.path) {
             tracing::warn!(path = %unit.path.display(), %error, "tmp gc skipped inaccessible unit");
         }
     }
@@ -530,26 +392,14 @@ fn collect_empty(
     paths: &crate::StatePaths,
     agents: &crate::store::snapshot::AgentRollup,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<()> {
     let dir = paths.empty_room_dir();
     for parent in [paths.empty_dir_root(), dir.clone()] {
-        match fs::symlink_metadata(&parent) {
-            Ok(metadata) if !metadata.is_dir() => return Ok(()),
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => {
-                return Err(GcErr::Io {
-                    path: parent,
-                    source,
-                });
-            }
+        if !is_real_dir(&parent)? {
+            return Ok(());
         }
     }
-    let resolved_dir = dir.canonicalize().map_err(|source| GcErr::Io {
-        path: dir.clone(),
-        source,
-    })?;
+    let resolved_dir = dir.canonicalize().map_err(GcErr::io(&dir))?;
     collect_empty_agent_dirs(
         &dir,
         |path| {
@@ -569,7 +419,6 @@ fn collect_empty(
             })
         },
         sweep,
-        report,
     )
     .map(|_| ())
 }
@@ -578,29 +427,17 @@ pub(super) fn collect_empty_agent_dirs(
     dir: &Path,
     retained: impl Fn(&Path) -> bool,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<usize> {
     let mut kept = 0;
-    for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|source| GcErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+    for entry in read_dir_entries(dir)? {
+        let path = entry?.path();
+        let metadata = fs::symlink_metadata(&path).map_err(GcErr::io(&path))?;
         if !metadata.is_dir() || retained(&path) {
             continue;
         }
-        let modified = metadata.modified().map_err(|source| GcErr::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let modified = metadata.modified().map_err(GcErr::io(&path))?;
         if expired(modified, SystemTime::now(), retention::OWNED_GRACE) {
-            let files = sweep.files_under(&path)?.len();
-            sweep.remove_tree(&path, files, report)?;
+            sweep.remove_tree(&path)?;
         } else {
             kept += 1;
         }
@@ -614,7 +451,7 @@ fn collect_out(
     paths: &crate::StatePaths,
     watcher_is_live: &impl Fn(&str) -> std::io::Result<bool>,
     sweep: &mut Sweep,
-    report: &mut GcReport,
+    waits_removed: &mut usize,
 ) -> Result<()> {
     let runs = {
         let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
@@ -639,52 +476,36 @@ fn collect_out(
             let verdict = path.with_extension("").join("verdict.json");
             match fs::symlink_metadata(&verdict) {
                 Ok(meta) => {
-                    let verdict_modified = meta.modified().map_err(|source| GcErr::Io {
-                        path: verdict.clone(),
-                        source,
-                    })?;
+                    let verdict_modified = meta.modified().map_err(GcErr::io(&verdict))?;
                     if !expired(modified.max(verdict_modified), now, retention::OWNED_GRACE) {
                         continue;
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(GcErr::Io {
-                        path: verdict,
-                        source,
-                    });
-                }
+                Err(source) => return Err(GcErr::io(&verdict)(source)),
             }
         }
         let live = if is_wait {
-            watcher_is_live(name).map_err(|source| GcErr::Io {
-                path: path.clone(),
-                source,
-            })?
+            watcher_is_live(name).map_err(GcErr::io(&path))?
         } else {
             let agent = name.split_once('.').map_or(name, |(agent, _)| agent);
             runs.iter()
                 .any(|run| run.agent_name.as_deref() == Some(agent))
         };
         if !live {
-            sweep.remove_file_if_exists(
-                &path,
-                |report| {
-                    report.sidecar_files_removed += 1;
-                    report.wait_outputs_removed += usize::from(is_wait);
-                },
-                report,
-            )?;
+            if sweep.remove_file_if_exists(&path)? {
+                *waits_removed += usize::from(is_wait);
+            }
             // A shell's sidecar directory (`context.json`, `verdict.json`), named by its
-            // output's stem (`harness::schedule::signal::wait_context_dir`), goes with the output.
+            // output's stem (`harness::schedule::signal::wait_context_dir`), goes with the
+            // output.
             let context = path.with_extension("");
             if is_wait && context.is_dir() {
-                let files = sweep.files_under(&context)?.len();
-                sweep.remove_tree(&context, files, report)?;
+                sweep.remove_tree(&context)?;
             }
         }
     }
-    sweep.remove_empty_dirs(&paths.out_dir, None, report)
+    sweep.remove_empty_dirs(&paths.out_dir, None)
 }
 
 #[cfg(test)]

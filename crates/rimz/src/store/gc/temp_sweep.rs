@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-#[cfg(unix)]
 use std::{collections::HashMap, os::unix::fs::MetadataExt};
 
 use crate::disk::atomic;
@@ -69,7 +68,6 @@ pub(super) fn sweep_orphan_temps_under(
     (removed.len(), removed_payload_bytes(&removed))
 }
 
-#[cfg(unix)]
 fn removed_payload_bytes(files: &[(PathBuf, std::fs::Metadata)]) -> u64 {
     #[derive(Clone, Copy)]
     struct Links {
@@ -96,13 +94,6 @@ fn removed_payload_bytes(files: &[(PathBuf, std::fs::Metadata)]) -> u64 {
         } else {
             bytes
         }
-    })
-}
-
-#[cfg(not(unix))]
-fn removed_payload_bytes(files: &[(PathBuf, std::fs::Metadata)]) -> u64 {
-    files.iter().fold(0_u64, |bytes, (_, metadata)| {
-        bytes.saturating_add(metadata.len())
     })
 }
 

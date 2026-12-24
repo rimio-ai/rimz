@@ -117,7 +117,6 @@ fn notes_sweep_keeps_open_and_unreadable_runs_in_both_layouts_and_prunes_empty_d
         &paths,
         HistoryRetention::Duration(Duration::from_secs(1)),
         &mut Sweep::new(false),
-        &mut GcReport::default(),
         &mut newest_entry_modified,
         &|run| run.file_name().unwrap() == "open",
     )
@@ -149,7 +148,6 @@ fn forever_team_notes_reports_bytes_without_reading_a_run() {
         &paths,
         HistoryRetention::Forever,
         &mut Sweep::new(false),
-        &mut GcReport::default(),
         &mut |run| panic!("forever retention read {run:?}"),
         &|run| panic!("forever retention locked {run:?}"),
     );
@@ -179,7 +177,6 @@ fn team_notes_checks_and_removal_hold_the_checkout_board_lock() {
         &paths,
         HistoryRetention::Duration(Duration::from_secs(1)),
         &mut Sweep::new(false),
-        &mut GcReport::default(),
         &mut newest_entry_modified,
         &|_| {
             checks
@@ -227,12 +224,11 @@ fn team_notes_sweep_keeps_a_run_written_after_the_first_expiry_read() {
             }
             Ok(Some(modified))
         };
-        let mut report = GcReport::default();
+        let mut sweep = Sweep::new(dry_run);
         let bytes = collect_team_notes(
             &paths,
             HistoryRetention::Duration(Duration::from_secs(86_400)),
-            &mut Sweep::new(dry_run),
-            &mut report,
+            &mut sweep,
             &mut newest,
             &|_| false,
         )
@@ -241,7 +237,7 @@ fn team_notes_sweep_keeps_a_run_written_after_the_first_expiry_read() {
             board.exists(),
             "a write after the expiry read must keep the run"
         );
-        assert_eq!(report.sidecar_files_removed, 0);
+        assert_eq!(sweep.tally().files_removed, 0);
         assert_eq!(bytes, 3 + record.len() as u64);
         assert_eq!(reads, 2, "expiry must be read again at removal");
     }
@@ -282,13 +278,7 @@ fn empty_dir_gc_does_not_follow_parent_symlinks() {
         };
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, link).unwrap();
-        collect_empty(
-            &paths,
-            &Vec::new().into(),
-            &mut Sweep::new(false),
-            &mut GcReport::default(),
-        )
-        .unwrap();
+        collect_empty(&paths, &Vec::new().into(), &mut Sweep::new(false)).unwrap();
         assert!(
             foreign.join("report").exists(),
             "GC must not follow a symlinked empty-dir parent"
@@ -320,35 +310,17 @@ fn empty_dirs_wait_for_record_pruning_and_use_cwd_not_handle() {
     retained.name = Some("new-handle".into());
     retained.worktree_path = Some(dir.display().to_string());
     retained.ended_at = Some(now);
-    collect_empty(
-        &paths,
-        &vec![retained].into(),
-        &mut Sweep::new(false),
-        &mut GcReport::default(),
-    )
-    .unwrap();
+    collect_empty(&paths, &vec![retained].into(), &mut Sweep::new(false)).unwrap();
     assert!(dir.exists());
     let recent = dir.with_file_name("recent");
     fs::create_dir(&recent).unwrap();
-    let mut preview = GcReport::default();
-    collect_empty(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(true),
-        &mut preview,
-    )
-    .unwrap();
-    assert_eq!(preview.sidecar_files_removed, 1);
+    let mut preview = Sweep::new(true);
+    collect_empty(&paths, &Vec::new().into(), &mut preview).unwrap();
+    assert_eq!(preview.tally().files_removed, 1);
     assert!(dir.exists());
-    let mut actual = GcReport::default();
-    collect_empty(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(false),
-        &mut actual,
-    )
-    .unwrap();
-    assert_eq!(preview, actual);
+    let mut actual = Sweep::new(false);
+    collect_empty(&paths, &Vec::new().into(), &mut actual).unwrap();
+    assert_eq!(preview.tally(), actual.tally());
     assert!(!dir.exists());
     assert!(recent.exists() && dir.parent().unwrap().exists());
 }
@@ -467,15 +439,20 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
     run.status = crate::store::run::RunStatus::Completed;
     crate::store::run::write(&paths.runs_dir, &run).unwrap();
     let watcher = |name: &str| Ok(["wait-live", "shell-live"].contains(&name));
-    let mut preview = GcReport::default();
-    collect_out(&paths, &watcher, &mut Sweep::new(true), &mut preview).unwrap();
-    assert_eq!(preview.sidecar_files_removed, 7);
-    assert_eq!(preview.wait_outputs_removed, 2);
-    assert_eq!(preview.dirs_removed, 1);
+    let mut preview = Sweep::new(true);
+    let mut preview_waits = 0;
+    collect_out(&paths, &watcher, &mut preview, &mut preview_waits).unwrap();
+    assert_eq!(preview.tally().files_removed, 7);
+    assert_eq!(preview_waits, 2);
+    assert_eq!(preview.tally().dirs_removed, 1);
     assert!(removed.iter().all(|path| path.exists()));
-    let mut actual = GcReport::default();
-    collect_out(&paths, &watcher, &mut Sweep::new(false), &mut actual).unwrap();
-    assert_eq!(preview, actual);
+    let mut actual = Sweep::new(false);
+    let mut actual_waits = 0;
+    collect_out(&paths, &watcher, &mut actual, &mut actual_waits).unwrap();
+    assert_eq!(
+        (preview.tally(), preview_waits),
+        (actual.tally(), actual_waits)
+    );
     assert!(kept.iter().all(|path| path.exists()));
     assert!(removed.iter().all(|path| !path.exists()));
     assert!(!emptied.exists(), "an emptied reader dir goes");
@@ -486,10 +463,11 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    let mut aged_report = GcReport::default();
-    collect_out(&paths, &watcher, &mut Sweep::new(false), &mut aged_report).unwrap();
-    assert_eq!(aged_report.wait_outputs_removed, 1);
-    assert_eq!(aged_report.sidecar_files_removed, 2);
+    let mut aged = Sweep::new(false);
+    let mut aged_waits = 0;
+    collect_out(&paths, &watcher, &mut aged, &mut aged_waits).unwrap();
+    assert_eq!(aged_waits, 1);
+    assert_eq!(aged.tally().files_removed, 2);
     assert!(!fresh_verdict_output.exists());
     assert!(!fresh_verdict.parent().unwrap().exists());
 }
@@ -523,8 +501,7 @@ fn tmp_units_follow_the_grace_rule_and_keep_the_unnamed_unit() {
     let upload = paths.ensure_upload_unit("19a2b3c4d5e-42").unwrap();
     fs::File::open(&upload).unwrap().set_modified(old).unwrap();
     let inventory =
-        crate::store::gc::tmp_inventory(&paths, &Vec::new().into(), &|agent, _| temp_owner(agent))
-            .unwrap();
+        crate::store::gc::tmp_inventory(&paths, &Vec::new().into(), &temp_owner).unwrap();
     assert!(
         inventory
             .iter()
@@ -546,14 +523,12 @@ fn tmp_units_follow_the_grace_rule_and_keep_the_unnamed_unit() {
         crate::pane::RuntimeOwnerKind::Agent,
         "live",
     ));
-    let mut report = GcReport::default();
     collect_tmp(
         &paths,
         &vec![ended_row, live_row].into(),
         retention::DEFAULT_TMP_GRACE,
-        &|agent, _| temp_owner(agent),
+        &temp_owner,
         &mut Sweep::new(false),
-        &mut report,
     )
     .unwrap();
     assert!(!ended.exists() && !orphan.exists());
@@ -593,9 +568,8 @@ fn tmp_shared_unit_keeps_live_or_open_children() {
             &paths,
             &vec![parent, child].into(),
             retention::DEFAULT_TMP_GRACE,
-            &|agent, _| temp_owner(agent),
+            &temp_owner,
             &mut Sweep::new(false),
-            &mut GcReport::default(),
         )
         .unwrap();
         assert!(
@@ -638,9 +612,8 @@ fn tmp_errors_do_not_abort_other_units() {
         &paths,
         &Vec::new().into(),
         retention::DEFAULT_TMP_GRACE,
-        &|agent, _| temp_owner(agent),
+        &temp_owner,
         &mut Sweep::new(false),
-        &mut GcReport::default(),
     );
     fs::set_permissions(&readable, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -689,25 +662,13 @@ fn owned_units_and_terminal_runs_expire_together() {
     crate::store::run::write(&paths.runs_dir, &run).unwrap();
     let running = paths.runs_dir.join(format!("{}.json", run.run_id));
     fs::File::open(&running).unwrap().set_modified(old).unwrap();
-    let mut preview = GcReport::default();
-    collect_owned(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(true),
-        &mut preview,
-    )
-    .unwrap();
-    assert_eq!(preview.sidecar_files_removed, 2);
+    let mut preview = Sweep::new(true);
+    collect_owned(&paths, &Vec::new().into(), &mut preview).unwrap();
+    assert_eq!(preview.tally().files_removed, 2);
     assert!(orphan.exists() && terminal.exists() && running.exists());
-    let mut actual = GcReport::default();
-    collect_owned(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(false),
-        &mut actual,
-    )
-    .unwrap();
-    assert_eq!(preview, actual);
+    let mut actual = Sweep::new(false);
+    collect_owned(&paths, &Vec::new().into(), &mut actual).unwrap();
+    assert_eq!(preview.tally(), actual.tally());
     assert!(!orphan.exists() && !terminal.exists() && running.exists());
 }
 
@@ -766,13 +727,7 @@ fn a_call_record_goes_only_with_no_live_seat_and_no_deadline_to_come() {
             fs::File::open(path).unwrap().set_modified(old).unwrap();
         }
     }
-    collect_owned(
-        &paths,
-        &vec![live, revived].into(),
-        &mut Sweep::new(false),
-        &mut GcReport::default(),
-    )
-    .unwrap();
+    collect_owned(&paths, &vec![live, revived].into(), &mut Sweep::new(false)).unwrap();
     let gone: Vec<_> = cases
         .iter()
         .map(|(launch, ..)| {
@@ -881,13 +836,7 @@ fn script_run_homes_go_once_aged_and_ended_owing_nothing_or_recordless() {
             home
         })
         .collect();
-    collect_owned(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(false),
-        &mut GcReport::default(),
-    )
-    .unwrap();
+    collect_owned(&paths, &Vec::new().into(), &mut Sweep::new(false)).unwrap();
     let gone: Vec<bool> = homes.iter().map(|home| !home.exists()).collect();
     let expected: Vec<bool> = cases.iter().map(|case| case.3).collect();
     assert_eq!(gone, expected);
@@ -968,27 +917,16 @@ fn older_workflow_homes_expire_by_age_whatever_wrote_them() {
             home
         })
         .collect();
-    let mut preview = GcReport::default();
-    let collected = collect_owned(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(true),
-        &mut preview,
-    );
+    let mut preview = Sweep::new(true);
+    let collected = collect_owned(&paths, &Vec::new().into(), &mut preview);
     assert!(
         collected.is_ok(),
         "unreadable workflow homes must not block GC: {collected:?}"
     );
     assert!(homes.iter().all(|home| home.home.exists()));
-    let mut actual = GcReport::default();
-    collect_owned(
-        &paths,
-        &Vec::new().into(),
-        &mut Sweep::new(false),
-        &mut actual,
-    )
-    .unwrap();
-    assert_eq!(actual, preview);
+    let mut actual = Sweep::new(false);
+    collect_owned(&paths, &Vec::new().into(), &mut actual).unwrap();
+    assert_eq!(actual.tally(), preview.tally());
     let gone: Vec<_> = cases
         .iter()
         .zip(&homes)
@@ -1022,13 +960,7 @@ fn owned_sweep_keeps_a_relaunch_with_a_fresh_direct_child() {
     let mut agent = crate::testkit::agent_state("claude", "ended", jiff::Timestamp::now());
     agent.name = Some("resumed".to_owned());
     agent.ended_at = Some(jiff::Timestamp::try_from(old).unwrap());
-    collect_owned(
-        &paths,
-        &vec![agent].into(),
-        &mut Sweep::new(false),
-        &mut GcReport::default(),
-    )
-    .unwrap();
+    collect_owned(&paths, &vec![agent].into(), &mut Sweep::new(false)).unwrap();
     assert!(unit.join("scratch").exists());
 }
 
@@ -1056,13 +988,13 @@ fn audit_expires_then_trims_oldest_with_dry_run_parity() {
         file.set_modified(now - Duration::from_secs(days * 86_400))
             .unwrap();
     }
-    let mut preview = GcReport::default();
-    collect_audit(&paths, &mut Sweep::new(true), &mut preview).unwrap();
-    assert_eq!(preview.sidecar_files_removed, 2);
+    let mut preview = Sweep::new(true);
+    collect_audit(&paths, &mut preview).unwrap();
+    assert_eq!(preview.tally().files_removed, 2);
     assert!(expired.exists() && oldest.exists() && newest.exists());
-    let mut actual = GcReport::default();
-    collect_audit(&paths, &mut Sweep::new(false), &mut actual).unwrap();
-    assert_eq!(preview, actual);
+    let mut actual = Sweep::new(false);
+    collect_audit(&paths, &mut actual).unwrap();
+    assert_eq!(preview.tally(), actual.tally());
     assert!(!expired.exists() && !oldest.exists() && newest.exists());
 }
 
@@ -1175,7 +1107,6 @@ fn owned_sweep_reads_the_holder_not_a_late_end_of_a_replaced_session() {
         &paths,
         &vec![holder, replaced].into(),
         &mut Sweep::new(false),
-        &mut GcReport::default(),
     )
     .unwrap();
     assert!(

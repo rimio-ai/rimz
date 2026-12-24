@@ -9,7 +9,7 @@ use crate::agents::AgentState;
 use crate::store::snapshot::AgentRollup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TmpHold {
+pub(crate) enum TmpHold {
     Live,
     Open,
     Ended(jiff::Timestamp),
@@ -17,15 +17,15 @@ pub enum TmpHold {
 }
 
 #[derive(Clone, Debug)]
-pub struct TmpUnit {
-    pub handle: String,
-    pub path: PathBuf,
-    pub modified: SystemTime,
-    pub hold: TmpHold,
+pub(crate) struct TmpUnit {
+    pub(crate) handle: String,
+    pub(crate) path: PathBuf,
+    pub(crate) modified: SystemTime,
+    pub(crate) hold: TmpHold,
 }
 
 impl TmpUnit {
-    pub fn past_grace(&self, now: SystemTime, grace: Duration) -> bool {
+    pub(crate) fn past_grace(&self, now: SystemTime, grace: Duration) -> bool {
         let expired = |at| now.duration_since(at).is_ok_and(|age| age > grace);
         expired(self.modified)
             && match self.hold {
@@ -36,19 +36,17 @@ impl TmpUnit {
     }
 }
 
-pub fn tmp_inventory(
+pub(crate) fn tmp_inventory(
     paths: &crate::StatePaths,
     agents: &AgentRollup,
-    temp_owner: &impl Fn(&AgentState, &AgentRollup) -> Option<String>,
+    temp_owner: &impl Fn(&AgentState) -> Option<String>,
 ) -> super::Result<Vec<TmpUnit>> {
     let mut holds = BTreeMap::<String, TmpHold>::new();
     for agent in agents.iter().filter(|agent| !agent.is_provider_subagent()) {
-        let Some(handle) = temp_owner(agent, agents) else {
+        let Some(handle) = temp_owner(agent) else {
             continue;
         };
-        let hold = if agent.runtime_owner.as_ref().is_some_and(|owner| {
-            crate::store::runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
-        }) {
+        let hold = if super::owner_is_live(agent) {
             TmpHold::Live
         } else {
             agent.ended_at.map_or(TmpHold::Open, TmpHold::Ended)
@@ -170,7 +168,7 @@ mod tests {
             child,
         ]
         .into();
-        let inventory = tmp_inventory(&paths, &rows, &|row, _| {
+        let inventory = tmp_inventory(&paths, &rows, &|row| {
             Some(if row.name.as_deref() == Some("child") {
                 "ended".into()
             } else {

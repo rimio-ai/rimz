@@ -1,6 +1,6 @@
 use super::*;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::ids::{MuxName, SidebarInstanceId};
+use crate::ids::{MuxName, SidebarInstanceId, WorkspaceId};
 use crate::wakeup::heartbeat::SidebarHeartbeat;
 use tempfile::tempdir;
 
@@ -52,7 +52,7 @@ fn known_room_keeps_empty_class_roots() {
     for class in Class::RUNTIME {
         assert!(class.path_under(&rt.root).is_dir());
     }
-    collect_claims(&rt).unwrap();
+    collect_runtime_claims(&rt).unwrap();
     assert!(rt.sock_dir.is_dir());
     assert!(rt.locks_dir.is_dir());
     assert!(
@@ -62,7 +62,7 @@ fn known_room_keeps_empty_class_roots() {
 }
 
 #[test]
-fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
+fn runtime_sweep_takes_only_direct_expired_heartbeats_and_keeps_live_dirs() {
     let temp = tempdir().unwrap();
     let workspace_id = WorkspaceId::from_project_root(temp.path());
     let rt = RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap();
@@ -120,7 +120,7 @@ fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
     fs::write(&read_marks, b"{}").unwrap();
     age(&read_marks);
 
-    collect_claims(&rt).unwrap();
+    collect_runtime_claims(&rt).unwrap();
 
     assert!(!stale_heartbeat.exists(), "stale heartbeat is removed");
     assert!(fresh_heartbeat.exists(), "fresh heartbeat is kept");
@@ -153,7 +153,7 @@ fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
     fs::remove_dir_all(&nested_heartbeat_dir).unwrap();
     age(&fresh_heartbeat);
 
-    collect_claims(&rt).unwrap();
+    collect_runtime_claims(&rt).unwrap();
 
     assert!(!fresh_heartbeat.exists(), "now-stale heartbeat is removed");
     assert!(
@@ -180,7 +180,7 @@ fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
     drop(std::os::unix::net::UnixDatagram::bind(&dead_sock).unwrap());
     age_socket(&dead_sock);
 
-    collect_claims(&rt).unwrap();
+    collect_runtime_claims(&rt).unwrap();
     assert!(
         !dead_sock.exists(),
         "missing heartbeat dir is a no-op and socket pass still runs"
@@ -222,12 +222,11 @@ fn runtime_classes_preserve_lanes_and_probe_unlistened_sockets() {
     .unwrap();
     let live = rt.sock_dir.join("run.live.sock");
     let _listener = std::os::unix::net::UnixDatagram::bind(&live).unwrap();
-    let mut report = GcReport::default();
     collect_runtime_classes(
         &rt.root,
         Duration::from_secs(3600),
         &mut Sweep::new(false),
-        &mut report,
+        &mut GcReport::default(),
     )
     .unwrap();
     for lane in lanes {
@@ -252,12 +251,11 @@ fn gc_sweeps_dead_host_relay_socket_and_keeps_live_one() {
     let live = rt.host_relay_socket_path("cafebabe0002");
     let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
     age_socket(&live);
-    let mut report = GcReport::default();
     collect_runtime_classes(
         &rt.root,
         Duration::from_secs(3600),
         &mut Sweep::new(false),
-        &mut report,
+        &mut GcReport::default(),
     )
     .unwrap();
     assert!(!dead.exists(), "dead host relay socket must be swept by gc");
@@ -281,7 +279,7 @@ fn gc_sweeps_dead_palette_socket_and_keeps_live_one() {
     ));
     let _listener = std::os::unix::net::UnixDatagram::bind(&live).unwrap();
     age_socket(&live);
-    collect_claims(&rt).unwrap();
+    collect_runtime_claims(&rt).unwrap();
     assert!(!dead.exists(), "dead palette socket must be swept by gc");
     assert!(live.exists(), "listening palette socket must survive gc");
 }
@@ -299,15 +297,15 @@ fn lock_sweep_keeps_held_files_and_previews_unheld_files() {
     let room_path = runtime.room_lock();
     let room = crate::disk::lock::RoomLock::hold(&room_path).unwrap();
     fs::write(&free_path, "old holder").unwrap();
-    let mut preview = GcReport::default();
-    collect_locks(locks, &mut Sweep::new(true), &mut preview).unwrap();
+    let mut preview = Sweep::new(true);
+    collect_locks(locks, &mut preview).unwrap();
     assert!(held_path.exists());
     assert!(free_path.exists());
-    let mut actual = GcReport::default();
-    collect_locks(locks, &mut Sweep::new(false), &mut actual).unwrap();
-    assert_eq!(preview.sidecar_files_removed, 0);
-    assert_eq!(preview.locks_would_check, 3);
-    assert_eq!(actual.sidecar_files_removed, 1);
+    let mut actual = Sweep::new(false);
+    collect_locks(locks, &mut actual).unwrap();
+    assert_eq!(preview.tally().files_removed, 0);
+    assert_eq!(preview.tally().locks_would_check, 3);
+    assert_eq!(actual.tally().files_removed, 1);
     assert!(held_path.exists());
     assert!(
         room_path.exists(),
@@ -321,7 +319,7 @@ fn lock_sweep_keeps_held_files_and_previews_unheld_files() {
     );
     drop(held);
     drop(room);
-    collect_locks(locks, &mut Sweep::new(false), &mut actual).unwrap();
+    collect_locks(locks, &mut actual).unwrap();
     assert!(!held_path.exists());
     assert!(!room_path.exists());
 }
@@ -333,14 +331,14 @@ fn lock_sweep_keeps_directory_gates_and_counts_them_in_previews() {
     let nested_gate = temp.path().join("pane-write/lease-gate.lock");
     drop(crate::disk::lock::WorkspaceLock::acquire(&gate).unwrap());
     drop(crate::disk::lock::WorkspaceLock::acquire(&nested_gate).unwrap());
-    let mut preview = GcReport::default();
-    collect_locks(temp.path(), &mut Sweep::new(true), &mut preview).unwrap();
-    assert_eq!(preview.locks_would_check, 2);
-    let mut actual = GcReport::default();
-    collect_locks(temp.path(), &mut Sweep::new(false), &mut actual).unwrap();
+    let mut preview = Sweep::new(true);
+    collect_locks(temp.path(), &mut preview).unwrap();
+    assert_eq!(preview.tally().locks_would_check, 2);
+    let mut actual = Sweep::new(false);
+    collect_locks(temp.path(), &mut actual).unwrap();
     assert!(gate.is_file(), "the directory gate must survive GC");
     assert!(nested_gate.is_file(), "each directory keeps its own gate");
-    assert_eq!(actual.sidecar_files_removed, 0);
+    assert_eq!(actual.tally().files_removed, 0);
 }
 
 #[test]
@@ -359,9 +357,9 @@ fn lock_sweep_keeps_subdirs_so_a_queued_waiter_can_reopen() {
         Err(fs::TryLockError::WouldBlock)
     ));
     drop(held);
-    let mut report = GcReport::default();
-    collect_locks(temp.path(), &mut Sweep::new(false), &mut report).unwrap();
-    assert_eq!(report.sidecar_files_removed, 1);
+    let mut sweep = Sweep::new(false);
+    collect_locks(temp.path(), &mut sweep).unwrap();
+    assert_eq!(sweep.tally().files_removed, 1);
     assert!(pane_dir.is_dir(), "the sweep keeps the emptied lock subdir");
     crate::disk::lock::try_lock_file(&mut waiter, &lock_path).unwrap();
     assert!(lock_path.exists());
@@ -841,11 +839,9 @@ fn remove_dir_if_empty_ignores_non_empty_dir_whose_entry_is_planned() {
     fs::write(&child, b"data").unwrap();
     let mut sweep = Sweep::new(false);
     sweep.planned.insert(child);
-    let mut report = GcReport::default();
+    sweep.remove_dir_if_empty(&dir).unwrap();
 
-    sweep.remove_dir_if_empty(&dir, &mut report).unwrap();
-
-    assert_eq!(report, GcReport::default());
+    assert_eq!(sweep.tally(), Tally::default());
     assert!(dir.is_dir());
     assert!(!sweep.planned.contains(&dir));
 }

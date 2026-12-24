@@ -9,7 +9,7 @@ use crate::workspace::record;
 
 use super::classes::collect_empty_agent_dirs;
 use super::collect::Sweep;
-use super::{GcErr, GcReport, Result, read_dir_if_exists};
+use super::{GcErr, Result, is_real_dir, read_dir_entries};
 
 /// Why a workspace directory was reaped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,20 +82,15 @@ impl WorkspacePruneReport {
 /// A dir with an unreadable record that still holds history is kept and
 /// reported, never deleted.
 #[must_use = "maintenance report; surface it to the caller"]
-pub(crate) fn prune_dead_workspaces_under(
+pub(super) fn prune_dead_workspaces_under(
     workspaces_root: &Path,
     runtime_workspaces_root: &Path,
     empty_root: &Path,
     dry_run: bool,
 ) -> Result<WorkspacePruneReport> {
-    let entries = read_dir_if_exists(workspaces_root)?;
-
     let mut report = WorkspacePruneReport::default();
-    for entry in entries.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: workspaces_root.to_path_buf(),
-            source,
-        })?;
+    for entry in read_dir_entries(workspaces_root)? {
+        let entry = entry?;
         let path = entry.path();
         if !path.is_dir() {
             continue;
@@ -150,34 +145,18 @@ fn collect_orphan_empty_trees(
     pruned: &BTreeSet<&str>,
     dry_run: bool,
 ) -> Result<Vec<OrphanEmptyTree>> {
-    match fs::symlink_metadata(empty_root) {
-        Ok(metadata) if !metadata.is_dir() => return Ok(Vec::new()),
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(GcErr::Io {
-                path: empty_root.to_path_buf(),
-                source,
-            });
-        }
+    if !is_real_dir(empty_root)? {
+        return Ok(Vec::new());
     }
-    let mut entries = read_dir_if_exists(empty_root)?
-        .into_iter()
-        .flatten()
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(|source| GcErr::ReadDir {
-            path: empty_root.to_path_buf(),
-            source,
-        })?;
+    let mut entries = read_dir_entries(empty_root)?.collect::<Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     let mut trees = Vec::new();
-    let mut sweep = Sweep::new(dry_run);
     for entry in entries {
         let name = entry.file_name();
         let Some(name) = name.to_str().and_then(WorkspaceDirName::parse) else {
             continue;
         };
-        match collect_orphan_empty_tree(workspaces_root, &entry.path(), &name, pruned, &mut sweep) {
+        match collect_orphan_empty_tree(workspaces_root, &entry.path(), &name, pruned, dry_run) {
             Ok(Some(tree)) => trees.push(tree),
             Ok(None) => {}
             Err(err) => {
@@ -194,12 +173,9 @@ fn collect_orphan_empty_tree(
     path: &Path,
     name: &WorkspaceDirName,
     pruned: &BTreeSet<&str>,
-    sweep: &mut Sweep,
+    dry_run: bool,
 ) -> Result<Option<OrphanEmptyTree>> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| GcErr::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let metadata = fs::symlink_metadata(path).map_err(GcErr::io(path))?;
     if !metadata.is_dir() {
         return Ok(None);
     }
@@ -210,14 +186,15 @@ fn collect_orphan_empty_tree(
     if !pruned.contains(name.as_str()) && !store_absent {
         return Ok(None);
     }
-    let mut report = GcReport::default();
+    let mut sweep = Sweep::new(dry_run);
     sweep.remember_dir_size(path);
-    let agent_dirs_kept = collect_empty_agent_dirs(path, |_| false, sweep, &mut report)?;
-    sweep.remove_dir_if_empty(path, &mut report)?;
+    let agent_dirs_kept = collect_empty_agent_dirs(path, |_| false, &mut sweep)?;
+    sweep.remove_dir_if_empty(path)?;
+    let tally = sweep.tally();
     Ok(Some(OrphanEmptyTree {
         dir_name: name.to_string(),
-        files_removed: report.sidecar_files_removed,
-        bytes: report.bytes_removed,
+        files_removed: tally.files_removed,
+        bytes: tally.bytes_removed,
         agent_dirs_kept,
     }))
 }
@@ -267,24 +244,20 @@ fn dir_has_entries(path: &Path) -> bool {
 /// removal that fails part-way leaves the record that classifies the dir as
 /// dead and the next sweep retries it rather than retaining its history.
 fn remove_state_dir(path: &Path) -> Result<()> {
-    let io_err = |source| GcErr::Io {
-        path: path.to_path_buf(),
-        source,
-    };
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io_err(source)),
+        Err(source) => return Err(GcErr::io(path)(source)),
     };
     let record = path.join("workspace.json");
     let mut result = Ok(());
     for entry in entries {
-        let entry = entry.map_err(io_err)?;
+        let entry = entry.map_err(GcErr::io(path))?;
         let child = entry.path();
         if child == record {
             continue;
         }
-        let removed = if entry.file_type().map_err(io_err)?.is_dir() {
+        let removed = if entry.file_type().map_err(GcErr::io(path))?.is_dir() {
             remove_dir_all_if_exists(&child)
         } else {
             remove_file_if_exists(&child)
@@ -300,10 +273,7 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(GcErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(GcErr::io(path)(source)),
     }
 }
 
@@ -311,10 +281,7 @@ fn remove_dir_all_if_exists(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(GcErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(GcErr::io(path)(source)),
     }
 }
 
