@@ -1807,7 +1807,7 @@ reason = "Kimi's additive TOML hook merger and Qwen's existing ManagedSource ove
 [[verdict]]
 kind = "item"
 key = "agents::adapters::copilot::paths::validated_transcript_path"
-reason = "Five production callers (otel, subagent, spend, two in mod.rs) share the provider transcript-validation boundary; the _from twin takes injected roots for tests. Inlining duplicates the boundary (pass 20c)."
+reason = "Five production callers (otel, subagent, spend, two in mod.rs) share the one structural check that a provider transcript path belongs to the session; inlining duplicates it (pass r1-025)."
 
 [[verdict]]
 kind = "item"
@@ -1817,7 +1817,7 @@ reason = "With every AwaitingInput built through one constructor, the residual i
 [[verdict]]
 kind = "item"
 key = "agents::adapters::opencode::transcript::sqlite_io"
-reason = "Private rusqlite-to-io error adapter used as map_err(sqlite_io) at seven sites in the same file; deleting it reintroduces io::Error::other at each (pass 21c)."
+reason = "Private rusqlite-to-io error adapter used as map_err(sqlite_io) at fifteen sites in the same file; deleting it reintroduces io::Error::other at each (pass 21c)."
 
 [[verdict]]
 kind = "item"
