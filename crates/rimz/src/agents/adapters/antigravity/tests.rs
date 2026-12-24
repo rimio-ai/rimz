@@ -509,6 +509,24 @@ fn catalog_events_without_lifecycle_signal_keep_context_identity() {
         Some(SESSION_ID)
     );
     assert!(snake.lifecycle().cloned().is_none());
+
+    let blank_snake = hook_output(
+        &AntigravityAdapter,
+        "PostInvocation",
+        &json!({
+            "conversation_id": "   ",
+            "conversationId": SESSION_ID,
+            "workspacePaths": ["/workspace/project"],
+        }),
+    );
+    assert_eq!(
+        blank_snake.event_agent_id().map(AgentSessionId::as_str),
+        Some(SESSION_ID)
+    );
+    assert_eq!(
+        blank_snake.context_agent_id().map(AgentSessionId::as_str),
+        Some(SESSION_ID)
+    );
 }
 #[test]
 fn post_tool_use_matchers_route_legacy_and_current_tool_names() {

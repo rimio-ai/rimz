@@ -21,9 +21,9 @@ pub(super) struct CommonPayload {
 
 impl CommonPayload {
     pub(super) fn conversation_id(&self) -> Option<&str> {
-        self.conversation_id
-            .as_deref()
-            .or(self.conversation_id_camel.as_deref())
+        [&self.conversation_id, &self.conversation_id_camel]
+            .into_iter()
+            .find_map(|id| id.as_deref().map(str::trim).filter(|id| !id.is_empty()))
     }
 
     pub(super) fn runs_compact_command(&self) -> bool {
