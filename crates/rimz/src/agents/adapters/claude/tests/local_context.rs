@@ -826,6 +826,31 @@ fn local_context_refresh_stat_gates_and_discovers_session_file() {
         ),
         Some(path.clone())
     );
+    let escaped = dir.path().join("projects").join("escaped.jsonl");
+    std::fs::write(&escaped, "{}\n").unwrap();
+    let nested = project.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("child.jsonl"), "{}\n").unwrap();
+    std::fs::write(nested.join(".jsonl"), "{}\n").unwrap();
+    let abs_stem = escaped.with_extension("");
+    for bad in [
+        "../escaped",
+        "sub/child",
+        "sub/",
+        "./session-1",
+        ".",
+        "..",
+        abs_stem.to_str().unwrap(),
+    ] {
+        assert_eq!(
+            super::super::local_context::find_session_transcript_under(
+                &[dir.path().to_path_buf()],
+                bad,
+            ),
+            None,
+            "{bad}"
+        );
+    }
     let first = refresh(&path, None, None).unwrap();
     assert!(first.context.recorded_request_at.as_set().is_some());
     assert!(
