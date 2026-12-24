@@ -881,6 +881,7 @@ enum OutcomeScan {
         turn_id: String,
         at: Option<Timestamp>,
         fallback: Option<RestingTurnOutcome>,
+        recovered: bool,
     },
     Resolved(Option<RestingTurnOutcome>),
 }
@@ -926,6 +927,7 @@ pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> 
             turn_id: turn_id.to_owned(),
             at: None,
             fallback: None,
+            recovered: false,
         };
     }
     for line in text.lines().rev() {
@@ -1056,12 +1058,14 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
                 turn_id,
                 at: Some(at),
                 fallback: outcome,
+                recovered: false,
             };
         }
         OutcomeScan::SeekingPlan {
             turn_id,
             at,
             fallback,
+            recovered,
         } => {
             let left_plan = match &record.kind {
                 RolloutKind::TaskComplete(task) => {
@@ -1074,6 +1078,16 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
             };
             if left_plan {
                 *state = OutcomeScan::Resolved(fallback.take());
+                return;
+            }
+            if record.proves_recovery() {
+                *recovered = true;
+            } else if !*recovered && let Some(mut error) = turn_error_from_record(record) {
+                if let Some(completed_at) = *at {
+                    error.ended_turn = true;
+                    error.at = completed_at;
+                }
+                *state = OutcomeScan::Resolved(Some(RestingTurnOutcome::Died(error)));
                 return;
             }
             if let Some(plan) = plan_proposal_from_record(record, turn_id, *at) {
