@@ -859,3 +859,22 @@ fn wrong_typed_fields_and_sections_drop_only_their_own_datum() {
         (None, Some("https://example/pr/12"))
     );
 }
+
+#[test]
+fn unstamped_newest_conversation_entry_hides_older_api_error() {
+    let unstamped_assistant = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"recovered"}]}}"#;
+    let unstamped_user = r#"{"type":"user","message":{"role":"user","content":"retry"}}"#;
+    let bad_timestamp = r#"{"type":"assistant","timestamp":"not-a-timestamp","message":{"role":"assistant","content":[{"type":"text","text":"recovered"}]}}"#;
+
+    for newer in [unstamped_assistant, unstamped_user, bad_timestamp] {
+        let error_tail = format!("{API_ERROR_ENTRY}\n{newer}\n");
+        assert_eq!(detect_turn_error(&error_tail), None, "newer={newer}");
+
+        let interrupted_tail = format!("{INTERRUPTED_ENTRY}\n{newer}\n");
+        assert_eq!(
+            detect_turn_interrupted(&interrupted_tail),
+            None,
+            "newer={newer}"
+        );
+    }
+}
