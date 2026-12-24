@@ -434,17 +434,13 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
                 kind,
                 None,
                 tools.command_key(),
-                (kind == AskKind::Permission)
-                    .then(|| {
-                        tool.and_then(|tool| {
-                            crate::agent_activity::ToolUse::from_parts(
-                                tool.name,
-                                tool.args,
-                                payload.get("cwd").and_then(Value::as_str),
-                            )
-                        })
-                    })
-                    .flatten(),
+                tool.and_then(|tool| {
+                    crate::agent_activity::ToolUse::from_parts(
+                        tool.name,
+                        tool.args,
+                        payload.get("cwd").and_then(Value::as_str),
+                    )
+                }),
             ),
             ("preToolUse", Some(kind)) => awaiting(kind, None, None, None),
             ("preToolUse", None) => LifecycleSignal::ToolUsed {
@@ -520,12 +516,12 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
             } => (agent_id, parent_agent_id),
             SubagentIdentity::Quarantined => return None,
         };
-        let parent_transcript = input
-            .parent_transcript_path
-            .map(Path::to_path_buf)
-            .or_else(|| paths::session_transcript_path(parent_id.as_str(), input.login_env))?;
-        let correlated =
-            subagent::correlate(&parent_transcript, parent_id.as_str(), child_id.as_str())?;
+        let correlated = subagent::correlate(
+            input.parent_transcript_path,
+            parent_id.as_str(),
+            input.login_env,
+            child_id.as_str(),
+        )?;
         Some(SubagentCorrelation {
             agent_name: correlated.agent_name,
             role: None,
@@ -536,29 +532,23 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
     }
 
     fn spawned_subagents(&self, input: SubagentSpawnInput<'_>) -> Vec<SpawnedSubagent> {
-        let Some(parent_transcript) =
-            input
-                .parent_transcript_path
-                .map(Path::to_path_buf)
-                .or_else(|| {
-                    paths::session_transcript_path(input.parent_agent_id.as_str(), input.login_env)
-                })
-        else {
-            return Vec::new();
-        };
-        subagent::completed(&parent_transcript, input.parent_agent_id.as_str())
-            .into_iter()
-            .map(|child| SpawnedSubagent {
-                child_agent_id: AgentSessionId::from(child.child_id),
-                agent_name: child.agent_name,
-                role: child.task.clone(),
-                prompt: sanitize_user_prompt(child.prompt.as_deref()),
-                model: child.model,
-                usage: AgentUsageSummary::default().with_run_total_tokens(child.total_tokens),
-                finished: true,
-                interrupted: false,
-            })
-            .collect()
+        subagent::completed(
+            input.parent_transcript_path,
+            input.parent_agent_id.as_str(),
+            input.login_env,
+        )
+        .into_iter()
+        .map(|child| SpawnedSubagent {
+            child_agent_id: AgentSessionId::from(child.child_id),
+            agent_name: child.agent_name,
+            role: child.task.clone(),
+            prompt: sanitize_user_prompt(child.prompt.as_deref()),
+            model: child.model,
+            usage: AgentUsageSummary::default().with_run_total_tokens(child.total_tokens),
+            finished: true,
+            interrupted: false,
+        })
+        .collect()
     }
 }
 
@@ -650,9 +640,24 @@ impl crate::agents::capabilities::ContextCapability for CopilotAdapter {
         trigger: RefreshTrigger<'_>,
         ctx: &LocalContextRefreshCtx<'_>,
     ) -> Option<LocalContextRefresh> {
-        let statusline_installed = paths::settings_path(ctx.login_env)
-            .is_ok_and(|path| install::statusline_installed(&path));
-        local_context_refresh_with_statusline(statusline_installed, trigger, ctx)
+        if paths::settings_path(ctx.login_env)
+            .is_ok_and(|path| install::statusline_installed(&path))
+        {
+            return None;
+        }
+        if let RefreshTrigger::Hook(event_name) = trigger
+            && !matches!(
+                event_name,
+                "sessionStart"
+                    | "userPromptSubmitted"
+                    | "postToolUse"
+                    | "postToolUseFailure"
+                    | "agentStop"
+            )
+        {
+            return None;
+        }
+        otel::refresh(ctx)
     }
 }
 
@@ -723,29 +728,6 @@ fn parse_copilot_version(output: &str) -> Option<String> {
             .ok()
             .map(|version| version.to_string())
     })
-}
-
-fn local_context_refresh_with_statusline(
-    statusline_installed: bool,
-    trigger: RefreshTrigger<'_>,
-    ctx: &LocalContextRefreshCtx<'_>,
-) -> Option<LocalContextRefresh> {
-    if statusline_installed {
-        return None;
-    }
-    if let RefreshTrigger::Hook(event_name) = trigger
-        && !matches!(
-            event_name,
-            "sessionStart"
-                | "userPromptSubmitted"
-                | "postToolUse"
-                | "postToolUseFailure"
-                | "agentStop"
-        )
-    {
-        return None;
-    }
-    otel::refresh(ctx)
 }
 
 fn room_env_from(

@@ -98,25 +98,37 @@ pub(super) struct Correlated {
 }
 
 pub(super) fn correlate(
-    parent_transcript: &Path,
+    parent_transcript: Option<&Path>,
     parent_id: &str,
+    login_env: &BTreeMap<String, String>,
     child_id: &str,
 ) -> Option<Correlated> {
-    fold(parent_transcript, parent_id)?
+    fold(parent_transcript, parent_id, login_env)?
         .into_iter()
         .find(|child| child.child_id == child_id)
 }
 
-pub(super) fn completed(parent_transcript: &Path, parent_id: &str) -> Vec<Correlated> {
-    fold(parent_transcript, parent_id)
+pub(super) fn completed(
+    parent_transcript: Option<&Path>,
+    parent_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Vec<Correlated> {
+    fold(parent_transcript, parent_id, login_env)
         .unwrap_or_default()
         .into_iter()
         .filter(|child| child.completed)
         .collect()
 }
 
-fn fold(parent_transcript: &Path, parent_id: &str) -> Option<Vec<Correlated>> {
-    let transcript = paths::validated_transcript_path(parent_transcript, parent_id)?;
+fn fold(
+    parent_transcript: Option<&Path>,
+    parent_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Option<Vec<Correlated>> {
+    let transcript = parent_transcript
+        .map(Path::to_path_buf)
+        .or_else(|| paths::session_transcript_path(parent_id, login_env))?;
+    let transcript = paths::validated_transcript_path(&transcript, parent_id)?;
     let tail = read_transcript_tail(&transcript)?;
     let mut children = BTreeMap::<String, FoldedChild>::new();
     for line in tail.lines().filter(|line| !line.trim().is_empty()) {
@@ -126,7 +138,7 @@ fn fold(parent_transcript: &Path, parent_id: &str) -> Option<Vec<Correlated>> {
         match record {
             CorrelationRecord::SubagentStarted { data, agent_id } => {
                 let child = children.entry(data.tool_call_id.clone()).or_default();
-                child.agent_id = normalized(agent_id.as_deref());
+                child.agent_id = agent_id;
                 child.started = Some(data);
             }
             CorrelationRecord::SubagentCompleted { data } => {
@@ -150,34 +162,29 @@ fn fold(parent_transcript: &Path, parent_id: &str) -> Option<Vec<Correlated>> {
 
 fn correlated(tool_call_id: String, child: FoldedChild) -> Option<Correlated> {
     let started = child.started?;
-    let execution = child.execution.unwrap_or(ToolExecutionStartData {
-        tool_call_id: tool_call_id.clone(),
-        tool_name: "task".to_owned(),
-        arguments: TaskArguments::default(),
-        model: None,
-    });
-    let completed = child.completed;
-    let model = completed
-        .as_ref()
-        .and_then(|record| normalized(record.model.as_deref()))
-        .or_else(|| normalized(started.model.as_deref()))
-        .or_else(|| normalized(execution.model.as_deref()));
+    let (exec_model, exec_name, exec_description, prompt) = match child.execution {
+        Some(execution) => (
+            execution.model,
+            execution.arguments.name,
+            execution.arguments.description,
+            execution.arguments.prompt,
+        ),
+        None => (None, None, None, None),
+    };
+    let completed = child.completed.is_some();
+    let (completed_model, total_tokens) = match child.completed {
+        Some(record) => (record.model, record.total_tokens),
+        None => (None, None),
+    };
     Some(Correlated {
         child_id: child.agent_id.unwrap_or(tool_call_id),
-        agent_name: normalized(execution.arguments.name.as_deref())
-            .or_else(|| normalized(started.agent_name.as_deref())),
-        task: normalized(execution.arguments.description.as_deref())
-            .or_else(|| normalized(started.agent_display_name.as_deref())),
-        prompt: normalized(execution.arguments.prompt.as_deref()),
-        model,
-        total_tokens: completed.as_ref().and_then(|record| record.total_tokens),
-        completed: completed.is_some(),
+        agent_name: exec_name.or(started.agent_name),
+        task: exec_description.or(started.agent_display_name),
+        prompt,
+        model: completed_model.or(started.model).or(exec_model),
+        total_tokens,
+        completed,
     })
-}
-
-fn normalized(value: Option<&str>) -> Option<String> {
-    let value = value?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 #[cfg(test)]
@@ -215,7 +222,12 @@ mod tests {
         assert_eq!(child.usage.reading(), None);
 
         assert_eq!(
-            correlate(&path, "parent-session", "toolu_alpha"),
+            correlate(
+                Some(&path),
+                "parent-session",
+                &BTreeMap::new(),
+                "toolu_alpha"
+            ),
             Some(Correlated {
                 child_id: "toolu_alpha".to_owned(),
                 agent_name: Some("researcher".to_owned()),
@@ -232,10 +244,14 @@ mod tests {
     fn correlates_uuid_child_ids_through_the_start_record_agent_id() {
         let (_dir, path) = transcript(include_str!("tests/fixtures/subagents-agent-id.jsonl"));
         let child_id = "6f1c2e0a-1111-4a5b-9c3d-000000000001";
+        let empty = BTreeMap::new();
 
-        assert_eq!(correlate(&path, "parent-session", "call_alpha"), None);
         assert_eq!(
-            correlate(&path, "parent-session", child_id),
+            correlate(Some(&path), "parent-session", &empty, "call_alpha"),
+            None
+        );
+        assert_eq!(
+            correlate(Some(&path), "parent-session", &empty, child_id),
             Some(Correlated {
                 child_id: child_id.to_owned(),
                 agent_name: Some("readme-first-line".to_owned()),
@@ -247,7 +263,7 @@ mod tests {
             })
         );
         assert_eq!(
-            completed(&path, "parent-session")
+            completed(Some(&path), "parent-session", &empty)
                 .into_iter()
                 .map(|child| child.child_id)
                 .collect::<Vec<_>>(),
@@ -260,18 +276,27 @@ mod tests {
         let without_agent_id = FIXTURE.replace(r#","agentId":"toolu_alpha""#, "");
         let (_dir, path) = transcript(&without_agent_id);
 
-        assert!(correlate(&path, "parent-session", "toolu_alpha").is_some());
+        assert!(
+            correlate(
+                Some(&path),
+                "parent-session",
+                &BTreeMap::new(),
+                "toolu_alpha"
+            )
+            .is_some()
+        );
     }
 
     #[test]
     fn provider_start_is_required_and_tool_model_is_the_fallback() {
+        let empty = BTreeMap::new();
         let without_start = FIXTURE
             .lines()
             .filter(|line| !line.contains(r#""subagent.started""#))
             .collect::<Vec<_>>()
             .join("\n");
         let (_dir, path) = transcript(&without_start);
-        assert!(correlate(&path, "parent-session", "toolu_alpha").is_none());
+        assert!(correlate(Some(&path), "parent-session", &empty, "toolu_alpha").is_none());
 
         let start_without_model = FIXTURE
             .lines()
@@ -281,31 +306,37 @@ mod tests {
             .replace(r#","model":"claude-haiku-4.5"}"#, "}");
         let (_dir, path) = transcript(&start_without_model);
         assert_eq!(
-            correlate(&path, "parent-session", "toolu_alpha").and_then(|child| child.model),
+            correlate(Some(&path), "parent-session", &empty, "toolu_alpha")
+                .and_then(|child| child.model),
             Some("claude-haiku-4.5".to_owned())
         );
     }
 
     #[test]
     fn incomplete_children_correlate_but_do_not_spawn() {
+        let empty = BTreeMap::new();
         let before_completion = FIXTURE.lines().take(2).collect::<Vec<_>>().join("\n");
         let (_dir, path) = transcript(&before_completion);
-        let child = correlate(&path, "parent-session", "toolu_alpha").unwrap();
+        let child = correlate(Some(&path), "parent-session", &empty, "toolu_alpha").unwrap();
         assert_eq!(child.model.as_deref(), Some("claude-haiku-4.5"));
         assert_eq!(child.total_tokens, None);
         assert!(!child.completed);
-        assert!(completed(&path, "parent-session").is_empty());
+        assert!(completed(Some(&path), "parent-session", &empty).is_empty());
     }
 
     #[test]
     fn malformed_and_sibling_records_do_not_hide_valid_children() {
+        let empty = BTreeMap::new();
         let contents = format!("{{malformed\n{FIXTURE}");
         let (_dir, path) = transcript(&contents);
 
-        assert_eq!(completed(&path, "parent-session").len(), 2);
-        assert_eq!(correlate(&path, "parent-session", "toolu_missing"), None);
+        assert_eq!(completed(Some(&path), "parent-session", &empty).len(), 2);
         assert_eq!(
-            correlate(&path, "parent-session", "toolu_beta")
+            correlate(Some(&path), "parent-session", &empty, "toolu_missing"),
+            None
+        );
+        assert_eq!(
+            correlate(Some(&path), "parent-session", &empty, "toolu_beta")
                 .unwrap()
                 .agent_name
                 .as_deref(),
@@ -315,6 +346,7 @@ mod tests {
 
     #[test]
     fn blank_fields_missing_task_and_repeated_start_preserve_fallback_semantics() {
+        let empty = BTreeMap::new();
         let contents = concat!(
             r#"{"type":"tool.execution_start","data":{"toolCallId":"call_blank","toolName":"task","arguments":{"name":"   ","description":"  ","prompt":"   "},"model":"exec-model"}}"#,
             "\n",
@@ -332,7 +364,7 @@ mod tests {
         let (_dir, path) = transcript(contents);
 
         assert_eq!(
-            correlate(&path, "parent-session", "call_blank"),
+            correlate(Some(&path), "parent-session", &empty, "call_blank"),
             Some(Correlated {
                 child_id: "call_blank".to_owned(),
                 agent_name: Some("start-agent".to_owned()),
@@ -344,7 +376,7 @@ mod tests {
             })
         );
         assert_eq!(
-            correlate(&path, "parent-session", "uuid-no-task"),
+            correlate(Some(&path), "parent-session", &empty, "uuid-no-task"),
             Some(Correlated {
                 child_id: "uuid-no-task".to_owned(),
                 agent_name: Some("solo-agent".to_owned()),
@@ -355,9 +387,12 @@ mod tests {
                 completed: false,
             })
         );
-        assert_eq!(correlate(&path, "parent-session", "uuid-first"), None);
         assert_eq!(
-            correlate(&path, "parent-session", "call_repeat"),
+            correlate(Some(&path), "parent-session", &empty, "uuid-first"),
+            None
+        );
+        assert_eq!(
+            correlate(Some(&path), "parent-session", &empty, "call_repeat"),
             Some(Correlated {
                 child_id: "call_repeat".to_owned(),
                 agent_name: Some("second-agent".to_owned()),
