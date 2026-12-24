@@ -33,17 +33,12 @@ fn shared_snapshot_fields_keep_their_json_shape() {
     assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
 }
 
-// ── Rate-limit window fusion: the live half (the dashboard bars) ─────────────
-
-/// One session's reading — a set of windows that age out together.
 fn reading(windows: impl IntoIterator<Item = RateLimitWindow>) -> AgentRateLimits {
     AgentRateLimits {
         windows: windows.into_iter().collect(),
     }
 }
 
-/// A window of `mins` length, `used`% drained, resetting `resets_in_secs` after
-/// the [`epoch`] (negative = the reset already passed).
 fn window_mins(used: u8, resets_in_secs: i64, mins: u32) -> RateLimitWindow {
     RateLimitWindow {
         used_percentage: Some(used),
@@ -55,9 +50,6 @@ fn window_mins(used: u8, resets_in_secs: i64, mins: u32) -> RateLimitWindow {
 
 #[test]
 fn fresh_windows_keep_most_drained_per_duration() {
-    // Two unstamped sessions each report a 5h and a 7d at different drains.
-    // With no content stamps to rank recency, highest usage wins, independent
-    // of session order.
     let a = reading([window_mins(20, 3_600, 300), window_mins(40, 3_600, 10_080)]);
     let b = reading([window_mins(50, 1_800, 300), window_mins(10, 3_600, 10_080)]);
 
@@ -192,10 +184,6 @@ fn fresh_windows_keep_named_quotas_and_same_duration_scopes_independent() {
 
 #[test]
 fn fresh_windows_reject_a_reading_whose_shortest_window_reset() {
-    // An idle session re-emits a stale payload: its 5h window reset long ago,
-    // but its 7d reset is still future. The whole reading is dropped, so its
-    // stale-high 7d can't outweigh the live low 7d — the per-window check alone
-    // would have kept the 59%.
     let live = reading([window_mins(15, 3_600, 300), window_mins(3, 86_400, 10_080)]);
     let stale = reading([
         window_mins(57, -3_600, 300),
@@ -213,7 +201,6 @@ fn fresh_windows_reject_a_reading_whose_shortest_window_reset() {
         "the stale-high 7d is dropped with its reading"
     );
 
-    // A reading with no dated window can't be aged out — it backstops.
     let undated = reading([RateLimitWindow {
         used_percentage: Some(33),
         resets_at: None,
@@ -232,11 +219,6 @@ fn fresh_windows_reject_a_reading_whose_shortest_window_reset() {
 
 #[test]
 fn fresh_windows_drop_a_window_whose_own_reset_passed_mid_shorter_window() {
-    // A 7d resets while the 5h is still mid-cycle. A lagging session keeps
-    // re-reporting the pre-reset 7d (high used, reset now past); the
-    // reading-level `content_stale_at` gate can't catch it because the shortest
-    // (5h) window is still future. Without the per-window epoch skip the lagging
-    // 62% would win the most-drained pick over the fresh post-reset 2%.
     let active = reading([window_mins(40, 3_600, 300), window_mins(2, 600_000, 10_080)]);
     let lagging = reading([window_mins(35, 3_600, 300), window_mins(62, -4_000, 10_080)]);
 
@@ -263,11 +245,6 @@ fn fresh_windows_drop_a_window_whose_own_reset_passed_mid_shorter_window() {
 
 #[test]
 fn fresh_windows_replay_captured_free_reset() {
-    // 27 real Claude readings captured mid free-reset: the 7d budget refilled
-    // (used 75% → ~1–3%) with its reset timer unchanged, while one idle session
-    // still reported the pre-reset 7d=59%. That session's 5h reset is ~1.6 days
-    // past, so the reading-level staleness check drops it whole — the live bar
-    // reads 3%, not the 59% the old most-drained-per-window pick clung to.
     let readings: Vec<AgentRateLimits> =
         serde_json::from_str(include_str!("fixtures/claude_free_reset.json"))
             .expect("captured fixture parses");
@@ -296,15 +273,8 @@ fn fresh_windows_replay_captured_free_reset() {
     );
 }
 
-// ── The per-call split: the context line's row-level fallback ────────────────
-
 #[test]
 fn call_split_projects_only_with_known_input_sides() {
-    // The per-call split a rollout's `last_token_usage` feeds onto the
-    // lifecycle rail projects onto the row, and its `input_tokens()` — cache reads +
-    // cache writes + fresh input, exactly the window numerator the `▣` percent
-    // scales — stands in for the severity axis's absolute-token read when no
-    // rich blob exists.
     let mut codex = agent("codex", "sess-1", AgentStatus::Running, 1_000).worktree("/repo/main");
     codex
         .usage
@@ -371,10 +341,6 @@ fn call_split_projects_only_with_known_input_sides() {
     );
 }
 
-/// The cockpit's live headline and local-day spend ride the published frame
-/// across every snapshot wire — `rimz sidebar snapshot` stdout — so the fields
-/// must survive a JSON round-trip, and a frame from a pre-overlay producer must
-/// read as `None` (version skew degrades to the walked tally, never an error).
 #[test]
 fn today_spend_live_usd_round_trips_and_defaults_absent() {
     let mut snapshot = room(Vec::new());
@@ -395,8 +361,6 @@ fn today_spend_live_usd_round_trips_and_defaults_absent() {
     assert_eq!(parsed.fleet_day_spend_epoch_secs, Some(100));
     assert_eq!(parsed.fleet_budget, snapshot.fleet_budget);
 
-    // An old producer's frame carries no field at all (`skip_serializing_if`
-    // keeps `None` off the wire symmetrically).
     snapshot.today_spend_live_usd = None;
     snapshot.today_spend_epoch_secs = None;
     snapshot.fleet_day_spend_usd = None;

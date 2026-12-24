@@ -265,8 +265,6 @@ fn silent_launched_child_is_labelled_and_recovers_on_a_fresh_heartbeat() {
 
 #[test]
 fn projected_subagent_quiet_since_tracks_wait_release_and_open_turn_request() {
-    // Wait release later than last_activity projects quiet_since while keeping
-    // last_activity raw.
     let mut released = child_state("root", "droid-child", AgentStatus::Running, 2_400);
     released.kind = AgentKind::new_unchecked("droid");
     released.launch_depth = Some(1);
@@ -280,8 +278,6 @@ fn projected_subagent_quiet_since_tracks_wait_release_and_open_turn_request() {
     assert_eq!(projected.last_activity, ago(2_400));
     assert!(!projected.stalled);
 
-    // Claude child with a recorded open-turn request projects quiet_since at
-    // that request while keeping last_activity raw.
     let mut claude = child_state("root", "claude-child", AgentStatus::Running, 2_400);
     claude.launch_depth = Some(1);
     claude.turn_started_at = Some(ago(2_400));
@@ -296,8 +292,6 @@ fn projected_subagent_quiet_since_tracks_wait_release_and_open_turn_request() {
     assert_eq!(projected.last_activity, ago(2_400));
     assert!(!projected.stalled);
 
-    // Plain child with neither carries no quiet_since field and omits it on
-    // the wire; an older wait_released_at likewise stays omitted.
     let mut plain = child_state("root", "plain-child", AgentStatus::Running, 60);
     plain.launch_depth = Some(1);
     let projected = sub_agent_from_state(&plain, epoch(), false, 1_800);
@@ -735,8 +729,6 @@ fn waiting_child_turns_non_actionable_parent_to_waiting_with_mark() {
             }
             assert_eq!(snapshot.agents[0].status, raw_status, "{label}/{origin}");
 
-            // Once the last waiting child stops, the parent returns to its own ladder status
-            // without a delegated_wait mark.
             let mut finished = child;
             finished.status = AgentStatus::Success;
             finished.waiting_since = None;
@@ -822,7 +814,6 @@ fn waiting_child_beats_delegated_park_including_spent_park() {
     let mut waiting = launched_waiting_child("scout");
     waiting.registered_at = Some(ago(50));
 
-    // Case 1: waiting child beats a paused delegated park.
     let snapshot =
         room_with_agent_panes(vec![parent.clone(), paused_park.clone(), waiting.clone()]);
     let parent_row = row(&snapshot, "root");
@@ -833,7 +824,6 @@ fn waiting_child_beats_delegated_park_including_spent_park() {
         Some("scout")
     );
 
-    // Case 2: waiting child beats a spent (demoted to Failed) delegated park.
     let exhausted = BTreeSet::from([(paused_park.kind.clone(), paused_park.agent_id.clone())]);
     let demotion = crate::agents::ParkDemotion::new(&BTreeMap::new(), exhausted, epoch());
     let snapshot = room(vec![parent.clone(), paused_park, waiting]);
@@ -1004,7 +994,6 @@ fn sub_agent_projection_carries_enrichment_and_freezes_finished_elapsed() {
     let now = epoch();
     let started = ago(100);
 
-    // Running: elapsed counts to `now` (100s), enrichment projects through.
     let mut running = child_state("sess-root", "child-1", AgentStatus::Running, 5);
     running.phase = TurnPhase::Reasoning;
     running.subagent_description = Some("locate the render seam".to_owned());
@@ -1024,7 +1013,6 @@ fn sub_agent_projection_carries_enrichment_and_freezes_finished_elapsed() {
     assert_eq!(sub.model.as_deref(), Some("claude-opus-4-8"));
     assert_eq!(sub.effort.as_deref(), Some("high"));
 
-    // Finished: elapsed freezes at `last_activity` (40s after start), never `now`.
     let mut finished = child_state("sess-root", "child-2", AgentStatus::Success, 0);
     finished.last_activity = ago(60);
     finished.subagent_started_at = Some(started);
@@ -1050,7 +1038,6 @@ fn sub_agent_projection_carries_enrichment_and_freezes_finished_elapsed() {
         AgentStatus::Success
     );
 
-    // Codex has no statusline start time, so registration supplies elapsed.
     let mut bare = child_state("sess-root", "child-3", AgentStatus::Running, 5);
     bare.registered_at = Some(ago(5));
     bare.description = Some("adapter task description".to_owned());
@@ -1637,8 +1624,6 @@ fn launched_child_stays_while_live_and_retires_at_the_parents_next_turn() {
         ),
     ];
 
-    // A prompted child that has only launched and registered has not opened its
-    // first turn yet; a parent prompt must treat it as working and keep it current.
     events.push(fold_event(
         15,
         "claude",
@@ -1656,7 +1641,6 @@ fn launched_child_stays_while_live_and_retires_at_the_parents_next_turn() {
         "a prompted child whose first turn never started must not fold at a parent prompt"
     );
 
-    // Once working, the child stays current across the parent's next prompt.
     events.push(fold_event(
         16,
         "codex",
@@ -1680,8 +1664,6 @@ fn launched_child_stays_while_live_and_retires_at_the_parents_next_turn() {
     assert_eq!(row.sub_agents().len(), 1);
     assert!(!row.sub_agents()[0].prior_turn);
 
-    // A live finished child stays current before the parent's next prompt, then
-    // folds at the parent's next headerless prompt even while its pane stays open.
     events.push(fold_event(
         25,
         "codex",
@@ -1714,8 +1696,6 @@ fn launched_child_stays_while_live_and_retires_at_the_parents_next_turn() {
     assert!(row.sub_agents()[0].prior_turn);
     assert_eq!(row.as_agent().unwrap().current_sub_agents().count(), 0);
 
-    // Taking a new turn brings the folded child back to the current list, and
-    // finishing + ending in this round keeps it current.
     events.push(fold_event(
         35,
         "codex",
@@ -1755,7 +1735,6 @@ fn launched_child_stays_while_live_and_retires_at_the_parents_next_turn() {
     assert!(!row.sub_agents()[0].prior_turn);
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(40)));
 
-    // Without a parent user_turn_started_at, a launched child stays current (no ghost-TTL fold).
     let no_turn_events = vec![
         fold_event(
             0,
@@ -1838,7 +1817,6 @@ fn prior_launched_children_stay_listed_with_recorded_rest_status_and_reopenable_
 
     let stopped = make_launched("claude", "stopped", AgentStatus::Failed);
     let mut reaped = make_launched("droid", "reaped", AgentStatus::Idle);
-    // An attached wait on an ended prior child must not lift it to Running or Sleeping.
     reaped.pending_waits.push(crate::agents::PendingWait {
         name: "@sibling".into(),
         trigger: crate::agents::PendingWaitTrigger::Subagent {
@@ -1939,7 +1917,6 @@ fn launched_child_is_reopenable_only_when_its_recorded_session_can_resume() {
 #[test]
 fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_ended_at() {
     let at = |secs: u64| epoch() + std::time::Duration::from_secs(secs);
-    // Every child here registered at 11, and its runtime ends where it rests.
     let assert_runtime_ends_at_rest = |row: &SidebarRow| {
         let child = &row.sub_agents()[0];
         let rested = child.rested_at.expect("rest instant");
@@ -2001,8 +1978,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
         ]
     };
 
-    // Case A: completed child -> fold -> idle close -> promptless reopen ->
-    // heartbeat/snapshot -> idle close after reopen -> user prompt re-enters current.
     let mut events = seed_parent_and_child("completed");
     events.push(fold_event(
         13,
@@ -2041,7 +2016,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(20)));
     assert_runtime_ends_at_rest(&row);
 
-    // Idle close at t=40 leaves rest instant at finished_at=20.
     events.push(fold_event(
         40,
         "codex",
@@ -2057,8 +2031,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(20)));
     assert_runtime_ends_at_rest(&row);
 
-    // Promptless reopen at t=50 restamps turn_started_at=50 and clears finished_at,
-    // but must keep the child in the fold at rested_at=20.
     events.push(fold_event(
         50,
         "codex",
@@ -2078,7 +2050,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(20)));
     assert_runtime_ends_at_rest(&row);
 
-    // A heartbeat / state-snapshot observation leaves the round and rest instant alone.
     let mut states_with_hb = reduce_agent_states(&events);
     for agent in &mut states_with_hb {
         if agent.agent_id == "completed" {
@@ -2097,7 +2068,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(rows[0].sub_agents()[0].rested_at, Some(at(20)));
     assert_runtime_ends_at_rest(&rows[0]);
 
-    // Second idle close after reopen at t=60 still keeps the child folded at rested_at=20.
     events.push(fold_event(
         60,
         "codex",
@@ -2116,8 +2086,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(20)));
     assert_runtime_ends_at_rest(&row);
 
-    // A prompt typed into the reopened child returns it to the current list, and
-    // it stays current when that turn rests.
     events.push(fold_event(
         70,
         "codex",
@@ -2158,10 +2126,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     assert_eq!(row.sub_agents()[0].rested_at, Some(at(80)));
     assert_runtime_ends_at_rest(&row);
 
-    // Case B (stopped mid-turn -> Failed) and Case C (reaped mid-turn -> Idle):
-    // both stay current when ended after the parent's latest prompt, fold on a
-    // later parent prompt, and stay folded across a promptless reopen and the
-    // idle close that follows it.
     for (child_id, end_event_name, expected_status, reopened_rest) in [
         ("stopped", "rimz.agent-ended", AgentStatus::Failed, 20),
         ("reaped", "ReapedDead", AgentStatus::Idle, 13),
@@ -2271,9 +2235,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
         assert_runtime_ends_at_rest(&row);
     }
 
-    // Case D: a child in which no turn ever opened whose wrapper ended:
-    // - after registration (Idle, no finished_at, no last_prompt_at): falls through to
-    //   registered_at (not ended_at).
     let mut idle_unstarted = seed_parent_and_child("never-ran-idle");
     idle_unstarted.push(fold_event(
         15,
@@ -2303,8 +2264,6 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     );
     assert!(row.sub_agents()[0].prior_turn);
 
-    // - before registration (ended while still Running on prompted launch): ends Failed with
-    //   finished_at at the end instant.
     let failed_unstarted = vec![
         fold_event(
             0,
@@ -2513,7 +2472,6 @@ fn a_promptless_reopen_keeps_a_finished_childs_verdict_band_order_round_and_runt
             ] {
                 events.push(child(secs, event_name, rest));
                 let mut expected = before;
-                // An entry that is compacting counts as working, so it is current until the close.
                 expected.3 &= event_name != "PreCompact";
                 assert_eq!(
                     entry(&events, secs + 1),
@@ -2580,8 +2538,6 @@ fn a_kept_verdict_stays_off_native_entries_live_attention_and_root_rows() {
     assert_eq!(row.status(), Some(AgentStatus::Idle));
 }
 
-/// A child names its lane only when its stored lane carries an explicit name: a named lane,
-/// even its parent's, and never a checkout's own lane.
 #[test]
 fn a_child_names_only_an_explicitly_named_lane() {
     use crate::ids::{Lane, LaneHome, LaneName};
@@ -2626,8 +2582,6 @@ fn parked_launched_child_projects_success_with_parked_phase_and_frozen_clock() {
         )
     );
 
-    // Silence past the stall window does not stall a parked child, whereas a
-    // running reasoning child stalls with idle phase.
     child.last_activity = ago(2_000);
     let quiet_parked = sub_agent_from_state(&child, epoch(), false, 1_800);
     assert_eq!(
@@ -2664,7 +2618,6 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
         row(&snapshot, "root").delegated_wait().cloned()
     };
 
-    // Standalone wait_observed_at yields Refreshed at its instant.
     let wait_at = ago(100);
     let mut standalone = AgentContext::new("kiro", wait_at);
     standalone.wait_observed_at = Some(wait_at);
@@ -2673,7 +2626,6 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
         Some(DelegatedWaitStart::Refreshed(wait_at)),
     );
 
-    // Same-instant or later waiting settle wins over wait_observed_at.
     let settle_at = ago(90);
     let mut later_settle = AgentContext::new("kiro", settle_at);
     later_settle.wait_observed_at = Some(wait_at);
@@ -2683,8 +2635,6 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
         Some(DelegatedWaitStart::Refreshed(settle_at)),
     );
 
-    // wait_released_at takes no part at read time: a stored wait_observed_at
-    // still produces a delegated wait even when wait_released_at is at or after it.
     let mut with_release = AgentContext::new("kiro", wait_at);
     with_release.wait_observed_at = Some(wait_at);
     with_release.wait_released_at = Some(ago(50));
@@ -2693,7 +2643,6 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
         Some(DelegatedWaitStart::Refreshed(wait_at)),
     );
 
-    // Same-instant or later non-waiting settle outranks wait_observed_at.
     let mut completed = AgentContext::new("kiro", settle_at);
     completed.wait_observed_at = Some(wait_at);
     completed.settle = Some(TurnSettle::new(settle_at, TurnSettleOutcome::Complete));

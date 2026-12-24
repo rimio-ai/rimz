@@ -13,7 +13,6 @@ mod turn_complete;
 mod turn_interrupted;
 mod waiting;
 
-/// Report the provider version from which Claude records each turn's request start.
 pub(super) fn records_request_starts(mut agent: AgentState) -> AgentState {
     agent.context.get_or_insert_with(bare_context).agent_version = Some("2.1.300".to_owned());
     agent

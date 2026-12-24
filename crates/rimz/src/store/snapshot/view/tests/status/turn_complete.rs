@@ -2,10 +2,6 @@ use super::*;
 
 #[test]
 fn clean_review_completion_settles_running_to_success() {
-    // A Codex `/review` finishes in review mode and fires no Stop hook, so the
-    // rollup keeps `running`. The rollout-tail completion marker postdates the
-    // agent's last activity, and the projection settles the row to success
-    // instead of leaving it spinning until the stall window misreads it.
     let session = agent("codex", "codex-review", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -30,9 +26,6 @@ fn clean_review_completion_settles_running_to_success() {
 
 #[test]
 fn completion_before_last_activity_leaves_row_running() {
-    // A newer prompt advanced `last_activity` past the prior turn's completion
-    // marker, so the stale marker must not settle the fresh turn — the same
-    // self-clear guard the dead-turn marker uses.
     let session = agent("codex", "codex-review", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -51,9 +44,6 @@ fn completion_before_last_activity_leaves_row_running() {
 
 #[test]
 fn turn_error_outranks_completion_marker() {
-    // If a turn both errored and left a completion marker, the failure wins —
-    // a dead turn is never a success. Pins the completion branch below the
-    // failed-marker rung of the precedence ladder.
     let session = agent("codex", "codex-review", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")

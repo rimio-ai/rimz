@@ -54,11 +54,6 @@ fn console_usage_cap_marker_fails_instead_of_parking() {
 
 #[test]
 fn api_error_turn_escalates_running_to_attention() {
-    // A turn that died on a provider API error fires no Stop hook, so the
-    // rollup keeps `running` — but the transcript marker postdates the
-    // agent's own activity, and the projection escalates at once. The
-    // headline: the agent is *inside* the stall window (silent only a
-    // minute), so this beats the configured backstop.
     let session = agent("claude", "live-claude", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -247,8 +242,6 @@ fn gateway_spend_limit_marker_becomes_actionable_after_its_reset() {
 
 #[test]
 fn model_scoped_limit_marker_stays_paused_past_its_window_reset() {
-    // A Claude Fable cap arrives as a rate-limit marker whose only spent
-    // window is model-scoped; scoped windows never make the park actionable.
     let label = "You've reached your Fable limit. Run /usage-credits to continue or switch models with /model.";
     for resets_in in [3_600, -60] {
         let fable = RateLimitWindow {
@@ -325,9 +318,6 @@ fn terminal_turn_error_before_current_turn_does_not_repark_row() {
 
 #[test]
 fn api_error_self_clears_when_activity_resumes() {
-    // Any newer hook event (a prompt, a resume, a rewind) advances
-    // `last_activity` past the stale marker and the escalation drops with
-    // no human action — the self-clear guard.
     let session = agent("claude", "live-claude", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")

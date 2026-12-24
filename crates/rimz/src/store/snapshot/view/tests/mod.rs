@@ -1,12 +1,3 @@
-//! Projection scenarios over the sidebar view-model, grouped by concern:
-//! provider aggregation, worktree grouping, subagent
-//! nesting, pane binding, lazy-agent binding, displayed status, ranking, and
-//! rate-limit windows.
-//!
-//! Every scenario builds at the testkit [`epoch`] and projects at that same
-//! instant, so window verdicts (stall, compaction expiry, ghost TTLs,
-//! rate-limit resets) are exact — the suite never reads the wall clock.
-
 mod agent_panes;
 mod forks;
 mod grouping;
@@ -68,8 +59,6 @@ fn displayed_idle_origin_at_rest_is_the_cache_request_and_in_flight_own_activity
     let mut row = row_from_agent(&state, epoch());
     row.last_activity = ago(10);
     row.as_agent_mut().unwrap().own_last_activity = Some(ago(1200));
-    // At rest the cache request is the origin, even before the turn end; in flight the
-    // later of own activity and the request stays.
     for (status, request, expected) in [
         (AgentStatus::Success, None, ago(1200)),
         (AgentStatus::Success, Some(ago(1800)), ago(1800)),
@@ -163,8 +152,6 @@ fn delegated_wait_keeps_parent_own_idle_origin() {
 }
 
 fn paneless_codex(id: &str, worktree: &str, rank: i64) -> AgentState {
-    // The app-server daemon fires the hook with no mux pane env, so the
-    // agent carries its worktree but never stamps a pane.
     agent("codex", id, AgentStatus::Running, rank).worktree(worktree)
 }
 

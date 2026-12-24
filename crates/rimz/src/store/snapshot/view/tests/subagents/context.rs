@@ -128,7 +128,6 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
     assert_eq!(child.model.as_deref(), Some("child-model"));
     assert_eq!(child.effort.as_deref(), Some("high"));
 
-    // A lifecycle split recorded at stop outlives the older sidecar reading.
     let stopped = rollup_agent(&folded, "stopped-1");
     assert_eq!(
         sub_agent_from_state(stopped, epoch(), false, 1_800).tokens,

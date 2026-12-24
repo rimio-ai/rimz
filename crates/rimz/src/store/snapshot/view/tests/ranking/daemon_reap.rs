@@ -231,5 +231,3 @@ fn daemon_view_agent_survives_reap_and_live_pane_fold() {
             })
     );
 }
-
-// ── Ranking, caps, and bucket order ──────────────────────────────────────────

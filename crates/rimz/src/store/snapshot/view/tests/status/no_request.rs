@@ -3,8 +3,6 @@ use crate::store::snapshot::view::model::needs_you;
 
 const SENTENCE: &str = "sent no request to the model 1m after the prompt; look at its pane";
 
-/// A running Claude row at the request-record floor whose turn opened `turn_age` seconds
-/// ago, with the prompt as its last activity and no request record.
 fn unrequested(id: &str, turn_age: i64) -> AgentState {
     records_request_starts(
         agent("claude", id, AgentStatus::Running, 0)
@@ -89,9 +87,6 @@ fn progress_or_an_ungated_row_keeps_the_open_turn_running() {
             with(|agent| agent.compacted_at = Some(ago(30))),
             None,
         ),
-        // The fold's shape after a restamp on an open turn: the start moves to the steer or
-        // the child's start, while the close and the carry stay at the turn before
-        // (`project::tests::timestamps::a_restamp_on_an_open_turn_keeps_the_earlier_close_and_carry`).
         (
             "a prompt landing on an open turn that reached the model",
             with(|agent| {
@@ -117,8 +112,6 @@ fn progress_or_an_ungated_row_keeps_the_open_turn_running() {
                 agent.turn_ended_at = Some(ago(400));
                 agent.prior_turn = prior_turn(500, 400);
                 (agent.ping_opened_at, agent.pinged_at) = (Some(ago(30)), Some(ago(20)));
-                // The turn's request predates its restamp: only the close bound holds it, and
-                // a ping closing inside the turn must not move that bound past it.
                 agent.context.as_mut().unwrap().recorded_request_at = Some(ago(100));
             }),
             None,
@@ -188,9 +181,6 @@ fn progress_or_an_ungated_row_keeps_the_open_turn_running() {
 
 #[test]
 fn a_previous_turns_request_does_not_clear_the_next_turns_alert() {
-    // The last case is the fold's shape after a keep-warm ping at rest
-    // (`project::tests::timestamps::a_ping_at_rest_moves_only_the_ping_stamps`): its request
-    // record is newer than the last turn's close, and the ping's own close bounds it.
     let pinged = Some((ago(302), ago(290)));
     for (prior, ended, ping) in [
         (None, None, None),
@@ -236,9 +226,6 @@ fn configured_no_request_window_moves_the_alert() {
     );
 }
 
-/// The stuck session's transcript: the prompt and its attachment lines, and no request
-/// record, until Claude appends one when the menu in its pane is answered. A sidebar tick
-/// reads the line with no hook, and the next fold clears the alert.
 #[test]
 fn the_alert_clears_on_the_fold_after_the_request_record_lands() {
     use crate::agents::context::record::AgentContextRecord;
@@ -386,8 +373,6 @@ fn a_nested_launched_child_held_past_the_window_asks_through_its_parent() {
     );
 }
 
-/// A nested child's menu answered past the stall window writes only the request line, so the
-/// child's silence counts from that request as a row's stall rung does.
 #[test]
 fn a_nested_child_answered_past_the_stall_window_reads_running() {
     let answered = |kind: &str| {
@@ -420,8 +405,6 @@ fn a_nested_child_answered_past_the_stall_window_reads_running() {
     );
 }
 
-/// Esc and a turn-ending denial fire no `Stop`, so the rested turn's close is only the
-/// marker the transcript scan leaves, and the next reading after the prompt no longer shows it.
 #[test]
 fn a_turn_that_rested_with_no_stop_keeps_its_request_from_the_next_prompt() {
     use crate::agents::context::record::AgentContextRecord;
@@ -459,8 +442,6 @@ fn a_turn_that_rested_with_no_stop_keeps_its_request_from_the_next_prompt() {
     }
 }
 
-/// A menu held past the stall window and then answered writes only the request line, so the
-/// turn reads running from that request until the next hook, not failed.
 #[test]
 fn a_request_landing_past_the_stall_window_reads_running() {
     let answered = |kind: &str| {

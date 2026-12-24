@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn agents_on_different_branches_in_one_path_form_one_group() {
-    // One checkout is one lane whatever branch each row last reported: the
-    // group is headed by the checkout and carries a branch beside it.
     let feature = agent("claude", "sess-a", AgentStatus::Idle, 1_000)
         .worktree("/repo/shared")
         .branch("feature");
@@ -35,8 +33,6 @@ fn agents_on_different_branches_in_one_path_form_one_group() {
 
 #[test]
 fn one_branch_path_keeps_agent_and_shell_in_one_group() {
-    // The common case must not fragment: a process/shell row carries no
-    // branch, so it stays with the single-branch agent in its worktree.
     let claude = agent("claude", "sess-a", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .branch("main")

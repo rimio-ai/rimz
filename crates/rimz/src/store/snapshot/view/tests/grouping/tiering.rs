@@ -272,7 +272,6 @@ fn inactive_membership_changes_with_time_alone_and_a_new_agent_revives_it() {
     let mut arrival = snapshot.worktree_groups[0].rows[0].clone();
     arrival.id = "arrival".to_owned();
     arrival.as_agent_mut().unwrap().registered_at = Some(snapshot.now);
-    // The card's engagement instant is derived at projection, not row activity.
     let mut value = serde_json::to_value(&arrival).unwrap();
     value["engaged_at"] = serde_json::json!(snapshot.now);
     arrival = serde_json::from_value(value).unwrap();
@@ -489,8 +488,6 @@ fn active_group_tiering_floats_attention_and_tails_external() {
     let labels_for = |agents: Vec<AgentState>| labels(&ranked_snapshot(agents));
     let external = |id: &str, status: AgentStatus| agent("claude", id, status, 1_000);
 
-    // A calm external sinks below calm project worktrees; an attention
-    // worktree leads regardless of its name.
     assert_eq!(
         labels_for(vec![
             agent_in("a1", "/repo/alpha", AgentStatus::Failed, 1_000),
@@ -502,8 +499,6 @@ fn active_group_tiering_floats_attention_and_tails_external() {
         vec!["alpha", "beta", "external"]
     );
 
-    // The external catch-all always tails, even when it holds an attention
-    // agent: out-of-project work never displaces a project worktree.
     assert_eq!(
         labels_for(vec![
             agent_in("b1", "/repo/beta", AgentStatus::Idle, 1_000),
@@ -513,8 +508,6 @@ fn active_group_tiering_floats_attention_and_tails_external() {
         vec!["beta", "external"]
     );
 
-    // A cooled member still outranks external work in the active partition.
-    // Group inactivity is applied by the later presentation sort.
     assert_eq!(
         labels_for(vec![
             agent_in("a1", "/repo/alpha", AgentStatus::Idle, 1_000)

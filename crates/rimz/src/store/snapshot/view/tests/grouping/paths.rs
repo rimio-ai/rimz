@@ -728,8 +728,6 @@ fn worktree_home_does_not_admit_unlisted_shell_paths() {
     }
 }
 
-// ── Fleet rooms: directory/marker roots, row-derived git pods, root pod ──────
-
 #[test]
 fn foreign_own_lanes_group_by_their_home_even_unlisted_and_branchless() {
     use crate::ids::{Lane, LaneHome};

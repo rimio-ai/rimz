@@ -3,10 +3,6 @@ use crate::store::snapshot::SidebarProviderPanel;
 
 #[test]
 fn every_provider_paints_its_own_session_window() {
-    // Each registered provider meters the rate-limit reading its own session
-    // reports — OpenCode included, now that its OAuth usage probe gives it a
-    // window source. A reading stays confined to the kind that reported it
-    // (sibling isolation is pinned in `pi.rs`).
     let reading = window(40, 3_600);
     let opencode = agent("opencode", "o1", AgentStatus::Idle, 10).limits(vec![reading.clone()]);
     let claude = agent("claude", "c1", AgentStatus::Idle, 10);
@@ -125,7 +121,6 @@ fn a_window_read_before_the_identity_floor_cannot_blank_a_newer_one() {
         resets_at: Some(floor + jiff::SignedDuration::from_hours(1)),
         ..window(used, 3_600)
     };
-    // The busier pre-floor reading falls inside the newer one's render-lag band.
     let before = agent("claude", "before", AgentStatus::Idle, 10).limits(vec![read(70, -2)]);
     let after = agent("claude", "after", AgentStatus::Idle, 20).limits(vec![read(20, 1)]);
     let mut snapshot = room(vec![before, after]).with_provider_aggregates(

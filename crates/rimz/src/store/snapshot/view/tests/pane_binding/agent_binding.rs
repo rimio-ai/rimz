@@ -139,10 +139,6 @@ fn live_panes_overlay_only_matching_agent_rows() {
 
 #[test]
 fn stamped_codex_returned_to_shell_without_hosted_process_renders_process_row() {
-    // A stamped lazy agent holds through child foreground commands only while
-    // the producer confirms its in-pane CLI process is still present. Once the
-    // pane returns to a shell with no hosted agent process, the old Codex card
-    // demotes even though the stale session remains in the rollup.
     let codex = agent("codex", "sess-1", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .in_pane("%1");
@@ -161,11 +157,6 @@ fn stamped_codex_returned_to_shell_without_hosted_process_renders_process_row() 
 
 #[test]
 fn forked_side_session_does_not_repaint_primary_card() {
-    // A persistent in-process fork has a fresh session id in the same pane and
-    // process. Both sessions stamp `%1` as root agents, but the fork registered
-    // later and just posted a prompt, so it holds the newer `last_activity`.
-    // The card must stay on the primary (earliest-registered) session — never
-    // flip to the fork.
     let mut main = agent("codex", "main-sess", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -453,12 +444,6 @@ fn shared_pane_primary_is_stable_when_registration_ties() {
 
 #[test]
 fn forked_side_session_survives_the_reaper_and_keeps_primary_card() {
-    // Production shape: the ghost reaper runs before the live-pane fold
-    // (`assemble.rs`). A persistent in-process fork shares the primary's daemon
-    // owner pid, so the same-pane supersession reaper must spare the primary
-    // instead of collapsing it as a relaunch — otherwise
-    // `PaneBindingIndex` never sees the primary and the card flips to the
-    // fork.
     let mut main = agent("codex", "main-sess", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .in_pane("%1")
@@ -469,7 +454,7 @@ fn forked_side_session_survives_the_reaper_and_keeps_primary_card() {
         "main-sess",
         9_999,
         None,
-    )); // shared app-server daemon pid
+    ));
 
     let mut fork = agent("codex", "fork-sess", AgentStatus::Running, 2_000)
         .worktree("/repo/main")
@@ -481,7 +466,7 @@ fn forked_side_session_survives_the_reaper_and_keeps_primary_card() {
         "fork-sess",
         9_999,
         None,
-    )); // same daemon pid — a fork, not a relaunch
+    ));
 
     let mut snapshot = room(vec![main, fork]);
     snapshot.reap_stale_sessions();
@@ -560,11 +545,6 @@ fn cleared_fresh_session_reaps_while_binding_tracks_open_turns() {
 
 #[test]
 fn relaunch_in_reused_cwd_still_takes_over_the_card() {
-    // The earliest-registered preference must not over-pin. A genuine relaunch
-    // is a NEW process whose start postdates the dead predecessor's last
-    // activity, so the process-start guard evicts the old session before the
-    // primary tiebreak runs — and the fresh session binds even though the dead
-    // one registered earlier.
     let live = PaneRef {
         pane_process_start: Some(ago(30)),
         ..pane("%1", "codex", "/repo/main")
@@ -573,13 +553,13 @@ fn relaunch_in_reused_cwd_still_takes_over_the_card() {
     let mut dead = agent("codex", "old-sess", AgentStatus::Success, 1_000)
         .worktree("/repo/main")
         .in_pane("%1")
-        .active_ago(120); // predates the new process start
-    dead.registered_at = Some(ago(600)); // earliest-registered, yet evicted
+        .active_ago(120);
+    dead.registered_at = Some(ago(600));
 
     let mut fresh = agent("codex", "new-sess", AgentStatus::Running, 2_000)
         .worktree("/repo/main")
         .in_pane("%1")
-        .active_ago(5); // postdates the new process start
+        .active_ago(5);
     fresh.registered_at = Some(ago(20));
 
     let snapshot = room(vec![dead, fresh]).with_live_panes(vec![live]);
@@ -595,10 +575,6 @@ fn relaunch_in_reused_cwd_still_takes_over_the_card() {
 
 #[test]
 fn an_unknown_eager_stamp_binds_only_its_own_pane_while_the_provider_runs_there() {
-    // The pane-keyed invariant: a stamp the owner neither proves nor disproves
-    // binds its exact pane id while the provider's program runs there. `%1`'s
-    // command and cwd both match an agent stamped `%2`, and it still stays a
-    // process row; a stamped `%1` that returned to its shell does the same.
     for (stamped, command, binds) in [
         ("%2", "claude", false),
         ("%1", "claude", true),
@@ -620,10 +596,6 @@ fn an_unknown_eager_stamp_binds_only_its_own_pane_while_the_provider_runs_there(
 
 #[test]
 fn live_agent_and_process_rows_are_pane_backed() {
-    // In a live-pane fold, every visible top-level row is jumpable: agent
-    // rows and process rows both carry a pane. A subagent that shares its
-    // parent's pane nests in the parent card instead of becoming a second
-    // top-level row with the same pane.
     let parent = agent("claude", "sess-root", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .in_pane("%1");
@@ -706,7 +678,6 @@ fn promoted_child_listed_under_its_parent_owns_its_pane() {
         pane("%2", "claude", "/repo/main"),
         pane("%3", "claude", "/repo/main"),
     ]);
-    // Row order is not part of the helper's contract: put the listing card first.
     std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows)
         .reverse();
 
@@ -768,7 +739,6 @@ fn closing_a_nested_child_pane_clears_its_binding() {
         pane("%2", "claude", "/repo/main"),
     ]);
     let child_pane = PaneId::from_parts(MuxName::Tmux, "%2");
-    // Isolate the close consumer from projection.
     std::sync::Arc::make_mut(
         &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
     )[0]
@@ -844,10 +814,6 @@ fn closing_an_unrelated_pane_preserves_shared_cards() {
 
 #[test]
 fn seat_relaunched_from_its_leftover_shell_shows_before_the_first_turn() {
-    // The wrapper typed into the seat's shell is a child of the pane root, and
-    // its Bound event predates the provider CLI below it. The owner's recorded
-    // parent chain proves the tenancy the clocks cannot. The failed first
-    // launch still owns the root pid, and loses to the later relaunch.
     let seat = |id: &str, status, pid: u32, active_ago: i64| {
         let mut seat = agent("codex", id, status, 1)
             .worktree("/repo/main")

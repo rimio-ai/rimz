@@ -1,9 +1,3 @@
-//! `SidebarSnapshot::agent_panes` — the uncapped, binding-site source that
-//! command resolution (`message --steer`) reads. It lists every live agent pane (bound and
-//! lazy), carries the producer-bound pane for a cwd-bound session, survives row
-//! capping, and never admits a standalone ask that merely shares the agent-card
-//! shape.
-
 use super::*;
 
 #[test]
@@ -82,9 +76,6 @@ fn a_bound_pane_of_a_lane_less_row_is_never_trunk_whatever_its_cwd() {
 
 #[test]
 fn cwd_bound_session_lists_its_producer_bound_pane() {
-    // A daemon-routed codex carries no stamped pane; the fold binds it to the live
-    // pane by cwd, and agent_panes carries that pane so message can reach it — even
-    // though the rollup session itself still has no pane of its own.
     let mut snapshot = room(vec![paneless_codex("sess-1", "/repo/main", 1_000)]);
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let mut live = pane("term1", "codex", "/repo/main");
@@ -125,7 +116,6 @@ fn cwd_bound_session_binds_wrapper_pane_hosting_agent_process() {
 
 #[test]
 fn lazy_pane_lists_without_a_session() {
-    // An unprompted wired codex lists as an agent pane: kind and pane, no session.
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let snapshot = snapshot.with_live_panes(vec![pane("term1", "codex", "/repo/main")]);
@@ -191,8 +181,6 @@ fn floating_agent_pane_stays_addressable_without_room_row() {
 
 #[test]
 fn agent_panes_are_uncapped() {
-    // The sidebar snapshot and agent_panes both keep every live agent pane so a
-    // command never misses one hidden by the renderer's `+K more` cap.
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let panes: Vec<_> = (0..9)
@@ -268,9 +256,6 @@ fn stamped_lazy_agent_holds_pane_across_non_agent_child_commands() {
 
 #[test]
 fn plain_shell_pane_is_not_an_agent_pane() {
-    // Expanded mux listings may admit more visible terminal panes, including
-    // floating shells. Only panes running a known agent command enter
-    // agent_panes.
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let snapshot = snapshot.with_live_panes(vec![pane("term1", "zsh", "/repo/main")]);

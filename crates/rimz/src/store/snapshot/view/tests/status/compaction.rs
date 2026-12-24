@@ -104,11 +104,6 @@ fn codex_compaction_continuation_keeps_primacy_over_an_older_side_fork() {
 
 #[test]
 fn compacting_marker_lights_the_head_then_expires() {
-    // A fresh compaction marker pulses the head; one older than the window
-    // has expired (the crash backstop), so the head returns to its base.
-    // The boundary is exact: one second inside the window still pulses, one
-    // second past it has expired — a crash mid-compact can never pulse the
-    // head forever.
     let fresh = agent("claude", "compacting-now", AgentStatus::Running, 1_000)
         .worktree("/repo/main")
         .compacting_ago(0);
@@ -142,9 +137,6 @@ fn compacting_marker_lights_the_head_then_expires() {
 
 #[test]
 fn compaction_event_stamps_then_a_later_event_clears_the_marker() {
-    // The reducer treats a `compacting` event as a transient: it stamps
-    // `compacting_since` and keeps the prior status (not a transition); the
-    // next lifecycle event means compaction is done and clears the marker.
     let ws = workspace();
     let prompt = lifecycle_at(
         &ws,

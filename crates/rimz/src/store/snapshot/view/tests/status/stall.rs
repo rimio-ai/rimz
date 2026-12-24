@@ -145,17 +145,11 @@ fn stale_activity_repeat_does_not_override_a_newer_turn_boundary() {
 
 #[test]
 fn stalled_running_agent_recovers_when_activity_resumes() {
-    // The stall escalation is self-healing: once the agent's next completed
-    // tool touches the activity heartbeat, the fold readvances
-    // `last_activity`, `is_stalled` goes false, and the row drops back out
-    // of attention with no human action.
     let session = agent("claude", "live-claude", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1")
-        // Silent past the stall window.
         .active_ago(default_stall_secs() + 60);
 
-    // A fresh heartbeat lands (the agent's next tool completed).
     let touch = AgentActivity {
         kind: AgentKind::new_unchecked("claude"),
         agent_id: "live-claude".into(),
@@ -224,17 +218,6 @@ fn parked_agent_settles_immediately_and_keeps_phase() {
     assert_eq!(stalled_row.phase(), TurnPhase::Parked);
 }
 
-// ── The precedence ladder, pinned as an ordering ─────────────────────────────
-//
-// docs/internals/agents/model.md commits to a strict order among the derived display
-// states: a human-blocked `waiting` outranks them all, then a paused-class
-// marker, then a failed marker, then the live-subagent exemption, then settled
-// completion/interruption markers, then the parked settle, then the no-request
-// alert (needs-you), then the stalled-running fallback (paused when the kind's
-// window is spent, failed otherwise).
-// The single-cause cases each prove one rung; this grid pins the error/stall
-// order by stacking causes, and the turn_complete/turn_interrupted modules pin
-// the settle rungs.
 #[test]
 fn displayed_status_precedence_ladder_holds() {
     let mut actual = Vec::new();

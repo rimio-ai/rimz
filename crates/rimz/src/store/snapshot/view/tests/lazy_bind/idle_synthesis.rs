@@ -116,10 +116,6 @@ fn hosted_qwen_identity_promotes_only_when_wired_or_session_stamped() {
 
 #[test]
 fn two_codex_panes_one_agent_yields_one_real_one_idle() {
-    // The multi-codex-per-worktree case: one prompted (pane-less) agent plus a
-    // second still-unprompted `codex` pane in the same worktree. The agent
-    // binds the first codex pane by cwd; the second synthesizes an idle row —
-    // no codex pane is ever left as a process row.
     let mut snapshot = room(vec![paneless_codex("sess-1", "/repo/main", 1_000)]);
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let snapshot = snapshot.with_live_panes(vec![
@@ -143,5 +139,3 @@ fn two_codex_panes_one_agent_yields_one_real_one_idle() {
         "the unprompted pane synthesizes an idle row",
     );
 }
-
-// ── Stale asks vs live presence ──────────────────────────────────────────────

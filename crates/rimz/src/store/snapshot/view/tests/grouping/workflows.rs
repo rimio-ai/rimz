@@ -3,7 +3,6 @@ use crate::agents::ParkDemotion;
 use crate::store::snapshot::{SidebarInactive, SidebarWorkflow, SidebarWorkflowStep};
 use std::sync::Arc;
 
-/// A live run at `path`: the sidebar projects no ended run.
 fn workflow(path: &str) -> SidebarWorkflow {
     SidebarWorkflow {
         run: crate::ids::WorkflowRunId::new(),
