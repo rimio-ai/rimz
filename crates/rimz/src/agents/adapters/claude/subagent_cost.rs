@@ -65,7 +65,8 @@ pub(super) fn advance_cursor(
             .message
             .model
             .as_deref()
-            .filter(|model| !model.starts_with('<'))
+            .map(str::trim)
+            .filter(|model| !model.is_empty() && !model.starts_with('<'))
             && cursor.model.as_deref() != Some(model)
         {
             cursor.model = Some(model.to_owned());
