@@ -15,10 +15,6 @@ use super::{
     SidebarWorktreeKind, WorktreePrState, WorktreeTrunkSync,
 };
 
-/// The branch the first of a group's rows reported, if any; the header shows it
-/// beside the lane label until the checkout's live branch replaces it. Only a
-/// checkout has a branch: a root pod, the catch-all and a lane with no place
-/// ignore one a stray row reported.
 pub(super) fn group_branch_label<'b>(
     kind: SidebarWorktreeKind,
     place: Option<&SidebarPlace>,
@@ -38,15 +34,12 @@ pub(super) fn group_branch_label<'b>(
         .map(ToOwned::to_owned)
 }
 
-/// The branch a group header draws beside its lane label: only one that differs
-/// from the label.
 pub(super) fn shown_branch<'b>(branch: Option<&'b str>, label: &str) -> Option<&'b str> {
     branch.filter(|branch| *branch != label)
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct GroupEntry<'a> {
-    /// The row's stored lane, which alone decides its group.
     pub lane: Option<&'a Lane>,
     pub path: Option<&'a str>,
     pub branch: Option<&'a str>,
@@ -74,8 +67,6 @@ impl<'a> GroupResolver<'a> {
         snapshot: &'a SidebarSnapshot,
         entries: impl IntoIterator<Item = GroupEntry<'entry>>,
     ) -> Self {
-        // A row that reported a branch names a checkout at its path, which
-        // places the shells working there.
         let mut worktree_roots: BTreeSet<PathBuf> =
             snapshot.worktree_roots.iter().cloned().collect();
         worktree_roots.extend(
@@ -103,8 +94,6 @@ impl<'a> GroupResolver<'a> {
         }
     }
 
-    /// A row with a lane groups by that lane alone; any other row by its path,
-    /// in the own lane of the deepest known root holding it.
     pub(super) fn resolve(&self, entry: GroupEntry<'_>) -> GroupIdentity {
         if let Some(lane) = entry.lane {
             return self.lane_group(lane);
@@ -118,9 +107,6 @@ impl<'a> GroupResolver<'a> {
         self.resolve_path(path)
     }
 
-    /// Trunk's own lane keeps its path group, and a foreign checkout's own lane
-    /// is the group of its home path, listed or not; a worktree's own lane and
-    /// every named lane are channels homed at the lane's checkout.
     fn lane_group(&self, lane: &Lane) -> GroupIdentity {
         match (lane.name(), lane.home()) {
             (None, LaneHome::Trunk) => return self.resolve_path(lane.path()),
@@ -227,8 +213,6 @@ fn external_group() -> GroupIdentity {
     }
 }
 
-/// The display basename of a group root, falling back to the full path for a
-/// root with no final component (`/`).
 fn path_basename(root: &Path) -> String {
     root.file_name()
         .and_then(|name| name.to_str())
@@ -269,9 +253,6 @@ pub(super) fn refresh_overlay_group(
 }
 
 impl SidebarSnapshot {
-    /// Re-sort built groups after late attention stamps or group-inactivity
-    /// inputs land. Unread affects group inactivity, not row rank. This preserves
-    /// the producer's row cap and status counts.
     pub(crate) fn sort_groups_for_presentation(&mut self) {
         self.sort_groups_with_holds(&HashMap::new());
     }
@@ -316,7 +297,6 @@ impl SidebarSnapshot {
         sort_presented_groups(&mut self.worktree_groups, &held);
     }
 
-    /// Order renderer-adjusted fold membership without recomputing it.
     pub(crate) fn sort_presented_groups(&mut self, held: &HashMap<PaneId, HeldRank>) {
         let held = held_rows(self, held);
         sort_presented_groups(&mut self.worktree_groups, &held);
@@ -354,7 +334,6 @@ fn sort_presented_groups(
     }
 }
 
-/// A pane's captured presentation rank; only this module interprets its keys.
 #[derive(Clone)]
 pub(crate) struct HeldRank {
     row: RankKey,
@@ -399,7 +378,6 @@ fn row_ordinal(row: &SidebarRow) -> Option<u64> {
         .and_then(|pane| pane.pane_id.creation_ordinal())
 }
 
-/// The row and group ranking inputs shared by cards and roster agents.
 #[derive(Clone, Debug)]
 struct RankFacts<'a> {
     is_process: bool,
@@ -411,7 +389,6 @@ struct RankFacts<'a> {
     last_activity: jiff::Timestamp,
     registered_at: Option<jiff::Timestamp>,
     pane_ordinal: Option<u64>,
-    /// `None` for a process row, so every agent precedes one at an equal stamp.
     launch_ordinal: Option<Option<u32>>,
     id: &'a str,
 }
@@ -490,8 +467,6 @@ impl<T> From<Option<T>> for StartKey<T> {
     }
 }
 
-/// Asks and failures lead by newest stamp; calm cards and process rows share
-/// the remaining bands, newest stamp first within each.
 fn rank_key(facts: RankFacts<'_>) -> RankKey {
     let top = facts.status.is_some_and(AgentStatus::is_actionable);
     RankKey {
@@ -521,11 +496,6 @@ pub(super) fn compare_groups(
 }
 
 fn live_group_key(group: &SidebarWorktreeGroup) -> GroupRankKey {
-    // Active project work leads external, then inactive groups. Only
-    // actionable groups use urgency. Unlanded groups lead landed ones after
-    // urgency; members lead rowless groups within each slice. Rowless runs
-    // rank by their oldest run's start rather than agent clocks, and a rowless group with no
-    // run (one an open pull request holds) follows them by label.
     group_sort_key(
         group.rows.iter().map(row_rank_facts),
         group.kind,
@@ -549,7 +519,6 @@ struct GroupRankKey {
     label: String,
 }
 
-/// The presentation partitions in column order, shared with frozen layouts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum GroupPartition {
     Active,
@@ -687,10 +656,6 @@ fn group_member_urgency(facts: &RankFacts<'_>) -> u32 {
     }
 }
 
-/// Macro bands: hot work, warm work past the inactive window, and archived work
-/// past the archive window. Read state never changes the band. Actionable rows
-/// stay hot while alive; calm cards and process rows cool with age. The
-/// `external` partition is group-only ([`compare_groups`]).
 fn band(inactive: bool, archived: bool) -> u8 {
     if archived {
         2
@@ -701,8 +666,6 @@ fn band(inactive: bool, archived: bool) -> u8 {
     }
 }
 
-/// One worktree's live agents in snapshot attention order, without the
-/// renderer's cohort blocks or workflow-owner section.
 #[derive(Debug)]
 pub struct AgentWorktreeGroup<'a> {
     pub key: String,
@@ -710,7 +673,6 @@ pub struct AgentWorktreeGroup<'a> {
     pub kind: SidebarWorktreeKind,
     pub root_lane: bool,
     pub place: Option<SidebarPlace>,
-    /// The published group's live branch, else the one its agents reported.
     pub branch: Option<String>,
     pub agents: Vec<&'a AgentState>,
 }
@@ -720,21 +682,11 @@ impl AgentWorktreeGroup<'_> {
         super::cohort_team(self.agents.iter().map(|agent| agent.team.as_deref()))
     }
 
-    /// The branch the header draws beside the lane label, as the sidebar's does.
     pub fn header_branch(&self) -> Option<&str> {
         shown_branch(self.branch.as_deref(), &self.label)
     }
 }
 
-/// Group root agents by worktree: actionable groups first, then the root lane,
-/// then other groups, with `external` last. After urgency, unlanded groups lead
-/// landed ones, using git facts from the published snapshot's matching group key.
-/// Within each slice, newest agent registration leads. The roster has no
-/// inactive partition, cohort blocks or workflow-owner section.
-/// Within groups, actionable agents lead, newest attention stamp first; calm
-/// agents follow by band and newest stamp. Stamps come from the snapshot's
-/// enriched rows, falling back to registration. The roster uses effective agent
-/// statuses, which can differ from read-side projections such as child lifting.
 pub fn group_live_agents_by_worktree<'a>(
     agents: &[&'a AgentState],
     snapshot: &SidebarSnapshot,
@@ -815,7 +767,6 @@ pub fn group_live_agents_by_worktree<'a>(
     groups
 }
 
-/// What the listing groups an agent by, as the sidebar groups its row.
 fn agent_entry(agent: &AgentState) -> GroupEntry<'_> {
     GroupEntry {
         lane: agent.lane.as_ref(),
@@ -824,7 +775,6 @@ fn agent_entry(agent: &AgentState) -> GroupEntry<'_> {
     }
 }
 
-/// Pane creation ordinal, the roster's final ordinal tiebreak, as in the sidebar.
 fn agent_ordinal(agent: &AgentState) -> Option<u64> {
     agent
         .pane

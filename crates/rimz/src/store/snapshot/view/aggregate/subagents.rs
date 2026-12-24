@@ -21,9 +21,6 @@ pub(super) struct DelegatedChildren {
     pub(super) waits: BTreeMap<AgentKey, DelegatedWait>,
 }
 
-/// Nest each subagent under its parent root row. A subagent is a reduced
-/// `AgentState` carrying `parent_agent_id`; native children are paneless, while
-/// launched children retain their pane binding and nest when their parent renders.
 pub(super) fn attach_sub_agents_indexed(
     rows: &mut [SidebarRow],
     index: &AgentProjectionIndex<'_>,
@@ -50,9 +47,6 @@ pub(super) fn attach_sub_agents_indexed(
                     continue;
                 }
                 let parent_id = child.parent_agent_id.as_deref().unwrap_or_default();
-                // Transient projection state: the child was observed before its
-                // parent's row materialized within this fold. Keep it locally
-                // diagnosable without escalating an expected race.
                 debug!(
                     target: "rimz::agent::lifecycle",
                     kind = %child.kind,
@@ -91,7 +85,6 @@ pub(super) fn attach_sub_agents_indexed(
                 && !delegated_waits.contains_key(parent_key)
             {
                 let handle = entry.petname.clone().unwrap_or_else(|| entry.name.clone());
-                // The no-request alert the line shows, so the wait names its reason and start.
                 let alert = child
                     .no_request_alert(
                         AgentStatus::Running,
@@ -219,8 +212,6 @@ fn provider_child_is_current(
         parent_user_turn_started_at.is_some_and(|started| started > child.last_activity);
     if child.status == AgentStatus::Running {
         if superseded {
-            // Projection diagnostics stay at debug because persisted state
-            // deterministically re-folds once per frame.
             debug!(
                 target: "rimz::agent::lifecycle",
                 kind = %child.kind,
@@ -263,13 +254,6 @@ pub(in crate::store::snapshot) fn attach_sub_agents(
     attach_sub_agents_indexed(rows, &index, |_| None);
 }
 
-/// Advance each parent row's *displayed* `last_activity` to its freshest
-/// child's, so the stall check, the inactive/archive sinks, ranking, and unread
-/// all read a delegating parent as alive while its children work. Display-only
-/// — the rollup's own `last_activity` is untouched. The pre-fold clock is
-/// recorded on the raised row as `own_last_activity`, which the card's
-/// cache-age pin reads: the parent's provider session is quiet for the whole
-/// wait even though the delegated work is not.
 pub(super) fn fold_child_activity_onto_parents(rows: &mut [SidebarRow]) {
     for row in rows.iter_mut() {
         let Some(agent) = row.as_agent() else {
@@ -296,17 +280,12 @@ pub(super) fn fold_child_activity_onto_parents(rows: &mut [SidebarRow]) {
             continue;
         }
         let own = std::mem::replace(&mut row.last_activity, freshest);
-        // The same card the guard above matched — the mutable borrow only
-        // starts here because reading the child clocks held the shared one.
         if let Some(card) = row.as_agent_mut() {
             card.own_last_activity = Some(own);
         }
     }
 }
 
-/// Project a child under its parent, applying the launched-child round rule
-/// or the provider-native retention rule, and returning `None` when a
-/// provider-native prior child is dropped.
 fn project_sub_agent_for_parent(
     child: &AgentState,
     index: &AgentProjectionIndex<'_>,
@@ -339,9 +318,6 @@ fn project_sub_agent_for_parent(
     Some(entry)
 }
 
-/// A child `AgentState` projected to the compact summary the parent's expanded
-/// card paints. A live launched child takes the row's no-request alert ahead of its silence check,
-/// as the alert outranks the stall on a row.
 fn project_sub_agent(
     child: &AgentState,
     index: &AgentProjectionIndex<'_>,
@@ -478,8 +454,6 @@ pub(in crate::store::snapshot) fn sub_agent_from_state(
     project_sub_agent(child, &index, None, prior_turn)
 }
 
-/// Prefer window occupancy; otherwise use the session spend fold or an
-/// explicitly whole-run provider total, never an untyped per-call reading.
 fn child_tokens(child: &AgentState) -> Option<SubAgentTokens> {
     if let Some(tokens) = child
         .context_fill()
@@ -502,9 +476,6 @@ fn child_tokens(child: &AgentState) -> Option<SubAgentTokens> {
         .and_then(|context| context.tokens.as_ref())
         .and_then(|tokens| tokens.session_usage.as_ref())
         .map(AgentSessionUsage::displayed_total_tokens)
-        // Keep this type explicit: rust-analyzer 1.97.1's SCIP inlay-hints
-        // pass panics in hir-ty/src/infer/callee.rs when inferring this
-        // `Option::filter` closure through the iterator-style chain.
         .filter(|total: &u64| *total > 0)
         .or(child.usage.run_total_tokens.filter(|tokens| *tokens > 0))
         .map(SubAgentTokens::Total)
