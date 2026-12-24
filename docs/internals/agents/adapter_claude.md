@@ -206,7 +206,7 @@ For each valid timestamped entry, `crates/rimz/src/agents/adapters/claude/spend.
 
 ## Remote control
 
-`crates/rimz/src/agents/adapters/claude/remote_control.rs::host_argv_with_login` always sets or unsets `CLAUDE_CONFIG_DIR` through `env` (an empty value still passes `CLAUDE_CONFIG_DIR=`) so the host runs under the room's login instead of inheriting the shell's account. It passes `--spawn worktree` so each on-demand phone session gets its own git worktree ([rimzd.md](../rimzd.md), [upstream](../../externals/agent-adapter/claude-reference.md#remote-control)). Switching the room's launch default with `rimz accounts use` never replaces a live host pane; the next spawn uses the new login.
+`crates/rimz/src/agents/adapters/claude/remote_control.rs::host_argv_with_login` always sets or unsets `CLAUDE_CONFIG_DIR` through `env` using `crates/rimz/src/agents/adapters/claude/remote_consent.rs::configured_dir` (treating empty or comma-only values as unset) so the host runs under the room's login instead of inheriting the shell's account. It passes `--spawn worktree` so each on-demand phone session gets its own git worktree ([rimzd.md](../rimzd.md), [upstream](../../externals/agent-adapter/claude-reference.md#remote-control)). Switching the room's launch default with `rimz accounts use` never replaces a live host pane; the next spawn uses the new login.
 
 Remote sessions' SDK children inherit the user's global hooks, so `crates/rimz/src/agents/adapters/claude/mod.rs::ClaudeAdapter::hook_ingress` returns `Ignore` via `crates/rimz/src/agents/adapters/claude/remote_control.rs::spawned_by_remote_control` before stdin or store access. Environment markers are the fast path, and the bounded ancestor-PID walk covers upstream builds that omit them.
 
