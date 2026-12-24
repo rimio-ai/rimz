@@ -323,4 +323,42 @@ mod tests {
             Some(OsStr::new("file"))
         ));
     }
+
+    #[test]
+    fn otel_source_respects_otlp_only_env_unless_live_prior_or_exporter_path_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("copilot");
+        let otel = home.join("otel");
+        std::fs::create_dir_all(&otel).unwrap();
+        let home_file = otel.join("home.jsonl");
+        let prior = dir.path().join("prior.jsonl");
+        let missing_prior = dir.path().join("missing.jsonl");
+        std::fs::write(&home_file, "{}\n").unwrap();
+        std::fs::write(&prior, "{}\n").unwrap();
+
+        let otlp_env = BTreeMap::from([
+            (
+                "COPILOT_HOME".to_owned(),
+                home.to_string_lossy().into_owned(),
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_ENDPOINT".to_owned(),
+                "http://otel".to_owned(),
+            ),
+        ]);
+        assert_eq!(otel_source(None, &otlp_env), None);
+        assert_eq!(otel_source(Some(&missing_prior), &otlp_env), None);
+        assert_eq!(otel_source(Some(&prior), &otlp_env), Some(prior.clone()));
+
+        let mut with_explicit = otlp_env.clone();
+        with_explicit.insert(
+            "COPILOT_OTEL_FILE_EXPORTER_PATH".to_owned(),
+            "/explicit.jsonl".to_owned(),
+        );
+        assert_eq!(
+            otel_source(None, &with_explicit),
+            Some(PathBuf::from("/explicit.jsonl"))
+        );
+        assert_eq!(otel_source(Some(&prior), &with_explicit), Some(prior));
+    }
 }

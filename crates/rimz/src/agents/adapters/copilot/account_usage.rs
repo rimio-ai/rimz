@@ -781,4 +781,79 @@ mod tests {
         assert_eq!(selected.host, "github.com");
         assert_eq!(selected.identity.credentials_stamp, None);
     }
+
+    #[test]
+    fn quota_numbers_accept_finite_numbers_and_padded_strings_and_ignore_other_shapes() {
+        let cases = [
+            (r#""percent_remaining":80,"#, Ok(Some(20)), Ok(Some(20))),
+            (r#""percent_remaining":" 80 ","#, Ok(Some(20)), Ok(Some(20))),
+            (
+                r#""percent_remaining":"nan","#,
+                Ok(Some(75)),
+                Err("unusable"),
+            ),
+            (
+                r#""percent_remaining":"inf","#,
+                Ok(Some(75)),
+                Err("unusable"),
+            ),
+            (
+                r#""percent_remaining":true,"#,
+                Ok(Some(75)),
+                Err("unusable"),
+            ),
+            (
+                r#""percent_remaining":null,"#,
+                Ok(Some(75)),
+                Err("unusable"),
+            ),
+            ("", Ok(Some(75)), Err("unusable")),
+        ];
+        let used = |chat: &str| {
+            let body = format!(r#"{{"quota_snapshots":{{"chat":{{{chat}}}}}}}"#);
+            match parse_usage_response(&body) {
+                Err(CopilotUsageErr::UnusableSchema) => Err("unusable"),
+                _ => Ok(window(&snapshot_windows(&body).1, "chat").used_percentage),
+            }
+        };
+        let read = cases.map(|(fragment, ..)| {
+            (
+                fragment,
+                used(&format!(r#"{fragment}"entitlement":100,"remaining":25"#)),
+                used(fragment.trim_end_matches(',')),
+            )
+        });
+        assert_eq!(read, cases);
+    }
+
+    #[test]
+    fn usage_probe_preserves_identity_on_unavailable_config_and_missing_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let env = std::collections::BTreeMap::from([(
+            "COPILOT_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+
+        std::fs::write(&config_path, "not json").unwrap();
+        assert_eq!(
+            crate::utils::env::with_frame(env.clone(), dir.path().to_path_buf(), probe_usage),
+            crate::agents::AccountUsageProbe::NoCredentials(AccountUsageIdentity::default())
+        );
+
+        std::fs::write(
+            &config_path,
+            r#"{"lastLoggedInUser":{"host":"github.com","login":"octocat"},"copilotTokens":{}}"#,
+        )
+        .unwrap();
+        let stamp = crate::agents::account::file_mtime_ms(&config_path);
+        assert!(stamp.is_some());
+        assert_eq!(
+            crate::utils::env::with_frame(env, dir.path().to_path_buf(), probe_usage),
+            crate::agents::AccountUsageProbe::NoCredentials(AccountUsageIdentity {
+                credentials_stamp: stamp,
+                ..Default::default()
+            })
+        );
+    }
 }

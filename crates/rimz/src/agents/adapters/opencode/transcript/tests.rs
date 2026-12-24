@@ -472,3 +472,43 @@ fn reads_opencode_2_5_1_session_part_rows_alongside_inline_messages() {
         )])
     );
 }
+
+#[test]
+fn assistant_page_advances_past_trailing_rows_without_visible_text() {
+    let (_dir, path) = create_db();
+    let session_id = AgentSessionId::from("ses-trailing-empty");
+    insert_message(
+        &path,
+        "msg-visible",
+        "ses-trailing-empty",
+        "assistant",
+        1_000,
+        r#"{"time":{"created":1000,"completed":1100},"finish":"stop","content":[{"type":"text","text":"visible"}]}"#,
+    );
+    insert_message(
+        &path,
+        "msg-tool-only",
+        "ses-trailing-empty",
+        "assistant",
+        2_000,
+        r#"{"time":{"created":2000,"completed":2100},"finish":"tool-calls","content":[]}"#,
+    );
+
+    let first = read_assistant_page(&path, Some(&session_id), TranscriptPosition::START).unwrap();
+    assert_eq!(first.messages, ["visible"]);
+    assert_eq!(first.next, position(&path, Some(&session_id)).unwrap());
+    assert_eq!(first.next.get(), 2);
+
+    insert_message(
+        &path,
+        "msg-reasoning-only",
+        "ses-trailing-empty",
+        "assistant",
+        3_000,
+        r#"{"time":{"created":3000,"completed":3100},"finish":"stop","content":[{"type":"reasoning","text":"hidden"}]}"#,
+    );
+    let second = read_assistant_page(&path, Some(&session_id), first.next).unwrap();
+    assert!(second.messages.is_empty());
+    assert_eq!(second.next, position(&path, Some(&session_id)).unwrap());
+    assert_eq!(second.next.get(), 3);
+}

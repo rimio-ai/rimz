@@ -312,4 +312,61 @@ mod tests {
             Some("general-purpose")
         );
     }
+
+    #[test]
+    fn blank_fields_missing_task_and_repeated_start_preserve_fallback_semantics() {
+        let contents = concat!(
+            r#"{"type":"tool.execution_start","data":{"toolCallId":"call_blank","toolName":"task","arguments":{"name":"   ","description":"  ","prompt":"   "},"model":"exec-model"}}"#,
+            "\n",
+            r#"{"type":"subagent.started","agentId":"   ","data":{"toolCallId":"call_blank","agentName":"start-agent","agentDisplayName":"Start Task","model":"  "}}"#,
+            "\n",
+            r#"{"type":"subagent.completed","data":{"toolCallId":"call_blank","model":"   ","totalTokens":42}}"#,
+            "\n",
+            r#"{"type":"subagent.started","agentId":"uuid-no-task","data":{"toolCallId":"call_no_task","agentName":"solo-agent","agentDisplayName":"Solo Task","model":"solo-model"}}"#,
+            "\n",
+            r#"{"type":"subagent.started","agentId":"uuid-first","data":{"toolCallId":"call_repeat","agentName":"first-agent"}}"#,
+            "\n",
+            r#"{"type":"subagent.started","data":{"toolCallId":"call_repeat","agentName":"second-agent"}}"#,
+            "\n",
+        );
+        let (_dir, path) = transcript(contents);
+
+        assert_eq!(
+            correlate(&path, "parent-session", "call_blank"),
+            Some(Correlated {
+                child_id: "call_blank".to_owned(),
+                agent_name: Some("start-agent".to_owned()),
+                task: Some("Start Task".to_owned()),
+                prompt: None,
+                model: Some("exec-model".to_owned()),
+                total_tokens: Some(42),
+                completed: true,
+            })
+        );
+        assert_eq!(
+            correlate(&path, "parent-session", "uuid-no-task"),
+            Some(Correlated {
+                child_id: "uuid-no-task".to_owned(),
+                agent_name: Some("solo-agent".to_owned()),
+                task: Some("Solo Task".to_owned()),
+                prompt: None,
+                model: Some("solo-model".to_owned()),
+                total_tokens: None,
+                completed: false,
+            })
+        );
+        assert_eq!(correlate(&path, "parent-session", "uuid-first"), None);
+        assert_eq!(
+            correlate(&path, "parent-session", "call_repeat"),
+            Some(Correlated {
+                child_id: "call_repeat".to_owned(),
+                agent_name: Some("second-agent".to_owned()),
+                task: None,
+                prompt: None,
+                model: None,
+                total_tokens: None,
+                completed: false,
+            })
+        );
+    }
 }
