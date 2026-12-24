@@ -654,6 +654,19 @@ fn preview(paths: &Paths) -> Result<HookInstallPreview> {
 
 fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
     let plugin = paths.plugin();
+    let global = (!account_only)
+        .then(|| stripped_global(&paths.hooks))
+        .transpose()?
+        .flatten();
+    let settings = if paths.settings.exists() {
+        let mut root = settings_json::read_json_object(AGENT, &paths.settings)?;
+        let before = root.clone();
+        STATUS_LINE.strip(&mut root, &paths.state)?;
+        strip_allow_rule(&mut root);
+        (root != before).then_some(root)
+    } else {
+        None
+    };
     let mut files = Vec::new();
     let mut removed_hooks = false;
     if !account_only && owned_plugin_present(&plugin) {
@@ -665,20 +678,14 @@ fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
         })?;
         files.push((plugin, true));
     }
-    if let Some(root) = stripped_global(&paths.hooks)?.filter(|_| !account_only) {
+    if let Some(root) = global {
         settings_json::write_json(AGENT, &paths.hooks, &root)?;
         files.push((paths.hooks.clone(), true));
         removed_hooks = true;
     }
-    if paths.settings.exists() {
-        let mut root = settings_json::read_json_object(AGENT, &paths.settings)?;
-        let before = root.clone();
-        STATUS_LINE.strip(&mut root, &paths.state)?;
-        strip_allow_rule(&mut root);
-        if root != before {
-            settings_json::write_json(AGENT, &paths.settings, &root)?;
-            files.push((paths.settings.clone(), true));
-        }
+    if let Some(root) = settings {
+        settings_json::write_json(AGENT, &paths.settings, &root)?;
+        files.push((paths.settings.clone(), true));
     }
     if paths.state.exists() {
         STATUS_LINE.remove_state(&paths.state)?;
