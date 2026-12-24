@@ -94,6 +94,10 @@ fn stamp_takes(stamp: Option<EventStamp<'_>>, provisional: &AgentState) -> bool 
 type AgentKey = (AgentKind, AgentSessionId);
 pub(super) type LaunchInstanceKey = (AgentKind, crate::ids::PaneId, u32);
 
+pub(super) fn row_key(agent: &AgentState) -> AgentKey {
+    (agent.kind.clone(), agent.agent_id.clone())
+}
+
 pub(super) fn agent_mut(agent: &mut Arc<AgentState>) -> &mut AgentState {
     if Arc::strong_count(agent) > 1 {
         super::fold::testkit::count_row_copies(1);
@@ -462,7 +466,7 @@ impl EndedByPaneIndex {
             .map(Arc::as_ref);
         let carried_candidates = carried.iter().map(Arc::as_ref).filter(|candidate| {
             candidate.agent_id != successor.agent_id
-                && !map.contains_key(&(candidate.kind.clone(), candidate.agent_id.clone()))
+                && !map.contains_key(&row_key(candidate))
                 && !identity.launch_consumed(&candidate.agent_id)
                 && !identity.is_side_session(&candidate.agent_id)
         });
@@ -711,7 +715,7 @@ impl ReducerState {
             {
                 continue;
             }
-            let key = (carried.kind.clone(), carried.agent_id.clone());
+            let key = row_key(carried);
             if self.map.contains_key(&key) {
                 continue;
             }
@@ -1185,7 +1189,7 @@ pub(super) fn message_agent_key<'a>(
                 agent.kind == payload.kind && agent.name.as_deref() == Some(agent_name)
             })
         })?;
-    Some((agent.kind.clone(), agent.agent_id.clone()))
+    Some(row_key(agent))
 }
 
 /// Spends the reminder rung claimed in epoch `compactions` (`None`: a legacy wrap-up, rung 1). A

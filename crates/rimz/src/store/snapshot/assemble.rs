@@ -167,9 +167,9 @@ thread_local! {
     static WORKSPACE_IDENTITY_PARSE_CACHE: ParseCache<WorkspaceSnapshotIdentity> = const { ParseCache::new() };
 }
 
-pub(super) struct WorkspaceSnapshotIdentity {
+struct WorkspaceSnapshotIdentity {
     display_name: String,
-    pub(super) project_root: Option<PathBuf>,
+    project_root: Option<PathBuf>,
     root_class: RootClass,
 }
 
@@ -182,7 +182,7 @@ impl WorkspaceSnapshotIdentity {
         }
     }
 
-    pub(super) fn from_paths(paths: &StatePaths) -> Arc<Self> {
+    fn from_paths(paths: &StatePaths) -> Arc<Self> {
         let stamped = StampedPath::of(&paths.workspace_record);
         if let Some(identity) =
             WORKSPACE_IDENTITY_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped))

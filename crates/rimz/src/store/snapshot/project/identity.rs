@@ -66,7 +66,7 @@ pub(crate) fn backfill_agent_identities(
     let mut index_by_key: BTreeMap<(AgentKind, AgentSessionId), usize> = agents
         .iter()
         .enumerate()
-        .map(|(index, agent)| ((agent.kind.clone(), agent.agent_id.clone()), index))
+        .map(|(index, agent)| (super::row_key(agent), index))
         .collect();
     let mut allocator = CardIdentityAllocator::from_map_and_state(
         &index_by_key

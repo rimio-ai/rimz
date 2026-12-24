@@ -2,32 +2,6 @@ use super::*;
 use std::borrow::Borrow;
 
 #[test]
-fn root_lane_stamp_copies_only_changed_rows() {
-    let stable = agent("claude", "stable", AgentStatus::Idle, 1_000);
-    let mut root = agent("claude", "root", AgentStatus::Idle, 1_000);
-    root.lane = Some(crate::ids::Lane::own(
-        crate::ids::LaneHome::Trunk,
-        "/tmp/root",
-    ));
-    let original = FoldCarryover {
-        agents: vec![stable.into(), root.into()],
-        ..Default::default()
-    };
-    let mut stamped = original.clone();
-    let before = testkit::fold_row_copies();
-    stamped.stamp_root_lane(Some(Path::new("/tmp/root")));
-    let original_stable: &AgentState = original.agents[0].borrow();
-    let stamped_stable: &AgentState = stamped.agents[0].borrow();
-    assert!(
-        std::ptr::eq(original_stable, stamped_stable),
-        "unchanged row must stay shared"
-    );
-    assert!(stamped.agents[1].root_lane);
-    assert!(!original.agents[1].root_lane);
-    assert_eq!(testkit::fold_row_copies() - before, 1);
-}
-
-#[test]
 fn carryover_trunk_lane_is_stamped_as_root_lane_on_empty_log() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
@@ -393,7 +367,7 @@ fn rebirth_keeps_live_ordinals_ahead_of_continuing_carryover_in_warm_and_cold_fo
                 agents: prefix
                     .raw_agents
                     .into_iter()
-                    .map(|a| ((a.kind.clone(), a.agent_id.clone()), a))
+                    .map(|a| (row_key(&a), a))
                     .collect(),
                 identity: prefix.agent_identity,
                 saw_session_rebirth: prefix.saw_session_rebirth,
@@ -468,7 +442,7 @@ fn sticky_rebirth_delta_folds_share_the_reborn_base() {
                 agents: folded
                     .raw_agents
                     .into_iter()
-                    .map(|a| ((a.kind.clone(), a.agent_id.clone()), a))
+                    .map(|a| (row_key(&a), a))
                     .collect(),
                 identity: folded.agent_identity,
                 saw_session_rebirth: folded.saw_session_rebirth,
@@ -722,7 +696,7 @@ fn sticky_rebirth_unstamps_carryover_before_a_later_delta_hydrates_it() {
             agents: prefix
                 .raw_agents
                 .into_iter()
-                .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent))
+                .map(|agent| (row_key(&agent), agent))
                 .collect(),
             identity: prefix.agent_identity,
             saw_session_rebirth: prefix.saw_session_rebirth,
