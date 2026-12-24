@@ -71,6 +71,80 @@ fn hook_hash_matches_codex_0163_fixtures() {
 }
 
 #[test]
+fn hook_hash_matches_codex_0180_fixtures() {
+    let group: toml::Value = toml::from_str("matcher = '.*'").unwrap();
+    for (event, extra, expected) in [
+        (
+            "PreToolUse",
+            "",
+            "sha256:8cbcc396ac99089eb6eae1600892809dbc4eaf8291a6029750606d8b9502d9cd",
+        ),
+        (
+            "PreToolUse",
+            "additionalContextLimit = 2500\n",
+            "sha256:8cbcc396ac99089eb6eae1600892809dbc4eaf8291a6029750606d8b9502d9cd",
+        ),
+        (
+            "PreToolUse",
+            "onFailure = 'block'\n",
+            "sha256:fc2c709d1f0c86bf9adbd32e4da6026cbf6e1566681cb1b1a15535e6d98090de",
+        ),
+        (
+            "PreToolUse",
+            "onFailure = 'continue'\n",
+            "sha256:3ccf2ac431edc56885bcd70c8609859b03d9f7b4fa3ec2a05ac770d2d9545e46",
+        ),
+        (
+            "PreToolUse",
+            "additionalContextLimit = 100\n",
+            "sha256:416fcb5307c8e05b0e5c5bb328867dda9577a9633028910a21b182ca63de52fd",
+        ),
+        (
+            "PreToolUse",
+            "additionalContextLimit = 0\n",
+            "sha256:d31953e0c16ab71767828b3522244d04ce2fb2a8bfab72d388923636a1ae4a79",
+        ),
+        (
+            "Interrupt",
+            "onFailure = 'block'\n",
+            "sha256:b5b0bd1284b6729ce8ec2983779e271562645852e075e01c3056351803c28bd1",
+        ),
+        (
+            "Stop",
+            "additionalContextLimit = 100\n",
+            FROZEN_HOOK_HASHES[4],
+        ),
+    ] {
+        let handler: toml::Value = toml::from_str(&format!(
+            "type = 'command'\ncommand = '{RIMZ_HOOK_COMMAND}'\ntimeout = 2\n{extra}"
+        ))
+        .unwrap();
+        assert_eq!(
+            super::super::install::hook_hash(event, &group, &handler).as_deref(),
+            Some(expected),
+            "{event} {extra:?}"
+        );
+    }
+    for (event, extra) in [
+        ("PreToolUse", "onFailure = 'bogus'\n"),
+        ("PreToolUse", "onFailure = 1\n"),
+        ("PreToolUse", "additionalContextLimit = -1\n"),
+        ("PreToolUse", "additionalContextLimit = '100'\n"),
+        ("Stop", "additionalContextLimit = -1\n"),
+    ] {
+        let handler: toml::Value = toml::from_str(&format!(
+            "type = 'command'\ncommand = '{RIMZ_HOOK_COMMAND}'\ntimeout = 2\n{extra}"
+        ))
+        .unwrap();
+        assert_eq!(
+            super::super::install::hook_hash(event, &group, &handler),
+            None,
+            "{event} {extra:?}"
+        );
+    }
+}
+
+#[test]
 fn hook_hash_normalizes_defaults_and_rejects_unsupported_fields() {
     let group: toml::Value = toml::from_str("matcher = '.*'").unwrap();
     let handler: toml::Value = toml::from_str("type = 'command'\ncommand = 'echo test'").unwrap();
@@ -102,7 +176,9 @@ fn hook_hash_normalizes_defaults_and_rejects_unsupported_fields() {
         ("timeout", "2".into()),
         ("async", "false".into()),
         ("statusMessage", false.into()),
-        ("additionalContextLimit", 10.into()),
+        ("onFailure", "bogus".into()),
+        ("additionalContextLimit", (-1).into()),
+        ("additionalContextLimit", "10".into()),
     ] {
         let mut invalid = handler.clone();
         invalid.as_table_mut().unwrap().insert(field.into(), value);
@@ -166,12 +242,13 @@ fn installed_hook_hashes_are_frozen() {
 fn untrusted_hook_hashes_match_the_on_disk_definition() {
     let old_hash = "sha256:c845eca30c0bc24033e916df310b0e57a9d6bea2807d9c5541ee78ad737d847b";
     let frozen_hash = FROZEN_HOOK_HASHES[4];
-    for (label, old_definition, stored_hash, additional_context, untrusted) in [
+    for (label, old_definition, stored_hash, additional_context, on_failure, untrusted) in [
         (
             "matching frozen entry",
             false,
             frozen_hash.into(),
             false,
+            None,
             false,
         ),
         (
@@ -179,6 +256,7 @@ fn untrusted_hook_hashes_match_the_on_disk_definition() {
             true,
             frozen_hash.into(),
             false,
+            None,
             true,
         ),
         (
@@ -186,14 +264,31 @@ fn untrusted_hook_hashes_match_the_on_disk_definition() {
             false,
             old_hash.into(),
             false,
+            None,
             true,
         ),
-        ("matching old entry", true, old_hash.into(), false, false),
         (
-            "unsupported context limit",
+            "matching old entry",
+            true,
+            old_hash.into(),
+            false,
+            None,
+            false,
+        ),
+        (
+            "dropped context limit on Stop",
             false,
             frozen_hash.into(),
             true,
+            None,
+            false,
+        ),
+        (
+            "untrusted onFailure override",
+            false,
+            frozen_hash.into(),
+            false,
+            Some("block"),
             true,
         ),
         (
@@ -201,6 +296,7 @@ fn untrusted_hook_hashes_match_the_on_disk_definition() {
             false,
             toml::Value::Boolean(true),
             false,
+            None,
             true,
         ),
     ] {
@@ -219,6 +315,9 @@ fn untrusted_hook_hashes_match_the_on_disk_definition() {
         }
         if additional_context {
             handler.insert("additionalContextLimit".into(), 100.into());
+        }
+        if let Some(mode) = on_failure {
+            handler.insert("onFailure".into(), mode.into());
         }
         root["hooks"]["Stop"][0]["hooks"][0] = toml::Value::Table(handler);
         let key = format!("{}:stop:0:0", path.display());
@@ -245,21 +344,22 @@ fn hook_definition_drift_lists_the_outdated_config() {
     };
     install_into(&path).unwrap();
     assert!(integration.outdated_files(&env, options).is_empty());
-    for (field, value) in [
-        ("timeout", 10.into()),
-        ("statusMessage", "Routing Stop through RimZ".into()),
-        ("additionalContextLimit", 100.into()),
-        ("async", "invalid".into()),
+    for (event, field, value) in [
+        ("Stop", "timeout", 10.into()),
+        ("Stop", "statusMessage", "Routing Stop through RimZ".into()),
+        ("Stop", "onFailure", "block".into()),
+        ("PreToolUse", "additionalContextLimit", 100.into()),
+        ("Stop", "async", "invalid".into()),
     ] {
         let mut root: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-        root["hooks"]["Stop"][0]["hooks"][0]
+        root["hooks"][event][0]["hooks"][0]
             .as_table_mut()
             .unwrap()
             .insert(field.into(), value);
         std::fs::write(&path, toml::to_string(&root).unwrap()).unwrap();
         assert!(
             !integration.outdated_files(&env, options).is_empty(),
-            "{field} drift must be offered as an upgrade"
+            "{event}.{field} drift must be offered as an upgrade"
         );
         install_into(&path).unwrap();
         assert!(integration.outdated_files(&env, options).is_empty());
