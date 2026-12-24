@@ -9,9 +9,7 @@ use super::payloads::normalized_generated_output;
 use crate::agents::context::reading::{
     ContextReading, Occupancy, OccupancyMeasure, positive_window,
 };
-use crate::agents::context::{
-    AgentContext, AgentCost, AgentSessionUsage, AgentTokenUsage, CostCoverage,
-};
+use crate::agents::context::{AgentContext, AgentCost, AgentTokenUsage, CostCoverage};
 use crate::agents::pricing::PriceBook;
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
 
@@ -104,27 +102,13 @@ where
 }
 
 impl ModelTokens {
-    fn session_usage(&self) -> Option<AgentSessionUsage> {
-        let generated =
-            normalized_generated_output(self.prompt, self.completion, self.thoughts, self.total);
-        let thinking_tokens = generated
-            .zip(self.thoughts)
-            .map(|(generated, thoughts)| thoughts.min(generated));
-        let usage = AgentSessionUsage {
-            input_tokens: self
-                .prompt
-                .map(|prompt| prompt.saturating_sub(self.cached.unwrap_or(0))),
-            output_tokens: generated
-                .map(|generated| generated.saturating_sub(thinking_tokens.unwrap_or(0))),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: self.cached,
-            thinking_tokens,
-        };
-        (usage.input_tokens.is_some()
-            || usage.output_tokens.is_some()
-            || usage.cache_read_input_tokens.is_some()
-            || usage.thinking_tokens.is_some())
-        .then_some(usage)
+    fn priced_tokens(&self) -> Option<(u64, u64, u64)> {
+        let cached = self.cached.unwrap_or(0);
+        let input = self.prompt.unwrap_or(0).saturating_sub(cached);
+        let output =
+            normalized_generated_output(self.prompt, self.completion, self.thoughts, self.total)
+                .unwrap_or(0);
+        (input > 0 || output > 0 || cached > 0).then_some((input, output, cached))
     }
 }
 
@@ -150,19 +134,11 @@ impl StatuslinePayload {
         let prices = std::cell::LazyCell::new(prices);
         let mut total_cost_usd = 0.0;
         for (model, metrics) in &self.metrics.models {
-            let Some(usage) = metrics.tokens.session_usage() else {
+            let Some((input, output, cached)) = metrics.tokens.priced_tokens() else {
                 continue;
             };
-            if usage.is_zero() {
-                continue;
-            }
             let price = prices.price(strip_provider_decoration(model))?;
-            let cost = price.session_cost(
-                usage.input_tokens.unwrap_or(0),
-                usage.displayed_output_tokens(),
-                0,
-                usage.cache_read_input_tokens.unwrap_or(0),
-            );
+            let cost = price.session_cost(input, output, 0, cached);
             if !cost.is_finite() {
                 return None;
             }
