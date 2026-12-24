@@ -837,6 +837,122 @@ fn discovery_cache_reuses_sessions_and_reparses_one_message_log() {
     assert_eq!(cache.work(), (2, 3));
 }
 
+#[test]
+fn unparseable_created_at_leaves_catalog_and_consumes_no_slot() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let bucket = dir
+        .path()
+        .join("sessions")
+        .join(session::workspace_bucket(&workspace).unwrap());
+    let session_id = "sess_44444444-4444-4444-8444-444444444444";
+    let session_dir = bucket.join(session_id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let write_session = |created_at: &str| {
+        let metadata = serde_json::json!({
+            "id": session_id,
+            "schemaVersion": "1.0.0",
+            "dataModelVersion": 1,
+            "workspacePaths": [&workspace],
+            "createdAt": created_at,
+            "status": "idle",
+        });
+        std::fs::write(session_dir.join("session.json"), metadata.to_string()).unwrap();
+    };
+    write_session("2025-01-01T00:00:00Z");
+    let messages = session_dir.join("messages.jsonl");
+    std::fs::write(&messages, "").unwrap();
+
+    let mut cache = session::DiscoveryCacheHarness::new();
+    let start = Instant::now();
+    assert_eq!(
+        cache
+            .refresh(dir.path(), &[workspace.as_path()], start)
+            .len(),
+        1
+    );
+    assert_eq!(cache.work(), (1, 1));
+
+    write_session("not-a-timestamp");
+    assert!(
+        cache
+            .refresh(dir.path(), &[workspace.as_path()], start)
+            .is_empty()
+    );
+    let parses_after_eviction = cache.work().1;
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&messages)
+        .unwrap()
+        .write_all(
+            b"{\"id\":\"e-1\",\"timestamp\":\"2025-01-01T00:01:00Z\",\"payload\":{\"type\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+    assert!(
+        cache
+            .refresh(dir.path(), &[workspace.as_path()], start)
+            .is_empty()
+    );
+    assert_eq!(
+        cache.work().1,
+        parses_after_eviction,
+        "evicted candidate must not remain in the catalog"
+    );
+
+    write_session("2025-01-01T00:00:00Z");
+    assert!(
+        cache
+            .refresh(dir.path(), &[workspace.as_path()], start)
+            .is_empty(),
+        "repaired createdAt waits for the next full scan"
+    );
+    assert_eq!(
+        cache
+            .refresh(
+                dir.path(),
+                &[workspace.as_path()],
+                start + Duration::from_secs(30),
+            )
+            .len(),
+        1
+    );
+
+    let capped_workspace = dir.path().join("capped");
+    std::fs::create_dir(&capped_workspace).unwrap();
+    let capped_bucket = dir
+        .path()
+        .join("sessions")
+        .join(session::workspace_bucket(&capped_workspace).unwrap());
+    for index in 0..128usize {
+        for (prefix, created_at) in [
+            ("00000000", "not-a-timestamp"),
+            ("11111111", "2025-01-01T00:00:00Z"),
+        ] {
+            let id = format!("sess_{prefix}-0000-4000-8000-{index:012}");
+            let session_dir = capped_bucket.join(&id);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let metadata = serde_json::json!({
+                "id": id,
+                "schemaVersion": "1.0.0",
+                "dataModelVersion": 1,
+                "workspacePaths": [&capped_workspace],
+                "createdAt": created_at,
+                "status": "idle",
+            });
+            std::fs::write(session_dir.join("session.json"), metadata.to_string()).unwrap();
+            std::fs::write(session_dir.join("messages.jsonl"), "").unwrap();
+        }
+    }
+    assert_eq!(
+        session::discover_under(dir.path(), &capped_workspace).len(),
+        128
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn discovery_rejects_symlinked_workspace_buckets() {
