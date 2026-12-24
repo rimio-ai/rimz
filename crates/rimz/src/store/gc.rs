@@ -35,15 +35,11 @@ mod temp_sweep;
 mod tmp;
 
 pub use classes::never_swept;
-pub use tmp::{TmpHold, TmpUnit, tmp_inventory};
-
-pub(crate) fn collect_runtime_claims(runtime: &paths::RuntimePaths) -> Result<()> {
-    collect::collect_claims(runtime)
-}
-
+pub(crate) use collect::collect_runtime_claims;
 pub use prune::{
     FailedWorkspace, OrphanEmptyTree, PruneReason, RemovedWorkspace, WorkspacePruneReport,
 };
+pub(crate) use tmp::{TmpHold, TmpUnit, tmp_inventory};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcErr {
@@ -55,8 +51,6 @@ pub enum GcErr {
     Run(#[from] crate::store::run::RunStoreErr),
     #[error(transparent)]
     Call(#[from] crate::store::call::CallStoreErr),
-    #[error(transparent)]
-    WorkflowRun(#[from] crate::store::workflow_run::WorkflowRunStoreErr),
     #[error("reading dir {path}: {source}")]
     ReadDir {
         path: PathBuf,
@@ -71,22 +65,55 @@ pub enum GcErr {
     },
 }
 
-pub type Result<T> = std::result::Result<T, GcErr>;
+impl GcErr {
+    fn io<E: Into<io::Error>>(path: &Path) -> impl FnOnce(E) -> Self + '_ {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source: source.into(),
+        }
+    }
+
+    fn read_dir(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |source| Self::ReadDir {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, GcErr>;
 
 fn read_dir_if_exists(path: &Path) -> Result<Option<ReadDir>> {
     match std::fs::read_dir(path) {
         Ok(entries) => Ok(Some(entries)),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(GcErr::ReadDir {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(GcErr::read_dir(path)(source)),
     }
+}
+
+fn read_dir_entries(path: &Path) -> Result<impl Iterator<Item = Result<std::fs::DirEntry>> + '_> {
+    Ok(read_dir_if_exists(path)?
+        .into_iter()
+        .flatten()
+        .map(move |entry| entry.map_err(GcErr::read_dir(path))))
+}
+
+fn is_real_dir(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(GcErr::io(path)(source)),
+    }
+}
+
+fn owner_is_live(agent: &crate::agents::AgentState) -> bool {
+    agent.runtime_owner.as_ref().is_some_and(|owner| {
+        crate::store::runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GcReport {
-    pub locks_would_check: usize,
     pub runtime_roots_scanned: usize,
     pub heartbeat_files_removed: usize,
     pub sidecar_files_removed: usize,
@@ -162,10 +189,7 @@ fn collect_room_under<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
     temp_owners: impl Fn(&crate::store::snapshot::AgentRollup) -> Owner,
 ) -> Result<GcReport> {
     paths::check_workspace_layout(&paths.root)?;
-    let mut report = GcReport {
-        runtime_roots_scanned: 1,
-        ..GcReport::default()
-    };
+    let mut report = GcReport::default();
     collect::collect_runtime_classes(
         &runtime.root,
         policy.older_than,
@@ -233,8 +257,7 @@ pub fn collect_classes<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
         pruned,
     )?;
     let root = paths::workspaces_dir();
-    let rooms = crate::workspace::known_workspaces_under(&root)
-        .map_err(|source| GcErr::ReadDir { path: root, source })?;
+    let rooms = crate::workspace::known_workspaces_under(&root).map_err(GcErr::read_dir(&root))?;
     for room in rooms
         .into_iter()
         .filter(|room| !pruned.contains(room.dir_name.as_str()))

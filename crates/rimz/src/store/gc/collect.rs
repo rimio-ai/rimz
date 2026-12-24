@@ -4,15 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{GcErr, GcReport, Result, read_dir_if_exists};
+use super::{GcErr, GcReport, Result, read_dir_entries, read_dir_if_exists};
 use crate::disk::paths::Class;
 use crate::ids::SidebarInstanceId;
-#[cfg(test)]
-use crate::ids::WorkspaceId;
 use crate::wakeup::heartbeat::SidebarHeartbeat;
 
 #[must_use = "maintenance report; surface it to the caller"]
-pub(crate) fn collect_runtime_under(
+pub(super) fn collect_runtime_under(
     state_root: &Path,
     runtime_root: &Path,
     shared_root: &Path,
@@ -20,31 +18,31 @@ pub(crate) fn collect_runtime_under(
     dry_run: bool,
     pruned: &BTreeSet<String>,
 ) -> Result<GcReport> {
-    let entries = read_dir_if_exists(runtime_root)?;
-
     let mut report = GcReport::default();
     let mut sweep = Sweep::new(dry_run);
-    for entry in entries.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: runtime_root.to_path_buf(),
-            source,
-        })?;
+    for entry in read_dir_entries(runtime_root)? {
+        let entry = entry?;
         let root = entry.path();
         if !root.is_dir() || pruned.contains(entry.file_name().to_string_lossy().as_ref()) {
             continue;
         }
         let known = crate::disk::paths::check_workspace_layout(&state_root.join(entry.file_name()))
             .unwrap_or(false);
-        report.runtime_roots_scanned += 1;
         collect_runtime_classes(&root, older_than, &mut sweep, &mut report)?;
         if !known {
             for class in Class::RUNTIME {
-                sweep.remove_dir_if_empty(&class.path_under(&root), &mut report)?;
+                sweep.remove_dir_if_empty(&class.path_under(&root))?;
             }
-            sweep.remove_dir_if_empty(&root, &mut report)?;
+            sweep.remove_dir_if_empty(&root)?;
+            let tally = sweep.take_tally();
+            report.dirs_removed += tally.dirs_removed;
+            report.bytes_removed = report.bytes_removed.saturating_add(tally.bytes_removed);
         }
     }
-    collect_stale_probe_markers(shared_root, older_than, &mut sweep, &mut report)?;
+    collect_stale_probe_markers(shared_root, older_than, &mut sweep)?;
+    let probes = sweep.take_tally();
+    report.probe_markers_removed += probes.files_removed;
+    report.bytes_removed = report.bytes_removed.saturating_add(probes.bytes_removed);
 
     Ok(report)
 }
@@ -56,30 +54,30 @@ pub(super) fn collect_runtime_classes(
     report: &mut GcReport,
 ) -> Result<()> {
     sweep.remember_dir_size(workspace_root);
+    report.runtime_roots_scanned += 1;
     let mut classes = Vec::new();
     for class in Class::RUNTIME {
-        let mut removed = GcReport::default();
         let dir = class.path_under(workspace_root);
-        match class {
-            Class::Live => collect_live(workspace_root, older_than, sweep, &mut removed)?,
-            Class::Lanes | Class::Snapshots => {}
-            Class::Sock => collect_sock(&dir, sweep, &mut removed)?,
+        let tally = match class {
+            Class::Live => {
+                let heartbeats = collect_live(workspace_root, older_than, sweep)?;
+                let tally = sweep.take_tally();
+                report.heartbeat_files_removed += heartbeats;
+                report.sidecar_files_removed += tally.files_removed - heartbeats;
+                tally
+            }
+            Class::Sock => {
+                collect_sock(&dir, sweep)?;
+                let tally = sweep.take_tally();
+                report.sidebar_sockets_removed += tally.files_removed;
+                tally
+            }
+            Class::Lanes | Class::Snapshots => Tally::default(),
             _ => unreachable!("only runtime classes are selected above"),
-        }
-        classes.push(super::ClassReport {
-            class: class.dir_name().to_owned(),
-            files_removed: removed.heartbeat_files_removed
-                + removed.sidecar_files_removed
-                + removed.sidebar_sockets_removed,
-            bytes_removed: removed.bytes_removed,
-            locks_would_check: removed.locks_would_check,
-            bytes_retained: None,
-        });
-        report.heartbeat_files_removed += removed.heartbeat_files_removed;
-        report.sidecar_files_removed += removed.sidecar_files_removed;
-        report.sidebar_sockets_removed += removed.sidebar_sockets_removed;
-        report.dirs_removed += removed.dirs_removed;
-        report.bytes_removed += removed.bytes_removed;
+        };
+        report.dirs_removed += tally.dirs_removed;
+        report.bytes_removed += tally.bytes_removed;
+        classes.push(tally.class_report(class.dir_name(), None));
     }
     report.rooms.push(super::RoomReport {
         name: workspace_root
@@ -92,16 +90,12 @@ pub(super) fn collect_runtime_classes(
     Ok(())
 }
 
-fn collect_live(
-    workspace_root: &Path,
-    class_ttl: Duration,
-    sweep: &mut Sweep,
-    report: &mut GcReport,
-) -> Result<()> {
+fn collect_live(workspace_root: &Path, class_ttl: Duration, sweep: &mut Sweep) -> Result<usize> {
     let dir = Class::Live.path_under(workspace_root);
     let heartbeat = dir.join("heartbeat");
     let telemetry = dir.join("agent-telemetry");
-    let keep_telemetry = !fresh_sidebar_instance_ids(&heartbeat, class_ttl)?.is_empty();
+    let keep_telemetry = has_fresh_sidebar_heartbeat(&heartbeat, class_ttl)?;
+    let mut heartbeats = 0;
     for (path, _, _) in sweep.files_under(&dir)? {
         if keep_telemetry && path.starts_with(&telemetry) {
             continue;
@@ -113,42 +107,24 @@ fn collect_live(
         } else {
             is_older_than(&path, class_ttl)?
         };
-        if expired {
-            sweep.remove_file_if_exists(
-                &path,
-                |report| {
-                    if is_heartbeat {
-                        report.heartbeat_files_removed += 1;
-                    } else {
-                        report.sidecar_files_removed += 1;
-                    }
-                },
-                report,
-            )?;
+        if expired && sweep.remove_file_if_exists(&path)? && is_heartbeat {
+            heartbeats += 1;
         }
     }
-    sweep.remove_empty_dirs(&dir, keep_telemetry.then_some(telemetry.as_path()), report)
+    sweep.remove_empty_dirs(&dir, keep_telemetry.then_some(telemetry.as_path()))?;
+    Ok(heartbeats)
 }
 
-pub(super) fn collect_ttl(
-    dir: &Path,
-    ttl: Duration,
-    sweep: &mut Sweep,
-    report: &mut GcReport,
-) -> Result<()> {
+pub(super) fn collect_ttl(dir: &Path, ttl: Duration, sweep: &mut Sweep) -> Result<()> {
     for (path, _, _) in sweep.files_under(dir)? {
         if is_older_than(&path, ttl)? {
-            sweep.remove_file_if_exists(
-                &path,
-                |report| report.sidecar_files_removed += 1,
-                report,
-            )?;
+            sweep.remove_file_if_exists(&path)?;
         }
     }
-    sweep.remove_empty_dirs(dir, None, report)
+    sweep.remove_empty_dirs(dir, None)
 }
 
-fn collect_sock(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<()> {
+fn collect_sock(dir: &Path, sweep: &mut Sweep) -> Result<()> {
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
     use std::os::fd::AsRawFd;
@@ -158,18 +134,14 @@ fn collect_sock(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(GcErr::Io { path, source }),
+            Err(source) => return Err(GcErr::io(&path)(source)),
         };
-        if !metadata.file_type().is_socket() {
+        if !metadata.file_type().is_socket()
+            || !is_older_than(&path, crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL)?
+        {
             continue;
         }
-        if !is_older_than(&path, crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL)? {
-            continue;
-        }
-        let address = UnixAddr::new(&path).map_err(|source| GcErr::Io {
-            path: path.clone(),
-            source: source.into(),
-        })?;
+        let address = UnixAddr::new(&path).map_err(GcErr::io(&path))?;
         for kind in [SockType::Datagram, SockType::Stream] {
             // nix has no non-blocking `SockFlag` on Darwin, so `fcntl` sets it portably.
             let probe = socket(AddressFamily::Unix, kind, SockFlag::empty(), None)
@@ -177,33 +149,23 @@ fn collect_sock(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<
                     fcntl(&probe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
                     Ok(probe)
                 })
-                .map_err(|source| GcErr::Io {
-                    path: path.clone(),
-                    source: source.into(),
-                })?;
+                .map_err(GcErr::io(&path))?;
             match connect(probe.as_raw_fd(), &address) {
                 Err(nix::errno::Errno::EPROTOTYPE) => continue,
                 Err(nix::errno::Errno::ECONNREFUSED) => {
-                    sweep.remove_file_if_exists(
-                        &path,
-                        |report| report.sidebar_sockets_removed += 1,
-                        report,
-                    )?;
+                    sweep.remove_file_if_exists(&path)?;
                 }
                 _ => {}
             }
             break;
         }
     }
-    sweep.remove_empty_dirs(dir, None, report)
+    sweep.remove_empty_dirs(dir, None)
 }
 
-fn collect_heartbeats(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<()> {
-    for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+fn collect_heartbeats(dir: &Path, sweep: &mut Sweep) -> Result<()> {
+    for entry in read_dir_entries(dir)? {
+        let entry = entry?;
         let path = entry.path();
         if !SidebarHeartbeat::is_heartbeat_file(&path) {
             continue;
@@ -211,64 +173,49 @@ fn collect_heartbeats(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> R
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(GcErr::Io { path, source }),
+            Err(source) => return Err(GcErr::io(&path)(source)),
         };
-        if file_type.is_dir() {
-            continue;
-        }
-        if heartbeat_expired(
-            &path,
-            crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL,
-            SystemTime::now,
-        )? {
-            sweep.remove_file_if_exists(
+        if !file_type.is_dir()
+            && heartbeat_expired(
                 &path,
-                |report| report.heartbeat_files_removed += 1,
-                report,
-            )?;
+                crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL,
+                SystemTime::now,
+            )?
+        {
+            sweep.remove_file_if_exists(&path)?;
         }
     }
     Ok(())
 }
 
-pub(super) fn collect_claims(runtime: &crate::RuntimePaths) -> Result<()> {
+pub(crate) fn collect_runtime_claims(runtime: &crate::RuntimePaths) -> Result<()> {
     let mut sweep = Sweep::new(false);
-    let mut report = GcReport::default();
-    collect_heartbeats(&runtime.heartbeat_dir, &mut sweep, &mut report)?;
-    collect_sock(&runtime.sock_dir, &mut sweep, &mut report)
+    collect_heartbeats(&runtime.heartbeat_dir, &mut sweep)?;
+    collect_sock(&runtime.sock_dir, &mut sweep)
 }
 
-pub(super) fn collect_locks(dir: &Path, sweep: &mut Sweep, report: &mut GcReport) -> Result<()> {
-    for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+pub(super) fn collect_locks(dir: &Path, sweep: &mut Sweep) -> Result<()> {
+    for entry in read_dir_entries(dir)? {
+        let entry = entry?;
         let path = entry.path();
-        let io_err = |source| GcErr::Io {
-            path: path.clone(),
-            source,
-        };
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         // Lock subdirectories stay like class roots: a waiter reopening an
         // unlinked lock recreates only the file, never its parent.
         if file_type.is_dir() {
-            collect_locks(&path, sweep, report)?;
+            collect_locks(&path, sweep)?;
             continue;
         }
         if !file_type.is_file() {
             continue;
         }
         if sweep.dry_run {
-            report.locks_would_check += 1;
+            sweep.tally.locks_would_check += 1;
             continue;
         }
-        if let Some(bytes) = crate::disk::lease::remove_if_free(&path).map_err(io_err)? {
-            sweep.record_removed(&path, bytes, report, |report| {
-                report.sidecar_files_removed += 1
-            });
+        if let Some(bytes) = crate::disk::lease::remove_if_free(&path).map_err(GcErr::io(&path))? {
+            sweep.record_removed(&path, bytes, 1, 0);
         }
     }
     Ok(())
@@ -283,17 +230,9 @@ fn collect_stale_probe_markers(
     shared_dir: &Path,
     older_than: Duration,
     sweep: &mut Sweep,
-    report: &mut GcReport,
 ) -> Result<()> {
-    let Some(entries) = read_dir_if_exists(shared_dir)? else {
-        return Ok(());
-    };
-
-    for entry in entries {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: shared_dir.to_path_buf(),
-            source,
-        })?;
+    for entry in read_dir_entries(shared_dir)? {
+        let entry = entry?;
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -305,16 +244,9 @@ fn collect_stale_probe_markers(
             continue;
         };
         let path = entry.path();
-        if !is_probe_marker(name) || !is_older_than(&path, older_than)? {
-            continue;
+        if is_probe_marker(name) && is_older_than(&path, older_than)? {
+            sweep.remove_file_if_exists(&path)?;
         }
-        sweep.remove_file_if_exists(
-            &path,
-            |report| {
-                report.probe_markers_removed += 1;
-            },
-            report,
-        )?;
     }
     Ok(())
 }
@@ -326,46 +258,72 @@ fn is_probe_marker(name: &str) -> bool {
         && !name.ends_with(".lock")
 }
 
-fn fresh_sidebar_instance_ids(
-    heartbeat_dir: &Path,
-    older_than: Duration,
-) -> Result<HashSet<String>> {
-    let Some(entries) = read_dir_if_exists(heartbeat_dir)? else {
-        return Ok(HashSet::new());
-    };
-
-    let mut live_instances = HashSet::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| GcErr::ReadDir {
-            path: heartbeat_dir.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        if !SidebarHeartbeat::is_heartbeat_file(&path)
-            || heartbeat_expired(&path, older_than, SystemTime::now)?
+fn has_fresh_sidebar_heartbeat(heartbeat_dir: &Path, older_than: Duration) -> Result<bool> {
+    for entry in read_dir_entries(heartbeat_dir)? {
+        let path = entry?.path();
+        if SidebarHeartbeat::is_heartbeat_file(&path)
+            && !heartbeat_expired(&path, older_than, SystemTime::now)?
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("sidebar.")?.strip_suffix(".json"))
+                .is_some_and(|id| SidebarInstanceId::parse(id).is_ok())
         {
-            continue;
-        }
-        if let Some(instance_id) = sidebar_instance_id_from_json_name(&path) {
-            live_instances.insert(instance_id.as_str().to_owned());
+            return Ok(true);
         }
     }
-    Ok(live_instances)
+    Ok(false)
 }
 
-fn sidebar_instance_id_from_json_name(path: &Path) -> Option<SidebarInstanceId> {
-    let name = path.file_name()?.to_str()?;
-    let id = name.strip_prefix("sidebar.")?.strip_suffix(".json")?;
-    SidebarInstanceId::parse(id).ok()
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Tally {
+    pub(super) files_removed: usize,
+    pub(super) dirs_removed: usize,
+    pub(super) bytes_removed: u64,
+    pub(super) locks_would_check: usize,
+}
+
+impl Tally {
+    pub(super) fn class_report(
+        self,
+        class: &str,
+        bytes_retained: Option<u64>,
+    ) -> super::ClassReport {
+        super::ClassReport {
+            class: class.to_owned(),
+            files_removed: self.files_removed,
+            bytes_removed: self.bytes_removed,
+            locks_would_check: self.locks_would_check,
+            bytes_retained,
+        }
+    }
 }
 
 pub(super) struct Sweep {
     dry_run: bool,
     planned: HashSet<PathBuf>,
     dir_bytes: HashMap<PathBuf, u64>,
+    tally: Tally,
 }
 
 impl Sweep {
+    pub(super) fn new(dry_run: bool) -> Self {
+        Self {
+            dry_run,
+            planned: HashSet::new(),
+            dir_bytes: HashMap::new(),
+            tally: Tally::default(),
+        }
+    }
+
+    pub(super) fn tally(&self) -> Tally {
+        self.tally
+    }
+
+    pub(super) fn take_tally(&mut self) -> Tally {
+        std::mem::take(&mut self.tally)
+    }
+
     pub(super) fn files_under(&mut self, dir: &Path) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
         self.files_under_except(dir, &[])
     }
@@ -377,27 +335,20 @@ impl Sweep {
     ) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
         self.remember_dir_size(dir);
         let mut files = Vec::new();
-        for entry in read_dir_if_exists(dir)?.into_iter().flatten() {
-            let entry = entry.map_err(|source| GcErr::ReadDir {
-                path: dir.to_owned(),
-                source,
-            })?;
-            let path = entry.path();
+        for entry in read_dir_entries(dir)? {
+            let path = entry?.path();
             if excluded.contains(&path.as_path()) {
                 continue;
             }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(GcErr::Io { path, source }),
+                Err(source) => return Err(GcErr::io(&path)(source)),
             };
             if metadata.is_dir() {
                 files.extend(self.files_under_except(&path, excluded)?);
             } else {
-                let modified = metadata.modified().map_err(|source| GcErr::Io {
-                    path: path.clone(),
-                    source,
-                })?;
+                let modified = metadata.modified().map_err(GcErr::io(&path))?;
                 files.push((path, modified, metadata.len()));
             }
         }
@@ -413,12 +364,7 @@ impl Sweep {
             .sum())
     }
 
-    pub(super) fn remove_empty_dirs(
-        &mut self,
-        root: &Path,
-        keep: Option<&Path>,
-        report: &mut GcReport,
-    ) -> Result<()> {
+    pub(super) fn remove_empty_dirs(&mut self, root: &Path, keep: Option<&Path>) -> Result<()> {
         let mut dirs: Vec<_> = self
             .dir_bytes
             .keys()
@@ -431,26 +377,20 @@ impl Sweep {
             .collect();
         dirs.sort();
         for dir in dirs.into_iter().rev() {
-            self.remove_dir_if_empty(&dir, report)?;
+            self.remove_dir_if_empty(&dir)?;
         }
         Ok(())
     }
 
-    pub(super) fn remove_tree(
-        &mut self,
-        path: &Path,
-        files: usize,
-        report: &mut GcReport,
-    ) -> Result<()> {
-        self.remove_tree_if(path, files, report, || Ok(true))
-            .map(|_| ())
+    pub(super) fn remove_tree(&mut self, path: &Path) -> Result<()> {
+        let files = self.files_under(path)?.len();
+        self.remove_tree_if(path, files, || Ok(true)).map(|_| ())
     }
 
     pub(super) fn remove_tree_if(
         &mut self,
         path: &Path,
         files: usize,
-        report: &mut GcReport,
         still_expired: impl FnOnce() -> Result<bool>,
     ) -> Result<bool> {
         let bytes = crate::disk::usage::dir_size(path);
@@ -461,26 +401,11 @@ impl Sweep {
             match fs::remove_dir_all(path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(source) => {
-                    return Err(GcErr::Io {
-                        path: path.to_owned(),
-                        source,
-                    });
-                }
+                Err(source) => return Err(GcErr::io(path)(source)),
             }
         }
-        self.record_removed(path, bytes, report, |report| {
-            report.sidecar_files_removed += files
-        });
+        self.record_removed(path, bytes, files, 0);
         Ok(true)
-    }
-
-    pub(super) fn new(dry_run: bool) -> Self {
-        Self {
-            dry_run,
-            planned: HashSet::new(),
-            dir_bytes: HashMap::new(),
-        }
     }
 
     pub(super) fn remember_dir_size(&mut self, path: &Path) {
@@ -489,48 +414,29 @@ impl Sweep {
         }
     }
 
-    pub(super) fn remove_file_if_exists(
-        &mut self,
-        path: &Path,
-        increment: impl FnOnce(&mut GcReport),
-        report: &mut GcReport,
-    ) -> Result<()> {
+    pub(super) fn remove_file_if_exists(&mut self, path: &Path) -> Result<bool> {
         let bytes = match fs::symlink_metadata(path) {
             Ok(meta) => meta.len(),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => {
-                return Err(GcErr::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(GcErr::io(path)(source)),
         };
-        if self.dry_run {
-            self.record_removed(path, bytes, report, increment);
-            return Ok(());
-        }
-        match fs::remove_file(path) {
-            Ok(()) => {
-                self.record_removed(path, bytes, report, increment);
-                Ok(())
+        if !self.dry_run {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(source) => return Err(GcErr::io(path)(source)),
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(GcErr::Io {
-                path: path.to_path_buf(),
-                source,
-            }),
         }
+        self.record_removed(path, bytes, 1, 0);
+        Ok(true)
     }
 
-    pub(super) fn remove_dir_if_empty(&mut self, path: &Path, report: &mut GcReport) -> Result<()> {
+    pub(super) fn remove_dir_if_empty(&mut self, path: &Path) -> Result<()> {
         let Some(entries) = read_dir_if_exists(path)? else {
             return Ok(());
         };
         for entry in entries {
-            let entry = entry.map_err(|source| GcErr::ReadDir {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            let entry = entry.map_err(GcErr::read_dir(path))?;
             if !self.planned.contains(&entry.path()) {
                 return Ok(());
             }
@@ -540,52 +446,32 @@ impl Sweep {
             None => match fs::symlink_metadata(path) {
                 Ok(meta) => meta.len(),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
-                Err(source) => {
-                    return Err(GcErr::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
+                Err(source) => return Err(GcErr::io(path)(source)),
             },
         };
-        if self.dry_run {
-            self.record_removed(path, bytes, report, |report| {
-                report.dirs_removed += 1;
-            });
-            return Ok(());
-        }
-        match fs::remove_dir(path) {
-            Ok(()) => {
-                self.record_removed(path, bytes, report, |report| {
-                    report.dirs_removed += 1;
-                });
-                Ok(())
+        if !self.dry_run {
+            match fs::remove_dir(path) {
+                Ok(()) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(source) => return Err(GcErr::io(path)(source)),
             }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
-                ) =>
-            {
-                Ok(())
-            }
-            Err(source) => Err(GcErr::Io {
-                path: path.to_path_buf(),
-                source,
-            }),
         }
+        self.record_removed(path, bytes, 0, 1);
+        Ok(())
     }
 
-    fn record_removed(
-        &mut self,
-        path: &Path,
-        bytes: u64,
-        report: &mut GcReport,
-        increment: impl FnOnce(&mut GcReport),
-    ) {
+    fn record_removed(&mut self, path: &Path, bytes: u64, files: usize, dirs: usize) {
         self.planned.insert(path.to_path_buf());
-        report.bytes_removed = report.bytes_removed.saturating_add(bytes);
-        increment(report);
+        self.tally.bytes_removed = self.tally.bytes_removed.saturating_add(bytes);
+        self.tally.files_removed += files;
+        self.tally.dirs_removed += dirs;
     }
 }
 
@@ -599,17 +485,9 @@ fn file_age(path: &Path, now: impl FnOnce() -> SystemTime) -> Result<Option<Dura
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(GcErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+        Err(source) => return Err(GcErr::io(path)(source)),
     };
-    let modified = meta.modified().map_err(|source| GcErr::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let modified = meta.modified().map_err(GcErr::io(path))?;
     Ok(now().duration_since(modified).ok())
 }
 
