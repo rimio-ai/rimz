@@ -142,7 +142,7 @@ fn spending_discovery_override_reaches_worker_and_restores_prior() {
 
 #[test]
 fn cache_hit_skips_io_and_version_gate_discards_old_entries() {
-    assert_eq!(SPENDING_CACHE_VERSION, 39);
+    assert_eq!(SPENDING_CACHE_VERSION, 40);
     let dir = TempDir::new().unwrap();
     let today = utc_date(NOW_SECS);
     let file = write_jsonl(
@@ -163,7 +163,7 @@ fn cache_hit_skips_io_and_version_gate_discards_old_entries() {
 
     let path = dir.path().join("spending.json");
     let stale = SpendingDiskCache {
-        version: 18,
+        version: 39,
         files: HashMap::from([(
             "/old/chat.jsonl".to_string(),
             FileCacheEntry {
