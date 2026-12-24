@@ -839,3 +839,38 @@ fn folder_trust_accepts_bom_and_blank_settings_without_rewriting_comments() {
         comment_only
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn folder_trust_resolves_symlinked_ancestors_for_missing_cwd_and_entries() {
+    let mut fixture = Fixture::new();
+    let real = fixture.cwd.join("real");
+    let link = fixture.cwd.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let canonical_real = real.canonicalize().unwrap();
+
+    fixture.write(
+        &fixture.settings,
+        &json!({"permissions":{"trustDirectories":[canonical_real]}}),
+    );
+    fixture.cwd = link.join("missing/leaf");
+    assert_eq!(fixture.trust(), Some(FolderTrust::Decided));
+
+    fixture.write(
+        &fixture.settings,
+        &json!({"permissions":{"trustDirectories":[link.join("missing")]}}),
+    );
+    fixture.cwd = canonical_real.join("missing/leaf");
+    assert_eq!(fixture.trust(), Some(FolderTrust::Decided));
+
+    fixture.write(
+        &fixture.settings,
+        &json!({"permissions":{"trustDirectories":[]}}),
+    );
+    fixture.cwd = link.join("missing/leaf");
+    let Some(FolderTrust::Undecided(gap)) = fixture.trust() else {
+        panic!("expected undecided trust");
+    };
+    assert_eq!(gap.key, canonical_real.join("missing/leaf"));
+}

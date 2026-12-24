@@ -6,7 +6,10 @@ use serde_json::{Map, Value};
 use crate::agents::{FolderTrust, FolderTrustGap, FolderTrustPreview};
 
 pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> FolderTrust {
-    let key = cwd.canonicalize().unwrap_or_else(|_| cwd.into());
+    let key = crate::disk::paths::canonicalize_existing_prefix(cwd)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| cwd.into());
     let path = match super::install::settings_path(env) {
         Ok(path) => path,
         Err(err) => {
@@ -46,10 +49,14 @@ fn trusts(settings: &Value, key: &Path) -> bool {
         .filter_map(Value::as_str)
         .filter_map(|entry| {
             let entry = Path::new(entry);
-            entry
-                .canonicalize()
-                .ok()
-                .or_else(|| entry.is_absolute().then(|| entry.into()))
+            if entry.is_absolute() {
+                crate::disk::paths::canonicalize_existing_prefix(entry)
+                    .ok()
+                    .flatten()
+                    .or_else(|| Some(entry.into()))
+            } else {
+                entry.canonicalize().ok()
+            }
         })
         .any(|entry| key.starts_with(entry))
 }
