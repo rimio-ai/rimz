@@ -78,18 +78,18 @@ fn ended_labels_survive_lifecycle_and_launch_revival_in_every_fold() {
         for (index, event) in events.iter().enumerate() {
             event_log::append(&paths.events_log, event).unwrap();
             let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
-            let (cursor_extent, cursor_rows, _) = cursor.fold(&paths).unwrap();
-            let (thread_cache, thread_rows, _) = thread_catch_up(&paths).unwrap();
+            let cursor_rollup = cursor.fold(&paths).unwrap();
+            let thread_rollup = thread_catch_up(&paths).unwrap();
             if paths.rollup_cache().unwrap().exists() {
                 fs::remove_file(paths.rollup_cache().unwrap()).unwrap();
             }
             let (cold_cache, cold, _) = catch_up_rollup(&paths).unwrap();
             assert_eq!(warm, cold);
-            assert_eq!(cursor_rows.to_vec(), cold);
-            assert_eq!(thread_rows.to_vec(), cold);
+            assert_eq!(cursor_rollup.agents.to_vec(), cold);
+            assert_eq!(thread_rollup.agents.to_vec(), cold);
             assert_eq!(warm_cache.raw_agents, cold_cache.raw_agents);
-            assert_eq!(cursor_extent, cold_cache.extent);
-            assert_eq!(thread_cache.extent, cold_cache.extent);
+            assert_eq!(cursor_rollup.extent(), cold_cache.extent);
+            assert_eq!(thread_rollup.extent(), cold_cache.extent);
             let row = &cold[0];
             assert_eq!(row.first_prompt.as_deref(), Some(first_label.as_str()));
             let expected_prompt = match index {
@@ -386,8 +386,8 @@ proptest::proptest! {
             event_log::append(&paths.events_log, event).unwrap();
         }
         let (incremental_cache, incremental, _) = catch_up_rollup(&paths).unwrap();
-        let (cursor_extent, cursor_merged, _) = cursor.fold(&paths).unwrap();
-        let (thread_cache, thread_merged, _) = thread_catch_up(&paths).unwrap();
+        let cursor_rollup = cursor.fold(&paths).unwrap();
+        let thread_rollup = thread_catch_up(&paths).unwrap();
 
         std::fs::remove_file(paths.rollup_cache().unwrap()).unwrap();
         let (cold_cache, cold, _) = catch_up_rollup(&paths).unwrap();
@@ -398,16 +398,17 @@ proptest::proptest! {
             "fold(seed, delta) == fold(empty, all)"
         );
         prop_assert_eq!(
-            sorted_value(cursor_merged.to_vec()),
+            sorted_value(cursor_rollup.agents.to_vec()),
             sorted_value(cold.clone()),
             "the warm in-memory cursor fold equals the cold fold"
         );
         prop_assert_eq!(
-            sorted_value(thread_merged.to_vec()),
+            sorted_value(thread_rollup.agents.to_vec()),
             sorted_value(cold),
             "the thread-held fold equals the cold fold"
         );
-        prop_assert_eq!(thread_cache.extent, cold_cache.extent);
+        prop_assert_eq!(thread_rollup.extent(), cold_cache.extent);
+        let cursor_extent = cursor_rollup.extent();
         prop_assert_eq!(cursor_extent, cold_cache.extent);
         prop_assert_eq!(
             sorted_value(
@@ -556,7 +557,7 @@ fn a_carryover_boundary_inside_a_swap_keeps_the_holder() {
             event_log::append(&paths.events_log, event).unwrap();
         }
         let (_, warm, _) = catch_up_rollup(&paths).unwrap();
-        let (_, cursor, _) = RollupCursor::new().fold(&paths).unwrap();
+        let cursor = RollupCursor::new().fold(&paths).unwrap().agents;
         for agents in [warm.to_vec(), cursor.to_vec()] {
             let holder = swap_holder(&agents);
             assert_eq!(holder.len(), 1, "boundary {boundary}: {agents:#?}");
@@ -703,7 +704,8 @@ fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
                 event_log::append(&paths.events_log, event).unwrap();
                 let case = format!("{case}, event {index}");
                 let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
-                let (cursor_cache, cursor_rows, _) = cursor.fold_shared(&paths).unwrap();
+                let cursor_rollup = cursor.fold(&paths).unwrap();
+                let (cursor_cache, cursor_rows) = (cursor_rollup.base, cursor_rollup.agents);
                 // The first event has no `rollup.json` yet.
                 let rollup = paths.rollup_cache().unwrap();
                 if rollup.exists() {
@@ -864,12 +866,12 @@ fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
         for event in &events[boundary..] {
             event_log::append(&paths.events_log, event).unwrap();
             let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
-            let (_, cursor_rows, _) = cursor.fold(&paths).unwrap();
+            let cursor_rows = cursor.fold(&paths).unwrap().agents;
             // A fresh cursor with no `rollup.json` folds the log and the
             // carryover from scratch; the thread's held fold would serve
             // the warm rows again.
             fs::remove_file(paths.rollup_cache().unwrap()).unwrap();
-            let cold = RollupCursor::new().fold(&paths).unwrap().1.to_vec();
+            let cold = RollupCursor::new().fold(&paths).unwrap().agents.to_vec();
             assert_eq!(
                 sorted_value(warm.clone()),
                 sorted_value(cold.clone()),
@@ -1111,7 +1113,8 @@ fn clear_across_rotation_at_any_boundary_matches_warm_cursor_and_cold() {
                 }
                 event_log::append(&paths.events_log, event).unwrap();
                 let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
-                let (cursor_cache, cursor_rows, _) = cursor.fold_shared(&paths).unwrap();
+                let cursor_rollup = cursor.fold(&paths).unwrap();
+                let (cursor_cache, cursor_rows) = (cursor_rollup.base, cursor_rollup.agents);
                 let rollup = paths.rollup_cache().unwrap();
                 if rollup.exists() {
                     fs::remove_file(rollup).unwrap();

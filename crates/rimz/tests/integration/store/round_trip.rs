@@ -169,7 +169,7 @@ fn root_lane_is_stamped_through_every_fold_reader() {
     assert_rows(snapshot.agents.iter().collect());
     let mut cursor = RollupCursor::new();
     for _ in 0..2 {
-        let (_, rows, _) = cursor.fold(h.store.paths()).unwrap();
+        let rows = cursor.fold(h.store.paths()).unwrap().agents;
         assert_rows(rows.iter().collect());
     }
 }

@@ -151,7 +151,8 @@ impl EventFollower {
                 agents: FollowedAgents::default(),
             });
         }
-        let (cursor, agents) = snapshot::lifecycle_follow_seed(&paths)?;
+        let rollup = snapshot::catch_up_rollup(&paths)?;
+        let (cursor, agents) = (rollup.extent(), rollup.agents);
         let mut ended = Vec::new();
         let states = agents
             .iter()

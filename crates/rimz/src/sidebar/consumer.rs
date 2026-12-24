@@ -74,7 +74,11 @@ pub fn rollup_snapshot(
 ) -> crate::store::snapshot::Result<SidebarSnapshot> {
     match crate::store::snapshot::read_fresh_latest(state) {
         Some(snapshot) => Ok(snapshot),
-        None => crate::store::snapshot::build_with_cursor(state, cursor),
+        None => Ok(crate::store::snapshot::assemble(
+            state,
+            &cursor.fold(state)?,
+            crate::store::RuntimeScope::Runtime,
+        )),
     }
 }
 

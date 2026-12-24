@@ -476,18 +476,60 @@ const ROLLUP_CACHE_VERSION: u32 = 108;
 /// `fold/tests/integrity.rs` passing (a warm fold over the cache equals a cold
 /// fold from empty): run it before any other fold test.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct RollupCache {
-    pub version: u32,
-    pub extent: event_log::LogExtent,
+struct RollupCache {
+    version: u32,
+    extent: event_log::LogExtent,
     #[serde(default)]
     file_id: Option<LogFileId>,
-    pub raw_agents: Vec<Arc<AgentState>>,
+    raw_agents: Vec<Arc<AgentState>>,
     #[serde(default)]
+    resume_outcomes: Vec<ResumeOutcome>,
+    #[serde(default)]
+    agent_identity: AgentIdentityState,
+    #[serde(default)]
+    saw_session_rebirth: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rollup {
+    base: Arc<RollupCache>,
+    identity: Option<AgentIdentityState>,
+    pub agents: AgentRollup,
     pub resume_outcomes: Vec<ResumeOutcome>,
-    #[serde(default)]
-    pub agent_identity: AgentIdentityState,
-    #[serde(default)]
-    pub saw_session_rebirth: bool,
+}
+
+impl Rollup {
+    pub fn extent(&self) -> event_log::LogExtent {
+        self.base.extent
+    }
+
+    pub fn is_side_session(&self, agent_id: &AgentSessionId) -> bool {
+        self.identity
+            .as_ref()
+            .unwrap_or(&self.base.agent_identity)
+            .is_side_session(agent_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_agents(agents: Vec<AgentState>) -> Self {
+        Self {
+            base: Arc::new(RollupCache {
+                version: ROLLUP_CACHE_VERSION,
+                extent: event_log::LogExtent {
+                    generation: 0,
+                    offset: 0,
+                },
+                file_id: None,
+                raw_agents: Vec::new(),
+                resume_outcomes: Vec::new(),
+                agent_identity: AgentIdentityState::default(),
+                saw_session_rebirth: false,
+            }),
+            identity: None,
+            agents: AgentRollup::from(agents),
+            resume_outcomes: Vec::new(),
+        }
+    }
 }
 
 fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
@@ -516,14 +558,6 @@ fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
 /// The fold base a fold may consume, sharing rows with any remaining holders.
 fn owned_base(base: Arc<RollupCache>) -> RollupCache {
     Arc::unwrap_or_clone(base)
-}
-
-/// Seed the lifecycle stream at the exact active-log extent its states reflect.
-pub(crate) fn lifecycle_follow_seed(
-    paths: &StatePaths,
-) -> Result<(event_log::LogExtent, AgentRollup)> {
-    let (cache, agents, _resume_outcomes) = catch_up_rollup(paths)?;
-    Ok((cache.extent, agents))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -570,7 +604,12 @@ thread_local! {
 }
 
 #[must_use = "atomicity barrier; check the result"]
-pub(super) fn write_rollup_cache(paths: &StatePaths, cache: &RollupCache) -> Result<()> {
+pub(super) fn write_rollup_cache(paths: &StatePaths, rollup: &Rollup) -> Result<()> {
+    write_cache(paths, &rollup.base)
+}
+
+#[must_use = "atomicity barrier; check the result"]
+fn write_cache(paths: &StatePaths, cache: &RollupCache) -> Result<()> {
     let Some(path) = paths.rollup_cache() else {
         return Ok(());
     };
@@ -770,8 +809,7 @@ fn fold_delta(
     })
 }
 
-/// Catch the rollup up to the live log and return the fold base beside the
-/// carryover-merged rollup, both shared rather than copied.
+/// Catch the rollup up to the live log and return the shared [`Rollup`].
 ///
 /// Served by this thread's held [`RollupCursor`]: the first read parses
 /// `snapshots/rollup.json` and the carryover, a read after an append folds only
@@ -782,9 +820,7 @@ fn fold_delta(
 /// Read-only: the caller that owns a write serialization point (a locked
 /// rebuild, the single-flighted publisher) persists the returned cache; a
 /// plain reader just uses it.
-pub(crate) fn catch_up_rollup(
-    paths: &StatePaths,
-) -> Result<(Arc<RollupCache>, AgentRollup, Vec<ResumeOutcome>)> {
+pub(crate) fn catch_up_rollup(paths: &StatePaths) -> Result<Rollup> {
     crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     thread_local! {
         static THREAD_ROLLUP: Cell<Option<ThreadRollup>> = const { Cell::new(None) };
@@ -797,7 +833,7 @@ pub(crate) fn catch_up_rollup(
                 inputs: FoldInputs::of(paths),
                 cursor: RollupCursor::new(),
             });
-        let read = held.cursor.fold_shared(paths);
+        let read = held.cursor.fold(paths);
         slot.set(Some(held));
         read
     })
@@ -832,62 +868,34 @@ impl FoldInputs {
 pub(in crate::store) fn catch_up_with_pending(
     paths: &StatePaths,
     pending: &[EventEnvelope],
-) -> Result<PendingRollup> {
-    let (base, agents, resume_outcomes) = catch_up_rollup(paths)?;
+) -> Result<Rollup> {
+    let rollup = catch_up_rollup(paths)?;
     if pending.is_empty() {
-        return Ok(PendingRollup {
-            base,
-            pending_identity: None,
-            agents,
-            resume_outcomes,
-        });
+        return Ok(rollup);
     }
-    let seed: BTreeMap<_, _> = agents
+    let seed: BTreeMap<_, _> = rollup
+        .agents
         .iter_shared()
         .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent.clone()))
         .collect();
     let (agents, identity) = reduce_agent_states_seeded_with_identity(
         seed,
-        base.agent_identity.clone(),
+        rollup.base.agent_identity.clone(),
         &decode_events(pending),
     );
-    Ok(PendingRollup {
-        base,
-        pending_identity: Some(identity),
+    Ok(Rollup {
+        base: rollup.base,
+        identity: Some(identity),
         agents: AgentRollup {
             base: Arc::default(),
             live: agents.into_values().collect(),
             retired: Arc::default(),
         },
-        resume_outcomes,
+        resume_outcomes: rollup.resume_outcomes,
     })
 }
 
-/// The rollup a store read sees inside a hook transaction: the shared fold
-/// base, plus the identity state its staged events folded to.
-#[derive(Debug)]
-pub(in crate::store) struct PendingRollup {
-    base: Arc<RollupCache>,
-    pending_identity: Option<AgentIdentityState>,
-    pub agents: AgentRollup,
-    pub resume_outcomes: Vec<ResumeOutcome>,
-}
-
-impl PendingRollup {
-    pub fn extent(&self) -> event_log::LogExtent {
-        self.base.extent
-    }
-
-    pub fn agent_identity(&self) -> &AgentIdentityState {
-        self.pending_identity
-            .as_ref()
-            .unwrap_or(&self.base.agent_identity)
-    }
-}
-
-fn catch_up_rollup_layered(
-    paths: &StatePaths,
-) -> Result<(RollupCache, AgentRollup, Vec<ResumeOutcome>)> {
+fn catch_up_rollup_layered(paths: &StatePaths) -> Result<Rollup> {
     let generation = lifecycle_log_generation(paths);
     let log = LogHead::new(generation, fs::metadata(&paths.events_log).ok());
     let base = paths
@@ -901,17 +909,17 @@ fn catch_up_rollup_layered(
 
 /// The base-parameterized fold core every entry point shares: resume from
 /// `base` (a fold cold from offset zero when `None`), fold only the frames
-/// appended past it, and return the refreshed cache beside the
-/// carryover-merged rollup. The disk-backed wrapper ([`catch_up_rollup`]) and
-/// the in-memory [`RollupCursor`] both delegate here — one implementation, so
-/// the keystone fold equivalence holds for every reader by construction.
-/// Callers validate the base against `log`, stamped before reading any bytes.
+/// appended past it, and return the refreshed [`Rollup`]. The disk-backed
+/// wrapper ([`catch_up_rollup`]) and the in-memory [`RollupCursor`] both
+/// delegate here — one implementation, so the keystone fold equivalence holds
+/// for every reader by construction. Callers validate the base against `log`,
+/// stamped before reading any bytes.
 fn catch_up_from(
     base: Option<RollupCache>,
     paths: &StatePaths,
     carryover: Arc<FoldCarryover>,
     log: LogHead,
-) -> Result<(RollupCache, AgentRollup, Vec<ResumeOutcome>)> {
+) -> Result<Rollup> {
     let now = Timestamp::now();
     let (seed, start) = match base {
         Some(RollupCache {
@@ -972,7 +980,12 @@ fn catch_up_from(
         agent_identity: folded.agent_identity,
         saw_session_rebirth: folded.saw_session_rebirth,
     };
-    Ok((refreshed, folded.merged, folded.merged_resume_outcomes))
+    Ok(Rollup {
+        base: Arc::new(refreshed),
+        identity: None,
+        agents: folded.merged,
+        resume_outcomes: folded.merged_resume_outcomes,
+    })
 }
 
 fn reduce_resume_outcomes_seeded(
@@ -1086,11 +1099,13 @@ pub(crate) fn stage_carryover_for_rotation(paths: &StatePaths, min_bytes: u64) -
     let identity = super::assemble::WorkspaceSnapshotIdentity::from_paths(paths);
     let mut carryover = FoldCarryover::from_raw(read_carryover(&paths.agents_carryover)?);
     carryover.stamp_root_lane(identity.project_root.as_deref());
-    let (cache, agents, resume_outcomes) = catch_up_from(base, paths, Arc::new(carryover), log)?;
-    let agents = retain_carryover_agents(agents.to_vec(), event_log::DEFAULT_RETENTION);
+    let rollup = catch_up_from(base, paths, Arc::new(carryover), log)?;
+    let agents = retain_carryover_agents(rollup.agents.to_vec(), event_log::DEFAULT_RETENTION);
     let carryover_agents = agents.len();
-    let agent_identity = cache
+    let agent_identity = rollup
+        .base
         .agent_identity
+        .clone()
         .with_agent_ordinals(&agents)
         .without_consumed_launches();
     write_carryover(
@@ -1098,7 +1113,7 @@ pub(crate) fn stage_carryover_for_rotation(paths: &StatePaths, min_bytes: u64) -
         &EventCarryover {
             agents,
             agent_identity,
-            resume_outcomes,
+            resume_outcomes: rollup.resume_outcomes,
         },
     )?;
     Ok(carryover_agents)
@@ -1155,9 +1170,7 @@ pub struct RollupCursor {
 
 #[derive(Debug)]
 struct CursorState {
-    cache: Arc<RollupCache>,
-    merged: AgentRollup,
-    resume_outcomes: Vec<ResumeOutcome>,
+    rollup: Rollup,
     /// The carryover stamp observed before this base was folded: GC can
     /// prune the carryover while the log stands still, so an unchanged log
     /// alone does not make the held merge current.
@@ -1220,46 +1233,24 @@ impl RollupCursor {
         Self::default()
     }
 
-    /// Catch the held rollup up to the live log and return the extent it
-    /// reflects beside the carryover-merged agents. The cursor twin of
-    /// `catch_up_rollup`; see the type docs for the staleness guards.
-    pub fn fold(
-        &mut self,
-        paths: &StatePaths,
-    ) -> Result<(event_log::LogExtent, AgentRollup, Vec<ResumeOutcome>)> {
-        let (cache, merged, resume_outcomes) = self.fold_shared(paths)?;
-        Ok((cache.extent, merged, resume_outcomes))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_side_session(&self, agent_id: &AgentSessionId) -> bool {
-        self.held
-            .as_ref()
-            .is_some_and(|held| held.cache.agent_identity.is_side_session(agent_id))
-    }
-
-    /// [`Self::fold`] returning the whole fold base, shared with the cursor:
-    /// a caller that drops it before the next fold leaves the cursor the only
-    /// holder, so that fold resumes without copying it.
-    fn fold_shared(
-        &mut self,
-        paths: &StatePaths,
-    ) -> Result<(Arc<RollupCache>, AgentRollup, Vec<ResumeOutcome>)> {
+    /// Catch the held rollup up to the live log and return the shared
+    /// [`Rollup`]. The cursor twin of `catch_up_rollup`; see the type docs for
+    /// the staleness guards.
+    pub fn fold(&mut self, paths: &StatePaths) -> Result<Rollup> {
         let generation = lifecycle_log_generation(paths);
         let log = LogHead::new(generation, fs::metadata(&paths.events_log).ok());
         // Stamped before any read, so a carryover replaced mid-fold reads as
         // changed on the next call rather than hiding behind this one.
         let carryover_stamp = StampedPath::of(&paths.agents_carryover).stamp;
         if let Some(held) = self.held.take() {
-            let current = log.accepts(&held.cache);
-            if current && held.cache.extent.offset == log.len && held.carryover == carryover_stamp {
+            let current = log.accepts(&held.rollup.base);
+            if current
+                && held.rollup.extent().offset == log.len
+                && held.carryover == carryover_stamp
+            {
                 // Nothing appended and the carryover unchanged: serve the
                 // held fold without reopening the log or carryover.
-                let out = (
-                    Arc::clone(&held.cache),
-                    held.merged.clone(),
-                    held.resume_outcomes.clone(),
-                );
+                let out = held.rollup.clone();
                 self.held = Some(held);
                 return Ok(out);
             }
@@ -1267,35 +1258,26 @@ impl RollupCursor {
             // the log is genuinely corrupt the cold fold errors the same way,
             // so nothing is masked — only a stale base heals.
             if current
-                && held.cache.extent.offset < log.len
+                && held.rollup.extent().offset < log.len
                 && let Ok(carryover) = workspace_carryover(paths)
-                && let Ok((cache, merged, resume_outcomes)) =
-                    catch_up_from(Some(owned_base(held.cache)), paths, carryover, log)
+                && let Ok(rollup) =
+                    catch_up_from(Some(owned_base(held.rollup.base)), paths, carryover, log)
             {
-                return Ok(self.hold(cache, merged, resume_outcomes, carryover_stamp));
+                self.held = Some(CursorState {
+                    rollup: rollup.clone(),
+                    carryover: carryover_stamp,
+                });
+                return Ok(rollup);
             }
             // Identity changed, the offset regressed, or only the carryover
             // moved: the in-memory merge is stale, so reload from disk.
         }
-        let (cache, merged, resume_outcomes) = catch_up_rollup_layered(paths)?;
-        Ok(self.hold(cache, merged, resume_outcomes, carryover_stamp))
-    }
-
-    fn hold(
-        &mut self,
-        cache: RollupCache,
-        merged: AgentRollup,
-        resume_outcomes: Vec<ResumeOutcome>,
-        carryover: FileStamp,
-    ) -> (Arc<RollupCache>, AgentRollup, Vec<ResumeOutcome>) {
-        let cache = Arc::new(cache);
+        let rollup = catch_up_rollup_layered(paths)?;
         self.held = Some(CursorState {
-            cache: Arc::clone(&cache),
-            merged: merged.clone(),
-            resume_outcomes: resume_outcomes.clone(),
-            carryover,
+            rollup: rollup.clone(),
+            carryover: carryover_stamp,
         });
-        (cache, merged, resume_outcomes)
+        Ok(rollup)
     }
 }
 

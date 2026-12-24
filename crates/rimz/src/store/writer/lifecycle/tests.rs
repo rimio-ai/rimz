@@ -469,7 +469,7 @@ fn pre_tool_use_with_a_script_report_reaches_the_fold_and_a_plain_one_stays_drop
 
     let agents = snapshot::catch_up_rollup(store.paths())
         .expect("rollup")
-        .1
+        .agents
         .to_vec();
     let agent =
         find_agent(&agents, "claude", &AgentSessionId::from("sess-1")).expect("folded agent");
@@ -491,7 +491,7 @@ fn pre_tool_use_with_a_script_report_reaches_the_fold_and_a_plain_one_stays_drop
     append(&script_asks, "PreToolUse");
     let agents = snapshot::catch_up_rollup(store.paths())
         .expect("rollup")
-        .1
+        .agents
         .to_vec();
     let agent =
         find_agent(&agents, "claude", &AgentSessionId::from("sess-1")).expect("folded agent");
@@ -584,7 +584,7 @@ fn observed_tool_with_a_shell_report_reaches_the_fold() {
 
     let agents = snapshot::catch_up_rollup(store.paths())
         .expect("rollup")
-        .1
+        .agents
         .to_vec();
     let agent =
         find_agent(&agents, "antigravity", &AgentSessionId::from("sess-1")).expect("folded agent");
@@ -690,7 +690,7 @@ fn side_conversation_receipts_append_only_the_registration() {
     let agents = || {
         snapshot::catch_up_rollup(store.paths())
             .expect("rollup")
-            .1
+            .agents
             .to_vec()
     };
     let before = agents();
@@ -1437,7 +1437,7 @@ fn ingress_stamps_the_rooms_account_only_on_rows_it_creates() {
     let login = |id: &str| {
         snapshot::catch_up_rollup(&paths)
             .expect("rollup")
-            .1
+            .agents
             .iter()
             .find(|state| state.agent_id == id)
             .map(|state| state.login.clone())
@@ -3408,7 +3408,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
         .unwrap();
 
     let mut cursor = crate::store::snapshot::RollupCursor::new();
-    let (_, rollup, _) = cursor.fold(store.paths()).unwrap();
+    let rollup = cursor.fold(store.paths()).unwrap();
 
     let mut wrong_key_tool = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("child")),
@@ -3430,7 +3430,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &wrong_key_tool,
             spawned_subagents: &[],
         },
-        &rollup,
+        &rollup.agents,
         false,
         |_| None,
     );
@@ -3453,7 +3453,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &matching_key_tool,
             spawned_subagents: &[],
         },
-        &rollup,
+        &rollup.agents,
         false,
         |_| None,
     );
@@ -3502,7 +3502,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &parent_end,
             spawned_subagents: &spawned,
         },
-        &rollup,
+        &rollup.agents,
         false,
         |_| None,
     );
@@ -3533,7 +3533,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &parent_end,
             spawned_subagents: &interrupted_spawned,
         },
-        &rollup,
+        &rollup.agents,
         false,
         |_| None,
     );
@@ -3556,8 +3556,8 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &side,
             spawned_subagents: &[],
         },
-        &rollup,
-        cursor.is_side_session(&AgentSessionId::from("side-1")),
+        &rollup.agents,
+        rollup.is_side_session(&AgentSessionId::from("side-1")),
         |_| None,
     );
     assert_eq!(side_first.events.len(), 1);
@@ -3575,8 +3575,8 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             spawned_subagents: &[],
         })
         .unwrap();
-    let (_, rollup_after_side, _) = cursor.fold(store.paths()).unwrap();
-    assert!(cursor.is_side_session(&AgentSessionId::from("side-1")));
+    let rollup_after_side = cursor.fold(store.paths()).unwrap();
+    assert!(rollup_after_side.is_side_session(&AgentSessionId::from("side-1")));
     let side_known = crate::store::writer::plan_lifecycle_events(
         &workspace_id,
         &AgentLifecycleIntent {
@@ -3586,8 +3586,8 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             observation: &side,
             spawned_subagents: &[],
         },
-        &rollup_after_side,
-        cursor.is_side_session(&AgentSessionId::from("side-1")),
+        &rollup_after_side.agents,
+        rollup_after_side.is_side_session(&AgentSessionId::from("side-1")),
         |_| None,
     );
     assert!(side_known.events.is_empty());
@@ -3719,7 +3719,7 @@ fn antigravity_child_post_tool_use_at_same_step_does_not_close_parent_ask() {
     ));
 
     let mut cursor = crate::store::snapshot::RollupCursor::new();
-    let (_, rollup, _) = cursor.fold(store.paths()).unwrap();
+    let rollup = cursor.fold(store.paths()).unwrap().agents;
     let plan = crate::store::writer::plan_lifecycle_events(
         &workspace_id,
         &AgentLifecycleIntent {

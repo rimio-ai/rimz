@@ -58,7 +58,7 @@ pub struct Store {
 #[derive(Debug, Default)]
 struct FrameRead {
     key: Option<(event_log::LogExtent, usize)>,
-    rollup: Option<Arc<snapshot::PendingRollup>>,
+    rollup: Option<Arc<snapshot::Rollup>>,
     snapshot: Option<SidebarSnapshot>,
 }
 
@@ -67,7 +67,7 @@ impl FrameRead {
         &mut self,
         paths: &StatePaths,
         pending: &[EventEnvelope],
-    ) -> snapshot::Result<Arc<snapshot::PendingRollup>> {
+    ) -> snapshot::Result<Arc<snapshot::Rollup>> {
         if let Some(rollup) = &self.rollup {
             return Ok(rollup.clone());
         }
@@ -204,12 +204,19 @@ impl Store {
 
     pub fn snapshot(&self) -> Result<SidebarSnapshot> {
         if self.hook_transaction.is_some() {
-            return Ok(snapshot::build_from_rollup(
+            let rollup = self.pending_rollup()?;
+            return Ok(snapshot::assemble(
                 &self.inner.paths,
-                self.pending_rollup()?.as_ref(),
-            )?);
+                rollup.as_ref(),
+                RuntimeScope::Runtime,
+            ));
         }
-        Ok(snapshot::build_from(&self.inner.paths)?)
+        let rollup = snapshot::catch_up_rollup(&self.inner.paths)?;
+        Ok(snapshot::assemble(
+            &self.inner.paths,
+            &rollup,
+            RuntimeScope::Runtime,
+        ))
     }
 
     pub fn snapshot_cached(&self) -> Result<SidebarSnapshot> {
@@ -318,10 +325,11 @@ impl Store {
                 .flatten()
             {
                 Some(snapshot) => snapshot,
-                None => snapshot::build_from_rollup(
+                None => snapshot::assemble(
                     self.paths(),
                     memo.rollup(self.paths(), &pending)?.as_ref(),
-                )?,
+                    RuntimeScope::Runtime,
+                ),
             };
             memo.snapshot = Some(snapshot.clone());
             return Ok(snapshot);
@@ -353,7 +361,7 @@ impl Store {
         Ok(Some(memo))
     }
 
-    fn pending_rollup(&self) -> Result<Arc<snapshot::PendingRollup>> {
+    fn pending_rollup(&self) -> Result<Arc<snapshot::Rollup>> {
         let pending = self.pending_hook_events();
         if let Some(mut memo) = self.frame_read(&pending)? {
             return Ok(memo.rollup(self.paths(), &pending)?);

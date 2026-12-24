@@ -208,9 +208,10 @@ fn assert_closed_codex_turn_takeover(compacting: bool) {
     if cache.exists() {
         std::fs::remove_file(cache).unwrap();
     }
-    let (_, replayed, _) = crate::store::snapshot::RollupCursor::new()
+    let replayed = crate::store::snapshot::RollupCursor::new()
         .fold(store.paths())
-        .unwrap();
+        .unwrap()
+        .agents;
     let replayed = replayed.iter().next().unwrap();
     assert_eq!(decide_row(replayed.clone()), expected);
     assert_eq!(replayed.compacting_since.is_some(), compacting);

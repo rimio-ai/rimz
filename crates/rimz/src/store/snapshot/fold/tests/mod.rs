@@ -28,8 +28,16 @@ fn fold_delta(
 fn catch_up_rollup(
     paths: &StatePaths,
 ) -> Result<(RollupCache, Vec<AgentState>, Vec<ResumeOutcome>)> {
-    let (cache, merged, outcomes) = catch_up_rollup_layered(paths)?;
-    Ok((cache, merged.to_vec(), outcomes))
+    let rollup = catch_up_rollup_layered(paths)?;
+    Ok((
+        owned_base(rollup.base),
+        rollup.agents.to_vec(),
+        rollup.resume_outcomes,
+    ))
+}
+
+fn write_rollup_cache(paths: &StatePaths, cache: &RollupCache) -> Result<()> {
+    write_cache(paths, cache)
 }
 
 fn recent(secs_ago: u64) -> jiff::Timestamp {

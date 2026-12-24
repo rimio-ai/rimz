@@ -80,7 +80,7 @@ impl AuditRows {
 }
 
 pub(crate) fn audit_rows(paths: &crate::StatePaths) -> crate::store::snapshot::Result<AuditRows> {
-    let (_, agents, _) = super::snapshot::catch_up_rollup(paths)?;
+    let agents = super::snapshot::catch_up_rollup(paths)?.agents;
     Ok(AuditRows::new(agents))
 }
 
@@ -110,11 +110,11 @@ pub struct RuntimeProjection {
 pub(crate) fn audit_projection(
     paths: &crate::StatePaths,
 ) -> crate::store::snapshot::Result<RuntimeProjection> {
-    let (_, agents, resume_outcomes) = super::snapshot::catch_up_rollup(paths)?;
+    let rollup = super::snapshot::catch_up_rollup(paths)?;
     Ok(RuntimeProjection::from_parts(
-        &agents,
+        &rollup.agents,
         RuntimeScope::Audit,
-        resume_outcomes,
+        rollup.resume_outcomes,
     ))
 }
 

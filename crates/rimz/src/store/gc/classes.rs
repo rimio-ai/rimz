@@ -36,7 +36,7 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
     let agents = {
         let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
         match crate::store::snapshot::catch_up_rollup(paths) {
-            Ok((_, agents, _)) => Some(agents),
+            Ok(rollup) => Some(rollup.agents),
             Err(err) => {
                 tracing::warn!(workspace = %paths.dir_name, error = %err, "owned gc skipped with unreadable rollup");
                 None

@@ -934,7 +934,14 @@ pub struct RoomStepAgents {
 impl RoomStepAgents {
     pub fn read(state: &StatePaths) -> Self {
         let agents = crate::store::snapshot::read_fresh_latest(state)
-            .or_else(|| crate::store::snapshot::build_from(state).ok())
+            .or_else(|| {
+                let rollup = crate::store::snapshot::catch_up_rollup(state).ok()?;
+                Some(crate::store::snapshot::assemble(
+                    state,
+                    &rollup,
+                    crate::store::RuntimeScope::Runtime,
+                ))
+            })
             .map(|mut snapshot| {
                 crate::store::raised::attach(&mut snapshot.agents, state);
                 snapshot.agents

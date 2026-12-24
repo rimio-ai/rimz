@@ -1624,9 +1624,10 @@ fn replay_sample_inner(
                     .map(|offset_ms| sample.step_timestamp(offset_ms))
                     .unwrap_or_else(|| last_step_time.unwrap_or(sample.clock_epoch));
                 last_step_time = Some(checkpoint_time);
-                let (_, rollup, _) = cursor
+                let rollup = cursor
                     .fold(&paths)
-                    .map_err(|err| format!("folding event log: {err}"))?;
+                    .map_err(|err| format!("folding event log: {err}"))?
+                    .agents;
                 let panes = vec![synthetic_live_pane(agent, &sample.workspace)];
                 let mut snapshot = runtime_snapshot(&workspace_id, rollup.iter(), checkpoint_time);
 
@@ -2423,9 +2424,10 @@ fn record_lifecycle_observation(
     let is_state_snapshot = obs.is_state_snapshot();
     let raw_was_subagent_stopped = matches!(obs.signal, LifecycleSignal::SubagentStopped { .. });
 
-    let (_, pre_rollup, _) = cursor
+    let pre_rollup = cursor
         .fold(paths)
-        .map_err(|err| format!("folding event log: {err}"))?;
+        .map_err(|err| format!("folding event log: {err}"))?
+        .agents;
     if event_name == PROVIDER_PERMISSION_ASK_EVENT
         && matches!(obs.signal, LifecycleSignal::AwaitingInput { .. })
     {
@@ -2470,7 +2472,7 @@ fn record_lifecycle_observation(
         cursor
             .fold(paths)
             .map_err(|err| format!("folding event log: {err}"))?
-            .1
+            .agents
     } else {
         pre_rollup
     };
@@ -2487,7 +2489,7 @@ fn record_lifecycle_observation(
     obs.assign_ask_ids(|id| {
         if rollup_cache.is_none() && fold_err.is_none() {
             match cursor.fold(paths) {
-                Ok((_, rollup, _)) => rollup_cache = Some(rollup),
+                Ok(rollup) => rollup_cache = Some(rollup.agents),
                 Err(err) => fold_err = Some(format!("folding event log: {err}")),
             }
         }
@@ -2546,19 +2548,19 @@ fn append_lifecycle_observation(
 ) -> Result<PlannedLifecycleEvents, String> {
     let mut obs = obs.clone();
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
-    let (_, rollup, _) = cursor
+    let rollup = cursor
         .fold(paths)
         .map_err(|err| format!("folding event log: {err}"))?;
     let kind_id = agent.spec().kind_id();
     agent.attach_model_context_window(
         &mut obs,
-        || Some(runtime_snapshot(workspace_id, rollup.iter(), step_time).agents),
+        || Some(runtime_snapshot(workspace_id, rollup.agents.iter(), step_time).agents),
         || pricing::cached_book(pricing_cache_path),
     );
     let known_side = obs
         .agent_id
         .as_ref()
-        .is_some_and(|agent_id| cursor.is_side_session(agent_id));
+        .is_some_and(|agent_id| rollup.is_side_session(agent_id));
     let intent = AgentLifecycleIntent {
         session_name: SYNTHETIC_SESSION_NAME,
         agent_kind: kind_id.clone(),
@@ -2566,17 +2568,24 @@ fn append_lifecycle_observation(
         observation: &obs,
         spawned_subagents,
     };
-    let planned = plan_lifecycle_events(workspace_id, &intent, &rollup, known_side, |agent_id| {
-        context_records
-            .get(&(kind_id.clone(), agent_id.clone()))
-            .and_then(|record| {
-                record
-                    .context
-                    .tokens
-                    .as_ref()
-                    .map(|tokens| tokens.decode_reading(record.context.observed_at))
-            })
-    });
+    let planned = plan_lifecycle_events(
+        workspace_id,
+        &intent,
+        &rollup.agents,
+        known_side,
+        |agent_id| {
+            context_records
+                .get(&(kind_id.clone(), agent_id.clone()))
+                .and_then(|record| {
+                    record
+                        .context
+                        .tokens
+                        .as_ref()
+                        .map(|tokens| tokens.decode_reading(record.context.observed_at))
+                })
+        },
+    );
+    drop(rollup);
     for item in &planned.events {
         let mut envelope = item.envelope.clone();
         envelope.timestamp = step_time;
@@ -2586,9 +2595,10 @@ fn append_lifecycle_observation(
             sink.push(envelope);
         }
         if let Some(event_agent_id) = item.agent_id.as_ref() {
-            let (_, item_rollup, _) = cursor
+            let item_rollup = cursor
                 .fold(paths)
-                .map_err(|err| format!("folding event log: {err}"))?;
+                .map_err(|err| format!("folding event log: {err}"))?
+                .agents;
             let key = (kind_id.clone(), event_agent_id.clone());
             ask_tracker.sync_planned_event(
                 agent,
@@ -2634,9 +2644,10 @@ fn record_replay_native_answer(
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(());
     };
-    let (_, rollup, _) = cursor
+    let rollup = cursor
         .fold(paths)
-        .map_err(|err| format!("folding event log for native answer: {err}"))?;
+        .map_err(|err| format!("folding event log for native answer: {err}"))?
+        .agents;
     let state = rollup.find(agent.spec().kind, agent_id);
     let Some(entry) = decoded.native_answer_entry(
         paths,
@@ -3014,9 +3025,10 @@ fn apply_provider_rest(
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(());
     };
-    let (_, rollup, _) = cursor
+    let rollup = cursor
         .fold(paths)
-        .map_err(|err| format!("folding event log: {err}"))?;
+        .map_err(|err| format!("folding event log: {err}"))?
+        .agents;
     let Some(row) = rollup.find(agent.spec().kind, agent_id) else {
         return Ok(());
     };

@@ -9,6 +9,18 @@ use crate::agents::{AgentLifecycleObservation, LaunchParams};
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
 use crate::store::event::EventEnvelope;
+use crate::store::event_log;
+use crate::store::snapshot::fold::ResumeOutcome;
+#[cfg(target_os = "linux")]
+use crate::store::snapshot::fold::RollupCursor;
+
+fn build_runtime(paths: &StatePaths) -> Result<SidebarSnapshot> {
+    Ok(assemble(
+        paths,
+        &catch_up_rollup(paths)?,
+        RuntimeScope::Runtime,
+    ))
+}
 
 fn write_workspace_record(paths: &StatePaths, project_root: PathBuf, root_class: RootClass) {
     record::write(
@@ -77,7 +89,7 @@ fn build_applies_workspace_identity_from_one_record() {
     let project_root = PathBuf::from("/srv/projects/identity");
     write_workspace_record(&paths, project_root.clone(), RootClass::Marker);
 
-    let snapshot = build_from(&paths).expect("build snapshot");
+    let snapshot = build_runtime(&paths).expect("build snapshot");
 
     assert_eq!(snapshot.display_name, "identity");
     assert_eq!(snapshot.project_root, Some(project_root));
@@ -128,7 +140,7 @@ fn missing_or_malformed_workspace_record_uses_identity_fallback() {
 #[cfg(target_os = "linux")]
 #[test]
 fn build_from_expels_dead_pid_agent_like_the_live_read() {
-    // `latest.json` is written by `build_from`; it must apply the same
+    // `latest.json` is written by `rebuild`; it must apply the same
     // runtime liveness expel as `Store::snapshot` (`runtime_projection`),
     // or serving it O(1) would resurrect a dead-pid agent the live read
     // suppresses. A live (ownerless, abstaining) agent must survive, so the
@@ -159,7 +171,7 @@ fn build_from_expels_dead_pid_agent_like_the_live_read() {
     event_log::append(&paths.events_log, &ended_start).unwrap();
     event_log::append(&paths.events_log, &ended).unwrap();
 
-    let snapshot = build_from(&paths).unwrap();
+    let snapshot = build_runtime(&paths).unwrap();
     let ids: Vec<&str> = snapshot
         .agents
         .iter()
@@ -208,16 +220,11 @@ fn assemble_keeps_ended_launched_child_on_live_parent_card() {
     child.parent_agent_id = Some(parent.agent_id.clone());
     child.launch_depth = Some(1);
 
-    let snapshot = assemble_snapshot(
+    let snapshot = assemble(
         &paths,
-        event_log::LogExtent {
-            generation: 0,
-            offset: 0,
-        },
-        &[parent, child],
-        Vec::new(),
+        &Rollup::from_agents(vec![parent, child]),
+        RuntimeScope::Runtime,
     )
-    .unwrap()
     .with_live_panes(vec![pane]);
     let card = snapshot
         .rows()
@@ -243,7 +250,7 @@ fn build_from_fences_dead_pid_agent_before_reap() {
     )
     .unwrap();
 
-    let snapshot = build_from(&paths).unwrap();
+    let snapshot = build_runtime(&paths).unwrap();
     let dead_key = (
         AgentKind::new_unchecked("claude"),
         AgentSessionId::from("sess-dead"),
@@ -288,7 +295,7 @@ fn published_snapshot_carries_fenced_sessions() {
         AgentKind::new_unchecked("claude"),
         AgentSessionId::from("sess-live"),
     );
-    let snapshot = build_from(&paths).unwrap();
+    let snapshot = build_runtime(&paths).unwrap();
     assert!(snapshot.fenced_sessions.contains(&ended_key));
     assert!(!snapshot.fenced_sessions.contains(&live_key));
 
@@ -471,7 +478,7 @@ fn read_fresh_latest_rejects_version_mismatch() {
         read_fresh_latest_cold(&paths).is_none(),
         "old latest.json with a mismatched version is not fresh"
     );
-    let rebuilt = build_from(&paths).unwrap();
+    let rebuilt = build_runtime(&paths).unwrap();
     assert!(
         rebuilt.snapshot_version == SNAPSHOT_VERSION,
         "fallback rebuild stamps the current snapshot version"
@@ -499,7 +506,7 @@ fn pre_molt_latest_snapshot_refolds_the_succession_link() {
         read_fresh_latest_cold(&paths).is_none(),
         "a pre-molt latest.json cannot serve a lost succession link"
     );
-    let rebuilt = build_from(&paths).unwrap();
+    let rebuilt = build_runtime(&paths).unwrap();
     assert_eq!(
         rebuilt
             .agents
@@ -549,16 +556,11 @@ fn a_reaped_unended_swap_holder_keeps_the_replaced_session_out_of_the_role() {
     successor.role = predecessor.role.clone();
     successor.pane = Some(PaneRef::from_id(PaneId::from_parts(MuxName::Tmux, "%4")));
 
-    let snapshot = assemble_snapshot(
+    let snapshot = assemble(
         &paths,
-        event_log::LogExtent {
-            generation: 0,
-            offset: 0,
-        },
-        &[predecessor, successor],
-        Vec::new(),
-    )
-    .unwrap();
+        &Rollup::from_agents(vec![predecessor, successor]),
+        RuntimeScope::Runtime,
+    );
 
     assert_eq!(
         snapshot
@@ -1873,18 +1875,20 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
     ] {
         event_log::append(&paths.events_log, ev).unwrap();
     }
-    // Publish latest.json + rollup.json so we can verify `build_audit_with_cursor`
+    // Publish latest.json + rollup.json so we can verify Audit assembly
     // never parses `latest.json` and skips `rollup.json` once its cursor is warm.
     rebuild(&paths).unwrap();
 
     let mut runtime_cursor = RollupCursor::new();
-    let runtime_snap = build_with_cursor(&paths, &mut runtime_cursor).unwrap();
+    let runtime_rollup = runtime_cursor.fold(&paths).unwrap();
+    let runtime_snap = assemble(&paths, &runtime_rollup, RuntimeScope::Runtime);
 
     let mut audit_cursor = RollupCursor::new();
     let latest_before = crate::testkit::WORK_COUNTERS
         .latest_bytes_parsed
         .load(Ordering::Relaxed);
-    let audit_snap = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    let audit_rollup = audit_cursor.fold(&paths).unwrap();
+    let audit_snap = assemble(&paths, &audit_rollup, RuntimeScope::Audit);
     let latest_delta = crate::testkit::WORK_COUNTERS
         .latest_bytes_parsed
         .load(Ordering::Relaxed)
@@ -1946,7 +1950,8 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
         .latest_bytes_parsed
         .load(Ordering::Relaxed);
     let log_before = crate::store::event_log::testkit::bytes_read_under(&paths.events_log);
-    let _ = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    let audit_rollup = audit_cursor.fold(&paths).unwrap();
+    let _ = assemble(&paths, &audit_rollup, RuntimeScope::Audit);
     assert_eq!(
         crate::testkit::WORK_COUNTERS
             .rollup_bytes_parsed
@@ -1971,7 +1976,8 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
 
     // Steady-state call with no new events reads 0 log bytes.
     let idle_before = crate::store::event_log::testkit::bytes_read_under(&paths.events_log);
-    let _ = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    let audit_rollup = audit_cursor.fold(&paths).unwrap();
+    let _ = assemble(&paths, &audit_rollup, RuntimeScope::Audit);
     assert_eq!(
         crate::store::event_log::testkit::bytes_read_under(&paths.events_log) - idle_before,
         0,
@@ -2061,7 +2067,7 @@ fn native_child_outcome_projects_only_provider_reported_stops() {
     parent_ping.worktree_path = pane.cwd.clone();
     append_obs("tool_end", &parent_ping, now - Duration::from_secs(15));
 
-    let running_snap = build_from(&paths)
+    let running_snap = build_runtime(&paths)
         .unwrap()
         .with_live_panes(vec![pane.clone()]);
     let children = running_snap
@@ -2114,7 +2120,7 @@ fn native_child_outcome_projects_only_provider_reported_stops() {
     parent_end.worktree_path = pane.cwd.clone();
     append_obs("turn_end", &parent_end, now - Duration::from_secs(10));
 
-    let settled_snap = build_from(&paths).unwrap().with_live_panes(vec![pane]);
+    let settled_snap = build_runtime(&paths).unwrap().with_live_panes(vec![pane]);
     let settled_children = settled_snap
         .rows()
         .find(|row| row.id == "parent")
@@ -2175,7 +2181,7 @@ fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
     s2_start.worktree_path = pane.cwd.clone();
     append_obs("SessionStart", &s2_start, now - Duration::from_secs(45));
 
-    let snap = build_from(&paths)
+    let snap = build_runtime(&paths)
         .unwrap()
         .with_live_panes(vec![pane.clone()]);
     let row = snap
@@ -2205,7 +2211,7 @@ fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
         now - Duration::from_secs(40),
     );
 
-    let prompted_snap = build_from(&paths)
+    let prompted_snap = build_runtime(&paths)
         .unwrap()
         .with_live_panes(vec![pane.clone()]);
     let prompted_card = prompted_snap
@@ -2231,7 +2237,9 @@ fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
         AgentLifecycleObservation::new(Some("reaped-1".into()), LifecycleSignal::Ended);
     append_obs("ReapedDead", &reaped_end, now - Duration::from_secs(10));
 
-    let (_, audit_agents, _) = crate::store::snapshot::catch_up_rollup(&paths).unwrap();
+    let audit_agents = crate::store::snapshot::catch_up_rollup(&paths)
+        .unwrap()
+        .agents;
     let reaped_row = audit_agents
         .iter()
         .find(|agent| agent.agent_id.as_str() == "reaped-1")
@@ -2382,7 +2390,7 @@ fn session_end_reason_clear_exit_relaunch_shows_no_predecessor_label() {
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes);
+    let snap = build_runtime(&paths).unwrap().with_live_panes(panes);
     for id in ["owned-3", "pidless-3"] {
         let card = snap
             .rows()
@@ -2474,7 +2482,7 @@ fn session_end_reason_resume_or_fork_then_clear_shows_after_clear() {
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes);
+    let snap = build_runtime(&paths).unwrap().with_live_panes(panes);
     for id in ["resume-2", "fork-2"] {
         let card = snap
             .rows()
@@ -2561,7 +2569,7 @@ fn session_end_reason_two_clears_in_a_row_shows_after_clear_on_latest_successor(
         now - Duration::from_secs(30),
     );
 
-    let snap = build_from(&paths).unwrap().with_live_panes(vec![pane]);
+    let snap = build_runtime(&paths).unwrap().with_live_panes(vec![pane]);
     let card = snap
         .rows()
         .find(|row| row.id == "clear-3")
@@ -2693,7 +2701,7 @@ fn session_end_reason_distinct_process_after_clear_shows_no_predecessor_label() 
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes);
+    let snap = build_runtime(&paths).unwrap().with_live_panes(panes);
     for id in ["distinct-pid-2", "pred-only-owner-2", "succ-only-owner-2"] {
         let card = snap
             .rows()

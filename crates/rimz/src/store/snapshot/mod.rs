@@ -25,20 +25,17 @@ use std::path::PathBuf;
 use crate::disk::atomic;
 use crate::store::event_log::EventLogErr;
 
-pub(crate) use assemble::{build_audit_with_cursor, build_from};
-pub(super) use assemble::{build_from_rollup, rebuild};
-pub use assemble::{build_with_cursor, read_fresh_latest};
+pub(super) use assemble::rebuild;
+pub use assemble::{assemble, read_fresh_latest};
 pub(super) use fold::AgentRollup;
-pub(super) use fold::PendingRollup;
-pub(super) use fold::lifecycle_follow_seed;
+pub(crate) use fold::catch_up_rollup;
 pub use fold::lifecycle_log_generation;
 #[cfg(feature = "testkit")]
 pub(crate) use fold::testkit as fold_testkit;
 pub(crate) use fold::testkit::count_rows_materialized;
-pub use fold::{ResumeOutcome, RollupCursor};
+pub use fold::{ResumeOutcome, Rollup, RollupCursor};
 pub(super) use fold::{
-    advance_log_generation, catch_up_rollup, catch_up_with_pending, prune_carryover,
-    stage_carryover_for_rotation,
+    advance_log_generation, catch_up_with_pending, prune_carryover, stage_carryover_for_rotation,
 };
 pub(crate) use panes::LazyAgentPairingDiagnostic;
 pub use panes::SidebarOwnView;

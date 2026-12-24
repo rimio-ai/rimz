@@ -232,7 +232,7 @@ fn cursor_warm_fold_picks_up_and_holds_resume_outcomes() {
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
     let mut cursor = RollupCursor::new();
-    let (_, _, first) = cursor.fold(&paths).unwrap();
+    let first = cursor.fold(&paths).unwrap().resume_outcomes;
     assert!(first.is_empty());
 
     event_log::append(
@@ -248,9 +248,9 @@ fn cursor_warm_fold_picks_up_and_holds_resume_outcomes() {
     )
     .unwrap();
 
-    let (_, _, second) = cursor.fold(&paths).unwrap();
+    let second = cursor.fold(&paths).unwrap().resume_outcomes;
     assert_eq!(second.len(), 1);
-    let (_, _, held) = cursor.fold(&paths).unwrap();
+    let held = cursor.fold(&paths).unwrap().resume_outcomes;
     assert_eq!(held, second);
 }
 

@@ -2187,7 +2187,10 @@ fn placed_clear_fold_fixture(rows: usize, warm_index: bool) -> FoldFixture {
             &placed_clear_event(&workspace.paths.workspace_id, 0, "clear-warm-0", None),
         )
         .expect("append warmup clear");
-        let (_, merged, _) = cursor.fold(&workspace.paths).expect("warm index fold");
+        let merged = cursor
+            .fold(&workspace.paths)
+            .expect("warm index fold")
+            .agents;
         assert_eq!(
             merged
                 .find("codex", &"clear-warm-0".into())

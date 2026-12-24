@@ -217,7 +217,7 @@ impl Store {
                 .observation
                 .agent_id
                 .as_ref()
-                .is_some_and(|agent_id| rollup.agent_identity().is_side_session(agent_id));
+                .is_some_and(|agent_id| rollup.is_side_session(agent_id));
             let mut staged = Vec::new();
             let mut receipt = stage_lifecycle_events(
                 &self.inner.paths.workspace_id,
