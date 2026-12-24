@@ -970,7 +970,7 @@ pub(crate) fn project_hibernation(
             next_wake_at: entry.wake_retry.map(|retry| retry.next_at),
         });
         let stopping =
-            entry.is_some_and(|entry| entry.stage() == crate::store::hibernate::Stage::Stopping);
+            entry.is_some_and(|entry| entry.stage == crate::store::hibernate::Stage::Stopping);
         let resuming = check_wake
             && agent.ended_at.is_none()
             && entry.is_none()
@@ -1437,7 +1437,7 @@ pub(crate) fn pane_hibernate_state(
         if &entry.pane_id != pane {
             continue;
         }
-        match entry.stage() {
+        match entry.stage {
             Stage::Stopping => return PaneHibernateState::Stopping,
             Stage::Hibernating => return PaneHibernateState::Hibernating,
         }

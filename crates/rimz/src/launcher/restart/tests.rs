@@ -344,7 +344,7 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
     let [entry] = &entries[..] else {
         panic!("{entries:?}");
     };
-    assert_eq!(entry.stage(), Stage::Stopping);
+    assert_eq!(entry.stage, Stage::Stopping);
     assert_eq!(entry.restart.as_ref(), Some(&order));
     assert!(matches!(outcome, Ok(None)), "{outcome:?}");
 }

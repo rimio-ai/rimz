@@ -70,7 +70,7 @@ impl EventLogErr {
     }
 }
 
-pub type Result<T> = std::result::Result<T, EventLogErr>;
+pub(crate) type Result<T> = std::result::Result<T, EventLogErr>;
 
 pub(super) fn log_len(path: &Path) -> Result<u64> {
     match std::fs::metadata(path) {
@@ -155,7 +155,7 @@ pub(super) fn read_from_offset(path: &Path, start: u64) -> Result<(Vec<EventEnve
 /// `read_from_offset`. An unterminated row ends the scan even if the append
 /// completes during the read; only terminated undecodable rows are judged by
 /// what follows them.
-pub fn visit_from_offset(
+pub(crate) fn visit_from_offset(
     path: &Path,
     start: u64,
     mut visit: impl FnMut(EventEnvelope),

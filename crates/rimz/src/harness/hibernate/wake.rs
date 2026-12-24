@@ -282,7 +282,7 @@ pub fn withdraw_pane_for_close(
         crate::store::hibernate::read_with_legacy(paths).unwrap_or_default();
     let entries: Vec<_> = entries
         .into_iter()
-        .filter(|entry| &entry.pane_id == pane && entry.stage() == Stage::Hibernating)
+        .filter(|entry| &entry.pane_id == pane && entry.stage == Stage::Hibernating)
         .collect();
     if has_legacy {
         mark_pane_closing(paths, pane);
@@ -382,10 +382,7 @@ fn wake_with(
         .into_iter()
         .filter(|entry| &entry.pane_id == pane)
         .collect();
-    if let Some(stopping) = entries
-        .iter()
-        .find(|entry| entry.stage() == Stage::Stopping)
-    {
+    if let Some(stopping) = entries.iter().find(|entry| entry.stage == Stage::Stopping) {
         return Ok(Woken::Resuming {
             kind: stopping.kind.clone(),
             agent_id: stopping.agent_id.clone(),
@@ -545,7 +542,7 @@ fn wake_workspace_unlocked(
         if &entry.pane_id != pane {
             continue;
         }
-        if entry.stage() == Stage::Stopping
+        if entry.stage == Stage::Stopping
             || mode == WakeMode::CheckLoaded
             || !wake_is_due(&entry, cause, jiff::Timestamp::now())
         {
@@ -655,7 +652,7 @@ fn reconcile_entries(
             crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
                 != crate::proc::ProcessLiveness::Dead
         });
-        let keep = match entry.stage() {
+        let keep = match entry.stage {
             Stage::Hibernating => {
                 live || keep_hibernating.contains(&(entry.kind.clone(), entry.agent_id.clone()))
             }

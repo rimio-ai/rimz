@@ -735,7 +735,7 @@ impl EventEnvelope {
     /// Constructor for the `session.death` audit marker written before a
     /// genuine mux-session birth when the previous incarnation died by reboot
     /// or mux crash.
-    pub fn session_death(
+    pub(crate) fn session_death(
         workspace_id: WorkspaceId,
         session_name: impl Into<String>,
         cause: SessionDeathCause,
@@ -783,7 +783,7 @@ impl EventEnvelope {
         )
     }
 
-    pub fn agent_launch_warnings(
+    pub(crate) fn agent_launch_warnings(
         workspace_id: WorkspaceId,
         session_name: impl Into<String>,
         kind: &AgentKind,
@@ -830,7 +830,7 @@ impl EventEnvelope {
         )
     }
 
-    pub fn agent_soft_compact_claimed(
+    pub(crate) fn agent_soft_compact_claimed(
         workspace_id: WorkspaceId,
         session_name: impl Into<String>,
         kind: &AgentKind,

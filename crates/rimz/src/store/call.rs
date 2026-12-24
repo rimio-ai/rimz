@@ -37,7 +37,7 @@ pub enum CallStoreErr {
     },
 }
 
-pub type Result<T> = std::result::Result<T, CallStoreErr>;
+type Result<T> = std::result::Result<T, CallStoreErr>;
 
 /// One seat a launch opened, by its own launch id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,12 +100,6 @@ impl CallRecord {
     }
 }
 
-/// Whether launch `launch_id` owes its answer ([`CallRecord::owes_answer`]); a launch with no
-/// record owes none.
-pub fn owes_answer(paths: &StatePaths, launch_id: &AgentSessionId) -> Result<bool> {
-    Ok(load(paths, launch_id)?.is_some_and(|record| record.owes_answer()))
-}
-
 pub(super) fn call_path(paths: &StatePaths, launch_id: &AgentSessionId) -> PathBuf {
     paths.calls_dir.join(format!("{launch_id}.json"))
 }
@@ -124,7 +118,7 @@ pub fn load(paths: &StatePaths, launch_id: &AgentSessionId) -> Result<Option<Cal
 
 /// Every call record in the room; one that cannot be read or parsed warns and is skipped, so
 /// it never holds up the passes over the rest.
-pub fn list(paths: &StatePaths) -> Result<Vec<CallRecord>> {
+pub(crate) fn list(paths: &StatePaths) -> Result<Vec<CallRecord>> {
     let dir = paths.calls_dir.clone();
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,

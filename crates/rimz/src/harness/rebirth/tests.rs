@@ -1669,9 +1669,7 @@ fn inspection_is_read_only_and_scopes_to_live_roster() {
     let dir = tempfile::tempdir().expect("worktrees");
     let live = dir.path().join("live");
     let fixture = Fixture::new(&[("live", &live, true)]);
-    let mut roster = live_roster::read(&fixture.paths.live_roster)
-        .expect("read roster")
-        .agents;
+    let mut roster = live_roster::read(&fixture.paths.live_roster).expect("read roster");
     roster.insert((
         AgentKind::new_unchecked("claude"),
         AgentSessionId::from("not-in-audit"),
@@ -1772,9 +1770,7 @@ fn rebirth_never_offers_a_replaced_session() {
             &observation,
         ))
         .unwrap();
-    let mut roster = live_roster::read(&fixture.paths.live_roster)
-        .unwrap()
-        .agents;
+    let mut roster = live_roster::read(&fixture.paths.live_roster).unwrap();
     roster.insert((AgentKind::new_unchecked("claude"), "new".into()));
     live_roster::publish(&fixture.paths.live_roster, roster).unwrap();
 

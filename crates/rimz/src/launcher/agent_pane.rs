@@ -109,7 +109,7 @@ fn evaluate_wake_readiness(
         if &entry.pane_id != pane || &entry.kind != kind {
             continue;
         }
-        match entry.stage() {
+        match entry.stage {
             Stage::Hibernating => {
                 return entry
                     .wake_error

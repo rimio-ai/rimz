@@ -2583,11 +2583,7 @@ fn roster_narrowing_needs_a_listed_session() {
         snapshot.panes_produced_at_ms = Some(1);
         frameless(snapshot.with_live_panes(panes))
     };
-    let on_disk = || {
-        crate::store::live_roster::read(&fixture.state.live_roster)
-            .unwrap()
-            .agents
-    };
+    let on_disk = || crate::store::live_roster::read(&fixture.state.live_roster).unwrap();
     let (mut sink, _rx) = single_sink(fixture.host_data.clone(), wake_channel().0);
     crate::store::live_roster::publish(&fixture.state.live_roster, roster(&["a", "b"])).unwrap();
     let before = std::fs::read(&fixture.state.live_roster).unwrap();

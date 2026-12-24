@@ -168,7 +168,8 @@ pub(super) fn read_owed_wake<T>(
         return Ok(OwedReading::Owed(OwedWake::Message));
     }
     if let Some(launch_id) = agent.launch_id.as_ref()
-        && crate::store::call::owes_answer(store.paths(), launch_id)?
+        && crate::store::call::load(store.paths(), launch_id)?
+            .is_some_and(|record| record.owes_answer())
     {
         return Ok(OwedReading::Owed(OwedWake::Answer));
     }

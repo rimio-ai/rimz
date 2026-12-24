@@ -119,9 +119,7 @@ impl Store {
         );
         // Order is load-bearing: a boundary writes pending before deleting the
         // roster, so reading roster first cannot miss an agent in transit.
-        let roster = live_roster::read(&self.inner.paths.live_roster)
-            .map(|roster| roster.agents)
-            .unwrap_or_default();
+        let roster = live_roster::read(&self.inner.paths.live_roster).unwrap_or_default();
         let pending = pending_recovery::read(&self.inner.paths.pending_recovery);
         let shielded = |agent: &AgentState| {
             pending.contains(&(agent.kind.clone(), agent.agent_id.clone()))

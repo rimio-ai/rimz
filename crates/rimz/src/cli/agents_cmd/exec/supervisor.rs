@@ -1869,7 +1869,7 @@ fn supervise_child(
                     .into_iter()
                     .find(|entry| {
                         &entry.pane_id == watch.pane_id
-                            && entry.stage() == rimz::store::hibernate::Stage::Stopping
+                            && entry.stage == rimz::store::hibernate::Stage::Stopping
                     })
         {
             let provider_tree = rimz::harness::hibernate::ProviderTree::sample(watch.provider_pid);
@@ -2177,7 +2177,7 @@ pub(super) fn hold_loop_with(
     use std::os::fd::AsFd as _;
 
     let restarts = |entry: &rimz::store::hibernate::Entry| {
-        entry.stage() == rimz::store::hibernate::Stage::Hibernating
+        entry.stage == rimz::store::hibernate::Stage::Hibernating
             && entry.restart.as_ref().is_some_and(|order| !order.tried)
     };
     let _tty_guard = tty.map(RawTtyGuard::enter).transpose()?;
@@ -2361,7 +2361,7 @@ pub(super) fn hold_loop_with(
             &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
         });
         if let Some(entry) =
-            own.filter(|entry| entry.stage() == rimz::store::hibernate::Stage::Hibernating)
+            own.filter(|entry| entry.stage == rimz::store::hibernate::Stage::Hibernating)
         {
             last_entry = Some(entry);
             *unrecorded = None;

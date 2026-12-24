@@ -38,13 +38,19 @@ pub struct ActiveTimeRecord {
 
 impl ActiveTimeRecord {
     /// Estimated active seconds at `now`, including the grace-capped open span.
-    pub fn display_secs(&self, now: Timestamp, grace_secs: u32) -> u64 {
+    pub(crate) fn display_secs(&self, now: Timestamp, grace_secs: u32) -> u64 {
         let live_ms = if self.active {
             bounded_elapsed_ms(now, self.last_progress, grace_secs)
         } else {
             0
         };
         self.credited_ms.saturating_add(live_ms) / 1_000
+    }
+
+    fn credit_open_span(&mut self, at: Timestamp, grace_secs: u32) {
+        self.credited_ms =
+            self.credited_ms
+                .saturating_add(bounded_elapsed_ms(at, self.last_progress, grace_secs));
     }
 }
 
@@ -79,11 +85,7 @@ pub fn record_progress(
             return false;
         }
         if record.active {
-            record.credited_ms = record.credited_ms.saturating_add(bounded_elapsed_ms(
-                at,
-                record.last_progress,
-                grace_secs,
-            ));
+            record.credit_open_span(at, grace_secs);
         } else {
             record.active = true;
         }
@@ -95,7 +97,7 @@ pub fn record_progress(
 
 /// Advance an already-open working span without opening a new one. Return
 /// `(changed, released_ms)`, with the same release cadence as progress.
-pub fn record_pulse(
+pub(crate) fn record_pulse(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
@@ -106,11 +108,7 @@ pub fn record_pulse(
         if !existed || !record.active || at <= record.last_progress {
             return false;
         }
-        record.credited_ms = record.credited_ms.saturating_add(bounded_elapsed_ms(
-            at,
-            record.last_progress,
-            grace_secs,
-        ));
+        record.credit_open_span(at, grace_secs);
         record.last_progress = at;
         true
     })
@@ -129,11 +127,7 @@ pub fn record_stop(
         if !existed || !record.active {
             return false;
         }
-        record.credited_ms = record.credited_ms.saturating_add(bounded_elapsed_ms(
-            at,
-            record.last_progress,
-            grace_secs,
-        ));
+        record.credit_open_span(at, grace_secs);
         record.active = false;
         record.last_progress = record.last_progress.max(at);
         true

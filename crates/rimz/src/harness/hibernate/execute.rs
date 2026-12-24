@@ -434,12 +434,12 @@ fn hibernate_stop_agent(
             .into_iter()
             .find(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id);
         match entry {
-            Some(entry) if entry.stage() == Stage::Hibernating => {
+            Some(entry) if entry.stage == Stage::Hibernating => {
                 return Ok(HibernateOutcome::Entered {
                     reclaimed_bytes: entry.reclaimed_bytes,
                 });
             }
-            Some(entry) if entry.stage() == Stage::Stopping => {
+            Some(entry) if entry.stage == Stage::Stopping => {
                 if let Some(pid) = entry.wrapper_pid
                     && crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
                         == crate::proc::ProcessLiveness::Dead
@@ -453,7 +453,7 @@ fn hibernate_stop_agent(
                         .any(|e| {
                             e.kind == fresh_agent.kind
                                 && e.agent_id == fresh_agent.agent_id
-                                && e.stage() == Stage::Stopping
+                                && e.stage == Stage::Stopping
                                 && e.wrapper_pid == Some(pid)
                         })
                     {
@@ -657,7 +657,7 @@ pub fn publish_hibernating_if_stopping(
         standing.kind == entry.kind
             && standing.agent_id == entry.agent_id
             && standing.pane_id == entry.pane_id
-            && standing.stage() == Stage::Stopping
+            && standing.stage == Stage::Stopping
     });
     let Some(stopping) = stopping else {
         return Ok(None);
