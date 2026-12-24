@@ -884,7 +884,7 @@ enum OutcomeScan {
     #[default]
     Searching,
     SeekingPlan {
-        turn_id: String,
+        turn_id: Option<String>,
         at: Option<Timestamp>,
         fallback: Option<RestingTurnOutcome>,
         recovered: bool,
@@ -930,7 +930,7 @@ pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> 
     let mut scan = TranscriptScan::default();
     if let TranscriptScanNeed::StoppedTurn(turn_id) = need {
         scan.outcome = OutcomeScan::SeekingPlan {
-            turn_id: turn_id.to_owned(),
+            turn_id: Some(turn_id.to_owned()),
             at: None,
             fallback: None,
             recovered: false,
@@ -1052,16 +1052,12 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
                 *state = OutcomeScan::Resolved(outcome);
                 return;
             }
-            let Some(turn_id) = task.turn_id.as_deref().and_then(non_empty_trimmed) else {
-                *state = OutcomeScan::Resolved(outcome);
-                return;
-            };
             let Some(at) = record.event_timestamp() else {
                 *state = OutcomeScan::Resolved(None);
                 return;
             };
             *state = OutcomeScan::SeekingPlan {
-                turn_id,
+                turn_id: task.turn_id.as_deref().and_then(non_empty_trimmed),
                 at: Some(at),
                 fallback: outcome,
                 recovered: false,
@@ -1075,7 +1071,10 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
         } => {
             let left_plan = match &record.kind {
                 RolloutKind::TaskComplete(task) => {
-                    task.error_field_present || task.turn_id.as_deref() != Some(&**turn_id)
+                    task.error_field_present
+                        || turn_id
+                            .as_deref()
+                            .is_none_or(|id| task.turn_id.as_deref() != Some(id))
                 }
                 RolloutKind::TaskStarted { .. }
                 | RolloutKind::TurnAborted
@@ -1096,7 +1095,15 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
                 *state = OutcomeScan::Resolved(Some(RestingTurnOutcome::Died(error)));
                 return;
             }
-            if let Some(plan) = plan_proposal_from_record(record, turn_id, *at) {
+            if let Some(at) = *at
+                && matches!(record.kind, RolloutKind::ReviewCompleted)
+            {
+                *state = OutcomeScan::Resolved(Some(RestingTurnOutcome::Complete(at)));
+                return;
+            }
+            if let Some(turn_id) = turn_id.as_deref()
+                && let Some(plan) = plan_proposal_from_record(record, turn_id, *at)
+            {
                 *state = OutcomeScan::Resolved(Some(RestingTurnOutcome::PlanProposed(plan)));
             }
         }

@@ -896,7 +896,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.late_tool_ignored` | [Common input](#common-input), [Events](#events) | `late_tool_after_stop` |
 | `state.editing_phase` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
 | `state.non_edit_progress` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
-| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | untested: reader gap (review turns end with null last_agent_message on task_complete, which RimZ reads as a dead turn) |
+| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | untested: not captured |
 | `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
 | `state.safety_outage_pauses` | no upstream surface (no retryable safety-classifier no-verdict outage error pauses a turn: [`protocol/src/codex_error_info.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/codex_error_info.rs)) | |
 | `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: reader gap (installed SessionStart matcher drops fork and rollout header ignores attached_thread and tui_side_chat) |
