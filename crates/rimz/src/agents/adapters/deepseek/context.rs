@@ -21,16 +21,16 @@ enum Occupancy {
     },
 }
 
-struct ContextSummary {
-    model_id: Option<String>,
-    effort: Option<String>,
+struct ContextSummary<'a> {
+    model_id: Option<&'a str>,
+    effort: Option<&'a str>,
     context_window: Option<u64>,
     occupancy: Occupancy,
 }
 
-fn summarize(log: &SessionLog) -> ContextSummary {
-    let mut model_id: Option<String> = None;
-    let mut effort: Option<String> = None;
+fn summarize(log: &SessionLog) -> ContextSummary<'_> {
+    let mut model_id: Option<&str> = None;
+    let mut effort: Option<&str> = None;
     let mut context_window: Option<u64> = None;
     let mut occupancy = Occupancy::NoneYet;
 
@@ -41,25 +41,19 @@ fn summarize(log: &SessionLog) -> ContextSummary {
                 reasoning_effort,
                 ..
             } => {
-                if let Some(model) = model {
-                    model_id = Some(model.clone());
-                }
-                effort = reasoning_effort.clone();
+                model_id = model.as_deref().or(model_id);
+                effort = reasoning_effort.as_deref();
             }
             RecordKind::RequestContext {
                 model,
                 context_window: window,
                 ..
             } => {
-                if let Some(model) = model {
-                    model_id = Some(model.clone());
-                }
+                model_id = model.as_deref().or(model_id);
                 context_window = *window;
             }
             RecordKind::AssistantMessage { model, usage, .. } => {
-                if let Some(model) = model {
-                    model_id = Some(model.clone());
-                }
+                model_id = model.as_deref().or(model_id);
                 if let Some(call) = usage.and_then(|usage| {
                     CallSplit::new(
                         Some(usage.input_tokens),
@@ -74,14 +68,9 @@ fn summarize(log: &SessionLog) -> ContextSummary {
                     };
                 }
             }
-            RecordKind::CompactionSummary { .. } => {
-                occupancy = Occupancy::PostCompactionUnknown {
-                    observed_at: record.time,
-                };
-            }
             RecordKind::UserMessage { source_kind, .. }
-                if source_kind.as_deref() == Some("compact-checkpoint") =>
-            {
+                if source_kind.as_deref() != Some("compact-checkpoint") => {}
+            RecordKind::CompactionSummary { .. } | RecordKind::UserMessage { .. } => {
                 occupancy = Occupancy::PostCompactionUnknown {
                     observed_at: record.time,
                 };
@@ -92,7 +81,6 @@ fn summarize(log: &SessionLog) -> ContextSummary {
             | RecordKind::ApprovalDecided { .. }
             | RecordKind::ToolCall { .. }
             | RecordKind::ToolResult { .. }
-            | RecordKind::UserMessage { .. }
             | RecordKind::AssistantAttempt { .. }
             | RecordKind::SubagentCatalog { .. }
             | RecordKind::SubagentDescriptor { .. }
@@ -125,14 +113,14 @@ pub(super) fn folded_usage(log: &SessionLog) -> Option<AgentUsageSummary> {
 pub(super) fn refresh_context(log: &SessionLog) -> LocalContextPatch {
     let summary = summarize(log);
     let (model_id, model_display_name) = match summary.model_id {
-        Some(id) => {
-            let display = model_display_name(&id);
-            (FieldPatch::Set(id), FieldPatch::Set(display))
-        }
+        Some(id) => (
+            FieldPatch::Set(id.to_owned()),
+            FieldPatch::Set(model_display_name(id)),
+        ),
         None => (FieldPatch::Keep, FieldPatch::Keep),
     };
     let effort = match summary.effort {
-        Some(effort) => FieldPatch::Set(effort),
+        Some(effort) => FieldPatch::Set(effort.to_owned()),
         None => FieldPatch::Clear,
     };
     let tokens = match summary.occupancy {
@@ -165,7 +153,7 @@ pub(super) fn refresh_context(log: &SessionLog) -> LocalContextPatch {
 
 /// Format a DeepSeek model id using RimZ's shared display formatter, falling back
 /// to the raw id when formatting produces an empty string.
-pub(super) fn model_display_name(model_id: &str) -> String {
+fn model_display_name(model_id: &str) -> String {
     let formatted = display_model_for_kind(model_id, Some("deepseek"));
     if formatted.is_empty() {
         model_id.to_owned()

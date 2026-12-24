@@ -7,21 +7,20 @@
 use std::io;
 use std::path::Path;
 
-use super::log::{RecordKind, SessionRecord, read_session_log, read_session_log_result};
-use crate::agents::sanitize_user_prompt;
+use super::log::{RecordKind, SessionLog, SessionRecord, read_session_log_result};
 use crate::agents::transcript::{
     TranscriptMessage, TranscriptPage, TranscriptPosition, TranscriptRole,
 };
+use crate::agents::{non_empty_trimmed, sanitize_user_prompt};
 use crate::ids::AgentSessionId;
 
 pub(super) fn read_messages(
     path: &Path,
     session_id: Option<&AgentSessionId>,
 ) -> io::Result<Vec<TranscriptMessage>> {
-    let log = read_session_log_result(path)?;
-    if session_id.is_some_and(|expected| expected.as_str() != log.header.id) {
+    let Some(log) = read_matching_log(path, session_id)? else {
         return Ok(Vec::new());
-    }
+    };
     Ok(log
         .records_from(0)
         .iter()
@@ -33,10 +32,7 @@ pub(super) fn position(
     path: &Path,
     session_id: Option<&AgentSessionId>,
 ) -> Option<TranscriptPosition> {
-    let log = read_session_log(path)?;
-    if session_id.is_some_and(|expected| expected.as_str() != log.header.id) {
-        return None;
-    }
+    let log = read_matching_log(path, session_id).ok()??;
     Some(TranscriptPosition::new(log.next_position()))
 }
 
@@ -45,19 +41,27 @@ pub(super) fn read_assistant_page(
     session_id: Option<&AgentSessionId>,
     position: TranscriptPosition,
 ) -> Option<TranscriptPage> {
-    let log = read_session_log(path)?;
-    if session_id.is_some_and(|expected| expected.as_str() != log.header.id) {
-        return None;
-    }
+    let log = read_matching_log(path, session_id).ok()??;
     let messages = log
         .records_from(position.get())
         .iter()
-        .filter_map(assistant_text)
+        .filter_map(record_to_transcript_message)
+        .filter_map(|msg| (msg.role == TranscriptRole::Assistant).then_some(msg.text))
         .collect();
     Some(TranscriptPage {
         next: TranscriptPosition::new(log.next_position().max(position.get())),
         messages,
     })
+}
+
+fn read_matching_log(
+    path: &Path,
+    session_id: Option<&AgentSessionId>,
+) -> io::Result<Option<SessionLog>> {
+    let log = read_session_log_result(path)?;
+    Ok(session_id
+        .is_none_or(|expected| expected.as_str() == log.header.id)
+        .then_some(log))
 }
 
 fn record_to_transcript_message(record: &SessionRecord) -> Option<TranscriptMessage> {
@@ -76,7 +80,7 @@ fn record_to_transcript_message(record: &SessionRecord) -> Option<TranscriptMess
             })
         }
         RecordKind::AssistantMessage { text, .. } => {
-            let reply = clean_assistant_text(text.as_deref())?;
+            let reply = text.as_deref().and_then(non_empty_trimmed)?;
             Some(TranscriptMessage {
                 role: TranscriptRole::Assistant,
                 at: Some(record.time),
@@ -85,19 +89,4 @@ fn record_to_transcript_message(record: &SessionRecord) -> Option<TranscriptMess
         }
         _ => None,
     }
-}
-
-fn assistant_text(record: &SessionRecord) -> Option<String> {
-    if !record.is_append_surface {
-        return None;
-    }
-    match &record.kind {
-        RecordKind::AssistantMessage { text, .. } => clean_assistant_text(text.as_deref()),
-        _ => None,
-    }
-}
-
-fn clean_assistant_text(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
