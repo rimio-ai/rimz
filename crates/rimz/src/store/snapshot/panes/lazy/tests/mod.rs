@@ -32,6 +32,22 @@ fn pane_cmd(raw: &str, view: &str, command: &str, view_name: Option<&str>) -> Pa
     }
 }
 
+fn compute_lazy_agent_pairings<'a>(
+    panes: &[PaneRef],
+    agents: &'a [AgentState],
+) -> LazyAgentPairingResult<'a> {
+    let index = PaneBindingIndex::new(agents);
+    let pane_refs: Vec<&PaneRef> = panes.iter().collect();
+    compute_lazy_agent_pairings_with_index(&pane_refs, &index)
+}
+
+fn lazy_agent_pairing_diagnostics(
+    panes: &[PaneRef],
+    agents: &[AgentState],
+) -> Vec<LazyAgentPairingDiagnostic> {
+    compute_lazy_agent_pairings(panes, agents).diagnostics
+}
+
 #[test]
 fn dead_stamped_agent_repairs_to_live_cwd_pane() {
     let mut agent = agent("codex", "sess", AgentStatus::Success, 2_000)
@@ -44,13 +60,14 @@ fn dead_stamped_agent_repairs_to_live_cwd_pane() {
         ..pane("%0", "codex", "/repo/main")
     };
 
-    let result = compute_lazy_agent_pairings(&[live], &[agent]);
+    let agents = [agent];
+    let result = compute_lazy_agent_pairings(&[live], &agents);
 
     assert_eq!(
         result
-            .pairings
-            .get(&PaneId::from_parts(MuxName::Tmux, "%0")),
-        Some(&0)
+            .paired_agent(&PaneId::from_parts(MuxName::Tmux, "%0"))
+            .map(|agent| agent.agent_id.as_str()),
+        Some("sess")
     );
 }
 
@@ -66,7 +83,8 @@ fn live_stamped_agent_stays_out_of_lazy_pairings() {
         ..pane("%0", "codex", "/repo/main")
     };
 
-    let result = compute_lazy_agent_pairings(&[live], &[agent]);
+    let agents = [agent];
+    let result = compute_lazy_agent_pairings(&[live], &agents);
 
     assert!(
         !result
@@ -86,37 +104,41 @@ fn wired_non_lazy_pane_synthesizes_idle_row() {
         diagnostics: Vec::new(),
     };
     let default_models = BTreeMap::new();
+    let untracked = BTreeMap::new();
+    let own_lanes = BTreeMap::new();
 
+    let mut unwired = PaneBinder::new(
+        PaneBindingIndex::new(&agents),
+        &pairings,
+        PaneWiring {
+            kinds: &[],
+            default_models: &default_models,
+            untracked: &untracked,
+            own_lanes: &own_lanes,
+        },
+        None,
+        ago(0),
+    );
     assert!(
-        agent_pane_for_pane(
-            &pane,
-            &agents,
-            &pairings,
-            &crate::store::snapshot::panes::PaneWiring {
-                kinds: &[],
-                default_models: &default_models,
-                untracked: &BTreeMap::new(),
-                own_lanes: &BTreeMap::new(),
-            },
-            ago(0),
-        )
-        .is_none(),
+        matches!(unwired.resolve(&pane), PaneBindingDisposition::Process),
         "unwired panes stay process rows",
     );
 
-    match agent_pane_for_pane(
-        &pane,
-        &agents,
+    let wired_kinds = ["claude".to_owned()];
+    let mut wired = PaneBinder::new(
+        PaneBindingIndex::new(&agents),
         &pairings,
-        &crate::store::snapshot::panes::PaneWiring {
-            kinds: &["claude".to_owned()],
+        PaneWiring {
+            kinds: &wired_kinds,
             default_models: &default_models,
-            untracked: &BTreeMap::new(),
-            own_lanes: &BTreeMap::new(),
+            untracked: &untracked,
+            own_lanes: &own_lanes,
         },
+        None,
         ago(0),
-    ) {
-        Some(AgentPaneRow::Idle(row)) => {
+    );
+    match wired.resolve(&pane) {
+        PaneBindingDisposition::Idle(row) => {
             assert_eq!(row.name, "claude");
             assert_eq!(row.status(), Some(AgentStatus::Idle));
             assert!(row.as_agent().is_some());
@@ -161,20 +183,20 @@ fn untracked_mini_panes_only_have_process_rows() {
                     MuxName::Zellij => pane_cmd("terminal_1", "tab_0", command, None),
                 }
             };
+            let untracked = BTreeMap::new();
+            let own_lanes = BTreeMap::new();
             let wiring = PaneWiring {
                 kinds: &wired,
                 default_models: &models,
-                untracked: &BTreeMap::new(),
-                own_lanes: &BTreeMap::new(),
+                untracked: &untracked,
+                own_lanes: &own_lanes,
             };
-            let idle = matches!(
-                agent_pane_for_pane(&pane, &[], &pairings, &wiring, ago(0)),
-                Some(AgentPaneRow::Idle(_))
-            );
             let frame = row_from_frame_pane(&pane, &wiring, ago(0)).unwrap();
             let mut binder =
                 PaneBinder::new(PaneBindingIndex::new(&[]), &pairings, wiring, None, ago(0));
-            let process = matches!(binder.resolve(&pane), PaneBindingDisposition::Process);
+            let disposition = binder.resolve(&pane);
+            let idle = matches!(disposition, PaneBindingDisposition::Idle(_));
+            let process = matches!(disposition, PaneBindingDisposition::Process);
             (idle, process, frame.as_agent().is_some())
         })
         .collect();
@@ -194,20 +216,25 @@ fn a_real_mini_session_wins_over_the_process_fallback() {
     let agents =
         vec![agent("opencode", "ses_live", AgentStatus::Running, 2_000).worktree("/repo/main")];
     let pairings = compute_lazy_agent_pairings(std::slice::from_ref(&pane), &agents);
-    let row = agent_pane_for_pane(
-        &pane,
-        &agents,
+    let kinds = ["opencode".to_owned()];
+    let default_models = BTreeMap::new();
+    let untracked = BTreeMap::new();
+    let own_lanes = BTreeMap::new();
+    let mut binder = PaneBinder::new(
+        PaneBindingIndex::new(&agents),
         &pairings,
-        &PaneWiring {
-            kinds: &["opencode".to_owned()],
-            default_models: &BTreeMap::new(),
-            untracked: &BTreeMap::new(),
-            own_lanes: &BTreeMap::new(),
+        PaneWiring {
+            kinds: &kinds,
+            default_models: &default_models,
+            untracked: &untracked,
+            own_lanes: &own_lanes,
         },
+        None,
         ago(0),
     );
+    let row = binder.resolve(&pane);
     assert!(
-        matches!(row, Some(AgentPaneRow::Agent(agent)) if agent.agent_id == agents[0].agent_id),
+        matches!(row, PaneBindingDisposition::Agent(agent) if agent.agent_id == agents[0].agent_id),
         "{:?}",
         pairings.pairings
     );
@@ -249,12 +276,13 @@ fn lazy_agent_pairing_uses_wrapper_manifest_worktree_fallback() {
         ..pane("%0", "codex", "/ignored")
     };
 
-    let result = compute_lazy_agent_pairings(&[wrapped], &[session]);
+    let agents = [session];
+    let result = compute_lazy_agent_pairings(&[wrapped], &agents);
 
     assert_eq!(
         result
-            .pairings
-            .get(&PaneId::from_parts(MuxName::Tmux, "%0")),
-        Some(&0)
+            .paired_agent(&PaneId::from_parts(MuxName::Tmux, "%0"))
+            .map(|agent| agent.agent_id.as_str()),
+        Some("sess")
     );
 }

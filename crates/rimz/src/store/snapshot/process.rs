@@ -100,6 +100,32 @@ pub(super) fn row_from_process(pane: &PaneRef, now: Timestamp) -> SidebarRow {
         .filter(|full| *full != name);
     let worktree_path = pane_worktree_path(pane).map(ToOwned::to_owned);
     let foreign_user = elevated.map(|agent| uid_marker(agent.uid));
+    pane_row(
+        pane,
+        name,
+        worktree_path,
+        None,
+        now,
+        RowCard::Process(ProcessCard {
+            not_tracked: None,
+            state,
+            command_detail,
+            foreign_user,
+            rss_kb: None,
+            cpu_pct: None,
+            io_bps: None,
+        }),
+    )
+}
+
+pub(super) fn pane_row(
+    pane: &PaneRef,
+    name: String,
+    worktree_path: Option<String>,
+    lane: Option<crate::ids::Lane>,
+    now: Timestamp,
+    card: RowCard,
+) -> SidebarRow {
     SidebarRow {
         id: pane.pane_id.to_string(),
         name,
@@ -107,8 +133,11 @@ pub(super) fn row_from_process(pane: &PaneRef, now: Timestamp) -> SidebarRow {
         worktree_path,
         checkout: None,
         worktree_branch: None,
-        channel: None,
-        lane: None,
+        channel: lane
+            .as_ref()
+            .and_then(crate::ids::Lane::pin_name)
+            .map(Into::into),
+        lane,
         unread: false,
         inactive: false,
         archived: false,
@@ -123,15 +152,7 @@ pub(super) fn row_from_process(pane: &PaneRef, now: Timestamp) -> SidebarRow {
                 Timestamp::from_millisecond(ms).ok()
             })
             .unwrap_or(now),
-        card: RowCard::Process(ProcessCard {
-            not_tracked: None,
-            state,
-            command_detail,
-            foreign_user,
-            rss_kb: None,
-            cpu_pct: None,
-            io_bps: None,
-        }),
+        card,
     }
 }
 
