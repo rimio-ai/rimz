@@ -3,15 +3,14 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::account::file_mtime_ms;
+use crate::agents::account::{WindowSpan, file_mtime_ms};
 use crate::agents::context::{
     AgentRateLimits, RateLimitWindow, RateLimitWindowScope, WindowSource,
 };
 use crate::agents::credits::{AccountUsageFault, OAuthHttpErr, oauth_http_get};
-use crate::agents::{AccountUsageSnapshot, ExtraCredits, HttpErrKind};
+use crate::agents::{AccountUsageSnapshot, ExtraCredits, HttpErrKind, non_empty_trimmed};
 
 const MAINLAND_USAGE_URL: &str = "https://api.kimi.com/coding/v1/usages";
 const GLOBAL_USAGE_URL: &str = "https://api.kimi.ai/coding/v1/usages";
@@ -44,22 +43,15 @@ impl crate::agents::credits::AccountUsageReportable for Error {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct Credentials {
-    access_token: Option<String>,
-    #[serde(rename = "refresh_token")]
-    _refresh_token: Option<String>,
-    expires_at: Option<f64>,
-}
-
 pub(super) fn probe() -> crate::agents::AccountUsageProbe {
+    let provider = super::account::managed_provider();
+    let path = super::account::credentials_path_for(provider.as_ref());
     let identity = crate::agents::AccountUsageIdentity {
-        credentials_stamp: credentials_stamp(),
+        credentials_stamp: file_mtime_ms(&path),
         ..Default::default()
     };
-    let result = official_usage_url().and_then(|url| {
-        let token = load_token(&super::account::credentials_path())?;
+    let result = official_usage_url(provider.as_ref()).and_then(|url| {
+        let token = load_token(&path)?;
         fetch_with(url, &token, oauth_http_get)
     });
     crate::agents::credits::map_account_usage_probe(result, identity, "kimi")
@@ -68,18 +60,21 @@ pub(super) fn probe() -> crate::agents::AccountUsageProbe {
 /// The managed base resolves like Kimi Code's own: `$KIMI_CODE_BASE_URL`, then the
 /// provider's configured base, then the mainland default. Only an official region
 /// base receives the managed bearer, so a custom endpoint never sees the token.
-fn official_usage_url() -> Result<&'static str, Error> {
-    let configured = crate::utils::env::var("KIMI_CODE_BASE_URL")
+fn official_usage_url(
+    provider: Option<&super::account::ManagedProvider>,
+) -> Result<&'static str, Error> {
+    let env_base = crate::utils::env::var("KIMI_CODE_BASE_URL")
         .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            super::account::managed_provider()?
-                .base_url
-                .filter(|value| !value.trim().is_empty())
-        });
+        .filter(|value| !value.trim().is_empty());
+    let configured = env_base.as_deref().or_else(|| {
+        provider?
+            .base_url
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+    });
     match configured {
         None => Ok(MAINLAND_USAGE_URL),
-        Some(base) => official_usage_url_for(&base).ok_or(Error::Unavailable),
+        Some(base) => official_usage_url_for(base).ok_or(Error::Unavailable),
     }
 }
 
@@ -91,10 +86,6 @@ fn official_usage_url_for(base: &str) -> Option<&'static str> {
     }
 }
 
-fn credentials_stamp() -> Option<u64> {
-    file_mtime_ms(&super::account::credentials_path())
-}
-
 fn load_token(path: &Path) -> Result<String, Error> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -103,7 +94,7 @@ fn load_token(path: &Path) -> Result<String, Error> {
         }
         Err(error) => return Err(Error::Io(error)),
     };
-    let credentials = serde_json::from_slice::<Credentials>(&bytes)?;
+    let credentials = serde_json::from_slice::<super::account::Credentials>(&bytes)?;
     let expires_at = credentials.expires_at.ok_or(Error::NoCredentials)?;
     if !expires_at.is_finite()
         || expires_at <= (Timestamp::now().as_second().saturating_add(60)) as f64
@@ -150,8 +141,8 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
         tracing::debug!("Kimi quota response has no usages block");
     }
     let windows = [
-        ("limit_5h", Some(300), None),
-        ("limit_7d", Some(10_080), None),
+        ("limit_5h", Some(WindowSpan::FiveHour.minutes()), None),
+        ("limit_7d", Some(WindowSpan::SevenDay.minutes()), None),
         ("limit_month_total", None, Some(("month_total", "mo"))),
         ("limit_month_code", None, Some(("month_code", "mcd"))),
     ]
@@ -164,9 +155,7 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
     let reported_plan = ["plan", "planName"]
         .into_iter()
         .find_map(|key| root.get(key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|plan| !plan.is_empty())
-        .map(ToOwned::to_owned);
+        .and_then(non_empty_trimmed);
     if usages.is_none() && extra_credits.is_none() {
         return Err(Error::Schema {
             shape: "no-known-usage-fields",
@@ -217,12 +206,10 @@ fn parse_booster_wallet(wallet: &Value) -> Option<ExtraCredits> {
         .map(|cents| cents as f64 / 100.0);
     let monthly_limit = parse_money(wallet.get("monthlyChargeLimit"));
     let monthly_used = parse_money(wallet.get("monthlyUsed"));
-    let currencies = [monthly_limit.as_ref(), monthly_used.as_ref()]
+    if [monthly_limit.as_ref(), monthly_used.as_ref()]
         .into_iter()
         .flatten()
-        .filter_map(|(_, currency)| currency.as_deref());
-    if currencies
-        .into_iter()
+        .filter_map(|(_, currency)| currency.as_deref())
         .any(|currency| !currency.eq_ignore_ascii_case("USD"))
     {
         return None;
@@ -231,21 +218,16 @@ fn parse_booster_wallet(wallet: &Value) -> Option<ExtraCredits> {
         .get("monthlyChargeLimitEnabled")
         .and_then(Value::as_bool)
         == Some(true);
-    let limit_usd = enabled
-        .then(|| {
+    let (limit_usd, used_usd) = if enabled {
+        (
             monthly_limit
-                .as_ref()
-                .map(|(cents, _)| *cents as f64 / 100.0)
-        })
-        .flatten()
-        .filter(|limit| *limit > 0.0);
-    let used_usd = enabled
-        .then(|| {
-            monthly_used
-                .as_ref()
-                .map(|(cents, _)| *cents as f64 / 100.0)
-        })
-        .flatten();
+                .map(|(cents, _)| cents as f64 / 100.0)
+                .filter(|limit| *limit > 0.0),
+            monthly_used.map(|(cents, _)| cents as f64 / 100.0),
+        )
+    } else {
+        (None, None)
+    };
     Some(ExtraCredits::known(used_usd, remaining_usd, limit_usd))
 }
 
@@ -255,9 +237,7 @@ fn parse_money(value: Option<&Value>) -> Option<(i64, Option<String>)> {
     let currency = value
         .get("currency")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|currency| !currency.is_empty())
-        .map(ToOwned::to_owned);
+        .and_then(non_empty_trimmed);
     Some((cents, currency))
 }
 
