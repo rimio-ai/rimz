@@ -48,21 +48,21 @@ fn side_registration_emits_no_lifecycle_or_follow_state() {
         "SessionStart",
         &observation,
     );
-    assert!(follower.fold(vec![event]).is_empty());
-    assert!(follower.states.is_empty());
+    assert!(follower.agents.fold(&event).is_none());
+    assert!(follower.agents.states.is_empty());
 }
 
 fn observe(follower: &mut EventFollower, id: &str, signal: LifecycleSignal) -> LifecycleEvent {
     let observation =
         crate::agents::AgentLifecycleObservation::new(Some(AgentSessionId::from(id)), signal);
     let envelope = crate::store::event::EventEnvelope::agent_lifecycle(
-        follower.paths.workspace_id.clone(),
+        follower.tail.paths.workspace_id.clone(),
         "room",
         "claude",
         "test",
         &observation,
     );
-    let FollowEvent::Lifecycle(event) = follower.fold(vec![envelope]).remove(0) else {
+    let Some(FollowEvent::Lifecycle(event)) = follower.agents.fold(&envelope) else {
         panic!("lifecycle")
     };
     *event
@@ -77,14 +77,14 @@ fn replay_retains_only_the_latest_256_ended_states_and_all_live_states() {
         observe(&mut follower, &id, LifecycleSignal::Registered);
         observe(&mut follower, &id, LifecycleSignal::Ended);
     }
-    assert_eq!(follower.states.len(), 256);
+    assert_eq!(follower.agents.states.len(), 256);
     observe(&mut follower, "live", LifecycleSignal::Registered);
     for index in 300..600 {
         let id = format!("ended-{index}");
         observe(&mut follower, &id, LifecycleSignal::Registered);
         observe(&mut follower, &id, LifecycleSignal::Ended);
     }
-    assert_eq!(follower.states.len(), 257);
+    assert_eq!(follower.agents.states.len(), 257);
     assert!(
         observe(&mut follower, "live", LifecycleSignal::Registered)
             .prior_status
@@ -152,7 +152,7 @@ fn a_recently_ended_agent_keeps_its_prior_status_on_return() {
                 else {
                     panic!("lifecycle")
                 };
-                let retained = follower.ended.len();
+                let retained = follower.agents.ended.len();
                 let resumed = observe(&mut follower, "session-1", LifecycleSignal::Registered);
                 actual.push((
                     event_name,
@@ -207,14 +207,16 @@ fn live_seed_evicts_the_earliest_endings_not_the_lowest_keys() {
     append_for(&store, "a-latest", LifecycleSignal::Ended);
     let follower = EventFollower::open(paths, false).unwrap();
     let claude = AgentKind::new_unchecked("claude");
-    assert_eq!(follower.states.len(), ENDED_STATES_RETAINED);
+    assert_eq!(follower.agents.states.len(), ENDED_STATES_RETAINED);
     assert!(
         follower
+            .agents
             .states
             .contains_key(&(claude.clone(), AgentSessionId::from("a-latest")))
     );
     assert!(
         !follower
+            .agents
             .states
             .contains_key(&(claude, AgentSessionId::from("b-000")))
     );
@@ -289,7 +291,7 @@ fn snapshots_update_live_and_replayed_state_without_emitting_edges_or_changing_t
                 let mut follower = EventFollower::open(paths, replay).unwrap();
                 follower.poll().unwrap();
                 let key = (AgentKind::new_unchecked("claude"), "session-1".into());
-                let prior = follower.states.get(&key).cloned();
+                let prior = follower.agents.states.get(&key).cloned();
                 let ids = prior
                     .as_ref()
                     .map(|state| {
@@ -319,7 +321,7 @@ fn snapshots_update_live_and_replayed_state_without_emitting_edges_or_changing_t
                     })
                     .unwrap();
                 let batch = follower.poll().unwrap();
-                let state = follower.states[&key].clone();
+                let state = follower.agents.states[&key].clone();
                 append(
                     &store,
                     LifecycleSignal::ToolUsed {
@@ -433,7 +435,7 @@ fn removing_the_checkpoint_does_not_move_followers_backward() {
     store.rotate_event_log(1, None).unwrap();
     append(&store, LifecycleSignal::TurnStarted { turn_id: None });
     let mut follower = EventFollower::open(paths.clone(), false).unwrap();
-    let mut tail = LaunchTail::from_cursor(paths.clone(), follower.cursor);
+    let mut tail = LaunchTail::from_cursor(paths.clone(), follower.tail.cursor);
     fs::remove_dir_all(paths.snapshots_dir().unwrap()).unwrap();
     let batch = follower.poll().unwrap();
     assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
@@ -442,7 +444,10 @@ fn removing_the_checkpoint_does_not_move_followers_backward() {
     let warnings = tail.poll(|event| events.push(event)).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(events.is_empty());
-    assert_eq!([follower.cursor.generation, tail.cursor.generation], [1, 1]);
+    assert_eq!(
+        [follower.tail.cursor.generation, tail.cursor.generation],
+        [1, 1]
+    );
 }
 
 #[test]
@@ -451,7 +456,7 @@ fn poll_before_the_generation_bump_waits_then_drains_the_tail_once() {
     append(&store, LifecycleSignal::Registered);
     let mut follower = EventFollower::open(paths.clone(), false).unwrap();
     append(&store, LifecycleSignal::TurnStarted { turn_id: None });
-    let cursor = follower.cursor.offset;
+    let cursor = follower.tail.cursor.offset;
 
     // Rotation renames the active log before the commit boundary bumps
     // the generation: replay that window by restoring the old marker. The
@@ -464,7 +469,7 @@ fn poll_before_the_generation_bump_waits_then_drains_the_tail_once() {
     fs::write(&paths.log_generation, &old_generation).unwrap();
     assert!(!paths.events_log.exists());
     assert!(follower.poll().unwrap().events.is_empty());
-    assert_eq!(follower.cursor.offset, cursor);
+    assert_eq!(follower.tail.cursor.offset, cursor);
 
     fs::write(&paths.log_generation, &new_generation).unwrap();
     let batch = follower.poll().unwrap();
@@ -603,7 +608,7 @@ fn stamped(
     observation.launch_id = Some(AgentSessionId::from("launch_a"));
     observation.launch.epoch = (epoch > 0).then_some(epoch);
     crate::store::event::EventEnvelope::agent_lifecycle(
-        follower.paths.workspace_id.clone(),
+        follower.tail.paths.workspace_id.clone(),
         "room",
         "claude",
         "test",
@@ -613,7 +618,7 @@ fn stamped(
 
 fn resume_attach(follower: &EventFollower, epoch: u32) -> crate::store::event::EventEnvelope {
     crate::store::event::EventEnvelope::agent_attached(
-        follower.paths.workspace_id.clone(),
+        follower.tail.paths.workspace_id.clone(),
         "room",
         &AgentKind::new_unchecked("claude"),
         crate::store::event::AgentAttachPayload {
@@ -650,17 +655,20 @@ fn a_replaced_process_late_interrupt_is_not_followed_from_the_log_or_the_seed() 
         stamped(&follower, 0, LifecycleSignal::TurnStarted { turn_id: None }),
         resume_attach(&follower, 1),
     ];
-    assert_eq!(follower.fold(opening.clone()).len(), 2);
+    let followed = opening
+        .iter()
+        .filter_map(|event| follower.agents.fold(event));
+    assert_eq!(followed.count(), 2);
     assert!(
         follower
-            .fold(vec![stamped(&follower, 0, interrupt())])
-            .is_empty(),
+            .agents
+            .fold(&stamped(&follower, 0, interrupt()))
+            .is_none(),
         "an interrupt of the process the resume replaced is stale"
     );
-    let current = follower.fold(vec![stamped(&follower, 1, interrupt())]);
-    assert_eq!(
-        current.len(),
-        1,
+    let current = follower.agents.fold(&stamped(&follower, 1, interrupt()));
+    assert!(
+        current.is_some(),
         "the resumed process's own interrupt is followed"
     );
 
@@ -670,8 +678,9 @@ fn a_replaced_process_late_interrupt_is_not_followed_from_the_log_or_the_seed() 
     let mut seeded = EventFollower::open(paths, false).unwrap();
     assert!(
         seeded
-            .fold(vec![stamped(&seeded, 0, interrupt())])
-            .is_empty(),
+            .agents
+            .fold(&stamped(&seeded, 0, interrupt()))
+            .is_none(),
         "the live seed carries the row's epoch"
     );
 }
@@ -711,7 +720,7 @@ fn subagent_adoption_clears_launch_and_epoch_so_old_launch_events_are_folded() {
         AgentKind::new_unchecked("claude"),
         AgentSessionId::from("s1"),
     );
-    let state = &follower.states[&key];
+    let state = &follower.agents.states[&key];
     assert_eq!(state.launch, None);
     assert_eq!(state.epoch, 0);
     assert_eq!(
@@ -727,7 +736,7 @@ fn unterminated_rotated_archive_warns_launch_tail_only_and_delivers_prior_frames
     let (_dir, store, paths) = fixture();
     append(&store, LifecycleSignal::Registered);
     let mut follower = EventFollower::open(paths.clone(), false).unwrap();
-    let mut tail = LaunchTail::from_cursor(paths.clone(), follower.cursor);
+    let mut tail = LaunchTail::from_cursor(paths.clone(), follower.tail.cursor);
 
     append(&store, LifecycleSignal::TurnStarted { turn_id: None });
     let rotated = store.rotate_event_log(1, None).unwrap();
