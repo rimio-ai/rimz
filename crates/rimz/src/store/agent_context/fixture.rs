@@ -10,7 +10,6 @@ use crate::store::sidecar;
 
 use super::{update_record, write_observation};
 
-/// Sidecar file for one session's record; test fixture access only.
 pub fn path_for(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> PathBuf {
     sidecar::path(
         &runtime.agent_context_dir,
@@ -20,8 +19,6 @@ pub fn path_for(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> PathBuf {
     )
 }
 
-/// Persist a fully-shaped sidecar fixture while preserving concurrently owned
-/// cost and spend state. Production mutations use [`update_record`].
 #[doc(hidden)]
 pub fn write_record(
     runtime: &RuntimePaths,

@@ -1,5 +1,3 @@
-//! Event envelope appended to `events.log.jsonl`.
-
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
@@ -18,9 +16,6 @@ use crate::store::message::{
     DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus, SoftCompactStep,
 };
 
-// v2: `agent.lifecycle` params carry a `signal` (the agent-agnostic lifecycle
-// intent folded through `agents::lifecycle::step`) in place of the legacy bare
-// `status` + `compacting`; signal-less lifecycle frames fold to nothing.
 pub const EVENT_SCHEMA_VERSION: &str = "rimz.event.v2";
 pub(crate) const AGENT_LIFECYCLE_METHOD: &str = "agent.lifecycle";
 pub const SIGNAL_METHOD: &str = "signal.emit";
@@ -222,11 +217,8 @@ pub enum AgentLaunchState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentLaunchPayload {
     pub agent_id: AgentSessionId,
-    /// Stable RimZ identity exported to the launched process. The rollup keeps
-    /// it when the provisional `agent_id` is replaced by a provider session id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
-    /// Lowercase SHA-256 of configured system-prompt inputs at fresh launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt_digest: Option<String>,
     pub agent_name: String,
@@ -262,26 +254,17 @@ pub struct AgentAttachPayload {
     pub middleware: Option<crate::agents::MiddlewareStamp>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub labels: BTreeSet<String>,
-    /// The requested permission mode after the kind's mapping, not the provider's granted mode.
-    /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
     #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]
     pub mode: Option<crate::agents::PermissionMode>,
     pub agent_id: AgentSessionId,
-    /// The recorded launch override, not the profile default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<crate::config::Isolation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_isolation: Option<crate::config::Isolation>,
-    /// Stable identity exported by the resume wrapper. Older attach events and
-    /// wrappers that predate launch identity leave this unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
-    /// The swap epoch the attaching wrapper runs under, unset at 0. An attach
-    /// below the row's epoch is stale and folds to nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u32>,
-    /// The account this launch runs under, `default` spelled out. Events
-    /// written before the field leave it unset, and the stamp stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<crate::ids::LoginName>,
     pub pane_id: PaneId,
@@ -308,16 +291,10 @@ pub struct AgentTunePayload {
     pub by: Option<String>,
 }
 
-/// A smart-compaction reminder rung for one row: what the host pass arms in the pending file,
-/// what the root hook-context hook that claims it carries on its ingress frame, and the params of
-/// the `agent.soft_compact_claimed` event the apply side appends. The fold reads `agent_id`,
-/// `compactions`, and `rung`; the rest feeds the assist record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoftCompactClaim {
     pub agent_id: AgentSessionId,
-    /// The row's compaction epoch (`AgentState::compaction_count`) the rung was due in.
     pub compactions: u32,
-    /// 1 at the smart-compact line, 2 at the second line 10% past it.
     pub rung: u8,
     pub threshold: crate::store::message::AutoCompact,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,8 +419,6 @@ impl MessageEventMethod {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageEventPayload {
     pub message_id: MessageId,
-    /// Receiver handle as resolved at enqueue for terminal rows. Terminal
-    /// bounces carry the raw unresolved target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     pub kind: AgentKind,
@@ -582,9 +557,6 @@ pub enum EventKind<'a> {
     },
     SessionRebirth,
     SessionDeath(SessionDeathPayload),
-    /// Deliberate carrier for audit/user events that have not graduated to a
-    /// folded typed variant yet, including old `feed.*`/`event.emit` frames and
-    /// unknown methods from older or newer binaries.
     Other {
         method: &'a str,
         params: &'a RawValue,
@@ -687,8 +659,6 @@ impl EventEnvelope {
         }
     }
 
-    /// Decode raw params into an untyped value for test assertions.
-    /// Production readers use [`kind`](Self::kind) to parse the typed event they need.
     #[cfg(any(test, feature = "testkit"))]
     pub fn params_value(&self) -> Value {
         serde_json::from_str(self.params.get()).expect("RawValue guarantees params JSON is valid")
@@ -714,13 +684,6 @@ impl EventEnvelope {
         )
     }
 
-    /// Constructor for the `session.rebirth` boundary a genuine mux-session
-    /// birth appends. A reborn session renumbers panes from zero, so every
-    /// pane stamp recorded before this instant names a pane that no longer
-    /// exists — the agent rollup fold clears them all at this point in the
-    /// log ([`crate::store::snapshot`]'s reducer), keeping a prior
-    /// incarnation's session off a reused pane id. The sessions themselves
-    /// stay: the boundary unstamps, it never ends a session.
     pub fn session_rebirth(workspace_id: WorkspaceId, session_name: impl Into<String>) -> Self {
         Self::new(
             workspace_id,
@@ -732,9 +695,6 @@ impl EventEnvelope {
         )
     }
 
-    /// Constructor for the `session.death` audit marker written before a
-    /// genuine mux-session birth when the previous incarnation died by reboot
-    /// or mux crash.
     pub(crate) fn session_death(
         workspace_id: WorkspaceId,
         session_name: impl Into<String>,
@@ -878,10 +838,6 @@ impl EventEnvelope {
         }
     }
 
-    /// Convenience constructor for an `agent.lifecycle` event. Store lifecycle
-    /// intent handling calls this after a hook observation, so the sidebar's
-    /// agent rollup sees the status and enrichment update without each adapter
-    /// touching the store.
     pub fn agent_lifecycle(
         workspace_id: WorkspaceId,
         session_name: impl Into<String>,

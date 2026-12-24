@@ -43,10 +43,6 @@ pub struct AutoApproveClaim {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub claimed_at: Timestamp,
-    /// Set under the pane write lock immediately before the first keystroke
-    /// (and cleared if a post-`mark_sent` check aborts or the first keystroke
-    /// fails with nothing typed). Hook transcript writers attribute RimZ origin
-    /// only when this marker is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys_sent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -99,9 +95,6 @@ fn prune_restarts(
     restart_viewers.retain(|ask_id, _| restarts.contains_key(ask_id));
 }
 
-/// Strict lock-free read of durable auto-approve claims and restart floors.
-/// Absent file reads as empty; unreadable, corrupt, or unknown-version files
-/// fail closed.
 pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveStoreErr> {
     let path = &paths.auto_approve_claims;
     let bytes = match fs::read(path) {
@@ -132,11 +125,6 @@ pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveSt
     })
 }
 
-/// Whether `ask_id` carries a durable auto-approve claim whose keys were sent.
-/// Hook transcript writers call this best-effort so a claim whose press sent
-/// nothing leaves the user's later answer attributed to the user; callers
-/// guarding pane sends must use [`read_strict`] or [`claim`] so unreadable
-/// records fail closed.
 pub fn is_sent(paths: &StatePaths, ask_id: &AskId) -> bool {
     match read_strict(paths) {
         Ok(state) => state
@@ -154,11 +142,6 @@ pub fn is_sent(paths: &StatePaths, ask_id: &AskId) -> bool {
     }
 }
 
-/// Drop a provisional (unsettled) reservation for `ask_id` before any keystroke
-/// is sent, optionally recording `restart` (a monotonic restart floor and, on a
-/// viewer-change hold, the live viewer set) in the same atomic write. Refuses
-/// to drop or restart an already-settled (`!provisional`) claim. Callers must
-/// never invoke this once a keystroke may have reached the pane.
 pub fn release(
     paths: &StatePaths,
     ask_id: &AskId,
@@ -197,10 +180,6 @@ pub fn release(
     Ok(true)
 }
 
-/// Mark an existing claim for `ask_id` as sending keys, persisted immediately
-/// before the post-lock hold re-sample and first keystroke so racing hook
-/// transcript writers attribute RimZ origin. Preserves `provisional` so a
-/// racing host fold cannot cache the reservation before the re-sample commits.
 pub fn mark_sent(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
     let mut state = read_strict(paths)?;
@@ -244,9 +223,6 @@ pub fn settle(
     Ok(true)
 }
 
-/// Record a durable once mark for `claim.ask_id` under the workspace lock.
-/// Returns `Ok(true)` when this caller won the claim, `Ok(false)` when already
-/// claimed, and `Err` when the lock or claim record cannot be read or written.
 pub fn claim(paths: &StatePaths, claim: AutoApproveClaim) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
     let mut state = read_strict(paths)?;
@@ -376,8 +352,6 @@ mod tests {
                 .is_empty()
         );
 
-        // Re-claiming provisionally: `mark_sent` sets `keys_sent` while keeping `provisional: true`
-        // until `settle` commits.
         assert!(claim(&paths, prov).expect("provisional claim"));
         assert!(mark_sent(&paths, &ask).expect("mark sent"));
         assert!(is_sent(&paths, &ask));
@@ -385,8 +359,6 @@ mod tests {
         assert_eq!(state.claims.len(), 1);
         assert!(state.claims[0].keys_sent && state.claims[0].provisional);
 
-        // `settle(..., true)` clears `provisional` while keeping `keys_sent: true`, and `release`
-        // refuses once settled.
         assert!(settle(&paths, &ask, true).expect("settle sent"));
         let state = read_strict(&paths).expect("read after settle(true)");
         assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
@@ -404,7 +376,6 @@ mod tests {
             "release must refuse a settled sent claim"
         );
 
-        // `settle(..., false)` clears `keys_sent` without dropping the durable settled claim.
         assert!(settle(&paths, &ask, false).expect("settle unsent"));
         assert!(!is_sent(&paths, &ask));
         let state = read_strict(&paths).expect("read after settle(false)");
@@ -420,8 +391,6 @@ mod tests {
             "release must refuse an already-settled unsent claim"
         );
 
-        // `release(..., Some(at))` drops a provisional claim (before or after `mark_sent`) and
-        // records a monotonic restart floor; `settle` removes the floor on settlement.
         let ask2 = ask_id("000000000000000a");
         let mut prov2 = make_claim("000000000000000a", now);
         prov2.provisional = true;
@@ -432,14 +401,12 @@ mod tests {
         assert!(state.claims.iter().all(|c| c.ask_id != ask2));
         assert_eq!(state.restarts.get(&ask2), Some(&t1));
 
-        // Older timestamp does not regress the restart floor.
         assert!(release(&paths, &ask2, Some(restart_at(now))).expect("older restart"));
         assert_eq!(
             read_strict(&paths).expect("read").restarts.get(&ask2),
             Some(&t1)
         );
 
-        // Post-`mark_sent` focus hold drops the claim and advances the floor atomically.
         let t2 = now + Duration::from_secs(400);
         assert!(claim(&paths, prov2.clone()).expect("reclaim prov2"));
         assert!(mark_sent(&paths, &ask2).expect("mark sent ask2"));
@@ -450,7 +417,6 @@ mod tests {
         assert!(state.claims.iter().all(|c| c.ask_id != ask2));
         assert_eq!(state.restarts.get(&ask2), Some(&t2));
 
-        // Transient post-`mark_sent` hold (`release(..., None)`) keeps the prior restart floor.
         assert!(claim(&paths, prov2.clone()).expect("reclaim prov2 again"));
         assert!(mark_sent(&paths, &ask2).expect("mark sent ask2 again"));
         assert!(release(&paths, &ask2, None).expect("release before send"));
@@ -459,7 +425,6 @@ mod tests {
         assert!(state.claims.iter().all(|c| c.ask_id != ask2));
         assert_eq!(state.restarts.get(&ask2), Some(&t2));
 
-        // Settling via `settle(..., true)` removes the restart floor.
         assert!(claim(&paths, prov2).expect("reclaim prov2 final"));
         assert!(mark_sent(&paths, &ask2).expect("mark sent final"));
         assert!(settle(&paths, &ask2, true).expect("settle sent final"));
@@ -498,7 +463,6 @@ mod tests {
             Err(AutoApproveStoreErr::UnsupportedVersion { version: 99, .. })
         ));
 
-        // Legacy version-1 files without a `restarts` key decode with empty restarts.
         std::fs::write(
             &paths.auto_approve_claims,
             br#"{"version": 1, "claims": []}"#,

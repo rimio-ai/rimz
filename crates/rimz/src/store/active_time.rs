@@ -1,11 +1,3 @@
-//! Per-root-session estimated active-time accumulator.
-//!
-//! Hook producers bracket observable work with progress and stop signals. Each
-//! `(kind, agent_id)` record keeps frozen credit plus the latest open span under
-//! `active-time/`; a configurable grace caps silence so a dead or blocked turn
-//! cannot accrue forever. The files are runtime-sidecar projection inputs, not
-//! durable event-log truth.
-
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +14,6 @@ struct ReleaseWatermark {
     at: Timestamp,
 }
 
-/// One session's frozen credit and optional live working span.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTimeRecord {
     pub kind: AgentKind,
@@ -37,7 +28,6 @@ pub struct ActiveTimeRecord {
 }
 
 impl ActiveTimeRecord {
-    /// Estimated active seconds at `now`, including the grace-capped open span.
     pub(crate) fn display_secs(&self, now: Timestamp, grace_secs: u32) -> u64 {
         let live_ms = if self.active {
             bounded_elapsed_ms(now, self.last_progress, grace_secs)
@@ -66,9 +56,6 @@ impl sidecar::SidecarRecord for ActiveTimeRecord {
     }
 }
 
-/// Open or advance a working span. A resumed inactive record starts at `at`
-/// without crediting the idle gap. Return newly released milliseconds, at most
-/// once per ten minutes of progress.
 pub fn record_progress(
     runtime: &RuntimePaths,
     kind: &str,
@@ -95,8 +82,6 @@ pub fn record_progress(
     .map(|(_, released)| released)
 }
 
-/// Advance an already-open working span without opening a new one. Return
-/// `(changed, released_ms)`, with the same release cadence as progress.
 pub(crate) fn record_pulse(
     runtime: &RuntimePaths,
     kind: &str,
@@ -114,8 +99,6 @@ pub(crate) fn record_pulse(
     })
 }
 
-/// Close a working span at `at` and return all unreleased milliseconds, even
-/// when `at` trails the last progress; a repeated stop releases nothing.
 pub fn record_stop(
     runtime: &RuntimePaths,
     kind: &str,
@@ -195,14 +178,10 @@ fn update_record(
 }
 
 thread_local! {
-    /// The long-lived consumer pays one stat per queried live identity and
-    /// reparses only records an atomic rename replaced: each rename brings a
-    /// new inode, which the full file stamp catches.
     static ACTIVE_TIME_PARSE_CACHE:
         sidecar::ParseCache<ActiveTimeRecord> = sidecar::ParseCache::default();
 }
 
-/// Read records only for identities already present in the snapshot.
 pub fn read_for_keys<'a>(
     runtime: &RuntimePaths,
     keys: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -211,7 +190,6 @@ pub fn read_for_keys<'a>(
         .with(|cache| sidecar::read_for_keys(&runtime.active_time_dir, keys, cache))
 }
 
-/// Project retained session records to estimated seconds at one instant.
 pub fn display_secs_for_keys<'a>(
     runtime: &RuntimePaths,
     keys: impl IntoIterator<Item = (&'a str, &'a str)>,

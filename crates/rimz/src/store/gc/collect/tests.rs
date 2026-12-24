@@ -374,9 +374,6 @@ fn a_file_vanished_before_its_age_check_is_not_a_candidate() {
 
 #[test]
 fn runtime_gc_reaps_sidecars_and_unblocks_the_workspace_root() {
-    // Before the sweep covered them, a leftover per-session sidecar (an
-    // activity heartbeat or a statusline context file) kept the workspace
-    // root non-empty forever, so the root never reaped.
     let temp = tempdir().unwrap();
     let workspace_id = WorkspaceId::from_project_root(temp.path());
     let rt = RuntimePaths::under(workspace_id, temp.path()).unwrap();

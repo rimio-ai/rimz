@@ -1,10 +1,3 @@
-//! Length-framed append-only event log.
-//!
-//! `events.log.jsonl` is the canonical history of everything that happened in
-//! the workspace. This module owns framing, recovery, rotation, and archive
-//! retention; snapshot reconciliation across rotations lives in
-//! [`crate::store::snapshot`].
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -60,8 +53,6 @@ impl EventLogErr {
         }
     }
 
-    /// A frame-level corruption a repair truncation heals — distinct from
-    /// an environment failure (io, serialization) repair cannot help.
     pub fn is_corruption(&self) -> bool {
         matches!(
             self,
@@ -80,11 +71,6 @@ pub(super) fn log_len(path: &Path) -> Result<u64> {
     }
 }
 
-/// The active-log extent a derived rollup reflects: the rotation generation
-/// and the byte offset after the last folded frame. This is the snapshot
-/// freshness stamp — a cached rollup is served exactly when its extent
-/// matches the live log, an O(1) stat with none of mtime's granularity or
-/// write-ordering hazards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogExtent {
     pub generation: u64,
@@ -100,7 +86,6 @@ pub fn append<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(())
 }
 
-/// Append one ordered group with a single filesystem write.
 #[must_use = "durability barrier; check the result"]
 pub(super) fn append_batch(path: &Path, events: &[EventEnvelope]) -> Result<()> {
     if events.is_empty() {
@@ -128,33 +113,16 @@ pub(super) fn replace_all(path: &Path, events: &[EventEnvelope]) -> Result<()> {
     Ok(())
 }
 
-/// Read every complete record, with the same committed-prefix and corruption
-/// rules as `read_from_offset`.
 pub fn read_all(path: &Path) -> Result<Vec<EventEnvelope>> {
     Ok(read_from_offset(path, 0)?.0)
 }
 
-/// Read every parseable record starting at byte `start` — the incremental
-/// twin of [`read_all`] for a reader resuming from a persisted fold base.
-///
-/// Returns the events and the offset after the last complete frame: the
-/// extent a derived rollup may claim to reflect. An unterminated row marks
-/// where the read met end of input, so reading stops in front of it even if
-/// the rest of the append lands during the read. Only a terminated undecodable
-/// row is judged by what follows it: no bytes means a torn tail, logged and
-/// skipped; more bytes means corruption and stays a hard error. The returned
-/// offset never claims bytes the fold skipped.
 pub(super) fn read_from_offset(path: &Path, start: u64) -> Result<(Vec<EventEnvelope>, u64)> {
     let mut events = Vec::new();
     let end = visit_from_offset(path, start, |event| events.push(event))?;
     Ok((events, end))
 }
 
-/// Visit complete frames without retaining the log tail in memory.
-/// Returns the offset after the last committed frame, with the same rules as
-/// `read_from_offset`. An unterminated row ends the scan even if the append
-/// completes during the read; only terminated undecodable rows are judged by
-/// what follows them.
 pub(crate) fn visit_from_offset(
     path: &Path,
     start: u64,
@@ -226,11 +194,6 @@ fn scan_records<T: DeserializeOwned>(
     }
 }
 
-/// Always-on observability seam: bytes the row scan actually read, so the
-/// performance tier and sidebar tick meter can prove a warm fold is O(new
-/// bytes) rather than O(log) from the integration binary. Per-process and
-/// relaxed, like [`crate::disk::atomic::testkit`] and
-/// [`crate::sidebar::meter`].
 #[doc(hidden)]
 pub mod testkit {
     use std::path::Path;
@@ -241,12 +204,10 @@ pub mod testkit {
     static BYTES_READ: AtomicU64 = AtomicU64::new(0);
     static BYTES_WRITTEN: AtomicU64 = AtomicU64::new(0);
 
-    /// Event-log bytes scanned since process start.
     pub fn bytes_read() -> u64 {
         BYTES_READ.load(Ordering::Relaxed)
     }
 
-    /// Event-log bytes successfully appended since process start.
     pub fn bytes_written() -> u64 {
         BYTES_WRITTEN.load(Ordering::Relaxed)
     }
@@ -264,8 +225,6 @@ pub mod testkit {
     static PATH_BYTES_READ: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-    /// Event-log bytes scanned since process start from files under `dir`,
-    /// charged in the same amounts as [`bytes_read`].
     #[cfg(feature = "testkit")]
     pub fn bytes_read_under(dir: &Path) -> u64 {
         PATH_BYTES_READ
@@ -277,8 +236,6 @@ pub mod testkit {
             .sum()
     }
 
-    /// Charged once per scan call, off the row loop, so the per-row path
-    /// pays nothing for the per-path tally.
     pub(super) fn count_path_bytes_read(path: &Path, n: u64) {
         #[cfg(feature = "testkit")]
         if n > 0 {

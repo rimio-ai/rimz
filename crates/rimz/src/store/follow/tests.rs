@@ -458,10 +458,6 @@ fn poll_before_the_generation_bump_waits_then_drains_the_tail_once() {
     append(&store, LifecycleSignal::TurnStarted { turn_id: None });
     let cursor = follower.tail.cursor.offset;
 
-    // Rotation renames the active log before the commit boundary bumps
-    // the generation: replay that window by restoring the old marker. The
-    // short-active-log guard answers it; the rename racing the open
-    // itself is pinned in `read_from_offset_resume_cases`.
     let old_generation =
         fs::read(&paths.log_generation).unwrap_or_else(|_| br#"{"generation":0}"#.to_vec());
     store.rotate_event_log(1, None).unwrap();

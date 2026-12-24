@@ -490,9 +490,6 @@ fn non_codex_local_refresh_preserves_turn_error_marker() {
     assert_eq!(merged.context.turn_error, Some(marker));
 }
 
-/// A refresh that only advances markers never puts an older one back over a
-/// newer stored marker (a `StopFailure` stamped at decode, say), and still
-/// lands a newer one.
 #[test]
 fn an_advancing_local_refresh_never_moves_a_marker_backwards() {
     let (_dir, runtime) = runtime();
@@ -1014,7 +1011,6 @@ fn spec(kind: &str) -> &'static crate::agents::AgentSpec {
     crate::agents::spec_by_kind(kind).expect("fixture adapter is registered")
 }
 
-/// Kimi's fallback when no configured model window is available to its refresh.
 fn kimi_default_window() -> u64 {
     crate::agents::spec_by_kind("kimi")
         .and_then(|definition| definition.default_context_window)
@@ -1581,8 +1577,6 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
     assert!(created.context.model_id.is_none());
     assert!(created.context.rate_limits.is_none());
 
-    // A later full statusline write preserves the release stamp and still
-    // floors first best-effort windows at `owner_started_at`.
     let statusline = AgentContext {
         model_id: Some("claude-4".to_owned()),
         rate_limits: Some(AgentRateLimits {
@@ -1614,9 +1608,6 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
         Some(ts(100))
     );
 
-    // On an existing sidecar, `record_wait_release` changes only
-    // `wait_released_at`, never touches `observed_at` or other fields, and
-    // skips writes for equal or earlier stamps.
     let (_dir2, rt2) = runtime();
     let rich = AgentContext {
         model_id: Some("gpt-5".to_owned()),
@@ -1662,8 +1653,6 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
     expected.context.wait_released_at = Some(ts(400));
     assert_eq!(advanced, expected);
 
-    // Rule 3: release clears wait_observed_at in the same write, even when
-    // wait_released_at is already at or after released_at.
     assert!(record_wait_observed(&rt2, "kiro", "existing", Some(ts(410)), ts(410)).unwrap());
     assert!(
         record_wait_release(&rt2, "kiro", "existing", ts(350)).unwrap(),
@@ -1701,11 +1690,9 @@ fn wait_observed_at_omits_when_empty_and_decodes_older_records() {
 fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fields() {
     let (_dir, rt) = runtime();
 
-    // Clearing a missing sidecar is a no-op and creates nothing.
     assert!(!record_wait_observed(&rt, "kiro", "fresh", None, ts(200)).unwrap());
     assert!(read_one(&rt, "kiro", "fresh").is_none());
 
-    // Setting creates a minimal sidecar; repeating the same stamp is a byte-identical no-op.
     assert!(record_wait_observed(&rt, "kiro", "fresh", Some(ts(200)), ts(200)).unwrap());
     let created = read_one(&rt, "kiro", "fresh").expect("minimal sidecar written");
     assert_eq!(created.context.source, "kiro");
@@ -1724,7 +1711,6 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
-    // Updating changes only wait_observed_at on an existing rich sidecar.
     let (_dir2, rt2) = runtime();
     let rich = AgentContext {
         model_id: Some("gpt-5".to_owned()),
@@ -1736,9 +1722,6 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     write_record(&rt2, &seed).unwrap();
     let before = read_one(&rt2, "kiro", "existing").unwrap();
 
-    // Rule 1 exception: a pass at or before wait_released_at leaves wait_observed_at
-    // untouched (both via cache and locked write), and a later pass records it even
-    // when the observation's own timestamp predates wait_released_at.
     let existing_path = path_for(&rt2, "kiro", "existing");
     let existing_stamp = crate::disk::parse_cache::FileStamp::from_metadata(
         &std::fs::metadata(&existing_path).unwrap(),
@@ -1765,7 +1748,6 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     expected.context.wait_observed_at = Some(ts(120));
     assert_eq!(after_set, expected);
 
-    // Clearing removes only wait_observed_at and leaves wait_released_at untouched.
     assert!(record_wait_observed(&rt2, "kiro", "existing", None, ts(160)).unwrap());
     let after_clear = read_one(&rt2, "kiro", "existing").unwrap();
     assert_eq!(after_clear, before);
@@ -1884,8 +1866,6 @@ fn waiting_settle_release_clears_wait_observed_at_across_write_shapes() {
         .collect();
     assert_eq!(actual, expected);
 
-    // Negative controls: refreshing a waiting settle in place or clearing a
-    // non-waiting settle leaves wait_observed_at intact and stamps no release.
     let (_dir, rt) = runtime();
     let wait_1 = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
         ts(100),

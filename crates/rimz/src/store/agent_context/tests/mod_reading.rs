@@ -10,7 +10,6 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
 }
 
-/// What `rimz mod feed` hands the merge for one report with usage.
 fn reading(observed_at: Timestamp, tokens: u64, cost: f64) -> AgentContext {
     let mut token_usage = AgentTokenUsage::from_reading(
         ContextReading::occupancy_only(
@@ -229,7 +228,6 @@ fn split(input: u64, cache_read: u64) -> CallSplit {
     CallSplit::new(Some(input), Some(100), Some(cache_read), Some(9)).unwrap()
 }
 
-/// What `rimz mod feed` hands the merge for one main-loop `turn.step`.
 fn step_reading(observed_at: Timestamp, split: CallSplit) -> AgentContext {
     let input_side = split.input_tokens();
     let mut context = reading(observed_at, input_side, 0.0);
@@ -246,7 +244,6 @@ fn step_reading(observed_at: Timestamp, split: CallSplit) -> AgentContext {
     context
 }
 
-/// A Claude statusline push carrying every reading the mod can own.
 fn statusline_push(observed_at: Timestamp, split: CallSplit) -> AgentContext {
     let mut pushed = ctx(observed_at);
     pushed.session_name = Some("named".into());
@@ -260,8 +257,6 @@ fn statusline_push(observed_at: Timestamp, split: CallSplit) -> AgentContext {
     pushed
 }
 
-/// The four readings a mod report can own: model id and display name,
-/// version, split, and count.
 type ModOwned = (
     Option<String>,
     Option<String>,

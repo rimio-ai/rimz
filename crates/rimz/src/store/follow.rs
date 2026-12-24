@@ -1,5 +1,3 @@
-//! Read-only lifecycle and signal follower over the durable event log.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -20,19 +18,16 @@ use serde_json::{Map, Value};
 type AgentKey = (AgentKind, AgentSessionId);
 const ENDED_STATES_RETAINED: usize = 256;
 
-/// Fold-free raw event tail starting at a caller's saved extent.
 pub(crate) struct LaunchTail {
     paths: StatePaths,
     cursor: event_log::LogExtent,
 }
 
 impl LaunchTail {
-    /// Preserve the startup cursor, including rotations before the first poll.
     pub(crate) fn from_cursor(paths: StatePaths, cursor: event_log::LogExtent) -> Self {
         Self { paths, cursor }
     }
 
-    /// Visit new frames in archive-to-active order and return archive warnings.
     pub(crate) fn poll(
         &mut self,
         visit: impl FnMut(crate::store::event::EventEnvelope),
@@ -99,8 +94,6 @@ impl LaunchTail {
                 offset: 0,
             };
         }
-        // The archive precedes the generation publish. Do not alias an old
-        // offset into the shorter active log during that window.
         if event_log::log_len(&self.paths.events_log)? >= self.cursor.offset {
             self.cursor.offset =
                 event_log::visit_from_offset(&self.paths.events_log, self.cursor.offset, visit)?;
@@ -116,15 +109,11 @@ struct FollowState {
     started_turn_id: Option<String>,
     superseded_turn_id: Option<String>,
     closed_turn_id: Option<String>,
-    /// The row's launch and epoch, as the fold raises them, for the stale
-    /// decision the snapshot makes.
     launch: Option<AgentSessionId>,
     epoch: u32,
-    /// The row's parent, as the fold keeps it, for the adoption decision.
     parent_agent_id: Option<AgentSessionId>,
 }
 
-/// Events and non-fatal archive-gap warnings observed in one poll.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventFollowBatch {
     pub events: Vec<FollowEvent>,
@@ -139,7 +128,6 @@ pub enum EventFollowErr {
     EventLog(#[from] crate::store::event_log::EventLogErr),
 }
 
-/// Cursor that projects durable `agent.lifecycle` frames into public envelopes.
 pub struct EventFollower {
     tail: LaunchTail,
     agents: FollowedAgents,
@@ -148,12 +136,10 @@ pub struct EventFollower {
 #[derive(Default)]
 struct FollowedAgents {
     states: BTreeMap<AgentKey, FollowState>,
-    // Only ended states are evicted; live agents retain their turn history.
     ended: VecDeque<AgentKey>,
 }
 
 impl EventFollower {
-    /// Start at the live edge, or replay the current active generation from zero.
     pub fn open(paths: StatePaths, replay: bool) -> Result<Self, EventFollowErr> {
         if replay {
             let cursor = event_log::LogExtent {
@@ -187,7 +173,6 @@ impl EventFollower {
                 (key, state)
             })
             .collect();
-        // The rollup is key-sorted; eviction must drop the oldest endings first.
         ended.sort();
         let mut agents = FollowedAgents {
             states,
@@ -200,7 +185,6 @@ impl EventFollower {
         })
     }
 
-    /// Read every lifecycle frame appended since the prior poll.
     pub fn poll(&mut self) -> Result<EventFollowBatch, EventFollowErr> {
         let mut events = Vec::new();
         let warnings = self.tail.poll_with(
@@ -349,8 +333,6 @@ impl FollowedAgents {
         Some(event)
     }
 
-    /// A wrapper's attach raises a known row's launch and epoch, as the fold
-    /// does, so the process it replaced reads stale from then on.
     fn fold_attach(&mut self, source: &str, attach: &crate::store::event::AgentAttachPayload) {
         let key = (AgentKind::new_unchecked(source), attach.agent_id.clone());
         let Some(state) = self.states.get_mut(&key) else {
@@ -365,9 +347,6 @@ impl FollowedAgents {
     }
 }
 
-/// The launch and epoch a row holds after a fresh `observation`. As in the
-/// fold, a stamp never assigns the launch; a root event stamped with the
-/// row's launch at a later epoch (a resumed swap) raises the row to it.
 fn launch_after(
     prior: Option<&FollowState>,
     observation: &crate::agents::AgentLifecycleObservation,

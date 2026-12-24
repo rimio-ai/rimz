@@ -5,12 +5,6 @@ use std::{collections::HashMap, os::unix::fs::MetadataExt};
 
 use crate::disk::atomic;
 
-/// Recursively remove orphaned whole-file-write temps under `root`.
-///
-/// A hard kill can leave these same-directory siblings behind before rename.
-/// Only files older than `min_age` are removed, so an in-flight write stays
-/// intact. Reclaimed bytes count a hardlinked payload only when the sweep
-/// removes its final name.
 pub(super) fn sweep_orphan_temps_under(
     root: &Path,
     min_age: Duration,

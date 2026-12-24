@@ -702,7 +702,6 @@ fn message_event_redacts_text_and_preserves_audit_metadata() {
         "a stored event carrying the retired enter key still decodes"
     );
 
-    // A binary that still requires the key decodes a fresh event.
     #[derive(serde::Deserialize)]
     struct BeforeEnterRetired {
         text_len: usize,

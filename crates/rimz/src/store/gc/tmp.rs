@@ -1,5 +1,3 @@
-//! Read-only temp-unit inventory and the shared owner-set hold ladder.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

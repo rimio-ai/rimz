@@ -1,11 +1,3 @@
-//! Runtime-cache sampler for high-rate tool hook frames.
-//!
-//! Each `(kind, session)` keeps one cache-class timestamp file per sampling
-//! class under `RuntimePaths::live_path("hook-sample")`. A sampled frame writes
-//! only its own class entry before queueing, and a classless frame removes
-//! every class entry for the session after queueing. Every error fails open so
-//! sampling never affects hook exit codes or stdout.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -54,9 +46,6 @@ fn write_entry(path: &Path, now: Timestamp) {
     }
 }
 
-/// Whether a sampled frame of `class` in `(kind, session)` should be queued at
-/// `now` under `window`. When admitted, records `now` for `class` before
-/// returning `true`.
 pub fn admit_sampled(
     runtime: &RuntimePaths,
     kind: &AgentKind,
@@ -77,8 +66,6 @@ pub fn admit_sampled(
     true
 }
 
-/// Record a queued sampled frame's timestamp for `class` in `(kind, session)`
-/// without shedding it (for example when the frame carries a reminder claim).
 pub fn record_sampled(
     runtime: &RuntimePaths,
     kind: &AgentKind,
@@ -90,8 +77,6 @@ pub fn record_sampled(
     write_entry(&path, now);
 }
 
-/// Clear every sampled class entry for `(kind, session)` after a classless
-/// frame is queued.
 pub fn clear_sampled(runtime: &RuntimePaths, kind: &AgentKind, session: &str) {
     let dir = session_dir(runtime, kind, session);
     let entries = match fs::read_dir(&dir) {

@@ -54,9 +54,6 @@ fn rotate_renames_active_log_into_archive() {
 
 #[test]
 fn rotate_syncs_the_log_before_renaming() {
-    // The per-record fsync is gone, so the rotation owns making the archive
-    // complete: exactly one fdatasync of the log ahead of the rename, then the
-    // two directory syncs that make the rename durable.
     let dir = tempdir().unwrap();
     let path = dir.path().join("events.log.jsonl");
     let archive_dir = dir.path().join("events.log.archive");

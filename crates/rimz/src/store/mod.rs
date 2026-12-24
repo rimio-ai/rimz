@@ -1,39 +1,3 @@
-//! Durable workspace state — the [`Store`] handle, core errors, paths, and
-//! lock-free reads. Snapshot schema lives under [`snapshot`]; mutation
-//! vocabulary and write choreography live under [`writer`].
-//!
-//! Module split (the local contract lives in `AGENTS.md` beside this file):
-//!
-//! ```text
-//! store/            file primitives live in sibling module `disk/`
-//!   event_log.rs    framed append-log façade
-//!   event_log/      frame codec, rotation, recovery, unit tests
-//!   follow.rs       read-only lifecycle event-log follower
-//!   message.rs     durable message vocabulary and selection
-//!   message/       queue and history codec
-//!   sidecar.rs      shared stat-gated enrichment sidecar store
-//!   active_time.rs   grace-capped per-session working-time accumulator
-//!   session_death.rs shared store-provable session death rules
-//!   writer.rs       mutation vocabulary + choreography: lock → write → append → wait → publish
-//!   writer/         debounce, lifecycle policy, publish, queue, reap, reset
-//!   gc.rs           maintenance façade
-//!   gc/             runtime collection and dead-workspace pruning
-//!   snapshot/       reduced snapshot rebuild
-//!     fold.rs       resumable event-log rollup + carryover
-//!     project.rs    agent-lifecycle reducer
-//!     panes.rs      pane binding + own/daemon view; lazy pairing in panes/
-//!     process.rs    non-agent process rows; command classifier in process/
-//!     view.rs       sidebar view-model façade; live/group/provider projection in view/
-//!     assemble.rs   read entry points + fresh-latest fast path
-//! ```
-//!
-//! [`Store`] is a `Clone`able handle around `Arc<StoreInner>`. This file is
-//! the handle: types, constructor, accessors, and the lock-free read methods.
-//! Every mutator lives in `writer.rs` and takes the workspace lock for its
-//! critical section — there is no in-process actor. Cross-process
-//! serialization is the workspace lock's job; every writer is a short-lived
-//! CLI process serialized through `workspace.lock` (flock).
-
 pub mod active_time;
 pub mod agent_context;
 pub mod auto_approve;
@@ -73,7 +37,6 @@ use crate::store::snapshot::SidebarSnapshot;
 
 pub use crate::store::runtime::{RuntimeProjection, RuntimeScope};
 
-/// Room defaults plus the cached live agents' account stamps.
 pub(crate) fn room_logins_in_use(runtime: &RuntimePaths) -> crate::agents::RoomLoginSet {
     let agents = StatePaths::for_workspace(runtime.workspace_id.clone())
         .ok()
@@ -84,11 +47,6 @@ pub(crate) fn room_logins_in_use(runtime: &RuntimePaths) -> crate::agents::RoomL
     crate::agents::RoomLoginSet::for_runtime(runtime).with_agents(&agents)
 }
 
-/// High-level handle to a workspace's durable state. Cheap to clone — the
-/// inner state lives behind an `Arc`. Reads here are lock-free; every
-/// mutator (in `writer.rs`) takes the workspace lock for its critical
-/// section and writes through the `event_log` and `snapshot`
-/// modules directly.
 #[derive(Clone, Debug)]
 pub struct Store {
     inner: Arc<StoreInner>,
@@ -97,7 +55,6 @@ pub struct Store {
     frame_read: Option<Arc<Mutex<FrameRead>>>,
 }
 
-/// Only the latest frame key is retained; ordinary handles never allocate this memo.
 #[derive(Debug, Default)]
 struct FrameRead {
     key: Option<(event_log::LogExtent, usize)>,
@@ -203,7 +160,6 @@ impl Store {
         Ok(store)
     }
 
-    /// Open a room with a readable workspace record without creating directories.
     #[must_use]
     pub fn open_existing(paths: StatePaths, runtime: RuntimePaths) -> Option<Self> {
         if crate::workspace::record::read(&paths.workspace_record).is_err() {
@@ -220,8 +176,6 @@ impl Store {
         self.ingress.as_ref().map(|(id, _)| id)
     }
 
-    /// When the hook frame this handle applies was received, for a fold that must tell a
-    /// delayed hook from a later one.
     pub(crate) fn hook_ingress_at(&self) -> Option<jiff::Timestamp> {
         self.ingress.as_ref().map(|(_, at)| *at)
     }
@@ -230,13 +184,6 @@ impl Store {
         &self.inner.runtime
     }
 
-    /// Project the live runtime state (event-log agent rollup) for CLI read
-    /// entry points and resume planning.
-    ///
-    /// Lock-free. The agent rollup resumes from the thread's held fold or the
-    /// persisted fold base, so an in-flight tail frame a reader races is
-    /// simply not folded yet — it can never drop a previously-folded event,
-    /// and the write that completes the frame posts the wakeup that folds it.
     pub fn runtime_projection(
         &self,
         scope: runtime::RuntimeScope,
@@ -249,22 +196,12 @@ impl Store {
         ))
     }
 
-    /// Borrow every durable row, without liveness filtering or derived molt marks.
-    /// Role decisions need marked copies or [`Self::runtime_projection`] in
-    /// [`RuntimeScope::Audit`].
     pub fn audit_rows(&self) -> Result<runtime::AuditRows> {
         Ok(runtime::AuditRows::new(
             self.pending_rollup()?.agents.clone(),
         ))
     }
 
-    /// Build a fresh snapshot in memory (no disk write). Lock-free and
-    /// O(delta): the rollup resumes from the thread's held fold or the
-    /// persisted fold base.
-    ///
-    /// `focused_pane` and pane enrichment stay empty, since the sidebar fuses
-    /// them in. A decision that needs focus reads the published sidebar snapshot
-    /// or the mux focus anchor.
     pub fn snapshot(&self) -> Result<SidebarSnapshot> {
         if self.hook_transaction.is_some() {
             return Ok(snapshot::build_from_rollup(
@@ -275,30 +212,10 @@ impl Store {
         Ok(snapshot::build_from(&self.inner.paths)?)
     }
 
-    /// Like [`Self::snapshot`] but O(1) in the common case: serve the pre-built
-    /// `latest.json` rollup when its extent stamp matches the live log,
-    /// falling back to a re-projection on a miss. The fast path is lock-free
-    /// — it reads no event log and takes no lock — so a hot fleet's snapshot
-    /// fetches never contend with the agent hooks appending events.
-    /// `latest.json` publication is cadence-gated, and the cached view carries
-    /// the runtime liveness expel as of its last publish: an owner that died
-    /// since stays until the next append. A reader that decides on current
-    /// liveness rechecks each row with [`runtime::agent_liveness`], as
-    /// `harness::takeover::read` does. The extent stamp catches a
-    /// fetch racing a just-appended event and re-projects instead. Cached
-    /// snapshots also attach cache-class agent context so every address
-    /// resolver sees the same rest certificates as pane ownership.
-    /// Reads that need only selected context use `Self::snapshot_with_context`.
-    /// Attaching it reads every agent's sidecar, so the cost grows with the
-    /// fleet: a per-hook path (Stop, prompt) reads its rows through
-    /// `snapshot_with_context(|_, _| false)`.
     pub fn snapshot_cached(&self) -> Result<SidebarSnapshot> {
         self.snapshot_with_context(|_, _| true)
     }
 
-    /// Read one row with its current context, copying only that row.
-    /// Audit rows include ended sessions but carry no derived molt marks;
-    /// role decisions use [`Self::runtime_projection`] with [`RuntimeScope::Audit`].
     pub fn agent_with_context(
         &self,
         kind: &AgentKind,
@@ -333,9 +250,6 @@ impl Store {
         Ok(Some(row))
     }
 
-    /// Copies of the live `rows` with their current context, beside the ended
-    /// rows borrowed raw. Reads only the live rows' sidecars, and none when
-    /// every row has ended.
     pub(crate) fn rows_with_live_context<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a crate::agents::AgentState>,
@@ -369,10 +283,6 @@ impl Store {
         rows
     }
 
-    /// The same cached rows and membership as [`Self::snapshot_cached`], with
-    /// context attached only to selected `(kind, agent_id)` keys. Unselected
-    /// rows stay raw. An empty selection performs no sidecar read and leaves
-    /// this thread's sidecar parse cache intact.
     pub(crate) fn snapshot_with_context(
         &self,
         mut select: impl FnMut(&AgentKind, &AgentSessionId) -> bool,
@@ -424,9 +334,6 @@ impl Store {
         self.snapshot()
     }
 
-    /// [`Self::repair_event_log`] truncates without advancing the log generation. A torn log
-    /// repaired and regrown to the same length could alias this key, but needs a concurrent
-    /// repair by another process within this one frame; that narrow race is accepted.
     fn frame_read(&self, pending: &[EventEnvelope]) -> Result<Option<MutexGuard<'_, FrameRead>>> {
         let Some(memo) = &self.frame_read else {
             return Ok(None);
@@ -465,15 +372,11 @@ impl Store {
         }
     }
 
-    /// Whether a rebirth parked this agent for the user's recovery decision
-    /// and no settlement has resumed or ended it yet. Lock-free.
     pub fn is_pending_recovery(&self, kind: &AgentKind, agent_id: &AgentSessionId) -> bool {
         pending_recovery::read(&self.inner.paths.pending_recovery)
             .contains(&(kind.clone(), agent_id.clone()))
     }
 
-    /// Walk the event log, returning every parseable record and logging
-    /// torn records at `warn`.
     pub fn read_events(&self) -> Result<Vec<EventEnvelope>> {
         Ok(event_log::read_all(&self.inner.paths.events_log)?)
     }

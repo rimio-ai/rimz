@@ -12,7 +12,6 @@ fn repair_keeps_the_valid_prefix_and_cuts_the_corpse() {
     append(&path, &test_event("event.first")).unwrap();
     append(&path, &test_event("event.second")).unwrap();
     let committed = fs::metadata(&path).unwrap().len();
-    // A power-cut corpse mid-file: a zeroed frame followed by a valid one.
     fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -46,8 +45,6 @@ fn repair_keeps_the_valid_prefix_and_cuts_the_corpse() {
 
 #[test]
 fn repair_cuts_an_invalid_tail_frame_too() {
-    // Under the workspace lock no append can be in flight, so an unterminated
-    // tail is always a corpse — repair is stricter than the tolerant read.
     let dir = tempdir().unwrap();
     let path = dir.path().join("events.log.jsonl");
     append(&path, &test_event("event.first")).unwrap();

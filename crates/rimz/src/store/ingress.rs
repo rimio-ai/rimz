@@ -1,14 +1,3 @@
-//! Hook ingress frames and the drainer's boot-aware byte cursor.
-//!
-//! Appends share the blocking ingress lock, cursor writes the workspace lock. Length snapshots and
-//! truncation take ingress exclusively; truncation holds both, workspace then ingress. Ingress is
-//! pending work, separate from the event log that readers fold; only a fully applied and unclaimed
-//! tail may be truncated.
-//!
-//! Known same-boot claims and applications are cache-class; unknown boots keep
-//! durable cursor writes. Other-boot frames are dropped before application.
-//! Skips, drops and the reset after synced truncation are cache-class too.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -82,8 +71,6 @@ pub struct HookIngress {
     pub cwd: PathBuf,
     pub hook_pid: u32,
     pub env: BTreeMap<String, String>,
-    /// The smart-compaction reminder rung this hook claimed and attached, for the apply side to
-    /// record. Older binaries ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft_compact_claim: Option<crate::store::event::SoftCompactClaim>,
 }
@@ -98,9 +85,6 @@ pub struct HookDrainCursor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_event_id: Option<EventId>,
     pub log_extent_at_claim: LogExtent,
-    /// Frames the applied offset has moved past since the log was last
-    /// truncated, applied, skipped and dropped alike. An older drainer drops
-    /// it, a truncation resets it to zero, and a reset clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied_frames: Option<u64>,
 }
@@ -122,8 +106,6 @@ impl Default for HookDrainCursor {
     }
 }
 
-/// Append a hook frame while the caller shares `paths.hook_ingress_lock`, returning the log length
-/// after it (possibly including concurrent appends).
 #[must_use = "durability barrier; check the result"]
 pub fn append(
     paths: &StatePaths,
@@ -134,9 +116,6 @@ pub fn append(
     event_log::log_len(&paths.hook_ingress_log)
 }
 
-/// Read frames through an ingress-locked length snapshot, returning the last complete offset;
-/// torn-tail and middle-corruption rules match the event log. The drainer holds the workspace lock
-/// to exclude truncation while reading, but releases the ingress lock before parsing.
 pub fn read_from_offset(
     paths: &StatePaths,
     start: u64,
@@ -158,9 +137,6 @@ pub fn read_from_offset(
     Ok((frames, end))
 }
 
-/// Repair and read pending ingress while holding workspace, then exclusive ingress. Corrupt
-/// terminated rows retain their offsets and become skipped records; an unterminated tail is cut
-/// before application.
 pub(crate) fn repair_and_read(
     paths: &StatePaths,
     start: u64,
@@ -197,7 +173,6 @@ pub(crate) fn repair_and_read(
     Ok(records)
 }
 
-/// The whole frame a later appender wrote straight after a torn one, which shares its line.
 fn fused_frame(at: u64, row: &[u8]) -> Option<(u64, HookIngress)> {
     (1..row.len())
         .filter(|&start| row[start].is_ascii_digit())
@@ -208,13 +183,10 @@ fn fused_frame(at: u64, row: &[u8]) -> Option<(u64, HookIngress)> {
         })
 }
 
-/// A missing cursor or one whose offsets no longer end at the recorded frame IDs starts at zero;
-/// malformed or unsupported cursors remain errors.
 pub fn read_cursor(paths: &StatePaths) -> Result<HookDrainCursor, EventLogErr> {
     Ok(read_valid_cursor(paths)?.unwrap_or_default())
 }
 
-/// The cursor as recorded, `None` where [`read_cursor`] would reset it to zero.
 fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, EventLogErr> {
     let path = &paths.hook_drain_cursor;
     let bytes = match fs::read(path) {
@@ -264,21 +236,12 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
     Ok(Some(cursor))
 }
 
-/// Whether hook ingress holds unapplied bytes past the applied cursor, read
-/// without taking any lock. An error (unreadable cursor or metadata) or a
-/// concurrent truncation between reads (`len != cursor.applied`) lets
-/// fail-closed callers drain or hold instead of trusting a potentially stale
-/// snapshot.
 pub(crate) fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogErr> {
     let cursor = read_cursor(paths)?;
     let len = event_log::log_len(&paths.hook_ingress_log)?;
     Ok(len != cursor.applied)
 }
 
-/// The frames past the applied cursor, read without taking the ingress lock (used by
-/// `harness::run::settle_stranded_park` so polling checks do not contend with feed appends).
-/// An append in flight is missed and a truncation racing the read can fail it, so a caller reads
-/// an error as frames pending.
 pub(crate) fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr> {
     let start = read_cursor(paths)?.applied;
     let mut frames = Vec::new();
@@ -291,10 +254,6 @@ pub(crate) fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, Event
     Ok(frames)
 }
 
-/// When the oldest unapplied frame was fed, beside the cursor's frame count.
-/// Takes no lock and reads that one frame whatever the backlog. A frame that
-/// cannot be dated (torn, corrupt, or behind a cursor [`read_cursor`] would
-/// reset) reads as no lag.
 pub(crate) fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, EventLogErr> {
     let Some(cursor) = read_valid_cursor(paths)? else {
         return Ok(None);
@@ -313,8 +272,6 @@ pub(crate) fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, Even
     }))
 }
 
-/// Publish the cursor durably while the caller holds `paths.workspace_lock`.
-/// The drainer uses this for claims and applications without a known matching boot.
 #[must_use = "durability barrier; check the result"]
 pub(crate) fn write_cursor(
     paths: &StatePaths,
@@ -325,7 +282,6 @@ pub(crate) fn write_cursor(
     Ok(())
 }
 
-/// Publish a cursor that is safe to lose, without fsync, under the workspace lock.
 #[must_use = "atomicity barrier; check the result"]
 pub(crate) fn write_cursor_cache(
     paths: &StatePaths,
@@ -336,9 +292,6 @@ pub(crate) fn write_cursor_cache(
     Ok(())
 }
 
-/// Truncate in place with fdatasync, then reset the cursor cache-class under the
-/// workspace lock, acquiring ingress second. Only `applied == claimed == len`
-/// permits truncation; empty or unfinished logs return `false`.
 #[must_use = "durability barrier; check the result"]
 pub(crate) fn truncate_drained(
     paths: &StatePaths,
@@ -355,9 +308,6 @@ pub(crate) fn truncate_drained(
         return Ok(false);
     }
     atomic::truncate_file(&paths.hook_ingress_log, 0)?;
-    // Only the counting drainer truncates, so a drained log restarts the count
-    // at zero, and a backlog that builds next reads a rate of 0 frames per
-    // second rather than no rate.
     let reset = HookDrainCursor {
         applied_frames: Some(0),
         ..HookDrainCursor::default()
