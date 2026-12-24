@@ -1,18 +1,3 @@
-//! Latest-wins per-subagent context sidecar.
-//!
-//! Per-child enrichment from the RimZ Claude mod (`rimz mod feed`: a child's
-//! type, model, effort, description, cost, and start time) is written here —
-//! one atomic file per `(kind, agent_id)` child under the runtime
-//! `subagent_context/` dir — and folded into the snapshot read-side by
-//! [`crate::store::snapshot::SidebarSnapshot::with_subagent_context`]. Like its
-//! [`crate::store::agent_context`] sibling it never touches the durable event
-//! log: this is display-only latency, not truth ("Durability first",
-//! `docs/internals/store.md`).
-//!
-//! Ownership: the WRITER is always a RimZ CLI producer. The
-//! sidebar renderer reads this data only through the snapshot JSON, never this
-//! module, so "sidebar is read-only on the store" holds.
-
 use serde::{Deserialize, Serialize};
 
 use crate::agents::context::{SubagentContext, SubagentObservation, SubagentUsageCursor};
@@ -22,16 +7,11 @@ use crate::disk::paths::RuntimePaths;
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::sidecar;
 
-/// A child's context sidecar: the enrichment plus the `(kind, agent_id)` it is
-/// filed under, so a read can confirm the key — and shrug off a digest collision
-/// — instead of trusting the filename.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubagentContextRecord {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub context: SubagentContext,
-    /// Resume state for incremental per-request pricing of this child's
-    /// provider transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_cursor: Option<SubagentUsageCursor>,
 }
@@ -48,9 +28,6 @@ impl sidecar::SidecarRecord for SubagentContextRecord {
     }
 }
 
-/// Read-modify-write one child sidecar under its per-record advisory lock.
-/// The caller receives the latest valid record and returns both the display
-/// context and resumable transcript-pricing cursor to publish.
 pub fn update(
     runtime: &RuntimePaths,
     kind: &str,
@@ -103,24 +80,15 @@ pub fn write_observations(
 }
 
 thread_local! {
-    /// Per-thread parse cache keyed by the full file stamp, including inode.
-    /// Normal reads cost one stat per file; deferred caller checks retain
-    /// the parse without metadata IO.
     static SUBAGENT_PARSE_CACHE: sidecar::ParseCache<SubagentContextRecord> =
         sidecar::ParseCache::default();
 }
 
-/// Read every child's context sidecar. Tolerant: an unreadable or malformed
-/// file is skipped, never fatal — enrichment, not correctness. Liveness gating
-/// happens at the rollup join.
-/// Steady-state cost on a long-lived thread is one stat per file; only a
-/// changed file re-reads and re-parses (see `SUBAGENT_PARSE_CACHE`).
 #[cfg(any(test, feature = "testkit"))]
 pub fn read_all(runtime: &RuntimePaths) -> Vec<SubagentContextRecord> {
     SUBAGENT_PARSE_CACHE.with(|cache| sidecar::read_all(&runtime.subagent_context_dir, cache))
 }
 
-/// Deferred keys retain the last parse without a stat; cadence belongs to the caller.
 pub(crate) fn read_for_keys<'a>(
     runtime: &RuntimePaths,
     keys: impl IntoIterator<Item = (&'a str, &'a str, bool)>,

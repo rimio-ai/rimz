@@ -1,16 +1,3 @@
-//! Latest-wins per-session check-in from a provider mod RimZ installs.
-//!
-//! RimZ's Claude mod reports through `rimz mod feed`, and every report upserts
-//! one record per `(kind, session id)` under the runtime `mod_checkin/` dir: the
-//! mod's version, the provider's, when it first and last reported, and when it
-//! last sent each signal it owes (readings, a turn report). So a session whose
-//! start report was missed still checks in at its next one. `rimz doctor` reads
-//! the records to flag a live session the mod never reached, and one whose mod
-//! never sent a signal across a turn it finished. Like the context
-//! sidecars this is display-only latency, never truth: the mod reports, the
-//! settings hooks stay the lifecycle record ("Durability first",
-//! `docs/internals/store.md`).
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +7,6 @@ use crate::disk::paths::RuntimePaths;
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::sidecar;
 
-/// One session's check-in, filed under the `(kind, session id)` it names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModCheckinRecord {
     pub kind: AgentKind,
@@ -29,20 +15,15 @@ pub struct ModCheckinRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_version: Option<String>,
     pub reported_at: Timestamp,
-    /// The session's first report; absent in a record written before it was
-    /// kept, where [`ModCheckinRecord::checked_in_at`] reads `reported_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_reported_at: Option<Timestamp>,
-    /// The last report whose usage carried a context window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readings_at: Option<Timestamp>,
-    /// The last tool-call or turn-end report whose transcript the scan read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_report_at: Option<Timestamp>,
 }
 
 impl ModCheckinRecord {
-    /// When the session first checked in.
     pub fn checked_in_at(&self) -> Timestamp {
         self.first_reported_at.unwrap_or(self.reported_at)
     }
@@ -60,8 +41,6 @@ impl sidecar::SidecarRecord for ModCheckinRecord {
     }
 }
 
-/// Upsert one session's check-in from `report`, stamped now. The first report
-/// time and a signal's stamp survive a report that does not carry it.
 pub fn record(
     runtime: &RuntimePaths,
     kind: &str,
@@ -99,7 +78,6 @@ pub fn record(
     .map(|_| ())
 }
 
-/// Every session's check-in. An unreadable or malformed file is skipped.
 pub fn read_all(runtime: &RuntimePaths) -> Vec<ModCheckinRecord> {
     sidecar::read_all(&runtime.mod_checkin_dir, &sidecar::ParseCache::default())
 }
