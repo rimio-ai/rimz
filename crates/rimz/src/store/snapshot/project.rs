@@ -572,7 +572,7 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
             EventKind::Other { .. } => {}
         }
     }
-    (state.map, state.identity.state())
+    (state.map, state.identity.into_state())
 }
 
 impl ReducerState {

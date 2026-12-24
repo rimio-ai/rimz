@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::AgentKey;
 use crate::agents::petname::valid_agent_name;
 use crate::agents::{AgentLifecycleObservation, AgentState};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
@@ -30,13 +31,18 @@ pub(crate) struct AgentIdentityState {
 }
 
 impl AgentIdentityState {
+    fn raise_next_ordinal(&mut self, kind: &AgentKind, ordinal: u32) {
+        let next_value = ordinal.saturating_add(1);
+        self.next_ordinal
+            .entry(kind.clone())
+            .and_modify(|next| *next = (*next).max(next_value))
+            .or_insert(next_value);
+    }
+
     pub(crate) fn with_agent_ordinals(mut self, agents: &[AgentState]) -> Self {
         for agent in agents {
             if let Some(ordinal) = agent.kind_ordinal {
-                self.next_ordinal
-                    .entry(agent.kind.clone())
-                    .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
-                    .or_insert(ordinal.saturating_add(1));
+                self.raise_next_ordinal(&agent.kind, ordinal);
             }
         }
         self
@@ -88,44 +94,16 @@ pub(crate) fn backfill_agent_identities(
         }
         let key = (kind, agent_id);
         let prior = index_by_key.get(&key).map(|&prior| agents[prior].as_ref());
-        let rows = IndexedRows {
-            index_by_key: &index_by_key,
-            agents,
-        };
-        let identity = allocator.assign_existing(&key.0, &key.1, prior, &rows);
+        let identity = allocator.assign_existing(&key.0, &key.1, prior, |owner| {
+            index_by_key.get(owner).map(|&index| agents[index].as_ref())
+        });
         let agent = super::agent_mut(&mut agents[index]);
         agent.name_explicit = identity.name_explicit;
         agent.name = Some(identity.name);
         agent.kind_ordinal = Some(identity.kind_ordinal);
         index_by_key.insert(key, index);
     }
-    allocator.state()
-}
-
-/// The rows a name claim reads an owner's launch and epoch from.
-pub(super) trait ClaimRows {
-    fn row(&self, key: &(AgentKind, AgentSessionId)) -> Option<&AgentState>;
-}
-
-impl<Row: Borrow<AgentState>> ClaimRows for BTreeMap<(AgentKind, AgentSessionId), Row> {
-    fn row(&self, key: &(AgentKind, AgentSessionId)) -> Option<&AgentState> {
-        self.get(key).map(Borrow::borrow)
-    }
-}
-
-/// Backfill's rows through its key index, borrowed for one claim rather than
-/// collected again for every row it assigns.
-struct IndexedRows<'a> {
-    index_by_key: &'a BTreeMap<(AgentKind, AgentSessionId), usize>,
-    agents: &'a [Arc<AgentState>],
-}
-
-impl ClaimRows for IndexedRows<'_> {
-    fn row(&self, key: &(AgentKind, AgentSessionId)) -> Option<&AgentState> {
-        self.index_by_key
-            .get(key)
-            .map(|&index| self.agents[index].as_ref())
-    }
+    allocator.into_state()
 }
 
 fn has_card_identity(agent: &AgentState) -> bool {
@@ -137,13 +115,13 @@ fn has_card_identity(agent: &AgentState) -> bool {
 /// epoch or lower, so a replaced session's late event never moves the claim
 /// back from the session that holds the agent.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Claimant<'a> {
-    pub(super) launch: &'a AgentSessionId,
-    pub(super) epoch: u32,
+struct Claimant<'a> {
+    launch: &'a AgentSessionId,
+    epoch: u32,
 }
 
 impl<'a> Claimant<'a> {
-    pub(super) fn of(row: &'a AgentState) -> Self {
+    fn of(row: &'a AgentState) -> Self {
         Self {
             launch: row.launch_key(),
             epoch: row.epoch,
@@ -166,26 +144,20 @@ pub(super) struct CardIdentity {
 
 #[derive(Default)]
 pub(super) struct CardIdentityAllocator {
-    names: BTreeMap<String, (AgentKind, AgentSessionId)>,
+    state: AgentIdentityState,
     ordinals: BTreeMap<(AgentKind, u32), AgentSessionId>,
-    next_ordinal: BTreeMap<AgentKind, u32>,
-    consumed_launches: BTreeSet<AgentSessionId>,
-    side_sessions: BTreeSet<AgentSessionId>,
 }
 
 impl CardIdentityAllocator {
     pub(super) fn from_map_and_state<Row: Borrow<AgentState>>(
-        map: &BTreeMap<(AgentKind, AgentSessionId), Row>,
+        map: &BTreeMap<AgentKey, Row>,
         state: AgentIdentityState,
     ) -> Self {
         let mut allocator = Self {
-            names: state.names,
-            next_ordinal: state.next_ordinal,
-            consumed_launches: state.consumed_launches,
-            side_sessions: state.side_sessions,
+            state,
             ordinals: BTreeMap::new(),
         };
-        allocator.names.retain(|_, owner| {
+        allocator.state.names.retain(|_, owner| {
             map.get(owner)
                 .is_some_and(|state| !state.borrow().is_provider_subagent())
         });
@@ -197,15 +169,12 @@ impl CardIdentityAllocator {
 
     /// Restore a hydrated carryover row's handle and ordinal claims without
     /// evicting any active claim already seated in this allocator.
-    pub(super) fn restore_carried_row(
-        &mut self,
-        key: &(AgentKind, AgentSessionId),
-        state: &AgentState,
-    ) {
+    pub(super) fn restore_carried_row(&mut self, key: &AgentKey, state: &AgentState) {
         if !state.is_provider_subagent()
             && let Some(name) = state.name.as_deref().filter(|name| valid_agent_name(name))
         {
-            self.names
+            self.state
+                .names
                 .entry(name.to_owned())
                 .or_insert_with(|| key.clone());
         }
@@ -213,56 +182,42 @@ impl CardIdentityAllocator {
             self.ordinals
                 .entry((key.0.clone(), ordinal))
                 .or_insert_with(|| key.1.clone());
-            self.next_ordinal
-                .entry(key.0.clone())
-                .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
-                .or_insert(ordinal.saturating_add(1));
+            self.state.raise_next_ordinal(&key.0, ordinal);
         }
     }
 
-    pub(super) fn state(&mut self) -> AgentIdentityState {
-        for (kind, ordinal) in self.ordinals.keys() {
-            self.next_ordinal
-                .entry(kind.clone())
-                .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
-                .or_insert(ordinal.saturating_add(1));
-        }
-        AgentIdentityState {
-            names: self.names.clone(),
-            next_ordinal: self.next_ordinal.clone(),
-            consumed_launches: self.consumed_launches.clone(),
-            side_sessions: self.side_sessions.clone(),
-        }
+    pub(super) fn into_state(self) -> AgentIdentityState {
+        self.state
     }
 
     pub(super) fn mark_side_session(&mut self, agent_id: AgentSessionId) {
-        self.side_sessions.insert(agent_id);
+        self.state.side_sessions.insert(agent_id);
     }
 
     pub(super) fn is_side_session(&self, agent_id: &AgentSessionId) -> bool {
-        self.side_sessions.contains(agent_id)
+        self.state.is_side_session(agent_id)
     }
 
     pub(super) fn reset_ordinals(&mut self) {
         self.ordinals.clear();
-        self.next_ordinal.clear();
+        self.state.next_ordinal.clear();
     }
 
     /// After a swap, two rows of one launch carry its handle, and the owner need not be
     /// the launch's holder: `Self::from_map_and_state` re-adds a handle whose owner
     /// left the map from the first row in key order that carries it.
-    pub(super) fn owner_for_name(&self, name: &str) -> Option<(AgentKind, AgentSessionId)> {
-        self.names.get(name).cloned()
+    pub(super) fn owner_for_name(&self, name: &str) -> Option<AgentKey> {
+        self.state.names.get(name).cloned()
     }
 
     pub(super) fn adoptable_owner_for_name(
         &self,
-        map: &BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
         kind: &AgentKind,
         name: &str,
-        new_key: &(AgentKind, AgentSessionId),
-    ) -> Option<(AgentKind, AgentSessionId)> {
-        let owner = self.names.get(name)?;
+        new_key: &AgentKey,
+    ) -> Option<AgentKey> {
+        let owner = self.state.names.get(name)?;
         if owner.0 != *kind || owner == new_key {
             return None;
         }
@@ -275,12 +230,12 @@ impl CardIdentityAllocator {
 
     pub(super) fn adoptable_owner_for_pane(
         &self,
-        map: &BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
         kind: &AgentKind,
         pane_id: &PaneId,
-        new_key: &(AgentKind, AgentSessionId),
+        new_key: &AgentKey,
         takes: impl Fn(&AgentState) -> bool,
-    ) -> Option<(AgentKind, AgentSessionId)> {
+    ) -> Option<AgentKey> {
         map.iter()
             .filter_map(|(owner, state)| {
                 if owner == new_key
@@ -300,19 +255,19 @@ impl CardIdentityAllocator {
             .map(|(owner, _)| owner.clone())
     }
 
-    pub(super) fn release_key(&mut self, key: &(AgentKind, AgentSessionId)) {
-        self.names.retain(|_, owner| owner != key);
+    pub(super) fn release_key(&mut self, key: &AgentKey) {
+        self.state.names.retain(|_, owner| owner != key);
         self.ordinals.retain(|_, owner| owner != &key.1);
     }
 
-    pub(super) fn consume_launch_key(&mut self, key: &(AgentKind, AgentSessionId)) {
+    pub(super) fn consume_launch_key(&mut self, key: &AgentKey) {
         if key.1.is_provisional() {
-            self.consumed_launches.insert(key.1.clone());
+            self.state.consumed_launches.insert(key.1.clone());
         }
     }
 
     pub(super) fn launch_consumed(&self, agent_id: &AgentSessionId) -> bool {
-        self.consumed_launches.contains(agent_id)
+        self.state.launch_consumed(agent_id)
     }
 
     pub(super) fn assign(
@@ -322,7 +277,7 @@ impl CardIdentityAllocator {
         observation: &AgentLifecycleObservation,
         prior: Option<&AgentState>,
         adopting_root: bool,
-        map: &BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
     ) -> CardIdentity {
         let key = (kind.clone(), agent_id.clone());
         let child = observation.parent_agent_id.is_some()
@@ -332,7 +287,9 @@ impl CardIdentityAllocator {
             let name_prior = (!adopting_root).then_some(prior).flatten();
             self.assign_child_name(observation.agent_name.as_deref(), name_prior, agent_id)
         } else {
-            self.assign_name(&key, observation, prior, map)
+            self.assign_name(&key, observation, prior, |owner| {
+                map.get(owner).map(Arc::as_ref)
+            })
         };
         let name_explicit = observation.parent_agent_id.is_some()
             && observation.agent_name.as_deref() == Some(name.as_str())
@@ -342,7 +299,8 @@ impl CardIdentityAllocator {
                     .is_some_and(|prior_name| {
                         prior.is_some_and(|state| state.name_explicit) && name == prior_name
                     }));
-        let kind_ordinal = self.assign_ordinal(kind, agent_id, observation, prior);
+        let kind_ordinal =
+            self.assign_ordinal_candidate(kind, agent_id, observation.launch.kind_ordinal, prior);
         CardIdentity {
             name,
             name_explicit,
@@ -353,25 +311,22 @@ impl CardIdentityAllocator {
     /// Release any handle owned by a newly parented child and re-seat each
     /// released name onto the first surviving non-subagent row holding it,
     /// matching `from_map_and_state` so warm and cold folds agree.
-    fn release_child_names(
-        &mut self,
-        key: &(AgentKind, AgentSessionId),
-        map: &BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
-    ) {
+    fn release_child_names(&mut self, key: &AgentKey, map: &BTreeMap<AgentKey, Arc<AgentState>>) {
         let released: Vec<String> = self
+            .state
             .names
             .iter()
             .filter(|(_, owner)| *owner == key)
             .map(|(name, _)| name.clone())
             .collect();
         for name in released {
-            self.names.remove(&name);
+            self.state.names.remove(&name);
             if let Some((owner, _)) = map.iter().find(|(candidate, state)| {
                 *candidate != key
                     && !state.is_provider_subagent()
                     && state.name.as_deref() == Some(name.as_str())
             }) {
-                self.names.insert(name, owner.clone());
+                self.state.names.insert(name, owner.clone());
             }
         }
     }
@@ -382,7 +337,7 @@ impl CardIdentityAllocator {
         agent_id: &AgentSessionId,
         payload: &AgentLaunchPayload,
         prior: Option<&AgentState>,
-        rows: &impl ClaimRows,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
     ) -> CardIdentity {
         let key = (kind.clone(), agent_id.clone());
         // Only a swap's reservation, the launch event at an epoch above every
@@ -398,14 +353,11 @@ impl CardIdentityAllocator {
             prior,
             agent_id,
             claimant,
-            rows,
+            |owner| map.get(owner).map(Arc::as_ref),
         );
         let name_explicit = payload.agent_name_explicit && name == payload.agent_name;
-        let candidate = payload
-            .launch
-            .kind_ordinal
-            .or_else(|| prior.and_then(|state| state.kind_ordinal));
-        let kind_ordinal = self.assign_ordinal_candidate(kind, agent_id, candidate, prior);
+        let kind_ordinal =
+            self.assign_ordinal_candidate(kind, agent_id, payload.launch.kind_ordinal, prior);
         CardIdentity {
             name,
             name_explicit,
@@ -413,18 +365,25 @@ impl CardIdentityAllocator {
         }
     }
 
-    fn assign_existing(
+    fn assign_existing<'a>(
         &mut self,
         kind: &AgentKind,
         agent_id: &AgentSessionId,
         prior: Option<&AgentState>,
-        rows: &impl ClaimRows,
+        row_for: impl Fn(&AgentKey) -> Option<&'a AgentState>,
     ) -> CardIdentity {
         let key = (kind.clone(), agent_id.clone());
         let name = if prior.is_some_and(AgentState::is_provider_subagent) {
             self.assign_child_name(None, prior, agent_id)
         } else {
-            self.assign_name_candidate(&key, None, prior, agent_id, prior.map(Claimant::of), rows)
+            self.assign_name_candidate(
+                &key,
+                None,
+                prior,
+                agent_id,
+                prior.map(Claimant::of),
+                row_for,
+            )
         };
         let name_explicit =
             prior
@@ -432,8 +391,7 @@ impl CardIdentityAllocator {
                 .is_some_and(|prior_name| {
                     prior.is_some_and(|state| state.name_explicit) && name == prior_name
                 });
-        let candidate = prior.and_then(|state| state.kind_ordinal);
-        let kind_ordinal = self.assign_ordinal_candidate(kind, agent_id, candidate, prior);
+        let kind_ordinal = self.assign_ordinal_candidate(kind, agent_id, None, prior);
         CardIdentity {
             name,
             name_explicit,
@@ -441,12 +399,12 @@ impl CardIdentityAllocator {
         }
     }
 
-    fn assign_name(
+    fn assign_name<'a>(
         &mut self,
-        key: &(AgentKind, AgentSessionId),
+        key: &AgentKey,
         observation: &AgentLifecycleObservation,
         prior: Option<&AgentState>,
-        rows: &impl ClaimRows,
+        row_for: impl Fn(&AgentKey) -> Option<&'a AgentState>,
     ) -> String {
         let prior_name = prior
             .and_then(|state| state.name.as_deref())
@@ -462,7 +420,14 @@ impl CardIdentityAllocator {
         } else {
             stamped.or(prior_name)
         };
-        self.assign_name_candidate(key, candidate, prior, &key.1, prior.map(Claimant::of), rows)
+        self.assign_name_candidate(
+            key,
+            candidate,
+            prior,
+            &key.1,
+            prior.map(Claimant::of),
+            row_for,
+        )
     }
 
     fn assign_child_name(
@@ -480,25 +445,27 @@ impl CardIdentityAllocator {
         {
             return name.to_owned();
         }
-        crate::agents::petname::mint_for_session(fallback_id, |name| self.names.contains_key(name))
+        crate::agents::petname::mint_for_session(fallback_id, |name| {
+            self.state.names.contains_key(name)
+        })
     }
 
-    fn assign_name_candidate(
+    fn assign_name_candidate<'a>(
         &mut self,
-        key: &(AgentKind, AgentSessionId),
+        key: &AgentKey,
         candidate: Option<&str>,
         prior: Option<&AgentState>,
         fallback_id: &AgentSessionId,
         claimant: Option<Claimant<'_>>,
-        rows: &impl ClaimRows,
+        row_for: impl Fn(&AgentKey) -> Option<&'a AgentState>,
     ) -> String {
         let prior_name = prior
             .and_then(|state| state.name.as_deref())
             .filter(|name| valid_agent_name(name));
         for name in candidate.into_iter().chain(prior_name) {
-            match self.name_claim(name, key, claimant, rows) {
+            match self.name_claim(name, key, claimant, &row_for) {
                 NameClaim::Take => {
-                    self.names.insert(name.to_owned(), key.clone());
+                    self.state.names.insert(name.to_owned(), key.clone());
                     return name.to_owned();
                 }
                 NameClaim::Share => return name.to_owned(),
@@ -506,26 +473,26 @@ impl CardIdentityAllocator {
             }
         }
         let name = crate::agents::petname::mint_for_session(fallback_id, |name| {
-            self.names.get(name).is_some_and(|owner| owner != key)
+            self.state.names.get(name).is_some_and(|owner| owner != key)
         });
-        self.names.insert(name.clone(), key.clone());
+        self.state.names.insert(name.clone(), key.clone());
         name
     }
 
-    fn name_claim(
+    fn name_claim<'a>(
         &self,
         name: &str,
-        key: &(AgentKind, AgentSessionId),
+        key: &AgentKey,
         claimant: Option<Claimant<'_>>,
-        rows: &impl ClaimRows,
+        row_for: impl Fn(&AgentKey) -> Option<&'a AgentState>,
     ) -> NameClaim {
-        let Some(owner) = self.names.get(name).filter(|owner| *owner != key) else {
+        let Some(owner) = self.state.names.get(name).filter(|owner| *owner != key) else {
             return NameClaim::Take;
         };
         let Some(claimant) = claimant else {
             return NameClaim::Taken;
         };
-        match rows.row(owner) {
+        match row_for(owner) {
             Some(row) if row.launch_key() == claimant.launch => {
                 if claimant.epoch >= row.epoch {
                     NameClaim::Take
@@ -537,20 +504,6 @@ impl CardIdentityAllocator {
         }
     }
 
-    fn assign_ordinal(
-        &mut self,
-        kind: &AgentKind,
-        agent_id: &AgentSessionId,
-        observation: &AgentLifecycleObservation,
-        prior: Option<&AgentState>,
-    ) -> u32 {
-        let candidate = observation
-            .launch
-            .kind_ordinal
-            .or_else(|| prior.and_then(|state| state.kind_ordinal));
-        self.assign_ordinal_candidate(kind, agent_id, candidate, prior)
-    }
-
     fn assign_ordinal_candidate(
         &mut self,
         kind: &AgentKind,
@@ -558,24 +511,27 @@ impl CardIdentityAllocator {
         candidate: Option<u32>,
         prior: Option<&AgentState>,
     ) -> u32 {
+        let candidate = candidate.or_else(|| prior.and_then(|state| state.kind_ordinal));
         if let Some(ordinal) = candidate
             && self.ordinal_candidate_allowed(kind, agent_id, ordinal, prior)
         {
             self.ordinals
                 .insert((kind.clone(), ordinal), agent_id.clone());
-            self.next_ordinal
-                .entry(kind.clone())
-                .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
-                .or_insert(ordinal.saturating_add(1));
+            self.state.raise_next_ordinal(kind, ordinal);
             return ordinal;
         }
-        let mut next = self.next_ordinal.get(kind).copied().unwrap_or(1).max(1);
+        let mut next = self
+            .state
+            .next_ordinal
+            .get(kind)
+            .copied()
+            .unwrap_or(1)
+            .max(1);
         while !self.ordinal_available_for(kind, agent_id, next) {
             next = next.saturating_add(1);
         }
         self.ordinals.insert((kind.clone(), next), agent_id.clone());
-        self.next_ordinal
-            .insert(kind.clone(), next.saturating_add(1));
+        self.state.raise_next_ordinal(kind, next);
         next
     }
 
@@ -603,6 +559,6 @@ impl CardIdentityAllocator {
         if prior.and_then(|state| state.kind_ordinal) == Some(ordinal) {
             return true;
         }
-        ordinal >= self.next_ordinal.get(kind).copied().unwrap_or(1)
+        ordinal >= self.state.next_ordinal.get(kind).copied().unwrap_or(1)
     }
 }
