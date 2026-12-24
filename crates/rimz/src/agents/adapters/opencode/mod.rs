@@ -23,7 +23,6 @@
 //! The client half discards the feed's stdout, so its `tool_after` claims no
 //! smart-compaction reminder.
 
-mod account;
 mod database;
 pub(in crate::agents) mod go_usage;
 mod payloads;
@@ -1482,7 +1481,11 @@ impl crate::agents::capabilities::AccountCapability for OpencodeAdapter {
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> crate::agents::account::AccountProbe {
-        account::probe(login_env)
+        crate::agents::delegated_account::probe_account(
+            crate::agents::delegated_account::Adapter::OpenCode,
+            database::load_credentials(login_env),
+            || database::latest_message_provider(login_env),
+        )
     }
 
     #[cfg(test)]
@@ -1490,14 +1493,14 @@ impl crate::agents::capabilities::AccountCapability for OpencodeAdapter {
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> Option<(&'static str, Option<String>)> {
-        Some(account::used_provider(login_env).into_trace_tuple())
+        Some(database::latest_message_provider(login_env).into_trace_tuple())
     }
 
     fn probe_account_usage(
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> crate::agents::AccountUsageProbe {
-        account::probe_usage(login_env, None)
+        self.probe_account_usage_for(login_env, None)
     }
 
     fn probe_account_usage_for(
@@ -1505,7 +1508,13 @@ impl crate::agents::capabilities::AccountCapability for OpencodeAdapter {
         login_env: &BTreeMap<String, String>,
         sub_provider: Option<&str>,
     ) -> crate::agents::AccountUsageProbe {
-        account::probe_usage(login_env, sub_provider)
+        crate::agents::delegated_account::probe_account_usage(
+            crate::agents::delegated_account::Adapter::OpenCode,
+            database::load_credentials(login_env),
+            || database::latest_message_provider(login_env),
+            login_env,
+            sub_provider,
+        )
     }
 }
 

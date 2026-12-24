@@ -150,12 +150,17 @@ pub(super) struct MessageTime {
     pub(super) created: Option<u64>,
 }
 
-pub(super) fn latest_message_provider(login_env: &BTreeMap<String, String>) -> Option<String> {
+pub(super) fn latest_message_provider(
+    login_env: &BTreeMap<String, String>,
+) -> crate::agents::delegated_account::UsedProvider {
     files(login_env)
         .into_iter()
         .filter_map(|path| latest_provider_in_file(&path))
         .max_by_key(|(created, _)| *created)
-        .map(|(_, provider)| provider)
+        .map_or(
+            crate::agents::delegated_account::UsedProvider::Silent,
+            |(_, provider)| crate::agents::delegated_account::UsedProvider::Named(provider),
+        )
 }
 
 fn latest_provider_in_file(path: &Path) -> Option<(u64, String)> {
