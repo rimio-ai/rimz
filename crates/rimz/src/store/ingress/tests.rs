@@ -151,7 +151,7 @@ fn cursor_validation_matches_row_shapes() {
     let fused = frame();
     let fused_end = seed(&paths, &fused);
     crate::disk::atomic::append_record_bytes(&paths.hook_ingress_log, b"corrupt\n").unwrap();
-    let corrupt_end = log_len(&paths).unwrap();
+    let corrupt_end = event_log::log_len(&paths.hook_ingress_log).unwrap();
     for (end, id, valid) in [
         (first_end, Some(first.event_id.clone()), true),
         (fused_end, Some(fused.event_id), true),
@@ -181,7 +181,7 @@ fn cursor_validation_matches_row_shapes() {
         }
     }
     crate::disk::atomic::append_record_bytes(&paths.hook_ingress_log, b"unterminated").unwrap();
-    let end = log_len(&paths).unwrap();
+    let end = event_log::log_len(&paths.hook_ingress_log).unwrap();
     let cursor = HookDrainCursor {
         applied: end,
         claimed: end,
