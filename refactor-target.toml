@@ -2582,3 +2582,13 @@ reason = "Keeps the url parameter and Error::UntrustedUsageUrl although probe_us
 kind = "item"
 key = "agents::adapters::kimi::payloads::KimiHookPayload"
 reason = "Keeps the unread pub(super) response field (0022abeca3) because its Option<String> type check decides whether malformed payloads with a non-string response decode or fall back to Default under decode_or_default (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "store::snapshot::project::assemble_agent_state"
+reason = "One event's whole row, in order: the superseded-report short circuit, the carried base and launch params, fold_lifecycle, the context reading, then the observed fields. The reading steps update shared state in turn (the carried usage, the retired readings, the low-water mark), so a split threads that state through single-use helpers and shifts cx without deleting logic (atlas caveat 17) (pass r1-028)."
+
+[[verdict]]
+kind = "item"
+key = "store::snapshot::project::fold_lifecycle"
+reason = "The case table from one lifecycle signal and its transition to the row's status, clocks, asks, turn ids and compaction marks. The fields share facts computed once here (opened_turn, completed_compaction, resets_context, turn_started), so per-field helpers would take those facts as parameters and shift cx without deleting logic (atlas caveat 17) (pass r1-028)."
