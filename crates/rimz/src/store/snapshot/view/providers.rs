@@ -15,37 +15,6 @@ use crate::theme::{
 use super::{ProviderPlan, RemoteControlBadge, SidebarProviderPanel, SidebarSnapshot};
 
 impl SidebarSnapshot {
-    /// Fold each login in `logins` into its dashboard block; a live agent or a
-    /// probed account on any other login earns none. The caller names the set:
-    /// the room's current login per kind for display, every in-use login for
-    /// the producer's cache writes. Reported Pi backing credentials become
-    /// alternates inside the same block, with whole-login stats and spend.
-    /// A login in the set needs a session on it or a substantive probed account; an account-only
-    /// block needs a metered login, a non-empty identity, or recorded spend, so the dashboard shows
-    /// substantive accounts and budgets between turns. Sums each login's spend, tokens, and
-    /// edited lines. Plan, metering, account id and version come only from `probed_accounts`,
-    /// the login's fused record in `accounts.json` that every reading (probe, live session,
-    /// usage read) merges into; no live context is read here, and windows stay
-    /// empty until the rate-limit cache projects them (the producer gathers
-    /// live windows with [`SidebarSnapshot::gather_live_windows_into`] first). A
-    /// kind whose only signal is a qualifying probed account still earns a block;
-    /// `remote_control` carries the per-kind `⇅ rc` visibility and managed-server
-    /// health. Styling (emblem, color, name) and the definition-declared empty
-    /// budget-window shape resolve here, so the renderer gets a ready-to-paint
-    /// block. With no explicit
-    /// `provider_list`, providers sit in usage-rank order: live sessions,
-    /// then week/month/year session counts, then login and credential recency.
-    /// This deliberately ignores intra-day spend shifts. A *stacked* dashboard
-    /// caps that ranked list to `max_provider_blocks`; a *tabbed* dashboard
-    /// (three or more providers under `auto`, or any dashboard with pets
-    /// enabled) is height-bounded by its active block, so it shows every
-    /// discovered provider. An explicit
-    /// `provider_list` overrides the shown set and order, with `all` expanding
-    /// the remaining discovered providers in usage-rank order and
-    /// bypassing the cap. Ordering, cap, and tabs see only the set's blocks.
-    /// This rank order, or `provider_list` order when it is set, is the
-    /// snapshot order a stacked dashboard paints and the tab rail leads from:
-    /// the rail paints the focused provider first and the rest in this order.
     #[cfg(test)]
     pub(crate) fn with_provider_aggregates(
         mut self,
@@ -107,9 +76,6 @@ impl SidebarSnapshot {
             let tally = provider_spending.get(&key);
             let account_qualifies = account
                 .is_some_and(|account| account_creates_provider_panel(&kind, account, tally));
-            // Nothing to show without a session or a substantive logged-in
-            // account. Recorded spend qualifies a probed account but never
-            // creates the provider section for a logged-out provider by itself.
             if sessions.is_empty() && !account_qualifies {
                 continue;
             }
@@ -118,8 +84,6 @@ impl SidebarSnapshot {
             let sub_provider = account.and_then(|account| account.sub_provider.clone());
             let undecided = account.is_some_and(|account| account.is_undecided());
 
-            // A delegated login's sessions may run on other credentials, so
-            // only the record names the selected one's owner there.
             let account_key = match account {
                 Some(account) if !account.credentials.is_empty() => account.account_key.clone(),
                 _ => sessions
@@ -205,9 +169,6 @@ impl SidebarSnapshot {
                 window_placeholders,
                 windows: Vec::new(),
             };
-            // The record lists the credentials live sessions run on beside the
-            // selected one (`ProviderRecord::display_account`); each is an
-            // alternate.
             panel.alternates = account
                 .into_iter()
                 .flat_map(|account| account.credentials.iter())
@@ -240,19 +201,6 @@ impl SidebarSnapshot {
         )
     }
 
-    /// Gather each panel's live rate-limit windows from the sessions on its
-    /// login that speak for its backing credential and birth account, and
-    /// each metered alternate's from the sessions on that sub-provider. Only
-    /// the producer calls this, right before it fuses the windows into the
-    /// rate-limit cache, so the display sees windows through that cache alone.
-    /// Content-stale readings and expired windows are rejected, then the
-    /// newest content per identity wins, keeping highest usage within a
-    /// 10-second render-lag band; unchanged statusline windows keep their
-    /// content stamps, so an idle pre-credit high cannot beat a fresh
-    /// post-credit low. A window observed before its login's identity floor
-    /// in `floors` describes the previous account and is dropped before that
-    /// ranking, so it cannot outrank a newer one. An undecided panel gathers
-    /// none.
     #[cfg(test)]
     pub(crate) fn gather_live_windows(&mut self, floors: &BTreeMap<LoginKey, Timestamp>) {
         let mut providers = std::mem::take(&mut self.providers);
@@ -401,11 +349,6 @@ fn resolve_provider_panels(
 ) -> Vec<SidebarProviderPanel> {
     if provider_list.is_empty() {
         sort_ranked_panels(&mut panels);
-        // The cap bounds the *stacked* dashboard's height; a tabbed dashboard is
-        // bounded by its single active block, so it shows every provider. The
-        // tab decision keys on pets and the full discovered count, so the
-        // producer and the renderer's `dashboard_tabbed` agree (no truncation
-        // when tabbed means the count they see is identical).
         if !pets_enabled && !provider_tabs.tabs(panels.len()) {
             panels.truncate(max_provider_blocks);
         }
@@ -426,9 +369,6 @@ fn resolve_provider_panels(
     for kind in provider_list {
         if kind == "all" {
             if !emitted_all {
-                // `all` expands the not-yet-named providers in the same usage
-                // order as the default dashboard, so `["all"]` matches an empty
-                // list.
                 let mut remaining: Vec<(SidebarProviderPanel, ProviderRank)> = by_login
                     .values()
                     .filter(|(panel, _)| !explicitly_named.contains(panel.kind.as_str()))
@@ -453,11 +393,6 @@ fn resolve_provider_panels(
     resolved
 }
 
-/// Order two panels by the registry's canonical display order — each kind's slot
-/// in [`known_kinds`](crate::agents::known_kinds),
-/// an unregistered kind sorting last by name. The default dashboard and `all`
-/// expansion both use this, so the row reads in the canonical agent order rather
-/// than an alphabetical accident; an explicit `provider_list` overrides it.
 fn display_order(left: &SidebarProviderPanel, right: &SidebarProviderPanel) -> Ordering {
     display_rank(&left.kind)
         .cmp(&display_rank(&right.kind))
@@ -466,31 +401,14 @@ fn display_order(left: &SidebarProviderPanel, right: &SidebarProviderPanel) -> O
         .then_with(|| left.account.cmp(&right.account))
 }
 
-/// A kind's position in the registry's display order; unregistered kinds sort
-/// last.
 fn display_rank(kind: &str) -> usize {
     crate::agents::known_kinds()
         .position(|known| known == kind)
         .unwrap_or(usize::MAX)
 }
 
-/// How far behind the newest content stamp a window may sit and still tie on
-/// usage: parallel sessions' render and spawn lag, not a reset's spread.
 const LIVE_RENDER_LAG_BAND: jiff::SignedDuration = jiff::SignedDuration::from_secs(10);
 
-/// The content-fresh live budget windows across every session of a provider,
-/// one per duration or provider-defined scope, tagged with the
-/// reading's `observed_at`/`source` for the enrich layer to fuse with cached and
-/// authoritative truth.
-///
-/// Each `reading` is one session's whole window set. A reading is rejected
-/// wholesale by [`AgentRateLimits::content_stale_at`], and each expired window
-/// or window without usage is dropped. Per identity, highest usage wins among
-/// content stamps within 10 seconds of the newest. Unstamped windows count as
-/// oldest; when all are unstamped, highest usage wins. Equal usage prefers newer
-/// provenance, then deterministic metadata ties, independent of session order.
-/// Output keeps duration windows short→long, followed by scoped windows in
-/// stable scope-id order.
 pub(super) fn fresh_windows<'a>(
     readings: impl Iterator<Item = &'a AgentRateLimits>,
     now: Timestamp,
@@ -553,10 +471,6 @@ pub(crate) fn sort_windows(windows: &mut [RateLimitWindow]) {
     });
 }
 
-/// Format a provider display name or raw tier per the adapter's
-/// [`crate::agents::definition::PlanLabel`]. A name wins verbatim (`Ultra` → `Claude Ultra`);
-/// without one, the tier vocabulary applies (`pro` → `ChatGPT Pro 200`). Unknown kinds just
-/// title-case the tier.
 pub(super) fn format_plan_label(kind: &str, raw: &str, name: Option<&str>) -> String {
     match crate::agents::spec_by_kind(kind).map(|definition| &definition.plan_label) {
         Some(label) => label.format(raw, name),
