@@ -76,10 +76,11 @@ impl ManagedIntegration for HermesAdapter {
             .ok()
             .and_then(|path| read_config(&path).ok())
             .is_some_and(|(_, config)| {
-                config.hooks.values().any(|entries| {
-                    entries
-                        .as_array()
-                        .is_some_and(|entries| entries.iter().any(owned))
+                config.hooks.iter().any(|(event, entries)| {
+                    is_shell_hook_event(event)
+                        && entries
+                            .as_array()
+                            .is_some_and(|entries| entries.iter().any(owned))
                 })
             })
     }
