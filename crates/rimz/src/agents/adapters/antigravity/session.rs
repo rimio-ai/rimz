@@ -964,9 +964,20 @@ enum BeforeCheckpoint {
     Other,
 }
 
+fn active_branch(lines: &str) -> Vec<TranscriptRecord> {
+    let mut active: Vec<TranscriptRecord> = Vec::new();
+    for record in parse_records(lines) {
+        if record.record_type != TYPE_GENERIC {
+            active.retain(|prior| prior.step_index < record.step_index);
+        }
+        active.push(record);
+    }
+    active
+}
+
 fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<PromptEvidence> {
-    let mut records = parse_records(lines).peekable();
-    let first_step = records.peek().map(|record| record.step_index);
+    let records = active_branch(lines);
+    let first_step = records.first().map(|record| record.step_index);
     if !from_file_start && first_step.is_none_or(|step| step > from_step) {
         return None;
     }
