@@ -200,7 +200,14 @@ fn lifecycle_event_uses_flat_compact_wire_shape() {
     let EventKind::AgentLifecycle(payload) = rich.kind() else {
         panic!("rich lifecycle event decodes to its typed kind");
     };
-    assert_eq!(*payload, AgentLifecyclePayload::new("Stop", &observation));
+    assert_eq!(
+        *payload,
+        AgentLifecyclePayload {
+            event_name: Some("Stop".to_owned()),
+            observation,
+            replay: None,
+        }
+    );
 }
 
 #[test]
@@ -1213,6 +1220,35 @@ fn typed_constructors_write_params_with_sorted_keys() {
                     agent_id: AgentSessionId::from("sess-1"),
                     launch_id: Some(AgentSessionId::from("launch-1")),
                     warnings: vec!["degraded".to_owned()],
+                },
+            ),
+        ),
+        (
+            "agent_tune",
+            EventEnvelope::agent_tune(
+                workspace(),
+                "session",
+                &kind,
+                &AgentTunePayload {
+                    agent_id: AgentSessionId::from("sess-1"),
+                    setting: crate::agents::state::TuneSetting::Budget,
+                    value: Some("$5.00/day".to_owned()),
+                    by: Some("user".to_owned()),
+                },
+            ),
+        ),
+        (
+            "signal",
+            EventEnvelope::signal(
+                workspace(),
+                "session",
+                &SignalEventPayload {
+                    name: "deploy.done".parse().unwrap(),
+                    payload: serde_json::Map::from_iter([
+                        ("z".to_owned(), json!(1)),
+                        ("a".to_owned(), json!(2)),
+                    ]),
+                    source: SignalSource::Cli,
                 },
             ),
         ),
