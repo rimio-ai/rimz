@@ -1548,10 +1548,10 @@ impl crate::agents::capabilities::SpendingCapability for OpencodeAdapter {
     fn parse_spend(
         &self,
         path: &Path,
-        resume: Option<&crate::agents::spending::SpendCursor>,
+        _resume: Option<&crate::agents::spending::SpendCursor>,
         prices: &PriceBook,
     ) -> crate::agents::spending::SpendParse {
-        spend::parse(path, resume, prices)
+        spend::parse(path, prices)
     }
 }
 
