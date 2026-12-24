@@ -14451,6 +14451,7 @@ fn live_permission_mode_decodes_cycle_mode_and_preserves_granted_mode() {
     let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     for (raw, expected_live, expected_granted) in [
         (Some("plan"), Some(LivePermissionMode::Plan), None),
+        (Some(" plan "), Some(LivePermissionMode::Plan), None),
         (
             Some("accept-edits"),
             Some(LivePermissionMode::AcceptEdits),
@@ -14461,6 +14462,7 @@ fn live_permission_mode_decodes_cycle_mode_and_preserves_granted_mode() {
             Some(LivePermissionMode::Auto),
             Some(PermissionMode::Auto),
         ),
+        (Some(" auto "), Some(LivePermissionMode::Auto), None),
         (Some("default"), None, None),
         (Some("unknown"), None, None),
         (None, Some(LivePermissionMode::Ask), None),
