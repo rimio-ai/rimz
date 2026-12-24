@@ -168,17 +168,28 @@ impl ManagedIntegration for AntigravityManagedIntegration {
 
     fn shipped_mcp_server(&self, login_env: &BTreeMap<String, String>) -> Option<ShippedMcpServer> {
         let paths = self.paths(login_env).ok()?;
-        let config = paths.plugin().join(PLUGIN_MCP);
+        let plugin = paths.plugin();
+        let config = plugin.join(PLUGIN_MCP);
         let expected = plugin_mcp_bytes();
-        let state = match std::fs::read(&config) {
-            Err(_) => ShippedMcpState::Missing,
-            Ok(bytes) if bytes != expected => ShippedMcpState::Drifted,
-            Ok(_) => match disabled_reason(&paths.config()) {
-                Some(reason) => ShippedMcpState::Disabled {
-                    reason,
-                    fix: ENABLE_FIX.to_owned(),
+        let state = match std::fs::symlink_metadata(&plugin) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ShippedMcpState::Missing,
+            Err(_) => ShippedMcpState::Drifted,
+            Ok(_) if check_plugin(&plugin).is_err() => ShippedMcpState::Drifted,
+            Ok(_) => match std::fs::symlink_metadata(&config) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    ShippedMcpState::Missing
+                }
+                Ok(metadata) if metadata.is_file() => match std::fs::read(&config) {
+                    Ok(bytes) if bytes == expected => match disabled_reason(&paths.config()) {
+                        Some(reason) => ShippedMcpState::Disabled {
+                            reason,
+                            fix: ENABLE_FIX.to_owned(),
+                        },
+                        None => ShippedMcpState::Current,
+                    },
+                    _ => ShippedMcpState::Drifted,
                 },
-                None => ShippedMcpState::Current,
+                _ => ShippedMcpState::Drifted,
             },
         };
         Some(ShippedMcpServer {
@@ -266,7 +277,8 @@ fn manifest_is_owned(bytes: &[u8]) -> bool {
 }
 
 fn manifest_owned(dir: &Path) -> bool {
-    std::fs::read(dir.join(MANIFEST)).is_ok_and(|bytes| manifest_is_owned(&bytes))
+    owned_plugin_present(dir)
+        && regular_file_bytes(&dir.join(MANIFEST)).is_some_and(|bytes| manifest_is_owned(&bytes))
 }
 
 fn hooks_path_in(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
@@ -454,8 +466,7 @@ fn owned_plugin_present(dir: &Path) -> bool {
 }
 
 fn plugin_installed(dir: &Path) -> bool {
-    owned_plugin_present(dir)
-        && regular_file_bytes(&dir.join(MANIFEST)).is_some_and(|bytes| manifest_is_owned(&bytes))
+    manifest_owned(dir)
         && plugin_hooks_installed(&dir.join(PLUGIN_HOOKS))
         && regular_file_bytes(&dir.join(PLUGIN_MCP))
             .is_some_and(|bytes| plugin_mcp_installed(&bytes))
