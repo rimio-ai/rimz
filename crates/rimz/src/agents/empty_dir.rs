@@ -20,20 +20,54 @@ pub enum Verdict {
     ExactKey(super::FolderTrustGap),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantScope {
+    EmptyRoot,
+    ExactKey,
+    WiderKey { key_grant_covers_login: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeScope {
+    EmptyRoot,
+    ExactKey,
+    WiderKey,
+}
+
 #[derive(Debug)]
 pub struct AccountRow {
     pub row: FolderTrustRow,
-    pub exact_key: bool,
+    pub scope: GrantScope,
 }
 
 impl AccountRow {
     pub fn empty_dir_fix(&self, gap: &super::FolderTrustGap) -> String {
-        if self.exact_key {
-            exact_key_fix(self.row.kind)
-        } else {
-            gap.empty_dir_fix(self.row.kind)
+        match self.scope {
+            GrantScope::ExactKey => exact_key_fix(self.row.kind),
+            GrantScope::WiderKey {
+                key_grant_covers_login,
+            } => gap.wider_key_fix(self.row.kind, &self.row.login, key_grant_covers_login),
+            GrantScope::EmptyRoot => gap.empty_dir_fix(self.row.kind),
         }
     }
+}
+
+pub fn key_grant_covers_login(
+    key: &Path,
+    kind: &AgentKind,
+    login: &crate::ids::LoginName,
+    machine: &crate::config::MachineConfig,
+) -> bool {
+    let Ok(paths) = StatePaths::for_project_root(key) else {
+        return false;
+    };
+    let Ok(accounts) = super::room_accounts(&paths.workspace_record, Some(key), machine) else {
+        return false;
+    };
+    accounts
+        .name(kind)
+        .ok()
+        .is_some_and(|selected| selected == *login)
 }
 
 const EXACT_KEY_REASON: &str = "trusts each folder separately outside Git, so granting the empty \
@@ -128,13 +162,11 @@ fn verdict_at(root: &Path, kind: &AgentKind, login_env: &BTreeMap<String, String
     match probe_at(root, kind, login_env) {
         None | Some((FolderTrust::Decided, _)) => Verdict::Applies,
         Some((FolderTrust::Restricted { key }, _)) => Verdict::Restricted { key },
-        Some((FolderTrust::Undecided(gap), true)) => Verdict::ExactKey(gap),
-        Some((FolderTrust::Undecided(gap), false))
-            if gap.grant.is_ok() && gap.key == resolved_root(root) =>
-        {
+        Some((FolderTrust::Undecided(gap), ProbeScope::ExactKey)) => Verdict::ExactKey(gap),
+        Some((FolderTrust::Undecided(gap), ProbeScope::EmptyRoot)) if gap.grant.is_ok() => {
             Verdict::Grant(gap)
         }
-        Some((FolderTrust::Undecided(gap), false)) => Verdict::Fallback(gap),
+        Some((FolderTrust::Undecided(gap), _)) => Verdict::Fallback(gap),
     }
 }
 
@@ -184,7 +216,7 @@ fn settle_trust(
     }
 }
 
-pub fn rows(logins: &RoomLoginSet) -> Vec<AccountRow> {
+pub fn rows(logins: &RoomLoginSet, machine: &crate::config::MachineConfig) -> Vec<AccountRow> {
     let root = crate::disk::paths::empty_dir_root();
     super::all_definitions()
         .filter(|adapter| super::locate_binary(adapter.spec()).is_some())
@@ -192,14 +224,32 @@ pub fn rows(logins: &RoomLoginSet) -> Vec<AccountRow> {
             let kind = adapter.spec().kind;
             let root = &root;
             logins.declared(kind).into_iter().filter_map(move |login| {
-                let (trust, exact_key) = probe_at(root, login.kind(), &logins.env(&login))?;
+                let (trust, probe_scope) = probe_at(root, login.kind(), &logins.env(&login))?;
+                let scope = match probe_scope {
+                    ProbeScope::EmptyRoot => GrantScope::EmptyRoot,
+                    ProbeScope::ExactKey => GrantScope::ExactKey,
+                    ProbeScope::WiderKey => {
+                        let key_grant_covers_login = match &trust {
+                            FolderTrust::Undecided(gap) => key_grant_covers_login(
+                                &gap.key,
+                                login.kind(),
+                                login.name(),
+                                machine,
+                            ),
+                            _ => false,
+                        };
+                        GrantScope::WiderKey {
+                            key_grant_covers_login,
+                        }
+                    }
+                };
                 Some(AccountRow {
                     row: FolderTrustRow {
                         kind,
                         login: login.name().clone(),
                         trust,
                     },
-                    exact_key,
+                    scope,
                 })
             })
         })
@@ -210,7 +260,7 @@ fn probe_at(
     root: &Path,
     kind: &AgentKind,
     login_env: &BTreeMap<String, String>,
-) -> Option<(FolderTrust, bool)> {
+) -> Option<(FolderTrust, ProbeScope)> {
     let adapter = super::find_definition(kind.as_str())?;
     let root = resolved_root(root);
     let repo_root = root
@@ -229,20 +279,30 @@ fn probe_at(
                 .success()
                 .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
         });
-    if adapter.folder_trust_covers_children() {
-        return adapter
-            .folder_trust(&root, repo_root.as_deref(), login_env)
-            .map(|trust| (trust, false));
-    }
-    let child = root.join(SYNTHETIC_CHILD_PROBE);
-    match adapter.folder_trust(&child, repo_root.as_deref(), login_env)? {
-        FolderTrust::Undecided(mut gap) if gap.key == child => {
-            gap.key = root;
-            gap.grant = Err(format!("{} {EXACT_KEY_REASON}", adapter.spec().kind));
-            Some((FolderTrust::Undecided(gap), true))
+    let (trust, exact_key) = if adapter.folder_trust_covers_children() {
+        (
+            adapter.folder_trust(&root, repo_root.as_deref(), login_env)?,
+            false,
+        )
+    } else {
+        let child = root.join(SYNTHETIC_CHILD_PROBE);
+        match adapter.folder_trust(&child, repo_root.as_deref(), login_env)? {
+            FolderTrust::Undecided(mut gap) if gap.key == child => {
+                gap.key = root.clone();
+                gap.grant = Err(format!("{} {EXACT_KEY_REASON}", adapter.spec().kind));
+                (FolderTrust::Undecided(gap), true)
+            }
+            trust => (trust, false),
         }
-        trust => Some((trust, false)),
-    }
+    };
+    let scope = if exact_key {
+        ProbeScope::ExactKey
+    } else if matches!(&trust, FolderTrust::Undecided(gap) if gap.key != root) {
+        ProbeScope::WiderKey
+    } else {
+        ProbeScope::EmptyRoot
+    };
+    Some((trust, scope))
 }
 
 fn resolved_root(root: &Path) -> PathBuf {

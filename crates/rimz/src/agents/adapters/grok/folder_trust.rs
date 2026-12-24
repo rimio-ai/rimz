@@ -44,6 +44,17 @@ struct VerifiedFolderEntry {
     decided_at: Option<i64>,
 }
 
+struct ResolvedKey {
+    key: PathBuf,
+    linked_worktree: Option<PathBuf>,
+}
+
+enum CliGrant {
+    Key,
+    Dir(PathBuf),
+    NoneInKey,
+}
+
 pub(super) fn folder_trust(cwd: &Path, login_env: &BTreeMap<String, String>) -> FolderTrust {
     let env_override = folder_trust_env_override(login_env);
     if env_override == Some(false) {
@@ -55,13 +66,13 @@ pub(super) fn folder_trust(cwd: &Path, login_env: &BTreeMap<String, String>) -> 
         return FolderTrust::Decided;
     }
 
-    let key = resolve_key(&resolved_cwd);
+    let resolved = resolve_key(&resolved_cwd);
     let grok_home = match paths::validated_home(login_env, "Grok folder trust") {
         Ok(home) => home,
         Err(err) => {
             return FolderTrust::Undecided(FolderTrustGap {
                 path: PathBuf::from(TRUST_FILE_NAME),
-                key,
+                key: resolved.key,
                 grant: Err(err.to_string()),
             });
         }
@@ -71,7 +82,16 @@ pub(super) fn folder_trust(cwd: &Path, login_env: &BTreeMap<String, String>) -> 
         return FolderTrust::Decided;
     }
 
-    trust_gap_at(&grok_home.join(TRUST_FILE_NAME), key)
+    let cli_grant = if !always_trusted(&resolved.key, login_env) {
+        CliGrant::Key
+    } else if let Some(wt) = resolved.linked_worktree
+        && !always_trusted(&wt, login_env)
+    {
+        CliGrant::Dir(wt)
+    } else {
+        CliGrant::NoneInKey
+    };
+    trust_gap_at(&grok_home.join(TRUST_FILE_NAME), resolved.key, cli_grant)
 }
 
 fn folder_trust_env_override(login_env: &BTreeMap<String, String>) -> Option<bool> {
@@ -109,7 +129,7 @@ fn read_folder_trust_enabled(path: &Path) -> Option<bool> {
         .enabled
 }
 
-fn resolve_key(resolved_cwd: &Path) -> PathBuf {
+fn resolve_key(resolved_cwd: &Path) -> ResolvedKey {
     for dir in resolved_cwd.ancestors() {
         let dot_git = dir.join(".git");
         let Ok(meta) = std::fs::metadata(&dot_git) else {
@@ -117,20 +137,26 @@ fn resolve_key(resolved_cwd: &Path) -> PathBuf {
         };
         if meta.is_dir() {
             if dot_git.join("HEAD").metadata().is_ok() {
-                return dir.to_path_buf();
+                return ResolvedKey {
+                    key: dir.to_path_buf(),
+                    linked_worktree: None,
+                };
             }
             continue;
         }
         if meta.is_file()
-            && let Some(root) = resolve_gitdir_file(dir, &dot_git)
+            && let Some(resolved) = resolve_gitdir_file(dir, &dot_git)
         {
-            return root;
+            return resolved;
         }
     }
-    resolved_cwd.to_path_buf()
+    ResolvedKey {
+        key: resolved_cwd.to_path_buf(),
+        linked_worktree: None,
+    }
 }
 
-fn resolve_gitdir_file(checkout: &Path, dot_git: &Path) -> Option<PathBuf> {
+fn resolve_gitdir_file(checkout: &Path, dot_git: &Path) -> Option<ResolvedKey> {
     let text = std::fs::read_to_string(dot_git).ok()?;
     let raw = text
         .trim()
@@ -158,11 +184,19 @@ fn resolve_gitdir_file(checkout: &Path, dot_git: &Path) -> Option<PathBuf> {
             if common_dir.file_name() == Some(OsStr::new(".git"))
                 && let Some(main_root) = common_dir.parent()
             {
-                return Some(main_root.to_path_buf());
+                let key = main_root.to_path_buf();
+                let linked_worktree = (checkout != main_root).then(|| checkout.to_path_buf());
+                return Some(ResolvedKey {
+                    key,
+                    linked_worktree,
+                });
             }
         }
     }
-    Some(checkout.to_path_buf())
+    Some(ResolvedKey {
+        key: checkout.to_path_buf(),
+        linked_worktree: None,
+    })
 }
 
 fn strip_one_trailing_slash(raw: &str) -> &str {
@@ -173,7 +207,7 @@ fn strip_one_trailing_slash(raw: &str) -> &str {
     }
 }
 
-fn trust_gap_at(trust_path: &Path, key: PathBuf) -> FolderTrust {
+fn trust_gap_at(trust_path: &Path, key: PathBuf, cli_grant: CliGrant) -> FolderTrust {
     let parsed = (|| {
         let original = crate::agents::folder_trust::read_trust_file(trust_path)?;
         let text = original.as_deref().unwrap_or("");
@@ -222,7 +256,12 @@ fn trust_gap_at(trust_path: &Path, key: PathBuf) -> FolderTrust {
         &key_str,
         &matching_keys,
         now_secs,
-    );
+    )
+    .map(|preview| match cli_grant {
+        CliGrant::Key => preview,
+        CliGrant::Dir(dir) => preview.with_cli_grant_dir(dir),
+        CliGrant::NoneInKey => preview.without_cli_grant(),
+    });
     FolderTrust::Undecided(FolderTrustGap {
         path: trust_path.into(),
         key,

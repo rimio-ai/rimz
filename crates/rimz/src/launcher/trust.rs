@@ -667,6 +667,37 @@ mod tests {
     }
 
     #[test]
+    fn agent_grok_subfolder_under_git_tracked_home_refusal_is_grammatical() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(home.join(".git")).unwrap();
+        std::fs::write(home.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let sub = home.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let env = std::collections::BTreeMap::from([
+            ("HOME".into(), home.display().to_string()),
+            ("GROK_HOME".into(), home.join(".grok").display().to_string()),
+        ]);
+        let grok = crate::agents::definition_by_kind("grok").unwrap();
+        let trust = grok.folder_trust(&sub, Some(&home), &env);
+        let error = super::preflight("grok", &sub, trust, Some(super::Unattended::Agent))
+            .expect_err("agent-started grok launch in undecided home subfolder must refuse");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "agent-started launch refused: grok has no trust decision for `{home}`; \
+                 the pane would stop at its folder-trust prompt with nobody watching; \
+                 ask the user to answer grok's folder-trust prompt once in `{sub}`, or disable \
+                 grok's folder trust for this account (a grant run in `{home}` itself does nothing \
+                 because grok always trusts it); {}",
+                super::AGENT_RELAUNCH,
+                home = home.display(),
+                sub = sub.display(),
+            )
+        );
+    }
+
+    #[test]
     fn non_room_account_pins_mismatch_and_load_errors() {
         let codex = crate::ids::AgentKind::new_unchecked("codex");
         let default_login = crate::agents::ProviderLogin::default_for(codex.clone());
