@@ -698,52 +698,35 @@ fn refresh_from_path(path: &Path, ctx: &LocalContextRefreshCtx<'_>) -> RefreshPa
     let same_prior = ctx.prior_transcript_path.map(Path::new) == Some(path);
     let prior_fold = same_prior.then_some(ctx.prior_spend_fold).flatten();
     if let Some(prior) = prior_fold {
-        let state: spend::LiveSpendState = prior.cursor.state_as();
-        stat.companion = spend::companion_stat(path, &state.child_ids);
+        stat.companion = spend::companion_stat(path, prior);
     }
-    let stat_unchanged = same_prior && ctx.changed_transcript(stat).is_none();
-    if let (true, Some(prior)) = (stat_unchanged, prior_fold) {
+    let reprice_only = if same_prior
+        && ctx.changed_transcript(stat).is_none()
+        && let Some(prior) = prior_fold
+    {
         if !prior.has_unpriced() {
             return RefreshPathOutcome::Unchanged;
         }
-        let (prices, book_fingerprint) =
+        let (_, book_fingerprint) =
             pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path);
         if !prior.needs_reprice(book_fingerprint.as_deref()) {
             return RefreshPathOutcome::Unchanged;
         }
-        let Some(session_log) = log::read_session_log(path) else {
-            return RefreshPathOutcome::Miss;
-        };
-        if session_log.header.id != ctx.agent_id {
-            return RefreshPathOutcome::Miss;
-        }
-        let (fold, cost, companion) = spend::fold_live_session_with_book(
-            path,
-            &session_log,
-            stat.len,
-            &prices,
-            book_fingerprint.as_deref(),
-        );
-        stat.companion = companion;
-        // Reprice-only pass: leave tail-derived model, effort, and occupancy untouched.
-        return RefreshPathOutcome::Refreshed(Box::new(LocalContextRefresh {
-            context: LocalContextPatch {
-                cost: cost.map_or(FieldPatch::Keep, FieldPatch::Set),
-                ..LocalContextPatch::default()
-            },
-            transcript_path: Some(path.to_string_lossy().into_owned()),
-            transcript_stat: Some(stat),
-            spend_fold: FieldPatch::Set(fold),
-            ..LocalContextRefresh::default()
-        }));
-    }
+        true
+    } else {
+        false
+    };
     let Some(session_log) = log::read_session_log(path) else {
         return RefreshPathOutcome::Miss;
     };
     if session_log.header.id != ctx.agent_id {
         return RefreshPathOutcome::Miss;
     }
-    let mut patch = context::refresh_context(&session_log);
+    let mut patch = if reprice_only {
+        LocalContextPatch::default()
+    } else {
+        context::refresh_context(&session_log)
+    };
     let (fold, cost, companion) =
         spend::fold_live_session(path, &session_log, stat.len, ctx.shared_pricing_cache_path);
     stat.companion = companion;

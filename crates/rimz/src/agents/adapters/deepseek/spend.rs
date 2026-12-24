@@ -32,8 +32,8 @@ use crate::agents::{
 };
 
 use super::log::{
-    PLAIN_LOG_FILENAME, RecordKind, SessionHeader, SessionLog, TokenUsage, ZSTD_LOG_FILENAME,
-    read_session_header, read_session_log, read_session_log_result,
+    PLAIN_LOG_FILENAME, RecordKind, SessionHeader, SessionLog, SessionRecord, TokenUsage,
+    ZSTD_LOG_FILENAME, read_session_header, read_session_log, read_session_log_result,
 };
 use super::session::ProjectBucket;
 
@@ -43,15 +43,15 @@ const MAX_LIVE_CHILDREN: usize = 512;
 /// Descendant child session ids persisted inside `LocalSpendFold.cursor` so
 /// unchanged live ticks can stat only known children without directory scans.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct LiveSpendState {
+struct LiveSpendState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) child_ids: Vec<String>,
+    child_ids: Vec<String>,
 }
 
-pub(super) struct FoldedSpend {
-    pub(super) entries: Vec<CachedEntry>,
-    pub(super) unknown_models: BTreeMap<String, u64>,
-    pub(super) own_child_ids: Vec<String>,
+struct FoldedSpend {
+    entries: Vec<CachedEntry>,
+    unknown_models: BTreeMap<String, u64>,
+    own_child_ids: Vec<String>,
 }
 
 pub(super) fn spending_sources(login_env: &BTreeMap<String, String>) -> Vec<SpendingSource> {
@@ -150,21 +150,76 @@ fn parse_log_result(
     }
 }
 
+struct SpendFold<'a> {
+    session_id: &'a str,
+    thread_id: &'a str,
+    is_sidechain: bool,
+    own_from: Option<u64>,
+    prices: &'a PriceBook,
+    route_provider: Option<&'a str>,
+    route_model: Option<&'a str>,
+    entries: Vec<CachedEntry>,
+    unknown_models: BTreeMap<String, u64>,
+}
+
+impl<'a> SpendFold<'a> {
+    fn is_own(&self, seq: u64) -> bool {
+        self.own_from.is_some_and(|start| seq >= start)
+    }
+
+    fn update_route(&mut self, provider: Option<&'a str>, model: Option<&'a str>) {
+        if let Some(provider) = provider {
+            self.route_provider = Some(provider);
+        }
+        if let Some(model) = model {
+            self.route_model = Some(model);
+        }
+    }
+
+    fn record_usage(
+        &mut self,
+        record: &SessionRecord,
+        usage: Option<TokenUsage>,
+        provider: Option<&str>,
+        model: Option<&str>,
+        dedup_id: Option<(&str, &str)>,
+    ) {
+        if !self.is_own(record.seq) {
+            return;
+        }
+        let Some(usage) = usage else {
+            return;
+        };
+        let dedup_key = match dedup_id {
+            Some((prefix, id)) => format!("deepseek:{prefix}:{id}"),
+            None => format!("deepseek:{}:seq:{}", self.session_id, record.seq),
+        };
+        let ts_secs = record.time.as_second().max(0) as u64;
+        let provider = provider.or(self.route_provider);
+        let model = model.or(self.route_model);
+        if let Some(entry) = build_entry(self, ts_secs, usage, provider, model, dedup_key) {
+            self.entries.push(entry);
+        }
+    }
+}
+
 /// Shared fold over one decoded `SessionLog` used by both settled (`parse`) and
 /// live (`fold_live_session`) spend paths.
-pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) -> FoldedSpend {
-    let own_from = own_seq_start(log);
-    let is_own = |seq: u64| own_from.is_some_and(|start| seq >= start);
-    let is_sidechain = log.header.is_child();
-
-    let mut route_provider: Option<&str> = None;
-    let mut route_model: Option<&str> = None;
-    let mut entries = Vec::new();
-    let mut unknown_models = BTreeMap::new();
+fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) -> FoldedSpend {
+    let mut fold = SpendFold {
+        session_id: &log.header.id,
+        thread_id,
+        is_sidechain: log.header.is_child(),
+        own_from: own_seq_start(log),
+        prices,
+        route_provider: None,
+        route_model: None,
+        entries: Vec::new(),
+        unknown_models: BTreeMap::new(),
+    };
     let mut own_child_ids = Vec::new();
 
     for record in log.records_from(0) {
-        let ts_secs = record.time.as_second().max(0) as u64;
         match &record.kind {
             RecordKind::SubagentDescriptor { provider, model }
             | RecordKind::ModelSelection {
@@ -172,16 +227,9 @@ pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) ->
             }
             | RecordKind::RequestContext {
                 provider, model, ..
-            } => {
-                if let Some(provider) = provider.as_deref() {
-                    route_provider = Some(provider);
-                }
-                if let Some(model) = model.as_deref() {
-                    route_model = Some(model);
-                }
-            }
+            } => fold.update_route(provider.as_deref(), model.as_deref()),
             RecordKind::SubagentCatalog { child_id } => {
-                if is_own(record.seq) && !own_child_ids.contains(child_id) {
+                if fold.is_own(record.seq) && !own_child_ids.contains(child_id) {
                     own_child_ids.push(child_id.clone());
                 }
             }
@@ -192,53 +240,17 @@ pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) ->
                 usage,
                 ..
             } => {
-                if let Some(provider) = provider.as_deref() {
-                    route_provider = Some(provider);
-                }
-                if let Some(model) = model.as_deref() {
-                    route_model = Some(model);
-                }
-                if is_own(record.seq)
-                    && let Some(usage) = *usage
-                {
-                    let dedup_key = match message_id.as_deref() {
-                        Some(id) => format!("deepseek:msg:{id}"),
-                        None => format!("deepseek:{}:seq:{}", log.header.id, record.seq),
-                    };
-                    if let Some(entry) = build_entry(
-                        ts_secs,
-                        usage,
-                        provider.as_deref().or(route_provider),
-                        model.as_deref().or(route_model),
-                        thread_id,
-                        is_sidechain,
-                        dedup_key,
-                        prices,
-                        &mut unknown_models,
-                    ) {
-                        entries.push(entry);
-                    }
-                }
+                fold.update_route(provider.as_deref(), model.as_deref());
+                fold.record_usage(
+                    record,
+                    *usage,
+                    provider.as_deref(),
+                    model.as_deref(),
+                    message_id.as_deref().map(|id| ("msg", id)),
+                );
             }
             RecordKind::AssistantAttempt { usage } => {
-                if is_own(record.seq)
-                    && let Some(usage) = *usage
-                {
-                    let dedup_key = format!("deepseek:{}:seq:{}", log.header.id, record.seq);
-                    if let Some(entry) = build_entry(
-                        ts_secs,
-                        usage,
-                        route_provider,
-                        route_model,
-                        thread_id,
-                        is_sidechain,
-                        dedup_key,
-                        prices,
-                        &mut unknown_models,
-                    ) {
-                        entries.push(entry);
-                    }
-                }
+                fold.record_usage(record, *usage, None, None, None);
             }
             RecordKind::CompactionSummary {
                 compaction_id,
@@ -247,27 +259,13 @@ pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) ->
                 usage,
             } => {
                 // Summarization may run on a separate model without switching the chat route.
-                if is_own(record.seq)
-                    && let Some(usage) = *usage
-                {
-                    let dedup_key = match compaction_id.as_deref() {
-                        Some(id) => format!("deepseek:cmp:{id}"),
-                        None => format!("deepseek:{}:seq:{}", log.header.id, record.seq),
-                    };
-                    if let Some(entry) = build_entry(
-                        ts_secs,
-                        usage,
-                        provider.as_deref().or(route_provider),
-                        model.as_deref().or(route_model),
-                        thread_id,
-                        is_sidechain,
-                        dedup_key,
-                        prices,
-                        &mut unknown_models,
-                    ) {
-                        entries.push(entry);
-                    }
-                }
+                fold.record_usage(
+                    record,
+                    *usage,
+                    provider.as_deref(),
+                    model.as_deref(),
+                    compaction_id.as_deref().map(|id| ("cmp", id)),
+                );
             }
             RecordKind::TurnStart
             | RecordKind::TurnEnd { .. }
@@ -281,8 +279,8 @@ pub(super) fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) ->
     }
 
     FoldedSpend {
-        entries,
-        unknown_models,
+        entries: fold.entries,
+        unknown_models: fold.unknown_models,
         own_child_ids,
     }
 }
@@ -335,14 +333,15 @@ fn merge_companion_stat(total: &mut Option<TranscriptCompanionStat>, next: Trans
 /// Performs no directory enumeration or file opens.
 pub(super) fn companion_stat(
     main_path: &Path,
-    child_ids: &[String],
+    prior: &LocalSpendFold,
 ) -> Option<TranscriptCompanionStat> {
-    if child_ids.is_empty() {
+    let state: LiveSpendState = prior.cursor.state_as();
+    if state.child_ids.is_empty() {
         return None;
     }
     let bucket = ProjectBucket::for_log(main_path)?;
     let mut total = None;
-    for child_id in child_ids {
+    for child_id in &state.child_ids {
         if let Some(child_path) = bucket.session_log(child_id)
             && let Some(stat) = TranscriptStat::from_path(&child_path)
         {
@@ -369,40 +368,26 @@ pub(super) fn fold_live_session(
         return (LocalSpendFold::default(), None, None);
     }
     let (prices, book_fingerprint) = pricing::cached_book_with_fingerprint(pricing_cache_path);
-    fold_live_session_with_book(
-        main_path,
-        main_log,
-        main_len,
-        &prices,
-        book_fingerprint.as_deref(),
-    )
-}
-
-pub(super) fn fold_live_session_with_book(
-    main_path: &Path,
-    main_log: &SessionLog,
-    main_len: u64,
-    prices: &PriceBook,
-    book_fingerprint: Option<&str>,
-) -> (
-    LocalSpendFold,
-    Option<AgentCost>,
-    Option<TranscriptCompanionStat>,
-) {
     let root_id = main_log.header.id.as_str();
-    let root_folded = fold_log(main_log, root_id, prices);
+    let root_folded = fold_log(main_log, root_id, &prices);
     let mut all_entries = root_folded.entries;
     let mut has_unknown = !root_folded.unknown_models.is_empty();
 
     let mut visited = HashSet::from([root_id.to_owned()]);
     let mut queue = VecDeque::<(String, String, usize)>::new();
     let mut known_child_ids = Vec::new();
-    for child_id in root_folded.own_child_ids {
-        if visited.insert(child_id.clone()) && known_child_ids.len() < MAX_LIVE_CHILDREN {
-            known_child_ids.push(child_id.clone());
-            queue.push_back((root_id.to_owned(), child_id, 1));
+    let mut enqueue = |queue: &mut VecDeque<(String, String, usize)>,
+                       parent_id: &str,
+                       ids: Vec<String>,
+                       depth| {
+        for child_id in ids {
+            if visited.insert(child_id.clone()) && known_child_ids.len() < MAX_LIVE_CHILDREN {
+                known_child_ids.push(child_id.clone());
+                queue.push_back((parent_id.to_owned(), child_id, depth));
+            }
         }
-    }
+    };
+    enqueue(&mut queue, root_id, root_folded.own_child_ids, 1);
 
     let mut companion = None;
     if let Some(bucket) = (!queue.is_empty())
@@ -427,17 +412,11 @@ pub(super) fn fold_live_session_with_book(
             {
                 continue;
             }
-            let child_folded = fold_log(&child_log, root_id, prices);
+            let child_folded = fold_log(&child_log, root_id, &prices);
             all_entries.extend(child_folded.entries);
             has_unknown |= !child_folded.unknown_models.is_empty();
             if depth < MAX_LINEAGE_DEPTH {
-                for grand_id in child_folded.own_child_ids {
-                    if visited.insert(grand_id.clone()) && known_child_ids.len() < MAX_LIVE_CHILDREN
-                    {
-                        known_child_ids.push(grand_id.clone());
-                        queue.push_back((child_id.clone(), grand_id, depth + 1));
-                    }
-                }
+                enqueue(&mut queue, &child_id, child_folded.own_child_ids, depth + 1);
             }
         }
     }
@@ -447,14 +426,14 @@ pub(super) fn fold_live_session_with_book(
     for entry in session_entries(&all_entries, root_id) {
         fold.absorb(std::slice::from_ref(entry));
     }
-    fold.record_pricing(has_unknown, book_fingerprint);
+    fold.record_pricing(has_unknown, book_fingerprint.as_deref());
     fold.cursor = if known_child_ids.is_empty() {
         SpendCursor::new(main_len)
     } else {
         SpendCursor::with_state(
             main_len,
             &LiveSpendState {
-                child_ids: known_child_ids.clone(),
+                child_ids: known_child_ids,
             },
         )
     };
@@ -520,17 +499,13 @@ fn anchored_cursor(len: u64) -> SpendCursor {
     cursor
 }
 
-#[expect(clippy::too_many_arguments)]
 fn build_entry(
+    fold: &mut SpendFold<'_>,
     ts_secs: u64,
     usage: TokenUsage,
     provider: Option<&str>,
     model: Option<&str>,
-    thread_id: &str,
-    is_sidechain: bool,
     dedup_key: String,
-    prices: &PriceBook,
-    unknown_models: &mut BTreeMap<String, u64>,
 ) -> Option<CachedEntry> {
     if usage.is_empty() {
         return None;
@@ -548,18 +523,18 @@ fn build_entry(
             // DeepSeek has no distinct cache-write rate and bills cache-miss input
             // (including `cacheWriteTokens`) at the input rate; the book's DeepSeek
             // rows set `cache_creation_input_token_cost: 0.0`.
-            let pricing_split = if is_deepseek_provider(provider) {
+            let pricing_split = if non_deepseek_provider(provider).is_none() {
                 TokenSplit::new(input.saturating_add(cache_write), output).cached(0, cache_read)
             } else {
                 raw_split
             };
             let resolved = candidates
                 .iter()
-                .find_map(|candidate| prices.exact_price(candidate))
+                .find_map(|candidate| fold.prices.exact_price(candidate))
                 .or_else(|| {
                     candidates
                         .iter()
-                        .find_map(|candidate| prices.price(candidate))
+                        .find_map(|candidate| fold.prices.price(candidate))
                 });
             match resolved {
                 Some(price) => {
@@ -572,7 +547,7 @@ fn build_entry(
                 }
                 None => {
                     for candidate in &candidates {
-                        record_unknown_model(unknown_models, candidate, ts_secs);
+                        record_unknown_model(&mut fold.unknown_models, candidate, ts_secs);
                     }
                     0.0
                 }
@@ -583,52 +558,49 @@ fn build_entry(
 
     Some(CachedEntry {
         dedup_key: Some(dedup_key.into_boxed_str()),
-        thread_id: Some(thread_id.into()),
-        is_sidechain,
+        thread_id: Some(fold.thread_id.into()),
+        is_sidechain: fold.is_sidechain,
         model: model.map(Into::into),
         ..CachedEntry::new(ts_secs, cost_usd, &raw_split)
     })
 }
 
-fn is_deepseek_provider(provider: Option<&str>) -> bool {
-    matches!(
-        provider.map(str::trim).filter(|value| !value.is_empty()),
-        None | Some("deepseek" | "deepseek-official" | "deepseek-account" | "deepseek-vision")
-    )
+fn non_deepseek_provider(provider: Option<&str>) -> Option<&str> {
+    provider.map(str::trim).filter(|value| {
+        !value.is_empty()
+            && !matches!(
+                *value,
+                "deepseek" | "deepseek-official" | "deepseek-account" | "deepseek-vision"
+            )
+    })
 }
 
 fn price_candidates(model: &str, provider: Option<&str>) -> Vec<String> {
-    let model = model.trim();
-    if model.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    if is_deepseek_provider(provider) {
-        if let Some(bare) = model.strip_prefix("deepseek/") {
-            push_unique(&mut out, model.to_owned());
-            push_unique(&mut out, bare.to_owned());
-        } else if model.contains('/') {
-            push_unique(&mut out, model.to_owned());
-        } else {
-            push_unique(&mut out, format!("deepseek/{model}"));
-            push_unique(&mut out, model.to_owned());
+    match non_deepseek_provider(provider) {
+        None => {
+            if let Some(bare) = model.strip_prefix("deepseek/") {
+                if bare.is_empty() {
+                    vec![model.to_owned()]
+                } else {
+                    vec![model.to_owned(), bare.to_owned()]
+                }
+            } else if model.contains('/') {
+                vec![model.to_owned()]
+            } else {
+                vec![format!("deepseek/{model}"), model.to_owned()]
+            }
         }
-    } else if let Some(provider) = provider.map(str::trim).filter(|value| !value.is_empty()) {
-        let scoped = scoped_model_key(provider, model);
-        let prefix = format!("{}/", provider.replace('-', "_"));
-        if !model.starts_with(&prefix) {
-            push_unique(&mut out, scoped);
+        Some(provider) => {
+            let scoped = scoped_model_key(provider, model);
+            if scoped
+                .strip_suffix(model)
+                .is_some_and(|prefix| model.starts_with(prefix))
+            {
+                vec![model.to_owned()]
+            } else {
+                vec![scoped, model.to_owned()]
+            }
         }
-        push_unique(&mut out, model.to_owned());
-    } else {
-        push_unique(&mut out, model.to_owned());
-    }
-    out
-}
-
-fn push_unique(out: &mut Vec<String>, value: String) {
-    if !value.is_empty() && !out.contains(&value) {
-        out.push(value);
     }
 }
 
