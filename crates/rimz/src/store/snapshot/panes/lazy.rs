@@ -4,75 +4,29 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use super::{PaneBindingEvidence, PaneBindingIndex, pane_binding_evidence, pane_start_allows_bind};
+use super::{PaneBindingDisposition, PaneBindingIndex, pane_start_allows_bind};
 use crate::agents::AgentSpec;
 use crate::agents::{AgentState, SamePaneSessionPolicy, SessionOrigin};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::pane::PaneRef;
 use crate::store::snapshot::find_agent;
-use crate::store::snapshot::process::{pane_command_is_known, row_from_process};
+use crate::store::snapshot::process::{
+    pane_agent_kind, pane_command_is_known, pane_row, pane_worktree_path, row_from_process,
+};
 use crate::store::snapshot::row::{AgentCard, RowCard, SidebarRow};
 
-/// What a live pane running an agent command resolves to when no stamped agent
-/// claimed its pane id.
-pub(crate) enum AgentPaneRow<'a> {
-    /// An unstamped session bound to this pane by exact worktree cwd.
-    Agent(&'a AgentState),
-    /// A wired instance with no session bound yet.
-    Idle(Box<SidebarRow>),
-    /// A process row for an agent pane RimZ cannot follow. With a `kind` the
-    /// pane is still an addressable agent pane, in `lane`; the row takes none.
-    NotTracked {
-        kind: Option<AgentKind>,
-        row: Box<SidebarRow>,
-        lane: Option<crate::ids::Lane>,
-    },
-}
-
-/// Resolve a live pane running a known agent command ([`AgentPaneRow`]) to its
-/// row — the relaxation of stamped-id binding, kept tightly scoped here.
-pub(in crate::store::snapshot) fn agent_pane_for_pane<'a>(
-    pane: &PaneRef,
-    agents: &'a [AgentState],
-    pairings: &LazyAgentPairingResult,
-    wiring: &super::PaneWiring<'_>,
-    now: Timestamp,
-) -> Option<AgentPaneRow<'a>> {
-    let (kind, definition, cwd) = agent_pane_identity(pane)?;
-    if let Some(agent) = pairings
-        .pairings
-        .get(&pane.pane_id)
-        .and_then(|agent_index| agents.get(*agent_index))
-        .filter(|agent| agent.kind == kind && agent.worktree_path.as_deref() == Some(cwd))
-    {
-        return Some(AgentPaneRow::Agent(agent));
-    }
-    unbound_agent_row(
-        pane,
-        definition,
-        cwd,
-        wiring,
-        || untracked_mode_fix(pane, kind),
-        now,
-    )
-}
-
-#[cfg(test)]
-fn lazy_agent_pairing_diagnostics(
-    panes: &[PaneRef],
-    agents: &[AgentState],
-) -> Vec<LazyAgentPairingDiagnostic> {
-    compute_lazy_agent_pairings(panes, agents).diagnostics
-}
-
-pub(in crate::store::snapshot) struct LazyAgentPairingResult {
-    pairings: HashMap<PaneId, usize>,
+pub(in crate::store::snapshot) struct LazyAgentPairingResult<'a> {
+    pairings: HashMap<PaneId, &'a AgentState>,
     diagnostics: Vec<LazyAgentPairingDiagnostic>,
 }
 
-impl LazyAgentPairingResult {
+impl<'a> LazyAgentPairingResult<'a> {
     pub(in crate::store::snapshot) fn into_diagnostics(self) -> Vec<LazyAgentPairingDiagnostic> {
         self.diagnostics
+    }
+
+    pub(super) fn paired_agent(&self, pane_id: &PaneId) -> Option<&'a AgentState> {
+        self.pairings.get(pane_id).copied()
     }
 }
 
@@ -125,7 +79,7 @@ pub struct HookPaneRecoveryContext<'a> {
 }
 
 struct HookCandidate<'pane, 'agent> {
-    evidence: PaneBindingEvidence<'pane>,
+    pane: &'pane PaneRef,
     record: HookPaneRecoveryCandidate,
     occupied_by: Option<&'agent AgentState>,
 }
@@ -177,13 +131,12 @@ impl<'a> HookPaneRecoveryContext<'a> {
     ) -> HookPaneRecoverySelection {
         let mut candidates = panes
             .iter()
-            .map(pane_binding_evidence)
-            .map(|evidence| self.candidate(worktree_path, evidence))
+            .map(|pane| self.candidate(worktree_path, pane))
             .collect::<Vec<_>>();
         let decision = self.select_candidate(&mut candidates, client_focus);
         let pane = decision
             .pane_index
-            .map(|index| candidates[index].evidence.pane.clone());
+            .map(|index| candidates[index].pane.clone());
         HookPaneRecoverySelection {
             pane_id: pane.as_ref().map(|pane| pane.pane_id.clone()),
             pane,
@@ -248,7 +201,7 @@ impl<'a> HookPaneRecoveryContext<'a> {
         }
         let mut indices = selectable_candidate_indices(candidates, true)
             .into_iter()
-            .filter(|index| pane_has_focus_evidence(candidates[*index].evidence.pane, client_focus))
+            .filter(|index| pane_has_focus_evidence(candidates[*index].pane, client_focus))
             .filter(|index| !follows_latest || occupied_owner_is_resting(&candidates[*index]))
             .collect::<Vec<_>>();
         let mut occupied_sole = false;
@@ -282,22 +235,22 @@ impl<'a> HookPaneRecoveryContext<'a> {
     fn candidate<'pane>(
         &self,
         worktree_path: &str,
-        evidence: PaneBindingEvidence<'pane>,
+        pane: &'pane PaneRef,
     ) -> HookCandidate<'pane, 'a> {
         let mut reject_reasons = Vec::new();
-        if evidence.raw_cwd != Some(worktree_path) {
+        if pane.cwd.as_deref() != Some(worktree_path) {
             reject_reasons.push(HookPaneRecoveryRejectReason::CwdMismatch {
-                got: evidence.pane.cwd.clone(),
+                got: pane.cwd.clone(),
             });
         }
-        if evidence.agent_kind != Some(self.kind.as_str()) {
+        if pane_agent_kind(pane) != Some(self.kind.as_str()) {
             reject_reasons.push(HookPaneRecoveryRejectReason::CommandMismatch {
-                got: evidence.pane.command.clone(),
+                got: pane.command.clone(),
             });
         }
         let occupied_by_agent =
             self.binding_index
-                .live_foreign_owner(evidence, self.kind, self.agent_id);
+                .live_foreign_owner(pane, self.kind, self.agent_id);
         let occupied_by_agent_id = occupied_by_agent.map(|agent| agent.agent_id.to_string());
         if let Some(agent) = occupied_by_agent.filter(|agent| !agent.agent_id.is_provisional()) {
             tracing::debug!(
@@ -305,7 +258,7 @@ impl<'a> HookPaneRecoveryContext<'a> {
                 kind = self.kind.as_str(),
                 agent_id = self.agent_id.as_str(),
                 stamped_agent_id = agent.agent_id.as_str(),
-                pane = %evidence.pane.pane_id,
+                pane = %pane.pane_id,
                 "pane carries another live agent's durable stamp",
             );
             reject_reasons.push(HookPaneRecoveryRejectReason::StampedToOther {
@@ -313,21 +266,20 @@ impl<'a> HookPaneRecoveryContext<'a> {
             });
         }
         if self.registered_at.is_some_and(|registered_at| {
-            evidence
-                .process_start
+            pane.pane_process_start
                 .is_some_and(|started_at| started_at > registered_at)
-                && evidence.resumed_session_id != Some(self.agent_id)
+                && pane.resumed_session_id.as_ref() != Some(self.agent_id)
         }) {
             reject_reasons.push(HookPaneRecoveryRejectReason::StartedAfterSession);
         }
         HookCandidate {
-            evidence,
+            pane,
             occupied_by: occupied_by_agent,
             record: HookPaneRecoveryCandidate {
-                pane_id: evidence.pane.pane_id.clone(),
-                cwd: evidence.pane.cwd.clone(),
-                command: evidence.pane.command.clone(),
-                pane_process_start: evidence.process_start,
+                pane_id: pane.pane_id.clone(),
+                cwd: pane.cwd.clone(),
+                command: pane.command.clone(),
+                pane_process_start: pane.pane_process_start,
                 occupied_by_agent_id,
                 reject_reasons,
             },
@@ -464,7 +416,7 @@ fn select_focused_candidate(
         .filter(|index| {
             client_focus
                 .iter()
-                .any(|pane_id| pane_id == &candidates[*index].evidence.pane.pane_id)
+                .any(|pane_id| pane_id == &candidates[*index].pane.pane_id)
         })
         .collect::<Vec<_>>();
     for index in viable {
@@ -498,23 +450,14 @@ fn unique_candidate_index(
     let first = *focused.first()?;
     focused
         .iter()
-        .all(|index| {
-            candidates[*index].evidence.pane.pane_id == candidates[first].evidence.pane.pane_id
-        })
+        .all(|index| candidates[*index].pane.pane_id == candidates[first].pane.pane_id)
         .then_some(first)
 }
 
-#[cfg(test)]
-fn compute_lazy_agent_pairings(panes: &[PaneRef], agents: &[AgentState]) -> LazyAgentPairingResult {
-    let index = PaneBindingIndex::new(agents);
-    let pane_refs: Vec<&PaneRef> = panes.iter().collect();
-    compute_lazy_agent_pairings_with_index(&pane_refs, &index)
-}
-
-pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
+pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index<'a>(
     panes: &[&PaneRef],
-    index: &PaneBindingIndex<'_>,
-) -> LazyAgentPairingResult {
+    index: &PaneBindingIndex<'a>,
+) -> LazyAgentPairingResult<'a> {
     let candidates = lazy_pane_candidates(panes, index);
     if candidates.is_empty() {
         return LazyAgentPairingResult {
@@ -524,7 +467,7 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
     }
     let live_panes: HashSet<&PaneId> = panes.iter().map(|pane| &pane.pane_id).collect();
 
-    let mut pairings: HashMap<PaneId, usize> = HashMap::new();
+    let mut pairings: HashMap<PaneId, &'a AgentState> = HashMap::new();
     let mut diagnostics = Vec::new();
     let mut used_agents: HashSet<(&str, &str)> = HashSet::new();
     let mut used_panes: HashSet<&PaneId> = HashSet::new();
@@ -547,8 +490,8 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
         .flat_map(|(kind, cwd)| index.lazy_indices(kind, cwd).iter().copied())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter_map(|agent_index| index.agent(agent_index).map(|agent| (agent_index, agent)))
-        .filter(|(_, agent)| {
+        .filter_map(|agent_index| index.agent(agent_index))
+        .filter(|agent| {
             let Some(stamped) = agent.pane.as_ref() else {
                 return true;
             };
@@ -556,21 +499,20 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
                 && crate::agents::spec_by_kind(agent.kind.as_str())
                     .is_some_and(|definition| definition.capabilities.registers_lazily)
         })
-        .filter(|(_, agent)| !used_agents.contains(&(agent.kind.as_str(), agent.agent_id.as_str())))
+        .filter(|agent| !used_agents.contains(&(agent.kind.as_str(), agent.agent_id.as_str())))
         .collect::<Vec<_>>();
     sessions.sort_by(|left, right| {
         right
-            .1
             .last_activity
-            .cmp(&left.1.last_activity)
-            .then(left.1.agent_id.cmp(&right.1.agent_id))
+            .cmp(&left.last_activity)
+            .then(left.agent_id.cmp(&right.agent_id))
     });
 
-    for (agent_index, agent) in sessions {
+    for agent in sessions {
         let first_event = agent.registered_at.unwrap_or(agent.last_activity);
         let viable = candidates
             .iter()
-            .filter(|candidate| !used_panes.contains(&candidate.evidence.pane.pane_id))
+            .filter(|candidate| !used_panes.contains(&candidate.pane.pane_id))
             .filter(|candidate| agent.kind == candidate.kind)
             .filter(|candidate| agent.worktree_path.as_deref() == Some(candidate.cwd))
             .collect::<Vec<_>>();
@@ -579,14 +521,14 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
             .copied()
             .filter(|candidate| {
                 candidate
-                    .evidence
-                    .process_start
+                    .pane
+                    .pane_process_start
                     .is_some_and(|start| start <= first_event)
             })
             .max_by_key(|candidate| {
                 (
-                    candidate.evidence.process_start,
-                    Reverse(candidate.evidence.pane.pane_id.as_str()),
+                    candidate.pane.pane_process_start,
+                    Reverse(candidate.pane.pane_id.as_str()),
                 )
             })
             .map(|candidate| (candidate, LazyAgentPairingMethod::StartProximity))
@@ -594,17 +536,15 @@ pub(in crate::store::snapshot) fn compute_lazy_agent_pairings_with_index(
                 viable
                     .first()
                     .copied()
-                    .filter(|candidate| {
-                        pane_start_allows_bind(agent.last_activity, candidate.evidence.pane)
-                    })
+                    .filter(|candidate| pane_start_allows_bind(agent.last_activity, candidate.pane))
                     .map(|candidate| (candidate, LazyAgentPairingMethod::DeterministicFallback))
             });
         if let Some((candidate, method)) = selected {
             if viable.len() > 1 {
                 diagnostics.push(lazy_pairing_diagnostic(agent, candidate, method, &viable));
             }
-            pairings.insert(candidate.evidence.pane.pane_id.clone(), agent_index);
-            used_panes.insert(&candidate.evidence.pane.pane_id);
+            pairings.insert(candidate.pane.pane_id.clone(), agent);
+            used_panes.insert(&candidate.pane.pane_id);
             used_agents.insert((agent.kind.as_str(), agent.agent_id.as_str()));
         }
     }
@@ -624,27 +564,16 @@ fn lazy_pane_candidates<'p>(
         if index.stamped_agent(pane).is_some() {
             continue;
         }
-        let evidence = pane_binding_evidence(pane);
-        let Some((kind, _, cwd)) = agent_pane_identity_from_evidence(evidence) else {
+        let Some((kind, _, cwd)) = agent_pane_identity(pane) else {
             continue;
         };
-        candidates.push(LazyPaneCandidate {
-            evidence,
-            kind,
-            cwd,
-        });
+        candidates.push(LazyPaneCandidate { pane, kind, cwd });
     }
     candidates.sort_by(|left, right| {
-        left.evidence
-            .process_start
-            .cmp(&right.evidence.process_start)
-            .then_with(|| {
-                left.evidence
-                    .pane
-                    .pane_id
-                    .as_str()
-                    .cmp(right.evidence.pane.pane_id.as_str())
-            })
+        left.pane
+            .pane_process_start
+            .cmp(&right.pane.pane_process_start)
+            .then_with(|| left.pane.pane_id.as_str().cmp(right.pane.pane_id.as_str()))
     });
     candidates
 }
@@ -653,13 +582,13 @@ fn pair_resumed_sessions<'a, 'p>(
     panes: &[&'p PaneRef],
     candidates: &[LazyPaneCandidate<'p>],
     index: &PaneBindingIndex<'a>,
-    pairings: &mut HashMap<PaneId, usize>,
+    pairings: &mut HashMap<PaneId, &'a AgentState>,
     used_agents: &mut HashSet<(&'a str, &'a str)>,
     used_panes: &mut HashSet<&'p PaneId>,
 ) {
     if !candidates
         .iter()
-        .any(|candidate| candidate.evidence.resumed_session_id.is_some())
+        .any(|candidate| candidate.pane.resumed_session_id.is_some())
     {
         return;
     }
@@ -669,10 +598,10 @@ fn pair_resumed_sessions<'a, 'p>(
         .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()))
         .collect();
     for candidate in candidates {
-        let Some(resumed) = candidate.evidence.resumed_session_id else {
+        let Some(resumed) = candidate.pane.resumed_session_id.as_ref() else {
             continue;
         };
-        let Some((agent_index, agent)) = resumed_agent_for_candidate(
+        let Some(agent) = resumed_agent_for_candidate(
             index,
             candidate,
             resumed,
@@ -681,8 +610,8 @@ fn pair_resumed_sessions<'a, 'p>(
         ) else {
             continue;
         };
-        pairings.insert(candidate.evidence.pane.pane_id.clone(), agent_index);
-        used_panes.insert(&candidate.evidence.pane.pane_id);
+        pairings.insert(candidate.pane.pane_id.clone(), agent);
+        used_panes.insert(&candidate.pane.pane_id);
         used_agents.insert((agent.kind.as_str(), agent.agent_id.as_str()));
     }
 }
@@ -693,19 +622,19 @@ fn resumed_agent_for_candidate<'a>(
     resumed: &AgentSessionId,
     live_stamped_agents: &HashSet<(&'a str, &'a str)>,
     used_agents: &HashSet<(&'a str, &'a str)>,
-) -> Option<(usize, &'a AgentState)> {
+) -> Option<&'a AgentState> {
     let agent_index = index.root_index(candidate.kind, resumed.as_str())?;
     let agent = index.agent(agent_index)?;
     let key = (agent.kind.as_str(), agent.agent_id.as_str());
     (agent.worktree_path.as_deref() == Some(candidate.cwd)
         && !live_stamped_agents.contains(&key)
         && !used_agents.contains(&key))
-    .then_some((agent_index, agent))
+    .then_some(agent)
 }
 
 #[derive(Clone, Copy)]
 struct LazyPaneCandidate<'a> {
-    evidence: PaneBindingEvidence<'a>,
+    pane: &'a PaneRef,
     kind: &'static str,
     cwd: &'a str,
 }
@@ -722,15 +651,15 @@ fn lazy_pairing_diagnostic(
         worktree_path: agent.worktree_path.clone().unwrap_or_default(),
         session_registered_at: agent.registered_at,
         session_last_activity: agent.last_activity,
-        selected_pane: selected.evidence.pane.pane_id.clone(),
-        selected_pane_process_start: selected.evidence.process_start,
+        selected_pane: selected.pane.pane_id.clone(),
+        selected_pane_process_start: selected.pane.pane_process_start,
         method,
         candidates: viable
             .iter()
             .map(|candidate| LazyAgentPairingCandidateDiagnostic {
-                pane_id: candidate.evidence.pane.pane_id.clone(),
-                pane_process_start: candidate.evidence.process_start,
-                resumed_session_id: candidate.evidence.resumed_session_id.cloned(),
+                pane_id: candidate.pane.pane_id.clone(),
+                pane_process_start: candidate.pane.pane_process_start,
+                resumed_session_id: candidate.pane.resumed_session_id.clone(),
             })
             .collect(),
     }
@@ -740,8 +669,16 @@ fn lazy_pairing_diagnostic(
 /// known agent kind, the pane is not marked as a foreign-user elevated agent,
 /// and the pane has a non-empty worktree path from the mux cwd or RimZ's
 /// supervised-wrapper manifest.
-fn agent_pane_identity(pane: &PaneRef) -> Option<(&'static str, &'static AgentSpec, &str)> {
-    agent_pane_identity_from_evidence(pane_binding_evidence(pane))
+pub(super) fn agent_pane_identity(
+    pane: &PaneRef,
+) -> Option<(&'static str, &'static AgentSpec, &str)> {
+    if pane.elevated_agent.is_some() {
+        return None;
+    }
+    let kind = pane_agent_kind(pane)?;
+    let definition = crate::agents::spec_by_kind(kind)?;
+    let worktree_path = pane_worktree_path(pane)?;
+    Some((kind, definition, worktree_path))
 }
 
 fn pane_has_untracked_frontend(pane: &PaneRef, kind: &str) -> bool {
@@ -749,18 +686,6 @@ fn pane_has_untracked_frontend(pane: &PaneRef, kind: &str) -> bool {
         .as_deref()
         .or(pane.command.as_deref())
         .is_some_and(|cmdline| crate::agents::is_untracked_frontend(kind, cmdline))
-}
-
-fn agent_pane_identity_from_evidence(
-    evidence: PaneBindingEvidence<'_>,
-) -> Option<(&'static str, &'static AgentSpec, &str)> {
-    if evidence.pane.elevated_agent.is_some() {
-        return None;
-    }
-    let kind = evidence.agent_kind?;
-    let definition = crate::agents::spec_by_kind(kind)?;
-    let worktree_path = evidence.projection_worktree?;
-    Some((kind, definition, worktree_path))
 }
 
 /// The resting row for a wired agent pane that no session claimed: `○ <kind>`
@@ -774,45 +699,27 @@ fn idle_agent_row(
     default_model: Option<&str>,
     now: Timestamp,
 ) -> SidebarRow {
-    SidebarRow {
-        id: pane.pane_id.to_string(),
-        name: definition.kind.to_owned(),
-        pane: Some(pane.clone()),
-        worktree_path: Some(worktree_path.to_owned()),
-        checkout: None,
-        worktree_branch: None,
-        channel: lane
-            .as_ref()
-            .and_then(crate::ids::Lane::pin_name)
-            .map(Into::into),
+    pane_row(
+        pane,
+        definition.kind.to_owned(),
+        Some(worktree_path.to_owned()),
         lane,
-        unread: false,
-        inactive: false,
-        archived: false,
-        attention_score: 0,
-        attention_at_ms: None,
-        last_activity: pane
-            .pane_process_start
-            .or_else(|| {
-                let ms = i64::try_from(pane.first_seen_at_ms?).ok()?;
-                Timestamp::from_millisecond(ms).ok()
-            })
-            .unwrap_or(now),
-        card: RowCard::Agent(std::sync::Arc::new(AgentCard {
+        now,
+        RowCard::Agent(std::sync::Arc::new(AgentCard {
             model: default_model.map(ToOwned::to_owned),
             ..AgentCard::default()
         })),
-    }
+    )
 }
 
-fn unbound_agent_row(
+pub(super) fn unbound_agent_row(
     pane: &PaneRef,
     definition: &AgentSpec,
     worktree_path: &str,
     wiring: &super::PaneWiring<'_>,
     mode_fix: impl FnOnce() -> Option<String>,
     now: Timestamp,
-) -> Option<AgentPaneRow<'static>> {
+) -> Option<PaneBindingDisposition<'static>> {
     let wired_frontend = wiring.kinds.iter().any(|kind| kind == definition.kind)
         && !pane_has_untracked_frontend(pane, definition.kind);
     let note = wiring.untracked.get(definition.kind).cloned().or_else(|| {
@@ -835,14 +742,14 @@ fn unbound_agent_row(
         let lane = kind
             .as_ref()
             .and_then(|_| wiring.own_lanes.get(worktree_path).cloned());
-        return Some(AgentPaneRow::NotTracked {
+        return Some(PaneBindingDisposition::NotTracked {
             kind,
             row: Box::new(row),
             lane,
         });
     }
     wired_frontend.then(|| {
-        AgentPaneRow::Idle(Box::new(idle_agent_row(
+        PaneBindingDisposition::Idle(Box::new(idle_agent_row(
             pane,
             definition,
             worktree_path,
@@ -857,7 +764,7 @@ fn unbound_agent_row(
     })
 }
 
-fn untracked_mode_fix(pane: &PaneRef, kind: &str) -> Option<String> {
+pub(super) fn untracked_mode_fix(pane: &PaneRef, kind: &str) -> Option<String> {
     let command = pane
         .foreground_cmdline
         .as_deref()
@@ -874,15 +781,16 @@ pub(in crate::store::snapshot) fn row_from_frame_pane(
     now: Timestamp,
 ) -> Option<SidebarRow> {
     if let Some((kind, definition, worktree_path)) = agent_pane_identity(pane)
-        && let Some(AgentPaneRow::Idle(row) | AgentPaneRow::NotTracked { row, .. }) =
-            unbound_agent_row(
-                pane,
-                definition,
-                worktree_path,
-                wiring,
-                || untracked_mode_fix(pane, kind),
-                now,
-            )
+        && let Some(
+            PaneBindingDisposition::Idle(row) | PaneBindingDisposition::NotTracked { row, .. },
+        ) = unbound_agent_row(
+            pane,
+            definition,
+            worktree_path,
+            wiring,
+            || untracked_mode_fix(pane, kind),
+            now,
+        )
     {
         return Some(*row);
     }

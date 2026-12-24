@@ -75,25 +75,33 @@ impl<'a> PaneBindingIndex<'a> {
         self.roots.get(&(kind, agent_id)).copied()
     }
 
-    pub(super) fn lazy_indices<'b>(&'b self, kind: &'b str, worktree: &'b str) -> &'b [usize] {
+    fn lazy_indices<'b>(&'b self, kind: &'b str, worktree: &'b str) -> &'b [usize] {
         self.lazy_by_worktree
             .get(&(kind, worktree))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
-    pub(super) fn stamped_agent(&self, pane: &PaneRef) -> Option<&'a AgentState> {
+    fn stamped_matching<'b>(
+        &'b self,
+        pane: &'b PaneRef,
+        wanted: impl Fn(&AgentState) -> bool + 'b,
+    ) -> impl Iterator<Item = &'a AgentState> + 'b {
         self.stamped_by_pane
-            .get(&pane.pane_id)?
-            .iter()
+            .get(&pane.pane_id)
+            .into_iter()
+            .flatten()
             .filter_map(|index| self.agents.get(*index))
-            .filter(|agent| agent.parent_agent_id.is_none())
-            .filter(|agent| {
-                agent
-                    .pane
-                    .as_ref()
-                    .is_some_and(|stamped| stamped_agent_matches_live_pane(agent, stamped, pane))
+            .filter(move |agent| {
+                wanted(agent)
+                    && agent.pane.as_ref().is_some_and(|stamped| {
+                        stamped_agent_matches_live_pane(agent, stamped, pane)
+                    })
             })
+    }
+
+    pub(super) fn stamped_agent(&self, pane: &PaneRef) -> Option<&'a AgentState> {
+        self.stamped_agents(pane)
             .min_by(|left, right| left.compare_same_pane_owner(right))
     }
 
@@ -101,17 +109,7 @@ impl<'a> PaneBindingIndex<'a> {
         &'b self,
         pane: &'b PaneRef,
     ) -> impl Iterator<Item = &'a AgentState> + 'b {
-        self.stamped_by_pane
-            .get(&pane.pane_id)
-            .into_iter()
-            .flatten()
-            .filter_map(|index| self.agents.get(*index))
-            .filter(|agent| {
-                agent.parent_agent_id.is_none()
-                    && agent.pane.as_ref().is_some_and(|stamped| {
-                        stamped_agent_matches_live_pane(agent, stamped, pane)
-                    })
-            })
+        self.stamped_matching(pane, |agent| agent.parent_agent_id.is_none())
     }
 
     /// The newest RimZ launch, root or launched child, stamped on this live pane.
@@ -123,57 +121,37 @@ impl<'a> PaneBindingIndex<'a> {
         pane: &PaneRef,
         kind: &AgentKind,
     ) -> Option<&'a AgentState> {
-        self.stamped_by_pane
-            .get(&pane.pane_id)?
-            .iter()
-            .filter_map(|index| self.agents.get(*index))
-            .filter(|agent| {
-                (agent.parent_agent_id.is_none() || agent.is_launched_child())
-                    && agent.kind == *kind
-                    && (agent.launch_id.is_some() || agent.agent_id.is_provisional())
-            })
-            .filter(|agent| {
-                agent
-                    .pane
-                    .as_ref()
-                    .is_some_and(|stamped| stamped_agent_matches_live_pane(agent, stamped, pane))
-            })
-            .max_by(|left, right| {
-                left.registered_at
-                    .cmp(&right.registered_at)
-                    .then_with(|| left.agent_id.cmp(&right.agent_id))
-            })
+        self.stamped_matching(pane, |agent| {
+            (agent.parent_agent_id.is_none() || agent.is_launched_child())
+                && agent.kind == *kind
+                && (agent.launch_id.is_some() || agent.agent_id.is_provisional())
+        })
+        .max_by(|left, right| {
+            left.registered_at
+                .cmp(&right.registered_at)
+                .then_with(|| left.agent_id.cmp(&right.agent_id))
+        })
     }
 
     pub(super) fn stamped_launched_child(&self, pane: &PaneRef) -> Option<&'a AgentState> {
-        self.stamped_by_pane
-            .get(&pane.pane_id)?
-            .iter()
-            .filter_map(|index| self.agents.get(*index))
-            .filter(|agent| agent.is_launched_child())
-            .filter(|agent| {
-                agent
-                    .pane
-                    .as_ref()
-                    .is_some_and(|stamped| stamped_agent_matches_live_pane(agent, stamped, pane))
-            })
+        self.stamped_matching(pane, AgentState::is_launched_child)
             .min_by(|left, right| left.compare_same_pane_owner(right))
     }
 
-    pub(super) fn live_foreign_owner(
+    fn live_foreign_owner(
         &self,
-        evidence: PaneBindingEvidence<'_>,
+        pane: &PaneRef,
         kind: &AgentKind,
         agent_id: &AgentSessionId,
     ) -> Option<&'a AgentState> {
         self.stamped_by_pane
-            .get(&evidence.pane.pane_id)?
+            .get(&pane.pane_id)?
             .iter()
             .filter_map(|index| self.agents.get(*index))
             .filter(|agent| {
                 agent.kind == *kind
                     && agent.agent_id != *agent_id
-                    && pane_start_allows_bind(agent.last_activity, evidence.pane)
+                    && pane_start_allows_bind(agent.last_activity, pane)
             })
             .min_by(|left, right| left.compare_same_pane_owner(right))
     }
@@ -211,7 +189,7 @@ pub(super) struct PaneWiring<'a> {
 
 pub(super) struct PaneBinder<'a, 'p> {
     index: PaneBindingIndex<'a>,
-    pairings: &'p lazy::LazyAgentPairingResult,
+    pairings: &'p lazy::LazyAgentPairingResult<'a>,
     bound_agent_panes: HashMap<AgentKey<'a>, &'p PaneId>,
     seen_panes: HashSet<&'p PaneId>,
     wiring: PaneWiring<'a>,
@@ -222,7 +200,7 @@ pub(super) struct PaneBinder<'a, 'p> {
 impl<'a, 'p> PaneBinder<'a, 'p> {
     pub(super) fn new(
         index: PaneBindingIndex<'a>,
-        pairings: &'p lazy::LazyAgentPairingResult,
+        pairings: &'p lazy::LazyAgentPairingResult<'a>,
         wiring: PaneWiring<'a>,
         panes_produced_at_ms: Option<u64>,
         now: Timestamp,
@@ -248,20 +226,24 @@ impl<'a, 'p> PaneBinder<'a, 'p> {
         if let Some(agent) = self.index.stamped_launched_child(pane) {
             return self.bind_nested(agent, pane);
         }
-        if let Some(bind) = lazy::agent_pane_for_pane(
-            pane,
-            self.index.agents,
-            self.pairings,
-            &self.wiring,
-            self.now,
-        ) {
-            return match bind {
-                lazy::AgentPaneRow::Agent(agent) => self.bind(agent, pane),
-                lazy::AgentPaneRow::Idle(row) => PaneBindingDisposition::Idle(row),
-                lazy::AgentPaneRow::NotTracked { kind, row, lane } => {
-                    PaneBindingDisposition::NotTracked { kind, row, lane }
-                }
-            };
+        if let Some((kind, definition, cwd)) = lazy::agent_pane_identity(pane) {
+            if let Some(agent) = self
+                .pairings
+                .paired_agent(&pane.pane_id)
+                .filter(|agent| agent.kind == kind && agent.worktree_path.as_deref() == Some(cwd))
+            {
+                return self.bind(agent, pane);
+            }
+            if let Some(disposition) = lazy::unbound_agent_row(
+                pane,
+                definition,
+                cwd,
+                &self.wiring,
+                || lazy::untracked_mode_fix(pane, kind),
+                self.now,
+            ) {
+                return disposition;
+            }
         }
         if newborn_unknown_cwd(pane, self.panes_produced_at_ms) {
             PaneBindingDisposition::Quarantined
@@ -363,30 +345,6 @@ pub(super) fn pane_admits_card(
             || bindings.stamped_launched_child(pane).is_some();
     }
     true
-}
-
-/// Facts a pane exposes to binding policies. Raw cwd stays separate from the
-/// projection worktree because hook recovery intentionally requires the mux
-/// cwd while lazy snapshot pairing also accepts supervised-wrapper identity.
-#[derive(Clone, Copy)]
-pub(super) struct PaneBindingEvidence<'a> {
-    pub(super) pane: &'a PaneRef,
-    pub(super) agent_kind: Option<&'static str>,
-    pub(super) raw_cwd: Option<&'a str>,
-    pub(super) projection_worktree: Option<&'a str>,
-    pub(super) process_start: Option<Timestamp>,
-    pub(super) resumed_session_id: Option<&'a AgentSessionId>,
-}
-
-pub(super) fn pane_binding_evidence(pane: &PaneRef) -> PaneBindingEvidence<'_> {
-    PaneBindingEvidence {
-        pane,
-        agent_kind: pane_agent_kind(pane),
-        raw_cwd: pane.cwd.as_deref(),
-        projection_worktree: pane_worktree_path(pane),
-        process_start: pane.pane_process_start,
-        resumed_session_id: pane.resumed_session_id.as_ref(),
-    }
 }
 
 /// What a row's recorded owner says about the live pane its stamp names.

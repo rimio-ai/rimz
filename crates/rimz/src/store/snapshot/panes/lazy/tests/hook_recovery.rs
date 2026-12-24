@@ -914,9 +914,8 @@ fn hook_recovery_keeps_raw_cwd_stricter_than_projection_worktree() {
         cwd: None,
         ..candidate("terminal_30", true)
     };
-    let evidence = pane_binding_evidence(&wrapped);
-    assert_eq!(evidence.raw_cwd, None);
-    assert_eq!(evidence.projection_worktree, Some("/repo/main"));
+    assert_eq!(wrapped.cwd, None);
+    assert_eq!(pane_worktree_path(&wrapped), Some("/repo/main"));
 
     let selected = select(
         &[],

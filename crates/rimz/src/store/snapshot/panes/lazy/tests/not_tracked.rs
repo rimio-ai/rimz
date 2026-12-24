@@ -51,11 +51,13 @@ fn unbound_ladder_prefers_hooks_then_mode_then_wired_idle() {
         )
         .map(|bind| {
             let (row, has_identity, lane) = match bind {
-                AgentPaneRow::Idle(row) => {
+                PaneBindingDisposition::Idle(row) => {
                     let lane = row.lane.clone();
                     (row, true, lane)
                 }
-                AgentPaneRow::NotTracked { kind, row, lane } => (row, kind.is_some(), lane),
+                PaneBindingDisposition::NotTracked { kind, row, lane } => {
+                    (row, kind.is_some(), lane)
+                }
                 _ => unreachable!("the unbound rung yields only idle or not-tracked rows"),
             };
             (
