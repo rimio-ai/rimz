@@ -852,7 +852,7 @@ Thread costs use `POST /wham/usage/thread_usage/query`, or `/api/codex/usage/thr
 
 ## Project skills
 
-Codex reads `.agents/skills` (and `.codex/skills`) in the launch directory and each ancestor up to the nearest project marker (`.git` by default), with no trust gate (`openai/codex@rust-v0.177.1:codex-rs/ext/skills/src/host_roots.rs::repo_agents_skill_roots`). Project and user copies of one name are both listed, deduplicated only by canonical `SKILL.md` path, so a bare `$name` is ambiguous between them (`openai/codex@rust-v0.177.1:codex-rs/ext/skills/src/loader/host_merge.rs::merge_host_skill_root_snapshots`). A `skills.config` name selector disables every loaded skill of that name, project copies included.
+Codex reads `.agents/skills` (and `.codex/skills`) in the launch directory and each ancestor up to the nearest project marker (`.git` by default), with no trust gate (`openai/codex@rust-v0.177.1:codex-rs/ext/skills/src/host_roots.rs::repo_agents_skill_roots`). Project and user copies of one name are both listed, deduplicated only by canonical `SKILL.md` path, so a bare `$name` is ambiguous between them (`openai/codex@rust-v0.177.1:codex-rs/ext/skills/src/loader/host_merge.rs::merge_host_skill_root_snapshots`). A `skills.config` name selector disables every loaded skill of that name, project copies included. Observed on 0.180.0: `SKILL.md` frontmatter with unquoted scalar syntax errors (such as `: `, `[beta]`, or `@x` in `description`, or unquoted colons/brackets in `name`) still loads under the repaired frontmatter `name` rather than falling back to the directory name.
 
 ## Element sources
 
