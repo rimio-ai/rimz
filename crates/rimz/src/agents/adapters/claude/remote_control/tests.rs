@@ -390,7 +390,9 @@ fn rc_settings_from_reads_flags_conflicts_and_ignores_empties() {
         settings(json!({ "env": { "ANTHROPIC_BASE_URL": "https://gateway.example" } }))
             .env_endpoint_conflict
     );
-    assert!(settings(json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } })).env_endpoint_conflict);
+    assert!(
+        settings(json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } })).env_third_party_provider
+    );
     assert!(
         !settings(json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.anthropic.com/" } }))
             .env_endpoint_conflict
@@ -596,6 +598,7 @@ fn an_unrecorded_dialog_blocks_before_any_version_or_auth_gate() {
             auth_token: true,
             oauth_token: true,
             endpoint_conflict: true,
+            third_party_provider: true,
             traffic_switch: None,
         },
         consent(remote_consent::ConsentState::Unseeded),
@@ -818,7 +821,7 @@ fn third_party_provider_flags_require_truthy_values_while_traffic_switches_use_p
             Value::Null,
         ] {
             assert!(
-                !settings(json!({ "env": { (var): falsy } })).env_endpoint_conflict,
+                !settings(json!({ "env": { (var): falsy } })).env_third_party_provider,
                 "{var}={falsy}"
             );
         }
@@ -832,7 +835,7 @@ fn third_party_provider_flags_require_truthy_values_while_traffic_switches_use_p
             json!(true),
         ] {
             assert!(
-                settings(json!({ "env": { (var): truthy } })).env_endpoint_conflict,
+                settings(json!({ "env": { (var): truthy } })).env_third_party_provider,
                 "{var}={truthy}"
             );
         }
@@ -851,10 +854,16 @@ fn third_party_provider_flags_require_truthy_values_while_traffic_switches_use_p
     };
     for var in THIRD_PARTY_PROVIDER_VARS {
         for falsy in ["0", "false", "FALSE", "no", "off", "2", "", "   "] {
-            assert!(!env_lookup(var, falsy).endpoint_conflict, "{var}={falsy}");
+            assert!(
+                !env_lookup(var, falsy).third_party_provider,
+                "{var}={falsy}"
+            );
         }
         for truthy in ["1", "true", "TRUE", " yes ", "on"] {
-            assert!(env_lookup(var, truthy).endpoint_conflict, "{var}={truthy}");
+            assert!(
+                env_lookup(var, truthy).third_party_provider,
+                "{var}={truthy}"
+            );
         }
     }
     for switch in TRAFFIC_SWITCHES {
@@ -875,4 +884,96 @@ fn consent_pending_blocker_uses_dot_when_config_path_has_no_parent() {
         "{blocker}"
     );
     assert_eq!(blocker.fixes[0].command.as_deref(), Some("chmod u+w ."));
+}
+
+#[test]
+fn third_party_providers_block_remote_control_on_every_version() {
+    let auto_on = ClaudeRcSettings {
+        remote_control_at_startup: true,
+        ..ClaudeRcSettings::default()
+    };
+    for var in THIRD_PARTY_PROVIDER_VARS {
+        let env =
+            LaunchRcEnv::from_env(move |key| (key == var).then(|| std::ffi::OsString::from("1")));
+        let cfg = settings(json!({
+            "remoteControlAtStartup": true,
+            "env": { (var): "1" }
+        }));
+        for version in [v(51), v(195), v(196), None] {
+            assert_eq!(
+                readiness_from(
+                    version,
+                    settings_path(),
+                    readiness_settings(),
+                    &env,
+                    consent(remote_consent::ConsentState::Seeded),
+                    None,
+                ),
+                Err(Issue::AuthConflict {
+                    sources: vec![AuthConflictSource::EndpointEnv],
+                }),
+                "env {var} at {version:?}"
+            );
+            assert_eq!(
+                readiness_from(
+                    version,
+                    settings_path(),
+                    cfg.clone(),
+                    &LaunchRcEnv::default(),
+                    consent(remote_consent::ConsentState::Seeded),
+                    None,
+                ),
+                Err(Issue::AuthConflict {
+                    sources: vec![AuthConflictSource::SettingsEndpoint],
+                }),
+                "settings {var} at {version:?}"
+            );
+            assert!(
+                !pane_auto_enabled_from(&auto_on, version, &env),
+                "pane_auto env {var} at {version:?}"
+            );
+            assert!(
+                !pane_auto_enabled_from(&cfg, version, &LaunchRcEnv::default()),
+                "pane_auto settings {var} at {version:?}"
+            );
+        }
+    }
+
+    let base_url_env = LaunchRcEnv::from_env(|key| {
+        (key == ANTHROPIC_BASE_URL).then(|| std::ffi::OsString::from("https://gateway.example"))
+    });
+    let base_url_cfg = settings(json!({
+        "remoteControlAtStartup": true,
+        "env": { "ANTHROPIC_BASE_URL": "https://gateway.example" }
+    }));
+    for version in [v(195), None] {
+        assert!(
+            readiness_from(
+                version,
+                settings_path(),
+                base_url_cfg.clone(),
+                &base_url_env,
+                consent(remote_consent::ConsentState::Seeded),
+                None,
+            )
+            .is_ok(),
+            "custom base URL stays gated before 2.1.196: {version:?}"
+        );
+    }
+    assert_eq!(
+        readiness_from(
+            v(196),
+            settings_path(),
+            base_url_cfg,
+            &base_url_env,
+            consent(remote_consent::ConsentState::Seeded),
+            None,
+        ),
+        Err(Issue::AuthConflict {
+            sources: vec![
+                AuthConflictSource::EndpointEnv,
+                AuthConflictSource::SettingsEndpoint,
+            ],
+        })
+    );
 }
