@@ -158,7 +158,6 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
     let payload = known_payload(root_object)?.ok_or_else(|| Error::Schema {
         shape: safe_shape(root_object),
     })?;
-    classify_response_error(&payload)?;
 
     let instances = value_for(
         &payload,
@@ -317,9 +316,7 @@ fn explicitly_inactive(object: &Map<String, Value>) -> bool {
 fn plan_name(object: &Map<String, Value>) -> Option<String> {
     value_for(object, &["planName", "instanceName", "packageName"])
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .and_then(crate::agents::non_empty_trimmed)
 }
 
 fn quota_info(object: &Map<String, Value>) -> Option<&Map<String, Value>> {
@@ -429,8 +426,7 @@ fn classify_response_error(object: &Map<String, Value>) -> Result<(), Error> {
     {
         return Err(Error::Throttled);
     }
-    if code.contains("needlogin")
-        || code.contains("login")
+    if code.contains("login")
         || message.contains("console session")
         || message.contains("api key mode may be unavailable")
         || message.contains("login")
