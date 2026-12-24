@@ -227,7 +227,7 @@ Hook output is one JSON object with common fields, a top-level decision, and eve
 
 Successful plain-text stdout becomes `additionalContext` for `SessionStart`, `UserPromptSubmit`, and `UserPromptExpansion`. Other events receive it as `systemMessage` (`hookRunner.ts`).
 
-`StopFailure`, `MessageDisplay`, and `SessionDelete` are fire-and-forget: output and exit codes are ignored, and their command hooks run in a child that survives Qwen's exit (`hookRunner.ts`, `survivesParentExit`). `PostCompact` output has no control effect. An async hook's result reaches the next turn through `systemMessage` or `additionalContext`.
+`StopFailure`, `MessageDisplay`, and `SessionDelete` are fire-and-forget: output and exit codes are ignored, and, except in the managed hook runtime of `qwen serve` (`cli/src/serve/managed-hook-runtime.ts`, `waitForProcessTree: true`), their command hooks run under a detached `node --input-type=commonjs --eval` supervisor that survives Qwen's exit (`core/src/hooks/hookRunner.ts`, `survivesParentExit`), so the hook shell's `$PPID` is that supervisor process rather than Qwen. `PostCompact` output has no control effect. An async hook's result reaches the next turn through `systemMessage` or `additionalContext`.
 
 ### Event catalog
 
@@ -236,7 +236,7 @@ Successful plain-text stdout becomes `additionalContext` for `SessionStart`, `Us
 | `SessionStart` | `permission_mode`, `source` (`startup`, `resume`, `clear`, `compact`, `branch`), `model`, optional `agent_type` (`Bash`, `Explorer`, `Plan`, `Custom`) | `additionalContext` |
 | `SessionEnd` | `reason` (`clear`, `logout`, `prompt_input_exit`, `bypass_permissions_disabled`, `other`) | none |
 | `SessionDelete` | `deleted_session_id` | fire-and-forget |
-| `UserPromptSubmit` | `prompt`, optional `submitted_prompt` (the text as submitted) | block, `additionalContext` |
+| `UserPromptSubmit` | `prompt` (the text of the send, expanded except on ACP), optional `submitted_prompt` (see below the table) | block, `additionalContext` |
 | `UserPromptExpansion` | `command_name`, `command_args`, expanded `prompt` | block, `additionalContext` (escaped, 10,000 characters max) |
 | `InstructionsLoaded` | `file_path`, `memory_type` (`user`, `project`, `local`, `extension`), `load_reason` (`session_start`, `include`, `refresh`), optional `trigger_file_path`, `parent_file_path` | none |
 | `PreToolUse` | `permission_mode`, `tool_name`, `tool_input`, `tool_use_id`, optional provider `tool_call_id` | allow, deny, ask, `updatedInput` |
@@ -255,6 +255,8 @@ Successful plain-text stdout becomes `additionalContext` for `SessionStart`, `Us
 | `Notification` | `message`, optional `title`, `notification_type` (`permission_prompt`, `idle_prompt`, `auth_success`, `elicitation_dialog`) | none |
 | `TodoCreated` | `todo_id`, `todo_content`, `todo_status`, `all_todos[]` (`id`, `content`, `status`, optional `blockedBy`), `phase` (`validation`, `postWrite`) | block in `validation` only |
 | `TodoCompleted` | `todo_id`, `todo_content`, `previous_status`, `all_todos[]`, `phase` | block in `validation` only |
+
+On the core send path (terminal UI and headless), `UserPromptSubmit` fires for `UserQuery`, `ToolResult`, and `Hook` sends while skipping `Retry`, `Steer`, `Cron`, `Notification`, `Teammate`, and `Goal` (`core/src/core/client.ts`). An ACP session fires its own, except on continue, restored-question, and runtime-goal turns, with unexpanded space-joined request text as `prompt` and, except on retries and channel turns, `submitted_prompt` from request metadata (`cli/src/acp-integration/session/Session.ts`). For a terminal UI user query, `prompt` holds the model-bound text after slash-command (`slashCommandResult.content`) or `@`-file (`atCommandResult.processedQuery`) expansion (`cli/src/ui/hooks/use-llm-stream.ts`). On the core send path, `submitted_prompt` is set only on a `UserQuery` send whose `submittedPrompt` string is non-blank (`core/src/core/client.ts`). The Ink terminal UI drops the composer's own text in vim mode, after history or search recall, after a stash or rewind restore, and for `-i` / `--prompt-interactive` initial prompts (`cli/src/ui/AppContainer.tsx`, `cli/src/ui/components/InputPrompt.tsx`), but the message queue that carries every non-slash prompt fills a missing value with the queued text after paste and attachment expansion (`aggregateUserMessages` in `cli/src/ui/hooks/useMessageQueue.ts`). In those paths, `submitted_prompt` is therefore absent only for an idle slash command and for `/btw` while a reply streams, and it is always absent on tool-result and hook continuations; upstream's own hook docs still describe the omission without the queue fallback. Tool-result sends carry blank `prompt` unless text joined the tool responses: a drained steer or teammate message in the terminal UI (`cli/src/ui/hooks/use-llm-stream.ts`, `core/src/utils/partUtils.ts`), or a plan-mode or arena system reminder when headless mode continues an interrupted turn (`cli/src/nonInteractiveCli.ts`, `cli/src/nonInteractive/nonInteractiveHelpers.ts`). `Hook` continuations carry the Stop-hook continue reason, followed by any pending steer text, or `Please continue.` (`core/src/core/client.ts`).
 
 `duration_ms` is tool execution time in milliseconds, present when execution started. It excludes time spent waiting for approval (`types.ts`).
 
@@ -461,7 +463,7 @@ Native Qwen subagents have two context modes. A named subagent starts with a fre
 
 Definitions live in project `.qwen/agents/`, user `~/.qwen/agents/`, and extensions, as Markdown with YAML frontmatter. The frontmatter can set the model, `approvalMode` (`default`, `plan`, `auto-edit`, `yolo`, or `bubble`), `tools`, `disallowedTools`, MCP servers, and hooks. `bubble` sends background-agent approval requests to the parent UI. Per-agent hooks are executable configuration. Since 0.24.7, per-agent hooks are scoped to one invocation and filtered by owning session and agent. They do not fire for sibling agents (`hookPlanner.ts`, `hookRegistry.ts`).
 
-`--max-subagent-depth` (default 5, maximum 100. Setting `model.maxSubagentDepth`) bounds nesting. `SubagentStart` and `SubagentStop` carry the child's `agent_id` and `agent_type` and the root `session_id`, but no parent agent id. The [metadata sidecar](#subagent-transcripts-and-metadata) carries `parentSessionId`, `parentAgentId`, and `toolUseId`.
+`--max-subagent-depth` (default 5, maximum 100. Setting `model.maxSubagentDepth`) bounds nesting. `SubagentStart` and `SubagentStop` carry the child's `agent_id` and `agent_type` and the root `session_id`, but no parent agent id. The [metadata sidecar](#subagent-transcripts-and-metadata) carries `parentSessionId`, `parentAgentId`, and `toolUseId`. For both foreground and background subagents, `SubagentStop` runs before Qwen writes the terminal `status` into the `.meta.json` sidecar (`QwenLM/qwen-code@v0.25.1:packages/core/src/tools/agent/agent.ts`).
 
 External executors also support Claude Code through ACP and Codex through an ephemeral app-server thread. Codex tasks cannot receive messages or resume. External executor sessions cannot be restored after Qwen restarts ([pinned subagent reference](https://github.com/QwenLM/qwen-code/blob/v0.25.1/docs/users/features/sub-agents.md#claude-code-and-codex-subagents)).
 
@@ -608,7 +610,7 @@ Alibaba sells two plans through OpenAI-compatible provider entries. A provider-s
 
 `qwen auth` is removed: it prints a notice that points interactive users at `/auth`, headless users at provider environment variables, and auth status at `/doctor` (`cli/src/commands/auth.ts`). Qwen OAuth's free tier was discontinued on 2026-04-15, and the auth docs state it is not a selectable `/auth` entry. The removal notice still tells OAuth users to use `/auth`. A legacy `~/.qwen/oauth_creds.json` may remain.
 
-Qwen publishes no machine-readable remaining-quota API or command. The only inspected quota wire is third party: CodexBar's `AlibabaCodingPlanUsageFetcher.swift` posts a Coding Plan API key to the region's fixed Alibaba console `/data/api.json` host and reads an active instance's 5-hour, 7-day, and 30-day quotas. It is not a Qwen contract. Provider-billed dollars need provider billing facts that neither Qwen nor its transcript supplies.
+Qwen publishes no machine-readable remaining-quota API or command. The only inspected quota wire is third party: CodexBar's `AlibabaCodingPlanUsageFetcher.swift` posts a Coding Plan API key to the region's fixed Alibaba console `/data/api.json` host and reads an active instance's 5-hour, 7-day, and 30-day quotas. Its integer parser (`parseInt` in `steipete/CodexBar@c61e01e774c449b06324a1cc260af7c77cf17d47:Sources/CodexBarCore/Providers/Alibaba/AlibabaCodingPlanUsageFetcher.swift`) truncates a fractional JSON request count toward zero. This quota request is not a Qwen contract. Provider-billed dollars need provider billing facts that neither Qwen nor its transcript supplies.
 
 ## CLI and environment reference
 
@@ -641,7 +643,7 @@ Qwen publishes no machine-readable remaining-quota API or command. The only insp
 | `--safe-mode` / `QWEN_CODE_SAFE_MODE=true` | disable context files, hooks, extensions, skills, and MCP servers |
 | `--channel <name>` | caller identity: `VSCode`, `ACP`, `SDK`, `CI`, `desktop`, `daemon` |
 | `--acp` | ACP over stdio |
-| `QWEN_SYSTEM_MD` | replace the base system prompt verbatim from a file. `1` or `true` selects `.qwen/system.md`, `0` or `false` disables. A missing file is a hard error. Output style and `QWEN_SYSTEM_IDENTITY_MD` are ignored while it applies |
+| `QWEN_SYSTEM_MD` | replace the base system prompt verbatim from a file. `1` or `true` selects `.qwen/system.md`, `0` or `false` disables. A missing file is a hard error. Output style and `QWEN_SYSTEM_IDENTITY_MD` are ignored while it applies. `--system-prompt` takes precedence over `QWEN_SYSTEM_MD` (`QwenLM/qwen-code@v0.25.1:packages/core/src/core/client.ts::getMainSessionBaseSystemPrompt`) |
 | `QWEN_HOME` / `QWEN_RUNTIME_DIR` | config root / runtime root |
 | `QWEN_CODE_SUPPRESS_YOLO_WARNING=1` | silence the `--yolo` startup warning |
 | `NO_COLOR` | suppress ANSI where supported |
