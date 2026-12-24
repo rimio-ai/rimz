@@ -16,6 +16,23 @@ use crate::store::snapshot::testkit::*;
 use jiff::Timestamp;
 use serde_json::json;
 
+fn reduce_agent_states_seeded_with_identity(
+    seed: BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+    identity_state: AgentIdentityState,
+    events: &[FoldEvent<'_>],
+) -> (
+    BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+    AgentIdentityState,
+) {
+    super::reduce_agent_states_seeded_with_identity(
+        seed,
+        identity_state,
+        events,
+        false,
+        &FoldCarryover::default(),
+    )
+}
+
 fn raw_lifecycle(source: &str, params: serde_json::Value) -> EventEnvelope {
     raw_lifecycle_in(&workspace(), source, params)
 }
@@ -1951,7 +1968,7 @@ fn side_registration_removes_preexisting_state_and_launch_index() {
     let EventKind::AgentLifecycle(payload) = side.kind() else {
         panic!("lifecycle")
     };
-    reducer.reduce_lifecycle_event(&side, &payload, &|_| &[], &|_, _| &[]);
+    reducer.reduce_lifecycle_event(&side, &payload, &FoldCarryover::default());
     assert!(reducer.map.is_empty());
     assert!(reducer.launch_identity.by_agent.is_empty());
     assert!(reducer.launch_identity.by_instance.is_empty());

@@ -122,7 +122,11 @@ fn session_place(
     let Some(row) = row else {
         return (false, false);
     };
-    let stale = crate::store::snapshot::observation_stale_on(observation, row);
+    let stale = crate::store::snapshot::observation_stale_at(
+        observation,
+        row.launch_id.as_ref(),
+        row.epoch,
+    );
     let members = crate::agents::state::launch_members(agents.iter(), &row.kind, row.launch_key());
     let held_at = members
         .iter()
