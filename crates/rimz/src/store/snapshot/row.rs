@@ -7,8 +7,10 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use crate::agents::context::reading::CallSplit;
 use crate::agents::context::reading::{
-    CallSplit, ContextFill, JoinedContextReading, RetiredReadings, join_context_readings,
+    ContextFill, JoinedContextReading, RetiredReadings, join_context_readings,
 };
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::state::select_activity_description;
@@ -279,7 +281,8 @@ impl SidebarRow {
             .is_some_and(|process| process.state == ProcessState::Busy)
     }
 
-    pub fn context_window(&self) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn context_window(&self) -> Option<u64> {
         let default_window =
             crate::agents::context::ResolvedContextLimits::default_window(self.name.as_str());
         self.as_agent()
@@ -345,10 +348,6 @@ impl SidebarRow {
         self.as_agent()
             .is_some_and(|agent| !agent.compacted_since_prompt)
             && !self.has_empty_context_meter(scale)
-    }
-
-    pub fn call_split(&self) -> Option<RowCallSplit> {
-        self.as_agent().and_then(AgentCard::call_split)
     }
 
     pub(crate) fn card_value_state(
@@ -1463,10 +1462,9 @@ impl AgentCard {
         self.context_fill_with_default(None)
     }
 
-    pub fn call_split(&self) -> Option<RowCallSplit> {
-        self.context_reading()
-            .and_then(JoinedContextReading::call)
-            .map(RowCallSplit::from)
+    #[cfg(test)]
+    pub(crate) fn call_split(&self) -> Option<CallSplit> {
+        self.context_reading().and_then(JoinedContextReading::call)
     }
 
     pub fn has_session_history(&self) -> bool {
@@ -1568,39 +1566,6 @@ pub struct ProcessCard {
     pub cpu_pct: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_bps: Option<u64>,
-}
-
-/// The latest call's token composition, from the rich per-call blob or the
-/// lifecycle rail ([`AgentCard::call_split`]); the renderer legends it and
-/// segments the context bar by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowCallSplit {
-    /// Tokens read back from cache (`◌`).
-    pub cache_read: u64,
-    /// Tokens newly written into cache (`◍`).
-    pub cache_write: u64,
-    /// Fresh, uncached input (`↘`).
-    pub fresh_input: u64,
-    /// Output generated (`↗`) — it joins the window next turn.
-    pub output: u64,
-}
-
-impl From<CallSplit> for RowCallSplit {
-    fn from(split: CallSplit) -> Self {
-        Self {
-            cache_read: split.cache_read(),
-            cache_write: split.cache_write(),
-            fresh_input: split.fresh_input(),
-            output: split.output(),
-        }
-    }
-}
-
-impl RowCallSplit {
-    /// The window numerator — everything occupying the window after this call.
-    pub fn filled(&self) -> u64 {
-        self.cache_read + self.cache_write + self.fresh_input
-    }
 }
 
 /// `skip_serializing_if` helper: the resting phase is the default and stays off

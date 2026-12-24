@@ -301,7 +301,7 @@ fn fresh_windows_replay_captured_free_reset() {
 #[test]
 fn call_split_projects_only_with_known_input_sides() {
     // The per-call split a rollout's `last_token_usage` feeds onto the
-    // lifecycle rail projects onto the row, and its `filled()` — cache reads +
+    // lifecycle rail projects onto the row, and its `input_tokens()` — cache reads +
     // cache writes + fresh input, exactly the window numerator the `▣` percent
     // scales — stands in for the severity axis's absolute-token read when no
     // rich blob exists.
@@ -313,13 +313,15 @@ fn call_split_projects_only_with_known_input_sides() {
 
     let projected = row(&snapshot, "sess-1");
     let split = projected
+        .as_agent()
+        .unwrap()
         .call_split()
         .expect("the split projects onto the row");
-    assert_eq!(split.cache_read, 120_000);
-    assert_eq!(split.cache_write, 10_000);
-    assert_eq!(split.fresh_input, 9_200);
-    assert_eq!(split.output, 800);
-    assert_eq!(split.filled(), 139_200);
+    assert_eq!(split.cache_read(), 120_000);
+    assert_eq!(split.cache_write(), 10_000);
+    assert_eq!(split.fresh_input(), 9_200);
+    assert_eq!(split.output(), 800);
+    assert_eq!(split.input_tokens(), 139_200);
     assert_eq!(
         projected.context_fill().and_then(ContextFill::tokens),
         Some(139_200)
@@ -334,7 +336,7 @@ fn call_split_projects_only_with_known_input_sides() {
     let snapshot = room_with_agent_panes(vec![codex]);
 
     let projected = row(&snapshot, "sess-1");
-    assert_eq!(projected.call_split(), None);
+    assert_eq!(projected.as_agent().unwrap().call_split(), None);
     assert_eq!(
         projected.context_fill().and_then(ContextFill::tokens),
         Some(5_000)
@@ -346,7 +348,7 @@ fn call_split_projects_only_with_known_input_sides() {
     let snapshot = room_with_agent_panes(vec![output_only]);
 
     let projected = row(&snapshot, "sess-3");
-    assert_eq!(projected.call_split(), None);
+    assert_eq!(projected.as_agent().unwrap().call_split(), None);
     assert_eq!(projected.context_fill(), None);
 
     let mut cached_only =
@@ -360,13 +362,8 @@ fn call_split_projects_only_with_known_input_sides() {
 
     let projected = row(&snapshot, "sess-2");
     assert_eq!(
-        projected.call_split(),
-        Some(crate::store::snapshot::row::RowCallSplit {
-            cache_read: 99,
-            cache_write: 0,
-            fresh_input: 0,
-            output: 0,
-        })
+        projected.as_agent().unwrap().call_split(),
+        crate::agents::context::reading::CallSplit::new(None, None, Some(99), None)
     );
     assert_eq!(
         projected.context_fill().and_then(ContextFill::tokens),
