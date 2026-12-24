@@ -4,8 +4,6 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
-use crate::store::event::EventEnvelope;
-
 use super::{EventLogErr, Result, testkit};
 
 /// Encode one frame: `<decimal payload length> <crc32 of the payload,
@@ -31,18 +29,10 @@ pub(in crate::store) fn read_rows(path: &Path, start: u64) -> Result<Vec<(u64, b
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(EventLogErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+        Err(source) => return Err(EventLogErr::io(path)(source)),
     };
     file.seek(SeekFrom::Start(start))
-        .map_err(|source| EventLogErr::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(EventLogErr::io(path))?;
     let mut reader = BufReader::new(file);
     let mut rows: Vec<(u64, bool, Vec<u8>)> = Vec::new();
     let mut offset = start;
@@ -50,10 +40,7 @@ pub(in crate::store) fn read_rows(path: &Path, start: u64) -> Result<Vec<(u64, b
         let mut buf = Vec::new();
         let read = reader
             .read_until(b'\n', &mut buf)
-            .map_err(|source| EventLogErr::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            .map_err(EventLogErr::io(path))?;
         if read == 0 {
             break;
         }
@@ -117,10 +104,7 @@ pub(in crate::store) fn read_row_ending_at(
         {
             Ok(None)
         }
-        result => result.map_err(|source| EventLogErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        result => result.map_err(EventLogErr::io(path)),
     }
 }
 
@@ -136,32 +120,13 @@ pub(in crate::store) fn read_row_starting_at(path: &Path, start: u64) -> Result<
     testkit::count_path_bytes_read(path, row.len() as u64);
     match result {
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(EventLogErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(EventLogErr::io(path)(source)),
         Ok(_) if row.pop() == Some(b'\n') => Ok(Some(row)),
         Ok(_) => Ok(None),
     }
 }
 
-/// Decode one raw row into its event: unterminated and non-UTF-8 rows read as
-/// torn, terminated ones go through the frame decoder.
-pub(super) fn decode_row(at: u64, terminated: bool, bytes: &[u8]) -> Result<EventEnvelope> {
-    decode_record(at, terminated, bytes)
-}
-
-pub(in crate::store) fn decode_record<T: DeserializeOwned>(
-    at: u64,
-    terminated: bool,
-    bytes: &[u8],
-) -> Result<T> {
-    if !terminated {
-        return Err(EventLogErr::Torn {
-            offset: at,
-            reason: "unterminated frame".into(),
-        });
-    }
+pub(in crate::store) fn decode_record<T: DeserializeOwned>(at: u64, bytes: &[u8]) -> Result<T> {
     match std::str::from_utf8(bytes) {
         Ok(line) => decode_line(line, at),
         Err(err) => Err(EventLogErr::Torn {

@@ -184,7 +184,7 @@ pub fn repair_and_read(
             diag.emit(DiagEvent::HookIngressTruncated { start: at, end });
             break;
         }
-        match event_log::frame::decode_record(at, terminated, &bytes) {
+        match event_log::frame::decode_record(at, &bytes) {
             Ok(frame) => records.push((Some(frame), end)),
             Err(error) if error.is_corruption() => {
                 let fused = fused_frame(at, &bytes);
@@ -207,7 +207,7 @@ fn fused_frame(at: u64, row: &[u8]) -> Option<(u64, HookIngress)> {
         .filter(|&start| row[start].is_ascii_digit())
         .find_map(|start| {
             let start_at = at + start as u64;
-            let frame = event_log::frame::decode_record(start_at, true, &row[start..]).ok()?;
+            let frame = event_log::frame::decode_record(start_at, &row[start..]).ok()?;
             Some((start_at, frame))
         })
 }
@@ -257,7 +257,7 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
         else {
             return Ok(None);
         };
-        let id = match event_log::frame::decode_record::<HookIngress>(at, true, &bytes) {
+        let id = match event_log::frame::decode_record::<HookIngress>(at, &bytes) {
             Ok(frame) => Some(frame.event_id),
             Err(error) if error.is_corruption() => {
                 fused_frame(at, &bytes).map(|(_, frame)| frame.event_id)
@@ -311,8 +311,7 @@ pub fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, EventLogErr
     else {
         return Ok(None);
     };
-    let Ok(frame) = event_log::frame::decode_record::<HookIngress>(cursor.applied, true, &row)
-    else {
+    let Ok(frame) = event_log::frame::decode_record::<HookIngress>(cursor.applied, &row) else {
         return Ok(None);
     };
     Ok(Some(HookDrainLag {
@@ -376,18 +375,11 @@ pub fn truncate_drained(paths: &StatePaths, lock: &WorkspaceLock) -> Result<bool
 }
 
 fn log_len(paths: &StatePaths) -> Result<u64, EventLogErr> {
-    match fs::metadata(&paths.hook_ingress_log) {
-        Ok(metadata) => Ok(metadata.len()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(source) => Err(io_error(&paths.hook_ingress_log, source)),
-    }
+    event_log::log_len(&paths.hook_ingress_log)
 }
 
 fn io_error(path: &Path, source: io::Error) -> EventLogErr {
-    EventLogErr::Io {
-        path: path.to_path_buf(),
-        source,
-    }
+    EventLogErr::io(path)(source)
 }
 
 mod sampler;
