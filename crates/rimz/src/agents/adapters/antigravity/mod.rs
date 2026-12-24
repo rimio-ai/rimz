@@ -611,11 +611,16 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
             )
         {
             let path = Path::new(path);
-            decoded.set_final_message(session::last_assistant_message_under(
-                home,
-                path,
-                id.as_str(),
-            ));
+            if matches!(
+                observation.signal,
+                LifecycleSignal::TurnEnded { errored: false, .. }
+            ) {
+                decoded.set_final_message(session::last_assistant_message_under(
+                    home,
+                    path,
+                    id.as_str(),
+                ));
+            }
             if observation.background_shells.is_none() {
                 observation.background_shells = session::running_background_shells_under(
                     home,
