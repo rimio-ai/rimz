@@ -36,8 +36,10 @@ impl CatalogCache {
     }
 
     fn fresh(&self, now: u64) -> bool {
-        now.checked_sub(self.fetched_at)
-            .is_some_and(|age| age < FRESH_MS)
+        !self.catalog.is_empty()
+            && now
+                .checked_sub(self.fetched_at)
+                .is_some_and(|age| age < FRESH_MS)
     }
 }
 
@@ -194,8 +196,12 @@ pub(super) fn resolve(request: ModelAliasRequest<'_>) -> Option<ModelAliasResolu
     let mut reason = String::new();
     let mut refresh_failure = None;
     let mut cache_updated = false;
+    let fresh_hit = cache.as_ref().is_some_and(|cache| {
+        cache.fresh(now) && select(&cache.catalog, baked, request.effort).is_some()
+    });
     if let Err(err) = &lock {
         reason = format!("{err}; check cache directory permissions");
+    } else if fresh_hit {
     } else if cache
         .as_ref()
         .and_then(|cache| cache.failed_at)
@@ -213,11 +219,12 @@ pub(super) fn resolve(request: ModelAliasRequest<'_>) -> Option<ModelAliasResolu
                 if !usable {
                     reason = "fresh catalog has no matching family".into();
                 }
-                if usable
-                    || cache
-                        .as_ref()
-                        .and_then(|cache| select(&cache.catalog, baked, request.effort))
-                        .is_none()
+                if !catalog.is_empty()
+                    && (usable
+                        || cache
+                            .as_ref()
+                            .and_then(|cache| select(&cache.catalog, baked, request.effort))
+                            .is_none())
                 {
                     cache = Some(CatalogCache {
                         version: CACHE_VERSION,
@@ -342,7 +349,7 @@ pub(super) fn cached_catalog(
     login: &LoginKey,
 ) -> Option<crate::agents::capabilities::CachedModelCatalog> {
     CatalogCache::read(&paths.shared_model_catalog_path(login))
-        .filter(|cache| cache.fetched_at != 0)
+        .filter(|cache| cache.fetched_at != 0 && !cache.catalog.is_empty())
         .map(|cache| crate::agents::capabilities::CachedModelCatalog {
             entries: cache.catalog,
             targets: cache.targets,
