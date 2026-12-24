@@ -1618,3 +1618,38 @@ fn room_accounts_non_room_account_treats_unconfirmable_default_as_non_room() {
     assert_eq!(unavailable.non_room_account(&work), Some(work.name()));
     assert_eq!(unavailable.non_room_account(&default), Some(default.name()));
 }
+
+#[test]
+fn named_codex_login_drops_ambient_config_override() {
+    let ambient = BTreeMap::from([
+        ("HOME".to_owned(), "/home/me".to_owned()),
+        (
+            "RIMZ_CODEX_CONFIG".to_owned(),
+            "/srv/other/config.toml".to_owned(),
+        ),
+    ]);
+    let work = ProviderLogin::named(kind("codex"), name("work"), PathBuf::from("/srv/work"))
+        .expect("codex supports named logins");
+    let named_env = work.env(&ambient);
+    assert_eq!(
+        named_env.get("CODEX_HOME").map(String::as_str),
+        Some("/srv/work")
+    );
+    assert!(!named_env.contains_key("RIMZ_CODEX_CONFIG"));
+    let codex = crate::agents::find_definition("codex").expect("codex adapter");
+    assert_eq!(
+        codex.model_config_path(&named_env),
+        Some(PathBuf::from("/srv/work/config.toml"))
+    );
+
+    let default = ProviderLogin::default_for(kind("codex"));
+    let default_env = default.env(&ambient);
+    assert_eq!(
+        default_env.get("RIMZ_CODEX_CONFIG").map(String::as_str),
+        Some("/srv/other/config.toml")
+    );
+    assert_eq!(
+        codex.model_config_path(&default_env),
+        Some(PathBuf::from("/srv/other/config.toml"))
+    );
+}
