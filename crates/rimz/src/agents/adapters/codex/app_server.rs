@@ -81,6 +81,7 @@ const DAEMON_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 
 const CODEX_APP_SERVER_SOCK_ENV: &str = "RIMZ_CODEX_APP_SERVER_SOCK";
 const LOADED_THREADS_MAX_PAGES: usize = 16;
+const MODEL_CATALOG_MAX_PAGES: usize = 16;
 
 pub(super) struct CodexAppServer<T: JsonRpcTransport> {
     transport: T,
@@ -419,7 +420,7 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
         let mut entries = Vec::new();
         let mut params = json!({ "includeHidden": true });
         let mut cursors = std::collections::HashSet::new();
-        loop {
+        for _ in 0..MODEL_CATALOG_MAX_PAGES {
             let result = self.transport.request("model/list", params.clone())?;
             let page: ModelListResponse = serde_json::from_value(result)
                 .map_err(|err| AppServerErr::Protocol(err.to_string()))?;
@@ -438,6 +439,11 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             let Some(cursor) = page.next_cursor else {
                 return Ok(entries);
             };
+            if cursor.is_empty() {
+                return Err(AppServerErr::Protocol(
+                    "model/list returned an empty pagination cursor".into(),
+                ));
+            }
             if !cursors.insert(cursor.clone()) {
                 return Err(AppServerErr::Protocol(
                     "model/list repeated a pagination cursor".into(),
@@ -445,6 +451,9 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             }
             params["cursor"] = json!(cursor);
         }
+        Err(AppServerErr::Protocol(format!(
+            "model/list: exceeded {MODEL_CATALOG_MAX_PAGES} pages"
+        )))
     }
 
     fn thread_summary(&mut self, session_id: &str) -> Result<Option<ThreadSummary>, AppServerErr> {
