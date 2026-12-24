@@ -164,23 +164,23 @@ fn is_console_login(login_env: &BTreeMap<String, String>) -> bool {
     {
         return false;
     }
-    let Ok(settings) = super::install::claude_settings_path(login_env)
-        .and_then(|path| crate::agents::settings_json::read_json_object("claude", &path))
-    else {
-        return false;
-    };
-    if settings
-        .get("env")
-        .and_then(Value::as_object)
-        .is_some_and(|env| {
-            TOKEN_SOURCES.iter().any(|key| {
-                env.get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.is_empty())
+    if let Ok(path) = super::install::claude_settings_path(login_env) {
+        let Ok(settings) = crate::agents::settings_json::read_json_object("claude", &path) else {
+            return false;
+        };
+        if settings
+            .get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|env| {
+                TOKEN_SOURCES.iter().any(|key| {
+                    env.get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.is_empty())
+                })
             })
-        })
-    {
-        return false;
+        {
+            return false;
+        }
     }
     let env_value = |key: &str| {
         login_env
