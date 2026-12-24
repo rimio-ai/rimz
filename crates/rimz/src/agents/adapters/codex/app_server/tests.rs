@@ -177,6 +177,33 @@ fn model_catalog_follows_pages_and_preserves_resolution_fields() {
     );
 }
 
+#[test]
+fn model_catalog_rejects_empty_cursors_and_unbounded_pages() {
+    let empty_cursor = CannedTransport::new().with_sequence(
+        "model/list",
+        vec![
+            json!({"data": [{"id": "gpt-6"}], "nextCursor": ""}),
+            json!({"data": [], "nextCursor": null}),
+        ],
+    );
+    let mut client = CodexAppServer::new(empty_cursor);
+    assert!(matches!(
+        client.model_catalog(),
+        Err(AppServerErr::Protocol(_))
+    ));
+
+    let mut endless: Vec<Value> = (1..=20)
+        .map(|i| json!({"data": [{"id": format!("m-{i}")}], "nextCursor": format!("c-{i}")}))
+        .collect();
+    endless.push(json!({"data": [], "nextCursor": null}));
+    let mut client =
+        CodexAppServer::new(CannedTransport::new().with_sequence("model/list", endless));
+    assert!(matches!(
+        client.model_catalog(),
+        Err(AppServerErr::Protocol(_))
+    ));
+}
+
 fn ts() -> Timestamp {
     Timestamp::from_second(1_780_000_000).unwrap()
 }
