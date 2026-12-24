@@ -650,11 +650,6 @@ impl SidebarPipeline {
         }
         u64::try_from(end.duration_since(start).as_secs()).ok()
     }
-
-    pub fn clock_running(&self) -> bool {
-        (self.stage_started_at.is_some() || self.started_at.is_some())
-            && self.position() != PipelinePosition::Done
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1552,21 +1547,6 @@ mod tests {
         let encoded = serde_json::to_value(decoded).unwrap();
         assert_eq!(encoded["stage_prior_secs"], 0);
         assert!(encoded.get("visited").is_none());
-    }
-
-    #[test]
-    fn pipeline_clock_runs_only_with_a_start_outside_done() {
-        assert!(pipeline("Implement").clock_running());
-        assert!(pipeline("Review").clock_running());
-        assert!(!pipeline("Done").clock_running());
-        let mut run = pipeline("Plan");
-        run.started_at = None;
-        assert!(run.clock_running());
-        run.started_at = Some(jiff::Timestamp::UNIX_EPOCH);
-        run.stage_started_at = None;
-        assert!(run.clock_running());
-        run.started_at = None;
-        assert!(!run.clock_running());
     }
 
     #[test]

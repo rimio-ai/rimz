@@ -392,7 +392,6 @@ The board's ledger becomes stage visits. The parser folds parseable ledger entri
 
 - `SidebarPipeline::span_secs` adds prior seconds to the open visit's age, with no fallback to the run start. It is `None` at `Done`, without an open visit, or before its start.
 - `total_secs` measures from the run start to snapshot time, or to the stop at `Done`, capped at snapshot time.
-- `clock_running` requires either start stamp and a position outside `Done`.
 
 Every shared fast fold reads the pipeline cache, so a changed board publication reaches all panes without an adoption or skip memo.
 

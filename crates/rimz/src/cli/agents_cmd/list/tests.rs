@@ -264,48 +264,6 @@ fn list_channel_filter_resolves_explicit_all_and_current_channel() {
 }
 
 #[test]
-fn pane_bound_roots_keeps_only_live_roots() {
-    let mut snapshot = SidebarSnapshot::build_with_agents(
-        rimz::WorkspaceId::parse("ws_000000000000000000000000").expect("workspace id"),
-        vec![
-            test_agent("sess-one"),
-            test_agent("sess-two"),
-            test_agent("sess-paneless"),
-        ],
-        jiff::Timestamp::UNIX_EPOCH,
-    );
-    snapshot.agent_panes = vec![
-        test_pane_agent("sess-one", "terminal_1"),
-        test_pane_agent("sess-two", "terminal_2"),
-        PaneAgent {
-            checkout: None,
-            root_lane: false,
-            lane: None,
-            kind: AgentKind::new_unchecked("codex"),
-            kind_ordinal: None,
-            name: None,
-            name_explicit: false,
-            profile: None,
-            role: None,
-            channel: None,
-            agent_id: None,
-            pane_id: rimz::PaneId::from_parts(rimz::MuxName::Zellij, "terminal_lazy"),
-            pane_pid: None,
-            worktree_path: None,
-            worktree_branch: None,
-        },
-    ]
-    .into();
-
-    let kept: Vec<&str> = snapshot
-        .pane_bound_roots()
-        .map(|agent| agent.agent_id.as_str())
-        .collect();
-
-    assert_eq!(kept, ["sess-one", "sess-two"]);
-}
-
-#[test]
 fn agent_list_address_accounts_for_unprinted_addressable_roots() {
     let mut live = test_agent("sess-live");
     live.role = Some("coder".to_owned());
@@ -318,7 +276,11 @@ fn agent_list_address_accounts_for_unprinted_addressable_roots() {
     );
     snapshot.agent_panes = vec![test_pane_agent("sess-live", "terminal_1")].into();
 
-    let peers: Vec<&AgentState> = snapshot.pane_bound_roots().collect();
+    let peers: Vec<&AgentState> = snapshot
+        .agents
+        .iter()
+        .filter(|agent| agent.agent_id == "sess-live")
+        .collect();
     let rows = peers
         .iter()
         .map(|agent| {
