@@ -793,6 +793,86 @@ fn retry_clear_skips_kinds_without_request_retry_support() {
     );
 }
 
+#[test]
+fn claude_child_permission_request_never_writes_root_context_sidecar() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let workspace_id =
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+    let paths = crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id,
+        project_root: "/tmp/hooks-test".into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: "/tmp/hooks-test".into(),
+        worktree_branch: None,
+        session_name: "hooks-test".to_owned(),
+        mux_hint: None,
+    };
+    let claude = crate::agents::definition_by_kind("claude").unwrap();
+    let owner = crate::agents::HookIngressOwner::agent(Some(std::process::id()));
+    let send = |event: &str, payload: serde_json::Value| {
+        let mut decoded = claude
+            .decode_hook(event, &payload, &std::collections::BTreeMap::new())
+            .unwrap();
+        handle_lifecycle_hook(
+            &workspace,
+            &store,
+            claude,
+            &mut decoded,
+            &payload,
+            owner,
+            None,
+        )
+        .unwrap();
+    };
+
+    send(
+        "SessionStart",
+        serde_json::json!({
+            "session_id": "sess-root",
+            "effort": { "level": "high" },
+        }),
+    );
+    let before =
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-root")
+            .expect("root sidecar");
+    assert_eq!(before.context.effort.as_deref(), Some("high"));
+
+    send(
+        "PermissionRequest",
+        serde_json::json!({
+            "session_id": "sess-root",
+            "agent_id": "child-1",
+            "tool_name": "AskUserQuestion",
+            "permission_mode": "auto",
+            "effort": { "level": "medium" },
+            "context_window": { "context_window_size": 1_000_000 },
+        }),
+    );
+    let after = crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-root")
+        .expect("root sidecar");
+    assert_eq!(after.context.effort.as_deref(), Some("high"));
+    assert_eq!(after.context.tokens, None);
+
+    send(
+        "PermissionRequest",
+        serde_json::json!({
+            "session_id": "sess-clean",
+            "agent_id": "child-2",
+            "tool_name": "AskUserQuestion",
+            "effort": { "level": "medium" },
+        }),
+    );
+    assert!(
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-clean")
+            .is_none()
+    );
+}
+
 impl crate::agents::capabilities::InstallationCapability for SessionEndRefreshAdapter {}
 impl crate::agents::capabilities::LaunchCapability for SessionEndRefreshAdapter {}
 impl crate::agents::capabilities::SessionCapability for SessionEndRefreshAdapter {}
