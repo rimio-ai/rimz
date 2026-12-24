@@ -732,22 +732,13 @@ pub(super) fn valid_transcript(path: &Path, session_id: &str) -> bool {
             .is_some_and(|validated| validated.messages == path)
 }
 
-pub(super) fn refresh_context(path: &Path) -> LocalContextPatch {
-    let validated = path.parent().and_then(|directory| {
-        let metadata = validate_unscoped_session(directory.parent()?, directory)?.metadata;
-        let created_at = metadata.created_at.parse::<Timestamp>().ok()?;
-        Some((metadata, created_at))
-    });
-    let created_at = validated
-        .as_ref()
-        .map_or(Timestamp::UNIX_EPOCH, |(_, created_at)| *created_at);
-    let metadata = validated.map(|(metadata, _)| metadata);
+pub(super) fn refresh_context(path: &Path) -> Option<LocalContextPatch> {
+    let directory = path.parent()?;
+    let metadata = validate_unscoped_session(directory.parent()?, directory)?.metadata;
     let folded = fold(
         &read_transcript_tail(path).unwrap_or_default(),
-        created_at,
-        metadata
-            .as_ref()
-            .and_then(|metadata| metadata.status.as_deref()),
+        Timestamp::UNIX_EPOCH,
+        metadata.status.as_deref(),
     );
     let settle = match folded.turn {
         TurnState::Interrupted(at) => Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
@@ -760,19 +751,26 @@ pub(super) fn refresh_context(path: &Path) -> LocalContextPatch {
         TurnState::Failed(Some(at)) => Some(AgentTurnError::classified(at, None, None)),
         _ => None,
     };
-    let mut patch = LocalContextPatch {
+    Some(LocalContextPatch {
+        model_id: metadata
+            .model_id
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .map_or(FieldPatch::Clear, FieldPatch::Set),
+        effort: metadata
+            .effort_level
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .map_or(FieldPatch::Clear, FieldPatch::Set),
+        session_name: metadata
+            .title
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .map_or(FieldPatch::Clear, FieldPatch::Set),
         settle: settle.map_or(FieldPatch::Clear, FieldPatch::Set),
         turn_error: turn_error.map_or(FieldPatch::Clear, FieldPatch::Set),
         ..LocalContextPatch::authoritative_current()
-    };
-    if let Some(metadata) = metadata {
-        patch.model_id = metadata.model_id.map_or(FieldPatch::Clear, FieldPatch::Set);
-        patch.effort = metadata
-            .effort_level
-            .map_or(FieldPatch::Clear, FieldPatch::Set);
-        patch.session_name = metadata.title.map_or(FieldPatch::Clear, FieldPatch::Set);
-    }
-    patch
+    })
 }
 
 pub(super) fn messages(lines: &str) -> Vec<TranscriptMessage> {

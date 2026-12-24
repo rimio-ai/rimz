@@ -130,6 +130,44 @@ fn local_refresh_clears_absent_metadata_fields() {
 }
 
 #[test]
+fn local_refresh_applies_metadata_with_invalid_created_at_and_clears_blank_fields() {
+    use crate::agents::FieldPatch;
+    let root = tempfile::tempdir().unwrap();
+    let path = refresh_fixture(
+        root.path(),
+        json!({
+            "createdAt": "not-a-timestamp",
+            "modelId": " claude-sonnet-4.5 ",
+            "effortLevel": " high ",
+            "title": " Named ",
+        }),
+        &[],
+    );
+    let patch = refresh_at(&path).unwrap().context;
+    assert_eq!(
+        patch.model_id,
+        FieldPatch::Set("claude-sonnet-4.5".to_owned())
+    );
+    assert_eq!(patch.effort, FieldPatch::Set("high".to_owned()));
+    assert_eq!(patch.session_name, FieldPatch::Set("Named".to_owned()));
+
+    let blank = refresh_fixture(
+        root.path(),
+        json!({
+            "createdAt": "not-a-timestamp",
+            "modelId": "   ",
+            "effortLevel": "",
+            "title": " \t ",
+        }),
+        &[],
+    );
+    let patch = refresh_at(&blank).unwrap().context;
+    assert_eq!(patch.model_id, FieldPatch::Clear);
+    assert_eq!(patch.effort, FieldPatch::Clear);
+    assert_eq!(patch.session_name, FieldPatch::Clear);
+}
+
+#[test]
 fn local_refresh_skips_a_session_it_cannot_validate() {
     let root = tempfile::tempdir().unwrap();
     let path = refresh_fixture(root.path(), json!({}), &[]);
@@ -144,7 +182,12 @@ fn local_refresh_skips_a_session_it_cannot_validate() {
             refresh_at(&path).is_none(),
             "an unvalidated session yields no refresh, so every field is kept: {metadata:?}"
         );
+        assert!(
+            session::refresh_context(&path).is_none(),
+            "refresh_context abstains directly when session validation fails: {metadata:?}"
+        );
     }
+    assert!(session::refresh_context(Path::new("messages.jsonl")).is_none());
 }
 
 fn refreshed_running_agent(path: &Path) -> crate::agents::AgentState {
