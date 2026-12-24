@@ -29,7 +29,8 @@ pub(super) fn locate(
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> Option<LocalSessionObservation> {
     let home = super::CodexAdapter.config_home(login_env)?;
-    for root in ["sessions", "archived_sessions"] {
+    let mut best: Option<(RolloutCandidate, LocalSessionObservation)> = None;
+    for (root, active) in [("sessions", true), ("archived_sessions", false)] {
         let mut dirs = vec![home.join(root)];
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = fs::read_dir(dir) else {
@@ -47,6 +48,15 @@ pub(super) fn locate(
                 if !kind.is_file() || path.extension().is_none_or(|ext| ext != "jsonl") {
                     continue;
                 }
+                let candidate = RolloutCandidate {
+                    path: path.clone(),
+                    active,
+                };
+                if best.as_ref().is_some_and(|(current, _)| {
+                    revision_order(&candidate) <= revision_order(current)
+                }) {
+                    continue;
+                }
                 let Some(header) = read_rollout_header(&path) else {
                     continue;
                 };
@@ -60,12 +70,12 @@ pub(super) fn locate(
                 if let Some(found) =
                     observation_from_header(path, header, stamp, &HashSet::from([cwd.as_path()]))
                 {
-                    return Some(found);
+                    best = Some((candidate, found));
                 }
             }
         }
     }
-    None
+    best.map(|(_, found)| found)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -378,13 +388,11 @@ impl CodexPaneDiscovery {
                 let (header, stamp) = self.check_header(&path, checked);
                 if header.as_ref().is_some_and(|header| {
                     rollout_session_id(&path.path, header).as_ref() == Some(&session.id)
-                }) {
-                    if found.as_ref().is_none_or(|(current, _, _)| {
-                        revision_order(&path) > revision_order(current)
-                    }) {
-                        found = header.map(|header| (path, header, stamp));
-                    }
-                    break;
+                }) && found
+                    .as_ref()
+                    .is_none_or(|(current, _, _)| revision_order(&path) > revision_order(current))
+                {
+                    found = header.map(|header| (path, header, stamp));
                 }
             }
         }
@@ -829,13 +837,25 @@ pub(super) fn find_session_transcript(
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> Option<PathBuf> {
     let sessions = codex_sessions_root(login_env)?;
-    find_session_transcript_under(&sessions, session_id).or_else(|| {
-        if sessions.file_name().and_then(|name| name.to_str()) != Some("sessions") {
-            return None;
-        }
-        let archived = sessions.parent()?.join("archived_sessions");
-        find_session_transcript_under(&archived, session_id)
-    })
+    let active = find_session_transcript_under(&sessions, session_id)
+        .map(|path| RolloutCandidate { path, active: true });
+    let archived = (sessions.file_name().and_then(|name| name.to_str()) == Some("sessions"))
+        .then(|| {
+            sessions
+                .parent()
+                .map(|parent| parent.join("archived_sessions"))
+        })
+        .flatten()
+        .and_then(|archived| find_session_transcript_under(&archived, session_id))
+        .map(|path| RolloutCandidate {
+            path,
+            active: false,
+        });
+    [active, archived]
+        .into_iter()
+        .flatten()
+        .max_by(|left, right| revision_order(left).cmp(&revision_order(right)))
+        .map(|candidate| candidate.path)
 }
 
 pub(super) fn find_session_transcript_under(root: &Path, session_id: &str) -> Option<PathBuf> {

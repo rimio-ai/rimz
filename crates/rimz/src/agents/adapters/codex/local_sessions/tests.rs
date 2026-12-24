@@ -458,3 +458,57 @@ fn excludes_v2_and_structured_subagents_but_keeps_user_forks() {
         .collect::<Vec<_>>();
     assert_eq!(ids, [fork, root]);
 }
+
+#[test]
+fn locate_and_transcript_lookup_prefer_newest_revision_across_roots() {
+    use crate::agents::capabilities::SessionCapability as _;
+    use crate::agents::session::LocalSessionLookup;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let id = AgentSessionId::from("22222222-2222-4222-8222-222222222222");
+    let env =
+        std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), home.display().to_string())]);
+
+    let old_dir = date_path(home, false, 2);
+    let old_written = write_rollout(&old_dir, &id, "/original/cwd", "2025-01-01T00:00:00Z", 1);
+    let older = old_dir.join(format!("rollout-2025-01-01T00-00-00-{id}.jsonl"));
+    fs::rename(old_written, &older).unwrap();
+
+    let archive_dir = date_path(home, true, 0);
+    let new_written = write_rollout(
+        &archive_dir,
+        &id,
+        "/original/cwd",
+        "2025-01-01T00:00:00Z",
+        2,
+    );
+    let newer_archived = archive_dir.join(format!(
+        "rollout-2025-01-02T12-00-00-{id}_33333333-3333-4333-8333-333333333333.jsonl"
+    ));
+    fs::rename(new_written, &newer_archived).unwrap();
+
+    let LocalSessionLookup::Found(located) = super::super::CodexAdapter.locate_session(&id, &env)
+    else {
+        panic!("expected located session");
+    };
+    assert_eq!(located.transcript_path, newer_archived);
+    assert_eq!(
+        find_session_transcript(id.as_str(), &env).as_deref(),
+        Some(newer_archived.as_path())
+    );
+
+    let active_same_name = date_path(home, false, 0).join(newer_archived.file_name().unwrap());
+    fs::create_dir_all(active_same_name.parent().unwrap()).unwrap();
+    fs::copy(&newer_archived, &active_same_name).unwrap();
+    let LocalSessionLookup::Found(located_active) =
+        super::super::CodexAdapter.locate_session(&id, &env)
+    else {
+        panic!("expected active twin");
+    };
+    assert_eq!(located_active.transcript_path, active_same_name);
+    assert_eq!(
+        find_session_transcript(id.as_str(), &env).as_deref(),
+        Some(active_same_name.as_path())
+    );
+}

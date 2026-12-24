@@ -926,3 +926,28 @@ fn pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock() {
         after.1 - before.1
     );
 }
+
+#[test]
+fn pane_named_session_prefers_newer_archived_revision_over_older_active_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let created = at();
+    let today = today();
+    let older = session(home, OWNER, 2, created);
+    let archive_dir = date_path(home, true, 0);
+    let written = write_rollout(
+        &archive_dir,
+        OWNER,
+        "/workspace/project",
+        &created.to_string(),
+        created.as_second() as u64 + 60,
+    );
+    let newer_archived = archive_dir.join(format!("rollout-{today}T12-00-00-{OWNER}_{NEXT}.jsonl"));
+    fs::rename(written, &newer_archived).unwrap();
+
+    let request = demand(&[], &[OWNER], None);
+    let found = CodexPaneDiscovery::default().refresh(home, today, &[request], Instant::now());
+    assert_eq!(ids(&found), [OWNER]);
+    assert_eq!(found[0].transcript_path, newer_archived);
+    assert!(older.exists());
+}
