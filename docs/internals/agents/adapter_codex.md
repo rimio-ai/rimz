@@ -238,7 +238,7 @@ Both steps repeat for a while, because the pane or the usage reading can arrive 
 
 #### Turn-completion marker
 
-A turn can end in the rollout while its `Stop` hook never arrives. The marker settles such a row as complete, but only when `task_complete` carries a final message (`crates/rimz/src/agents/adapters/codex/transcript.rs::completed_turn_fallback`). Without one, the record looks exactly like the silent limit described above.
+A turn can end in the rollout while its `Stop` hook never arrives. The marker settles such a row as complete when `task_complete` carries a final message (`crates/rimz/src/agents/adapters/codex/transcript.rs::completed_turn_fallback`), or when the same turn exited `/review` with a non-null `review_output` (`crates/rimz/src/agents/adapters/codex/transcript.rs::scan_outcome_record`). Without either, the record looks like the silent limit described above.
 
 #### Turn-interruption marker
 

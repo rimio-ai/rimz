@@ -249,7 +249,7 @@ reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_
 
 [[skip]]
 slug = "hookless_review"
-reason = "reader gap at 0.177.1; /review ends with null last_agent_message on task_complete, which RimZ reads as a dead turn"
+reason = "not captured at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "safety_outage_pause"

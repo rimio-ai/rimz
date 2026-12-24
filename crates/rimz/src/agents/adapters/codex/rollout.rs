@@ -130,6 +130,7 @@ pub(crate) enum RolloutKind<'a> {
     TurnAborted,
     TaskComplete(CodexTaskComplete<'a>),
     ItemCompleted(CodexItemCompleted<'a>),
+    ReviewCompleted,
     Compacted,
     ConfigurationUpdate { effort: Cow<'a, str> },
     ToolCall(Cow<'a, str>),
@@ -353,6 +354,9 @@ fn decode_event<'a>(
             last_agent_message: payload.last_agent_message,
             error_field_present: payload.error.present(),
         }),
+        Some("exited_review_mode") if raw_is_non_null(payload.review_output.raw()) => {
+            RolloutKind::ReviewCompleted
+        }
         Some("item_completed") => {
             let item = parse_raw::<CompletedItem<'_>>(payload.item.raw()).unwrap_or_default();
             match item.item_type.as_deref() {
@@ -363,6 +367,9 @@ fn decode_event<'a>(
                 Some("AgentMessage") => {
                     message = item.visible_text();
                     RolloutKind::AgentMessage
+                }
+                Some("ExitedReviewMode") if raw_is_non_null(item.review_output.raw()) => {
+                    RolloutKind::ReviewCompleted
                 }
                 _ => RolloutKind::ItemCompleted(CodexItemCompleted {
                     turn_id: payload.turn_id,
@@ -482,6 +489,8 @@ struct EventPayload<'a> {
     #[serde(borrow, default)]
     item: RawField<'a>,
     #[serde(borrow, default)]
+    review_output: RawField<'a>,
+    #[serde(borrow, default)]
     thread_settings: RawField<'a>,
     #[serde(borrow, default)]
     error: RawField<'a>,
@@ -530,6 +539,8 @@ struct CompletedItem<'a> {
     text: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     content: Vec<CompletedItemContent<'a>>,
+    #[serde(borrow, default)]
+    review_output: RawField<'a>,
 }
 
 impl CompletedItem<'_> {
@@ -923,6 +934,10 @@ fn error_kinds<'a>(raw: Option<&'a RawValue>) -> Vec<Cow<'a, str>> {
         .map(BTreeMap::into_keys)
         .map(Iterator::collect)
         .unwrap_or_default()
+}
+
+fn raw_is_non_null(raw: Option<&RawValue>) -> bool {
+    raw.is_some_and(|raw| raw.get().trim() != "null")
 }
 
 fn raw_string<'a>(raw: Option<&'a RawValue>) -> Option<Cow<'a, str>> {

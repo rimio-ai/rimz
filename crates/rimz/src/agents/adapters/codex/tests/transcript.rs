@@ -1744,6 +1744,76 @@ fn messageless_task_complete_refreshes_as_unknown_death() {
 }
 
 #[test]
+fn review_exit_with_output_settles_complete_while_null_output_stays_dead() {
+    let completed_at: jiff::Timestamp = "2026-07-03T12:55:00.000Z".parse().unwrap();
+    let legacy_complete = [
+        json!({"timestamp":"2026-07-03T12:54:00.000Z","type":"event_msg","payload":{"type":"entered_review_mode","target":{"type":"uncommittedChanges"}}}),
+        json!({"timestamp":"2026-07-03T12:54:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-start"}}),
+        json!({"timestamp":"2026-07-03T12:54:59.000Z","type":"event_msg","payload":{"type":"exited_review_mode","review_output":{"findings":[],"overall_correctness":"patch is correct"}}}),
+        json!({"timestamp":"2026-07-03T12:55:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-complete","last_agent_message":null}}),
+    ];
+    let paginated_complete = [
+        json!({"timestamp":"2026-07-03T12:54:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-start"}}),
+        json!({"timestamp":"2026-07-03T12:54:59.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-start","item":{"type":"ExitedReviewMode","review_output":{"findings":[],"overall_correctness":"patch is correct"}}}}),
+        json!({"timestamp":"2026-07-03T12:55:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-complete","last_agent_message":null}}),
+    ];
+    for (label, rows) in [
+        ("codex_0139_legacy", legacy_complete.as_slice()),
+        ("codex_0180_paginated", paginated_complete.as_slice()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{label}.jsonl"));
+        let body = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{body}\n")).unwrap();
+        let refresh = refresh_path(&path, None, None, &dir.path().join("prices.sqlite"))
+            .expect("changed transcript refreshes");
+        assert_eq!(
+            refresh.context.settle,
+            FieldPatch::Set(TurnSettle::new(completed_at, TurnSettleOutcome::Complete)),
+            "{label}"
+        );
+        assert_eq!(refresh.context.turn_error, FieldPatch::Clear, "{label}");
+    }
+
+    let legacy_failed = [
+        json!({"timestamp":"2026-07-03T12:54:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-start"}}),
+        json!({"timestamp":"2026-07-03T12:54:59.000Z","type":"event_msg","payload":{"type":"exited_review_mode","review_output":null}}),
+        json!({"timestamp":"2026-07-03T12:55:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-complete","last_agent_message":null}}),
+    ];
+    let paginated_failed = [
+        json!({"timestamp":"2026-07-03T12:54:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-start"}}),
+        json!({"timestamp":"2026-07-03T12:54:59.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-start","item":{"type":"ExitedReviewMode","review_output":null}}}),
+        json!({"timestamp":"2026-07-03T12:55:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-complete","last_agent_message":null}}),
+    ];
+    for (label, rows) in [
+        ("legacy_null_output", legacy_failed.as_slice()),
+        ("paginated_null_output", paginated_failed.as_slice()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{label}.jsonl"));
+        let body = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{body}\n")).unwrap();
+        let refresh = refresh_path(&path, None, None, &dir.path().join("prices.sqlite"))
+            .expect("changed transcript refreshes");
+        let error = refresh
+            .context
+            .turn_error
+            .into_set()
+            .expect("failed review keeps unknown death");
+        assert_eq!(error.class, TurnErrorClass::Unknown, "{label}");
+        assert_eq!(refresh.context.settle, FieldPatch::Clear, "{label}");
+    }
+}
+
+#[test]
 fn resting_outcome_skips_compaction_blip_and_prefers_real_errors() {
     let compaction_complete = json!({
         "timestamp": "2026-07-03T12:55:00.000Z",
