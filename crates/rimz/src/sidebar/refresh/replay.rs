@@ -400,7 +400,7 @@ mod tests {
 
         let mut snapshot =
             SidebarSnapshot::build_with_agents(workspace_id, vec![closed, open], ended)
-                .with_live_panes(vec![pane1, pane2], None);
+                .with_live_panes(vec![pane1, pane2]);
         project_cache_clocks_for_replay(&mut snapshot, &runtime);
 
         let claude_card = snapshot

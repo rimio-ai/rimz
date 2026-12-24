@@ -4144,10 +4144,10 @@ fn call_kind_child_bare_total_on_ingress_never_becomes_window_occupancy() {
         })
         .unwrap();
 
-    let snap = store.snapshot_cached().unwrap().with_live_panes(
-        vec![pane("p1", "pi", &cwd), pane("p2", "codex", &cwd)],
-        None,
-    );
+    let snap = store
+        .snapshot_cached()
+        .unwrap()
+        .with_live_panes(vec![pane("p1", "pi", &cwd), pane("p2", "codex", &cwd)]);
     let pi_child = snap
         .rows()
         .find(|row| row.id == "pi-parent")

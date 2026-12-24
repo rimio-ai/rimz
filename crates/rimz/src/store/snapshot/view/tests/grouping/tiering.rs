@@ -24,7 +24,7 @@ fn ranked_snapshot_in(mut agents: Vec<AgentState>, project_root: Option<&str>) -
 
     list_agent_checkouts(room(agents))
         .with_project_root(project_root.map(PathBuf::from))
-        .with_live_panes(panes, None)
+        .with_live_panes(panes)
 }
 
 fn labels(snapshot: &SidebarSnapshot) -> Vec<String> {
@@ -351,14 +351,11 @@ fn native_child_attention_outranks_the_pinned_root_group() {
         agent_in("working", "/repo/working", AgentStatus::Running, 0).in_pane("%3"),
     ]))
     .with_project_root(Some(PathBuf::from("/repo")))
-    .with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo"),
-            pane("%2", "claude", "/repo/child"),
-            pane("%3", "claude", "/repo/working"),
-        ],
-        None,
-    );
+    .with_live_panes(vec![
+        pane("%1", "claude", "/repo"),
+        pane("%2", "claude", "/repo/child"),
+        pane("%3", "claude", "/repo/working"),
+    ]);
 
     assert_eq!(labels(&snapshot), ["child", "root", "working"]);
 }
@@ -369,13 +366,10 @@ fn process_only_root_group_is_pinned_and_never_folds() {
         agent_in("working", "/repo/working", AgentStatus::Running, 0).in_pane("%1"),
     ]))
     .with_project_root(Some(PathBuf::from("/repo")))
-    .with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/working"),
-            pane("%2", "zsh", "/repo"),
-        ],
-        None,
-    );
+    .with_live_panes(vec![
+        pane("%1", "claude", "/repo/working"),
+        pane("%2", "zsh", "/repo"),
+    ]);
     let before = labels(&snapshot);
     let root = std::sync::Arc::make_mut(&mut snapshot.worktree_groups)
         .iter_mut()

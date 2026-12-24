@@ -184,7 +184,7 @@ pub fn cached_alive_snapshot(
     );
     if let Some(frame_panes) = frame_panes {
         let (panes, projection) =
-            read_published_agent_projection(&base, frame_panes, runtime, session, None);
+            read_published_agent_projection(&base, frame_panes, runtime, session);
         super::enrich::fill_own_lanes(&mut base, &panes, &projection.local_sessions);
         base = base.with_local_sessions(&panes, projection.local_sessions);
     }
@@ -214,7 +214,6 @@ fn reap_cached_daemon_sessions_with(
         daemon_pids: &cache.daemon_pids,
         loaded: cache.loaded.as_ref(),
         frame_panes,
-        exclude_pane: None,
     });
 }
 
@@ -223,12 +222,11 @@ fn read_published_agent_projection(
     frame_panes: Vec<crate::pane::PaneRef>,
     runtime: &RuntimePaths,
     session: &str,
-    exclude: Option<&PaneId>,
 ) -> (
     Vec<crate::pane::PaneRef>,
     super::agent_projection::AgentProjection,
 ) {
-    let panes = snapshot.card_admitted_live_panes(frame_panes, exclude);
+    let panes = snapshot.card_admitted_live_panes(frame_panes);
     let projection = super::agent_projection::read_published(runtime, session, &panes);
     (panes, projection)
 }

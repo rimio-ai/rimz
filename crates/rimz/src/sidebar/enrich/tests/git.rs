@@ -94,7 +94,7 @@ fn marked_worktree_subfolder_shells_keep_one_place_and_its_git_facts() {
                 now,
             )
             .with_project_root(Some(dir.path().to_path_buf()))
-            .with_live_panes(panes.clone(), None);
+            .with_live_panes(panes.clone());
             let frame = crate::sidebar::frame::assemble_frame(panes, unix_now_ms(), "test");
             let mut opts = cached_opts();
             if fresh {
@@ -800,7 +800,7 @@ fn a_named_lane_carries_its_homes_git_facts_whatever_the_checkouts_marker_name()
                 vec![worktree.clone()],
                 BTreeMap::from([(worktree.clone(), "another-channel".to_owned())]),
             )
-            .with_live_panes(vec![pane("%1", "claude", worktree.to_str().unwrap())], None);
+            .with_live_panes(vec![pane("%1", "claude", worktree.to_str().unwrap())]);
     let mut cache = DiffStatsCache::default();
     cache.entries.insert(
         worktree.display().to_string(),

@@ -531,7 +531,7 @@ mod tests {
             vec![parent, child],
             now,
         )
-        .with_live_panes(panes, None)
+        .with_live_panes(panes)
     }
 
     #[test]

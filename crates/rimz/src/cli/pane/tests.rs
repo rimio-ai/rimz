@@ -342,7 +342,7 @@ fn pane_scope_keeps_nonagent_tabmates_but_filters_each_agent() {
         ],
         Timestamp::now(),
     )
-    .with_live_panes(panes.clone(), None);
+    .with_live_panes(panes.clone());
     for scope in ["auth", "#auth"] {
         let selected = filter_panes_by_scope(panes.clone(), &snapshot, scope);
         assert_eq!(
@@ -400,7 +400,7 @@ fn pane_list_role_handle_counts_only_same_lane_historical_roots() {
             vec![live, historical],
             Timestamp::now(),
         )
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
 
         let peers = pane_handle_peers(&snapshot);
         let live = snapshot
@@ -457,7 +457,7 @@ pub(super) fn root_and_launched_child_panes() -> (SidebarSnapshot, Vec<PaneRef>)
         vec![root, child, parent],
         Timestamp::now(),
     )
-    .with_live_panes(panes.clone(), None);
+    .with_live_panes(panes.clone());
     (snapshot, panes)
 }
 
@@ -517,7 +517,7 @@ fn pane_list_live_overlay_keeps_ordinal_disambiguation() {
         vec![first, second],
         Timestamp::now(),
     )
-    .with_live_panes(vec![first_pane.clone(), second_pane.clone()], None);
+    .with_live_panes(vec![first_pane.clone(), second_pane.clone()]);
     let peers = pane_handle_peers(&snapshot);
 
     let first = snapshot
@@ -703,7 +703,7 @@ fn pane_table_names_a_differing_agent_name_in_its_own_column() {
         vec![named, plain],
         Timestamp::now(),
     )
-    .with_live_panes(panes.clone(), None);
+    .with_live_panes(panes.clone());
     let (table, _) = pane_table(&panes, Some(&snapshot), None, false);
     let mut out = anstream::StripStream::new(Vec::new());
     table.render(&mut out).unwrap();

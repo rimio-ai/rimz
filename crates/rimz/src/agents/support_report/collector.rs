@@ -1666,7 +1666,7 @@ fn replay_sample_inner(
                     .with_agent_context(context_records.values().cloned().collect())
                     .with_subagent_context(subagent_contexts)
                     .with_agent_activity(&activities)
-                    .with_live_panes(panes, None);
+                    .with_live_panes(panes);
 
                 if checkpoint.has_cache_clock_assertion() {
                     super::account_tests::project_cache_clocks_for_replay(

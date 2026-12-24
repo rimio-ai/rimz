@@ -92,13 +92,10 @@ fn launched_child_ended_mid_turn_projects_failed_and_frees_its_parent() {
 
     let before_child_ended = reduce_agent_states(&events[..events.len() - 1]);
     let snapshot = SidebarSnapshot::build_with_agents(workspace(), before_child_ended, at(35))
-        .with_live_panes(
-            vec![
-                pane("%1", "codex", "/repo/main"),
-                pane("%2", "codex", "/repo/main"),
-            ],
-            None,
-        );
+        .with_live_panes(vec![
+            pane("%1", "codex", "/repo/main"),
+            pane("%2", "codex", "/repo/main"),
+        ]);
     let parent = row(&snapshot, "parent-session").as_agent().unwrap();
     assert_eq!(parent.status, AgentStatus::Running);
     assert_eq!(parent.phase, TurnPhase::Idle);
@@ -119,7 +116,7 @@ fn launched_child_ended_mid_turn_projects_failed_and_frees_its_parent() {
 
     for now in [at(40), at(40 + 3600)] {
         let snapshot = SidebarSnapshot::build_with_agents(workspace(), agents.clone(), now)
-            .with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+            .with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
         assert_eq!(rows(&snapshot).len(), 1, "now={now}");
         let parent = row(&snapshot, "parent-session");
         let children = parent.sub_agents();
@@ -925,7 +922,7 @@ fn delegating_launched_child_is_not_stalled_and_keeps_parent_running() {
             if launched && gc_ended.is_none() {
                 panes.push(pane("%3", "claude", "/repo/main"));
             }
-            let snapshot = room(vec![parent, child, grandchild]).with_live_panes(panes, None);
+            let snapshot = room(vec![parent, child, grandchild]).with_live_panes(panes);
             let parent_row = row(&snapshot, "root");
             let nested = parent_row
                 .sub_agents()
@@ -978,14 +975,11 @@ fn no_request_grandchild_keeps_delegating_child_and_parent_running() {
     grandchild = grandchild.in_pane("%3");
 
     let agents = vec![parent, child, grandchild];
-    let snapshot = room(agents.clone()).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "claude", "/repo/main"),
-            pane("%3", "claude", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = room(agents.clone()).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "claude", "/repo/main"),
+        pane("%3", "claude", "/repo/main"),
+    ]);
     let parent_row = row(&snapshot, "root");
     let nested = parent_row
         .sub_agents()
@@ -1066,7 +1060,6 @@ fn nested_child_on_spent_login_window_paints_paused_not_stalled() {
                 pane("%2", "claude", "/repo/main"),
                 pane("%3", "claude", "/repo/main"),
             ],
-            None,
             &provider_capacity(
                 "claude",
                 vec![RateLimitWindow {

@@ -75,14 +75,11 @@ fn origin_overrides_pin_every_adapter() {
             vec![fallback_agent],
             now,
         )
-        .with_live_panes(
-            vec![crate::pane::PaneRef {
-                command: Some(kind.to_owned()),
-                cwd: Some(worktree.display().to_string()),
-                ..pane
-            }],
-            None,
-        );
+        .with_live_panes(vec![crate::pane::PaneRef {
+            command: Some(kind.to_owned()),
+            cwd: Some(worktree.display().to_string()),
+            ..pane
+        }]);
         assert!(
             fallback_snapshot.rows().next().is_some(),
             "{kind} fallback row must exist"

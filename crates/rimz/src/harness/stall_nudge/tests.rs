@@ -32,7 +32,7 @@ fn staged() -> SidebarSnapshot {
         agents.into(),
         ts(10_000),
     )
-    .with_live_panes(panes, None);
+    .with_live_panes(panes);
     let group = &mut Arc::make_mut(&mut snapshot.worktree_groups)[0];
     group.pipeline = Some(SidebarPipeline {
         stages: vec!["Build".into()],

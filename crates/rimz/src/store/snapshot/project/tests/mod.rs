@@ -1910,10 +1910,10 @@ fn side_conversations_never_become_launched_children() {
         same_process_registration("root-session", "parent", 1, "tmux:%1", 83),
     );
     let baseline = SidebarSnapshot::build(workspace(), events.clone(), epoch())
-        .with_live_panes(vec![pane("%1", "codex", "/tmp/x")], None);
+        .with_live_panes(vec![pane("%1", "codex", "/tmp/x")]);
     events.extend(side_events);
     let snapshot = SidebarSnapshot::build(workspace(), events, epoch())
-        .with_live_panes(vec![pane("%1", "codex", "/tmp/x")], None);
+        .with_live_panes(vec![pane("%1", "codex", "/tmp/x")]);
     assert_eq!(snapshot.agents, baseline.agents);
     let parent = row(&snapshot, "root-session").as_agent().unwrap();
     assert_eq!(

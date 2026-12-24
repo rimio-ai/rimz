@@ -399,7 +399,6 @@ fn promoted_child_row_without_a_source_settles_on_its_own_card() {
     let project = |child: AgentState| {
         let snapshot = room(vec![child]).with_live_panes_and_provider_capacities(
             vec![pane("%2", "claude", "/repo/child")],
-            None,
             &provider_capacity("claude", vec![unprojectable_spent_window(-60)]),
         );
         let row = row(&snapshot, "child-1");
@@ -434,7 +433,6 @@ fn promoted_child_row_without_a_source_settles_on_its_own_card() {
     asking.raised_ask = Some(open_raised_ask("Ship now?", ago(5)));
     let snapshot = room(vec![asking]).with_live_panes_and_provider_capacities(
         vec![pane("%2", "claude", "/repo/child")],
-        None,
         &provider_capacity("claude", vec![unprojectable_spent_window(-60)]),
     );
     let card = row(&snapshot, "child-1").as_agent().unwrap();
@@ -515,7 +513,6 @@ fn launched_children_read_the_refusal_and_its_sentence_on_their_line_and_their_o
     );
     let snapshot = room(vec![promoted]).with_live_panes_and_provider_capacities(
         vec![pane("%2", "claude", "/repo/child")],
-        None,
         &refused(),
     );
     let promoted = row(&snapshot, "child-1");
@@ -551,7 +548,6 @@ fn promoted_launched_row_refusal_beats_waiting_child() {
 
     let snapshot = room(vec![promoted, grandchild]).with_live_panes_and_provider_capacities(
         vec![pane("%2", "claude", "/repo/child")],
-        None,
         &refused,
     );
     let promoted = row(&snapshot, "child-1");
@@ -584,7 +580,6 @@ fn promoted_raw_failed_launched_child_reads_paused_on_current_turn_limit_marker(
     let project = |child: AgentState| {
         let snapshot = room(vec![child]).with_live_panes_and_provider_capacities(
             vec![pane("%2", "agy", "/repo/child")],
-            None,
             &BTreeMap::new(),
         );
         let row = row(&snapshot, "child-1");

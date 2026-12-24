@@ -234,7 +234,6 @@ mod tests {
             daemon_pids: &inputs.daemon_pids,
             loaded: inputs.loaded.as_ref(),
             frame_panes: None,
-            exclude_pane: None,
         });
         assert!(
             base.agents.is_empty(),

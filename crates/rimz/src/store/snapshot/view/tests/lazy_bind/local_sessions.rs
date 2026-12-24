@@ -554,7 +554,7 @@ fn stock_kiro_session_bootstraps_only_when_a_live_pane_binds() {
             std::slice::from_ref(&pane),
             vec![event_observation("sess-live", 20, 10)],
         )
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     assert_eq!(snapshot.agents.len(), 1);
     assert_eq!(row(&snapshot, "sess-live").name, "kiro");
     assert_eq!(
@@ -592,7 +592,7 @@ fn exact_resume_wins_before_fresh_one_to_one_pairing() {
     ];
     let snapshot = room(Vec::new())
         .with_local_sessions(&[resumed.clone(), other.clone()], observations)
-        .with_live_panes(vec![resumed, other], None);
+        .with_live_panes(vec![resumed, other]);
     assert_eq!(snapshot.agents.len(), 2);
     assert_eq!(
         rollup_agent(&snapshot, "sess-b")
@@ -615,7 +615,7 @@ fn ambiguous_fresh_candidates_stay_identityless_idle_agent_rows() {
         &[first.clone(), second.clone()],
         vec![event_observation("sess-a", 20, 10)],
     );
-    let snapshot = snapshot.with_live_panes(vec![first, second], None);
+    let snapshot = snapshot.with_live_panes(vec![first, second]);
     assert!(snapshot.agents.is_empty());
     assert!(
         diagnostics.is_empty(),
@@ -648,7 +648,7 @@ fn newest_session_pairs_with_newest_compatible_pane() {
     ];
     let snapshot = room(Vec::new())
         .with_local_sessions(&[first.clone(), second.clone()], observations)
-        .with_live_panes(vec![first, second], None);
+        .with_live_panes(vec![first, second]);
     assert_eq!(snapshot.agents.len(), 2);
     assert_eq!(
         rollup_agent(&snapshot, "sess-first")
@@ -679,7 +679,7 @@ fn recordless_current_session_binds_only_to_its_live_process_incarnation() {
             std::slice::from_ref(&current_pane),
             vec![newborn_observation("sess-newborn", 20)],
         )
-        .with_live_panes(vec![current_pane], None);
+        .with_live_panes(vec![current_pane]);
 
     let agent = rollup_agent(&snapshot, "sess-newborn");
     assert_eq!(agent.status, AgentStatus::Idle);
@@ -696,7 +696,7 @@ fn recordless_current_session_binds_only_to_its_live_process_incarnation() {
             std::slice::from_ref(&stale_pane),
             vec![newborn_observation("sess-stale", 20)],
         )
-        .with_live_panes(vec![stale_pane], None);
+        .with_live_panes(vec![stale_pane]);
     assert!(stale.agents.is_empty());
     assert!(rows(&stale).iter().all(|row| row.is_process()));
 }
@@ -709,7 +709,7 @@ fn recordless_session_without_process_start_stays_a_process_row() {
             std::slice::from_ref(&pane),
             vec![newborn_observation("sess-newborn", 20)],
         )
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
 
     assert!(snapshot.agents.is_empty());
     assert!(rows(&snapshot).iter().all(|row| row.is_process()));
@@ -742,7 +742,7 @@ fn exact_resume_binds_an_empty_session_without_fresh_authorization() {
     let observation = observation("sess-resumed", 20, None, None);
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![observation])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
 
     assert_eq!(
         rollup_agent(&snapshot, "sess-resumed").status,
@@ -761,7 +761,7 @@ fn equal_process_starts_remain_ambiguous() {
             &[first.clone(), second.clone()],
             vec![newborn_observation("sess-newborn", 20)],
         )
-        .with_live_panes(vec![first, second], None);
+        .with_live_panes(vec![first, second]);
 
     assert!(snapshot.agents.is_empty());
     assert!(rows(&snapshot).iter().all(|row| row.is_process()));
@@ -775,7 +775,7 @@ fn observations_without_fresh_authorization_are_exact_resume_only() {
     observation.transcript_path = PathBuf::from("/antigravity/conversation-a/transcript.jsonl");
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![observation])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
 
     assert!(snapshot.agents.is_empty());
     assert!(rows(&snapshot).iter().all(|row| row.is_process()));
@@ -798,7 +798,7 @@ fn antigravity_transcript_question_projects_a_pane_only_wait() {
 
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![observation])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "conversation-a");
     assert_eq!(agent.status, AgentStatus::Waiting);
     assert_eq!(agent.phase, TurnPhase::Idle);
@@ -830,7 +830,7 @@ fn hook_bound_antigravity_question_does_not_need_workspace_latest_authorization(
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![observation])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "conversation-a");
     assert_eq!(agent.status, AgentStatus::Waiting);
     assert_eq!(agent.phase, TurnPhase::Idle);
@@ -860,7 +860,7 @@ fn kiro_open_ask_holds_despite_a_newer_local_session_write() {
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     assert_eq!(
         (
             rollup_agent(&snapshot, "kiro-session").effective_status(snapshot.now),
@@ -890,7 +890,7 @@ fn kiro_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
 
     let waiting = room(vec![durable.clone()])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local.clone()])
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     let agent = rollup_agent(&waiting, "kiro-session");
     assert_eq!(agent.status, AgentStatus::Waiting);
     assert_eq!(agent.task.as_deref(), Some("Which color?"));
@@ -903,7 +903,7 @@ fn kiro_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
 
     let unbound = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![local])
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     assert!(
         unbound.agents.is_empty(),
         "disk history cannot invent a card"
@@ -911,7 +911,7 @@ fn kiro_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
 
     let cleared = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), Vec::new())
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     assert_eq!(
         rollup_agent(&cleared, "kiro-session").status,
         AgentStatus::Running,
@@ -941,7 +941,7 @@ fn hook_bound_prompt_survives_bounded_local_observations_without_prompt_evidence
 
         let snapshot = room(vec![durable])
             .with_local_sessions(std::slice::from_ref(&pane), vec![local])
-            .with_live_panes(vec![pane], None);
+            .with_live_panes(vec![pane]);
         let merged = rollup_agent(&snapshot, "conversation-a");
         assert_eq!(merged.prompt.as_deref(), Some("sticky hook prompt"));
         assert!(merged.prompt_wake_only);
@@ -964,7 +964,7 @@ fn concrete_local_prompt_replaces_once_while_new_session_stays_blank() {
         .with_local_sessions(std::slice::from_ref(&shared_pane), vec![local.clone()]);
     let snapshot = snapshot
         .with_local_sessions(std::slice::from_ref(&shared_pane), vec![local])
-        .with_live_panes(vec![shared_pane], None);
+        .with_live_panes(vec![shared_pane]);
     let merged = rollup_agent(&snapshot, "conversation-a");
     assert_eq!(merged.prompt.as_deref(), Some("newer prompt"));
     assert!(!merged.prompt_wake_only);
@@ -1004,7 +1004,7 @@ fn latest_hook_bound_antigravity_conversation_consumes_the_shared_pane() {
 
     let snapshot = room(vec![older, newer])
         .with_local_sessions(std::slice::from_ref(&pane), vec![stale_cache, current])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "conversation-new");
@@ -1064,7 +1064,7 @@ fn lifecycle_state_newer_than_turn_start_but_older_than_activity_is_rejected() {
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![stale])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "conversation-a");
     assert_eq!(agent.status, AgentStatus::Running);
     assert_eq!(agent.prompt.as_deref(), Some("current turn"));
@@ -1099,7 +1099,7 @@ fn same_second_lifecycle_state_is_accepted_without_replacing_turn_start() {
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![current])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "conversation-a");
     assert_eq!(agent.status, AgentStatus::Success);
     assert_eq!(agent.prompt.as_deref(), Some("provider prompt"));
@@ -1138,7 +1138,7 @@ fn exact_identity_only_codex_observation_preserves_hook_owned_wait() {
             std::slice::from_ref(&pane),
             vec![identity_observation("codex", "session-a", 1)],
         )
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "session-a");
     assert_eq!(agent.status, AgentStatus::Waiting);
     assert_eq!(agent.prompt.as_deref(), Some("choose a database"));
@@ -1168,7 +1168,7 @@ fn newer_identity_only_observation_preserves_running_lifecycle_and_clocks() {
             std::slice::from_ref(&pane),
             vec![identity_observation("codex", "session-a", 1)],
         )
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "session-a");
     assert_eq!(agent.status, AgentStatus::Running);
     assert_eq!(agent.phase, TurnPhase::Acting);
@@ -1228,7 +1228,7 @@ fn stale_rollout_cannot_adopt_a_fresh_launch_or_add_session_history() {
         std::slice::from_ref(&pane),
         vec![identity_observation("codex", "session-old", 10)],
     );
-    let snapshot = snapshot.with_live_panes(vec![pane.clone()], None);
+    let snapshot = snapshot.with_live_panes(vec![pane.clone()]);
 
     assert!(
         snapshot
@@ -1531,7 +1531,7 @@ fn discovered_codex_agent(login: Option<&str>) -> AgentState {
     observation.login = login.map(|name| name.parse().expect("login name"));
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![observation])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     rollup_agent(&snapshot, "sess-live").clone()
 }
 
@@ -1613,7 +1613,7 @@ fn provisional_codex_adopted_by_discovery(launched_child: bool) -> (SidebarSnaps
     let child_pane = panes[1].clone();
     let snapshot = room(vec![parent, child])
         .with_local_sessions(&panes, vec![identity_observation("codex", "real-child", 1)])
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
     (snapshot, child_pane)
 }
 
@@ -1640,11 +1640,7 @@ fn discovery_on_registered_codex_child(
     observation.transcript_path = PathBuf::from(format!("/codex/refreshed/{session_id}.jsonl"));
     let (snapshot, diagnostics) =
         snapshot.with_local_sessions_and_diagnostics(&panes, vec![observation]);
-    (
-        snapshot.with_live_panes(panes, None),
-        child_pane,
-        diagnostics,
-    )
+    (snapshot.with_live_panes(panes), child_pane, diagnostics)
 }
 
 #[test]
@@ -1725,7 +1721,7 @@ fn registered_launched_child_accepts_its_own_session_without_clock_checks() {
 
         let (snapshot, diagnostics) =
             snapshot.with_local_sessions_and_diagnostics(&panes, vec![observation]);
-        let snapshot = snapshot.with_live_panes(panes, None);
+        let snapshot = snapshot.with_live_panes(panes);
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let child = rollup_agent(&snapshot, "real-child");
@@ -1842,7 +1838,7 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
 
         let snapshot = room(vec![make_waiting()])
             .with_local_sessions(std::slice::from_ref(&pane), vec![local])
-            .with_live_panes(vec![pane.clone()], None);
+            .with_live_panes(vec![pane.clone()]);
         let agent = rollup_agent(&snapshot, "ds-session");
         assert_eq!(agent.status, AgentStatus::Waiting, "lag={local_secs_ago}");
         assert!(
@@ -1867,7 +1863,7 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
     projected.phase = TurnPhase::Idle;
     let snapshot = room(vec![make_waiting()])
         .with_local_sessions(std::slice::from_ref(&pane), vec![fresher])
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     let updated = rollup_agent(&snapshot, "ds-session");
     assert_eq!(updated.status, AgentStatus::Success);
     assert!(
@@ -1889,7 +1885,7 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
     projected.phase = TurnPhase::Idle;
     let snapshot = room(vec![running])
         .with_local_sessions(std::slice::from_ref(&pane), vec![ended])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let row = rollup_agent(&snapshot, "ds-run");
     assert_eq!(row.status, AgentStatus::Success);
     assert_eq!(row.compacting_since, None);
@@ -1910,7 +1906,7 @@ fn pluginless_deepseek_row_still_projects_local_log_lifecycle() {
 
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane), vec![local])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&snapshot, "11111111-1111-4111-8111-111111111111");
     assert_eq!(agent.status, AgentStatus::Running);
     assert_eq!(agent.phase, TurnPhase::Acting);
@@ -1949,7 +1945,7 @@ fn same_second_local_wait_keeps_hook_subsecond_floor_across_activity_join() {
     let waiting = room(vec![durable.clone()])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local.clone()])
         .with_agent_activity(std::slice::from_ref(&prior_touch))
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     assert_eq!(
         row(&waiting, "conversation-a").status(),
         Some(AgentStatus::Waiting),
@@ -1963,7 +1959,7 @@ fn same_second_local_wait_keeps_hook_subsecond_floor_across_activity_join() {
     let answered = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local])
         .with_agent_activity(&[later_touch])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     assert_eq!(
         row(&answered, "conversation-a").status(),
         Some(AgentStatus::Running),
@@ -2028,7 +2024,7 @@ fn local_fold_not_newer_than_open_ask_preserves_antigravity_permission_ask() {
         let snapshot = room(vec![durable.clone()])
             .with_local_sessions(std::slice::from_ref(&pane), vec![local])
             .with_agent_context(vec![context_at(settle_at)])
-            .with_live_panes(vec![pane.clone()], None);
+            .with_live_panes(vec![pane.clone()]);
         let agent = rollup_agent(&snapshot, "conversation-a");
         assert_eq!(agent.status, AgentStatus::Waiting, "{label}");
         assert_eq!(agent.waiting_since, Some(ask_since), "{label}");
@@ -2055,7 +2051,7 @@ fn local_fold_not_newer_than_open_ask_preserves_antigravity_permission_ask() {
 
     let cleared = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane), vec![newer])
-        .with_live_panes(vec![pane], None);
+        .with_live_panes(vec![pane]);
     let agent = rollup_agent(&cleared, "conversation-a");
     assert_eq!(agent.status, AgentStatus::Success);
     assert_eq!(agent.waiting_since, None);
@@ -2093,7 +2089,7 @@ fn current_local_lifecycle_without_percentage_preserves_antigravity_durable_read
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
-        .with_live_panes(vec![pane1], None);
+        .with_live_panes(vec![pane1]);
 
     let folded = rollup_agent(&snapshot, "conversation-a");
     let fill = folded
@@ -2165,7 +2161,7 @@ fn disappearing_local_percentage_clears_kiro_percentage_reading() {
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
-        .with_live_panes(vec![pane1], None);
+        .with_live_panes(vec![pane1]);
 
     let folded = rollup_agent(&snapshot, "kiro-sess");
     assert_eq!(folded.context_fill(), None);
@@ -2211,7 +2207,7 @@ fn local_session_usage_carries_exact_marked_percent_and_explicit_clear() {
 
     let snapshot = room(Vec::new())
         .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
-        .with_live_panes(vec![pane1.clone()], None);
+        .with_live_panes(vec![pane1.clone()]);
     let folded = rollup_agent(&snapshot, "kiro-exact");
     let fill = folded
         .context_fill()

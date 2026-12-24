@@ -260,8 +260,8 @@ fn a_no_request_alert_opens_past_the_prompts_focus_receipt_and_notifies_waiting(
     context.agent_version = Some("2.1.300".to_owned());
     agent.context = Some(context);
     let workspace = crate::ids::WorkspaceId::from_project_root(Path::new("/repo/main"));
-    let mut snapshot = SidebarSnapshot::build_with_agents(workspace, vec![agent], now)
-        .with_live_panes(vec![pane], None);
+    let mut snapshot =
+        SidebarSnapshot::build_with_agents(workspace, vec![agent], now).with_live_panes(vec![pane]);
     snapshot.panes_produced_at_ms = Some(1);
     // The user typed the prompt in the pane, so the focus receipt is the prompt's time.
     let marks = ReadMarks::from_entries([("stuck".to_owned(), opened.as_millisecond())]);
@@ -320,7 +320,7 @@ fn a_nested_childs_no_request_alert_opens_its_parents_episode_and_notifies() {
     child.context = Some(context);
     let workspace = crate::ids::WorkspaceId::from_project_root(Path::new("/repo/main"));
     let mut snapshot = SidebarSnapshot::build_with_agents(workspace, vec![parent, child], now)
-        .with_live_panes(vec![pane_for("%1"), pane_for("%2")], None);
+        .with_live_panes(vec![pane_for("%1"), pane_for("%2")]);
     snapshot.panes_produced_at_ms = Some(1);
     // The user was reading the parent when the child's prompt went out.
     let marks = ReadMarks::from_entries([("lead".to_owned(), opened.as_millisecond())]);

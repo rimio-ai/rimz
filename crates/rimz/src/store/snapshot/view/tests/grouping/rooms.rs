@@ -17,16 +17,13 @@ fn directory_room_groups_git_backed_rows_by_resolved_worktree() {
     let snapshot = room(vec![query, billing])
         .with_root_class(RootClass::Directory)
         .with_project_root(Some(PathBuf::from("/srv/agents")))
-        .with_live_panes(
-            vec![
-                pane("%1", "claude", "/srv/agents/query-engine/src"),
-                pane("%2", "zsh", "/srv/agents/query-engine/src"),
-                pane("%3", "codex", "/srv/agents/billing"),
-                pane("%4", "zsh", "/srv/agents"),
-                pane("%5", "zsh", "/tmp/elsewhere"),
-            ],
-            None,
-        );
+        .with_live_panes(vec![
+            pane("%1", "claude", "/srv/agents/query-engine/src"),
+            pane("%2", "zsh", "/srv/agents/query-engine/src"),
+            pane("%3", "codex", "/srv/agents/billing"),
+            pane("%4", "zsh", "/srv/agents"),
+            pane("%5", "zsh", "/tmp/elsewhere"),
+        ]);
 
     let summary: Vec<(SidebarWorktreeKind, &str, &str, usize)> = snapshot
         .worktree_groups
@@ -105,7 +102,7 @@ fn non_repo_room_variants_share_the_root_pod_rule() {
                 worktree_roots.into_iter().map(PathBuf::from).collect(),
                 BTreeMap::new(),
             )
-            .with_live_panes(panes, None);
+            .with_live_panes(panes);
 
         assert_eq!(snapshot.worktree_groups.len(), 1, "{label}");
         let group = &snapshot.worktree_groups[0];
@@ -128,13 +125,10 @@ fn deeply_nested_git_backed_row_gets_own_worktree_pod() {
     let snapshot = room(vec![agent])
         .with_root_class(RootClass::Directory)
         .with_project_root(Some(PathBuf::from("/srv/agents")))
-        .with_live_panes(
-            vec![
-                pane("%1", "claude", "/srv/agents/org/team/repo/src"),
-                pane("%2", "zsh", "/srv/agents"),
-            ],
-            None,
-        );
+        .with_live_panes(vec![
+            pane("%1", "claude", "/srv/agents/org/team/repo/src"),
+            pane("%2", "zsh", "/srv/agents"),
+        ]);
 
     let summary: Vec<(SidebarWorktreeKind, &str, &str, usize)> = snapshot
         .worktree_groups

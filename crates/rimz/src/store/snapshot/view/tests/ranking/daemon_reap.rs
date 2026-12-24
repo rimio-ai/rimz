@@ -102,7 +102,6 @@ fn daemon_session_reap_handles_loaded_set_edges() {
             daemon_pids: &daemon_pids,
             loaded: loaded.as_ref(),
             frame_panes: None,
-            exclude_pane: None,
         });
         assert_eq!(rollup_ids(&snapshot), case.expected, "{}", case.label);
     }
@@ -150,7 +149,6 @@ fn daemon_session_reap_handles_stamped_pane_liveness() {
             daemon_pids: &daemon_pids,
             loaded: Some(&loaded),
             frame_panes: case.frame_panes.as_deref(),
-            exclude_pane: None,
         });
         assert_eq!(rollup_ids(&snapshot), case.expected, "{}", case.label);
     }
@@ -177,7 +175,6 @@ fn host_pane_roots_are_dropped_only_when_frame_is_present() {
         daemon_pids: &BTreeSet::new(),
         loaded: None,
         frame_panes: Some(&[host_pane, work_pane]),
-        exclude_pane: None,
     });
 
     assert_eq!(rollup_ids(&snapshot), vec!["normal"]);
@@ -187,7 +184,6 @@ fn host_pane_roots_are_dropped_only_when_frame_is_present() {
         daemon_pids: &BTreeSet::new(),
         loaded: None,
         frame_panes: None,
-        exclude_pane: None,
     });
 
     assert_eq!(
@@ -216,11 +212,10 @@ fn daemon_view_agent_survives_reap_and_live_pane_fold() {
         daemon_pids: &BTreeSet::new(),
         loaded: None,
         frame_panes: Some(&panes),
-        exclude_pane: None,
     });
 
     assert_eq!(rollup_ids(&snapshot), vec!["loop-root"]);
-    let snapshot = snapshot.with_live_panes(panes, None);
+    let snapshot = snapshot.with_live_panes(panes);
     assert_eq!(snapshot.agent_panes.len(), 1);
     assert!(
         snapshot

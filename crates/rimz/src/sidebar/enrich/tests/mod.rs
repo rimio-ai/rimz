@@ -289,7 +289,7 @@ fn dashboard_shows_only_the_rooms_current_account_per_provider() {
     let (_dir, runtime, snapshot) = runtime();
     let mut snapshot =
         SidebarSnapshot::build_with_agents(snapshot.workspace_id.clone(), agents, snapshot.now)
-            .with_live_panes(panes, None);
+            .with_live_panes(panes);
     snapshot.apply_machine_config(&config);
     let lanes = crate::sidebar::refresh::RefreshedLanes {
         spending: Default::default(),
@@ -1046,7 +1046,7 @@ fn scoped_provider_panels_match_full_fold_with_sign_in_and_alternate() {
         .collect();
     let (_dir, _runtime, base) = runtime();
     let snapshot = SidebarSnapshot::build_with_agents(base.workspace_id.clone(), agents, base.now)
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
 
     let pi_account = AgentAccount {
         metered: Some(true),

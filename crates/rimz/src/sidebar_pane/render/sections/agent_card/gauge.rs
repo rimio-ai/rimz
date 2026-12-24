@@ -865,13 +865,10 @@ mod tests {
                 vec![state.clone()],
                 now,
             )
-            .with_live_panes(
-                vec![crate::pane::PaneRef {
-                    command: Some("claude".to_owned()),
-                    ..state.pane.clone().unwrap()
-                }],
-                None,
-            );
+            .with_live_panes(vec![crate::pane::PaneRef {
+                command: Some("claude".to_owned()),
+                ..state.pane.clone().unwrap()
+            }]);
             display_model(snapshot.rows().next().unwrap()).map(|model| model.full())
         };
         assert_eq!(project(&state).as_deref(), Some("Opus 5"));

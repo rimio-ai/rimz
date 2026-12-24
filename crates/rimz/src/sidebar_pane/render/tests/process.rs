@@ -27,7 +27,7 @@ fn process_and_not_tracked_heads_draw_no_room_slot() {
 
 fn not_tracked_snapshot(label: &str, fix: &str) -> SidebarSnapshot {
     let mut snapshot =
-        snapshot_with(Vec::new()).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        snapshot_with(Vec::new()).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     let row = &mut std::sync::Arc::make_mut(
         &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
     )[0];
@@ -166,13 +166,10 @@ fn remote_control_host_pane_is_filtered_not_rendered() {
     // agent: the snapshot reducer filters it out, so it never reads as a
     // `claude` row. Remote control surfaces as a `⇅ rc` flag on the provider
     // dashboard (covered by the section tests), never as its own row.
-    let snapshot = snapshot_with(Vec::new()).with_live_panes(
-        vec![
-            pane("%1", "zsh", "/repo/main"),
-            pane("%2", "claude remote-control --spawn worktree", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = snapshot_with(Vec::new()).with_live_panes(vec![
+        pane("%1", "zsh", "/repo/main"),
+        pane("%2", "claude remote-control --spawn worktree", "/repo/main"),
+    ]);
     let screen = snapshot_to_screen(&snapshot, 32, 24);
     assert!(
         screen.contains("○ zsh"),
@@ -202,7 +199,7 @@ fn process_row_resource_stats_follow_busy_state() {
         let pane = pane("%1", command, "/repo/main");
         let mut snapshot = snapshot_with(Vec::new())
             .with_worktree_roots(vec!["/repo/main".into()], Default::default())
-            .with_live_panes(vec![pane], None);
+            .with_live_panes(vec![pane]);
         let row = &mut std::sync::Arc::make_mut(
             &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
         )[0];
@@ -243,7 +240,7 @@ fn proc_stats_hold_a_fixed_dim_grid() {
     use ratatui::style::Modifier;
 
     let busy = pane("%1", "cargo build --release", "/repo/main");
-    let mut snapshot = snapshot_with(Vec::new()).with_live_panes(vec![busy], None);
+    let mut snapshot = snapshot_with(Vec::new()).with_live_panes(vec![busy]);
     let row = &mut std::sync::Arc::make_mut(
         &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
     )[0];
@@ -339,7 +336,7 @@ fn render_process_rows_between_calm_cards_without_a_seam() {
     let mut shell = pane("%2", "zsh", "/repo/main");
     shell.first_seen_at_ms = Some((fixed_now().as_millisecond() - 10_000) as u64);
     let snapshot =
-        snapshot_with(vec![claude, codex]).with_live_panes(vec![stamped, shell, codex_pane], None);
+        snapshot_with(vec![claude, codex]).with_live_panes(vec![stamped, shell, codex_pane]);
 
     let rendered = snapshot_to_screen(&snapshot, 44, 24);
 
@@ -376,8 +373,7 @@ fn process_rows_dim_a_step_below_agent_cards() {
         claude.pane = Some(stamped.clone());
         let shell = pane("%2", "zsh", "/repo/main");
         let build = pane("%3", "cargo build --release", "/repo/main");
-        let snapshot =
-            snapshot_with(vec![claude]).with_live_panes(vec![stamped, shell, build], None);
+        let snapshot = snapshot_with(vec![claude]).with_live_panes(vec![stamped, shell, build]);
 
         let cost_rolls = CostRolls::default();
         let ctx = test_row_ctx(&snapshot, &theme, 44, 0, 0, &cost_rolls);
@@ -422,10 +418,11 @@ fn active_process_rows_use_the_configured_working_animation_style() {
         .expect("working animation spec"),
     );
     let theme = Theme::fixed_for_theme(false, &theme_config);
-    let snapshot = snapshot_with(Vec::new()).with_live_panes(
-        vec![pane("%1", "cargo build --release", "/repo/main")],
-        None,
-    );
+    let snapshot = snapshot_with(Vec::new()).with_live_panes(vec![pane(
+        "%1",
+        "cargo build --release",
+        "/repo/main",
+    )]);
 
     let cost_rolls = CostRolls::default();
     let ctx = test_row_ctx(&snapshot, &theme, 44, 0, 0, &cost_rolls);
@@ -445,13 +442,10 @@ fn active_process_rows_use_the_configured_working_animation_style() {
 
 #[test]
 fn render_agent_process_rows_present() {
-    let snapshot = snapshot_with(Vec::new()).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "node", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = snapshot_with(Vec::new()).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "node", "/repo/main"),
+    ]);
     let rendered = snapshot_to_screen(&snapshot, 80, 18);
 
     assert!(rendered.contains("○ claude"));
@@ -462,14 +456,14 @@ fn active_process_row_keeps_the_animation_tick_alive() {
     // A pane doing real work spins a braille frame, so the serve loop must hold
     // the fast animation tick for it just as it does for a running agent —
     // otherwise the spin crawls on the slow data tick.
-    let busy = snapshot_with(Vec::new()).with_live_panes(
-        vec![pane("%1", "cargo build --release", "/repo/main")],
-        None,
-    );
+    let busy = snapshot_with(Vec::new()).with_live_panes(vec![pane(
+        "%1",
+        "cargo build --release",
+        "/repo/main",
+    )]);
     assert_eq!(animation_cadence_for_test(&busy), AnimationCadence::Fast);
 
     // A bare shell is presence, not motion: it stays on the calm data tick.
-    let idle =
-        snapshot_with(Vec::new()).with_live_panes(vec![pane("%1", "zsh", "/repo/main")], None);
+    let idle = snapshot_with(Vec::new()).with_live_panes(vec![pane("%1", "zsh", "/repo/main")]);
     assert_eq!(animation_cadence_for_test(&idle), AnimationCadence::None);
 }

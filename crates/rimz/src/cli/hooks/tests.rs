@@ -3949,7 +3949,7 @@ fn antigravity_1_5_killed_parked_child_rests_with_no_shells_after_parent_rest_re
         rollup.agents.as_ref().clone(),
         now,
     )
-    .with_live_panes(vec![pane_ref], None);
+    .with_live_panes(vec![pane_ref]);
     let parent_row = view
         .rows()
         .find(|row| row.id == PARENT_ID)

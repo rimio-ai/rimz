@@ -77,7 +77,7 @@ fn compact_incident(with_side_fork: bool) -> SidebarSnapshot {
 
     let mut snapshot = room(reduce_agent_states(&events));
     snapshot.reap_stale_sessions();
-    snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")], None)
+    snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")])
 }
 
 #[test]

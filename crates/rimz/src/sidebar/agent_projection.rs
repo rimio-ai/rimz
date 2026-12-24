@@ -647,7 +647,7 @@ pub(super) fn project_published_for_frame(
         };
     }
     let panes = frame
-        .map(|frame| base.card_admitted_live_panes(frame.to_pane_refs(), None))
+        .map(|frame| base.card_admitted_live_panes(frame.to_pane_refs()))
         .unwrap_or_default();
     project_published(published, &LocalSessionInputs::from_panes(&panes))
 }
@@ -702,7 +702,7 @@ pub(crate) fn run_host_projection_pass(
     machine: &MachineConfig,
     last_published: &mut Option<AgentProjectionPublication>,
 ) -> crate::disk::atomic::Result<crate::testkit::HostProjectionPass> {
-    let admitted = snapshot.card_admitted_live_panes(panes.to_vec(), None);
+    let admitted = snapshot.card_admitted_live_panes(panes.to_vec());
     let inputs = LocalSessionInputs::from_panes(&admitted);
     let pane_demands = inputs.pane_demands(snapshot, &admitted);
     let observations = inputs.discover(state, &pane_demands, machine);

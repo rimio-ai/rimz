@@ -539,7 +539,7 @@ fn path_grouping_uses_project_roots_worktree_roots_and_safe_fallbacks() {
                 case.worktree_roots.into_iter().map(PathBuf::from).collect(),
                 BTreeMap::new(),
             )
-            .with_live_panes(case.panes, None);
+            .with_live_panes(case.panes);
 
         assert_eq!(snapshot.worktree_groups.len(), 1, "{}", case.label);
         let group = &snapshot.worktree_groups[0];
@@ -565,10 +565,7 @@ fn every_branch_at_the_project_root_shares_the_root_lane() {
             .in_pane("%2"),
     ])
     .with_project_root(Some(PathBuf::from(root)))
-    .with_live_panes(
-        vec![pane("%1", "claude", root), pane("%2", "claude", root)],
-        None,
-    );
+    .with_live_panes(vec![pane("%1", "claude", root), pane("%2", "claude", root)]);
 
     assert_eq!(
         snapshot
@@ -621,13 +618,10 @@ fn unstamped_marked_worktree_rows_fold_into_channel_pods() {
     snapshot.worktree_roots = vec![PathBuf::from(worktree)];
     snapshot.worktree_channels =
         BTreeMap::from([(PathBuf::from(worktree), "message-channel".to_owned())]);
-    let snapshot = snapshot.with_live_panes(
-        vec![
-            pane("%1", "claude", worktree),
-            pane("%2", "codex", worktree),
-        ],
-        None,
-    );
+    let snapshot = snapshot.with_live_panes(vec![
+        pane("%1", "claude", worktree),
+        pane("%2", "codex", worktree),
+    ]);
 
     assert_eq!(
         snapshot.worktree_groups.len(),
@@ -659,7 +653,7 @@ fn lone_unstamped_marked_worktree_row_uses_channel_pod() {
     snapshot.worktree_roots = vec![PathBuf::from(worktree)];
     snapshot.worktree_channels =
         BTreeMap::from([(PathBuf::from(worktree), "message-channel".to_owned())]);
-    let snapshot = snapshot.with_live_panes(vec![pane("%1", "claude", worktree)], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("%1", "claude", worktree)]);
 
     let group = snapshot.worktree_groups.first().expect("a group");
     assert_eq!(snapshot.worktree_groups.len(), 1);
@@ -724,7 +718,7 @@ fn worktree_home_does_not_admit_unlisted_shell_paths() {
         let snapshot = room(Vec::new())
             .with_project_root(project_root.map(PathBuf::from))
             .with_worktree_home(worktree_home.map(PathBuf::from))
-            .with_live_panes(vec![pane("%1", "zsh", path)], None);
+            .with_live_panes(vec![pane("%1", "zsh", path)]);
 
         assert_eq!(snapshot.worktree_groups.len(), 1, "{label}");
         let group = &snapshot.worktree_groups[0];
@@ -762,7 +756,7 @@ fn foreign_own_lanes_group_by_their_home_even_unlisted_and_branchless() {
         .collect();
     let snapshot = room(agents)
         .with_project_root(Some(PathBuf::from("/repo/rimz")))
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
     assert_eq!(
         snapshot
             .worktree_groups

@@ -150,7 +150,6 @@ fn resolution_frame_folds_bound_and_lazy_panes_without_render_spine() {
     let snapshot = fold_resolution_frame(
         snapshot,
         frame,
-        None,
         WiredAgentProjection {
             kinds: vec!["codex".to_owned()],
             default_models: std::collections::BTreeMap::new(),
@@ -215,13 +214,8 @@ fn resolution_frame_uses_rest_certificates_before_selecting_the_pane_owner() {
         SidebarSnapshot::build_with_agents(workspace, vec![dead_owner, successor], newer_at);
     let frame = assemble_frame(vec![live_pane], 123, "rimz-test".to_owned());
 
-    let snapshot = fold_resolution_frame(
-        snapshot,
-        frame,
-        None,
-        WiredAgentProjection::default(),
-        &runtime,
-    );
+    let snapshot =
+        fold_resolution_frame(snapshot, frame, WiredAgentProjection::default(), &runtime);
 
     assert_eq!(snapshot.agent_panes.len(), 1);
     assert_eq!(
@@ -280,17 +274,14 @@ fn live_roster_keeps_pane_backed_full_sessions() {
         now,
     );
     snapshot.wired_kinds.push("pi".to_owned());
-    let snapshot = snapshot.with_live_panes(
-        vec![
-            live_pane,
-            daemon_pane,
-            provisional_pane,
-            empty_pane,
-            wired_pane,
-            launched_pane,
-        ],
-        None,
-    );
+    let snapshot = snapshot.with_live_panes(vec![
+        live_pane,
+        daemon_pane,
+        provisional_pane,
+        empty_pane,
+        wired_pane,
+        launched_pane,
+    ]);
 
     let roster = live_roster_from_snapshot(&snapshot);
 

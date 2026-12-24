@@ -133,7 +133,7 @@ fn live_row_ids(frame: &crate::sidebar::frame::PaneFrame) -> Vec<String> {
         Vec::new(),
         jiff::Timestamp::now(),
     )
-    .with_live_panes(frame.to_pane_refs(), None);
+    .with_live_panes(frame.to_pane_refs());
     let mut ids = snapshot
         .worktree_groups
         .iter()

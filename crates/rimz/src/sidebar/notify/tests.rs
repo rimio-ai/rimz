@@ -121,7 +121,7 @@ fn deferred_raised_attention_notifies_after_a_read_before_clean_rest() {
         let build = |raised: AgentState| {
             let panes = raised.pane.iter().cloned().collect();
             let mut snapshot = SidebarSnapshot::build_with_agents(workspace(), vec![raised], at)
-                .with_live_panes(panes, None);
+                .with_live_panes(panes);
             snapshot.panes_produced_at_ms = Some(at.as_millisecond() as u64);
             snapshot
         };
@@ -204,8 +204,8 @@ fn deferred_raised_attention_uses_a_provider_settle_when_no_stop_arrived() {
         ..Default::default()
     });
     let panes = raised.pane.iter().cloned().collect();
-    let snapshot = SidebarSnapshot::build_with_agents(workspace(), vec![raised], at)
-        .with_live_panes(panes, None);
+    let snapshot =
+        SidebarSnapshot::build_with_agents(workspace(), vec![raised], at).with_live_panes(panes);
     let row = &snapshot.worktree_groups[0].rows[0];
     assert_eq!(row.status(), Some(AgentStatus::Waiting));
     assert_eq!(
@@ -224,8 +224,7 @@ fn snapshot_with(agents: Vec<AgentState>) -> SidebarSnapshot {
         .iter()
         .filter_map(|agent| agent.pane.clone())
         .collect::<Vec<_>>();
-    SidebarSnapshot::build_with_agents(workspace(), agents, Timestamp::now())
-        .with_live_panes(panes, None)
+    SidebarSnapshot::build_with_agents(workspace(), agents, Timestamp::now()).with_live_panes(panes)
 }
 
 fn evaluate_opened(
@@ -514,7 +513,7 @@ fn delegated_park_opens_one_unread_episode_and_parent_notification() {
             [vec![parent.clone()], children].concat(),
             now,
         )
-        .with_live_panes(vec![parent.pane.clone().unwrap()], None);
+        .with_live_panes(vec![parent.pane.clone().unwrap()]);
         snapshot.panes_produced_at_ms = Some(1);
         snapshot
     };
@@ -599,8 +598,8 @@ fn delegated_wait_notifies_naming_subagent_and_honors_answering_pane_focus() {
                  panes: Vec<crate::pane::PaneRef>,
                  viewed: Vec<PaneId>,
                  now: Timestamp| {
-        let mut snapshot = SidebarSnapshot::build_with_agents(workspace(), agents, now)
-            .with_live_panes(panes, None);
+        let mut snapshot =
+            SidebarSnapshot::build_with_agents(workspace(), agents, now).with_live_panes(panes);
         snapshot.panes_produced_at_ms = Some(1);
         snapshot.viewed_panes = viewed;
         snapshot
@@ -1480,7 +1479,7 @@ fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_
     assert!(demotion.left_model(&child, now));
 
     let mut snap = SidebarSnapshot::build_with_agents(workspace(), vec![parent, child], now)
-        .with_live_panes_and_provider_capacities(vec![parent_pane, child_pane], None, &capacities);
+        .with_live_panes_and_provider_capacities(vec![parent_pane, child_pane], &capacities);
     snap.panes_produced_at_ms = Some(now.as_millisecond() as u64);
 
     let parent_row = snap

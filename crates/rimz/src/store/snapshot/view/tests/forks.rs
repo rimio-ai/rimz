@@ -108,7 +108,7 @@ fn late_tool_of_interrupted_turn_does_not_keep_the_old_pane_root_running() {
 
     let mut snapshot = room(agents);
     snapshot.reap_stale_sessions();
-    let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     assert_eq!(rows(&snapshot).len(), 1);
     assert_eq!(rows(&snapshot)[0].id, "new");
     assert_eq!(rows(&snapshot)[0].status(), Some(AgentStatus::Success));
@@ -129,7 +129,7 @@ fn same_pane_fork_folds_clocks_onto_the_primary_row() {
     fork.registered_at = Some(ago(60));
 
     let snapshot =
-        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     let primary = row(&snapshot, "primary");
 
     assert_eq!(primary.last_activity, ago(5));
@@ -150,7 +150,7 @@ fn bound_fork_folds_its_rested_primary_clock() {
     fork.registered_at = Some(ago(60));
 
     let snapshot =
-        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     let fork = row(&snapshot, "fork");
 
     assert_eq!(fork.last_activity, ago(5));
@@ -171,7 +171,7 @@ fn waiting_primary_keeps_its_own_clock() {
     fork.registered_at = Some(ago(60));
 
     let snapshot =
-        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     let primary = row(&snapshot, "primary");
 
     assert_eq!(primary.status(), Some(AgentStatus::Waiting));
@@ -192,13 +192,10 @@ fn different_pane_root_does_not_fold_onto_the_primary() {
         .active_ago(5);
     other.registered_at = Some(ago(60));
 
-    let snapshot = room(vec![primary, other]).with_live_panes(
-        vec![
-            pane("%1", "codex", "/repo/main"),
-            pane("%2", "codex", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = room(vec![primary, other]).with_live_panes(vec![
+        pane("%1", "codex", "/repo/main"),
+        pane("%2", "codex", "/repo/main"),
+    ]);
     let primary = row(&snapshot, "primary");
 
     assert_eq!(primary.last_activity, ago(120));
@@ -220,8 +217,8 @@ fn same_pane_fork_clock_counts_as_the_bound_row_own_clock() {
         .active_ago(600);
     let child = child_state("primary", "child-1", AgentStatus::Running, 10);
 
-    let snapshot = room(vec![primary, fork, child])
-        .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+    let snapshot =
+        room(vec![primary, fork, child]).with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
     let primary = row(&snapshot, "primary");
 
     assert_eq!(

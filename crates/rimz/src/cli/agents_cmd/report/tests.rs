@@ -135,7 +135,7 @@ fn permission_ask_visibility_uses_the_list_snapshot_clock() {
             vec![state.clone()],
             snapshot_now,
         )
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
         let agents = rimz::address::addressable_agents(&snapshot);
         let rows = agents
             .iter()
@@ -495,7 +495,7 @@ fn delegated_park_reports_paused_without_parent_turn_error() {
         vec![parent.clone(), child],
         now,
     )
-    .with_live_panes(vec![pane], None);
+    .with_live_panes(vec![pane]);
     let entry = build_entry(
         &rimz::agents::ParkDemotion::default(),
         &parent,
@@ -543,7 +543,7 @@ fn delegated_wait_reports_waiting_with_subagent_reason_and_parent_clock() {
         vec![parent.clone(), child],
         wait_at,
     )
-    .with_live_panes(vec![parent_pane, child_pane], None);
+    .with_live_panes(vec![parent_pane, child_pane]);
 
     let row = &snapshot.worktree_groups[0].rows[0];
     let entry = build_entry(

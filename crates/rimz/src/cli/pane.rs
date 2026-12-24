@@ -487,7 +487,7 @@ fn load_agent_overlay(
     let mut snapshot = store.snapshot_cached().ok()?;
     let runtime = rimz::RuntimePaths::for_project_root(&workspace.project_root).ok()?;
     snapshot = snapshot.with_agent_context(rimz::store::agent_context::read_all(&runtime));
-    Some(snapshot.with_live_panes(panes.to_vec(), None))
+    Some(snapshot.with_live_panes(panes.to_vec()))
 }
 
 /// One native tab/window and the panes inside it, in listing order.

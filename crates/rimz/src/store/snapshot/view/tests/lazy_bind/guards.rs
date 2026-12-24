@@ -20,7 +20,7 @@ fn paneless_agent_process_start_guard_controls_cwd_recovery() {
             elevated_agent: None,
             ..pane("term1", kind, "/repo/main")
         };
-        let snapshot = room(vec![session]).with_live_panes(vec![live_pane], None);
+        let snapshot = room(vec![session]).with_live_panes(vec![live_pane]);
 
         let rows = &snapshot.worktree_groups[0].rows;
         assert_eq!(rows.len(), 1, "{label}");
@@ -47,7 +47,7 @@ fn elevated_foreign_claude_marker_blocks_cwd_recovery() {
         kind: crate::ids::AgentKind::new_unchecked("claude"),
         uid: 0,
     });
-    let snapshot = room(vec![claude]).with_live_panes(vec![pane], None);
+    let snapshot = room(vec![claude]).with_live_panes(vec![pane]);
 
     let rows = &snapshot.worktree_groups[0].rows;
     assert_eq!(rows.len(), 1);
@@ -101,7 +101,7 @@ fn stale_codex_ghosts_predating_pane_start_render_idle_live_pane() {
             elevated_agent: None,
             ..pane("term1", "codex", live_worktree)
         };
-        let snapshot = snapshot.with_live_panes(vec![fresh_pane], None);
+        let snapshot = snapshot.with_live_panes(vec![fresh_pane]);
 
         assert_eq!(snapshot.worktree_groups.len(), 1, "{label}");
         assert_eq!(

@@ -459,8 +459,8 @@ fn message_marks_measure_overrides_and_never_mark_process_rows() {
         snapshot_to_screen(&snapshot, 32, 22),
     );
 
-    let mut process = snapshot_with(Vec::new())
-        .with_live_panes(vec![pane("%build", "cargo test", "/repo/main")], None);
+    let mut process =
+        snapshot_with(Vec::new()).with_live_panes(vec![pane("%build", "cargo test", "/repo/main")]);
     set_message_marks(&mut process, 3, true);
     let screen = snapshot_to_screen(&process, 32, 22);
     assert!(!screen.contains(['✎', '↧']), "{screen}");

@@ -267,46 +267,33 @@ impl SidebarSnapshot {
     /// Fold live multiplexer panes into the sidebar view-model. This reducer is
     /// pure: callers own pane discovery and pass the result in, so snapshot
     /// building stays independent of any backend command.
-    pub fn with_live_panes(self, panes: Vec<PaneRef>, exclude: Option<&PaneId>) -> Self {
-        self.with_live_panes_and_diagnostics(
-            &panes,
-            exclude,
-            None,
-            &ParkDemotion::default(),
-            None,
-            &[],
-        )
-        .0
+    pub fn with_live_panes(self, panes: Vec<PaneRef>) -> Self {
+        self.with_live_panes_and_diagnostics(&panes, None, &ParkDemotion::default(), None, &[])
+            .0
     }
 
     #[cfg(test)]
     pub(crate) fn with_live_panes_and_provider_capacities(
         self,
         panes: Vec<PaneRef>,
-        exclude: Option<&PaneId>,
         provider_capacities: &BTreeMap<crate::ids::LoginKey, ProviderCapacity>,
     ) -> Self {
         let demotion = ParkDemotion::new(provider_capacities, BTreeSet::new(), self.now);
-        self.with_live_panes_and_diagnostics(&panes, exclude, None, &demotion, None, &[])
+        self.with_live_panes_and_diagnostics(&panes, None, &demotion, None, &[])
             .0
     }
 
-    pub fn card_admitted_live_panes(
-        &self,
-        panes: Vec<PaneRef>,
-        exclude: Option<&PaneId>,
-    ) -> Vec<PaneRef> {
+    pub fn card_admitted_live_panes(&self, panes: Vec<PaneRef>) -> Vec<PaneRef> {
         let bindings = PaneBindingIndex::new(&self.agents);
         panes
             .into_iter()
-            .filter(|pane| pane_admits_card(pane, exclude, &bindings))
+            .filter(|pane| pane_admits_card(pane, None, &bindings))
             .collect()
     }
 
     pub(crate) fn with_live_panes_and_diagnostics(
         mut self,
         panes: &[PaneRef],
-        exclude: Option<&PaneId>,
         unread_row_ids: Option<&BTreeSet<String>>,
         demotion: &ParkDemotion,
         workflows: Option<&[super::SidebarWorkflow]>,
@@ -315,7 +302,7 @@ impl SidebarSnapshot {
         let bindings = PaneBindingIndex::new(&self.agents);
         let admitted: Vec<&PaneRef> = panes
             .iter()
-            .filter(|pane| pane_admits_card(pane, exclude, &bindings))
+            .filter(|pane| pane_admits_card(pane, None, &bindings))
             .collect();
         let mut projection = self.rows_from_admitted_panes(&admitted, bindings);
         if let Some(unread_row_ids) = unread_row_ids {
