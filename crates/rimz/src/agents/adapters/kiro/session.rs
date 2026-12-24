@@ -901,8 +901,11 @@ fn valid_session_id(id: &str) -> bool {
         .is_some_and(|uuid| Uuid::parse_str(uuid).is_ok())
 }
 
-fn valid_workspace_bucket(name: &str) -> bool {
-    name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+pub(super) fn valid_workspace_bucket(name: &str) -> bool {
+    name.len() == 16
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn parse_records(lines: &str) -> impl Iterator<Item = (Timestamp, Payload)> + '_ {

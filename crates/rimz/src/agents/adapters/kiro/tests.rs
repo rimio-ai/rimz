@@ -1025,6 +1025,10 @@ fn workspace_hash_and_resume_parser_are_exact() {
         session::workspace_bucket(Path::new("/workspace/project")).as_deref(),
         Some("e3af8a7251583e76")
     );
+    assert!(session::valid_workspace_bucket("e3af8a7251583e76"));
+    assert!(!session::valid_workspace_bucket("E3AF8A7251583E76"));
+    assert!(!session::valid_workspace_bucket("e3af8a7251583e7"));
+    assert!(!session::valid_workspace_bucket("e3af8a7251583e7g"));
     for command in [
         "kiro-cli chat --v3 --resume-id sess_11111111-1111-4111-8111-111111111111",
         "kiro-cli --resume-id=sess_11111111-1111-4111-8111-111111111111",
