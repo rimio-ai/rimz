@@ -106,10 +106,7 @@ impl HookCapability for OmpAdapter {
                 } else {
                     LifecycleSignal::TurnEnded {
                         errored: parsed.stop_reason.as_deref() == Some("error")
-                            || parsed
-                                .error_message
-                                .as_deref()
-                                .is_some_and(|s| !s.is_empty()),
+                            || parsed.error_message.is_some(),
                         parked_on_background: false,
                         turn_id: None,
                     }
@@ -149,10 +146,7 @@ impl HookCapability for OmpAdapter {
             "auto_compaction_end"
                 if parsed.aborted == Some(true)
                     || parsed.skipped == Some(true)
-                    || parsed
-                        .error_message
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty()) =>
+                    || parsed.error_message.is_some() =>
             {
                 Some(LifecycleSignal::CompactionEnded {
                     auto: Some(true),
