@@ -59,6 +59,21 @@ fn plugin_scaffold_registry_doctor_and_start_warnings_work_end_to_end() {
         assert!(plugin_dir.join(path).is_file(), "missing scaffold {path}");
     }
 
+    let repeated = env
+        .rimz()
+        .args(["agents", "register", "testbot"])
+        .bounded_output()
+        .expect("refuse installed plugin");
+    let stderr = String::from_utf8_lossy(&repeated.stderr);
+    assert!(
+        !repeated.status.success()
+            && stderr.contains(&format!(
+                "agent plugin directory already exists at {}",
+                plugin_dir.display()
+            )),
+        "an installed plugin must refuse by its directory: {repeated:?}"
+    );
+
     let output = env
         .rimz()
         .args(["agents", "register", "--check"])

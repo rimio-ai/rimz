@@ -65,7 +65,7 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &DEEPSEEK,
 ];
 
-pub(super) fn is_builtin_name(name: &str) -> bool {
+pub fn is_builtin_name(name: &str) -> bool {
     BUILTINS.iter().any(|definition| {
         let spec = definition.spec();
         spec.kind == name
