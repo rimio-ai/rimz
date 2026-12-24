@@ -34,7 +34,7 @@ const MAX_DISCOVERED_SESSIONS: usize = 512;
 pub(super) struct FoldedSession {
     pub(super) first_event_at: Option<Timestamp>,
     pub(super) last_activity: Timestamp,
-    pub(super) adoption_at: Option<Timestamp>,
+    adoption_at: Option<Timestamp>,
     pub(super) state: LocalSessionState,
 }
 
@@ -75,6 +75,31 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
 
     for record in log.records_from(0) {
         let at = record.time;
+        let touches_activity = match &record.kind {
+            RecordKind::TurnStart
+            | RecordKind::TurnEnd { .. }
+            | RecordKind::ToolCall { .. }
+            | RecordKind::ApprovalAsked { .. }
+            | RecordKind::ApprovalDecided { .. }
+            | RecordKind::AssistantMessage { .. } => true,
+            RecordKind::ToolResult { .. } => record.is_append_surface,
+            RecordKind::UserMessage { source_kind, .. } => {
+                record.is_append_surface && source_kind.as_deref() == Some("user")
+            }
+            RecordKind::SessionEndSeed { .. }
+            | RecordKind::ModelSelection { .. }
+            | RecordKind::RequestContext { .. }
+            | RecordKind::CompactionSummary { .. }
+            | RecordKind::AssistantAttempt { .. }
+            | RecordKind::SubagentCatalog { .. }
+            | RecordKind::SubagentDescriptor { .. } => false,
+        };
+        if touches_activity {
+            first_event_at.get_or_insert(at);
+            last_activity = last_activity.max(at);
+        }
+
+        let mut pending_wait = None;
         match &record.kind {
             RecordKind::SessionEndSeed { inherited } => {
                 pending.clear();
@@ -84,19 +109,14 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                     adoption_at = Some(adoption_at.map_or(at, |prev| prev.max(at)));
                 }
             }
-            RecordKind::UserMessage { source_kind, text } => {
-                if !record.is_append_surface || source_kind.as_deref() != Some("user") {
-                    continue;
-                }
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
+            RecordKind::UserMessage { source_kind, text }
+                if record.is_append_surface && source_kind.as_deref() == Some("user") =>
+            {
                 if let Some(prompt) = sanitize_user_prompt(text.as_deref()) {
                     latest_prompt = Some(prompt);
                 }
             }
             RecordKind::TurnStart => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
                 adoption_at.get_or_insert(at);
                 pending.clear();
                 error_detail = None;
@@ -107,8 +127,6 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 name,
                 wait_detail,
             } => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
                 if name
                     .as_deref()
                     .is_some_and(|tool| DEEPSEEK_SPEC.tools.editing.contains(&tool))
@@ -123,26 +141,10 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                     let detail = wait_detail.as_deref().and_then(clean_detail).or_else(|| {
                         (tool_name == "exit_plan_mode").then(|| "Plan review".to_owned())
                     });
-                    pending.insert(
-                        PendingKey::ToolCall(call_id.clone()),
-                        PendingWait {
-                            since: at,
-                            seq: record.seq,
-                            detail,
-                        },
-                    );
-                    error_detail = None;
-                    if !matches!(turn, TurnState::Running(_)) {
-                        turn = TurnState::Running(TurnPhase::Reasoning);
-                    }
+                    pending_wait = Some((PendingKey::ToolCall(call_id.clone()), detail));
                 }
             }
-            RecordKind::ToolResult { call_id } => {
-                if !record.is_append_surface {
-                    continue;
-                }
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
+            RecordKind::ToolResult { call_id } if record.is_append_surface => {
                 if let Some(call_id) = call_id {
                     pending.remove(&PendingKey::ToolCall(call_id.clone()));
                 }
@@ -152,42 +154,15 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 tool_name,
                 reason,
             } => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
                 if !id.is_empty() {
                     let detail = format_approval_detail(tool_name.as_deref(), reason.as_deref());
-                    pending.insert(
-                        PendingKey::Approval(id.clone()),
-                        PendingWait {
-                            since: at,
-                            seq: record.seq,
-                            detail,
-                        },
-                    );
-                    error_detail = None;
-                    if !matches!(turn, TurnState::Running(_)) {
-                        turn = TurnState::Running(TurnPhase::Reasoning);
-                    }
+                    pending_wait = Some((PendingKey::Approval(id.clone()), detail));
                 }
             }
             RecordKind::ApprovalDecided { id } => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
                 pending.remove(&PendingKey::Approval(id.clone()));
             }
-            RecordKind::AssistantMessage { .. } => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
-            }
-            RecordKind::RequestContext { .. }
-            | RecordKind::ModelSelection { .. }
-            | RecordKind::CompactionSummary { .. }
-            | RecordKind::AssistantAttempt { .. }
-            | RecordKind::SubagentCatalog { .. }
-            | RecordKind::SubagentDescriptor { .. } => {}
             RecordKind::TurnEnd { outcome } => {
-                first_event_at.get_or_insert(at);
-                last_activity = last_activity.max(at);
                 pending.clear();
                 match outcome {
                     TurnEndOutcome::Completed => {
@@ -203,6 +178,29 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                         turn = TurnState::Failed;
                     }
                 }
+            }
+            RecordKind::UserMessage { .. }
+            | RecordKind::ToolResult { .. }
+            | RecordKind::AssistantMessage { .. }
+            | RecordKind::RequestContext { .. }
+            | RecordKind::ModelSelection { .. }
+            | RecordKind::CompactionSummary { .. }
+            | RecordKind::AssistantAttempt { .. }
+            | RecordKind::SubagentCatalog { .. }
+            | RecordKind::SubagentDescriptor { .. } => {}
+        }
+        if let Some((key, detail)) = pending_wait {
+            pending.insert(
+                key,
+                PendingWait {
+                    since: at,
+                    seq: record.seq,
+                    detail,
+                },
+            );
+            error_detail = None;
+            if !matches!(turn, TurnState::Running(_)) {
+                turn = TurnState::Running(TurnPhase::Reasoning);
             }
         }
     }
@@ -473,20 +471,14 @@ fn parse_candidate(candidate: &SessionCandidate) -> ParsedCandidate {
     let Some(header) = read_session_header(&log_path) else {
         return ParsedCandidate::Pending;
     };
-    if header.is_child()
-        || matching_workspace(header.cwd.as_deref(), &candidate.workspaces).is_none()
-    {
+    if header.is_child() {
         return ParsedCandidate::Rejected;
     }
+    let Some(workspace) = matching_workspace(header.cwd.as_deref(), &candidate.workspaces) else {
+        return ParsedCandidate::Rejected;
+    };
     let Some(log) = read_session_log(&log_path) else {
         return ParsedCandidate::Pending;
-    };
-    if log.header.is_child() {
-        return ParsedCandidate::Rejected;
-    }
-    let Some(workspace) = matching_workspace(log.header.cwd.as_deref(), &candidate.workspaces)
-    else {
-        return ParsedCandidate::Rejected;
     };
     ParsedCandidate::Matched(Box::new(build_observation(log, workspace, log_path)))
 }
@@ -565,10 +557,49 @@ enum SessionsRoot {
     Unreadable,
 }
 
-pub(super) enum DirCheck {
+enum DirCheck {
     Valid(PathBuf),
     Skip,
     Error,
+}
+
+pub(super) struct ProjectBucket {
+    dir: PathBuf,
+    canonical: PathBuf,
+}
+
+impl ProjectBucket {
+    pub(super) fn for_log(log_path: &Path) -> Option<Self> {
+        let dir = log_path.parent()?.parent()?.to_path_buf();
+        let canonical = fs::canonicalize(&dir).ok()?;
+        Some(Self { dir, canonical })
+    }
+
+    pub(super) fn session_log(&self, session_id: &str) -> Option<PathBuf> {
+        let dir = self.dir.join(encode_segment(session_id)?);
+        matches!(
+            validated_child_dir(&dir, &self.canonical),
+            DirCheck::Valid(_)
+        )
+        .then(|| resolve_log_path(&dir))
+        .flatten()
+    }
+
+    pub(super) fn session_logs(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                matches!(
+                    validated_entry_dir(entry, &self.canonical),
+                    DirCheck::Valid(_)
+                )
+            })
+            .filter_map(|entry| resolve_log_path(&entry.path()))
+            .collect()
+    }
 }
 
 fn open_sessions_root(home: &Path) -> SessionsRoot {
@@ -585,7 +616,7 @@ fn open_sessions_root(home: &Path) -> SessionsRoot {
     }
 }
 
-pub(super) fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirCheck {
+fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirCheck {
     let Ok(file_type) = entry_file_type(entry) else {
         return DirCheck::Error;
     };
@@ -595,7 +626,7 @@ pub(super) fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path)
     canonical_child_dir(&entry.path(), canonical_parent)
 }
 
-pub(super) fn validated_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
+fn validated_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => canonical_child_dir(path, canonical_parent),
         Ok(_) => DirCheck::Skip,
@@ -627,7 +658,7 @@ pub(super) enum SessionLogLookup {
 /// Mirror `encodeSegment` from `@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`:
 /// encode `.` and `..`, and any UTF-16 code unit outside ASCII `[A-Za-z0-9._-]`
 /// (including `~`), as `~XXXX` uppercase hex.
-pub(super) fn encode_segment(raw: &str) -> Option<String> {
+fn encode_segment(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
@@ -639,17 +670,10 @@ pub(super) fn encode_segment(raw: &str) -> Option<String> {
     }
     let mut out = String::with_capacity(raw.len());
     for unit in raw.encode_utf16() {
-        let safe = matches!(
-            unit,
-            0x0041..=0x005A // A-Z
-                | 0x0061..=0x007A // a-z
-                | 0x0030..=0x0039 // 0-9
-                | 0x002E // .
-                | 0x005F // _
-                | 0x002D // -
-        );
-        if safe {
-            out.push(char::from(unit as u8));
+        if let Ok(byte) = u8::try_from(unit)
+            && (byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            out.push(char::from(byte));
         } else {
             let _ = write!(out, "~{unit:04X}");
         }
