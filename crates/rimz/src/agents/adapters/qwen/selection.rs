@@ -11,6 +11,7 @@ use crate::agents::ManagedLaunchState;
 use crate::agents::ProviderAccountBinding;
 use crate::agents::account::file_mtime_ms;
 use crate::agents::context::{AgentAccount, ProviderAccountScope};
+use crate::agents::non_empty_trimmed;
 
 const ALIBABA_KEY: &str = "BAILIAN_CODING_PLAN_API_KEY";
 const ALIBABA_INTL_ENDPOINT: &str = "https://coding-intl.dashscope.aliyuncs.com/v1";
@@ -76,34 +77,12 @@ impl SelectedProvider {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum CredentialSource {
-    ProcessEnvironment,
-    Dotenv {
-        path: PathBuf,
-        mtime_ms: Option<u64>,
-    },
-    Settings {
-        path: PathBuf,
-        mtime_ms: Option<u64>,
-    },
-}
-
-impl CredentialSource {
-    fn stamp(&self) -> Option<u64> {
-        match self {
-            Self::ProcessEnvironment => None,
-            Self::Dotenv { mtime_ms, .. } | Self::Settings { mtime_ms, .. } => *mtime_ms,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct Selection {
     pub(super) provider: SelectedProvider,
     pub(super) credential: String,
     credential_key: String,
-    credential_source: CredentialSource,
+    credentials_stamp: Option<u64>,
 }
 
 impl std::fmt::Debug for Selection {
@@ -111,7 +90,7 @@ impl std::fmt::Debug for Selection {
         f.debug_struct("Selection")
             .field("provider", &self.provider)
             .field("credential_key", &self.credential_key)
-            .field("credential_source", &self.credential_source)
+            .field("credentials_stamp", &self.credentials_stamp)
             .finish_non_exhaustive()
     }
 }
@@ -122,7 +101,7 @@ impl Selection {
     }
 
     fn credentials_stamp(&self) -> Option<u64> {
-        self.credential_source.stamp()
+        self.credentials_stamp
     }
 
     fn account_key(&self) -> String {
@@ -217,17 +196,19 @@ struct ModelProvider {
     env_key: Option<String>,
 }
 
+fn dotenv_path_for(settings_path: &Path) -> PathBuf {
+    settings_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".env")
+}
+
 pub(super) fn resolve(login_env: &BTreeMap<String, String>) -> SelectionState {
     let Ok(settings_path) = super::install::qwen_settings_path(login_env) else {
         return SelectionState::Unavailable;
     };
-    let dotenv_path = settings_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(".env");
-    resolve_at(&settings_path, &dotenv_path, None, |name| {
-        login_env.get(name).cloned()
-    })
+    let dotenv_path = dotenv_path_for(&settings_path);
+    resolve_at(&settings_path, &dotenv_path, None, login_env)
 }
 
 /// Prove the exact Alibaba account selected by one fresh managed launch.
@@ -239,20 +220,22 @@ pub(super) fn resolve_managed_launch(
     model: Option<&str>,
     argv: &[String],
 ) -> ManagedLaunchState {
-    if unsupported_config_layer(cwd, env) || has_provider_override(env) {
+    let Ok(settings_path) = super::install::qwen_settings_path(env) else {
+        return ManagedLaunchState::Unresolved;
+    };
+    if has_unsupported_launch_override(cwd, &settings_path, env) {
         return ManagedLaunchState::Unresolved;
     }
     let Ok(argv_model) = parse_launch_model(argv) else {
         return ManagedLaunchState::Unresolved;
     };
-    let Ok(settings_path) = super::install::qwen_settings_path(env) else {
+    let Ok(settings) = load_settings(&settings_path) else {
         return ManagedLaunchState::Unresolved;
     };
-    let dotenv_path = settings_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(".env");
-    let Some(configured_model) = managed_model_override(&settings_path, &dotenv_path, env) else {
+    let dotenv_path = dotenv_path_for(&settings_path);
+    let Some(configured_model) =
+        managed_model_override(&settings, &settings_path, &dotenv_path, env)
+    else {
         return ManagedLaunchState::Unresolved;
     };
     let Some(model) = unique_value(
@@ -262,11 +245,13 @@ pub(super) fn resolve_managed_launch(
     ) else {
         return ManagedLaunchState::Unresolved;
     };
-    let SelectionState::Found(selection) =
-        resolve_at(&settings_path, &dotenv_path, model.as_deref(), |name| {
-            env.get(name).cloned()
-        })
-    else {
+    let SelectionState::Found(selection) = resolve_loaded_settings(
+        &settings,
+        &settings_path,
+        &dotenv_path,
+        model.as_deref(),
+        env,
+    ) else {
         return ManagedLaunchState::Unresolved;
     };
     matches!(selection.provider, SelectedProvider::Alibaba(_))
@@ -277,61 +262,51 @@ pub(super) fn resolve_managed_launch(
 }
 
 fn managed_model_override(
+    settings: &Settings,
     settings_path: &Path,
     dotenv_path: &Path,
     env: &BTreeMap<String, String>,
 ) -> Option<Option<String>> {
-    let bytes = std::fs::read(settings_path).ok()?;
-    let settings: Settings = crate::agents::jsonc::from_slice(&bytes).ok()?;
+    let config = |key| {
+        resolve_env_entry(
+            key,
+            &settings.env,
+            settings_path,
+            dotenv_path,
+            env,
+            EmptyDotenv::Stop,
+        )
+    };
     for key in ["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"] {
-        if resolve_config_value(key, &settings.env, dotenv_path, &|name| {
-            env.get(name).cloned()
-        })
-        .ok()?
-        .is_some()
-        {
+        if config(key).ok()?.is_some() {
             return None;
         }
     }
     let values = ["QWEN_MODEL", "OPENAI_MODEL"]
         .into_iter()
-        .map(|key| {
-            resolve_config_value(key, &settings.env, dotenv_path, &|name| {
-                env.get(name).cloned()
-            })
-        })
+        .map(|key| config(key).map(|entry| entry.map(|(value, _)| value)))
         .collect::<Result<Vec<_>, ()>>()
         .ok()?;
     unique_value(values.iter().filter_map(|value| value.as_deref()))
 }
 
-fn unsupported_config_layer(cwd: &Path, env: &BTreeMap<String, String>) -> bool {
-    if [
+fn has_unsupported_launch_override(
+    cwd: &Path,
+    user_settings: &Path,
+    env: &BTreeMap<String, String>,
+) -> bool {
+    [
         "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
         "QWEN_CODE_SYSTEM_SETTINGS_PATH",
-    ]
-    .into_iter()
-    .any(|key| env.get(key).is_some_and(|value| !value.trim().is_empty()))
-    {
-        return true;
-    }
-    let Ok(user_settings) = super::install::qwen_settings_path(env) else {
-        return true;
-    };
-    cwd.ancestors()
-        .map(|root| root.join(".qwen/settings.json"))
-        .any(|path| path != user_settings && path.is_file())
-}
-
-fn has_provider_override(env: &BTreeMap<String, String>) -> bool {
-    [
         "OPENAI_BASE_URL",
         "ANTHROPIC_BASE_URL",
-        "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
-        "QWEN_CODE_SYSTEM_SETTINGS_PATH",
     ]
     .into_iter()
     .any(|key| env.get(key).is_some_and(|value| !value.trim().is_empty()))
+        || cwd
+            .ancestors()
+            .map(|root| root.join(".qwen/settings.json"))
+            .any(|path| path != user_settings && path.is_file())
 }
 
 fn parse_launch_model(argv: &[String]) -> Result<Option<String>, ()> {
@@ -397,30 +372,45 @@ fn unique_value<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<Option<
     Some(selected.map(ToOwned::to_owned))
 }
 
+fn load_settings(settings_path: &Path) -> Result<Settings, SelectionState> {
+    let bytes = match std::fs::read(settings_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SelectionState::LoggedOut);
+        }
+        Err(_) => return Err(SelectionState::Unavailable),
+    };
+    crate::agents::jsonc::from_slice(&bytes).map_err(|_| SelectionState::Unavailable)
+}
+
 fn resolve_at(
     settings_path: &Path,
     dotenv_path: &Path,
     model_override: Option<&str>,
-    process_env: impl Fn(&str) -> Option<String>,
+    env: &BTreeMap<String, String>,
 ) -> SelectionState {
-    let bytes = match std::fs::read(settings_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return SelectionState::LoggedOut;
+    match load_settings(settings_path) {
+        Ok(settings) => {
+            resolve_loaded_settings(&settings, settings_path, dotenv_path, model_override, env)
         }
-        Err(_) => return SelectionState::Unavailable,
-    };
-    let settings: Settings = match crate::agents::jsonc::from_slice(&bytes) {
-        Ok(settings) => settings,
-        Err(_) => return SelectionState::Unavailable,
-    };
+        Err(state) => state,
+    }
+}
+
+fn resolve_loaded_settings(
+    settings: &Settings,
+    settings_path: &Path,
+    dotenv_path: &Path,
+    model_override: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> SelectionState {
     let Some(selected_type) = non_empty(settings.security.auth.selected_type.as_deref()) else {
         return SelectionState::LoggedOut;
     };
     let model_name =
         non_empty(model_override).or_else(|| non_empty(settings.model.name.as_deref()));
 
-    let provider_selection = selected_model_provider(&settings, selected_type, model_name);
+    let provider_selection = selected_model_provider(settings, selected_type, model_name);
     let (protocol, base_url, credential_key) = match provider_selection {
         Ok(Some((protocol, model))) => {
             let Some(credential_key) =
@@ -435,12 +425,17 @@ fn resolve_at(
                 return SelectionState::Unavailable;
             };
             let base_url = match default_base_key(selected_type) {
-                Some(base_key) => {
-                    match resolve_config_value(base_key, &settings.env, dotenv_path, &process_env) {
-                        Ok(value) => value,
-                        Err(()) => return SelectionState::Unavailable,
-                    }
-                }
+                Some(base_key) => match resolve_env_entry(
+                    base_key,
+                    &settings.env,
+                    settings_path,
+                    dotenv_path,
+                    env,
+                    EmptyDotenv::Stop,
+                ) {
+                    Ok(entry) => entry.map(|(value, _)| value),
+                    Err(()) => return SelectionState::Unavailable,
+                },
                 None => None,
             };
             (selected_type.to_owned(), base_url, key.to_owned())
@@ -448,26 +443,26 @@ fn resolve_at(
         Ok(None) | Err(()) => return SelectionState::Unavailable,
     };
 
-    let provider = match classify_provider(&protocol, base_url.as_deref()) {
-        Some(provider) => provider,
-        None => return SelectionState::Unavailable,
+    let Some(provider) = classify_provider(&protocol, base_url.as_deref()) else {
+        return SelectionState::Unavailable;
     };
-    let credential = match resolve_credential(
+    let (credential, credentials_stamp) = match resolve_env_entry(
         &credential_key,
         &settings.env,
         settings_path,
         dotenv_path,
-        process_env,
+        env,
+        EmptyDotenv::Continue,
     ) {
-        Ok(Some(credential)) => credential,
+        Ok(Some(entry)) => entry,
         Ok(None) => return SelectionState::LoggedOut,
         Err(()) => return SelectionState::Unavailable,
     };
     SelectionState::Found(Selection {
         provider,
-        credential: credential.0,
+        credential,
         credential_key,
-        credential_source: credential.1,
+        credentials_stamp,
     })
 }
 
@@ -521,77 +516,50 @@ fn provider_protocol<'a>(settings: &'a Settings, provider_id: &'a str) -> &'a st
         .unwrap_or(provider_id)
 }
 
-fn resolve_config_value(
+#[derive(Clone, Copy)]
+enum EmptyDotenv {
+    Stop,
+    Continue,
+}
+
+fn resolve_env_entry(
     key: &str,
     settings_env: &BTreeMap<String, String>,
+    settings_path: &Path,
     dotenv_path: &Path,
-    process_env: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<String>, ()> {
-    if let Some(value) = process_env(key).and_then(non_empty_owned) {
-        return Ok(Some(value));
+    env: &BTreeMap<String, String>,
+    empty_dotenv: EmptyDotenv,
+) -> Result<Option<(String, Option<u64>)>, ()> {
+    if let Some(value) = env.get(key).and_then(|value| non_empty_trimmed(value)) {
+        return Ok(Some((value, None)));
     }
     match dotenvy::from_path_iter(dotenv_path) {
         Ok(iter) => {
             for item in iter {
                 let (name, value) = item.map_err(|_| ())?;
                 if name == key {
-                    return Ok(non_empty_owned(value));
+                    if let Some(value) = non_empty_trimmed(&value) {
+                        return Ok(Some((value, file_mtime_ms(dotenv_path))));
+                    }
+                    if matches!(empty_dotenv, EmptyDotenv::Stop) {
+                        return Ok(None);
+                    }
                 }
             }
         }
         Err(error) if error.not_found() => {}
         Err(_) => return Err(()),
     }
-    let value = settings_env.get(key).cloned().and_then(non_empty_owned);
-    if value.as_deref().is_some_and(|value| value.starts_with('$')) {
-        return Err(());
-    }
-    Ok(value)
-}
-
-fn resolve_credential(
-    key: &str,
-    settings_env: &BTreeMap<String, String>,
-    settings_path: &Path,
-    dotenv_path: &Path,
-    process_env: impl Fn(&str) -> Option<String>,
-) -> Result<Option<(String, CredentialSource)>, ()> {
-    if let Some(value) = process_env(key).and_then(non_empty_owned) {
-        return Ok(Some((value, CredentialSource::ProcessEnvironment)));
-    }
-    match dotenvy::from_path_iter(dotenv_path) {
-        Ok(iter) => {
-            for item in iter {
-                let (name, value) = item.map_err(|_| ())?;
-                if name == key
-                    && let Some(value) = non_empty_owned(value)
-                {
-                    return Ok(Some((
-                        value,
-                        CredentialSource::Dotenv {
-                            path: dotenv_path.to_path_buf(),
-                            mtime_ms: file_mtime_ms(dotenv_path),
-                        },
-                    )));
-                }
-            }
-        }
-        Err(error) if error.not_found() => {}
-        Err(_) => return Err(()),
-    }
-    let Some(value) = settings_env.get(key).cloned().and_then(non_empty_owned) else {
+    let Some(value) = settings_env
+        .get(key)
+        .and_then(|value| non_empty_trimmed(value))
+    else {
         return Ok(None);
     };
     if value.starts_with('$') {
         return Err(());
     }
-    Ok(Some((
-        value,
-        CredentialSource::Settings {
-            path: settings_path.to_path_buf(),
-            mtime_ms: file_mtime_ms(settings_path),
-        },
-    )))
+    Ok(Some((value, file_mtime_ms(settings_path))))
 }
 
 fn classify_provider(protocol: &str, base_url: Option<&str>) -> Option<SelectedProvider> {
@@ -661,7 +629,6 @@ fn default_credential_key(provider: &str) -> Option<&'static str> {
         "openai" | "openai-responses" => Some("OPENAI_API_KEY"),
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "gemini" => Some("GEMINI_API_KEY"),
-        "vertex-ai" => None,
         "qwen" | "bailian" | "qwen-coding-plan" => Some(ALIBABA_KEY),
         _ => None,
     }
@@ -671,18 +638,12 @@ fn default_base_key(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" | "openai-responses" => Some("OPENAI_BASE_URL"),
         "anthropic" => Some("ANTHROPIC_BASE_URL"),
-        "gemini" => None,
         _ => None,
     }
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn non_empty_owned(value: String) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 #[cfg(test)]
@@ -697,7 +658,7 @@ mod tests {
         if let Some(dotenv) = dotenv {
             std::fs::write(&dotenv_path, dotenv).unwrap();
         }
-        resolve_at(&settings_path, &dotenv_path, None, |_| None)
+        resolve_at(&settings_path, &dotenv_path, None, &BTreeMap::new())
     }
 
     fn alibaba_settings(endpoint: &str, secret: &str) -> String {
@@ -912,9 +873,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&dotenv_path, format!("{ALIBABA_KEY}=dotenv-secret\n")).unwrap();
-        let state = resolve_at(&settings_path, &dotenv_path, None, |name| {
-            (name == ALIBABA_KEY).then(|| "process-secret".to_owned())
-        });
+        let env = BTreeMap::from([(ALIBABA_KEY.to_owned(), "process-secret".to_owned())]);
+        let state = resolve_at(&settings_path, &dotenv_path, None, &env);
         let SelectionState::Found(selection) = state else {
             panic!("expected selection");
         };
@@ -965,21 +925,19 @@ mod tests {
         )
         .unwrap();
         let SelectionState::Found(from_settings) =
-            resolve_at(&settings_path, &dotenv_path, None, |_| None)
+            resolve_at(&settings_path, &dotenv_path, None, &BTreeMap::new())
         else {
             panic!("settings selection");
         };
+        let process_env = BTreeMap::from([(ALIBABA_KEY.to_owned(), "same-secret".to_owned())]);
         let SelectionState::Found(from_process) =
-            resolve_at(&settings_path, &dotenv_path, None, |name| {
-                (name == ALIBABA_KEY).then(|| "same-secret".to_owned())
-            })
+            resolve_at(&settings_path, &dotenv_path, None, &process_env)
         else {
             panic!("process selection");
         };
+        let rotated_env = BTreeMap::from([(ALIBABA_KEY.to_owned(), "rotated-secret".to_owned())]);
         let SelectionState::Found(rotated) =
-            resolve_at(&settings_path, &dotenv_path, None, |name| {
-                (name == ALIBABA_KEY).then(|| "rotated-secret".to_owned())
-            })
+            resolve_at(&settings_path, &dotenv_path, None, &rotated_env)
         else {
             panic!("rotated selection");
         };
