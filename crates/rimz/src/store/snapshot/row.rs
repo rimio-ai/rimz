@@ -59,7 +59,7 @@ pub struct SidebarRow {
     pub archived: bool,
     /// Producer-stamped fixed-point attention score in milli-units for every
     /// presentation sort after the fold.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub attention_score: u32,
     /// Birth, an inherited shell slot, or the last displayed top/calm crossing
     /// for an agent; the pane's retained order stamp for a process row.
@@ -70,11 +70,14 @@ pub struct SidebarRow {
     pub card: RowCard,
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
-}
-
 impl SidebarRow {
+    pub(crate) fn session_key(&self) -> (AgentKind, AgentSessionId) {
+        (
+            AgentKind::new_unchecked(self.name.clone()),
+            AgentSessionId::from(self.id.as_str()),
+        )
+    }
+
     pub fn lane_path(&self) -> Option<&str> {
         self.checkout.as_deref().or(self.worktree_path.as_deref())
     }
@@ -1278,26 +1281,27 @@ impl AgentCard {
         })
     }
 
+    fn waiting_on_own_ask(&self) -> bool {
+        self.status == AgentStatus::Waiting && self.delegated_wait.is_none()
+    }
+
     /// The blocking ask's summary while the card is waiting on its own ask.
     pub fn open_ask(&self) -> Option<&str> {
-        if self.status != AgentStatus::Waiting || self.delegated_wait.is_some() {
-            return None;
-        }
-        self.ask_detail.as_deref()
+        self.ask_detail
+            .as_deref()
+            .filter(|_| self.waiting_on_own_ask())
     }
 
     pub fn permission_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
-        if self.status != AgentStatus::Waiting || self.delegated_wait.is_some() {
-            return None;
-        }
-        self.permission_tool.as_ref()
+        self.permission_tool
+            .as_ref()
+            .filter(|_| self.waiting_on_own_ask())
     }
 
     pub fn plan_excerpt(&self) -> Option<&str> {
-        if self.status != AgentStatus::Waiting || self.delegated_wait.is_some() {
-            return None;
-        }
-        self.plan_excerpt.as_deref()
+        self.plan_excerpt
+            .as_deref()
+            .filter(|_| self.waiting_on_own_ask())
     }
 
     pub(crate) fn queued_question(&self) -> Option<&crate::agents::QueuedAsk> {
@@ -1582,10 +1586,6 @@ fn is_zero_usize(n: &usize) -> bool {
     *n == 0
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// The child's token figure, typed by what it measures so the glyph follows the
 /// meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1612,7 +1612,7 @@ pub struct SidebarSubAgent {
     /// for a launched child whose recorded session can resume
     /// ([`crate::agents::AgentState::resumable`]), false for provider-native
     /// entries and every other launched child.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reopenable: bool,
     /// The subagent's type (`Explore`, `review`, …). A launched child's type is
     /// its launch profile, or its agent kind for a bare-kind launch, never its
@@ -1625,16 +1625,16 @@ pub struct SidebarSubAgent {
     pub petname: Option<String>,
     /// Whether this is a provider-native paneless child. The neutral marker
     /// survives publication so consumers can lift the child's attention state.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provider_native: bool,
     pub status: AgentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<crate::agents::SubagentOutcome>,
     /// An open native or launched child projected failed for silence, not a finished run.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
     /// The child is compacting, or a compaction continue is still owed to it.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacting: bool,
     /// The displayed turn's shape: reasoning or acting while running, or
     /// `parked` when pending background work outlived a clean turn end.
@@ -1657,7 +1657,7 @@ pub struct SidebarSubAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// A launched child's own fast-mode reading; always false for provider-native children.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,

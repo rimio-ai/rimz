@@ -39,15 +39,7 @@ pub(super) fn attach_sub_agents_indexed(
         .iter()
         .enumerate()
         .filter(|(_, row)| row.as_agent().is_some())
-        .map(|(row_index, row)| {
-            (
-                (
-                    crate::ids::AgentKind::new_unchecked(row.name.clone()),
-                    crate::ids::AgentSessionId::from(row.id.as_str()),
-                ),
-                row_index,
-            )
-        })
+        .map(|(row_index, row)| (row.session_key(), row_index))
         .collect::<BTreeMap<AgentKey, usize>>();
 
     for (parent_key, children) in index.children() {

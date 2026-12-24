@@ -4,7 +4,6 @@ use jiff::Timestamp;
 
 use crate::agents::state::project_display;
 use crate::agents::{AgentStatus, DelegatedWait, ParkDemotion};
-use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::snapshot::row::SidebarRow;
 
 use super::{AgentKey, AgentProjectionIndex};
@@ -30,10 +29,7 @@ pub(super) fn project_display_status(
 ) {
     for row in rows.iter_mut() {
         let last_activity = row.last_activity;
-        let key: AgentKey = (
-            AgentKind::new_unchecked(row.name.clone()),
-            AgentSessionId::from(row.id.as_str()),
-        );
+        let key = row.session_key();
         let source_agent = index.root(&key);
         let Some(agent) = row.as_agent_mut() else {
             continue;
