@@ -1,14 +1,3 @@
-//! Reduced workspace snapshot. The sidebar consumes this via
-//! `rimz sidebar snapshot --json`; correctness lives in the event log this is
-//! derived from.
-//!
-//! The pipeline reads bottom-up: `fold` resumes the event-log rollup,
-//! `project` reduces lifecycle events into agent state, `panes` binds
-//! agents to live panes, `process` classifies non-agent commands, `view`
-//! assembles the renderer contract through its live/group/provider submodules,
-//! and `assemble` owns the read entry points and the persisted-snapshot fast
-//! path.
-
 mod assemble;
 mod fold;
 mod panes;
@@ -43,8 +32,6 @@ pub use panes::{
     HookPaneRecoveryCandidate, HookPaneRecoveryContext, HookPaneRecoveryMethod,
     HookPaneRecoveryPhase, HookPaneRecoverySelection,
 };
-/// Pane binding calls this classifier directly; the re-export exists for the
-/// sidebar's pane-field fixtures.
 #[cfg(test)]
 pub(crate) use process::pane_agent_kind;
 pub(crate) use process::{pane_worktree_path, process_is_active};

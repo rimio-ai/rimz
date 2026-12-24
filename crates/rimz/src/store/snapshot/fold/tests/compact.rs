@@ -518,13 +518,15 @@ fn automatic_close_rests_at_rest_and_resumes_only_an_open_turn() {
         Compacting,
         close.clone(),
     ];
-    // A v34 cache folded the resting close as a phantom running turn; v35 refolds it.
     for cached in [None, Some(AgentStatus::Running)] {
         let row = fold_signals(&resting, cached);
         assert_eq!(row.status, AgentStatus::Success, "cached={cached:?}");
         assert!(row.compacted_awaiting_prompt.is_some(), "cached={cached:?}");
-        // The close is a request: it restarts the cache clock keep-warm reads.
-        assert_eq!(row.last_request_at(), row.compacted_awaiting_prompt);
+        assert_eq!(
+            row.last_request_at(),
+            row.compacted_awaiting_prompt,
+            "resting compaction close restarts the cache clock"
+        );
     }
     let row = fold_signals(
         &[Registered, TurnStarted { turn_id: None }, Compacting, close],
@@ -537,8 +539,6 @@ fn automatic_close_rests_at_rest_and_resumes_only_an_open_turn() {
 #[test]
 fn deferred_triggerless_close_after_a_mid_turn_compaction_sets_no_marker() {
     use lifecycle::LifecycleSignal::*;
-    // Codex queues `SessionStart(compact)` to the next turn, so it lands at
-    // rest after the turn that auto-compacted has already ended.
     let row = fold_signals(
         &[
             Registered,
@@ -929,8 +929,6 @@ fn stall_interrupt_mark_survives_carryover_and_older_struct_decode() {
         },
     )
     .unwrap();
-    // Follow with a turn end after rotation: the mark must survive carryover and the lifecycle
-    // fold.
     event_log::append(
         &paths.events_log,
         &lifecycle_at(

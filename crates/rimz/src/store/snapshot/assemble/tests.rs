@@ -140,20 +140,12 @@ fn missing_or_malformed_workspace_record_uses_identity_fallback() {
 #[cfg(target_os = "linux")]
 #[test]
 fn build_from_expels_dead_pid_agent_like_the_live_read() {
-    // `latest.json` is written by `rebuild`; it must apply the same
-    // runtime liveness expel as `Store::snapshot` (`runtime_projection`),
-    // or serving it O(1) would resurrect a dead-pid agent the live read
-    // suppresses. A live (ownerless, abstaining) agent must survive, so the
-    // filter expels without over-filtering.
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
 
-    // No captured pid: the owner is unknown, so the agent abstains and stays.
     let alive = lifecycle(&workspace, "sess-live", None);
-    // A pid that cannot be live (u32::MAX): the rollup derives a dead owner,
-    // which the runtime expel must suppress.
     let dead = lifecycle(&workspace, "sess-dead", Some(u32::MAX));
     let ended_start = lifecycle(&workspace, "sess-ended", None);
     let ended = EventEnvelope::agent_lifecycle(
@@ -356,22 +348,16 @@ fn read_fresh_latest_serves_only_when_it_reflects_the_log() {
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
 
-    // Absent `latest.json`: nothing to serve, so the caller re-projects.
     assert!(read_fresh_latest(&paths).is_none());
 
-    // Seed an event log and a rebuilt `latest.json`.
     event_log::append(&paths.events_log, &lifecycle(&workspace, "a", None)).unwrap();
     rebuild(&paths).unwrap();
 
-    // The published stamp claims exactly the live log's length → served O(1).
     assert!(
         read_fresh_latest(&paths).is_some(),
         "stamp matches the live log → serve the published view"
     );
 
-    // A write raced the read: the log moved past the stamp → stale, so the
-    // guard declines and the caller folds the delta itself. Backdating the
-    // log's mtime proves mtime carries no authority — only the stamp does.
     event_log::append(&paths.events_log, &lifecycle(&workspace, "b", None)).unwrap();
     std::fs::File::open(&paths.events_log)
         .unwrap()
@@ -382,13 +368,67 @@ fn read_fresh_latest_serves_only_when_it_reflects_the_log() {
         "log outran the stamp → a just-appended event is unreflected; re-project"
     );
 
-    // Republishing catches the stamp up; the guard serves again, on this
-    // thread's warm parse cache too: the republish is a fresh inode, so
-    // even a same-tick, equal-length rename never serves the prior parse.
     rebuild(&paths).unwrap();
     assert!(
         read_fresh_latest(&paths).is_some(),
         "republish reflects the appended event → served again"
+    );
+}
+
+#[test]
+fn read_fresh_latest_caches_stale_parse_for_repeated_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    event_log::append(&paths.events_log, &lifecycle(&workspace, "a", None)).unwrap();
+    rebuild(&paths).unwrap();
+    event_log::append(&paths.events_log, &lifecycle(&workspace, "b", None)).unwrap();
+
+    let latest = paths.latest_snapshot().unwrap();
+    let cached = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                assert!(
+                    read_fresh_latest(&paths).is_none(),
+                    "stale latest.json must not serve as fresh"
+                );
+                LATEST_PARSE_CACHE.with(|cache| cache.get_stamped(&StampedPath::of(&latest)))
+            })
+            .join()
+            .unwrap()
+    });
+    assert!(
+        cached.is_some(),
+        "stale latest.json parse must still populate the identity-keyed parse cache"
+    );
+}
+
+#[test]
+fn read_fresh_latest_restamps_clock_on_parse_cache_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    event_log::append(&paths.events_log, &lifecycle(&workspace, "a", None)).unwrap();
+    rebuild(&paths).unwrap();
+
+    let latest = paths.latest_snapshot().unwrap();
+    let mut stale_clock = read_fresh_latest(&paths).expect("fresh snapshot");
+    stale_clock.display_name = "cached-parse".to_owned();
+    stale_clock.now = Timestamp::UNIX_EPOCH;
+    let stamped = StampedPath::of(&latest);
+    LATEST_PARSE_CACHE.with(|cache| cache.store_stamped(&stamped, Arc::new(stale_clock)));
+
+    let before = Timestamp::now();
+    let hit = read_fresh_latest(&paths).expect("fresh snapshot from cache");
+    assert_eq!(
+        hit.display_name, "cached-parse",
+        "unchanged file stamp must serve the cached parse"
+    );
+    assert!(
+        hit.now >= before,
+        "parse-cache hit must re-stamp snapshot.now at the read instant"
     );
 }
 
@@ -470,10 +510,6 @@ fn read_fresh_latest_rejects_version_mismatch() {
     legacy["snapshot_version"] = serde_json::json!(70);
     atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
 
-    // Rewriting the version keeps the byte length identical. A production
-    // version change is always a cold-cache event — a new binary rebuilds
-    // from scratch — so a cold reader is the faithful check that the
-    // on-disk mismatch is rejected.
     assert!(
         read_fresh_latest_cold(&paths).is_none(),
         "old latest.json with a mismatched version is not fresh"
@@ -495,9 +531,9 @@ fn pre_molt_latest_snapshot_refolds_the_succession_link() {
         workspace, "session", "claude", "agent", "agent.launched",
         serde_json::json!({"agent_id": "launch_new", "agent_name": "successor", "molted_from": "launch_old"}),
     )).unwrap();
+    const LAST_PRE_MOLT_SNAPSHOT_VERSION: u32 = 39;
     let mut legacy = rebuild(&paths).unwrap();
-    // The last version written without `molted_from`.
-    legacy.snapshot_version = 39;
+    legacy.snapshot_version = LAST_PRE_MOLT_SNAPSHOT_VERSION;
     for agent in Arc::make_mut(&mut legacy.agents) {
         agent.molted_from = None;
     }
@@ -1815,9 +1851,6 @@ fn a_warm_fold_fences_a_dead_owner_once_the_record_names_this_host() {
     );
 }
 
-/// [`read_fresh_latest`] on a fresh thread, past this thread's parse
-/// cache: the reader a new binary starts with, for a check whose
-/// production path is always a cold-cache event.
 fn read_fresh_latest_cold(paths: &StatePaths) -> Option<SidebarSnapshot> {
     std::thread::scope(|scope| scope.spawn(|| read_fresh_latest(paths)).join().unwrap())
 }
@@ -1875,8 +1908,6 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
 
-    // Live abstaining row, dead-owner row, ended row, swap-replaced pair, and a
-    // stale pidless row old enough that `reap_stale_sessions()` would drop it.
     let live = lifecycle(&workspace, "sess-live", None);
     let dead = lifecycle(&workspace, "sess-dead", Some(u32::MAX));
     let ended_start = lifecycle(&workspace, "sess-ended", None);
@@ -1933,8 +1964,6 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
     ] {
         event_log::append(&paths.events_log, ev).unwrap();
     }
-    // Publish latest.json + rollup.json so we can verify Audit assembly
-    // never parses `latest.json` and skips `rollup.json` once its cursor is warm.
     rebuild(&paths).unwrap();
 
     let mut runtime_cursor = RollupCursor::new();
@@ -1984,8 +2013,6 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
         "control: runtime snapshot reaped old pidless row"
     );
 
-    // Append one delta event and verify warm cursor reads only the delta with
-    // 0 rollup.json parses and 0 latest.json parses.
     let before_len = std::fs::metadata(&paths.events_log).unwrap().len();
     let active = EventEnvelope::agent_lifecycle(
         workspace.clone(),
@@ -2032,7 +2059,6 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
         "warm Audit cursor must scan the appended delta exactly once"
     );
 
-    // Steady-state call with no new events reads 0 log bytes.
     let idle_before = crate::store::event_log::testkit::bytes_read_under(&paths.events_log);
     let audit_rollup = audit_cursor.fold(&paths).unwrap();
     let _ = assemble(&paths, &audit_rollup, RuntimeScope::Audit);

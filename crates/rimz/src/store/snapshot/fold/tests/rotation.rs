@@ -111,7 +111,6 @@ fn a_kept_verdict_crosses_rotation_and_reads_through_a_row_without_it() {
     append("rimz.agent-ended", lifecycle::LifecycleSignal::Ended);
     assert_eq!(folded(), (AgentStatus::Idle, kept));
 
-    // A binary older than the field reads the row, and a row it writes back reads without it.
     #[derive(serde::Deserialize)]
     struct OldRow {
         agent_id: AgentSessionId,
@@ -221,10 +220,6 @@ fn legacy_ended_carryover_folds_and_stages_only_labels() {
 
 #[test]
 fn cursor_reloads_across_a_rotation() {
-    // Rotation renames the log away and recreates it; a regrown log can pass
-    // the held offset, so the cursor's reload guard is the file identity, not
-    // the length. After the swap the cursor must drop its in-memory base and
-    // reload the fold using the durable generation.
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
@@ -244,9 +239,6 @@ fn cursor_reloads_across_a_rotation() {
     let warm_extent = cursor.fold(&paths).unwrap().extent();
     assert_eq!(warm_extent.generation, 0);
 
-    // Rotate: carry over the rollup, swap the log file, rebuild the base —
-    // then regrow the new log *past* the held offset, the case a
-    // length-only guard would misread as appended frames.
     let (cache, _, _) = catch_up_rollup(&paths).unwrap();
     write_carryover(
         &paths.agents_carryover,
@@ -288,9 +280,6 @@ fn cursor_reloads_across_a_rotation() {
 
 #[test]
 fn cursor_reloads_on_an_offset_regression() {
-    // Same file identity, shorter log — a truncation the cursor's held offset
-    // now overruns. The reload path falls back to the cold fold (the planted
-    // base is past the log too) and the cursor re-folds what remains.
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
@@ -315,7 +304,6 @@ fn cursor_reloads_on_an_offset_regression() {
     let warm_extent = cursor.fold(&paths).unwrap().extent();
     assert_eq!(warm_extent.offset, frame_ends[1]);
 
-    // Truncate in place: identity unchanged, length regressed.
     std::fs::OpenOptions::new()
         .write(true)
         .open(&paths.events_log)
@@ -335,9 +323,80 @@ fn cursor_reloads_on_an_offset_regression() {
 }
 
 #[test]
+fn cursor_retries_cold_after_warm_fold_error_and_propagates_real_corruption() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let register = |id: &str| {
+        lifecycle_at(
+            &workspace,
+            "claude",
+            "SessionStart",
+            id,
+            lifecycle::LifecycleSignal::Registered,
+        )
+    };
+    let mut frame_ends = Vec::new();
+    for id in ["a", "b"] {
+        event_log::append(&paths.events_log, &register(id)).unwrap();
+        frame_ends.push(std::fs::metadata(&paths.events_log).unwrap().len());
+    }
+
+    let mut cursor = RollupCursor::new();
+    let held_offset = cursor.fold(&paths).unwrap().extent().offset;
+    assert_eq!(held_offset, frame_ends[1]);
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&paths.events_log)
+        .unwrap()
+        .set_len(frame_ends[0])
+        .unwrap();
+    event_log::append(&paths.events_log, &register("x-longer-agent-id")).unwrap();
+    event_log::append(&paths.events_log, &register("y-longer-agent-id")).unwrap();
+    let regrown_len = std::fs::metadata(&paths.events_log).unwrap().len();
+    assert!(
+        regrown_len > held_offset,
+        "regrown log must exceed held offset so the cursor enters the warm fold path"
+    );
+    assert!(
+        event_log::read_from_offset(&paths.events_log, held_offset).is_err(),
+        "held offset must land mid-frame so the warm fold fails before the cold retry"
+    );
+
+    let healed = cursor
+        .fold(&paths)
+        .expect("a stale mid-frame warm fold error must heal via cold retry");
+    assert_eq!(healed.extent().offset, regrown_len);
+    let ids: Vec<&str> = healed.agents.iter().map(|a| a.agent_id.as_str()).collect();
+    assert_eq!(ids, ["a", "x-longer-agent-id", "y-longer-agent-id"]);
+
+    event_log::append(&paths.events_log, &register("z1")).unwrap();
+    let after_z1 = std::fs::metadata(&paths.events_log).unwrap().len();
+    event_log::append(&paths.events_log, &register("z2")).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&paths.events_log)
+        .unwrap();
+    file.seek(SeekFrom::Start(regrown_len)).unwrap();
+    let hole = usize::try_from(after_z1 - regrown_len - 1).unwrap();
+    file.write_all(&vec![0u8; hole]).unwrap();
+    drop(file);
+
+    let err = cursor
+        .fold(&paths)
+        .expect_err("genuine log corruption must still fail after cold retry");
+    assert!(
+        matches!(err, SnapshotErr::EventLog(_)),
+        "expected hard event-log error from cold retry, got {err:?}"
+    );
+}
+
+#[test]
 fn cursor_drops_rows_pruned_from_the_carryover_on_an_unchanged_log() {
-    // GC prunes the carryover without touching the log; the cursor's
-    // "nothing appended" fast path must still see the carryover change.
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
@@ -443,7 +502,6 @@ fn post_rotation_rebuild_equals_a_cold_fold_at_the_durable_generation() {
         "the pre-rotation agent survives via the carryover merge"
     );
 
-    // Appends to the fresh log fold under the bumped generation.
     event_log::append(
         &paths.events_log,
         &lifecycle_at(
@@ -701,8 +759,6 @@ fn hand_started_clear_successor_links_across_rotation_orders_and_reap() {
     let pid = std::process::id();
     let mut results = Vec::new();
 
-    // Case 1: Codex (no SessionEnd at /clear), then durable ReapedSuperseded
-    // via Store::commit -> reap_dead_sessions_if_due.
     {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -755,7 +811,6 @@ fn hand_started_clear_successor_links_across_rotation_orders_and_reap() {
                 .is_rotated()
         );
 
-        // B registers first after rotation; Codex writes no SessionEnd for A.
         let b_start = PlacedLifecycle::new(
             &workspace,
             "codex",
@@ -780,8 +835,6 @@ fn hand_started_clear_successor_links_across_rotation_orders_and_reap() {
             .and_then(|a| a.launch_id.as_ref().map(|id| id.as_str().to_owned()));
         results.push(("codex_after_start", start_a_launch, start_b_launch));
 
-        // Clear reap debounce and commit B's next turn so Store's durable reaper
-        // appends ReapedSuperseded for carried sess-a.
         let _ = fs::remove_file(paths.cache_dir.join("dead-reap.stamp"));
         let b_turn = PlacedLifecycle::new(
             &workspace,
@@ -820,7 +873,6 @@ fn hand_started_clear_successor_links_across_rotation_orders_and_reap() {
         ));
     }
 
-    // Cases 2-4: Claude SessionEnd in end_first, start_split, and same_delta orders.
     for order in ["end_first", "start_split", "same_delta"] {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1131,8 +1183,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
     let pid = std::process::id();
     let other_pid = pid.wrapping_add(10_000);
 
-    // 1. Different pid on the same pane stays unlinked; provider subagent and
-    // side conversation stay unlinked/quarantined.
     {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1219,8 +1269,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
         );
     }
 
-    // 2. Post-SessionRebirth session on the same pane and pid must not link to
-    // a carried pre-rebirth row (same delta and split delta).
     for split_after_rebirth in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1290,7 +1338,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
         );
     }
 
-    // 3. A consumed carried reservation is never rehydrated by same-instance lookup.
     {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1321,7 +1368,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
                 .is_rotated()
         );
 
-        // Delta 1 adopts and consumes the carried reservation `launch_reserved`.
         event_log::append(
             &paths.events_log,
             &PlacedLifecycle::new(
@@ -1346,8 +1392,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
             "adopted reservation must be retired: {after_adopt:#?}"
         );
 
-        // Delta 2: a same-instance /clear successor arrives on tmux:%1 + pid.
-        // Same-instance hydration must NOT resurrect `launch_reserved`.
         event_log::append(
             &paths.events_log,
             &PlacedLifecycle::new(
@@ -1382,8 +1426,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
         assert_eq!(row_b.launch_id.as_deref(), Some("launch_reserved"));
     }
 
-    // 4. Split-placement within one delta vs across warm deltas (pane first, then
-    // pid, plus Daemon owner preserving an Agent owner) matches warm == cold.
     {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1457,8 +1499,6 @@ fn rotated_same_instance_hydration_guards_pid_rebirth_subagent_side_and_consumed
         );
     }
 
-    // 5. Daemon owner does not overwrite a session's own Agent owner when
-    // deriving same-instance placement in a multi-event delta.
     {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
@@ -1937,7 +1977,6 @@ fn carried_root_classified_side_conversation_is_not_revived_in_later_delta() {
             .is_rotated()
     );
 
-    // Delta 1 classifies carried root `sess-a` as a side conversation.
     let classify_side = PlacedLifecycle::new(
         &workspace,
         "codex",
@@ -1949,7 +1988,6 @@ fn carried_root_classified_side_conversation_is_not_revived_in_later_delta() {
     .placed("tmux:%1", pid)
     .origin("side_conversation")
     .build();
-    // Delta 2 registers a new root on the same instance.
     let start_b = PlacedLifecycle::new(
         &workspace,
         "codex",
