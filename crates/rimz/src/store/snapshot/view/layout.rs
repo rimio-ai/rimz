@@ -9,7 +9,7 @@ use crate::store::snapshot::row::SidebarRow;
 use crate::workspace::RootClass;
 
 use super::aggregate::AttentionWindows;
-use super::score::{self, GitRung};
+use super::score;
 use super::{
     SidebarInactive, SidebarPlace, SidebarSnapshot, SidebarStatusCount, SidebarWorktreeGroup,
     SidebarWorktreeKind, WorktreePrState, WorktreeTrunkSync,
@@ -268,33 +268,83 @@ pub(super) fn refresh_overlay_group(
     group.inactive = group_inactive(group, now, windows);
 }
 
-pub(super) fn sort_groups_for_presentation(
-    groups: &mut Arc<Vec<SidebarWorktreeGroup>>,
-    now: jiff::Timestamp,
-    windows: AttentionWindows,
-    held: &BTreeMap<String, &HeldRank>,
-) {
-    for index in 0..groups.len() {
-        let group = &groups[index];
-        let rows_sorted = group
-            .rows
-            .iter()
-            .is_sorted_by_key(|row| presentation_row_key(row, held));
-        let inactive = group_inactive(group, now, windows);
-        if rows_sorted && group.inactive == inactive {
-            continue;
-        }
-        let group = &mut Arc::make_mut(groups)[index];
-        if !rows_sorted {
-            Arc::make_mut(&mut group.rows)
-                .sort_by_cached_key(|row| presentation_row_key(row, held));
-        }
-        group.inactive = inactive;
+impl SidebarSnapshot {
+    /// Re-sort built groups after late attention stamps or group-inactivity
+    /// inputs land. Unread affects group inactivity, not row rank. This preserves
+    /// the producer's row cap and status counts.
+    pub fn sort_groups_for_presentation(&mut self) {
+        self.sort_groups_with_holds(&HashMap::new());
     }
-    sort_presented_groups(groups, held);
+
+    pub(crate) fn capture_held_rank(
+        &self,
+        pane: &PaneId,
+        held: &HashMap<PaneId, HeldRank>,
+    ) -> Option<HeldRank> {
+        let row = self.row_owning_pane(pane)?;
+        let group = self
+            .worktree_groups
+            .iter()
+            .find(|group| group.rows.iter().any(|member| member.id == row.id))?;
+        let held = held_rows(self, held);
+        Some(HeldRank {
+            row: presentation_row_key(row, &held),
+            group: presentation_group_key(group, &held),
+        })
+    }
+
+    pub(crate) fn sort_groups_with_holds(&mut self, held: &HashMap<PaneId, HeldRank>) {
+        let held = held_rows(self, held);
+        let windows = AttentionWindows::from_config(&self.attention);
+        for index in 0..self.worktree_groups.len() {
+            let group = &self.worktree_groups[index];
+            let rows_sorted = group
+                .rows
+                .iter()
+                .is_sorted_by_key(|row| presentation_row_key(row, &held));
+            let inactive = group_inactive(group, self.now, windows);
+            if rows_sorted && group.inactive == inactive {
+                continue;
+            }
+            let group = &mut Arc::make_mut(&mut self.worktree_groups)[index];
+            if !rows_sorted {
+                Arc::make_mut(&mut group.rows)
+                    .sort_by_cached_key(|row| presentation_row_key(row, &held));
+            }
+            group.inactive = inactive;
+        }
+        sort_presented_groups(&mut self.worktree_groups, &held);
+    }
+
+    /// Order renderer-adjusted fold membership without recomputing it.
+    pub(crate) fn sort_presented_groups(&mut self, held: &HashMap<PaneId, HeldRank>) {
+        let held = held_rows(self, held);
+        sort_presented_groups(&mut self.worktree_groups, &held);
+    }
+
+    pub(crate) fn sort_rows_in_order<'a>(&mut self, order: impl Iterator<Item = &'a str>) {
+        let positions: HashMap<_, _> = order.enumerate().map(|(index, id)| (id, index)).collect();
+        let key = |row: &SidebarRow| {
+            positions
+                .get(row.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        };
+        for index in 0..self.worktree_groups.len() {
+            if self.worktree_groups[index]
+                .rows
+                .iter()
+                .is_sorted_by_key(key)
+            {
+                continue;
+            }
+            Arc::make_mut(&mut Arc::make_mut(&mut self.worktree_groups)[index].rows)
+                .sort_by_key(key);
+        }
+    }
 }
 
-pub(super) fn sort_presented_groups(
+fn sort_presented_groups(
     groups: &mut Arc<Vec<SidebarWorktreeGroup>>,
     held: &BTreeMap<String, &HeldRank>,
 ) {
@@ -311,24 +361,7 @@ pub(crate) struct HeldRank {
     group: GroupRankKey,
 }
 
-pub(super) fn capture_held_rank(
-    snapshot: &SidebarSnapshot,
-    pane: &PaneId,
-    held: &HashMap<PaneId, HeldRank>,
-) -> Option<HeldRank> {
-    let row = snapshot.row_owning_pane(pane)?;
-    let group = snapshot
-        .worktree_groups
-        .iter()
-        .find(|group| group.rows.iter().any(|member| member.id == row.id))?;
-    let held = held_rows(snapshot, held);
-    Some(HeldRank {
-        row: presentation_row_key(row, &held),
-        group: presentation_group_key(group, &held),
-    })
-}
-
-pub(super) fn held_rows<'a>(
+fn held_rows<'a>(
     snapshot: &SidebarSnapshot,
     held: &'a HashMap<PaneId, HeldRank>,
 ) -> BTreeMap<String, &'a HeldRank> {
@@ -354,25 +387,6 @@ fn presentation_group_key(
         return held.group.clone();
     }
     live_group_key(group)
-}
-
-pub(super) fn sort_rows_in_order<'a>(
-    groups: &mut Arc<Vec<SidebarWorktreeGroup>>,
-    order: impl Iterator<Item = &'a str>,
-) {
-    let positions: HashMap<_, _> = order.enumerate().map(|(index, id)| (id, index)).collect();
-    let key = |row: &SidebarRow| {
-        positions
-            .get(row.id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-    };
-    for index in 0..groups.len() {
-        if groups[index].rows.iter().is_sorted_by_key(key) {
-            continue;
-        }
-        Arc::make_mut(&mut Arc::make_mut(groups)[index].rows).sort_by_key(key);
-    }
 }
 
 pub(super) fn sort_rows(rows: &mut [SidebarRow]) {
@@ -461,8 +475,8 @@ struct RankKey {
     id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum StartKey<T> {
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+pub(super) enum StartKey<T> {
     Present(T),
     Missing,
 }
@@ -473,26 +487,6 @@ impl<T> From<Option<T>> for StartKey<T> {
             Some(value) => Self::Present(value),
             None => Self::Missing,
         }
-    }
-}
-
-impl<T: Ord> Ord for StartKey<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let left = match self {
-            Self::Present(value) => Some(value),
-            Self::Missing => None,
-        };
-        let right = match other {
-            Self::Present(value) => Some(value),
-            Self::Missing => None,
-        };
-        cmp_start_asc(left, right)
-    }
-}
-
-impl<T: Ord> PartialOrd for StartKey<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -516,18 +510,6 @@ fn rank_key(facts: RankFacts<'_>) -> RankKey {
         launch_ordinal: StartKey::from(facts.launch_ordinal.map(StartKey::from)),
         pane_ordinal: StartKey::from(facts.pane_ordinal),
         id: facts.id.to_owned(),
-    }
-}
-
-/// Ascending by key, but a missing key sorts *last* — the opposite of
-/// `Option::cmp`, which would float keyless rows (paneless script asks, detached
-/// sessions, undated subagents) to the top of their bucket.
-pub(super) fn cmp_start_asc<T: Ord>(left: Option<T>, right: Option<T>) -> Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) => left.cmp(&right),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
     }
 }
 
@@ -650,7 +632,7 @@ fn group_landed(group: &SidebarWorktreeGroup) -> bool {
         Some(WorktreePrState::Merged | WorktreePrState::Closed)
     );
     let finished = pr_finished || group.trunk_sync == Some(WorktreeTrunkSync::Merged);
-    score::git_rung(group.clean, finished) == GitRung::Done
+    group.clean != Some(false) && finished
 }
 
 fn group_inactive(

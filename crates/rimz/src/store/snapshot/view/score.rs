@@ -28,10 +28,6 @@ pub(super) fn status_weight(status: AgentStatus) -> u32 {
     }
 }
 
-pub(super) fn status_weight_opt(status: Option<AgentStatus>) -> u32 {
-    status.map_or(0, status_weight)
-}
-
 /// Time curve in milli-units:
 /// Hot attention ramps 1.0→2.0, holding there for actionable rows. Warm work
 /// decays 1.0→0.0 until archive, where the band has already parked it.
@@ -71,7 +67,7 @@ pub(super) fn attention_facts(
     let held = status.is_some_and(AgentStatus::is_actionable);
     let inactive = !held && age_secs > windows.inactive_after_secs;
     let archived = !held && age_secs > windows.archive_after_secs;
-    let weight = status_weight_opt(status);
+    let weight = status.map_or(0, status_weight);
     let factor = time_factor_milli(
         status,
         age_secs,
@@ -85,27 +81,6 @@ pub(super) fn attention_facts(
         archived,
         ((u64::from(weight) * u64::from(factor)) / u64::from(MILLI)) as u32,
     )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) enum GitRung {
-    Dirty,
-    Clean,
-    Unknown,
-    /// Finished: landed on trunk, or a merged/closed PR.
-    Done,
-}
-
-pub(super) fn git_rung(clean: Option<bool>, finished: bool) -> GitRung {
-    if clean == Some(false) {
-        GitRung::Dirty
-    } else if finished {
-        GitRung::Done
-    } else if clean == Some(true) {
-        GitRung::Clean
-    } else {
-        GitRung::Unknown
-    }
 }
 
 #[cfg(test)]
@@ -246,24 +221,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn git_rung_orders_dirty_clean_unknown_done() {
-        assert_eq!(git_rung(Some(false), true), GitRung::Dirty);
-        assert_eq!(git_rung(Some(true), false), GitRung::Clean);
-        assert_eq!(git_rung(None, false), GitRung::Unknown);
-        assert_eq!(git_rung(Some(true), true), GitRung::Done);
-        assert_eq!(git_rung(None, true), GitRung::Done);
-        assert!(GitRung::Dirty < GitRung::Clean);
-        assert!(GitRung::Clean < GitRung::Unknown);
-        assert!(GitRung::Unknown < GitRung::Done);
-    }
-
-    #[test]
-    fn pristine_fork_is_clean_until_work_is_finished() {
-        assert_eq!(git_rung(Some(true), false), GitRung::Clean);
-        assert_eq!(git_rung(Some(true), true), GitRung::Done);
     }
 
     #[test]

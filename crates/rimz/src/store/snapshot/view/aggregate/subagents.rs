@@ -11,7 +11,7 @@ use crate::agents::{
 use crate::ids::{Lane, PaneId};
 use crate::store::snapshot::row::{SidebarRow, SidebarSubAgent, SubAgentTokens};
 
-use super::super::layout::cmp_start_asc;
+use super::super::layout::StartKey;
 use crate::store::session_death::GHOST_SESSION_TTL_SECS;
 
 use super::{AgentKey, AgentProjectionIndex};
@@ -69,10 +69,8 @@ pub(super) fn attach_sub_agents_indexed(
             .expect("row index contains only agent rows");
         let mut delegated_cost_usd = None;
         let mut children = all_newest.values().copied().collect::<Vec<_>>();
-        children.sort_by(|a, b| {
-            cmp_start_asc(a.registered_at, b.registered_at)
-                .then_with(|| a.agent_id.cmp(&b.agent_id))
-        });
+        children
+            .sort_by_key(|child| (StartKey::from(child.registered_at), child.agent_id.as_str()));
         for child in children {
             if child.is_launched_child() {
                 delegated_cost_usd = crate::agents::spending::sum_optional_cost(
