@@ -246,7 +246,7 @@ pub(super) fn parse_codex_session(
             }
             Some(CodexLineKind::Headless) => {
                 if let Ok(entry) = serde_json::from_slice::<CodexLogEntry<'_>>(line) {
-                    visit_headless_entry(&entry, &fallback_timestamp, state, &mut out);
+                    visit_headless_entry(&entry, line, &fallback_timestamp, state, &mut out);
                 }
             }
             None => {}
@@ -422,11 +422,12 @@ fn visit_session_entry(
 
 fn visit_headless_entry(
     entry: &CodexLogEntry<'_>,
+    line: &[u8],
     fallback_timestamp: &str,
     state: &mut CodexSpendState,
     out: &mut Vec<CodexTokenEvent>,
 ) {
-    let Some(raw) = headless_usage(entry) else {
+    let Some(raw) = headless_usage(entry, line) else {
         return;
     };
     let ts = headless_timestamp(entry).unwrap_or_else(|| fallback_timestamp.to_string());
@@ -493,9 +494,19 @@ fn headless_model(e: &CodexLogEntry<'_>) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-fn headless_usage(e: &CodexLogEntry<'_>) -> Option<CodexRawUsage> {
+fn headless_usage(e: &CodexLogEntry<'_>, line: &[u8]) -> Option<CodexRawUsage> {
     e.usage
         .or_else(|| e.nested().into_iter().flatten().find_map(|r| r.usage))
+        .or_else(|| {
+            (bytes_contains(line, br#""input_tokens":"#)
+                || bytes_contains(line, br#""prompt_tokens":"#))
+            .then(|| {
+                serde_json::from_slice::<CodexRawUsage>(line)
+                    .ok()
+                    .filter(|usage| usage.input_reported() || usage.output_reported())
+            })
+            .flatten()
+        })
 }
 
 fn is_zero_usage(u: &CodexRawUsage) -> bool {
