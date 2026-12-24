@@ -5297,7 +5297,7 @@ fn antigravity_1_5_native_child_joins_its_pane_parent_at_its_first_hook() {
             rollup.agents.as_ref().clone(),
             jiff::Timestamp::now(),
         )
-        .with_live_panes(vec![pane_ref], None);
+        .with_live_panes(vec![pane_ref]);
         let addressable = crate::address::addressable_agents(&view)
             .iter()
             .map(|agent| agent.agent_id.to_string())

@@ -34,7 +34,7 @@ fn paneless_codex_cwd_fallback_binds_only_the_exact_codex_worktree_pane() {
     ] {
         let (label, agent_worktree, pane_command, pane_cwd, expect_agent) = case;
         let snapshot = room(vec![paneless_codex("sess-1", agent_worktree, 1_000)])
-            .with_live_panes(vec![pane("term1", pane_command, pane_cwd)], None);
+            .with_live_panes(vec![pane("term1", pane_command, pane_cwd)]);
 
         let rows = &snapshot.worktree_groups[0].rows;
         assert_eq!(rows.len(), 1, "{label}");
@@ -79,7 +79,7 @@ fn supervised_codex_uses_wrapper_worktree_path_for_idle_and_process_rows() {
         if wired_agent {
             snapshot.wired_kinds = vec!["codex".to_owned()];
         }
-        let snapshot = snapshot.with_live_panes(vec![pane], None);
+        let snapshot = snapshot.with_live_panes(vec![pane]);
 
         let group = &snapshot.worktree_groups[0];
         assert_eq!(group.kind, SidebarWorktreeKind::Worktree, "{label}");

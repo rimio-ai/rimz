@@ -167,8 +167,8 @@ fn search_line_count_uses_all_rows_and_live_projection() {
         None,
     ));
     let mut snapshot = snapshot_with(agents);
-    let process = snapshot_with(Vec::new())
-        .with_live_panes(vec![pane("%shell", "auth-shell", "/repo/main")], None);
+    let process =
+        snapshot_with(Vec::new()).with_live_panes(vec![pane("%shell", "auth-shell", "/repo/main")]);
     let group = std::sync::Arc::make_mut(&mut snapshot.worktree_groups)
         .iter_mut()
         .find(|g| g.rows.len() == 9)

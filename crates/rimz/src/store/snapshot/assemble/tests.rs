@@ -218,7 +218,7 @@ fn assemble_keeps_ended_launched_child_on_live_parent_card() {
         Vec::new(),
     )
     .unwrap()
-    .with_live_panes(vec![pane], None);
+    .with_live_panes(vec![pane]);
     let card = snapshot
         .rows()
         .find(|row| row.id == "parent")
@@ -2026,7 +2026,7 @@ fn native_child_outcome_projects_only_provider_reported_stops() {
 
     let running_snap = build_from(&paths)
         .unwrap()
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     let children = running_snap
         .rows()
         .find(|row| row.id == "parent")
@@ -2077,9 +2077,7 @@ fn native_child_outcome_projects_only_provider_reported_stops() {
     parent_end.worktree_path = pane.cwd.clone();
     append_obs("turn_end", &parent_end, now - Duration::from_secs(10));
 
-    let settled_snap = build_from(&paths)
-        .unwrap()
-        .with_live_panes(vec![pane], None);
+    let settled_snap = build_from(&paths).unwrap().with_live_panes(vec![pane]);
     let settled_children = settled_snap
         .rows()
         .find(|row| row.id == "parent")
@@ -2142,7 +2140,7 @@ fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
 
     let snap = build_from(&paths)
         .unwrap()
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     let row = snap
         .rows()
         .find(|row| row.id == "sess-2")
@@ -2172,7 +2170,7 @@ fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
 
     let prompted_snap = build_from(&paths)
         .unwrap()
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
     let prompted_card = prompted_snap
         .rows()
         .find(|row| row.id == "sess-2")
@@ -2347,7 +2345,7 @@ fn session_end_reason_clear_exit_relaunch_shows_no_predecessor_label() {
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    let snap = build_from(&paths).unwrap().with_live_panes(panes);
     for id in ["owned-3", "pidless-3"] {
         let card = snap
             .rows()
@@ -2439,7 +2437,7 @@ fn session_end_reason_resume_or_fork_then_clear_shows_after_clear() {
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    let snap = build_from(&paths).unwrap().with_live_panes(panes);
     for id in ["resume-2", "fork-2"] {
         let card = snap
             .rows()
@@ -2526,9 +2524,7 @@ fn session_end_reason_two_clears_in_a_row_shows_after_clear_on_latest_successor(
         now - Duration::from_secs(30),
     );
 
-    let snap = build_from(&paths)
-        .unwrap()
-        .with_live_panes(vec![pane], None);
+    let snap = build_from(&paths).unwrap().with_live_panes(vec![pane]);
     let card = snap
         .rows()
         .find(|row| row.id == "clear-3")
@@ -2660,7 +2656,7 @@ fn session_end_reason_distinct_process_after_clear_shows_no_predecessor_label() 
         );
     }
 
-    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    let snap = build_from(&paths).unwrap().with_live_panes(panes);
     for id in ["distinct-pid-2", "pred-only-owner-2", "succ-only-owner-2"] {
         let card = snap
             .rows()

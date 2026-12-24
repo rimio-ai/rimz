@@ -1326,7 +1326,7 @@ fn render_agent_card_context_line_pins_age_not_resource_stats() {
     let stamped = pane("%1", "claude", "/repo/main");
     claude.pane = Some(stamped.clone());
     let live = stamped;
-    let snapshot = snapshot_with(vec![claude]).with_live_panes(vec![live], None);
+    let snapshot = snapshot_with(vec![claude]).with_live_panes(vec![live]);
     let row = &snapshot.worktree_groups[0].rows[0];
     assert!(row.as_process().is_none());
 

@@ -136,8 +136,8 @@ fn delegated_wait_keeps_parent_own_idle_origin() {
         let mut child = child_state("parent", "child", AgentStatus::Waiting, 10);
         child.waiting_since = Some(ago(10));
 
-        let mut snapshot = room(vec![parent, child])
-            .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+        let mut snapshot =
+            room(vec![parent, child]).with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
         let parent_row = std::sync::Arc::make_mut(
             &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
         )

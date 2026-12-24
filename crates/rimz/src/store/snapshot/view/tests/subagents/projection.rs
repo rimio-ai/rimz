@@ -331,7 +331,7 @@ fn never_started_launched_child_uses_the_same_stall_label_and_window() {
     let project = |child: AgentState| {
         let mut snapshot = room(vec![parent.clone(), child]);
         snapshot.attention.stalled_after_secs = std::num::NonZeroU32::new(120).unwrap();
-        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")])
     };
     let snapshot = project(child.clone());
     let projected = &row(&snapshot, "root").sub_agents()[0];
@@ -361,7 +361,7 @@ fn child_stall_uses_the_configured_window_but_not_sleep_or_errors() {
     let project = |child: AgentState| {
         let mut snapshot = room(vec![parent.clone(), child]);
         snapshot.attention.stalled_after_secs = std::num::NonZeroU32::new(120).unwrap();
-        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")])
     };
     assert_eq!(
         row(&project(child.clone()), "root").sub_agents()[0].status,
@@ -1408,13 +1408,10 @@ fn launched_child_nests_under_the_rendered_parent_launch() {
             agents.push(old);
         }
         agents.extend([parent.clone(), child.clone()]);
-        let snapshot = room(agents).with_live_panes(
-            vec![
-                pane("%root", "claude", "/repo/main"),
-                pane("%child", "codex", "/repo/main"),
-            ],
-            None,
-        );
+        let snapshot = room(agents).with_live_panes(vec![
+            pane("%root", "claude", "/repo/main"),
+            pane("%child", "codex", "/repo/main"),
+        ]);
         if keep_live_predecessor {
             assert!(rollup_agent(&snapshot, "OLD").ended_at.is_none());
         }
@@ -1497,7 +1494,6 @@ fn host_pane_reap_drops_launch_linked_children_but_not_other_launches() {
         daemon_pids: &BTreeSet::new(),
         loaded: None,
         frame_panes: Some(&panes),
-        exclude_pane: None,
     });
     assert_eq!(*snapshot.agents, vec![unrelated]);
 }
@@ -1532,7 +1528,6 @@ fn host_pane_reap_keeps_children_with_a_live_parent_launch_sibling() {
             daemon_pids: &BTreeSet::new(),
             loaded: None,
             frame_panes: Some(&panes),
-            exclude_pane: None,
         });
         let ids = snapshot
             .agents

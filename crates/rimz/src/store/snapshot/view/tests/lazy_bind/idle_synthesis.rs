@@ -24,7 +24,7 @@ fn wired_unprompted_codex_panes_render_idle_agent_rows() {
                 .wired_default_models
                 .insert("codex".to_owned(), model.to_owned());
         }
-        let snapshot = snapshot.with_live_panes(vec![pane("term1", command, "/repo/main")], None);
+        let snapshot = snapshot.with_live_panes(vec![pane("term1", command, "/repo/main")]);
 
         let rows = &snapshot.worktree_groups[0].rows;
         assert_eq!(rows.len(), 1, "{label}");
@@ -61,7 +61,7 @@ fn idle_synthesis_gates_leave_unqualified_panes_as_process_rows() {
     ] {
         let mut snapshot = room(Vec::new());
         snapshot.wired_kinds = wired_kinds;
-        let snapshot = snapshot.with_live_panes(vec![pane("term1", command, "/repo/main")], None);
+        let snapshot = snapshot.with_live_panes(vec![pane("term1", command, "/repo/main")]);
 
         let rows = &snapshot.worktree_groups[0].rows;
         assert_eq!(rows.len(), 1, "{label}");
@@ -76,7 +76,7 @@ fn hosted_qwen_identity_promotes_only_when_wired_or_session_stamped() {
     live.hosted_agent_kind = Some(crate::ids::AgentKind::new_unchecked("qwen"));
     live.hosted_agent_process_start = Some(ago(60));
 
-    let unwired = room(Vec::new()).with_live_panes(vec![live.clone()], None);
+    let unwired = room(Vec::new()).with_live_panes(vec![live.clone()]);
     let unwired_rows = rows(&unwired);
     assert_eq!(unwired_rows.len(), 1);
     assert!(unwired_rows[0].is_process());
@@ -85,7 +85,7 @@ fn hosted_qwen_identity_promotes_only_when_wired_or_session_stamped() {
 
     let mut wired = room(Vec::new());
     wired.wired_kinds = vec!["qwen".to_owned()];
-    let wired = wired.with_live_panes(vec![live.clone()], None);
+    let wired = wired.with_live_panes(vec![live.clone()]);
     let wired_rows = rows(&wired);
     assert_eq!(wired_rows.len(), 1);
     assert!(wired_rows[0].is_agent());
@@ -99,7 +99,7 @@ fn hosted_qwen_identity_promotes_only_when_wired_or_session_stamped() {
         .worktree("/repo/main")
         .active_ago(30)
         .in_pane("term1");
-    let stamped = room(vec![qwen]).with_live_panes(vec![live], None);
+    let stamped = room(vec![qwen]).with_live_panes(vec![live]);
     let stamped_rows = rows(&stamped);
     assert_eq!(stamped_rows.len(), 1);
     assert!(stamped_rows[0].is_agent());
@@ -122,13 +122,10 @@ fn two_codex_panes_one_agent_yields_one_real_one_idle() {
     // no codex pane is ever left as a process row.
     let mut snapshot = room(vec![paneless_codex("sess-1", "/repo/main", 1_000)]);
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(
-        vec![
-            pane("term1", "codex", "/repo/main"),
-            pane("term2", "codex", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = snapshot.with_live_panes(vec![
+        pane("term1", "codex", "/repo/main"),
+        pane("term2", "codex", "/repo/main"),
+    ]);
 
     let rows = &snapshot.worktree_groups[0].rows;
     assert_eq!(rows.len(), 2);

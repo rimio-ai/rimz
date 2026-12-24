@@ -50,7 +50,7 @@ fn make_snapshot(agents: Vec<AgentState>, now: i64) -> SidebarSnapshot {
         .filter_map(|agent| agent.pane.clone())
         .collect();
     let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo"));
-    SidebarSnapshot::build_with_agents(workspace, agents, ts(now)).with_live_panes(panes, None)
+    SidebarSnapshot::build_with_agents(workspace, agents, ts(now)).with_live_panes(panes)
 }
 
 fn nested_stalled(agent: &AgentState, provider_native: bool) -> SidebarSubAgent {

@@ -27,7 +27,7 @@ fn physical_rows_label_cockpit_providers_chrome_groups_cards_processes_and_paddi
     let mut snapshot = snapshot_with(vec![coder]);
     let mut panes = vec![pane("%agent-0", "claude", "/repo/main")];
     panes.push(pane("%shell", "zsh", "/repo/main"));
-    snapshot = snapshot.with_live_panes(panes, None);
+    snapshot = snapshot.with_live_panes(panes);
     snapshot.providers = vec![provider_panel(
         "claude",
         "Claude",

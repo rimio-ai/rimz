@@ -252,7 +252,7 @@ pub(crate) fn produce_workspace_snapshot(
     });
     retained.frame = frame;
     let snapshot = rollup_snapshot(state, cursor)?;
-    let panes = snapshot.card_admitted_live_panes(retained.frame.to_pane_refs(), None);
+    let panes = snapshot.card_admitted_live_panes(retained.frame.to_pane_refs());
     let config = crate::config::MachineConfig::load_lenient();
     let session_inputs = LocalSessionInputs::from_panes(&panes);
     let pane_demands = session_inputs.pane_demands(&snapshot, &panes);
@@ -445,7 +445,6 @@ pub fn resolution_snapshot(
             let mut snapshot = fold_resolution_frame(
                 snapshot,
                 frame,
-                None,
                 crate::sidebar::agent_projection::probe_current(),
                 &runtime,
             );
@@ -547,7 +546,6 @@ pub fn pane_fixture_active() -> bool {
 fn fold_resolution_frame(
     mut snapshot: SidebarSnapshot,
     frame: PaneFrame,
-    exclude: Option<&PaneId>,
     wired: WiredAgentProjection,
     runtime: &RuntimePaths,
 ) -> SidebarSnapshot {
@@ -562,7 +560,7 @@ fn fold_resolution_frame(
     snapshot.panes_observed_at_ms = Some(frame.observed_at_ms);
     let panes = frame.to_pane_refs();
     super::enrich::fill_own_lanes(&mut snapshot, &panes, &[]);
-    snapshot.with_live_panes(panes, exclude)
+    snapshot.with_live_panes(panes)
 }
 
 /// The `RIMZ_TEST_PANE_LIST` fixture: a JSON pane list standing in for the
@@ -605,7 +603,7 @@ fn enrich_with_refresh(
     let diag = crate::diag::DiagSink::disabled();
     let agent_projection = match frame.as_ref() {
         Some(frame) => {
-            let panes = snapshot.card_admitted_live_panes(frame.to_pane_refs(), None);
+            let panes = snapshot.card_admitted_live_panes(frame.to_pane_refs());
             let session_inputs = LocalSessionInputs::from_panes(&panes);
             let pane_demands = session_inputs.pane_demands(&snapshot, &panes);
             let publication = crate::sidebar::agent_projection::probe(

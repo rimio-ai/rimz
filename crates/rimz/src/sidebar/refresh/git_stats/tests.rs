@@ -34,7 +34,7 @@ fn marked_subfolder_shell_demands_checkout_root_not_its_cwd() {
             vec![worktree.clone()],
             BTreeMap::from([(worktree.clone(), "link-notices".to_owned())]),
         )
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
         assert_eq!(
             snapshot
                 .worktree_groups
@@ -1187,7 +1187,7 @@ fn repo_root_pane_is_included_in_git_reads() {
     let snapshot = SidebarSnapshot::build_with_agents(workspace, vec![], Timestamp::now())
         .with_root_class(crate::workspace::RootClass::Repo)
         .with_project_root(Some(dir.path().to_path_buf()))
-        .with_live_panes(vec![pane("terminal_0", "zsh", &root_cwd)], None);
+        .with_live_panes(vec![pane("terminal_0", "zsh", &root_cwd)]);
     assert_eq!(snapshot.worktree_groups.len(), 1);
     assert_eq!(snapshot.worktree_groups[0].git_checkout(), Some(dir.path()));
     assert_eq!(
@@ -1220,7 +1220,7 @@ fn root_pod_is_excluded_from_git_reads() {
     let snapshot = SidebarSnapshot::build_with_agents(workspace, vec![agent], Timestamp::now())
         .with_root_class(crate::workspace::RootClass::Directory)
         .with_project_root(Some(dir.path().to_path_buf()))
-        .with_live_panes(vec![pane("terminal_0", "zsh", &root_cwd), child_pane], None);
+        .with_live_panes(vec![pane("terminal_0", "zsh", &root_cwd), child_pane]);
 
     let kinds: Vec<SidebarWorktreeKind> = snapshot
         .worktree_groups

@@ -1757,7 +1757,7 @@ fn resumed_lazy_agent_is_addressable_before_provider_registration() {
         projection.agents.clone(),
         jiff::Timestamp::now(),
     )
-    .with_live_panes(panes.clone(), None);
+    .with_live_panes(panes.clone());
     let bound = snapshot.agent_bound_to_pane(live_pane).unwrap_or_else(|| {
         panic!("resumed pane classifies as agent: attached={attached:?}, live={live_pane:?}")
     });
@@ -3686,7 +3686,7 @@ fn failing_close_pane_agent_drops_to_shell() {
         jiff::Timestamp::now(),
     );
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![live_pane.clone()], None);
+    let snapshot = snapshot.with_live_panes(vec![live_pane.clone()]);
     let row = snapshot.rows().next().expect("shell process row");
     assert!(
         row.is_process(),

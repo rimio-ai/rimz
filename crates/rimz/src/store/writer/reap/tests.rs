@@ -373,7 +373,7 @@ fn on_screen_switches_and_background_asks_survive_durable_reap_and_rotation() {
         let mut pane = crate::pane::PaneRef::from_id(PaneId::parse("tmux:%1").unwrap());
         pane.command = Some("opencode".into());
         pane.cwd = Some("/repo/main".into());
-        let bound = snapshot.with_live_panes(vec![pane], None);
+        let bound = snapshot.with_live_panes(vec![pane]);
         bound
             .worktree_groups
             .iter()
@@ -534,7 +534,7 @@ fn unstamped_managed_resume_does_not_reap_its_new_conversation() {
         pane.command = Some("opencode".into());
         pane.cwd = Some("/repo/main".into());
         snapshot
-            .with_live_panes(vec![pane], None)
+            .with_live_panes(vec![pane])
             .worktree_groups
             .iter()
             .flat_map(|group| group.rows.iter())

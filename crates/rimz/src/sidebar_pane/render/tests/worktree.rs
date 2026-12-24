@@ -1195,7 +1195,7 @@ fn render_directory_room_root_pod_is_name_only() {
     let mut snapshot = snapshot_with(vec![claude])
         .with_root_class(crate::workspace::RootClass::Directory)
         .with_project_root(Some("/srv/agents".into()))
-        .with_live_panes(vec![stamped, shell], None);
+        .with_live_panes(vec![stamped, shell]);
     let child = std::sync::Arc::make_mut(&mut snapshot.worktree_groups)
         .iter_mut()
         .find(|group| group.kind == crate::store::snapshot::SidebarWorktreeKind::Worktree)

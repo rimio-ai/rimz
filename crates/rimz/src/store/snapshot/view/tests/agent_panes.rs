@@ -22,10 +22,7 @@ fn empty_dir_cwd_keeps_checkout_lane_group_and_address() {
         bound.lane = Some(crate::ids::Lane::own(home, checkout));
         let snapshot = room(vec![bound])
             .with_project_root(Some(PathBuf::from("/repo")))
-            .with_live_panes(
-                vec![pane("term1", "codex", "/rimz/empty/room/searcher")],
-                None,
-            );
+            .with_live_panes(vec![pane("term1", "codex", "/rimz/empty/room/searcher")]);
         assert_eq!(
             snapshot.agents[0].lane_name().map(String::from).as_deref(),
             Some(lane)
@@ -67,7 +64,7 @@ fn a_bound_pane_of_a_lane_less_row_is_never_trunk_whatever_its_cwd() {
         bound.worktree_path = None;
         let snapshot = room(vec![bound])
             .with_project_root(Some(PathBuf::from("/repo")))
-            .with_live_panes(vec![pane("term1", "codex", cwd)], None);
+            .with_live_panes(vec![pane("term1", "codex", cwd)]);
         assert_eq!(snapshot.agent_panes.len(), 1);
         assert_eq!(snapshot.agent_panes[0].root_lane, root_lane, "{cwd}");
         let resolved = crate::address::resolve_targets(
@@ -92,7 +89,7 @@ fn cwd_bound_session_lists_its_producer_bound_pane() {
     snapshot.wired_kinds = vec!["codex".to_owned()];
     let mut live = pane("term1", "codex", "/repo/main");
     live.pane_pid = Some(12_345);
-    let snapshot = snapshot.with_live_panes(vec![live], None);
+    let snapshot = snapshot.with_live_panes(vec![live]);
 
     assert_eq!(snapshot.agent_panes.len(), 1);
     let bound = &snapshot.agent_panes[0];
@@ -116,7 +113,7 @@ fn cwd_bound_session_binds_wrapper_pane_hosting_agent_process() {
     live.hosted_agent_process_start = Some(ago(60));
     let mut snapshot = room(vec![paneless_codex("sess-1", "/repo/main", 1_000)]);
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![live], None);
+    let snapshot = snapshot.with_live_panes(vec![live]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
@@ -131,7 +128,7 @@ fn lazy_pane_lists_without_a_session() {
     // An unprompted wired codex lists as an agent pane: kind and pane, no session.
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![pane("term1", "codex", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("term1", "codex", "/repo/main")]);
 
     assert_eq!(rows(&snapshot).len(), 1);
     assert_eq!(snapshot.agent_panes.len(), 1);
@@ -144,7 +141,7 @@ fn lazy_pane_lists_without_a_session() {
 fn claude_pane_lists_without_a_session() {
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["claude".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![pane("term1", "claude", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("term1", "claude", "/repo/main")]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
@@ -164,7 +161,7 @@ fn floating_agent_pane_stays_addressable_without_room_row() {
     crate::testkit::set_trunk(&mut row);
     let mut snapshot = room(vec![row]);
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![floating], None);
+    let snapshot = snapshot.with_live_panes(vec![floating]);
 
     assert!(rows(&snapshot).is_empty());
     assert_eq!(snapshot.agent_panes.len(), 1);
@@ -201,7 +198,7 @@ fn agent_panes_are_uncapped() {
     let panes: Vec<_> = (0..9)
         .map(|i| pane(&format!("term{i}"), "codex", "/repo/main"))
         .collect();
-    let snapshot = snapshot.with_live_panes(panes, None);
+    let snapshot = snapshot.with_live_panes(panes);
 
     assert_eq!(
         snapshot.agent_panes.len(),
@@ -237,7 +234,7 @@ fn stamped_lazy_agent_holds_pane_across_non_agent_child_commands() {
             live.hosted_agent_kind = Some(crate::ids::AgentKind::new_unchecked(kind));
             live.hosted_agent_process_start = Some(ago(600));
         }
-        let snapshot = room(vec![codex]).with_live_panes(vec![live], None);
+        let snapshot = room(vec![codex]).with_live_panes(vec![live]);
 
         let rows = rows(&snapshot);
         assert_eq!(rows.len(), 1, "{label}");
@@ -276,7 +273,7 @@ fn plain_shell_pane_is_not_an_agent_pane() {
     // agent_panes.
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![pane("term1", "zsh", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("term1", "zsh", "/repo/main")]);
 
     assert!(
         snapshot.agent_panes.is_empty(),
@@ -316,7 +313,7 @@ fn a_laned_row_reads_its_lanes_name_and_a_lane_less_row_of_that_lane_reads_none(
             }
             let snapshot = room(vec![bound])
                 .with_project_root(Some(PathBuf::from("/repo")))
-                .with_live_panes(vec![pane("term1", "codex", lane.path())], None);
+                .with_live_panes(vec![pane("term1", "codex", lane.path())]);
             let agent = &snapshot.agents[0];
             let pane = &snapshot.agent_panes[0];
             assert_eq!(
@@ -371,15 +368,12 @@ fn replaced_agent_pane_drops_role_while_live_agent_keeps_role() {
     replaced_child.replaced = true;
 
     let snapshot = room(vec![live_root, replaced_root, live_child, replaced_child])
-        .with_live_panes(
-            vec![
-                pane("%1", "claude", "/repo/main"),
-                pane("%2", "claude", "/repo/main"),
-                pane("%3", "claude", "/repo/main"),
-                pane("%4", "claude", "/repo/main"),
-            ],
-            None,
-        );
+        .with_live_panes(vec![
+            pane("%1", "claude", "/repo/main"),
+            pane("%2", "claude", "/repo/main"),
+            pane("%3", "claude", "/repo/main"),
+            pane("%4", "claude", "/repo/main"),
+        ]);
 
     let mut top_level_ids: Vec<&str> = rows(&snapshot)
         .into_iter()

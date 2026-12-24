@@ -146,7 +146,7 @@ fn a_run_on_a_path_with_two_branches_joins_its_one_group() {
 #[test]
 fn pane_exclusion_keeps_unrelated_and_newly_rowless_run_groups() {
     let live = pane("%1", "zsh", "/trees/lane");
-    let mut snapshot = base().with_live_panes(vec![live.clone()], None);
+    let mut snapshot = base().with_live_panes(vec![live.clone()]);
     Arc::make_mut(&mut snapshot.worktree_groups)[0].workflows = vec![workflow("/trees/lane")];
     let mut empty = snapshot.worktree_groups[0].clone();
     empty.key = "channel:other".into();
@@ -245,7 +245,7 @@ fn live_runs_and_open_prs_prevent_inactivity_and_runless_groups_use_member_clock
 
 #[test]
 fn rowless_runs_follow_members_then_newest_run_start_then_open_prs_by_label() {
-    let mut snapshot = base().with_live_panes(vec![pane("%1", "zsh", "/trees/members")], None);
+    let mut snapshot = base().with_live_panes(vec![pane("%1", "zsh", "/trees/members")]);
     let mut older = snapshot.worktree_groups[0].clone();
     older.key = "channel:a-old".into();
     older.label = "a-old".into();

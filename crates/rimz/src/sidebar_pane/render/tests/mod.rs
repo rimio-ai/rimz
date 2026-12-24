@@ -376,7 +376,7 @@ pub(in crate::sidebar_pane::render) fn snapshot_with(
         SidebarSnapshot::build_with_carryover(fixed_workspace(), Vec::new(), agents, fixed_now())
             .with_worktree_roots(checkouts.into_iter().collect(), Default::default());
     if !panes.is_empty() {
-        snapshot = snapshot.with_live_panes(panes, None);
+        snapshot = snapshot.with_live_panes(panes);
     }
     snapshot.display_name = "query-engine".to_owned();
     snapshot

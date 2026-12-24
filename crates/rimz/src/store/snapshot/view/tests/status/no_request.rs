@@ -223,7 +223,7 @@ fn configured_no_request_window_moves_the_alert() {
             list_agent_checkouts(room(vec![unrequested("root", turn_age).in_pane("%1")]));
         snapshot.attention.no_request_after_secs =
             std::num::NonZeroU32::new(30).expect("non-zero test window");
-        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")])
     };
     let below = project(29);
     assert_eq!(row(&below, "root").status(), Some(AgentStatus::Running));

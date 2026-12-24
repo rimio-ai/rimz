@@ -83,7 +83,7 @@ fn on_screen_owner_follows_focus_and_unstamped_asks() {
             .iter()
             .map(|row| row.agent_id.to_string())
             .collect::<Vec<_>>();
-        let bound = snapshot.with_live_panes(vec![pane("%1", "opencode", "/repo/main")], None);
+        let bound = snapshot.with_live_panes(vec![pane("%1", "opencode", "/repo/main")]);
         actual.push((rows(&bound)[0].id.clone(), retained));
     }
     assert_eq!(
@@ -121,7 +121,7 @@ fn live_panes_overlay_only_matching_agent_rows() {
             codex = codex.branch("main").in_pane(raw_pane);
         }
         let snapshot =
-            room(vec![codex]).with_live_panes(vec![pane("%1", pane_command, "/repo/main")], None);
+            room(vec![codex]).with_live_panes(vec![pane("%1", pane_command, "/repo/main")]);
 
         assert_eq!(snapshot.worktree_groups.len(), 1, "{label}");
         assert_eq!(snapshot.worktree_groups[0].rows.len(), 1, "{label}");
@@ -150,7 +150,7 @@ fn stamped_codex_returned_to_shell_without_hosted_process_renders_process_row() 
         spawn_command: Some("/bin/rimz agents exec codex --worktree-path /repo/main".to_owned()),
         ..pane("%1", "zsh", "/repo/main")
     };
-    let snapshot = room(vec![codex]).with_live_panes(vec![returned], None);
+    let snapshot = room(vec![codex]).with_live_panes(vec![returned]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
@@ -178,8 +178,7 @@ fn forked_side_session_does_not_repaint_primary_card() {
         .active_ago(5);
     fork.registered_at = Some(ago(60));
 
-    let snapshot =
-        room(vec![main, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot = room(vec![main, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1, "one top-level row on the shared pane");
@@ -246,7 +245,7 @@ fn turn_dead_primary_yields_pane_to_successful_same_pane_replacement() {
     )
     .expect("launch role resolves without a pane frame");
     assert_eq!(resolved.agent_id.as_str(), "successful");
-    let snapshot = pane_less.with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot = pane_less.with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
 
     let pane_rows = rows(&snapshot);
     assert_eq!(pane_rows.len(), 1);
@@ -285,8 +284,8 @@ fn turn_dead_primary_yields_pane_to_successful_same_pane_replacement() {
     replacement.registered_at = Some(ago(60));
     replacement.origin = Some(SessionOrigin::Fresh);
 
-    let snapshot = room(vec![dead, replacement])
-        .with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot =
+        room(vec![dead, replacement]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     assert_eq!(rows(&snapshot)[0].id, "replacement");
 }
 
@@ -304,14 +303,17 @@ fn idle_primary_follows_a_newer_fork_until_it_is_prompted_again() {
         .active_ago(5);
     fork.registered_at = Some(ago(60));
 
-    let snapshot = room(vec![primary.clone(), fork.clone()])
-        .with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot = room(vec![primary.clone(), fork.clone()]).with_live_panes(vec![pane(
+        "%1",
+        "codex",
+        "/repo/main",
+    )]);
     assert_eq!(rows(&snapshot)[0].id, "fork");
 
     primary.status = AgentStatus::Running;
     primary.last_activity = ago(1);
     let snapshot =
-        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        room(vec![primary, fork]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
     assert_eq!(rows(&snapshot)[0].id, "primary");
 }
 
@@ -339,15 +341,17 @@ fn antigravity_shared_pane_follows_latest_conversation() {
     .active_ago(5);
     newer.registered_at = Some(ago(60));
 
-    let snapshot = room(vec![older.clone(), newer.clone()])
-        .with_live_panes(vec![pane("%1", "agy", "/repo/main")], None);
+    let snapshot = room(vec![older.clone(), newer.clone()]).with_live_panes(vec![pane(
+        "%1",
+        "agy",
+        "/repo/main",
+    )]);
     let pane_rows = rows(&snapshot);
     assert_eq!(pane_rows.len(), 1);
     assert_eq!(pane_rows[0].id, "conversation-new");
 
     older.status = AgentStatus::Running;
-    let snapshot =
-        room(vec![older, newer]).with_live_panes(vec![pane("%1", "agy", "/repo/main")], None);
+    let snapshot = room(vec![older, newer]).with_live_panes(vec![pane("%1", "agy", "/repo/main")]);
     assert_eq!(rows(&snapshot)[0].id, "conversation-new");
 }
 
@@ -374,8 +378,7 @@ fn antigravity_open_legacy_roots_fall_back_to_latest_activity() {
     .active_ago(5);
     newer.registered_at = None;
 
-    let snapshot =
-        room(vec![older, newer]).with_live_panes(vec![pane("%1", "agy", "/repo/main")], None);
+    let snapshot = room(vec![older, newer]).with_live_panes(vec![pane("%1", "agy", "/repo/main")]);
 
     assert_eq!(rows(&snapshot)[0].id, "conversation-new");
 }
@@ -403,8 +406,11 @@ fn antigravity_rested_roots_follow_latest_activity_over_registration() {
     .active_ago(120);
     previously_latest.registered_at = Some(ago(60));
 
-    let snapshot = room(vec![switched_back, previously_latest])
-        .with_live_panes(vec![pane("%1", "agy", "/repo/main")], None);
+    let snapshot = room(vec![switched_back, previously_latest]).with_live_panes(vec![pane(
+        "%1",
+        "agy",
+        "/repo/main",
+    )]);
 
     assert_eq!(rows(&snapshot)[0].id, "conversation-old");
 }
@@ -427,8 +433,8 @@ fn shared_pane_primary_is_stable_when_registration_ties() {
             .active_ago(b_active_ago);
         agent_b.registered_at = None;
 
-        let snapshot = room(vec![agent_a, agent_b])
-            .with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        let snapshot =
+            room(vec![agent_a, agent_b]).with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
 
         let rows = rows(&snapshot);
         assert_eq!(
@@ -479,7 +485,7 @@ fn forked_side_session_survives_the_reaper_and_keeps_primary_card() {
 
     let mut snapshot = room(vec![main, fork]);
     snapshot.reap_stale_sessions();
-    let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1, "one top-level row on the shared pane");
@@ -543,7 +549,7 @@ fn cleared_fresh_session_reaps_while_binding_tracks_open_turns() {
 
         let mut snapshot = room(vec![main, replacement]);
         snapshot.reap_stale_sessions();
-        let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")], None);
+        let snapshot = snapshot.with_live_panes(vec![pane("%1", "codex", "/repo/main")]);
 
         let rows = rows(&snapshot);
         assert_eq!(rows.len(), 1, "{label}");
@@ -576,7 +582,7 @@ fn relaunch_in_reused_cwd_still_takes_over_the_card() {
         .active_ago(5); // postdates the new process start
     fresh.registered_at = Some(ago(20));
 
-    let snapshot = room(vec![dead, fresh]).with_live_panes(vec![live], None);
+    let snapshot = room(vec![dead, fresh]).with_live_panes(vec![live]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
@@ -602,8 +608,7 @@ fn an_unknown_eager_stamp_binds_only_its_own_pane_while_the_provider_runs_there(
             .worktree("/repo/main")
             .in_pane(stamped);
 
-        let snapshot =
-            room(vec![claude]).with_live_panes(vec![pane("%1", command, "/repo/main")], None);
+        let snapshot = room(vec![claude]).with_live_panes(vec![pane("%1", command, "/repo/main")]);
 
         let rows = &snapshot.worktree_groups[0].rows;
         assert_eq!(rows.len(), 1, "{stamped} over {command}");
@@ -626,13 +631,10 @@ fn live_agent_and_process_rows_are_pane_backed() {
         .worktree("/repo/main")
         .in_pane("%1");
 
-    let snapshot = room(vec![parent, child]).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "zsh", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = room(vec![parent, child]).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "zsh", "/repo/main"),
+    ]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 2, "root agent + process pane render two rows");
@@ -665,8 +667,7 @@ fn live_launched_child_promotes_when_its_parent_has_no_row() {
     child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
     child.launch_depth = Some(1);
 
-    let snapshot =
-        room(vec![child]).with_live_panes(vec![pane("%2", "codex", "/repo/child")], None);
+    let snapshot = room(vec![child]).with_live_panes(vec![pane("%2", "codex", "/repo/child")]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
@@ -701,13 +702,10 @@ fn promoted_child_listed_under_its_parent_owns_its_pane() {
     grandchild.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
     grandchild.launch_depth = Some(2);
 
-    let mut snapshot = room(vec![child, grandchild]).with_live_panes(
-        vec![
-            pane("%2", "claude", "/repo/main"),
-            pane("%3", "claude", "/repo/main"),
-        ],
-        None,
-    );
+    let mut snapshot = room(vec![child, grandchild]).with_live_panes(vec![
+        pane("%2", "claude", "/repo/main"),
+        pane("%3", "claude", "/repo/main"),
+    ]);
     // Row order is not part of the helper's contract: put the listing card first.
     std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows)
         .reverse();
@@ -743,7 +741,7 @@ fn nested_children_carry_only_frame_bound_launched_panes() {
         if live {
             panes.push(pane("%2", "claude", "/repo/main"));
         }
-        let snapshot = room(vec![parent, child]).with_live_panes(panes, None);
+        let snapshot = room(vec![parent, child]).with_live_panes(panes);
         let parent = rows(&snapshot)
             .into_iter()
             .find(|row| row.id == "parent")
@@ -765,13 +763,10 @@ fn closing_a_nested_child_pane_clears_its_binding() {
         .worktree("/repo/main")
         .in_pane("%2");
     child.launch_depth = Some(1);
-    let mut snapshot = room(vec![parent, child]).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "claude", "/repo/main"),
-        ],
-        None,
-    );
+    let mut snapshot = room(vec![parent, child]).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "claude", "/repo/main"),
+    ]);
     let child_pane = PaneId::from_parts(MuxName::Tmux, "%2");
     // Isolate the close consumer from projection.
     std::sync::Arc::make_mut(
@@ -796,13 +791,10 @@ fn closing_a_delegated_wait_pane_clears_its_binding_and_keeps_the_wait() {
             .worktree("/repo/main")
             .in_pane("%2");
         child.launch_depth = Some(1);
-        let mut snapshot = room(vec![parent, child]).with_live_panes(
-            vec![
-                pane("%1", "claude", "/repo/main"),
-                pane("%2", "claude", "/repo/main"),
-            ],
-            None,
-        );
+        let mut snapshot = room(vec![parent, child]).with_live_panes(vec![
+            pane("%1", "claude", "/repo/main"),
+            pane("%2", "claude", "/repo/main"),
+        ]);
         assert_eq!(
             rows(&snapshot)[0]
                 .delegated_wait()
@@ -885,7 +877,7 @@ fn seat_relaunched_from_its_leftover_shell_shows_before_the_first_turn() {
         ..pane("%1", "zsh", "/repo/main")
     };
 
-    let snapshot = room(vec![failed, relaunched]).with_live_panes(vec![live], None);
+    let snapshot = room(vec![failed, relaunched]).with_live_panes(vec![live]);
 
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);

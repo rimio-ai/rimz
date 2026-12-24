@@ -515,7 +515,7 @@ fn wrapper_launched_agent_binds_by_its_owner_chain_from_the_plugins_root_pid() {
             vec![agent.clone()],
             jiff::Timestamp::now(),
         )
-        .with_live_panes(vec![live.clone()], None)
+        .with_live_panes(vec![live.clone()])
         .agent_bound_to_pane(live)
         .map(|bound| bound.agent_id.clone())
     };

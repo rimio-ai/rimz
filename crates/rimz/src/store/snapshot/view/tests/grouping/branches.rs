@@ -42,13 +42,10 @@ fn one_branch_path_keeps_agent_and_shell_in_one_group() {
         .branch("main")
         .in_pane("%1");
 
-    let snapshot = room(vec![claude]).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "zsh", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = room(vec![claude]).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "zsh", "/repo/main"),
+    ]);
 
     assert_eq!(
         snapshot.worktree_groups.len(),

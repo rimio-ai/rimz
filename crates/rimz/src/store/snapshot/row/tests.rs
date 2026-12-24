@@ -2598,10 +2598,11 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         now,
     );
     snap.wired_kinds = vec!["amp".to_owned(), "claude".to_owned()];
-    let snap = snap.with_live_panes(
-        vec![pane("%1", "amp"), pane("%2", "amp"), pane("%3", "claude")],
-        None,
-    );
+    let snap = snap.with_live_panes(vec![
+        pane("%1", "amp"),
+        pane("%2", "amp"),
+        pane("%3", "claude"),
+    ]);
     let rows: Vec<&SidebarRow> = snap.rows().filter(|row| row.is_agent()).collect();
     assert_eq!(rows.len(), 3);
     for row in rows {

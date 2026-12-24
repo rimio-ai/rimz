@@ -40,7 +40,7 @@ fn raised_waiting_activity_shows_the_question_instead_of_the_old_task() {
         vec![state.clone()],
         jiff::Timestamp::UNIX_EPOCH,
     )
-    .with_live_panes(vec![pane], None);
+    .with_live_panes(vec![pane]);
     assert_eq!(
         row_for_agent(&snapshot, &state).unwrap().status(),
         Some(AgentStatus::Waiting)
@@ -96,7 +96,7 @@ fn raised_waiting_subagent_activity_shows_the_question_instead_of_subagent_descr
         vec![parent, child.clone()],
         now,
     )
-    .with_live_panes(vec![parent_pane, child_pane], None);
+    .with_live_panes(vec![parent_pane, child_pane]);
 
     assert!(row_for_agent(&snapshot, &child).is_none());
     let nested = child_for_agent(&snapshot, &child).expect("launched child nested under parent");
@@ -192,7 +192,7 @@ fn delegated_wait_show_activity_names_subagent_and_focuses_answering_pane() {
             vec![parent.clone(), child.clone()],
             now,
         )
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
         let (report, error) = collect_show_report(
             &store, &workspace, &runtime, &snapshot, "@parent", None, false,
         )
@@ -312,7 +312,7 @@ fn permission_ask_visibility_uses_the_show_snapshot_clock() {
         vec![state.clone()],
         jiff::Timestamp::from_second(1_059).unwrap(),
     )
-    .with_live_panes(vec![pane.clone()], None);
+    .with_live_panes(vec![pane.clone()]);
     let (report, error) = collect_show_report(
         &store, &workspace, &runtime, &snapshot, "@codex", None, false,
     )
@@ -338,7 +338,7 @@ fn permission_ask_visibility_uses_the_show_snapshot_clock() {
         vec![state],
         jiff::Timestamp::from_second(1_059).unwrap(),
     )
-    .with_live_panes(vec![pane], None);
+    .with_live_panes(vec![pane]);
     let (report, _) = collect_show_report(
         &store, &workspace, &runtime, &snapshot, "@codex", None, false,
     )
@@ -1215,7 +1215,7 @@ fn show_parked_launched_child_prints_phase_in_text_and_json() {
         vec![parent.clone(), child.clone()],
         now,
     )
-    .with_live_panes(vec![parent_pane, child_pane], None);
+    .with_live_panes(vec![parent_pane, child_pane]);
 
     let child_entry = build_entry(
         &Default::default(),

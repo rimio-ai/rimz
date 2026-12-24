@@ -104,7 +104,7 @@ pub(super) fn room_with_agent_panes_and_capacities(
         agents,
         epoch(),
     ))
-    .with_live_panes_and_provider_capacities(panes, None, &provider_capacities)
+    .with_live_panes_and_provider_capacities(panes, &provider_capacities)
 }
 
 /// List every agent's checkout as `git worktree list` would for agents each

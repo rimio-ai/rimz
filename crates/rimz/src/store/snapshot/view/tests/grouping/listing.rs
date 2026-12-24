@@ -82,7 +82,7 @@ fn listing_roster_mirrors_sidebar_root_pin_and_actionable_tier() {
         .collect();
     let snapshot = list_agent_checkouts(room(agents))
         .with_project_root(Some(PathBuf::from("/repo")))
-        .with_live_panes(panes, None);
+        .with_live_panes(panes);
     let refs = snapshot.agents.iter().collect::<Vec<_>>();
     let groups = group_live_agents_by_worktree(&refs, &snapshot);
     let roster = groups
@@ -231,7 +231,7 @@ fn sidebar_external_group_label_is_stable_for_non_git_cwd() {
         agent("claude", "out", AgentStatus::Failed, 20).worktree("/home/user/.agents/teams");
     let snapshot = room(vec![outside])
         .with_project_root(Some(std::path::PathBuf::from("/repo/main")))
-        .with_live_panes(vec![pane("%1", "claude", "/home/user/.agents/teams")], None);
+        .with_live_panes(vec![pane("%1", "claude", "/home/user/.agents/teams")]);
 
     let group = snapshot.worktree_groups.first().expect("a group");
     assert_eq!(group.kind, SidebarWorktreeKind::External);
@@ -246,10 +246,11 @@ fn branch_named_unmatched_path_keeps_pre_enumeration_worktree_group() {
         .branch("feature-x");
     let snapshot = room(vec![feature])
         .with_project_root(Some(std::path::PathBuf::from("/repo/main")))
-        .with_live_panes(
-            vec![pane("%1", "claude", "/work/query-engine-feature-x/src")],
-            None,
-        );
+        .with_live_panes(vec![pane(
+            "%1",
+            "claude",
+            "/work/query-engine-feature-x/src",
+        )]);
 
     let group = snapshot.worktree_groups.first().expect("a group");
     assert_eq!(group.kind, SidebarWorktreeKind::Worktree);
@@ -291,7 +292,7 @@ fn listing_roster_and_sidebar_share_marked_channel_places() {
         .iter()
         .filter_map(|agent| agent.pane.clone())
         .collect();
-    let snapshot = snapshot.with_live_panes(panes, None);
+    let snapshot = snapshot.with_live_panes(panes);
     let refs: Vec<&AgentState> = snapshot.agents.iter().collect();
 
     let groups = group_live_agents_by_worktree(&refs, &snapshot);

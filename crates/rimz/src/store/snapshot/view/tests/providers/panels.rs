@@ -654,7 +654,7 @@ fn provider_active_sessions_count_bound_identity_panes_not_durable_rows() {
         .in_pane("%1");
     newer.registered_at = Some(ago(60));
     let snapshot = room(vec![older, newer])
-        .with_live_panes(vec![live], None)
+        .with_live_panes(vec![live])
         .with_provider_aggregates(
             &Default::default(),
             &BTreeMap::new(),
@@ -680,7 +680,7 @@ fn provider_active_sessions_count_bound_identity_panes_not_durable_rows() {
     let mut identityless = room(Vec::new());
     identityless.wired_kinds = vec!["antigravity".to_owned()];
     let identityless = identityless
-        .with_live_panes(vec![pane("%2", "agy", "/repo/main")], None)
+        .with_live_panes(vec![pane("%2", "agy", "/repo/main")])
         .with_provider_aggregates(
             &Default::default(),
             &accounts,
@@ -736,7 +736,7 @@ fn active_session_count_does_not_replace_real_provider_history() {
         },
     )]);
     let snapshot = room(vec![session])
-        .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        .with_live_panes(vec![pane("%1", "claude", "/repo/main")])
         .with_provider_aggregates(
             &Default::default(),
             &BTreeMap::new(),

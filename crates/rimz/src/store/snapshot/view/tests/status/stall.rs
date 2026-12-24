@@ -57,7 +57,6 @@ fn exhausted_default_does_not_pause_a_live_named_login() {
             pane("%1", "claude", "/repo/main"),
             pane("%2", "claude", "/repo/main"),
         ],
-        None,
         &provider_capacity(
             "claude",
             vec![RateLimitWindow {
@@ -100,15 +99,14 @@ fn repeated_tool_loop_escalates_and_self_clears() {
         session.last_activity = last_activity;
         let looping = room(vec![session.clone()])
             .with_agent_activity(std::slice::from_ref(&touch))
-            .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+            .with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
         let row = &looping.worktree_groups[0].rows[0];
         assert_eq!(row.status(), Some(AgentStatus::Failed));
         assert_eq!(row.turn_error_label(), Some("loop: Bash ×20"));
     }
 
     session.tool_repeat = None;
-    let recovered =
-        room(vec![session]).with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+    let recovered = room(vec![session]).with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
     let row = &recovered.worktree_groups[0].rows[0];
     assert_eq!(row.status(), Some(AgentStatus::Running));
     assert_eq!(row.turn_error_label(), None);
@@ -137,7 +135,7 @@ fn stale_activity_repeat_does_not_override_a_newer_turn_boundary() {
 
     let snapshot = room(vec![session])
         .with_agent_activity(&[stale_touch])
-        .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+        .with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
     let row = &snapshot.worktree_groups[0].rows[0];
     assert_eq!(row.status(), Some(AgentStatus::Running));
     assert_eq!(row.turn_error_label(), None);
@@ -169,7 +167,7 @@ fn stalled_running_agent_recovers_when_activity_resumes() {
     };
     let snapshot = room(vec![session])
         .with_agent_activity(&[touch])
-        .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+        .with_live_panes(vec![pane("%1", "claude", "/repo/main")]);
 
     let row = &snapshot.worktree_groups[0].rows[0];
     assert_eq!(
@@ -189,7 +187,7 @@ fn configured_stall_window_controls_running_attention_escalation() {
         let mut snapshot = room(vec![session]);
         snapshot.attention.stalled_after_secs =
             std::num::NonZeroU32::new(120).expect("non-zero test window");
-        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        snapshot.with_live_panes(vec![pane("%1", "claude", "/repo/main")])
     };
 
     assert_eq!(
@@ -212,7 +210,7 @@ fn parked_agent_settles_immediately_and_keeps_phase() {
             .in_pane("%1")
             .parked()
             .active_ago(age_secs);
-        room(vec![session]).with_live_panes(vec![pane("%1", "claude", "/repo/main")], None)
+        room(vec![session]).with_live_panes(vec![pane("%1", "claude", "/repo/main")])
     };
 
     let fresh = project(60);
@@ -251,7 +249,6 @@ fn displayed_status_precedence_ladder_holds() {
         }
         let snapshot = room(agents).with_live_panes_and_provider_capacities(
             vec![pane("%1", "claude", "/repo/main")],
-            None,
             &provider_capacity("claude", rung.budget_windows),
         );
         let row = row(&snapshot, "root");
@@ -660,8 +657,11 @@ fn card_stalled_is_true_only_when_the_stall_rung_decides_failed() {
 
     let stale = default_stall_secs() + 60;
     let project_single = |session: AgentState| {
-        let snapshot = room(vec![session.in_pane("%1")])
-            .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+        let snapshot = room(vec![session.in_pane("%1")]).with_live_panes(vec![pane(
+            "%1",
+            "claude",
+            "/repo/main",
+        )]);
         let card = row(&snapshot, "root").as_agent().unwrap();
         (card.status, card.stalled)
     };
@@ -697,13 +697,10 @@ fn card_stalled_is_true_only_when_the_stall_rung_decides_failed() {
             .paused_turn_error(10, "You've hit your usage limit");
         child.launch_depth = Some(1);
         child = child.in_pane("%2");
-        let snapshot = room(vec![parent, child]).with_live_panes(
-            vec![
-                pane("%1", "claude", "/repo/main"),
-                pane("%2", "claude", "/repo/main"),
-            ],
-            None,
-        );
+        let snapshot = room(vec![parent, child]).with_live_panes(vec![
+            pane("%1", "claude", "/repo/main"),
+            pane("%2", "claude", "/repo/main"),
+        ]);
         let card = row(&snapshot, "root").as_agent().unwrap();
         (card.status, card.stalled)
     };

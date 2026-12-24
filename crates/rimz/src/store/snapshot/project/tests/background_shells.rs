@@ -435,7 +435,7 @@ fn subagent_stopped_clears_background_shells_and_scripts_so_closed_child_rests()
         final_agents,
         Timestamp::from_second(epoch().as_second() + 10).unwrap(),
     )
-    .with_live_panes(vec![pane("%12", "agy", "/repo/main")], None);
+    .with_live_panes(vec![pane("%12", "agy", "/repo/main")]);
     let parent_row = row(&snapshot, parent_id);
     assert_eq!(parent_row.status(), Some(AgentStatus::Success));
     assert_eq!(parent_row.sub_agents().len(), 1);

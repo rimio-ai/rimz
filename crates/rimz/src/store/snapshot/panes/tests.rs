@@ -451,7 +451,7 @@ fn a_proven_owner_rejects_a_pane_whose_foreground_names_another_kind() {
         );
 
         let sibling = rooted("%5", Some(95), kind);
-        let snapshot = room(vec![row]).with_live_panes(vec![suspended, sibling], None);
+        let snapshot = room(vec![row]).with_live_panes(vec![suspended, sibling]);
         assert!(
             snapshot.rows().all(|shown| shown.id != "sess"),
             "{kind}: neither pane shows the rejected card"
@@ -501,7 +501,7 @@ fn a_disproven_owner_never_binds_though_kind_and_clocks_agree() {
         assert!(!binds(&elsewhere, &live), "{kind}");
 
         let sibling = rooted("%5", Some(95), kind);
-        let snapshot = room(vec![elsewhere]).with_live_panes(vec![live, sibling], None);
+        let snapshot = room(vec![elsewhere]).with_live_panes(vec![live, sibling]);
         assert!(
             snapshot.rows().all(|row| row.id != "sess-elsewhere"),
             "{kind}: neither pane shows the disproven card"
@@ -709,7 +709,7 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
                 .active_ago(5);
             row.pane = Some(PaneRef::from_id(live.pane_id.clone()));
             row.runtime_owner = recorded;
-            let snapshot = room(vec![row]).with_live_panes(vec![live.clone()], None);
+            let snapshot = room(vec![row]).with_live_panes(vec![live.clone()]);
             let shown = snapshot
                 .rows()
                 .find(|shown| {
@@ -741,7 +741,7 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
             .active_ago(5)
             .in_pane("%4");
         row.runtime_owner = recorded;
-        let mut snapshot = room(vec![row]).with_live_panes(vec![live.clone()], None);
+        let mut snapshot = room(vec![row]).with_live_panes(vec![live.clone()]);
         assert!(snapshot.rows().any(|shown| shown.id == "sess"), "{verdict}");
         snapshot.overlay_pane_command(&live.pane_id, "vim");
         let shown = snapshot
@@ -766,7 +766,7 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
         .active_ago(5)
         .in_pane("%4");
     row.runtime_owner = Some(owner("sess", 90, &[84, 12]));
-    let snapshot = room(vec![row]).with_live_panes(vec![rooted("%4", Some(84), "codex")], None);
+    let snapshot = room(vec![row]).with_live_panes(vec![rooted("%4", Some(84), "codex")]);
     assert!(
         snapshot.rows().all(|shown| shown.id != "sess"),
         "proven: another kind in the foreground unbinds the card"

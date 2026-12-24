@@ -16,7 +16,6 @@ pub struct RuntimeReapInputs<'a> {
     pub daemon_pids: &'a BTreeSet<u32>,
     pub loaded: Option<&'a BTreeSet<String>>,
     pub frame_panes: Option<&'a [PaneRef]>,
-    pub exclude_pane: Option<&'a PaneId>,
 }
 
 impl SidebarSnapshot {
@@ -48,7 +47,7 @@ impl SidebarSnapshot {
             let bindings = PaneBindingIndex::new(&self.agents);
             panes
                 .iter()
-                .filter(|pane| pane_admits_card(pane, inputs.exclude_pane, &bindings))
+                .filter(|pane| pane_admits_card(pane, None, &bindings))
                 .map(|pane| &pane.pane_id)
                 .collect::<HashSet<_>>()
         });

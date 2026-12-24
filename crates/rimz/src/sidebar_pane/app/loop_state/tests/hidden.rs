@@ -1461,11 +1461,7 @@ fn source_baseline_landing_probe(mux: MuxName, retain_baseline: bool) {
         entry.command = Some(command.into());
         panes.push(entry);
     }
-    let workspace = published
-        .workspace
-        .0
-        .clone()
-        .with_live_panes(panes.clone(), None);
+    let workspace = published.workspace.0.clone().with_live_panes(panes.clone());
     let frame = crate::sidebar::frame::assemble_frame(panes, 1, "rimz-test");
     let fold = WorkspaceFold {
         sampled_at: rig.state.pane.clock.now(),

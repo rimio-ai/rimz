@@ -1417,7 +1417,7 @@ fn clock_thresholds_reach_every_consumer_as_content() {
             );
             if !presence {
                 snapshot.attention.stalled_after_secs = std::num::NonZeroU32::new(120).unwrap();
-                snapshot = snapshot.with_live_panes(vec![live_pane.clone()], None);
+                snapshot = snapshot.with_live_panes(vec![live_pane.clone()]);
             }
             let projected = WorkspaceFold {
                 sampled_at: Instant::now(),
@@ -2581,7 +2581,7 @@ fn roster_narrowing_needs_a_listed_session() {
         let mut snapshot =
             SidebarSnapshot::build_with_agents(fixture.workspace_id.clone(), agents, now);
         snapshot.panes_produced_at_ms = Some(1);
-        frameless(snapshot.with_live_panes(panes, None))
+        frameless(snapshot.with_live_panes(panes))
     };
     let on_disk = || {
         crate::store::live_roster::read(&fixture.state.live_roster)

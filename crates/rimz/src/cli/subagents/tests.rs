@@ -1606,7 +1606,7 @@ fn silent_child_reads_failed_with_its_silence_as_the_detail() {
         vec![parent, child],
         now,
     )
-    .with_live_panes(vec![pane], None);
+    .with_live_panes(vec![pane]);
 
     let report = snapshot_reports(
         &snapshot,
@@ -1676,7 +1676,7 @@ fn a_live_child_lists_the_reason_its_status_rests_on() {
             agents.clone(),
             now,
         )
-        .with_live_panes(vec![pane.clone()], None);
+        .with_live_panes(vec![pane.clone()]);
         let demotion = rimz::agents::ParkDemotion::default();
         for (place, report) in [
             (
@@ -1801,7 +1801,7 @@ fn preset_scopes_to_own_children_or_the_lane_and_never_admits_a_non_child() {
         ],
         now,
     )
-    .with_live_panes(panes.to_vec(), None);
+    .with_live_panes(panes.to_vec());
     let ids = |caller: Option<&AgentState>, lane: Option<&str>, filters: &[&str]| {
         let query = Query::parse(filters).expect("query");
         let rows = selector::live_rows(
@@ -1924,7 +1924,7 @@ fn child_list_and_nested_entry(
     let snapshot =
         rimz::store::snapshot::SidebarSnapshot::build_with_agents(workspace_id, agents, now)
             .with_agent_context(rimz::store::agent_context::read_all(&runtime))
-            .with_live_panes(vec![pane], None);
+            .with_live_panes(vec![pane]);
     let report = snapshot_reports(
         &snapshot,
         &rimz::agents::ParkDemotion::default(),

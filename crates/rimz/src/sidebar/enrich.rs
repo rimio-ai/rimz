@@ -958,7 +958,6 @@ fn enrich_core(
         daemon_pids: &daemon_inputs.daemon_pids,
         loaded: daemon_inputs.loaded.as_ref(),
         frame_panes: frame_panes.as_deref(),
-        exclude_pane: None,
     });
 
     let demotion = with_read_checks(runtime, |checks| {
@@ -997,7 +996,6 @@ fn enrich_core(
         let (next_snapshot, diagnostics, lazy_diagnostics) = snapshot
             .with_live_panes_and_diagnostics(
                 panes,
-                None,
                 Some(&unread_row_ids),
                 &demotion,
                 Some(&workflow_seeds),

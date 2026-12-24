@@ -570,7 +570,6 @@ fn fold(
     let snapshot = super::fold_resolution_frame(
         snapshot,
         frame,
-        None,
         crate::sidebar::agent_projection::probe_current(),
         runtime,
     );

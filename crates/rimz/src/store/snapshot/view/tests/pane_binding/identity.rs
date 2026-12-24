@@ -8,7 +8,7 @@ fn commandless_panes_require_an_agent_or_spawn_identity() {
         ..pane("%1", "x", "/repo/main")
     };
     assert!(
-        rows(&room(Vec::new()).with_live_panes(vec![anonymous], None)).is_empty(),
+        rows(&room(Vec::new()).with_live_panes(vec![anonymous])).is_empty(),
         "presence without command, cwd, spawn, or agent identity folds no row"
     );
 
@@ -18,7 +18,7 @@ fn commandless_panes_require_an_agent_or_spawn_identity() {
         cwd: None,
         ..pane("%1", "x", "/repo/main")
     };
-    let snapshot = room(Vec::new()).with_live_panes(vec![spawn_only], None);
+    let snapshot = room(Vec::new()).with_live_panes(vec![spawn_only]);
     assert_eq!(rows(&snapshot)[0].name, "codex");
 
     let mut claude = agent("claude", "sess-a", AgentStatus::Running, 1_000)
@@ -35,7 +35,7 @@ fn commandless_panes_require_an_agent_or_spawn_identity() {
         pane_pid: Some(84),
         ..pane("%1", "claude", "/repo/main")
     };
-    let snapshot = room(vec![claude]).with_live_panes(vec![commandless_agent_pane], None);
+    let snapshot = room(vec![claude]).with_live_panes(vec![commandless_agent_pane]);
     assert!(
         rows(&snapshot)[0].is_agent(),
         "a stamped agent whose owner is the pane's root binds"
@@ -45,8 +45,8 @@ fn commandless_panes_require_an_agent_or_spawn_identity() {
         command: None,
         ..pane("%2", "x", "/repo/main")
     };
-    let snapshot = room(Vec::new())
-        .with_live_panes(vec![pane("%1", "zsh", "/repo/main"), raced_sibling], None);
+    let snapshot =
+        room(Vec::new()).with_live_panes(vec![pane("%1", "zsh", "/repo/main"), raced_sibling]);
     assert_eq!(rows(&snapshot)[0].name, "zsh", "guard is per-pane");
 
     let root = "/repo/rimz";
@@ -57,7 +57,7 @@ fn commandless_panes_require_an_agent_or_spawn_identity() {
     };
     let snapshot = room(Vec::new())
         .with_project_root(Some(PathBuf::from(root)))
-        .with_live_panes(vec![pane("%1", "zsh", root), external_race], None);
+        .with_live_panes(vec![pane("%1", "zsh", root), external_race]);
     assert_eq!(snapshot.worktree_groups.len(), 1);
     assert_eq!(snapshot.worktree_groups[0].label, "root");
 }
@@ -70,7 +70,7 @@ fn wired_agent_birth_argv_does_not_outlive_a_shell_foreground() {
     };
     let mut snapshot = room(Vec::new());
     snapshot.wired_kinds = vec!["claude".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![returned], None);
+    let snapshot = snapshot.with_live_panes(vec![returned]);
 
     assert_eq!(rows(&snapshot).len(), 1);
     assert!(rows(&snapshot)[0].is_process());
@@ -83,7 +83,7 @@ fn duplicate_pane_or_agent_id_projects_one_row_identity() {
         .worktree("/repo/main")
         .in_pane("%1");
     let duplicate = pane("%1", "claude", "/repo/main");
-    let snapshot = room(vec![claude]).with_live_panes(vec![duplicate.clone(), duplicate], None);
+    let snapshot = room(vec![claude]).with_live_panes(vec![duplicate.clone(), duplicate]);
     assert_single_clean_row(&snapshot, "duplicate pane ids fold once");
 
     let first = agent("claude", "sess-a", AgentStatus::Running, 1_000)
@@ -92,13 +92,10 @@ fn duplicate_pane_or_agent_id_projects_one_row_identity() {
     let duplicate = agent("claude", "sess-a", AgentStatus::Running, 999)
         .worktree("/repo/main")
         .in_pane("%2");
-    let snapshot = room(vec![first, duplicate]).with_live_panes(
-        vec![
-            pane("%1", "claude", "/repo/main"),
-            pane("%2", "claude", "/repo/main"),
-        ],
-        None,
-    );
+    let snapshot = room(vec![first, duplicate]).with_live_panes(vec![
+        pane("%1", "claude", "/repo/main"),
+        pane("%2", "claude", "/repo/main"),
+    ]);
     assert_single_clean_row(
         &snapshot,
         "conflicting stamped pane suppresses the second pane",
@@ -157,7 +154,7 @@ fn newborn_unknown_cwd_quarantine_only_applies_to_the_birth_frame() {
     ] {
         let mut snapshot = room(Vec::new()).with_project_root(Some(PathBuf::from("/repo/main")));
         snapshot.panes_produced_at_ms = Some(produced_at);
-        let snapshot = snapshot.with_live_panes(vec![pane_ref], None);
+        let snapshot = snapshot.with_live_panes(vec![pane_ref]);
         assert_eq!(
             snapshot.worktree_groups.first().map(|group| group.kind),
             expected,

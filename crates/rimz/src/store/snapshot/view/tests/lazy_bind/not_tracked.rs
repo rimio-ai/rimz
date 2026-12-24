@@ -27,7 +27,7 @@ fn hook_reason_changes_only_the_row_not_wired_pane_identity() {
                 expected.name, "qoder",
                 "the label must differ from the pane kind"
             );
-            let snapshot = snapshot.with_live_panes(vec![live], None);
+            let snapshot = snapshot.with_live_panes(vec![live]);
             let rows = rows(&snapshot);
             let row = rows[0];
             (
@@ -71,7 +71,7 @@ fn paired_session_beats_a_hook_reason() {
         .untracked_kinds
         .insert("codex".to_owned(), reason());
     snapshot.wired_kinds = vec!["codex".to_owned()];
-    let snapshot = snapshot.with_live_panes(vec![pane("term1", "codex", "/repo/main")], None);
+    let snapshot = snapshot.with_live_panes(vec![pane("term1", "codex", "/repo/main")]);
     let rows = rows(&snapshot);
     assert_eq!(rows.len(), 1);
     assert!(rows[0].is_agent());
@@ -91,7 +91,7 @@ fn hook_blocked_mini_panes_have_rows_without_sessionless_identity() {
                 .insert("opencode".to_owned(), reason());
             let mut live = pane("term1", "opencode", "/repo/main");
             live.foreground_cmdline = Some(command.to_owned());
-            let snapshot = snapshot.with_live_panes(vec![live], None);
+            let snapshot = snapshot.with_live_panes(vec![live]);
             let rows = rows(&snapshot);
             assert_eq!(rows.len(), 1, "{command}");
             (
@@ -134,7 +134,7 @@ fn non_agent_and_floating_panes_do_not_gain_rows_or_identity() {
                 "/repo/main",
             );
             live.is_floating = floating;
-            let snapshot = snapshot.with_live_panes(vec![live], None);
+            let snapshot = snapshot.with_live_panes(vec![live]);
             (
                 rows(&snapshot)
                     .iter()
