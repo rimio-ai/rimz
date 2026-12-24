@@ -554,6 +554,12 @@ fn disable_all_hooks_refuses_with_source_and_fix() {
         &fixture.cwd.join(".qoder/settings.json"),
         &fixture.cwd.join(".qoder/settings.local.json"),
     ] {
+        if path != &fixture.settings {
+            fixture.write(
+                &fixture.settings,
+                &json!({"permissions": {"trustDirectories": [fixture.cwd]}}),
+            );
+        }
         fixture.write(path, &json!({"disableAllHooks":true}));
         let blocker = fixture.blocker(&[]);
         assert!(blocker.is_some(), "{}", path.display());
@@ -571,7 +577,13 @@ fn disable_all_hooks_refuses_with_source_and_fix() {
 #[test]
 fn hooks_config_disabled_refuses_and_later_layers_win() {
     let fixture = Fixture::new();
-    fixture.write(&fixture.settings, &json!({"hooksConfig":{"enabled":false}}));
+    fixture.write(
+        &fixture.settings,
+        &json!({
+            "permissions": {"trustDirectories": [fixture.cwd]},
+            "hooksConfig": {"enabled": false},
+        }),
+    );
     assert!(fixture.blocker(&[]).is_some());
     fixture.write(
         &fixture.cwd.join(".qoder/settings.json"),
@@ -583,13 +595,62 @@ fn hooks_config_disabled_refuses_and_later_layers_win() {
         &json!({"hooksConfig":{"enabled":false}}),
     );
     assert!(fixture.blocker(&[]).is_some());
-    fixture.write(&fixture.settings, &json!({"disableAllHooks":true}));
+    fixture.write(
+        &fixture.settings,
+        &json!({
+            "permissions": {"trustDirectories": [fixture.cwd]},
+            "disableAllHooks": true,
+        }),
+    );
     fixture.write(
         &fixture.cwd.join(".qoder/settings.json"),
         &json!({"disableAllHooks":false}),
     );
     std::fs::remove_file(fixture.cwd.join(".qoder/settings.local.json")).unwrap();
     assert!(fixture.blocker(&[]).is_none());
+}
+
+#[test]
+fn untrusted_folder_ignores_project_and_local_hook_settings() {
+    let fixture = Fixture::new();
+
+    fixture.write(&fixture.settings, &json!({"disableAllHooks": true}));
+    fixture.write(
+        &fixture.cwd.join(".qoder/settings.json"),
+        &json!({"disableAllHooks": false}),
+    );
+    let blocker = fixture
+        .blocker(&[])
+        .expect("untrusted project layer must not override user disableAllHooks");
+    assert!(
+        blocker
+            .to_string()
+            .contains(&fixture.settings.display().to_string()),
+        "{blocker}"
+    );
+
+    fixture.write(&fixture.settings, &json!({}));
+    fixture.write(
+        &fixture.cwd.join(".qoder/settings.json"),
+        &json!({"disableAllHooks": true}),
+    );
+    fixture.write(
+        &fixture.cwd.join(".qoder/settings.local.json"),
+        &json!({"hooksConfig": {"enabled": false}}),
+    );
+    assert!(
+        fixture.blocker(&[]).is_none(),
+        "untrusted project and local layers must not block launch"
+    );
+
+    fixture.write(
+        &fixture.settings,
+        &json!({"permissions": {"trustDirectories": [fixture.cwd]}}),
+    );
+    assert!(
+        fixture.blocker(&[]).is_some(),
+        "trusted folder honors project and local hook settings"
+    );
 }
 
 #[test]

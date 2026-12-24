@@ -1,15 +1,24 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use crate::agents::{FolderTrust, FolderTrustGap, FolderTrustPreview};
 
-pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> FolderTrust {
-    let key = crate::disk::paths::canonicalize_existing_prefix(cwd)
+pub(super) fn is_trusted(cwd: &Path, user_settings: Option<&Value>) -> bool {
+    let key = canonical_key(cwd);
+    user_settings.is_some_and(|settings| trusts(settings, &key))
+}
+
+fn canonical_key(cwd: &Path) -> PathBuf {
+    crate::disk::paths::canonicalize_existing_prefix(cwd)
         .ok()
         .flatten()
-        .unwrap_or_else(|| cwd.into());
+        .unwrap_or_else(|| cwd.into())
+}
+
+pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> FolderTrust {
+    let key = canonical_key(cwd);
     let path = match super::install::settings_path(env) {
         Ok(path) => path,
         Err(err) => {
