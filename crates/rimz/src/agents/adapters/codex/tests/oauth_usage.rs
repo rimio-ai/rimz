@@ -196,18 +196,18 @@ fn credentials_distinguish_api_key_and_oauth_login() {
     assert_eq!(credentials.access_token, "ya29-token");
     assert_eq!(credentials.account_id.as_deref(), Some("acc_123"));
 
-    let credentials = parse_credentials(
-        br#"{
-            "OPENAI_API_KEY": "sk-123",
-            "tokens": {
-                "access_token": "ya29-token",
-                "account_id": "acc_123"
-            }
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(credentials.access_token, "ya29-token");
-    assert_eq!(credentials.account_id.as_deref(), Some("acc_123"));
+    assert!(matches!(
+        parse_credentials(
+            br#"{
+                "OPENAI_API_KEY": "sk-123",
+                "tokens": {
+                    "access_token": "ya29-token",
+                    "account_id": "acc_123"
+                }
+            }"#,
+        ),
+        Err(CodexOauthUsageErr::ApiKeyOnly)
+    ));
 
     let credentials = parse_credentials(
         br#"{ "tokens": { "access_token": " token ", "account_id": " acc_123 " } }"#,
@@ -220,6 +220,48 @@ fn credentials_distinguish_api_key_and_oauth_login() {
         parse_credentials(b"not json"),
         Err(CodexOauthUsageErr::Parse(_))
     ));
+}
+
+#[test]
+fn parse_credentials_honors_auth_mode_and_api_key_precedence() {
+    assert!(matches!(
+        parse_credentials(
+            br#"{
+                "auth_mode": "apikey",
+                "OPENAI_API_KEY": "sk-123",
+                "tokens": { "access_token": "ya29-stale", "account_id": "acc_old" }
+            }"#
+        ),
+        Err(CodexOauthUsageErr::ApiKeyOnly)
+    ));
+    assert!(matches!(
+        parse_credentials(
+            br#"{
+                "auth_mode": "apikey",
+                "tokens": { "access_token": "ya29-stale", "account_id": "acc_old" }
+            }"#
+        ),
+        Err(CodexOauthUsageErr::NoCredentials)
+    ));
+    assert!(matches!(
+        parse_credentials(
+            br#"{
+                "OPENAI_API_KEY": "sk-123",
+                "tokens": { "access_token": "ya29-stale", "account_id": "acc_old" }
+            }"#
+        ),
+        Err(CodexOauthUsageErr::ApiKeyOnly)
+    ));
+    let chatgpt = parse_credentials(
+        br#"{
+            "auth_mode": "chatgpt",
+            "OPENAI_API_KEY": "sk-123",
+            "tokens": { "access_token": "ya29-token", "account_id": "acc_123" }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(chatgpt.access_token, "ya29-token");
+    assert_eq!(chatgpt.account_id.as_deref(), Some("acc_123"));
 }
 
 #[test]

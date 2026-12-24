@@ -207,37 +207,62 @@ pub(super) struct CodexTokens {
     pub(super) account_id: Option<String>,
 }
 
+pub(super) enum CodexAuthKind {
+    ApiKey,
+    ChatGpt {
+        access_token: String,
+        account_id: Option<String>,
+    },
+    Other,
+    None,
+}
+
+impl CodexAuth {
+    pub(super) fn classify(&self) -> CodexAuthKind {
+        let api_key = self.openai_api_key.as_deref().and_then(non_empty_trimmed);
+        let chatgpt = || {
+            self.tokens.as_ref().and_then(|tokens| {
+                let access_token = tokens.access_token.as_deref().and_then(non_empty_trimmed)?;
+                Some(CodexAuthKind::ChatGpt {
+                    access_token,
+                    account_id: tokens.account_id.as_deref().and_then(non_empty_trimmed),
+                })
+            })
+        };
+        match self
+            .auth_mode
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .as_deref()
+        {
+            Some("chatgpt" | "chatgptAuthTokens") => chatgpt().unwrap_or(CodexAuthKind::None),
+            Some("apikey") => api_key.map_or(CodexAuthKind::None, |_| CodexAuthKind::ApiKey),
+            Some(_) => CodexAuthKind::Other,
+            None => api_key
+                .map(|_| CodexAuthKind::ApiKey)
+                .or_else(chatgpt)
+                .unwrap_or(CodexAuthKind::None),
+        }
+    }
+}
+
 fn parse_codex_auth(auth_json: &[u8]) -> AccountProbe {
     let Ok(auth) = serde_json::from_slice::<CodexAuth>(auth_json) else {
         return AccountProbe::LoggedOut;
     };
-    let chatgpt_selected = matches!(
-        auth.auth_mode.as_deref(),
-        Some("chatgpt" | "chatgptAuthTokens")
-    );
-    if !chatgpt_selected
-        && auth
-            .openai_api_key
-            .as_deref()
-            .is_some_and(|key| !key.is_empty())
-    {
-        return AccountProbe::Found(AgentAccount {
+    match auth.classify() {
+        CodexAuthKind::ApiKey => AccountProbe::Found(AgentAccount {
             metered: Some(false),
             ..Default::default()
-        });
-    }
-    if let Some(tokens) = auth.tokens
-        && tokens.access_token.is_some_and(|token| !token.is_empty())
-    {
-        let account_id = tokens.account_id.as_deref().and_then(non_empty_trimmed);
-        return AccountProbe::Found(AgentAccount {
+        }),
+        CodexAuthKind::ChatGpt { account_id, .. } => AccountProbe::Found(AgentAccount {
             account_key: account_id.clone(),
             account_id,
             metered: Some(true),
             ..Default::default()
-        });
+        }),
+        CodexAuthKind::Other | CodexAuthKind::None => AccountProbe::LoggedOut,
     }
-    AccountProbe::LoggedOut
 }
 
 #[cfg(test)]
@@ -489,5 +514,29 @@ mod tests {
         let windows = undated.rate_limits.unwrap().windows;
         assert_eq!(windows.len(), 1);
         assert!(windows.iter().all(|row| !row.lifted));
+    }
+
+    #[test]
+    fn auth_mode_and_trimmed_tokens_govern_codex_auth_probe() {
+        assert!(matches!(
+            parse_codex_auth(
+                br#"{"auth_mode":"apikey","tokens":{"access_token":"ya29-stale","account_id":"acc_old"}}"#
+            ),
+            AccountProbe::LoggedOut
+        ));
+        assert!(matches!(
+            parse_codex_auth(br#"{"tokens":{"access_token":"   ","account_id":"acc_1"}}"#),
+            AccountProbe::LoggedOut
+        ));
+        assert!(matches!(
+            parse_codex_auth(br#"{"auth_mode":"apikey","OPENAI_API_KEY":"   "}"#),
+            AccountProbe::LoggedOut
+        ));
+        assert!(matches!(
+            parse_codex_auth(
+                br#"{"auth_mode":"bedrockApiKey","tokens":{"access_token":"ya29-stale"}}"#
+            ),
+            AccountProbe::LoggedOut
+        ));
     }
 }

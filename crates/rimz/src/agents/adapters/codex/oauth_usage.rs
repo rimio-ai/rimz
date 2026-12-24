@@ -12,7 +12,6 @@ use crate::agents::credits::{
     AccountUsageFault, OAuthHttpErr, oauth_http_get, oauth_http_post_json, trusted_usage_url,
     url_host,
 };
-use crate::agents::payload::non_empty_trimmed;
 use crate::agents::{
     AccountUsageIdentity, AccountUsageSnapshot, HttpErrKind, RedeemEffect, ResetCredits,
 };
@@ -29,7 +28,7 @@ const OFFICIAL_HOST: &str = "chatgpt.com";
 pub(in crate::agents) enum CodexOauthUsageErr {
     #[error("codex OAuth credentials not found")]
     NoCredentials,
-    #[error("codex auth file contains only an API key")]
+    #[error("codex is signed in with an API key")]
     ApiKeyOnly,
     #[error("reading codex OAuth credentials: {0}")]
     Io(#[from] std::io::Error),
@@ -167,23 +166,10 @@ pub(super) fn has_oauth_credentials(login_env: &BTreeMap<String, String>) -> boo
     let Ok(auth) = serde_json::from_slice::<super::account::CodexAuth>(&bytes) else {
         return false;
     };
-    let has_token = auth
-        .tokens
-        .as_ref()
-        .and_then(|tokens| tokens.access_token.as_deref())
-        .and_then(non_empty_trimmed)
-        .is_some();
-    match auth.auth_mode.as_deref() {
-        Some("chatgpt" | "chatgptAuthTokens") => has_token,
-        Some(_) => false,
-        None => {
-            let has_api_key = auth
-                .openai_api_key
-                .as_deref()
-                .is_some_and(|key| !key.is_empty());
-            !has_api_key && has_token
-        }
-    }
+    matches!(
+        auth.classify(),
+        super::account::CodexAuthKind::ChatGpt { .. }
+    )
 }
 
 pub(super) fn credentials_stamp(login_env: &BTreeMap<String, String>) -> Option<u64> {
@@ -303,24 +289,19 @@ fn load_credentials_from(path: &Path) -> Result<CodexOauthCredentials> {
 
 fn parse_credentials(bytes: &[u8]) -> Result<CodexOauthCredentials> {
     let auth = serde_json::from_slice::<super::account::CodexAuth>(bytes)?;
-    if auth
-        .openai_api_key
-        .as_deref()
-        .is_some_and(|key| !key.is_empty())
-        && auth.tokens.is_none()
-    {
-        return Err(CodexOauthUsageErr::ApiKeyOnly);
+    match auth.classify() {
+        super::account::CodexAuthKind::ApiKey => Err(CodexOauthUsageErr::ApiKeyOnly),
+        super::account::CodexAuthKind::ChatGpt {
+            access_token,
+            account_id,
+        } => Ok(CodexOauthCredentials {
+            access_token,
+            account_id,
+        }),
+        super::account::CodexAuthKind::Other | super::account::CodexAuthKind::None => {
+            Err(CodexOauthUsageErr::NoCredentials)
+        }
     }
-    let Some(tokens) = auth.tokens else {
-        return Err(CodexOauthUsageErr::NoCredentials);
-    };
-    let Some(access_token) = tokens.access_token.as_deref().and_then(non_empty_trimmed) else {
-        return Err(CodexOauthUsageErr::NoCredentials);
-    };
-    Ok(CodexOauthCredentials {
-        access_token,
-        account_id: tokens.account_id.as_deref().and_then(non_empty_trimmed),
-    })
 }
 
 fn configured_base_url(home: &Path) -> Result<Option<String>> {
