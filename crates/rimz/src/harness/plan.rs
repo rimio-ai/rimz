@@ -2517,9 +2517,12 @@ pub(crate) fn finalize_agent_cell(
                 field,
             });
         }
-        if rendered_effort || overridden.contains(&crate::agents::PresetField::Effort) {
-            settle_effort_arg(cell, adapter, models)?;
-        }
+        settle_effort_arg(
+            cell,
+            adapter,
+            models,
+            rendered_effort || overridden.contains(&crate::agents::PresetField::Effort),
+        )?;
         reconcile_preset_args(cell, adapter, &overridden, warnings)?;
     }
     warnings.extend(LaunchFinalizeWarning::take_cell_notices(cell, &profile));
@@ -2651,6 +2654,7 @@ pub(super) fn settle_effort_arg(
     cell: &mut AgentCell,
     adapter: &crate::agents::AgentDefinition,
     models: &crate::config::models::ModelsConfig,
+    rendered_effort: bool,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     let field = crate::agents::PresetField::Effort;
     let Some(matcher) = adapter.spec().launch.preset_arg_matcher(field) else {
@@ -2659,6 +2663,9 @@ pub(super) fn settle_effort_arg(
     let occurrences = matcher.occurrences(&cell.args);
     if !models.takes_effort(&cell.kind, cell.launch.model.as_deref()) {
         remove_occurrences(&mut cell.args, &occurrences);
+        return Ok(());
+    }
+    if !rendered_effort {
         return Ok(());
     }
     let [rendered] = occurrences.as_slice() else {
