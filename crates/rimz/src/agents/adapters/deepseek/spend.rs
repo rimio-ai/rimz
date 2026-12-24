@@ -33,9 +33,9 @@ use crate::agents::{
 
 use super::log::{
     PLAIN_LOG_FILENAME, RecordKind, SessionHeader, SessionLog, TokenUsage, ZSTD_LOG_FILENAME,
-    read_session_header, read_session_log, read_session_log_result, resolve_log_path,
+    read_session_header, read_session_log, read_session_log_result,
 };
-use super::session::{DirCheck, encode_segment, validated_child_dir, validated_entry_dir};
+use super::session::ProjectBucket;
 
 const MAX_LINEAGE_DEPTH: usize = 32;
 const MAX_LIVE_CHILDREN: usize = 512;
@@ -340,10 +340,10 @@ pub(super) fn companion_stat(
     if child_ids.is_empty() {
         return None;
     }
-    let (bucket, canonical_bucket) = canonical_bucket_dir(main_path)?;
+    let bucket = ProjectBucket::for_log(main_path)?;
     let mut total = None;
     for child_id in child_ids {
-        if let Some(child_path) = resolve_bucket_session_log(&bucket, &canonical_bucket, child_id)
+        if let Some(child_path) = bucket.session_log(child_id)
             && let Some(stat) = TranscriptStat::from_path(&child_path)
         {
             merge_companion_stat(&mut total, stat);
@@ -405,14 +405,12 @@ pub(super) fn fold_live_session_with_book(
     }
 
     let mut companion = None;
-    if let Some((bucket, canonical_bucket)) = (!queue.is_empty())
-        .then(|| canonical_bucket_dir(main_path))
+    if let Some(bucket) = (!queue.is_empty())
+        .then(|| ProjectBucket::for_log(main_path))
         .flatten()
     {
         while let Some((parent_id, child_id, depth)) = queue.pop_front() {
-            let Some(child_path) =
-                resolve_bucket_session_log(&bucket, &canonical_bucket, &child_id)
-            else {
+            let Some(child_path) = bucket.session_log(&child_id) else {
                 continue;
             };
             // Stat each child before reading so an append during or after the read
@@ -643,7 +641,7 @@ fn root_thread_id(path: &Path, header: &SessionHeader) -> String {
     let Some(mut next_parent) = header.parent_session.clone() else {
         return header.id.clone();
     };
-    let bucket = canonical_bucket_dir(path);
+    let bucket = ProjectBucket::for_log(path);
     let mut visited = HashSet::from([header.id.clone()]);
     let mut owner = header.id.clone();
     for _ in 0..MAX_LINEAGE_DEPTH {
@@ -651,11 +649,9 @@ fn root_thread_id(path: &Path, header: &SessionHeader) -> String {
             break;
         }
         owner = next_parent.clone();
-        let Some((bucket_dir, canonical_bucket)) = bucket.as_ref() else {
-            break;
-        };
-        let Some(parent_log) =
-            resolve_bucket_session_log(bucket_dir, canonical_bucket, &next_parent)
+        let Some(parent_log) = bucket
+            .as_ref()
+            .and_then(|bucket| bucket.session_log(&next_parent))
         else {
             break;
         };
@@ -676,23 +672,11 @@ fn root_thread_id(path: &Path, header: &SessionHeader) -> String {
 /// Discover every descendant `origin: "subagent"` session log in `main_path`'s
 /// project bucket whose subagent ancestry reaches `root_id`.
 fn descendant_subagent_logs(main_path: &Path, root_id: &str) -> Vec<PathBuf> {
-    let Some((bucket, canonical_bucket)) = canonical_bucket_dir(main_path) else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(&bucket) else {
+    let Some(bucket) = ProjectBucket::for_log(main_path) else {
         return Vec::new();
     };
     let mut children = HashMap::<String, (String, PathBuf)>::new();
-    for entry in entries.filter_map(Result::ok) {
-        if !matches!(
-            validated_entry_dir(&entry, &canonical_bucket),
-            DirCheck::Valid(_)
-        ) {
-            continue;
-        }
-        let Some(candidate) = resolve_log_path(&entry.path()) else {
-            continue;
-        };
+    for candidate in bucket.session_logs() {
         if candidate == main_path {
             continue;
         }
@@ -737,27 +721,6 @@ fn subagent_belongs_to(
         current = parent_id.as_str();
     }
     false
-}
-
-fn canonical_bucket_dir(log_path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let bucket = log_path.parent()?.parent()?.to_path_buf();
-    let canonical = fs::canonicalize(&bucket).ok()?;
-    Some((bucket, canonical))
-}
-
-fn resolve_bucket_session_log(
-    bucket: &Path,
-    canonical_bucket: &Path,
-    session_id: &str,
-) -> Option<PathBuf> {
-    let encoded = encode_segment(session_id)?;
-    let dir = bucket.join(encoded);
-    matches!(
-        validated_child_dir(&dir, canonical_bucket),
-        DirCheck::Valid(_)
-    )
-    .then(|| resolve_log_path(&dir))
-    .flatten()
 }
 
 #[cfg(test)]
