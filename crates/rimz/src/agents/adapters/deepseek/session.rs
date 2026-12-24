@@ -1,5 +1,3 @@
-//! Local session discovery and lifecycle folding for DeepSeek `dsh` sessions.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -62,11 +60,6 @@ struct PendingWait {
 pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
     let mut first_event_at: Option<Timestamp> = None;
     let mut last_activity = log.header.created_at;
-    // Unseeded sessions bind at `createdAt`. A plain `session/end-seed` (`{}`)
-    // flushed at restore/resume advances adoption to its time. An
-    // `{ inherited: true }` marker clears every earlier piece of evidence
-    // copied from the source session so a detached fork or rewind waits for its
-    // own first `turn/start` or a later plain `session/end-seed`.
     let mut adoption_at = Some(log.header.created_at);
     let mut turn = TurnState::Idle;
     let mut latest_prompt: Option<String> = None;
@@ -258,8 +251,6 @@ pub(super) fn format_approval_detail(
     }
 }
 
-// ── FullScan local session discovery ─────────────────────────────────────────
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DiscoveryKey {
     home: PathBuf,
@@ -284,10 +275,7 @@ impl SessionCandidate {
 
 #[derive(Clone)]
 enum ParsedCandidate {
-    /// Header parsed and proved this session is a child or belongs to another workspace.
     Rejected,
-    /// Directory has no complete readable v4 log yet; stays in the catalog so writing or
-    /// completing the file invalidates its stamp immediately without waiting for the backstop.
     Pending,
     Matched(Box<LocalSessionObservation>),
 }
@@ -483,13 +471,6 @@ fn parse_candidate(candidate: &SessionCandidate) -> ParsedCandidate {
     ParsedCandidate::Matched(Box::new(build_observation(log, workspace, log_path)))
 }
 
-/// Whether `id` is a bare canonical UUID (`8-4-4-4-12` ASCII hex).
-///
-/// `dsh-tui` mints bare `randomUUID()` session ids (`dsh-adapter/plugin.js`,
-/// `channel/session-{fork,rewind,resume}.js`), while `dsh-headless` mints
-/// `session-${randomUUID()}` or `--session <id>` (`dsh-headless/lib/index.js`).
-/// Non-UUID ids never fresh-bind a TUI pane, from `createdAt`, `turn/start`,
-/// or `session/end-seed` alike.
 fn is_bare_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36
@@ -509,8 +490,6 @@ fn build_observation(
 ) -> LocalSessionObservation {
     let folded = fold_log(&log);
     let fresh_binding_at = folded.adoption_at.filter(|_| is_bare_uuid(&log.header.id));
-    // `fresh_pane_allows_bind` requires both `fresh_binding_at` and `last_activity`
-    // to be at or after the pane's launch clock; adoption itself is activity on the pane.
     let last_activity = fresh_binding_at.map_or(folded.last_activity, |fresh| {
         folded.last_activity.max(fresh)
     });
@@ -646,8 +625,6 @@ fn canonical_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
     }
 }
 
-// ── Resume presence & session transcript lookup ──────────────────────────────
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SessionLogLookup {
     Found(PathBuf),
@@ -655,9 +632,6 @@ pub(super) enum SessionLogLookup {
     Unknown,
 }
 
-/// Mirror `encodeSegment` from `@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`:
-/// encode `.` and `..`, and any UTF-16 code unit outside ASCII `[A-Za-z0-9._-]`
-/// (including `~`), as `~XXXX` uppercase hex.
 fn encode_segment(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
@@ -681,11 +655,6 @@ fn encode_segment(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// Resolve one session id across every project bucket under `$DSH_HOME/sessions`,
-/// matching `findLog` in `@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`
-/// (which ignores cwd and throws if two project directories hold the same id).
-/// Returns `Unknown` when `DSH_HOME` is unavailable, multiple project buckets hold
-/// the id, or an I/O error prevents proving a unique match or absence.
 pub(super) fn locate_session_log(
     session_id: &str,
     login_env: &BTreeMap<String, String>,
@@ -772,8 +741,6 @@ pub(super) fn locate_session_log(
     }
 }
 
-/// Locate one exact root session id in the passed login's `DSH_HOME` so
-/// `rimz agents deepseek --resume=<id>` can adopt store-only sessions.
 pub(super) fn locate_session(
     session_id: &AgentSessionId,
     login_env: &BTreeMap<String, String>,

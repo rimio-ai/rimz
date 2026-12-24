@@ -1,12 +1,3 @@
-//! Read-only DeepSeek account login probe and platform wallet balance query.
-//!
-//! DeepSeek (`dsh` / `dsh-tui`) stores platform sign-in grants under
-//! `$DSH_HOME/.credentials.yaml` at record `deepseek-account-platform/default`
-//! (`kind: grant`, `payload: { version: 1, token, issuer }`). Only the official
-//! `https://platform.deepseek.com` origin is accepted; API-key-only setups
-//! (`DEEPSEEK_API_KEY`) have no platform grant and do not query
-//! `api.deepseek.com/user/balance`.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -35,8 +26,6 @@ const OFFICIAL_HOST: &str = "platform.deepseek.com";
 const USER_SUMMARY_URL: &str = "https://platform.deepseek.com/api/v0/users/get_user_summary";
 const ACCOUNT_KEY_DOMAIN: &[u8] = b"rimz:deepseek-account:v1\0grant-token\0";
 const INPUTS_STAMP_DOMAIN: &[u8] = b"rimz:deepseek-account-inputs:v1";
-/// Top-level JSON envelope code `dsh-deepseek-account` treats as expired or
-/// invalid sign-in token (`AccountUnauthorizedError`), alongside HTTP 401.
 const UNAUTHORIZED_ENVELOPE_CODE: i64 = 40003;
 
 struct StoredGrant {

@@ -1,9 +1,5 @@
-//! Resilient serde payload types for RimZ's DeepSeek Cordis plugin hooks.
-
 use serde::Deserialize;
 
-/// Wire payload emitted by `$DSH_HOME/profiles/dsh-tui/rimz.mjs` to
-/// `rimz hooks feed --source deepseek`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct DeepSeekHookPayload {

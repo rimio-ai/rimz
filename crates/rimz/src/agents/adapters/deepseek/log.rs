@@ -1,8 +1,3 @@
-//! Private reader for DeepSeek `dsh` v4 session logs (`session.v4.jsonl[.zstd]`).
-//!
-//! Single home for decoding dsh's on-disk log bytes, frame boundaries, XXH64 frame
-//! checksums, v4 header validation, append-surface filtering, and event envelopes.
-
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -35,9 +30,6 @@ pub(super) struct SessionHeader {
 }
 
 impl SessionHeader {
-    /// Only delegated subagent sessions (`origin: "subagent"`) are child sessions.
-    /// Ordinary `/fork` and rewind sessions carry `parentSession` without that origin
-    /// and remain standalone root sessions (`dsh-subagent/lib/index.js:headerAncestors`).
     pub(super) fn is_child(&self) -> bool {
         self.is_child
     }
@@ -59,7 +51,6 @@ pub(super) struct TokenUsage {
 }
 
 impl TokenUsage {
-    /// True when every billable token bucket is zero.
     pub(super) fn is_empty(self) -> bool {
         self.input_tokens == 0
             && self.output_tokens == 0
@@ -136,8 +127,6 @@ pub(super) enum RecordKind {
 pub(super) struct SessionRecord {
     pub(super) seq: u64,
     pub(super) time: Timestamp,
-    /// True strictly for append-origin surface events (`surfaceOp == "append"`),
-    /// matching dsh's own `isAppendSurfaceEvent` predicate for human-visible records.
     pub(super) is_append_surface: bool,
     pub(super) kind: RecordKind,
 }
@@ -151,27 +140,20 @@ pub(super) struct SessionLog {
 }
 
 impl SessionLog {
-    /// Stable monotonic cursor (`max(seq) + 1` across all valid envelopes,
-    /// including skipped unknown types) so callers resume cleanly after appends
-    /// or after a torn tail frame completes.
     pub(super) fn next_position(&self) -> u64 {
         self.next_seq
     }
 
-    /// Records at or after `position`, ordered by `seq`.
     pub(super) fn records_from(&self, position: u64) -> &[SessionRecord] {
         let start = self.records.partition_point(|record| record.seq < position);
         &self.records[start..]
     }
 
-    /// Whether decoding stopped on an incomplete/corrupt trailing zstd frame or
-    /// partial trailing JSONL line.
     pub(super) fn has_torn_tail(&self) -> bool {
         self.has_torn_tail
     }
 }
 
-/// Prefer `session.v4.jsonl.zstd`, then `session.v4.jsonl`, requiring regular files.
 pub(super) fn resolve_log_path(session_dir: &Path) -> Option<PathBuf> {
     for name in [ZSTD_LOG_FILENAME, PLAIN_LOG_FILENAME] {
         let candidate = session_dir.join(name);
@@ -182,7 +164,6 @@ pub(super) fn resolve_log_path(session_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Read and decode a dsh v4 session log from either a session directory or a log file path.
 pub(super) fn read_session_log(path: &Path) -> Option<SessionLog> {
     read_session_log_result(path).ok()
 }
@@ -210,7 +191,6 @@ fn open_log_reader(path: &Path) -> io::Result<(BufReader<File>, bool)> {
     Ok((BufReader::new(file), is_zstd_log(&log_path)))
 }
 
-/// Read and decode a dsh v4 session log, preserving I/O errors and flagging invalid v4 data.
 pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
     let (mut reader, is_zstd) = open_log_reader(path)?;
     #[cfg(any(test, feature = "testkit"))]
@@ -244,14 +224,10 @@ pub(super) fn decode_first_zstd_frame_result(
     decode_first_zstd_frame(reader)
 }
 
-/// Fast v4 header reader for discovery filtering, presence, and prior-path validation:
-/// decodes only the first zstd frame or first plain line without decompressing the whole log.
 pub(super) fn read_session_header(path: &Path) -> Option<SessionHeader> {
     read_session_header_result(path).ok().flatten()
 }
 
-/// Fast v4 header reader that preserves path, open, and read I/O errors (`Err`)
-/// and returns `Ok(None)` when the first frame or header line does not decode as v4.
 pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<SessionHeader>> {
     let (mut reader, is_zstd) = open_log_reader(path)?;
     let line = if is_zstd {
@@ -276,7 +252,6 @@ pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<Sessi
     Ok(parse_header(text))
 }
 
-/// Whether `path` is a regular v4 session log whose header id matches `session_id`.
 pub(super) fn valid_log_for_session(path: &Path, session_id: &str) -> bool {
     is_regular_file(path) && read_session_header(path).is_some_and(|header| header.id == session_id)
 }
@@ -340,8 +315,6 @@ fn clone_io_error(err: &io::Error) -> io::Error {
     }
 }
 
-/// Records the first non-EOF, non-`Interrupted` reader error so `ruzstd`
-/// decoding failures caused by I/O errors surface as `Err` instead of `Torn`.
 struct CaptureIoErr<'a, R: ?Sized> {
     inner: &'a mut R,
     err: Option<io::Error>,
@@ -399,10 +372,6 @@ impl<R: BufRead + ?Sized> BufRead for CaptureIoErr<'_, R> {
     }
 }
 
-/// Decode the next non-skippable zstd frame, streaming each decoded chunk into
-/// `sink` as blocks finish and verifying the frame's XXH64 checksum when present.
-/// Reader I/O errors (other than `UnexpectedEof`) return `Err`; truncated or
-/// corrupt frame bytes return `Ok(FrameDecode::Torn)`.
 fn decode_next_zstd_frame(
     decoder: &mut FrameDecoder,
     reader: &mut impl BufRead,
@@ -479,8 +448,6 @@ fn decode_next_zstd_frame(
     Ok(FrameDecode::Frame)
 }
 
-/// Sink for the header-only reader: keeps line 1 up to `MAX_HEADER_LINE_BYTES` and
-/// drops the rest of the first frame while its checksum is verified.
 struct FirstLineSink {
     line: Vec<u8>,
     done: bool,
@@ -525,8 +492,6 @@ impl io::Write for FirstLineSink {
     }
 }
 
-/// Decode only the first non-skippable zstd frame and return its first line so
-/// header checks avoid decompressing multi-frame logs or buffering large frames.
 fn decode_first_zstd_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
@@ -537,9 +502,6 @@ fn decode_first_zstd_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u
     }
 }
 
-/// Stream concatenated independent zstd frames directly into `RecordAccumulator`,
-/// keeping each frame's records, header, and `next_seq` only once its XXH64
-/// checksum verifies and rolling back any torn or corrupt trailing frame.
 fn read_zstd_log(
     reader: &mut impl BufRead,
     max_line_bytes: usize,
@@ -566,8 +528,6 @@ fn read_zstd_log(
     Ok(acc.finish(frame_torn))
 }
 
-/// Stream a plain JSONL v4 session log line by line from `reader`, skipping
-/// oversized interior lines without buffering the whole file in memory.
 fn read_plain_log(
     reader: &mut impl BufRead,
     max_line_bytes: usize,
@@ -727,7 +687,6 @@ impl RecordAccumulator {
             return None;
         }
         let header = self.header?;
-        // Only newline-terminated lines are complete; flag any torn trailing line.
         let line_torn = self.discarding_oversized_line
             || self
                 .pending_line
@@ -840,8 +799,6 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
             text: extract_content_text(at(data, "/content")),
         }),
         "assistant/message" => {
-            // Prefer top-level `data.usage`; fall back to the last stream `usage` chunk only
-            // when `data.usage` is absent/null so malformed usage objects are not masked.
             let usage = match at(data, "/usage") {
                 None | Some(Value::Null) => last_stream_usage(at(data, "/stream")),
                 some => parse_token_usage(some),

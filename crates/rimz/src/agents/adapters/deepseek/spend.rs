@@ -1,18 +1,3 @@
-//! Read-only, sidebar-safe DeepSeek `dsh` v4 session-log spend parser.
-//!
-//! Both live card refresh and settled fleet walks fold records through
-//! [`fold_log`]. Every `dsh` `TokenUsage` reports disjoint buckets
-//! (`inputTokens` excludes both `cacheReadTokens` and `cacheWriteTokens`, verified
-//! in `@deepseek-ai/dsh-llm/lib/types/types.d.ts` and `dsh-llm-deepseek`). Both
-//! official dsh routes (`deepseek-official` API key and `deepseek-account`
-//! sign-in) are metered API spend priced in USD through RimZ's shared
-//! [`PriceBook`] at DeepSeek's standard (peak) list rate, with `cacheWriteTokens`
-//! billed at the input (cache-miss) rate on DeepSeek routes because the book's
-//! DeepSeek rows carry `cache_creation_input_token_cost: 0.0`. Off-peak calls
-//! bill at half peak rate and CNY wallets bill at separate CNY rates (not the
-//! USD rates converted), so dollar figures are peak list-rate API spend rather
-//! than the actual wallet charge.
-
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
@@ -40,8 +25,6 @@ use super::session::ProjectBucket;
 const MAX_LINEAGE_DEPTH: usize = 32;
 const MAX_LIVE_CHILDREN: usize = 512;
 
-/// Descendant child session ids persisted inside `LocalSpendFold.cursor` so
-/// unchanged live ticks can stat only known children without directory scans.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct LiveSpendState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,14 +53,6 @@ pub(super) fn spending_sources(login_env: &BTreeMap<String, String>) -> Vec<Spen
     }
 }
 
-/// Cold-fold one DeepSeek v4 session log (`session.v4.jsonl[.zstd]`) into cached
-/// spend entries and replace that file's entry set atomically.
-///
-/// Logs are multi-frame concatenated Zstandard streams (or plain JSONL) decoded
-/// whole via [`super::log::read_session_log_result`]. Every valid parse stamps
-/// `anchor = Some(1)` so `refresh_decision` retains `resume` across same-size or
-/// shorter rewrites; empty or invalid-header reads while `resume.is_some()` stall
-/// instead of wiping cached spend.
 pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -203,8 +178,6 @@ impl<'a> SpendFold<'a> {
     }
 }
 
-/// Shared fold over one decoded `SessionLog` used by both settled (`parse`) and
-/// live (`fold_live_session`) spend paths.
 fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) -> FoldedSpend {
     let mut fold = SpendFold {
         session_id: &log.header.id,
@@ -258,7 +231,6 @@ fn fold_log(log: &SessionLog, thread_id: &str, prices: &PriceBook) -> FoldedSpen
                 model,
                 usage,
             } => {
-                // Summarization may run on a separate model without switching the chat route.
                 fold.record_usage(
                     record,
                     *usage,
@@ -329,8 +301,6 @@ fn merge_companion_stat(total: &mut Option<TranscriptCompanionStat>, next: Trans
     }
 }
 
-/// Combined companion stat for already-known descendant child session logs.
-/// Performs no directory enumeration or file opens.
 pub(super) fn companion_stat(
     main_path: &Path,
     prior: &LocalSpendFold,
@@ -351,9 +321,6 @@ pub(super) fn companion_stat(
     total
 }
 
-/// Fold live cumulative spend for `main_log` plus any `subagent/catalog`
-/// descendant logs, loading the shared price book only when billable activity or
-/// cataloged subagents exist.
 pub(super) fn fold_live_session(
     main_path: &Path,
     main_log: &SessionLog,
@@ -398,8 +365,6 @@ pub(super) fn fold_live_session(
             let Some(child_path) = bucket.session_log(&child_id) else {
                 continue;
             };
-            // Stat each child before reading so an append during or after the read
-            // invalidates the saved companion stat on the next tick instead of being skipped.
             if let Some(child_stat) = TranscriptStat::from_path(&child_path) {
                 merge_companion_stat(&mut companion, child_stat);
             }
@@ -444,8 +409,6 @@ pub(super) fn fold_live_session(
     (fold, cost, companion)
 }
 
-/// First `seq` belonging to this session itself (`None` while a seeded log has
-/// not closed its inherited prefix with `session/end-seed { inherited: true }`).
 fn own_seq_start(log: &SessionLog) -> Option<u64> {
     let last_inherited = log
         .records_from(0)
@@ -520,9 +483,6 @@ fn build_entry(
     let cost_usd = match model.filter(|name| is_priceable_model_name(name)) {
         Some(model_name) => {
             let candidates = price_candidates(model_name, provider);
-            // DeepSeek has no distinct cache-write rate and bills cache-miss input
-            // (including `cacheWriteTokens`) at the input rate; the book's DeepSeek
-            // rows set `cache_creation_input_token_cost: 0.0`.
             let pricing_split = if non_deepseek_provider(provider).is_none() {
                 TokenSplit::new(input.saturating_add(cache_write), output).cached(0, cache_read)
             } else {
@@ -604,8 +564,6 @@ fn price_candidates(model: &str, provider: Option<&str>) -> Vec<String> {
     }
 }
 
-/// Walk `origin: "subagent"` headers inside the same project bucket to find the
-/// non-subagent session (root or `/fork`) that owns this child's spend.
 fn root_thread_id(path: &Path, header: &SessionHeader) -> String {
     if !header.is_child() {
         return header.id.clone();
@@ -641,8 +599,6 @@ fn root_thread_id(path: &Path, header: &SessionHeader) -> String {
     owner
 }
 
-/// Discover every descendant `origin: "subagent"` session log in `main_path`'s
-/// project bucket whose subagent ancestry reaches `root_id`.
 fn descendant_subagent_logs(main_path: &Path, root_id: &str) -> Vec<PathBuf> {
     let Some(bucket) = ProjectBucket::for_log(main_path) else {
         return Vec::new();

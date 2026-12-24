@@ -177,7 +177,6 @@ fn assistant_msg(
 }
 
 fn peak_book() -> PriceBook {
-    // Official DeepSeek peak USD rates (LiteLLM snapshot, cache_creation_input_token_cost: 0.0).
     PriceBook::from_litellm_json(
         r#"{
             "deepseek/deepseek-flash": {
@@ -289,11 +288,6 @@ fn spending_sources_discovers_zstd_and_plain_logs_from_login_env() {
 fn prices_official_and_account_routes_route_switches_and_cache_write_at_input_rate() {
     let dir = TempDir::new().unwrap();
     let dsh_home = dir.path().join("dsh");
-    // Turn 1: deepseek-official flash with explicit cacheWriteTokens (disjoint from inputTokens)
-    // and message.source omitting model/provider (must attribute to request/header).
-    // Turn 2: switch via model/selection to deepseek-account deepseek-v4-pro; message carries
-    // BOTH data.usage and a stream usage chunk (must count ONCE).
-    // Turn 3: assistant/message omits data.usage, falls back to last stream usage chunk.
     let lines = vec![
         header_line("sess-routes", "/work/repo"),
         req_header(0, T0_MS + 1_000, "deepseek-official", "deepseek-flash"),
@@ -374,8 +368,6 @@ fn prices_official_and_account_routes_route_switches_and_cache_write_at_input_ra
     assert_eq!(parsed_zstd.entries, parsed_plain.entries);
     assert_eq!(parsed_zstd.entries.len(), 3);
 
-    // m-1: (1M + 0.25M cache_write) * $0.30 + 0.5M * $1.20 + 1M * $0.006 = 0.375 + 0.60 + 0.006 =
-    // 0.981
     let e0 = &parsed_zstd.entries[0];
     assert_eq!(e0.model.as_deref(), Some("deepseek-flash"));
     assert_eq!(
@@ -384,12 +376,10 @@ fn prices_official_and_account_routes_route_switches_and_cache_write_at_input_ra
     );
     approx_eq(e0.cost_usd, 0.981);
 
-    // m-2 (deepseek-account is metered API spend): 1M * $1.32 + 1M * $3.96 = $5.28
     let e1 = &parsed_zstd.entries[1];
     assert_eq!(e1.model.as_deref(), Some("deepseek-v4-pro"));
     approx_eq(e1.cost_usd, 5.28);
 
-    // m-3 (stream usage fallback, last chunk wins): 1M * $0.30 = $0.30
     let e2 = &parsed_zstd.entries[2];
     assert_eq!(e2.model.as_deref(), Some("deepseek-flash"));
     assert_eq!((e2.input, e2.output), (1_000_000, 0));
@@ -403,7 +393,6 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
     let lines = vec![
         header_line("sess-retry", "/work/repo"),
         req_header(0, T0_MS + 1_000, "deepseek-account", "deepseek-flash"),
-        // Failed attempt with NO usage chunk (e.g. MISSING_CREDENTIAL) -> ignored.
         event(
             "assistant/attempt",
             1,
@@ -414,7 +403,6 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
                 "stream": [{"type": "chunk", "time": T0_MS + 1_500, "chunk": {"type": "finish", "reason": {"kind": "error"}}}]
             }),
         ),
-        // Failed attempt WITH progressive + final usage chunks -> last chunk billed once.
         event(
             "assistant/attempt",
             2,
@@ -434,7 +422,6 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
             T0_MS + 2_500,
             json!({"retryId": "r1", "turn": 1, "step": 1, "retry": 1}),
         ),
-        // Committed retry for same (turn=1, step=1) -> ALSO billed once.
         assistant_msg(
             4,
             T0_MS + 3_000,
@@ -445,8 +432,6 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
             Some(json!({"inputTokens": 1_000_000, "outputTokens": 200_000})),
             json!([]),
         ),
-        // Compaction summary running on deepseek-v4-pro -> billed under v4-pro, must NOT
-        // overwrite active chat route (deepseek-flash) or count as context fill.
         event(
             "compaction/summary",
             5,
@@ -459,7 +444,6 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
                 "usage": {"inputTokens": 1_000_000, "outputTokens": 0}
             }),
         ),
-        // Subsequent attempt without new request/header still uses deepseek-flash.
         event(
             "assistant/attempt",
             6,
@@ -477,20 +461,15 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
     let book = peak_book();
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &book);
     assert_eq!(parsed.entries.len(), 4);
-    // attempt seq 2: 0.30 + 0.12 = 0.42
     approx_eq(parsed.entries[0].cost_usd, 0.42);
     assert_eq!(parsed.entries[0].model.as_deref(), Some("deepseek-flash"));
-    // message seq 4: 0.30 + 0.24 = 0.54
     approx_eq(parsed.entries[1].cost_usd, 0.54);
     assert_eq!(parsed.entries[1].model.as_deref(), Some("deepseek-flash"));
-    // compaction seq 5: 1.32
     approx_eq(parsed.entries[2].cost_usd, 1.32);
     assert_eq!(parsed.entries[2].model.as_deref(), Some("deepseek-v4-pro"));
-    // attempt seq 6: 0.30 (chat route stayed deepseek-flash)
     approx_eq(parsed.entries[3].cost_usd, 0.30);
     assert_eq!(parsed.entries[3].model.as_deref(), Some("deepseek-flash"));
 
-    // Compaction summary still clears live context occupancy (not treated as fill).
     let log = super::super::log::read_session_log(&path).unwrap();
     let ts = Timestamp::from_millisecond(T0_MS + 5_000).unwrap();
     let mut rec =
@@ -543,8 +522,6 @@ fn price_lookup_prefers_exact_over_fuzzy_and_scoped_over_bare_and_tracks_unknown
         )
     };
 
-    // Earlier scoped candidate matches only fuzzy (`deepseek/deepseek-v4-pro`), while later bare
-    // candidate (`deepseek-v4-pro-preview`) matches exact -> exact bare MUST win.
     let fuzzy_vs_exact = PriceBook::from_litellm_json(
         r#"{
             "deepseek/deepseek-v4-pro": {"input_cost_per_token": 0.000009, "output_cost_per_token": 0.000009, "cache_creation_input_token_cost": 0.0},
@@ -560,19 +537,16 @@ fn price_lookup_prefers_exact_over_fuzzy_and_scoped_over_bare_and_tracks_unknown
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &fuzzy_vs_exact);
     approx_eq(parsed.entries[0].cost_usd, 2.0);
 
-    // Both exact -> scoped `deepseek/<model>` beats bare `<model>`.
     let both_exact = PriceBook::from_litellm_json(
         r#"{
             "deepseek/deepseek-flash": {"input_cost_per_token": 0.0000003, "output_cost_per_token": 0.0000012},
             "deepseek-flash": {"input_cost_per_token": 0.000009, "output_cost_per_token": 0.000009}
         }"#,
     );
-    // Also checks missing cache_creation field on DeepSeek route prices at 1.0x input, not 1.25x.
     let path = make_log("s-scoped", "deepseek-official", "deepseek-flash", 1_000_000);
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &both_exact);
     approx_eq(parsed.entries[0].cost_usd, 0.60);
 
-    // Third-party llm-pi-ai route keeps the book row's explicit cache_creation rate.
     let third_party = PriceBook::from_litellm_json(
         r#"{
             "anthropic/claude-sonnet-4-6": {
@@ -586,7 +560,6 @@ fn price_lookup_prefers_exact_over_fuzzy_and_scoped_over_bare_and_tracks_unknown
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &third_party);
     approx_eq(parsed.entries[0].cost_usd, 6.75);
 
-    // Unknown model keeps tokens at $0 and records both scoped and bare candidates for healing.
     let path = make_log("s-unk", "deepseek-account", "deepseek-v5-future", 0);
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &peak_book());
     assert_eq!(parsed.entries.len(), 1);
@@ -600,7 +573,6 @@ fn price_lookup_prefers_exact_over_fuzzy_and_scoped_over_bare_and_tracks_unknown
         ])
     );
 
-    // Sentinel `<synthetic>` keeps tokens at $0 and records no unknown model.
     let path = make_log("s-syn", "deepseek-account", "<synthetic>", 0);
     let parsed = DeepSeekAdapter.parse_spend(&path, None, &peak_book());
     assert_eq!(parsed.entries.len(), 1);
@@ -644,7 +616,6 @@ fn skips_zero_and_negative_usage_and_stalls_on_truncated_resume() {
     assert_eq!(parsed.read_error, None);
     assert_eq!(parsed.update, SpendUpdate::Replace);
 
-    // Empty file without resume is clean empty Replace; with resume it stalls to keep cache.
     fs::write(&path, "").unwrap();
     let cold_empty = DeepSeekAdapter.parse_spend(&path, None, &book);
     assert_eq!(cold_empty.read_error, None);
@@ -655,7 +626,6 @@ fn skips_zero_and_negative_usage_and_stalls_on_truncated_resume() {
     assert_eq!(resumed_empty.update, SpendUpdate::Extend);
     assert_eq!(resumed_empty.cursor, prior_cursor);
 
-    // Missing path and directory return distinct IO read_errors.
     let missing = DeepSeekAdapter.parse_spend(&dsh_home.join("nope.jsonl"), None, &book);
     assert_eq!(missing.read_error, Some(ErrorKind::NotFound));
     let dir_err = DeepSeekAdapter.parse_spend(path.parent().unwrap(), None, &book);
@@ -666,7 +636,6 @@ fn skips_zero_and_negative_usage_and_stalls_on_truncated_resume() {
 fn seeded_forks_and_subagent_forks_skip_inherited_prefix_while_keeping_route() {
     let dir = TempDir::new().unwrap();
     let dsh_home = dir.path().join("dsh");
-    // Root fork with two inherited markers (re-fork of a fork): only seq > 4 is own.
     let fork_lines = vec![
         seeded_header_line("fork-2", "/work", "fork-1", None, 0),
         req_header(0, T0_MS + 1_000, "deepseek-account", "deepseek-v4-pro"),
@@ -702,7 +671,6 @@ fn seeded_forks_and_subagent_forks_skip_inherited_prefix_while_keeping_route() {
             T0_MS + 3_000,
             json!({"inherited": true}),
         ),
-        // Plain resume marker AFTER the inherited cut must NOT drop seq 6.
         assistant_msg(
             5,
             T0_MS + 4_000,
@@ -723,7 +691,6 @@ fn seeded_forks_and_subagent_forks_skip_inherited_prefix_while_keeping_route() {
     assert_eq!(parsed.entries[0].model.as_deref(), Some("deepseek-v4-pro"));
     approx_eq(parsed.entries[0].cost_usd, 1.32);
 
-    // Incomplete seeded log (no inherited end-seed yet) emits nothing.
     let partial_fork = write_session_plain(
         &dsh_home,
         "--work--",
@@ -801,7 +768,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
             ),
         ]],
     );
-    // Direct child spawned during turn 1 (uses subagent/descriptor route), spawns grandchild.
     let child = write_session_zstd(
         &dsh_home,
         bucket,
@@ -832,7 +798,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
             ),
         ]],
     );
-    // Grandchild (depth 2) during turn 1.
     let grand = write_session_plain(
         &dsh_home,
         bucket,
@@ -852,7 +817,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
             ),
         ],
     );
-    // Seeded subagent_fork during turn 2: copies root turn 1 + adds its own call.
     let child_fork = write_session_plain(
         &dsh_home,
         bucket,
@@ -888,7 +852,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
             ),
         ],
     );
-    // Ordinary /fork root and its own subagent: must NOT attach to root-1!
     let _user_fork = write_session_plain(
         &dsh_home,
         bucket,
@@ -947,7 +910,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
     expected.sort();
     assert_eq!(transcripts, expected);
 
-    // Per-turn attribution folds child + grand into turn 1, and child_fork into turn 2.
     let messages = DeepSeekAdapter
         .read_transcript_messages(&root, Some(&AgentSessionId::from("root-1")))
         .unwrap();
@@ -961,14 +923,11 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
         &book,
     );
     assert_eq!(turns.len(), 2);
-    // Turn 1: root (0.30) + child (0.30) + grand (1.32) = 1.92
     approx_eq(turns[0].cost_usd.unwrap(), 1.92);
     assert_eq!(turns[0].api_calls, 3);
-    // Turn 2: root (0.30) + child_fork own (0.30) = 0.60
     approx_eq(turns[1].cost_usd.unwrap(), 0.60);
     assert_eq!(turns[1].api_calls, 2);
 
-    // Cycle in parentSession must terminate safely without looping.
     let cyc_a = write_session_plain(
         &dsh_home,
         bucket,
@@ -1002,7 +961,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
         1
     );
 
-    // Live context refresh agrees with settled SpendingWalker total and baseline!
     let pricing_path = dir.path().join("pricing.v1.sqlite");
     crate::agents::pricing::testkit::seed_cache_at(
         &pricing_path,
@@ -1024,8 +982,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
     assert_eq!(cost.coverage, CostCoverage::Session);
     approx_eq(cost.total_cost_usd.unwrap(), 2.52);
 
-    // Settled walker: root-1 + child + grand + child_fork count as ONE session ($2.52),
-    // and live_baselines["deepseek:root-1"] equals $2.52.
     let adapter = crate::agents::definition_by_kind("deepseek").unwrap();
     let login = LoginKey::default_for(AgentKind::new_unchecked("deepseek"));
     let files = vec![
@@ -1063,7 +1019,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
     approx_eq(tally.day.usd, 2.52);
     approx_eq(walked.workspace.live_baselines["deepseek:root-1"], 2.52);
 
-    // Copied log file deduplicates cleanly through the walker (still $2.52, not doubled).
     let copy_path = write_session_zstd(
         &dsh_home,
         "--work-repo-copy--",
@@ -1105,7 +1060,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
     );
     approx_eq(walked_copy.spending.by_provider["deepseek"].day.usd, 2.52);
 
-    // Unchanged live tick with known children costs zero file opens.
     let opens = super::super::log::test_file_opens();
     assert!(
         DeepSeekAdapter
@@ -1117,7 +1071,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
     );
     assert_eq!(super::super::log::test_file_opens() - opens, 0);
 
-    // Growing ONLY the child log invalidates companion stat and updates live card cost!
     let mut child_bytes = fs::read(&child).unwrap();
     child_bytes.extend_from_slice(&frame(&[assistant_msg(
         3,
@@ -1146,7 +1099,6 @@ fn attributes_subagents_grandchildren_and_subagent_forks_per_turn_and_stops_at_f
         2.82,
     );
 
-    // session_cost_usd helper works on primary transcript directly.
     let primary_only = session_cost_usd(adapter, "root-1", &root, &book).unwrap();
     approx_eq(primary_only.total_cost_usd.unwrap(), 0.60);
 }
@@ -1195,10 +1147,8 @@ fn live_refresh_reprices_unpriced_model_only_when_book_fingerprint_changes() {
             .as_ref()
             .is_some_and(LocalSpendFold::has_unpriced)
     );
-    // Simulate a refined display name that a reprice-only pass must leave untouched.
     rec.context.model_display_name = Some("Refined Display".to_owned());
 
-    // Same book fingerprint -> returns None, zero file opens, observed_at unchanged.
     let opens = super::super::log::test_file_opens();
     assert!(
         DeepSeekAdapter
@@ -1211,7 +1161,6 @@ fn live_refresh_reprices_unpriced_model_only_when_book_fingerprint_changes() {
     assert_eq!(super::super::log::test_file_opens() - opens, 0);
     assert_eq!(rec.context.observed_at, t1);
 
-    // Rebuild pricing table with new fingerprint containing the model -> reprices cost only.
     crate::agents::pricing::testkit::seed_cache_at(
         &pricing_path,
         r#"{"deepseek/deepseek-v5-new":{"input_cost_per_token":0.0000005,"output_cost_per_token":0.000002}}"#,
@@ -1234,7 +1183,6 @@ fn live_refresh_reprices_unpriced_model_only_when_book_fingerprint_changes() {
     );
     assert!(!rec.spend_fold.as_ref().unwrap().has_unpriced());
 
-    // Next unchanged tick stays idle with zero file opens.
     let opens = super::super::log::test_file_opens();
     assert!(
         DeepSeekAdapter
@@ -1286,7 +1234,6 @@ fn torn_zstd_tail_preserves_verified_frames_and_fork_skips_inherited_catalog_chi
         ],
     );
     let mut truncated = fs::read(&zstd_path).unwrap();
-    // Truncate inside frame 2 so frame 1 stays verified and frame 2 rolls back cleanly.
     truncated.truncate(truncated.len() - 5);
     fs::write(&zstd_path, truncated).unwrap();
     let book = peak_book();
@@ -1296,8 +1243,6 @@ fn torn_zstd_tail_preserves_verified_frames_and_fork_skips_inherited_catalog_chi
     assert_eq!(parsed.entries.len(), 1);
     approx_eq(parsed.entries[0].cost_usd, 0.30);
 
-    // A /fork with an inherited subagent/catalog before `session/end-seed { inherited: true }`
-    // must NOT pull the source session's child into its live spend fold.
     let _old_child = write_session_plain(
         &dsh_home,
         bucket,
@@ -1439,7 +1384,6 @@ fn idle_session_with_unchanged_stat_and_no_prior_fold_backfills_cost_once() {
     );
     assert_eq!(super::super::log::test_file_opens() - opens_before, 0);
 
-    // An empty/unbilled pre-spend session also settles its fold once and then stops re-reading.
     let empty_path = write_session_plain(
         &dsh_home,
         "--work--",
@@ -1521,17 +1465,16 @@ fn mid_file_zstd_io_error_defers_instead_of_publishing_partial_spend() {
     )]);
     let book = peak_book();
     let resume = anchored_cursor((frame1.len() + frame2.len()) as u64);
-    let eio_errno = 5; // EIO on Linux
+    let linux_eio_errno = 5;
 
-    // Case 1: EIO right at the frame boundary after one complete priced frame.
     let mut boundary_reader = io::BufReader::new(FailAfter {
         bytes: frame1.clone(),
         pos: 0,
-        raw_errno: eio_errno,
+        raw_errno: linux_eio_errno,
     });
     let boundary_err = super::super::log::read_zstd_log_result(&mut boundary_reader)
         .expect_err("EIO after frame 1 must surface as io::Error, not torn tail");
-    assert_eq!(boundary_err.raw_os_error(), Some(eio_errno));
+    assert_eq!(boundary_err.raw_os_error(), Some(linux_eio_errno));
     let parsed = parse_log_result(
         Path::new("/tmp/sessions/--work--/sess-eio/session.v4.jsonl.zstd"),
         (frame1.len() + frame2.len()) as u64,
@@ -1544,19 +1487,17 @@ fn mid_file_zstd_io_error_defers_instead_of_publishing_partial_spend() {
     assert!(parsed.entries.is_empty());
     assert_eq!(parsed.cursor, resume);
 
-    // Case 2: EIO mid-way through frame 2 (inside decoder.reset / decode_blocks).
     let mut partial = frame1.clone();
     partial.extend_from_slice(&frame2[..frame2.len().min(8)]);
     let mut mid_reader = io::BufReader::new(FailAfter {
         bytes: partial,
         pos: 0,
-        raw_errno: eio_errno,
+        raw_errno: linux_eio_errno,
     });
     let mid_err = super::super::log::read_zstd_log_result(&mut mid_reader)
         .expect_err("EIO mid-frame 2 must surface as io::Error");
-    assert_eq!(mid_err.raw_os_error(), Some(eio_errno));
+    assert_eq!(mid_err.raw_os_error(), Some(linux_eio_errno));
 
-    // Case 3: EIO inside a skippable frame after frame 1 surfaces as io::Error too.
     let mut skip_partial = frame1.clone();
     skip_partial.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
     skip_partial.extend_from_slice(&16_u32.to_le_bytes());
@@ -1564,23 +1505,21 @@ fn mid_file_zstd_io_error_defers_instead_of_publishing_partial_spend() {
     let mut skip_reader = io::BufReader::new(FailAfter {
         bytes: skip_partial,
         pos: 0,
-        raw_errno: eio_errno,
+        raw_errno: linux_eio_errno,
     });
     let skip_err = super::super::log::read_zstd_log_result(&mut skip_reader)
         .expect_err("EIO inside skippable frame must surface as io::Error");
-    assert_eq!(skip_err.raw_os_error(), Some(eio_errno));
+    assert_eq!(skip_err.raw_os_error(), Some(linux_eio_errno));
 
-    // Case 4: EIO inside the first frame surfaces from the header reader too.
     let mut head_reader = io::BufReader::new(FailAfter {
         bytes: frame1[..frame1.len().min(6)].to_vec(),
         pos: 0,
-        raw_errno: eio_errno,
+        raw_errno: linux_eio_errno,
     });
     let head_err = super::super::log::decode_first_zstd_frame_result(&mut head_reader)
         .expect_err("EIO in first frame header must surface as io::Error");
-    assert_eq!(head_err.raw_os_error(), Some(eio_errno));
+    assert_eq!(head_err.raw_os_error(), Some(linux_eio_errno));
 
-    // Case 5: Genuinely truncated frame 2 (clean EOF) stays a torn tail with frame 1 intact.
     let mut truncated = frame1;
     truncated.extend_from_slice(&frame2[..frame2.len() - 5]);
     let mut torn_reader = io::BufReader::new(io::Cursor::new(truncated));
