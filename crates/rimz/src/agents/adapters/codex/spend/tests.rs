@@ -363,6 +363,30 @@ fn parse_codex_session_usage_shapes_and_cumulative_deltas() {
 }
 
 #[test]
+fn parse_codex_session_reads_top_level_headless_token_counts() {
+    let (_dir, path) = write_session(
+        "top-level.jsonl",
+        &[
+            r#"{"prompt_tokens":100,"completion_tokens":50,"model":"gpt-5","timestamp":"2026-01-01T10:00:00.000Z"}"#,
+            r#"{"input_tokens":120,"cached_input_tokens":20,"output_tokens":40,"model":"gpt-5","timestamp":"2026-01-01T10:01:00.000Z"}"#,
+            r#"{"usage":true,"input":5,"output":5,"model":"gpt-5","timestamp":"2026-01-01T10:02:00.000Z"}"#,
+            r#"{"input_tokens":0,"output_tokens":0,"model":"gpt-5","timestamp":"2026-01-01T10:03:00.000Z"}"#,
+        ],
+    );
+
+    let events = parse_codex_session(&path, 0, &mut CodexSpendState::default())
+        .unwrap()
+        .0;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].input_tokens, 100);
+    assert_eq!(events[0].output_tokens, 50);
+    assert_eq!(events[0].model, "gpt-5");
+    assert_eq!(events[1].input_tokens, 120);
+    assert_eq!(events[1].cached_input_tokens, 20);
+    assert_eq!(events[1].output_tokens, 40);
+}
+
+#[test]
 fn response_item_tools_attach_to_the_next_usage_entry() {
     let (_dir, path) = write_session(
         "tools.jsonl",
