@@ -14,9 +14,7 @@ Qwen Code is a built-in adapter, `QwenAdapter` in `crates/rimz/src/agents/adapte
 | `statusline.rs` | the statusline projection and its live cost |
 | `selection.rs` | effective provider selection, the account key, and the managed-launch binding |
 | `alibaba_usage.rs` | the Alibaba Coding Plan quota probe |
-| `account.rs` | the account probe over `selection.rs` |
 | `spend.rs` | spend discovery and the spend parser |
-| `ask.rs` | question and plan detail for blocking asks |
 
 ## Hooks
 
@@ -54,7 +52,7 @@ Hook stdout stays empty on the neutral path.
 
 ### Blocking asks
 
-A question or plan approval can reach RimZ by two events, and both open the same wait. `PermissionRequest` covers the native approval stage. A gate tool that is auto-allowed skips that stage, so RimZ also installs a synchronous `PreToolUse` entry with the `ask_user_question|exit_plan_mode` matcher. Either event opens a typed wait keyed by `tool_use_id`. The matching `PostToolUse` or `PostToolUseFailure` closes it without opening a prompt boundary. `ask::question_detail` takes the question text from `ask_user_question` input and the plan from `exit_plan_mode` input. Any other tool's detail is the shared `permission_detail` line.
+A question or plan approval can reach RimZ by two events, and both open the same wait. `PermissionRequest` covers the native approval stage. A gate tool that is auto-allowed skips that stage, so RimZ also installs a synchronous `PreToolUse` entry with the `ask_user_question|exit_plan_mode` matcher. Either event opens a typed wait keyed by `tool_use_id`. The matching `PostToolUse` or `PostToolUseFailure` closes it without opening a prompt boundary. `QwenAdapter::decode_hook` takes the question text from `ask_user_question` input and the plan from `exit_plan_mode` input. Any other tool's detail is the shared `permission_detail` line.
 
 ### Subagents
 

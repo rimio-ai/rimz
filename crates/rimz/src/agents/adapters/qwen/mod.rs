@@ -1,8 +1,6 @@
 //! Qwen Code hook, context, account, and spend adapter.
 
-mod account;
 mod alibaba_usage;
-mod ask;
 mod install;
 mod payloads;
 mod process;
@@ -249,44 +247,164 @@ const STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec =
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct QwenAdapter;
 
-fn qwen_lifecycle(
-    adapter: &QwenAdapter,
+enum ParsedHook {
+    SessionStart(payloads::QwenSessionStart),
+    UserPromptSubmit(payloads::QwenUserPromptSubmit),
+    ToolUse(payloads::QwenToolUse),
+    Stop(payloads::QwenStop),
+    StopFailure(payloads::QwenStopFailure),
+    Subagent(payloads::QwenCommon),
+    PostCompact(payloads::QwenCompact),
+    Other,
+}
+
+fn lifecycle_signal(
+    spec: &AgentSpec,
     event_name: &str,
     payload: &Value,
+    parsed: &ParsedHook,
+    ask_kind: Option<AskKind>,
+) -> Option<LifecycleSignal> {
+    match (event_name, parsed) {
+        ("SessionStart", ParsedHook::SessionStart(start)) => {
+            Some(start.source.session_start_compaction_echo())
+        }
+        ("UserPromptSubmit", ParsedHook::UserPromptSubmit(prompt)) => prompt
+            .prompt
+            .as_deref()
+            .is_none_or(|prompt| !prompt.trim().is_empty())
+            .then_some(LifecycleSignal::TurnStarted { turn_id: None }),
+        ("PostToolUse", ParsedHook::ToolUse(tool)) => Some(LifecycleSignal::ToolUsed {
+            effect: spec.tool_effect(payload),
+            name: None,
+            native_key: tool.tool_use_id.clone(),
+            turn_id: None,
+        }),
+        ("PostToolUseFailure", ParsedHook::ToolUse(tool)) => Some(LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: None,
+            native_key: tool.tool_use_id.clone(),
+            turn_id: None,
+        }),
+        ("PreToolUse" | "PermissionRequest", ParsedHook::ToolUse(tool)) => {
+            ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
+                extra_questions: 0,
+                kind,
+                ask_id: None,
+                detail: None,
+                native_key: tool.tool_use_id.clone(),
+                granted_mode: None,
+                permission_tool: (kind == AskKind::Permission)
+                    .then(|| {
+                        crate::agent_activity::ToolUse::from_parts(
+                            tool.tool_name.as_deref(),
+                            tool.tool_input.as_ref(),
+                            payload.get("cwd").and_then(Value::as_str),
+                        )
+                    })
+                    .flatten(),
+                plan_excerpt: None,
+            })
+        }
+        ("Stop", ParsedHook::Stop(stop)) => Some(LifecycleSignal::TurnEnded {
+            errored: stop_payload_errored(payload),
+            parked_on_background: has_pending_work(&stop.background_tasks, &stop.crons),
+            turn_id: None,
+        }),
+        ("StopFailure", _) => Some(LifecycleSignal::TurnEnded {
+            errored: true,
+            parked_on_background: false,
+            turn_id: None,
+        }),
+        ("SubagentStart", _) => Some(LifecycleSignal::SubagentStarted),
+        ("SubagentStop", _) => Some(LifecycleSignal::SubagentStopped { errored: false }),
+        ("PreCompact", _) => Some(LifecycleSignal::Compacting),
+        ("PostCompact", ParsedHook::PostCompact(compact)) => {
+            Some(LifecycleSignal::CompactionEnded {
+                auto: compact.trigger.auto_flag(),
+                failed: false,
+                echo: false,
+            })
+        }
+        ("SessionEnd", _) => Some(LifecycleSignal::Ended),
+        _ => None,
+    }
+}
+
+fn observation_identity(
+    event_name: &str,
+    payload: &Value,
+    parsed: &ParsedHook,
+    session_id: Option<&str>,
+    agent_id: Option<&str>,
+) -> Option<(
+    Option<crate::ids::AgentSessionId>,
+    Option<crate::ids::AgentSessionId>,
+)> {
+    match parsed {
+        ParsedHook::Subagent(child) => match resolve_subagent_identity(
+            "qwen",
+            event_name,
+            child.agent_id.as_deref(),
+            child.common.session_id.as_deref(),
+            payload,
+        ) {
+            SubagentIdentity::Resolved {
+                agent_id,
+                parent_agent_id,
+            } => Some((Some(agent_id), Some(parent_agent_id))),
+            SubagentIdentity::Quarantined => None,
+        },
+        _ => match resolve_root_identity("qwen", event_name, agent_id, session_id) {
+            RootIdentity::Root { agent_id } => Some((agent_id, None)),
+            RootIdentity::ForeignChild => None,
+        },
+    }
+}
+
+fn qwen_lifecycle(
+    signal: LifecycleSignal,
+    event_name: &str,
+    payload: &Value,
+    parsed: &ParsedHook,
+    session_id: Option<&str>,
+    agent_id: Option<&str>,
 ) -> Option<AgentLifecycleObservation> {
-    let signal = lifecycle_signal(adapter.spec(), event_name, payload)?;
-    let (agent_id, parent_agent_id) = observation_identity(event_name, payload)?;
+    let (agent_id, parent_agent_id) =
+        observation_identity(event_name, payload, parsed, session_id, agent_id)?;
+    let (start, stop, subagent) = match parsed {
+        ParsedHook::SessionStart(start) => (Some(start), None, None),
+        ParsedHook::Stop(stop) => (None, Some(stop), None),
+        ParsedHook::Subagent(child) => (None, None, Some(child)),
+        _ => (None, None, None),
+    };
     let transcript_path = optional_payload_string(payload, &["transcript_path"]);
-    let subagent =
-        matches!(event_name, "SubagentStart" | "SubagentStop").then(|| parse_subagent(payload));
-    let subagent_meta = subagent.as_ref().and_then(|child| {
+    let subagent_meta = subagent.and_then(|child| {
         payloads::read_subagent_meta(
             transcript_path.as_deref()?,
-            child.common.common.session_id.as_deref()?,
-            child.common.agent_id.as_deref()?,
+            child.common.session_id.as_deref()?,
+            child.agent_id.as_deref()?,
         )
     });
     let usage = matches!(event_name, "SessionStart" | "Stop")
         .then(|| transcript_path.as_deref().map(usage_from_transcript))
         .flatten()
         .unwrap_or_default();
-    let start = (event_name == "SessionStart").then(|| parse_session_start(payload));
-    let stop = (event_name == "Stop").then(|| parse_stop(payload));
-    let transcript_is_current = stop.as_ref().is_none_or(|stop| {
-        match (stop.prompt_id.as_deref(), usage.prompt_id.as_deref()) {
-            (Some(stopped), Some(recorded)) => stopped == recorded,
-            _ => stop
-                .input_tokens
-                .is_none_or(|prompt| usage.prompt_tokens == Some(prompt)),
-        }
-    });
+    let transcript_is_current =
+        stop.is_none_or(
+            |stop| match (stop.prompt_id.as_deref(), usage.prompt_id.as_deref()) {
+                (Some(stopped), Some(recorded)) => stopped == recorded,
+                _ => stop
+                    .input_tokens
+                    .is_none_or(|prompt| usage.prompt_tokens == Some(prompt)),
+            },
+        );
     let accepted_usage = transcript_is_current.then_some(&usage);
     let mut observation =
         AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
     observation.parent_agent_id = parent_agent_id;
     observation.transcript_path = transcript_path;
     observation.launch.model = start
-        .as_ref()
         .and_then(|value| value.common.model.clone())
         .or_else(|| optional_payload_string(payload, &["model"]))
         .or_else(|| accepted_usage.and_then(|usage| usage.model.clone()))
@@ -298,14 +416,15 @@ fn qwen_lifecycle(
         })
         .map(|model| statusline::strip_provider_decoration(&model).to_owned())
         .filter(|model| !model.is_empty());
-    observation.prompt = (event_name == "UserPromptSubmit")
-        .then(|| parse_user_prompt_submit(payload))
-        .and_then(|value| {
+    observation.prompt = match parsed {
+        ParsedHook::UserPromptSubmit(value) => {
             SanitizedPrompt::new(value.submitted_prompt.as_deref())
                 .or_else(|| SanitizedPrompt::new(value.prompt.as_deref()))
-        });
-    observation.task = if let Some(subagent) = &subagent {
-        subagent.common.agent_type.clone().or_else(|| {
+        }
+        _ => None,
+    };
+    observation.task = if let Some(subagent) = subagent {
+        subagent.agent_type.clone().or_else(|| {
             subagent_meta.as_ref().and_then(|meta| {
                 meta.agent_type
                     .as_deref()
@@ -323,17 +442,15 @@ fn qwen_lifecycle(
             .and_then(non_empty_trimmed)
     });
     let context_window = stop
-        .as_ref()
         .and_then(|value| value.context_limit)
         .or_else(|| accepted_usage.and_then(|usage| usage.context_window));
     let stop_pct = stop
-        .as_ref()
         .and_then(|value| value.context_usage)
         .filter(|ratio| ratio.is_finite())
         .map(|ratio| (ratio * 100.0).clamp(0.0, 100.0));
     let companion = stop_pct.filter(|_| positive_window(context_window).is_none());
     let explicit_total = payload_total_tokens(payload, None);
-    let stop_input = stop.as_ref().and_then(|value| value.input_tokens);
+    let stop_input = stop.and_then(|value| value.input_tokens);
     let accepted_call = accepted_usage.and_then(|usage| {
         CallSplit::new(
             usage.fresh_input_tokens,
@@ -343,29 +460,25 @@ fn qwen_lifecycle(
         )
     });
     let fresh_zero = accepted_usage.is_some_and(|usage| usage.fresh_zero);
-    observation.usage = if let Some(explicit) = explicit_total {
+    let provider_tokens = |tokens| {
         super::AgentUsageSummary::from_reading(
             ContextReading::occupancy_only(
-                Occupancy::tokens(explicit),
+                Occupancy::tokens(tokens),
                 OccupancyMeasure::ProviderFigure,
                 Timestamp::UNIX_EPOCH,
             )
             .with_optional_companion_percent(companion),
         )
+    };
+    observation.usage = if let Some(explicit) = explicit_total {
+        provider_tokens(explicit)
     } else if let Some(call) = accepted_call {
         super::AgentUsageSummary::from_reading(
             ContextReading::from_call(call, Timestamp::UNIX_EPOCH)
                 .with_optional_companion_percent(companion),
         )
     } else if let Some(total) = stop_input {
-        super::AgentUsageSummary::from_reading(
-            ContextReading::occupancy_only(
-                Occupancy::tokens(total),
-                OccupancyMeasure::ProviderFigure,
-                Timestamp::UNIX_EPOCH,
-            )
-            .with_optional_companion_percent(companion),
-        )
+        provider_tokens(total)
     } else if let Some(occ) = stop_pct.and_then(Occupancy::percent) {
         super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
             occ,
@@ -373,24 +486,15 @@ fn qwen_lifecycle(
             Timestamp::UNIX_EPOCH,
         ))
     } else if fresh_zero {
-        super::AgentUsageSummary::from_reading(
-            ContextReading::occupancy_only(
-                Occupancy::tokens(0),
-                OccupancyMeasure::ProviderFigure,
-                Timestamp::UNIX_EPOCH,
-            )
-            .with_optional_companion_percent(companion),
-        )
+        provider_tokens(0)
     } else if !transcript_is_current || usage.compressed {
         super::AgentUsageSummary::cleared()
     } else {
         super::AgentUsageSummary::default()
     }
     .with_context_window(context_window);
-    if event_name == "SessionStart"
-        && start.as_ref().is_some_and(|value| {
-            matches!(value.source, SessionSource::Startup | SessionSource::Clear)
-        })
+    if start
+        .is_some_and(|value| matches!(value.source, SessionSource::Startup | SessionSource::Clear))
     {
         observation.origin = Some(SessionOrigin::Fresh);
     }
@@ -526,47 +630,74 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
         payload: &Value,
         _login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
-        let tool = matches!(event_name, "PermissionRequest" | "PreToolUse")
-            .then(|| parse_tool_use(payload));
+        let parsed = match event_name {
+            "SessionStart" => ParsedHook::SessionStart(parse_session_start(payload)),
+            "UserPromptSubmit" => ParsedHook::UserPromptSubmit(parse_user_prompt_submit(payload)),
+            "PermissionRequest" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                ParsedHook::ToolUse(parse_tool_use(payload))
+            }
+            "Stop" => ParsedHook::Stop(parse_stop(payload)),
+            "StopFailure" => ParsedHook::StopFailure(parse_stop_failure(payload)),
+            "SubagentStart" | "SubagentStop" => ParsedHook::Subagent(parse_subagent(payload)),
+            "PostCompact" => ParsedHook::PostCompact(parse_compact(payload)),
+            _ => ParsedHook::Other,
+        };
+        let gate_tool = match &parsed {
+            ParsedHook::ToolUse(tool)
+                if matches!(event_name, "PermissionRequest" | "PreToolUse") =>
+            {
+                Some(tool)
+            }
+            _ => None,
+        };
         let ask_kind = match event_name {
             "PermissionRequest" => Some(
                 self.spec()
-                    .blocking_tool_kind(tool.as_ref().and_then(|tool| tool.tool_name.as_deref()))
+                    .blocking_tool_kind(gate_tool.and_then(|tool| tool.tool_name.as_deref()))
                     .unwrap_or(AskKind::Permission),
             ),
             "PreToolUse" => self
                 .spec()
-                .blocking_tool_kind(tool.as_ref().and_then(|tool| tool.tool_name.as_deref())),
+                .blocking_tool_kind(gate_tool.and_then(|tool| tool.tool_name.as_deref())),
             _ => None,
         };
         let mut decoded = decode_catalog_hook(QWEN_HOOKS, event_name, ask_kind);
+        let session_id = optional_payload_string(payload, &["session_id"]);
+        let agent_id = optional_payload_string(payload, &["agent_id"]);
         decoded.set_routing(
             HookRouting::split(
-                optional_payload_string(payload, &["session_id", "agent_id"]).map(Into::into),
-                optional_payload_string(payload, &["session_id"]).map(Into::into),
+                session_id
+                    .clone()
+                    .or_else(|| agent_id.clone())
+                    .map(Into::into),
+                session_id.clone().map(Into::into),
             )
             .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
-        let questions = tool
-            .as_ref()
-            .and_then(|tool| {
-                ask::question_detail(tool.tool_name.as_deref()?, tool.tool_input.as_ref()?)
-            })
-            .unwrap_or_default();
+        let mut plan_body = None;
+        let questions = match gate_tool
+            .and_then(|tool| Some((tool.tool_name.as_deref()?, tool.tool_input.as_ref()?)))
+        {
+            Some(("exit_plan_mode", input)) => {
+                let raw_plan = input.get("plan").and_then(Value::as_str);
+                plan_body = raw_plan.and_then(non_empty_trimmed);
+                raw_plan
+                    .and_then(|plan| super::question::plan_question(plan, Vec::new()))
+                    .unwrap_or_default()
+            }
+            Some(("ask_user_question", input)) => {
+                super::question::questions(input, super::question::PreviewPolicy::None)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let ask_detail = questions
             .first()
             .and_then(|question| question.question.lines().next().map(ToOwned::to_owned))
-            .or_else(|| {
-                matches!(event_name, "PermissionRequest" | "PreToolUse")
-                    .then(|| super::question::permission_detail(payload))
-                    .flatten()
-            });
+            .or_else(|| gate_tool.and_then(|_| super::question::permission_detail(payload)));
         decoded.set_ask(questions, ask_detail);
-        decoded.set_plan_body(tool.as_ref().and_then(|tool| {
-            ask::plan_body(tool.tool_name.as_deref()?, tool.tool_input.as_ref()?)
-        }));
-        if event_name == "StopFailure" {
-            let failure = parse_stop_failure(payload);
+        decoded.set_plan_body(plan_body);
+        if let ParsedHook::StopFailure(failure) = &parsed {
             let label = failure
                 .last_assistant_message
                 .as_deref()
@@ -575,7 +706,7 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
                 QwenStopError::RateLimit => Some(TurnErrorClass::PausedRateLimit),
                 QwenStopError::ServerError => Some(TurnErrorClass::PausedOverloaded),
                 QwenStopError::LoopDetected => Some(TurnErrorClass::Failed),
-                _ => None,
+                QwenStopError::Unknown => None,
             };
             decoded.set_turn_error(Some(AgentTurnError::classified(
                 Timestamp::now(),
@@ -591,7 +722,18 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
                 .as_deref()
                 .and_then(non_empty_trimmed),
         );
-        if let Some(observation) = qwen_lifecycle(self, event_name, payload) {
+        let observation = lifecycle_signal(self.spec(), event_name, payload, &parsed, ask_kind)
+            .and_then(|signal| {
+                qwen_lifecycle(
+                    signal,
+                    event_name,
+                    payload,
+                    &parsed,
+                    session_id.as_deref(),
+                    agent_id.as_deref(),
+                )
+            });
+        if let Some(observation) = observation {
             decoded.attach_lifecycle(observation);
         }
         Ok(decoded)
@@ -659,7 +801,15 @@ impl crate::agents::capabilities::AccountCapability for QwenAdapter {
     }
 
     fn probe_account(&self, login_env: &BTreeMap<String, String>) -> super::account::AccountProbe {
-        account::probe(login_env)
+        match selection::resolve(login_env) {
+            selection::SelectionState::Found(selection) => {
+                super::account::AccountProbe::Found(selection.account())
+            }
+            selection::SelectionState::LoggedOut => super::account::AccountProbe::LoggedOut,
+            selection::SelectionState::Unavailable => super::account::AccountProbe::Unavailable(
+                super::account::AccountProbeError::SourceUnavailable,
+            ),
+        }
     }
     fn probe_account_usage(
         &self,
@@ -705,103 +855,6 @@ impl crate::agents::capabilities::SpendingCapability for QwenAdapter {
     }
 }
 
-fn lifecycle_signal(
-    spec: &AgentSpec,
-    event_name: &str,
-    payload: &Value,
-) -> Option<LifecycleSignal> {
-    match event_name {
-        "SessionStart" => Some(
-            parse_session_start(payload)
-                .source
-                .session_start_compaction_echo(),
-        ),
-        "UserPromptSubmit" => {
-            // Qwen fires this hook on internal continuations with an empty prompt;
-            // a real user prompt always carries text.
-            let prompt = parse_user_prompt_submit(payload).prompt;
-            prompt
-                .as_deref()
-                .is_none_or(|prompt| !prompt.trim().is_empty())
-                .then_some(LifecycleSignal::TurnStarted { turn_id: None })
-        }
-        "PostToolUse" => Some(LifecycleSignal::ToolUsed {
-            effect: spec.tool_effect(payload),
-            name: None,
-            native_key: parse_tool_use(payload).tool_use_id,
-            turn_id: None,
-        }),
-        "PostToolUseFailure" => Some(LifecycleSignal::ToolUsed {
-            effect: ToolEffect::Observed,
-            name: None,
-            native_key: parse_tool_use(payload).tool_use_id,
-            turn_id: None,
-        }),
-        "PreToolUse" => {
-            let tool = parse_tool_use(payload);
-            spec.blocking_tool_kind(tool.tool_name.as_deref())
-                .map(|kind| LifecycleSignal::AwaitingInput {
-                    extra_questions: 0,
-                    kind,
-                    ask_id: None,
-                    detail: None,
-                    native_key: tool.tool_use_id,
-                    granted_mode: None,
-                    permission_tool: None,
-                    plan_excerpt: None,
-                })
-        }
-        "PermissionRequest" => {
-            let tool = parse_tool_use(payload);
-            let kind = spec
-                .blocking_tool_kind(tool.tool_name.as_deref())
-                .unwrap_or(AskKind::Permission);
-            let permission_tool = (kind == AskKind::Permission)
-                .then(|| {
-                    crate::agent_activity::ToolUse::from_parts(
-                        tool.tool_name.as_deref(),
-                        tool.tool_input.as_ref(),
-                        payload.get("cwd").and_then(Value::as_str),
-                    )
-                })
-                .flatten();
-            Some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind,
-                ask_id: None,
-                detail: None,
-                native_key: tool.tool_use_id,
-                granted_mode: None,
-                permission_tool,
-                plan_excerpt: None,
-            })
-        }
-        "Stop" => {
-            let stop = parse_stop(payload);
-            Some(LifecycleSignal::TurnEnded {
-                errored: stop_payload_errored(payload),
-                parked_on_background: has_pending_work(&stop.background_tasks, &stop.crons),
-                turn_id: None,
-            })
-        }
-        "StopFailure" => Some(LifecycleSignal::TurnEnded {
-            errored: true,
-            parked_on_background: false,
-            turn_id: None,
-        }),
-        "SubagentStart" => Some(LifecycleSignal::SubagentStarted),
-        "SubagentStop" => Some(LifecycleSignal::SubagentStopped { errored: false }),
-        "PreCompact" => Some(LifecycleSignal::Compacting),
-        "PostCompact" => Some(LifecycleSignal::CompactionEnded {
-            auto: parse_compact(payload).trigger.auto_flag(),
-            failed: false,
-            echo: false,
-        }),
-        "SessionEnd" => Some(LifecycleSignal::Ended),
-        _ => None,
-    }
-}
-
 fn has_pending_work(tasks: &[BackgroundTask], crons: &[payloads::QwenCron]) -> bool {
     tasks.iter().any(BackgroundTask::is_pending)
         || crons.iter().any(|cron| {
@@ -809,40 +862,6 @@ fn has_pending_work(tasks: &[BackgroundTask], crons: &[payloads::QwenCron]) -> b
                 .as_deref()
                 .is_none_or(|status| !matches!(status, "completed" | "failed"))
         })
-}
-
-fn observation_identity(
-    event_name: &str,
-    payload: &Value,
-) -> Option<(
-    Option<crate::ids::AgentSessionId>,
-    Option<crate::ids::AgentSessionId>,
-)> {
-    if matches!(event_name, "SubagentStart" | "SubagentStop") {
-        let child = parse_subagent(payload);
-        return match resolve_subagent_identity(
-            "qwen",
-            event_name,
-            child.common.agent_id.as_deref(),
-            child.common.common.session_id.as_deref(),
-            payload,
-        ) {
-            SubagentIdentity::Resolved {
-                agent_id,
-                parent_agent_id,
-            } => Some((Some(agent_id), Some(parent_agent_id))),
-            SubagentIdentity::Quarantined => None,
-        };
-    }
-    match resolve_root_identity(
-        "qwen",
-        event_name,
-        optional_payload_string(payload, &["agent_id"]).as_deref(),
-        optional_payload_string(payload, &["session_id"]).as_deref(),
-    ) {
-        RootIdentity::Root { agent_id } => Some((agent_id, None)),
-        RootIdentity::ForeignChild => None,
-    }
 }
 
 /// Normalize Qwen's session JSONL into main-thread conversation messages,

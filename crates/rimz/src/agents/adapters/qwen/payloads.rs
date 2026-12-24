@@ -78,22 +78,11 @@ pub(super) struct QwenStopFailure {
 #[serde(rename_all = "snake_case")]
 pub(super) enum QwenStopError {
     RateLimit,
-    AuthenticationFailed,
-    BillingError,
-    InvalidRequest,
     ServerError,
-    MaxOutputTokens,
     LoopDetected,
     #[default]
     #[serde(other)]
     Unknown,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct QwenSubagent {
-    #[serde(flatten)]
-    pub(super) common: QwenCommon,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -399,7 +388,7 @@ parse_fn!(parse_user_prompt_submit, QwenUserPromptSubmit);
 parse_fn!(parse_tool_use, QwenToolUse);
 parse_fn!(parse_stop, QwenStop);
 parse_fn!(parse_stop_failure, QwenStopFailure);
-parse_fn!(parse_subagent, QwenSubagent);
+parse_fn!(parse_subagent, QwenCommon);
 parse_fn!(parse_compact, QwenCompact);
 
 #[cfg(test)]
