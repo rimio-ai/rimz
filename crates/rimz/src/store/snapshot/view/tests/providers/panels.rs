@@ -170,6 +170,30 @@ fn login_and_credential_recency_break_unused_live_ties() {
 }
 
 #[test]
+fn a_qualifying_login_outranks_a_newer_credential_file() {
+    let agents = vec![
+        agent("claude", "c1", AgentStatus::Idle, 10),
+        agent("codex", "x1", AgentStatus::Idle, 20),
+    ];
+    let mut accounts = provider_accounts([("codex", 10)]);
+    accounts.insert(
+        provider_key("claude"),
+        AgentAccount {
+            credentials_updated_at_ms: Some(20),
+            ..Default::default()
+        },
+    );
+    let snapshot = room(agents).with_provider_aggregates(
+        &Default::default(),
+        &accounts,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &shown(&["claude", "codex"]),
+    );
+    assert_eq!(provider_kinds(&snapshot), vec!["codex", "claude"]);
+}
+
+#[test]
 fn full_usage_tie_falls_back_to_registry_order() {
     let snapshot = room(vec![
         agent("pi", "p1", AgentStatus::Idle, 10),

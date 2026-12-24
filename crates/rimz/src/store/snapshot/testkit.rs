@@ -134,8 +134,8 @@ pub(super) fn rollup_agent<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> &'a A
         .unwrap_or_else(|| panic!("agent {id} in rollup"))
 }
 
-pub(super) fn agent(kind: &str, id: &str, status: AgentStatus, last_seen: i64) -> AgentState {
-    let offset_ms = (100_000 - last_seen).max(0) as u64;
+pub(super) fn agent(kind: &str, id: &str, status: AgentStatus, recency_rank: i64) -> AgentState {
+    let offset_ms = (100_000 - recency_rank).max(0) as u64;
     let timestamp = epoch() - std::time::Duration::from_millis(offset_ms);
     AgentState {
         status,
