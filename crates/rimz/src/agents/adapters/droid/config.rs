@@ -267,10 +267,11 @@ fn generated_selector_name(body: &str) -> Option<&str> {
 }
 
 fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Option<Option<T>> {
-    if !path.exists() {
-        return Some(None);
-    }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
     crate::agents::jsonc::from_slice(&bytes).ok().map(Some)
 }
 
@@ -582,5 +583,33 @@ mod tests {
                 max_context_limit: None,
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loop_abstains_while_dangling_symlink_reads_as_absent() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        let user = root.path().join("user/settings.json");
+        write(
+            &user,
+            r#"{"customModels":[{"displayName":"User","model":"user-model","provider":"openai","baseUrl":"https://u.invalid"}]}"#,
+        );
+        let local = cwd.join(".factory/settings.local.json");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+
+        symlink(root.path().join("does-not-exist"), &local).unwrap();
+        assert_eq!(
+            resolve_custom_model("custom:User-0", &cwd, &user)
+                .unwrap()
+                .model_id,
+            "user-model"
+        );
+
+        std::fs::remove_file(&local).unwrap();
+        symlink(&local, &local).unwrap();
+        assert!(resolve_custom_model("custom:User-0", &cwd, &user).is_none());
     }
 }
