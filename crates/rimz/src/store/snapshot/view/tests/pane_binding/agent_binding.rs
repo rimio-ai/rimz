@@ -895,8 +895,9 @@ fn seat_relaunched_from_its_leftover_shell_shows_before_the_first_turn() {
     assert_eq!(card.team.as_deref(), Some("recon"));
     assert_eq!(
         snapshot
-            .pane_bound_roots()
-            .map(|agent| agent.agent_id.as_str())
+            .agent_panes
+            .iter()
+            .filter_map(|pane| pane.agent_id.as_deref())
             .collect::<Vec<_>>(),
         ["launch_relaunched"]
     );

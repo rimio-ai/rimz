@@ -492,9 +492,6 @@ pub struct PaneAgent {
 }
 
 impl PaneAgent {
-    pub fn lane_path(&self) -> Option<&str> {
-        self.checkout.as_deref().or(self.worktree_path.as_deref())
-    }
     /// A human handle: role, explicit name, profile, pet name, `kind-ordinal`,
     /// else kind.
     pub fn label(&self) -> String {

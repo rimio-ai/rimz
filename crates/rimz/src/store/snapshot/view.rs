@@ -549,20 +549,11 @@ impl SidebarSnapshot {
 
     /// Top-level agent sessions in this snapshot; children stay attached to
     /// their parent card rather than producing their own row.
-    pub fn root_agents(&self) -> impl Iterator<Item = &AgentState> {
+    #[cfg(test)]
+    pub(crate) fn root_agents(&self) -> impl Iterator<Item = &AgentState> {
         self.agents
             .iter()
             .filter(|agent| agent.parent_agent_id.is_none())
-    }
-
-    /// Top-level agent sessions bound to one of this frame's live agent panes.
-    /// Only meaningful after [`Self::with_live_panes`] populates `agent_panes`.
-    pub fn pane_bound_roots(&self) -> impl Iterator<Item = &AgentState> {
-        self.root_agents().filter(|agent| {
-            self.agent_panes
-                .iter()
-                .any(|pane| pane.agent_id.as_ref() == Some(&agent.agent_id))
-        })
     }
 
     /// Every row across every worktree group, in group order.
@@ -570,14 +561,6 @@ impl SidebarSnapshot {
         self.worktree_groups
             .iter()
             .flat_map(|group| group.rows.iter())
-    }
-
-    /// Whether a pipeline clock needs a fresh frame as snapshot time advances.
-    pub fn has_running_pipeline_clock(&self) -> bool {
-        self.worktree_groups
-            .iter()
-            .filter_map(|group| group.pipeline.as_ref())
-            .any(SidebarPipeline::clock_running)
     }
 
     /// Every mutable row across every worktree group, in group order.
