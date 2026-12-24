@@ -12,7 +12,7 @@ use jiff::Timestamp;
 
 use super::DEEPSEEK_SPEC;
 use super::log::{
-    PLAIN_LOG_FILENAME, RecordKind, SessionLog, TurnEndReason, ZSTD_LOG_FILENAME,
+    PLAIN_LOG_FILENAME, RecordKind, SessionLog, TurnEndOutcome, ZSTD_LOG_FILENAME, clean_detail,
     read_session_header, read_session_header_result, read_session_log, resolve_log_path,
     valid_log_for_session,
 };
@@ -57,27 +57,6 @@ struct PendingWait {
     since: Timestamp,
     seq: u64,
     detail: Option<String>,
-}
-
-pub(super) enum TurnEndOutcome {
-    Completed,
-    Idle,
-    Failed(Option<String>),
-}
-
-pub(super) fn classify_turn_end(reason: &TurnEndReason) -> TurnEndOutcome {
-    match reason {
-        TurnEndReason::Completed => TurnEndOutcome::Completed,
-        TurnEndReason::Aborted | TurnEndReason::Interrupted | TurnEndReason::Unknown => {
-            TurnEndOutcome::Idle
-        }
-        TurnEndReason::Blocked => TurnEndOutcome::Failed(Some("blocked".to_owned())),
-        TurnEndReason::MaxTokens => TurnEndOutcome::Failed(Some("max-tokens".to_owned())),
-        TurnEndReason::Forked => TurnEndOutcome::Failed(Some("forked".to_owned())),
-        TurnEndReason::Error { code, message } => {
-            TurnEndOutcome::Failed(format_error_detail(code.as_deref(), message.as_deref()))
-        }
-    }
 }
 
 pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
@@ -200,18 +179,17 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
             }
-            RecordKind::RequestHeader { .. }
-            | RecordKind::RequestContext { .. }
+            RecordKind::RequestContext { .. }
             | RecordKind::ModelSelection { .. }
             | RecordKind::CompactionSummary { .. }
             | RecordKind::AssistantAttempt { .. }
             | RecordKind::SubagentCatalog { .. }
             | RecordKind::SubagentDescriptor { .. } => {}
-            RecordKind::TurnEnd { reason } => {
+            RecordKind::TurnEnd { outcome } => {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
                 pending.clear();
-                match classify_turn_end(reason) {
+                match outcome {
                     TurnEndOutcome::Completed => {
                         error_detail = None;
                         turn = TurnState::Success;
@@ -221,7 +199,7 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                         turn = TurnState::Idle;
                     }
                     TurnEndOutcome::Failed(detail) => {
-                        error_detail = detail;
+                        error_detail = detail.clone();
                         turn = TurnState::Failed;
                     }
                 }
@@ -280,17 +258,6 @@ pub(super) fn format_approval_detail(
         (None, Some(reason)) => Some(reason),
         (None, None) => None,
     }
-}
-
-fn format_error_detail(code: Option<&str>, message: Option<&str>) -> Option<String> {
-    message
-        .and_then(clean_detail)
-        .or_else(|| code.and_then(clean_detail))
-}
-
-fn clean_detail(raw: &str) -> Option<String> {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!collapsed.is_empty()).then_some(collapsed)
 }
 
 // ── FullScan local session discovery ─────────────────────────────────────────

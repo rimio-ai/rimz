@@ -14,6 +14,8 @@ use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use serde_json::Value;
 
+use crate::agents::non_empty_trimmed;
+
 pub(super) const ZSTD_LOG_FILENAME: &str = "session.v4.jsonl.zstd";
 pub(super) const PLAIN_LOG_FILENAME: &str = "session.v4.jsonl";
 
@@ -27,7 +29,7 @@ pub(super) struct SessionHeader {
     pub(super) id: String,
     pub(super) created_at: Timestamp,
     pub(super) cwd: Option<PathBuf>,
-    pub(super) origin: Option<String>,
+    is_child: bool,
     pub(super) parent_session: Option<String>,
     pub(super) is_seeded: bool,
 }
@@ -37,23 +39,15 @@ impl SessionHeader {
     /// Ordinary `/fork` and rewind sessions carry `parentSession` without that origin
     /// and remain standalone root sessions (`dsh-subagent/lib/index.js:headerAncestors`).
     pub(super) fn is_child(&self) -> bool {
-        self.origin.as_deref() == Some("subagent")
+        self.is_child
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum TurnEndReason {
+pub(super) enum TurnEndOutcome {
     Completed,
-    Aborted,
-    Blocked,
-    Error {
-        code: Option<String>,
-        message: Option<String>,
-    },
-    MaxTokens,
-    Interrupted,
-    Forked,
-    Unknown,
+    Idle,
+    Failed(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +72,7 @@ impl TokenUsage {
 pub(super) enum RecordKind {
     TurnStart,
     TurnEnd {
-        reason: TurnEndReason,
+        outcome: TurnEndOutcome,
     },
     ApprovalAsked {
         id: String,
@@ -109,11 +103,6 @@ pub(super) enum RecordKind {
     },
     AssistantAttempt {
         usage: Option<TokenUsage>,
-    },
-    RequestHeader {
-        provider: Option<String>,
-        model: Option<String>,
-        reasoning_effort: Option<String>,
     },
     RequestContext {
         provider: Option<String>,
@@ -156,7 +145,7 @@ pub(super) struct SessionRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionLog {
     pub(super) header: SessionHeader,
-    pub(super) records: Vec<SessionRecord>,
+    records: Vec<SessionRecord>,
     next_seq: u64,
     has_torn_tail: bool,
 }
@@ -213,18 +202,20 @@ fn record_file_open() {
     LOG_FILE_OPENS.with(|count| count.set(count.get() + 1));
 }
 
-/// Read and decode a dsh v4 session log, preserving I/O errors and flagging invalid v4 data.
-pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
+fn open_log_reader(path: &Path) -> io::Result<(BufReader<File>, bool)> {
     let log_path = resolve_target_log_path(path)?;
-
-    #[cfg(any(test, feature = "testkit"))]
-    crate::agents::local_session_cache::testkit::transcript_read();
     #[cfg(test)]
     record_file_open();
-
     let file = File::open(&log_path)?;
-    let mut reader = BufReader::new(file);
-    let parsed = if is_zstd_log(&log_path) {
+    Ok((BufReader::new(file), is_zstd_log(&log_path)))
+}
+
+/// Read and decode a dsh v4 session log, preserving I/O errors and flagging invalid v4 data.
+pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
+    let (mut reader, is_zstd) = open_log_reader(path)?;
+    #[cfg(any(test, feature = "testkit"))]
+    crate::agents::local_session_cache::testkit::transcript_read();
+    let parsed = if is_zstd {
         read_zstd_log(&mut reader, MAX_LINE_BYTES)?
     } else {
         read_plain_log(&mut reader, MAX_LINE_BYTES)?
@@ -262,12 +253,8 @@ pub(super) fn read_session_header(path: &Path) -> Option<SessionHeader> {
 /// Fast v4 header reader that preserves path, open, and read I/O errors (`Err`)
 /// and returns `Ok(None)` when the first frame or header line does not decode as v4.
 pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<SessionHeader>> {
-    let log_path = resolve_target_log_path(path)?;
-    #[cfg(test)]
-    record_file_open();
-    let file = File::open(&log_path)?;
-    let mut reader = BufReader::new(file);
-    let line = if is_zstd_log(&log_path) {
+    let (mut reader, is_zstd) = open_log_reader(path)?;
+    let line = if is_zstd {
         let Some(first_line) = decode_first_zstd_frame(&mut reader)? else {
             return Ok(None);
         };
@@ -800,8 +787,8 @@ fn parse_header(text: &str) -> Option<SessionHeader> {
         .and_then(Value::as_str)
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
-    let origin = non_empty_str(obj.get("origin"));
-    let parent_session = non_empty_str(obj.get("parentSession"));
+    let is_child = obj.get("origin").and_then(Value::as_str).map(str::trim) == Some("subagent");
+    let parent_session = str_at(Some(&value), "/parentSession");
     let is_seeded = obj
         .get("isSeeded")
         .and_then(Value::as_bool)
@@ -811,7 +798,7 @@ fn parse_header(text: &str) -> Option<SessionHeader> {
         id,
         created_at,
         cwd,
-        origin,
+        is_child,
         parent_session,
         is_seeded,
     })
@@ -821,172 +808,95 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
     match event_type {
         "turn/start" => Some(RecordKind::TurnStart),
         "turn/end" => Some(RecordKind::TurnEnd {
-            reason: parse_turn_end_reason(data),
+            outcome: parse_turn_end_reason(data),
         }),
-        "approval/asked" => {
-            let obj = data.and_then(Value::as_object);
-            let id = obj
-                .and_then(|obj| non_empty_str(obj.get("id")))
-                .unwrap_or_default();
-            let tool_name = obj.and_then(|obj| non_empty_str(obj.get("toolName")));
-            let reason = obj.and_then(|obj| non_empty_str(obj.get("reason")));
-            Some(RecordKind::ApprovalAsked {
-                id,
-                tool_name,
-                reason,
-            })
-        }
-        "approval/decided" => {
-            let id = data
-                .and_then(Value::as_object)
-                .and_then(|obj| non_empty_str(obj.get("id")))
-                .unwrap_or_default();
-            Some(RecordKind::ApprovalDecided { id })
-        }
+        "approval/asked" => Some(RecordKind::ApprovalAsked {
+            id: str_at(data, "/id").unwrap_or_default(),
+            tool_name: str_at(data, "/toolName"),
+            reason: str_at(data, "/reason"),
+        }),
+        "approval/decided" => Some(RecordKind::ApprovalDecided {
+            id: str_at(data, "/id").unwrap_or_default(),
+        }),
         "tool/call" => {
-            let obj = data.and_then(Value::as_object);
-            let call_id = obj.and_then(|obj| non_empty_str(obj.get("callId")));
-            let name = obj.and_then(|obj| non_empty_str(obj.get("name")));
+            let name = str_at(data, "/name");
+            let args = at(data, "/arguments");
             let wait_detail = match name.as_deref() {
-                Some("ask_user_question") => {
-                    obj.and_then(|obj| parse_ask_user_question_detail(obj.get("arguments")))
-                }
-                Some("exit_plan_mode") => {
-                    obj.and_then(|obj| parse_exit_plan_mode_detail(obj.get("arguments")))
-                }
+                Some("ask_user_question") => parse_ask_user_question_detail(args),
+                Some("exit_plan_mode") => parse_exit_plan_mode_detail(args),
                 _ => None,
             };
             Some(RecordKind::ToolCall {
-                call_id,
+                call_id: str_at(data, "/callId"),
                 name,
                 wait_detail,
             })
         }
-        "tool/result" => {
-            let call_id = data
-                .and_then(Value::as_object)
-                .and_then(|obj| obj.get("message"))
-                .and_then(Value::as_object)
-                .and_then(|msg| non_empty_str(msg.get("toolCallId")));
-            Some(RecordKind::ToolResult { call_id })
-        }
-        "user/message" => {
-            let obj = data.and_then(Value::as_object);
-            let source_kind = obj
-                .and_then(|obj| obj.get("source"))
-                .and_then(Value::as_object)
-                .and_then(|source| non_empty_str(source.get("kind")));
-            let text = obj.and_then(|obj| extract_content_text(obj.get("content")));
-            Some(RecordKind::UserMessage { source_kind, text })
-        }
+        "tool/result" => Some(RecordKind::ToolResult {
+            call_id: str_at(data, "/message/toolCallId"),
+        }),
+        "user/message" => Some(RecordKind::UserMessage {
+            source_kind: str_at(data, "/source/kind"),
+            text: extract_content_text(at(data, "/content")),
+        }),
         "assistant/message" => {
-            let obj = data.and_then(Value::as_object);
-            let message = obj
-                .and_then(|obj| obj.get("message"))
-                .and_then(Value::as_object);
-            let message_id = message.and_then(|msg| non_empty_str(msg.get("id")));
-            let source = message
-                .and_then(|msg| msg.get("source"))
-                .and_then(Value::as_object);
-            let provider = source.and_then(|source| non_empty_str(source.get("provider")));
-            let model = source.and_then(|source| non_empty_str(source.get("model")));
-            let text = message.and_then(|msg| extract_content_text(msg.get("content")));
             // Prefer top-level `data.usage`; fall back to the last stream `usage` chunk only
             // when `data.usage` is absent/null so malformed usage objects are not masked.
-            let usage = obj.and_then(|obj| match obj.get("usage") {
-                None | Some(Value::Null) => last_stream_usage(obj.get("stream")),
+            let usage = match at(data, "/usage") {
+                None | Some(Value::Null) => last_stream_usage(at(data, "/stream")),
                 some => parse_token_usage(some),
-            });
+            };
             Some(RecordKind::AssistantMessage {
-                message_id,
-                provider,
-                model,
-                text,
+                message_id: str_at(data, "/message/id"),
+                provider: str_at(data, "/message/source/provider"),
+                model: str_at(data, "/message/source/model"),
+                text: extract_content_text(at(data, "/message/content")),
                 usage,
             })
         }
-        "assistant/attempt" => {
-            let usage = data
-                .and_then(Value::as_object)
-                .and_then(|obj| last_stream_usage(obj.get("stream")));
-            Some(RecordKind::AssistantAttempt { usage })
-        }
-        "request/header" => {
-            let config = data
-                .and_then(Value::as_object)
-                .and_then(|obj| obj.get("header"))
-                .and_then(Value::as_object)
-                .and_then(|header| header.get("config"))
-                .and_then(Value::as_object);
-            let provider = config.and_then(|cfg| non_empty_str(cfg.get("provider")));
-            let model = config.and_then(|cfg| non_empty_str(cfg.get("model")));
-            let reasoning_effort = config.and_then(|cfg| non_empty_str(cfg.get("reasoningEffort")));
-            Some(RecordKind::RequestHeader {
-                provider,
-                model,
-                reasoning_effort,
-            })
-        }
-        "request/context" => {
-            let obj = data.and_then(Value::as_object);
-            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
-            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
-            let context_window = obj
-                .and_then(|obj| obj.get("contextWindow"))
+        "assistant/attempt" => Some(RecordKind::AssistantAttempt {
+            usage: last_stream_usage(at(data, "/stream")),
+        }),
+        "request/header" => Some(RecordKind::ModelSelection {
+            provider: str_at(data, "/header/config/provider"),
+            model: str_at(data, "/header/config/model"),
+            reasoning_effort: str_at(data, "/header/config/reasoningEffort"),
+        }),
+        "request/context" => Some(RecordKind::RequestContext {
+            provider: str_at(data, "/provider"),
+            model: str_at(data, "/model"),
+            context_window: at(data, "/contextWindow")
                 .and_then(Value::as_u64)
-                .filter(|&window| window > 0);
-            Some(RecordKind::RequestContext {
-                provider,
-                model,
-                context_window,
-            })
-        }
-        "model/selection" => {
-            let obj = data.and_then(Value::as_object);
-            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
-            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
-            let reasoning_effort = obj.and_then(|obj| non_empty_str(obj.get("reasoningEffort")));
-            Some(RecordKind::ModelSelection {
-                provider,
-                model,
-                reasoning_effort,
-            })
-        }
-        "compaction/summary" => {
-            let obj = data.and_then(Value::as_object);
-            let compaction_id = obj.and_then(|obj| non_empty_str(obj.get("compactionId")));
-            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
-            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
-            let usage = obj.and_then(|obj| parse_token_usage(obj.get("usage")));
-            Some(RecordKind::CompactionSummary {
-                compaction_id,
-                provider,
-                model,
-                usage,
-            })
-        }
+                .filter(|&window| window > 0),
+        }),
+        "model/selection" => Some(RecordKind::ModelSelection {
+            provider: str_at(data, "/provider"),
+            model: str_at(data, "/model"),
+            reasoning_effort: str_at(data, "/reasoningEffort"),
+        }),
+        "compaction/summary" => Some(RecordKind::CompactionSummary {
+            compaction_id: str_at(data, "/compactionId"),
+            provider: str_at(data, "/provider"),
+            model: str_at(data, "/model"),
+            usage: parse_token_usage(at(data, "/usage")),
+        }),
         "subagent/catalog" => {
-            let obj = data?.as_object()?;
-            if obj.get("mode").and_then(Value::as_str) == Some("external") {
+            if at(data, "/mode").and_then(Value::as_str) == Some("external") {
                 return None;
             }
-            let child_id = non_empty_str(obj.get("childId"))?;
-            Some(RecordKind::SubagentCatalog { child_id })
+            Some(RecordKind::SubagentCatalog {
+                child_id: str_at(data, "/childId")?,
+            })
         }
-        "subagent/descriptor" => {
-            let obj = data.and_then(Value::as_object);
-            let provider = obj.and_then(|obj| non_empty_str(obj.get("agentProvider")));
-            let model = obj.and_then(|obj| non_empty_str(obj.get("agentModel")));
-            Some(RecordKind::SubagentDescriptor { provider, model })
-        }
-        "session/end-seed" => {
-            let inherited = data
-                .and_then(Value::as_object)
-                .and_then(|obj| obj.get("inherited"))
+        "subagent/descriptor" => Some(RecordKind::SubagentDescriptor {
+            provider: str_at(data, "/agentProvider"),
+            model: str_at(data, "/agentModel"),
+        }),
+        "session/end-seed" => Some(RecordKind::SessionEndSeed {
+            inherited: at(data, "/inherited")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
-            Some(RecordKind::SessionEndSeed { inherited })
-        }
+                .unwrap_or(false),
+        }),
         _ => None,
     }
 }
@@ -1029,29 +939,17 @@ fn parse_token_usage(value: Option<&Value>) -> Option<TokenUsage> {
     })
 }
 
-pub(super) fn parse_turn_end_reason(data: Option<&Value>) -> TurnEndReason {
-    let Some(reason) = data
-        .and_then(Value::as_object)
-        .and_then(|obj| obj.get("reason"))
-        .and_then(Value::as_object)
-    else {
-        return TurnEndReason::Unknown;
-    };
-    match reason.get("kind").and_then(Value::as_str) {
-        Some("completed") => TurnEndReason::Completed,
-        Some("aborted") => TurnEndReason::Aborted,
-        Some("blocked") => TurnEndReason::Blocked,
-        Some("error") => {
-            let err = reason.get("error").and_then(Value::as_object);
-            TurnEndReason::Error {
-                code: err.and_then(|err| non_empty_str(err.get("code"))),
-                message: err.and_then(|err| non_empty_str(err.get("message"))),
-            }
+pub(super) fn parse_turn_end_reason(data: Option<&Value>) -> TurnEndOutcome {
+    match at(data, "/reason/kind").and_then(Value::as_str) {
+        Some("completed") => TurnEndOutcome::Completed,
+        Some(label @ ("blocked" | "max-tokens" | "forked")) => {
+            TurnEndOutcome::Failed(Some(label.to_owned()))
         }
-        Some("max-tokens") => TurnEndReason::MaxTokens,
-        Some("interrupted") => TurnEndReason::Interrupted,
-        Some("forked") => TurnEndReason::Forked,
-        _ => TurnEndReason::Unknown,
+        Some("error") => TurnEndOutcome::Failed(
+            detail_at(data, "/reason/error/message")
+                .or_else(|| detail_at(data, "/reason/error/code")),
+        ),
+        _ => TurnEndOutcome::Idle,
     }
 }
 
@@ -1112,8 +1010,7 @@ fn parse_exit_plan_mode_detail(arguments: Option<&Value>) -> Option<String> {
             && rest.starts_with([' ', '\t'])
         {
             let heading = rest.trim().trim_end_matches('#').trim();
-            let collapsed = heading.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !collapsed.is_empty() {
+            if let Some(collapsed) = clean_detail(heading) {
                 return Some(format!("Plan review: {collapsed}"));
             }
         }
@@ -1121,7 +1018,21 @@ fn parse_exit_plan_mode_detail(arguments: Option<&Value>) -> Option<String> {
     None
 }
 
-fn non_empty_str(value: Option<&Value>) -> Option<String> {
-    let trimmed = value?.as_str()?.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+fn at<'a>(value: Option<&'a Value>, path: &str) -> Option<&'a Value> {
+    path.split('/')
+        .skip(1)
+        .try_fold(value?, |value, key| value.get(key))
+}
+
+fn str_at(value: Option<&Value>, path: &str) -> Option<String> {
+    at(value, path)?.as_str().and_then(non_empty_trimmed)
+}
+
+fn detail_at(value: Option<&Value>, path: &str) -> Option<String> {
+    at(value, path)?.as_str().and_then(clean_detail)
+}
+
+pub(super) fn clean_detail(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
 }

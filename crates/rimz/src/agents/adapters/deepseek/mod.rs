@@ -994,15 +994,14 @@ impl HookCapability for DeepSeekAdapter {
                         .as_deref()
                         .and_then(non_empty_trimmed),
                 );
-                let reason = log::parse_turn_end_reason(Some(payload));
-                match session::classify_turn_end(&reason) {
-                    session::TurnEndOutcome::Completed => LifecycleSignal::TurnEnded {
+                match log::parse_turn_end_reason(Some(payload)) {
+                    log::TurnEndOutcome::Completed => LifecycleSignal::TurnEnded {
                         errored: false,
                         parked_on_background: false,
                         turn_id,
                     },
-                    session::TurnEndOutcome::Idle => LifecycleSignal::TurnInterrupted { turn_id },
-                    session::TurnEndOutcome::Failed(label) => {
+                    log::TurnEndOutcome::Idle => LifecycleSignal::TurnInterrupted { turn_id },
+                    log::TurnEndOutcome::Failed(label) => {
                         decoded.set_turn_error(Some(AgentTurnError {
                             ended_turn: true,
                             class: TurnErrorClass::Failed,
