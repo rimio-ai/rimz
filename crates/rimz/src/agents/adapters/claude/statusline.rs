@@ -155,6 +155,7 @@ fn detect_resting_turn_outcome(
 ) -> Option<RestingTurnOutcome> {
     let mut records = conversation_records(tail, scope);
     let (value, at) = records.next()?;
+    let at = at?;
     if denial_ends_turn(&value) {
         return Some(RestingTurnOutcome::Died(turn_ending_denial(
             &value, at, records,
@@ -186,7 +187,7 @@ fn detect_resting_turn_outcome(
 fn conversation_records<'a>(
     tail: &'a str,
     scope: TranscriptScope<'a>,
-) -> impl Iterator<Item = (Value, Timestamp)> + 'a {
+) -> impl Iterator<Item = (Value, Option<Timestamp>)> + 'a {
     tail.lines().rev().filter_map(move |line| {
         let value = conversation_entry(line, &scope)?;
         if !matches!(
@@ -195,7 +196,7 @@ fn conversation_records<'a>(
         ) {
             return None;
         }
-        let at = timestamp(&value)?;
+        let at = timestamp(&value);
         Some((value, at))
     })
 }
@@ -210,7 +211,7 @@ fn denial_ends_turn(entry: &Value) -> bool {
 fn turn_ending_denial(
     newest: &Value,
     at: Timestamp,
-    older: impl Iterator<Item = (Value, Timestamp)>,
+    older: impl Iterator<Item = (Value, Option<Timestamp>)>,
 ) -> AgentTurnError {
     let older: Vec<Value> = older
         .map(|(entry, _)| entry)
