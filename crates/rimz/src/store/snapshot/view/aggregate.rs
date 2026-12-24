@@ -46,14 +46,7 @@ impl<'a> AgentProjectionIndex<'a> {
         let rendered_parents = rows
             .iter()
             .filter(|row| row.is_agent())
-            .filter_map(|row| {
-                roots
-                    .get(&(
-                        AgentKind::new_unchecked(row.name.clone()),
-                        AgentSessionId::from(row.id.as_str()),
-                    ))
-                    .copied()
-            })
+            .filter_map(|row| roots.get(&row.session_key()).copied())
             .collect::<Vec<_>>();
         for agent in agents {
             if let Some(parent_id) = &agent.parent_agent_id {

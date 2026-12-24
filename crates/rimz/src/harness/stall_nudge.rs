@@ -109,8 +109,8 @@ fn nudge_stalled_teams_with(
             stage: pipeline.stage.clone(),
             visit_started_at,
             stalled_since,
-            target: row_identity(target),
-            members: members.map(row_identity).collect(),
+            target: target.session_key(),
+            members: members.map(SidebarRow::session_key).collect(),
         };
         if spawn(&request)
             && let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
@@ -123,13 +123,6 @@ fn nudge_stalled_teams_with(
             tracing::warn!(%error, "failed to record team stall nudge pacing");
         }
     }
-}
-
-fn row_identity(row: &SidebarRow) -> (AgentKind, AgentSessionId) {
-    (
-        AgentKind::new_unchecked(row.name.as_str()),
-        row.id.as_str().into(),
-    )
 }
 
 #[cfg(test)]
