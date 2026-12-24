@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #launch-flags); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; one turn, /exit, then the same session id relaunched in the same pane with --resume: SessionStart source resume names that id, and the session rests ten seconds before its next prompt. The sample holds the whole session through SessionEnd. A SubagentStop hook with an empty agent_type follows the Stop of the turn after the resume: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:20:22Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "57f5cdda65e3db98",
+  "trim_stamp": "a39e409f2ccc7f42",
   "steps": [
     {
       "kind": "input",
@@ -623,7 +623,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000001",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },

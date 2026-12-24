@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #observed-event-sequences, #schema, #field-reference, #transcript-jsonl); captured 2026-12-12 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default --allowedTools \"Bash(bash loop.sh)\"; one turn runs a twenty-second shell script with the Bash tool, and the side question /btw What is two plus two? is typed while the tool runs. Its answer (Four.) shows in an overlay over the running turn, and its only hook is one SubagentStop with an empty agent_type, an agent_id, the running turn's prompt_id and the answer as last_assistant_message, 2.1 s after the PreToolUse and 18.1 s before the PostToolUse; no SessionStart, UserPromptSubmit, SubagentStart, Stop, statusline frame or mod report comes with it, and the transcript gains no row of a kept type for it. The turn then ends on its own; the overlay was closed with Escape after the Stop. The sample holds the whole session through SessionEnd. A second SubagentStop hook with an empty agent_type follows the Stop. Each SubagentStop names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-12T05:53:32Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "874c30d9b20cb521",
+  "trim_stamp": "894c31f27807e9c5",
   "steps": [
     {
       "kind": "input",
@@ -332,7 +332,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000001",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },
@@ -614,7 +613,6 @@
           "cwd": "/workspace/sample",
           "permission_mode": "default",
           "agent_id": "a0000000000000002",
-          "agent_type": "",
           "effort": {
             "level": "medium"
           },
