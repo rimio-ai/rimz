@@ -15,6 +15,7 @@ use super::app_server::{
     initialize, write_frame,
 };
 use super::oauth_usage;
+use crate::agents::capabilities::LaunchCapability;
 use crate::sock::SocketGuard;
 
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(6);
@@ -39,6 +40,7 @@ struct ChildIo {
     program: PathBuf,
     login_key: crate::ids::LoginKey,
     login_env: BTreeMap<String, String>,
+    served_by: Option<ServedBy>,
     transport: FramedTransport,
     init_result: Value,
     auth_stamp: Option<u64>,
@@ -57,10 +59,6 @@ impl ChildIo {
         *self = next;
         Ok(())
     }
-
-    fn served_by(&self) -> Option<ServedBy> {
-        ServedBy::of(&self.login_env, self.auth_stamp)
-    }
 }
 
 fn spawn_and_handshake(
@@ -68,13 +66,23 @@ fn spawn_and_handshake(
     login_key: crate::ids::LoginKey,
     login_env: &BTreeMap<String, String>,
 ) -> Result<ChildIo, AppServerErr> {
-    let mut transport = FramedTransport::spawn(program, HANDSHAKE_DEADLINE, login_env)?;
-    let auth_stamp = oauth_usage::credentials_stamp(login_env);
+    let mut child_env = login_env.clone();
+    if let Some(home) = super::CodexAdapter
+        .config_home(login_env)
+        .and_then(|home| home.canonicalize().ok())
+        .and_then(|home| home.to_str().map(str::to_owned))
+    {
+        child_env.insert("CODEX_HOME".to_owned(), home);
+    }
+    let mut transport = FramedTransport::spawn(program, HANDSHAKE_DEADLINE, &child_env)?;
+    let auth_stamp = oauth_usage::credentials_stamp(&child_env);
+    let served_by = ServedBy::of(&child_env, auth_stamp);
     let init_result = initialize(&mut transport, None)?;
     Ok(ChildIo {
         program: program.to_owned(),
         login_key,
         login_env: login_env.clone(),
+        served_by,
         transport,
         init_result,
         auth_stamp,
@@ -125,7 +133,7 @@ fn serve_request(
         let auth_stamp = oauth_usage::credentials_stamp(login_env);
         io.login_key != *key
             || io.auth_stamp != auth_stamp
-            || io.served_by() != ServedBy::of(login_env, auth_stamp)
+            || io.served_by != ServedBy::of(login_env, auth_stamp)
     });
     let dead = !io.transport.child_is_live()?;
     if moved || dead {
@@ -159,11 +167,11 @@ fn serve_request(
     match result {
         Ok(value) => Ok(Served {
             outcome: Ok(value),
-            served_by: io.served_by(),
+            served_by: io.served_by.clone(),
         }),
         Err(AppServerErr::JsonRpc { code, message }) => Ok(Served {
             outcome: Err((code, message)),
-            served_by: io.served_by(),
+            served_by: io.served_by.clone(),
         }),
         Err(err) => Err(err),
     }

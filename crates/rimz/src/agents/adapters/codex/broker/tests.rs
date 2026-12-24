@@ -87,9 +87,10 @@ fn the_next_request_respawns_under_the_resolved_login() {
             .to_owned()
     };
     let (work_home, next_home) = (
-        work.home().unwrap().to_str().unwrap(),
-        next.home().unwrap().to_str().unwrap(),
+        work.home().unwrap().canonicalize().unwrap(),
+        next.home().unwrap().canonicalize().unwrap(),
     );
+    let (work_home, next_home) = (work_home.to_str().unwrap(), next_home.to_str().unwrap());
     assert_eq!(home_for(&|| Ok(work.clone()), "initialize"), work_home);
     assert_eq!(home_for(&|| Ok(next.clone()), "initialize"), next_home);
     assert_eq!(
@@ -148,6 +149,66 @@ fn every_response_names_the_child_that_served_it() {
         served_by(&removed_login, "account/rateLimits/read"),
         work_id
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn retargeted_symlink_home_respawns_and_reports_the_running_childs_home() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = write_stub(
+        dir.path(),
+        "#!/bin/sh\nhome=$(cd \"$CODEX_HOME\" && pwd -P)\nrequest_id=0\nwhile read -r line; do\ncase \"$line\" in *'\"id\"'*) request_id=$((request_id + 1)); printf '{\"id\":%s,\"result\":{\"home\":\"%s\"}}\\n' \"$request_id\" \"$home\";; esac\ndone\n",
+    );
+    let home_a = dir.path().join("a");
+    let home_b = dir.path().join("b");
+    std::fs::create_dir_all(&home_a).unwrap();
+    std::fs::create_dir_all(&home_b).unwrap();
+    let link = dir.path().join("current");
+    symlink(&home_a, &link).unwrap();
+
+    let login = crate::agents::ProviderLogin::named(
+        crate::ids::AgentKind::new_unchecked("codex"),
+        "work".parse().unwrap(),
+        link.clone(),
+    )
+    .unwrap();
+    let id_for = |home: &Path| {
+        let env = BTreeMap::from([("CODEX_HOME".to_owned(), home.to_str().unwrap().to_owned())]);
+        ServedBy::of(&env, None)
+    };
+    let (canon_a, canon_b) = (
+        home_a.canonicalize().unwrap(),
+        home_b.canonicalize().unwrap(),
+    );
+    let (id_a, id_b) = (id_for(&home_a), id_for(&home_b));
+
+    let (shared, stopping) = (spawn_shared(&program, &login), AtomicBool::new(false));
+    let call = |resolve: &dyn Fn() -> _| {
+        serve_request(&shared, &stopping, resolve, "model/list", Value::Null).unwrap()
+    };
+
+    let initial = call(&|| Ok(login.clone()));
+    assert_eq!(initial.outcome.unwrap()["home"], canon_a.to_str().unwrap());
+    assert_eq!(initial.served_by, id_a);
+
+    std::fs::remove_file(&link).unwrap();
+    symlink(&home_b, &link).unwrap();
+
+    let while_unresolvable = call(&removed_login);
+    assert_eq!(
+        while_unresolvable.outcome.unwrap()["home"],
+        canon_a.to_str().unwrap()
+    );
+    assert_eq!(while_unresolvable.served_by, id_a);
+
+    let after_retarget = call(&|| Ok(login.clone()));
+    assert_eq!(
+        after_retarget.outcome.unwrap()["home"],
+        canon_b.to_str().unwrap()
+    );
+    assert_eq!(after_retarget.served_by, id_b);
 }
 
 #[test]
