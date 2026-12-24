@@ -435,12 +435,9 @@ fn parse_record(line: &str) -> Option<Record> {
 }
 
 pub(super) fn settings_path(path: &Path) -> Option<PathBuf> {
-    if path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".settings.json"))
-    {
-        return Some(path.to_path_buf());
+    let name = path.file_name()?.to_str()?;
+    if let Some(stem) = name.strip_suffix(".settings.json") {
+        return (!stem.is_empty()).then(|| path.to_path_buf());
     }
     let stem = path.file_stem()?.to_str()?;
     Some(path.with_file_name(format!("{stem}.settings.json")))
