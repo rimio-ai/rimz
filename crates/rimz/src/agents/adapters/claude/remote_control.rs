@@ -305,10 +305,12 @@ impl Issue {
         let claude = |args: &[&str]| {
             let command =
                 shlex::try_join(std::iter::once("claude").chain(args.iter().copied())).ok()?;
-            match login_env.get("CLAUDE_CONFIG_DIR") {
+            match remote_consent::configured_dir(
+                login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            ) {
                 Some(home) => Some(format!(
                     "CLAUDE_CONFIG_DIR={} {command}",
-                    shlex::try_quote(home).ok()?
+                    shlex::try_quote(&home.to_string_lossy()).ok()?
                 )),
                 None => Some(command),
             }
@@ -488,10 +490,15 @@ pub(super) fn readiness(
 
 fn host_argv_with_login(login_env: &BTreeMap<String, String>) -> Vec<String> {
     let mut argv = host_argv();
-    if let Some(home) = login_env.get("CLAUDE_CONFIG_DIR") {
+    if let Some(home) =
+        remote_consent::configured_dir(login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str))
+    {
         argv.splice(
             0..0,
-            ["env".to_owned(), format!("CLAUDE_CONFIG_DIR={home}")],
+            [
+                "env".to_owned(),
+                format!("CLAUDE_CONFIG_DIR={}", home.to_string_lossy()),
+            ],
         );
     } else {
         argv.splice(

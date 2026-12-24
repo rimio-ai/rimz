@@ -977,3 +977,41 @@ fn third_party_providers_block_remote_control_on_every_version() {
         })
     );
 }
+
+#[test]
+fn empty_or_comma_only_claude_config_dir_counts_as_unset_for_host_and_blocker() {
+    let config_path = PathBuf::from("/tmp/.claude.json");
+    for raw in ["", ",", " , "] {
+        let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), raw.to_owned())]);
+        let argv = host_argv_with_login(&env);
+        assert_eq!(
+            &argv[..4],
+            ["env", "-u", "CLAUDE_CONFIG_DIR", "claude"],
+            "raw={raw:?}"
+        );
+        let blocker = Issue::ConsentPending {
+            config_path: config_path.clone(),
+        }
+        .blocker(&settings_path(), &env);
+        assert_eq!(
+            blocker.fixes[1].command.as_deref(),
+            Some("claude remote-control"),
+            "raw={raw:?}"
+        );
+    }
+
+    let env = BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        " , /named/home , /second".to_owned(),
+    )]);
+    let argv = host_argv_with_login(&env);
+    assert_eq!(
+        &argv[..3],
+        ["env", "CLAUDE_CONFIG_DIR=/named/home", "claude"]
+    );
+    let blocker = Issue::ConsentPending { config_path }.blocker(&settings_path(), &env);
+    assert_eq!(
+        blocker.fixes[1].command.as_deref(),
+        Some("CLAUDE_CONFIG_DIR=/named/home claude remote-control")
+    );
+}
