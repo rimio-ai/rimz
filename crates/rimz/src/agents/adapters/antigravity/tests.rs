@@ -11459,6 +11459,50 @@ fn standalone_account_settings_ignore_home_and_uninstall_keeps_global_hooks() {
 }
 
 #[test]
+fn shipped_mcp_and_launch_plugin_reject_symlinks() {
+    for case in [
+        "symlinked mcp_config.json",
+        "symlinked plugin.json",
+        "symlinked plugin dir",
+    ] {
+        let home = AgyHome::new();
+        let managed = home.integration();
+        managed.install(&env(), Default::default()).unwrap();
+        let hooks_env = BTreeMap::from([(
+            "RIMZ_ANTIGRAVITY_HOOKS".to_owned(),
+            home.paths.hooks.to_string_lossy().into_owned(),
+        )]);
+        assert!(install::launch_plugin_dir(&hooks_env).is_ok(), "{case}");
+        match case {
+            "symlinked mcp_config.json" => {
+                let target = home.plugin.with_file_name("elsewhere-mcp.json");
+                std::fs::copy(home.mcp_config(), &target).unwrap();
+                std::fs::remove_file(home.mcp_config()).unwrap();
+                std::os::unix::fs::symlink(&target, home.mcp_config()).unwrap();
+            }
+            "symlinked plugin.json" => {
+                let target = home.plugin.with_file_name("elsewhere-plugin.json");
+                std::fs::copy(home.manifest(), &target).unwrap();
+                std::fs::remove_file(home.manifest()).unwrap();
+                std::os::unix::fs::symlink(&target, home.manifest()).unwrap();
+            }
+            "symlinked plugin dir" => {
+                let target = home.plugin.with_file_name("elsewhere-plugin-dir");
+                std::fs::rename(&home.plugin, &target).unwrap();
+                std::os::unix::fs::symlink(&target, &home.plugin).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            managed.shipped_mcp_server(&env()).unwrap().state,
+            crate::agents::ShippedMcpState::Drifted,
+            "{case}"
+        );
+        assert!(install::launch_plugin_dir(&hooks_env).is_err(), "{case}");
+    }
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
