@@ -951,3 +951,33 @@ fn pane_named_session_prefers_newer_archived_revision_over_older_active_one() {
     assert_eq!(found[0].transcript_path, newer_archived);
     assert!(older.exists());
 }
+
+#[test]
+fn discover_panes_normalizes_demand_workspace_lexically() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let created = at();
+    let _owner = session(home, OWNER, 2, created);
+    let _next = session(home, NEXT, 1, created + jiff::SignedDuration::from_secs(30));
+    let env =
+        std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), home.display().to_string())]);
+
+    let mut request = demand(&[], &[OWNER], Some(created));
+    request.workspace = PathBuf::from("/workspace/sub/../project/");
+    let found = super::super::super::CodexAdapter
+        .discover_pane_sessions(&[request], &env, created)
+        .expect("Codex implements per-pane discovery");
+    assert_eq!(ids(&found), [OWNER, NEXT]);
+    assert!(
+        found
+            .iter()
+            .all(|row| row.workspace == Path::new("/workspace/project"))
+    );
+
+    let mut relative = demand(&[], &[OWNER], Some(created));
+    relative.workspace = PathBuf::from("workspace/project");
+    let found_relative = super::super::super::CodexAdapter
+        .discover_pane_sessions(&[relative], &env, created)
+        .expect("Codex implements per-pane discovery");
+    assert!(found_relative.is_empty());
+}
