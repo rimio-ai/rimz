@@ -86,7 +86,9 @@ pub fn resolve(
     now: Timestamp,
 ) -> Result<Option<OrphanedSubagent>, OrphanSweepErr> {
     let runs = crate::harness::run::listing(paths)?;
-    let (_, agents, _) = crate::store::snapshot::RollupCursor::new().fold(paths)?;
+    let agents = crate::store::snapshot::RollupCursor::new()
+        .fold(paths)?
+        .agents;
     Ok(agents
         .iter()
         .filter_map(|child| orphaned_child(child, agents.iter(), &runs, now))
@@ -105,7 +107,7 @@ fn scan(
     now: Timestamp,
     rollup: &mut crate::store::snapshot::RollupCursor,
 ) -> Result<(Vec<OrphanedSubagent>, Vec<AgentSessionId>), OrphanSweepErr> {
-    let (_, agents, _) = rollup.fold(paths)?;
+    let agents = rollup.fold(paths)?.agents;
     let orphans = agents
         .iter()
         .filter_map(|child| orphaned_child(child, agents.iter(), runs, now))
@@ -302,7 +304,7 @@ mod tests {
                 assert!(orphans.is_empty());
                 assert!(parents.is_empty());
             }
-            let (_, agents, _) = cursor.fold(&paths).unwrap();
+            let agents = cursor.fold(&paths).unwrap().agents;
             assert!(
                 agents.len() >= rows,
                 "the seeded carryover reaches the fold"

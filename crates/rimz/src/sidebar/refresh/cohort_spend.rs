@@ -54,9 +54,10 @@ pub(super) fn refresh_cohort_spend_for(
     if !cache_due(&current, now_ms) && current.groups.keys().map(String::as_str).eq(needed) {
         return;
     }
-    let Ok((_, agents, _)) = cursor.fold(state) else {
+    let Ok(rollup) = cursor.fold(state) else {
         return;
     };
+    let agents = &rollup.agents;
     let prices = crate::agents::pricing::cached_book(&runtime.shared_pricing_table_path());
     let groups = compute_cohort_effort(
         &snapshot.worktree_groups,

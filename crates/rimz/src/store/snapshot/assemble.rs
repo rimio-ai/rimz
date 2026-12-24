@@ -8,16 +8,12 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use super::Result;
-use super::fold::{
-    ResumeOutcome, RollupCursor, catch_up_rollup, lifecycle_log_generation, write_rollup_cache,
-};
+use super::fold::{Rollup, catch_up_rollup, lifecycle_log_generation, write_rollup_cache};
 use super::view::{SNAPSHOT_VERSION, SidebarSnapshot};
-use crate::agents::AgentState;
 use crate::disk::atomic::{self};
 use crate::disk::parse_cache::{ParseCache, StampedPath};
 use crate::disk::paths::StatePaths;
-use crate::store::event_log::{self};
-use crate::store::runtime::RuntimeProjection;
+use crate::store::runtime::{RuntimeProjection, RuntimeScope};
 use crate::workspace::RootClass;
 use crate::workspace::record::{self, WorkspaceRecordErr};
 
@@ -37,8 +33,8 @@ pub(crate) fn rebuild(paths: &StatePaths) -> Result<SidebarSnapshot> {
     crate::testkit::WORK_COUNTERS
         .snapshot_publishes
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (rollup, agents, resume_outcomes) = catch_up_rollup(paths)?;
-    let snapshot = assemble_snapshot(paths, rollup.extent, agents.iter(), resume_outcomes)?;
+    let rollup = catch_up_rollup(paths)?;
+    let snapshot = assemble(paths, &rollup, RuntimeScope::Runtime);
     // The fold base lands first: its extent always runs at or past
     // `latest.json`'s stamp, so a crash between the two leaves a stale view
     // that the next catch-up refreshes from the newer base. Both writes are
@@ -51,68 +47,23 @@ pub(crate) fn rebuild(paths: &StatePaths) -> Result<SidebarSnapshot> {
     Ok(snapshot)
 }
 
-/// Build the snapshot view from the live store without persisting anything —
-/// the read-only twin of [`rebuild`], safe from a lock-free reader.
-pub(crate) fn build_from(paths: &StatePaths) -> Result<SidebarSnapshot> {
-    let (rollup, agents, resume_outcomes) = catch_up_rollup(paths)?;
-    assemble_snapshot(paths, rollup.extent, agents.iter(), resume_outcomes)
-}
-
-pub(in crate::store) fn build_from_rollup(
-    paths: &StatePaths,
-    rollup: &super::fold::PendingRollup,
-) -> Result<SidebarSnapshot> {
-    assemble_snapshot(
-        paths,
-        rollup.extent(),
-        rollup.agents.iter(),
-        rollup.resume_outcomes.clone(),
-    )
-}
-
-/// Build the same projection for a long-lived reader whose rollup base rides
-/// in its own [`RollupCursor`] rather than the thread's one held fold, so
-/// another workspace's read on the thread cannot evict it — O(new log bytes)
-/// per delta.
-pub fn build_with_cursor(paths: &StatePaths, cursor: &mut RollupCursor) -> Result<SidebarSnapshot> {
-    let (extent, agents, resume_outcomes) = cursor.fold(paths)?;
-    assemble_snapshot(paths, extent, agents.iter(), resume_outcomes)
-}
-
-/// Build an Audit-scoped [`SidebarSnapshot`] from a caller-owned
-/// [`RollupCursor`] in a single rollup pass: preserves ended, dead-owner, and
-/// swap-replaced rows (with `replaced` marks intact) without calling
-/// `reap_stale_sessions()`, while populating `fenced_sessions` identically to
-/// [`build_with_cursor`]. Never parses `latest.json`, and folds the event log
-/// at most once per call.
-pub(crate) fn build_audit_with_cursor(
-    paths: &StatePaths,
-    cursor: &mut RollupCursor,
-) -> Result<SidebarSnapshot> {
-    let (extent, agents, resume_outcomes) = cursor.fold(paths)?;
-    let projection = RuntimeProjection::audit_with_fenced(agents.iter(), resume_outcomes);
-    Ok(finalize_snapshot(paths, extent, projection, false))
-}
-
-fn assemble_snapshot<'a>(
-    paths: &StatePaths,
-    extent: event_log::LogExtent,
-    agents: impl IntoIterator<Item = &'a AgentState>,
-    resume_outcomes: Vec<ResumeOutcome>,
-) -> Result<SidebarSnapshot> {
-    // Apply the same runtime liveness expel the live read does, so the
-    // persisted `latest.json` matches what a reader would have projected —
-    // never resurrecting a dead-pid agent.
-    let projection = RuntimeProjection::runtime_from_refs(agents, resume_outcomes);
-    Ok(finalize_snapshot(paths, extent, projection, true))
-}
-
-fn finalize_snapshot(
-    paths: &StatePaths,
-    extent: event_log::LogExtent,
-    projection: RuntimeProjection,
-    reap_stale: bool,
-) -> SidebarSnapshot {
+pub fn assemble(paths: &StatePaths, rollup: &Rollup, scope: RuntimeScope) -> SidebarSnapshot {
+    let (projection, reap_stale) = match scope {
+        RuntimeScope::Runtime => (
+            RuntimeProjection::runtime_from_refs(
+                rollup.agents.iter(),
+                rollup.resume_outcomes.clone(),
+            ),
+            true,
+        ),
+        RuntimeScope::Audit => (
+            RuntimeProjection::audit_with_fenced(
+                rollup.agents.iter(),
+                rollup.resume_outcomes.clone(),
+            ),
+            false,
+        ),
+    };
     #[cfg(feature = "testkit")]
     crate::testkit::WORK_COUNTERS
         .snapshot_assemblies
@@ -140,7 +91,7 @@ fn finalize_snapshot(
     // Stamp the extent the fold consumed. The freshness gate compares it
     // against the live log length, so a racing append can never pass a
     // stale rollup off as current.
-    snapshot.reflects_log = Some(extent);
+    snapshot.reflects_log = Some(rollup.extent());
     snapshot.resume_outcomes = Some(resume_outcomes.into());
     snapshot
 }

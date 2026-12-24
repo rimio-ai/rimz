@@ -676,7 +676,7 @@ impl Store {
         session_name: &str,
     ) -> Result<bool> {
         self.commit(|txn| {
-            let (_, agents, _) = snapshot::catch_up_rollup(txn.paths)?;
+            let agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             let event = EventEnvelope::agent_tune(
                 self.inner.paths.workspace_id.clone(),
                 session_name,
@@ -780,7 +780,7 @@ impl Store {
         clock: impl FnOnce() -> jiff::Timestamp,
     ) -> Result<AgentLaunchBatch> {
         self.commit(|txn| {
-            let (_cache, base_agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let base_agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             let now = clock();
             let abandoned = abandoned_swaps(&base_agents, source, now);
             for row in &abandoned {
@@ -798,7 +798,7 @@ impl Store {
             let base_agents = if abandoned.is_empty() {
                 base_agents
             } else {
-                snapshot::catch_up_rollup(txn.paths)?.1
+                snapshot::catch_up_rollup(txn.paths)?.agents
             };
             let identity = swap_identity(&base_agents, source, request, || {
                 crate::agents::room_accounts(
@@ -839,7 +839,7 @@ impl Store {
         scope: &AgentLaunchScope,
     ) -> Result<SwapAbort> {
         self.commit(|txn| {
-            let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             let epoch = identity.launch.epoch.unwrap_or(0);
             if crate::agents::state::epoch_stood(agents.iter(), identity.launch_id(), epoch) {
                 return Ok(SwapAbort::Bound);
@@ -883,7 +883,7 @@ impl Store {
         check: impl FnOnce(&[&AgentState], jiff::Timestamp) -> std::result::Result<(), String>,
     ) -> Result<AgentLaunchBatch> {
         let batch = self.commit(|txn| {
-            let (_cache, base_agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let base_agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             let launched_at = jiff::Timestamp::now();
             let rows: Vec<&AgentState> = base_agents.iter().collect();
             check(&rows, launched_at).map_err(StoreErr::AgentLaunchIdentity)?;
@@ -1013,7 +1013,7 @@ impl Store {
         eligible: impl Fn(&AgentState) -> bool,
     ) -> Result<bool> {
         self.commit(|txn| {
-            let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             let Some(agent) = agents.iter().find(|agent| {
                 agent.kind == *kind
                     && agent.agent_id == *launch_id
@@ -1054,7 +1054,7 @@ impl Store {
     ) -> Result<()> {
         self.commit(|txn| {
             if identity.launch.epoch.is_some_and(|epoch| epoch > 0) {
-                let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+                let agents = snapshot::catch_up_rollup(txn.paths)?.agents;
                 if agents.iter().any(|agent| {
                     agent.kind == identity.kind
                         && agent.agent_id == identity.agent_id
@@ -1102,7 +1102,7 @@ impl Store {
         launch: Option<&LaunchParams>,
     ) -> Result<()> {
         self.commit(|txn| {
-            let (_cache, agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let agents = snapshot::catch_up_rollup(txn.paths)?.agents;
             if let Some((launch_id, epoch)) = launch_id
                 .zip(launch.and_then(|launch| launch.epoch))
                 .filter(|(_, epoch)| *epoch > 0)

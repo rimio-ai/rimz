@@ -49,7 +49,7 @@ fn rotation_commits_reborn_ordinals_before_the_next_registration() {
         ),
     )
     .unwrap();
-    let (_, agents, _) = RollupCursor::new().fold(&paths).unwrap();
+    let agents = RollupCursor::new().fold(&paths).unwrap().agents;
     let ordinal = |id: &str| {
         agents
             .iter()
@@ -170,11 +170,11 @@ fn legacy_ended_carryover_folds_and_stages_only_labels() {
     stamp.foreground_cmdline = None;
     stamp.spawn_command = None;
     let mut cursor = RollupCursor::new();
-    let (_, folded, _) = cursor.fold(&paths).unwrap();
+    let folded = cursor.fold(&paths).unwrap().agents;
     assert_eq!(folded.to_vec(), vec![expected.clone()]);
     assert_eq!(catch_up_rollup(&paths).unwrap().1, vec![expected.clone()]);
     assert_eq!(
-        thread_catch_up(&paths).unwrap().1.to_vec(),
+        thread_catch_up(&paths).unwrap().agents.to_vec(),
         vec![expected.clone()]
     );
     assert_eq!(
@@ -241,7 +241,7 @@ fn cursor_reloads_across_a_rotation() {
     event_log::append(&paths.events_log, &lifecycle("claude", "a")).unwrap();
 
     let mut cursor = RollupCursor::new();
-    let (warm_extent, _, _) = cursor.fold(&paths).unwrap();
+    let warm_extent = cursor.fold(&paths).unwrap().extent();
     assert_eq!(warm_extent.generation, 0);
 
     // Rotate: carry over the rollup, swap the log file, rebuild the base —
@@ -273,7 +273,8 @@ fn cursor_reloads_across_a_rotation() {
         "the regrown log must outgrow the held offset for this test to bite"
     );
 
-    let (extent, merged, _) = cursor.fold(&paths).unwrap();
+    let rollup = cursor.fold(&paths).unwrap();
+    let (extent, merged) = (rollup.extent(), rollup.agents);
     std::fs::remove_file(paths.rollup_cache().unwrap()).unwrap();
     let (cold_cache, cold, _) = catch_up_rollup(&paths).unwrap();
     assert_eq!(extent.generation, 1, "the reloaded base carries the bump");
@@ -311,7 +312,7 @@ fn cursor_reloads_on_an_offset_regression() {
     }
 
     let mut cursor = RollupCursor::new();
-    let (warm_extent, _, _) = cursor.fold(&paths).unwrap();
+    let warm_extent = cursor.fold(&paths).unwrap().extent();
     assert_eq!(warm_extent.offset, frame_ends[1]);
 
     // Truncate in place: identity unchanged, length regressed.
@@ -322,7 +323,8 @@ fn cursor_reloads_on_an_offset_regression() {
         .set_len(frame_ends[0])
         .unwrap();
 
-    let (extent, merged, _) = cursor.fold(&paths).unwrap();
+    let rollup = cursor.fold(&paths).unwrap();
+    let (extent, merged) = (rollup.extent(), rollup.agents);
     assert_eq!(extent.offset, frame_ends[0]);
     let ids: Vec<&str> = merged.iter().map(|a| a.agent_id.as_str()).collect();
     assert_eq!(
@@ -372,7 +374,7 @@ fn cursor_drops_rows_pruned_from_the_carryover_on_an_unchanged_log() {
         ids.sort_unstable();
         ids
     };
-    let (_, before, _) = cursor.fold(&paths).unwrap();
+    let before = cursor.fold(&paths).unwrap().agents;
     assert_eq!(ids(&before), ["carried", "live"]);
 
     let log_len = std::fs::metadata(&paths.events_log).unwrap().len();
@@ -391,7 +393,7 @@ fn cursor_drops_rows_pruned_from_the_carryover_on_an_unchanged_log() {
         "the log must stand still for this test to bite"
     );
 
-    let (_, after, _) = cursor.fold(&paths).unwrap();
+    let after = cursor.fold(&paths).unwrap().agents;
     assert_eq!(ids(&after), ["live"], "the pruned carryover row is gone");
 }
 
@@ -480,20 +482,28 @@ fn thread_fold_serves_across_a_rotation() {
         )
     };
     event_log::append(&paths.events_log, &registered("before")).unwrap();
-    let (held, _, _) = thread_catch_up(&paths).unwrap();
-    write_rollup_cache(&paths, &held).unwrap();
+    let held = thread_catch_up(&paths).unwrap();
+    super::super::write_rollup_cache(&paths, &held).unwrap();
     drop(held);
 
     stage_carryover_for_rotation(&paths, 1).unwrap();
     rotate(&paths);
     event_log::append(&paths.events_log, &registered("after")).unwrap();
 
-    let (cache, served, _) = thread_catch_up(&paths).unwrap();
-    let (cold_extent, cold, _) = RollupCursor::new().fold(&paths).unwrap();
-    assert_eq!(cache.extent, cold_extent);
-    assert_eq!(cache.extent.generation, 1, "the durable generation is read");
-    assert_eq!(sorted_value(served.to_vec()), sorted_value(cold.to_vec()));
-    let ids = served
+    let served_rollup = thread_catch_up(&paths).unwrap();
+    let cold_rollup = RollupCursor::new().fold(&paths).unwrap();
+    assert_eq!(served_rollup.extent(), cold_rollup.extent());
+    assert_eq!(
+        served_rollup.extent().generation,
+        1,
+        "the durable generation is read"
+    );
+    assert_eq!(
+        sorted_value(served_rollup.agents.to_vec()),
+        sorted_value(cold_rollup.agents.to_vec())
+    );
+    let ids = served_rollup
+        .agents
         .iter()
         .map(|agent| agent.agent_id.as_str())
         .collect::<Vec<_>>();

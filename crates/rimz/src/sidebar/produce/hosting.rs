@@ -2,9 +2,9 @@
 //!
 //! [`read_hosting`] picks the backend hosting the room's session, lists its panes at
 //! `RequireAuthoritative` with no prior frame, and folds that listing over a single-pass Audit
-//! store rollup (`build_audit_with_cursor`). It never answers from a cached topology, a carried
-//! pane, a held frame, the published snapshot, or a pane stored on a record: when the mux cannot
-//! answer, the read is a [`HostingErr`] naming the failure.
+//! store rollup (`assemble` with `RuntimeScope::Audit`). It never answers from a cached topology, a
+//! carried pane, a held frame, the published snapshot, or a pane stored on a record: when the mux
+//! cannot answer, the read is a [`HostingErr`] naming the failure.
 //!
 //! Non-destructive sidebar card focus instead vets through
 //! `read_card_focus_hosting_with_cursor` on the warm focus worker's `RollupCursor`: on Zellij
@@ -30,8 +30,8 @@ use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
 use crate::sidebar::consumer::RollupCursor;
 use crate::sidebar::frame::{PaneFrame, assemble_frame};
-use crate::store::runtime::agent_is_runtime_visible;
-use crate::store::snapshot::{SidebarSnapshot, build_audit_with_cursor, find_agent};
+use crate::store::runtime::{RuntimeScope, agent_is_runtime_visible};
+use crate::store::snapshot::{SidebarSnapshot, assemble, find_agent};
 use crate::utils::time::unix_now_ms;
 use crate::{ResolvedWorkspace, RuntimePaths, Store};
 
@@ -450,11 +450,11 @@ pub(crate) fn read_card_focus_hosting_with_cursor(
         let diag =
             crate::diag::DiagSink::for_workspace(workspace_id.clone(), session.to_owned(), None);
         if let Some(frame) = super::panes::read_fresh_zellij_pane_frame(runtime, session, &diag) {
-            let snapshot =
-                build_audit_with_cursor(store.paths(), cursor).map_err(|source| HostingErr {
-                    notices: Vec::new(),
-                    source: source.into(),
-                })?;
+            let rollup = cursor.fold(store.paths()).map_err(|source| HostingErr {
+                notices: Vec::new(),
+                source: source.into(),
+            })?;
+            let snapshot = assemble(store.paths(), &rollup, RuntimeScope::Audit);
             let read = fold(mux, Vec::new(), snapshot, frame, runtime);
             let answer = read.agent_hosting_of_session(kind, agent_session);
             match (answer.holder, answer.hosting) {
@@ -508,7 +508,8 @@ fn read_authoritative_hosting_with_cursor(
         session,
     );
     let read = listed.and_then(|frame| {
-        let snapshot = build_audit_with_cursor(store.paths(), cursor)?;
+        let rollup = cursor.fold(store.paths())?;
+        let snapshot = assemble(store.paths(), &rollup, RuntimeScope::Audit);
         Ok((frame, snapshot))
     });
     match read {

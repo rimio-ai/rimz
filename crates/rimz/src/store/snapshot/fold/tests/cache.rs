@@ -209,7 +209,7 @@ fn legacy_launch_record_agent_survives_warm_cache_rotation_and_cold_fold() {
     stage_carryover_for_rotation(&paths, 1).unwrap();
     assert!(rotate(&paths).rotation.is_rotated());
     let _ = std::fs::remove_file(paths.rollup_cache().unwrap());
-    let (_, cold_agents, _) = RollupCursor::new().fold(&paths).unwrap();
+    let cold_agents = RollupCursor::new().fold(&paths).unwrap().agents;
     let cold_record = cold_agents
         .iter()
         .find(|row| row.agent_id.as_str() == "legacy-sess")
@@ -680,7 +680,7 @@ fn log_identity_mismatch_refolds_reads_and_rotation_staging() {
     );
 
     let (_, read, _) = catch_up_rollup(&paths).unwrap();
-    let (_, held, _) = cursor.fold(&paths).unwrap();
+    let held = cursor.fold(&paths).unwrap().agents;
     stage_carryover_for_rotation(&paths, 1).unwrap();
     let staged = read_carryover(&paths.agents_carryover).unwrap();
     for (label, rows) in [
@@ -722,7 +722,8 @@ fn generation_mismatch_refolds_reads_and_rotation_staging() {
         .unwrap();
 
     let (refreshed, read, _) = catch_up_rollup(&paths).unwrap();
-    let (extent, held, _) = cursor.fold(&paths).unwrap();
+    let held_rollup = cursor.fold(&paths).unwrap();
+    let (extent, held) = (held_rollup.extent(), held_rollup.agents);
     stage_carryover_for_rotation(&paths, 1).unwrap();
     let staged = read_carryover(&paths.agents_carryover).unwrap();
     assert_eq!(
@@ -924,7 +925,8 @@ fn cursor_serves_the_held_fold_while_the_log_is_unchanged() {
     .unwrap();
 
     let mut cursor = RollupCursor::new();
-    let (first_extent, first, _) = cursor.fold(&paths).unwrap();
+    let first_rollup = cursor.fold(&paths).unwrap();
+    let (first_extent, first) = (first_rollup.extent(), first_rollup.agents);
 
     // Plant a ghost base on disk. A warm cursor over an unchanged log serves
     // its held fold — it never re-reads `rollup.json`, so the ghost cannot
@@ -946,7 +948,8 @@ fn cursor_serves_the_held_fold_while_the_log_is_unchanged() {
     )
     .unwrap();
 
-    let (held_extent, held, _) = cursor.fold(&paths).unwrap();
+    let held_rollup = cursor.fold(&paths).unwrap();
+    let (held_extent, held) = (held_rollup.extent(), held_rollup.agents);
     assert_eq!(held_extent, first_extent);
     assert_eq!(sorted_value(held.to_vec()), sorted_value(first.to_vec()));
     assert!(
@@ -1050,7 +1053,7 @@ fn thread_fold_holds_one_workspace_and_another_replaces_it() {
     let (_b_dir, _, b) = registered_workspace("b-agent");
     let read = |paths: &StatePaths| {
         let before = event_log::testkit::bytes_read();
-        let (_, agents, _) = thread_catch_up(paths).unwrap();
+        let agents = thread_catch_up(paths).unwrap().agents;
         let ids = agents
             .iter()
             .map(|agent| agent.agent_id.to_string())
@@ -1080,14 +1083,15 @@ fn thread_fold_reflects_an_append_made_in_the_same_thread() {
     append_registered(&workspace, &paths, "second");
 
     let before = event_log::testkit::bytes_read();
-    let (cache, agents, _) = thread_catch_up(&paths).unwrap();
+    let rollup = thread_catch_up(&paths).unwrap();
     assert_eq!(
         event_log::testkit::bytes_read() - before,
         log_len(&paths) - held,
         "the held fold reads only the appended frame"
     );
-    assert_eq!(cache.extent.offset, log_len(&paths));
-    let ids = agents
+    assert_eq!(rollup.extent().offset, log_len(&paths));
+    let ids = rollup
+        .agents
         .iter()
         .map(|agent| agent.agent_id.as_str())
         .collect::<Vec<_>>();
@@ -1105,7 +1109,7 @@ fn thread_fold_serves_a_replaced_carryover_at_an_unchanged_log() {
         },
     )
     .unwrap();
-    let (_, first, _) = thread_catch_up(&paths).unwrap();
+    let first = thread_catch_up(&paths).unwrap().agents;
     assert_eq!(first.len(), 2);
 
     // GC prunes or rotation rewrites the carryover while the log stands still.
@@ -1117,8 +1121,8 @@ fn thread_fold_serves_a_replaced_carryover_at_an_unchanged_log() {
         },
     )
     .unwrap();
-    let (_, served, _) = thread_catch_up(&paths).unwrap();
-    let (_, cold, _) = RollupCursor::new().fold(&paths).unwrap();
+    let served = thread_catch_up(&paths).unwrap().agents;
+    let cold = RollupCursor::new().fold(&paths).unwrap().agents;
     assert_eq!(sorted_value(served.to_vec()), sorted_value(cold.to_vec()));
     assert!(served.iter().any(|agent| agent.agent_id == "replacement"));
     assert!(served.iter().all(|agent| agent.agent_id != "carried"));

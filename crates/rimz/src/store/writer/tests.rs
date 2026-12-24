@@ -1400,7 +1400,7 @@ fn launch_batch_stamps_room_logins_over_caller_values() {
                 },
             )
             .expect("begin launch batch");
-        let (_, agents, _) = snapshot::catch_up_rollup(&paths).expect("rollup");
+        let agents = snapshot::catch_up_rollup(&paths).expect("rollup").agents;
         for identity in &batch.identities {
             let expected = (identity.kind.as_str() == "codex" || recorded).then_some(work.clone());
             assert_eq!(identity.launch.login, expected);

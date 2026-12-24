@@ -256,9 +256,10 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({"agents": [child]})).unwrap(),
         )
         .unwrap();
-        let (_, agents, _) = crate::store::snapshot::RollupCursor::new()
+        let agents = crate::store::snapshot::RollupCursor::new()
             .fold(&paths)
-            .unwrap();
+            .unwrap()
+            .agents;
         let child = agents.iter().next().unwrap();
         let row = SidebarRow {
             id: child.agent_id.to_string(),

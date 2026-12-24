@@ -575,7 +575,8 @@ fn a_missing_runtime_checkpoint_does_not_get_recreated_by_a_commit() {
         "checkpoint publication never creates a directory"
     );
     assert!(snapshot::read_fresh_latest(paths).is_none());
-    let snapshot = snapshot::build_with_cursor(paths, &mut snapshot::RollupCursor::new()).unwrap();
+    let rollup = snapshot::RollupCursor::new().fold(paths).unwrap();
+    let snapshot = snapshot::assemble(paths, &rollup, rimz::RuntimeScope::Runtime);
     assert!(
         snapshot
             .agents

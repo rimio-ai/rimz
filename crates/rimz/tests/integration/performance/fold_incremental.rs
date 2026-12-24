@@ -27,14 +27,14 @@ fn warm_delta_copies_only_the_touched_row() {
     let paths = h.store.paths();
     seed_fleet_store(paths, FLEET, HISTORY_EVENTS).expect("seed event");
     let mut cursor = RollupCursor::new();
-    let (_, cold, _) = cursor.fold(paths).expect("cold fold");
+    let cold = cursor.fold(paths).expect("cold fold").agents;
     event_log::append(
         &paths.events_log,
         &registered_lifecycle(&paths.workspace_id, 0),
     )
     .expect("append one");
     let before = rimz::testkit::fold_row_copies();
-    let (_, warm, _) = cursor.fold(paths).expect("warm fold");
+    let warm = cursor.fold(paths).expect("warm fold").agents;
     let copies = rimz::testkit::fold_row_copies() - before;
     assert!(copies <= 1, "one lifecycle key copied {copies} rows");
     assert_eq!(warm.len(), cold.len());
@@ -57,7 +57,7 @@ fn delta_fold_is_o_new_bytes() {
 
     let mut cursor = RollupCursor::new();
     let cold_before = bytes_read();
-    let (cold_extent, _, _) = cursor.fold(paths).expect("cold fold");
+    let cold_extent = cursor.fold(paths).expect("cold fold").extent();
     let cold_bytes = bytes_read() - cold_before;
     assert_eq!(cold_extent.offset, log_len, "the cold fold reaches the end");
     assert_eq!(cold_bytes, log_len, "a cold fold reads the whole history");
@@ -74,7 +74,8 @@ fn delta_fold_is_o_new_bytes() {
         - log_len;
 
     let warm_before = bytes_read();
-    let (warm_extent, agents, _) = cursor.fold(paths).expect("warm fold");
+    let warm_rollup = cursor.fold(paths).expect("warm fold");
+    let (warm_extent, agents) = (warm_rollup.extent(), &warm_rollup.agents);
     let warm_bytes = bytes_read() - warm_before;
 
     assert_eq!(warm_extent.offset, log_len + appended);
@@ -272,7 +273,8 @@ fn auto_continue_tick(
     state: &rimz::StatePaths,
     runtime: &rimz::RuntimePaths,
 ) -> rimz::store::snapshot::SidebarSnapshot {
-    let base = rimz::store::snapshot::build_with_cursor(state, cursor).expect("rollup");
+    let rollup = cursor.fold(state).expect("rollup");
+    let base = rimz::store::snapshot::assemble(state, &rollup, rimz::RuntimeScope::Runtime);
     let mut config = rimz::config::MachineConfig::default();
     config.resume.auto_continue = true;
     let store = rimz::Store::open_existing(state.clone(), runtime.clone());
@@ -319,7 +321,7 @@ fn assert_carryover_parsed_once(paths: &rimz::StatePaths, history: usize) {
     let mut cursor = RollupCursor::new();
 
     let parsed_before = carryover_bytes_parsed();
-    let (_, cold, _) = cursor.fold(paths).expect("cold fold");
+    let cold = cursor.fold(paths).expect("cold fold").agents;
     assert_eq!(
         carryover_bytes_parsed() - parsed_before,
         carryover_len,
@@ -340,7 +342,7 @@ fn assert_carryover_parsed_once(paths: &rimz::StatePaths, history: usize) {
         .expect("append one");
         let appended = file_len(&paths.events_log) - log_len;
         let (read_before, parsed_before) = (bytes_read(), carryover_bytes_parsed());
-        let (_, agents, _) = cursor.fold(paths).expect("warm fold");
+        let agents = cursor.fold(paths).expect("warm fold").agents;
         assert_eq!(
             bytes_read() - read_before,
             appended,
@@ -357,7 +359,7 @@ fn assert_carryover_parsed_once(paths: &rimz::StatePaths, history: usize) {
     );
 
     let (read_before, parsed_before) = (bytes_read(), carryover_bytes_parsed());
-    let (_, unchanged, _) = cursor.fold(paths).expect("unchanged fold");
+    let unchanged = cursor.fold(paths).expect("unchanged fold").agents;
     assert_eq!(bytes_read() - read_before, 0);
     assert_eq!(
         carryover_bytes_parsed() - parsed_before,
@@ -395,7 +397,7 @@ fn cold_carryover_trims_ended_text_and_shares_the_parse_with_audit_reads() {
     let carryover_len = file_len(&paths.agents_carryover);
     std::thread::spawn(move || {
         let before = carryover_bytes_parsed();
-        let (_, agents, _) = RollupCursor::new().fold(&paths).expect("cold fold");
+        let agents = RollupCursor::new().fold(&paths).expect("cold fold").agents;
         assert_eq!(carryover_bytes_parsed() - before, carryover_len);
         for agent in agents.iter() {
             for label in [&agent.first_prompt, &agent.prompt] {
@@ -471,7 +473,7 @@ fn delta_reuses_ended_carried_labels_without_reparsing() {
     seed_ended_carryover(&h.store, 100).expect("seed carryover");
     let paths = h.store.paths();
     let mut cursor = RollupCursor::new();
-    let (_, cold, _) = cursor.fold(paths).expect("cold fold");
+    let cold = cursor.fold(paths).expect("cold fold").agents;
     let mut expected = cold
         .iter()
         .find(|agent| agent.agent_id.as_str() == "history-0")
@@ -491,7 +493,7 @@ fn delta_reuses_ended_carried_labels_without_reparsing() {
     )
     .expect("append delta");
     let before = carryover_bytes_parsed();
-    let (_, agents, _) = cursor.fold(paths).expect("delta fold");
+    let agents = cursor.fold(paths).expect("delta fold").agents;
     assert_eq!(carryover_bytes_parsed(), before);
     let agent = agents
         .iter()

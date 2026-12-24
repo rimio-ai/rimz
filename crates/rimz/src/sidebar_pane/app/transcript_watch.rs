@@ -184,10 +184,11 @@ fn reconcile_roster_with_clock<W: Watcher>(
     roster: &mut Roster,
     clock: &dyn Fn() -> Instant,
 ) -> RosterPass {
-    let Ok((extent, agents, _)) = cursor.fold(state) else {
+    let Ok(rollup) = cursor.fold(state) else {
         roster.stamp = None;
         return RosterPass::Unchanged;
     };
+    let (extent, agents) = (rollup.extent(), &rollup.agents);
     let sidecar_mtime = std::fs::metadata(&runtime.agent_context_dir)
         .ok()
         .and_then(|meta| meta.modified().ok());

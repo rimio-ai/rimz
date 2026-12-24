@@ -176,7 +176,9 @@ fn probe(root: &Path) -> io::Result<DiskSpace> {
 }
 
 fn room_inventory(paths: &StatePaths) -> Result<Vec<TmpUnit>, TmpFloorErr> {
-    let (_, agents, _) = crate::store::snapshot::RollupCursor::new().fold(paths)?;
+    let agents = crate::store::snapshot::RollupCursor::new()
+        .fold(paths)?
+        .agents;
     let owners = super::launch_plan::AgentTempOwners::new(agents.iter());
     Ok(crate::store::gc::tmp_inventory(paths, &agents, &|row| {
         owners.owner(row).map(str::to_owned)
