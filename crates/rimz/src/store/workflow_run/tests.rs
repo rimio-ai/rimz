@@ -2196,7 +2196,7 @@ fn commit_skips_log_appends_when_generation_changes() {
 }
 
 #[test]
-fn open_bases_includes_an_open_called_workflows_place() {
+fn protected_paths_starts_with_checkout_and_includes_an_open_called_workflows_place() {
     let checkout = PathBuf::from("/repo");
     let mut rec = Record::sample(WorkflowRunId::new(), &checkout);
     let make_step =
@@ -2244,8 +2244,9 @@ fn open_bases_includes_an_open_called_workflows_place() {
         ),
     );
     assert_eq!(
-        rec.open_bases().collect::<Vec<_>>(),
+        rec.protected_paths().collect::<Vec<_>>(),
         vec![
+            PathBuf::from("/repo"),
             PathBuf::from("/repo/sub"),
             PathBuf::from("/repo/sub"),
             PathBuf::from("/repo/sub/nested"),

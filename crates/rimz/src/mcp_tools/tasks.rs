@@ -402,8 +402,7 @@ impl Sources<'_> {
                 Work::Launch { launches, handle } => {
                     let agent = launches
                         .iter()
-                        .filter(|launch| step_agents.asking(launch))
-                        .find_map(|launch| step_agents.agent(launch));
+                        .find_map(|launch| step_agents.asking_agent(launch));
                     let who = agent
                         .map(|agent| {
                             format!(

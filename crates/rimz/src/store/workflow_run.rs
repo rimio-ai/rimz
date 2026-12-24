@@ -30,8 +30,7 @@ use crate::ids::WorkflowRunId;
 /// The record's own shape version; [`load`] refuses a record of any other before decoding it.
 pub const VERSION: u32 = 1;
 
-/// A result whose JSON is longer than this is a file under the home, and its line names it.
-pub const LINE_RESULT_CAP: usize = 64 * 1024;
+const LINE_RESULT_CAP: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowRunStoreErr {
@@ -151,7 +150,7 @@ pub enum Starter {
 
 impl Starter {
     /// Whether the run's ending is owed to its starter: an agent that did not detach, or a task.
-    pub fn owed(&self) -> bool {
+    pub(crate) fn owed(&self) -> bool {
         match self {
             Self::Hand => false,
             Self::Agent { detach, .. } => !detach,
@@ -161,21 +160,21 @@ impl Starter {
 
     /// Whether `agent` is the agent that started the run, by its launch, as a team's launcher
     /// is matched.
-    pub fn is_agent(&self, agent: &crate::agents::AgentState) -> bool {
+    pub(crate) fn is_agent(&self, agent: &crate::agents::AgentState) -> bool {
         matches!(self, Self::Agent { kind, launch, .. }
             if agent.launch_id.as_ref() == Some(launch)
                 || (agent.kind == *kind && agent.answers_to(launch)))
     }
 
     /// The loop fire that started the run.
-    pub fn fire(&self) -> Option<&crate::ids::FireId> {
+    pub(crate) fn fire(&self) -> Option<&crate::ids::FireId> {
         match self {
             Self::Task { fire, .. } => Some(fire),
             Self::Hand | Self::Agent { .. } => None,
         }
     }
 
-    pub fn allows_repo(&self) -> bool {
+    pub(crate) fn allows_repo(&self) -> bool {
         match self {
             Self::Task { booked_tier, .. } => {
                 booked_tier.is_none_or(crate::agents::WorkflowTier::allows_repo)
@@ -187,7 +186,7 @@ impl Starter {
 
 /// How many times a step is started in one files generation before its work gone with no ending
 /// fails it `died`.
-pub const STARTS: u32 = 3;
+pub(crate) const STARTS: u32 = 3;
 
 /// The attempt a step opens at under files generation `files`. Each generation's steps open past
 /// the last attempt the generation before could start, so a pin names one attempt for the run's
@@ -232,13 +231,13 @@ impl Record {
 
     /// Whether the tick wakes this run: while it has not ended, since any wake it waits on may
     /// be lost, and after while it owes a report or a stop.
-    pub fn needs_tick(&self) -> bool {
+    pub(crate) fn needs_tick(&self) -> bool {
         self.ended.is_none() || self.report || !self.owed.is_empty()
     }
 
     /// The directory `step`'s body works in: the run's checkout joined with the `cwd` of each
     /// enclosing `workflow` call, outermost first. The root's base is the checkout.
-    pub fn base(&self, step: &OpenStep) -> PathBuf {
+    pub(crate) fn base(&self, step: &OpenStep) -> PathBuf {
         let mut cwds = Vec::new();
         let mut parent = step.parent;
         let mut depth = 0;
@@ -262,18 +261,18 @@ impl Record {
         dir
     }
 
-    /// The directory each open step holds: its [`base`](Self::base), and for an open `workflow`
-    /// call the base of the steps under it, which a called body with no open step would not show.
-    pub fn open_bases(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.open.values().map(|step| match step.work {
-            Work::Workflow { .. } => self.place(step),
-            _ => self.base(step),
-        })
+    pub fn protected_paths(&self) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(self.checkout.clone()).chain(self.open.values().map(
+            |step| match step.work {
+                Work::Workflow { .. } => self.place(step),
+                _ => self.base(step),
+            },
+        ))
     }
 
     /// Where step `step` reads and runs: its `cwd`, absolute or relative to its body's
     /// [`base`](Self::base), else its base.
-    pub fn place(&self, step: &OpenStep) -> PathBuf {
+    pub(crate) fn place(&self, step: &OpenStep) -> PathBuf {
         let base = self.base(step);
         match step.object.get("cwd").and_then(Value::as_str) {
             Some(cwd) => base.join(cwd),
@@ -283,7 +282,7 @@ impl Record {
 
     /// Whether the run still holds the step attempt `pin` names: the run is open, and the step
     /// is open at that attempt, starting or waiting on its launches.
-    pub fn holds(&self, pin: &Pin) -> bool {
+    pub(crate) fn holds(&self, pin: &Pin) -> bool {
         self.ended.is_none()
             && pin.run == self.id
             && self.open.get(&pin.step).is_some_and(|step| {
@@ -294,7 +293,7 @@ impl Record {
 
     /// Whether the run is a shell loop task's command: a task's fire starts a top-level script's
     /// text only for its command, and an installed workflow by its name.
-    pub fn runs_task_command(&self) -> bool {
+    pub(crate) fn runs_task_command(&self) -> bool {
         self.parent_run.is_none()
             && matches!(self.starter, Starter::Task { .. })
             && matches!(self.origin, Origin::Script(_))
@@ -339,15 +338,19 @@ impl<'a> StepAgents<'a> {
         )
     }
 
-    /// Whether the agent of `launch` asks or awaits the user: a live row whose native status is
-    /// `Waiting`, or that carries an open raised ask (`AgentState::raised_ask`, attached from
-    /// `store::raised`). Ended rows never count.
-    pub fn asking(&self, launch: &str) -> bool {
-        self.agent(launch).is_some_and(|agent| {
+    pub fn asking_agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
+        self.agent(launch).filter(|agent| {
             agent.ended_at.is_none()
                 && (agent.status == crate::agents::AgentStatus::Waiting
                     || agent.raised_ask.is_some())
         })
+    }
+
+    /// Whether the agent of `launch` asks or awaits the user: a live row whose native status is
+    /// `Waiting`, or that carries an open raised ask (`AgentState::raised_ask`, attached from
+    /// `store::raised`). Ended rows never count.
+    pub(crate) fn asking(&self, launch: &str) -> bool {
+        self.asking_agent(launch).is_some()
     }
 }
 
@@ -374,11 +377,11 @@ const SEAT_LAUNCH_PREFIX: &str = "seat:";
 
 /// A team seat's launch as a team step's launches name it: a seat other than its team's leader
 /// carries no supervised run.
-pub fn seat_launch(seat: &crate::agents::AgentState) -> String {
+pub(crate) fn seat_launch(seat: &crate::agents::AgentState) -> String {
     format!("{SEAT_LAUNCH_PREFIX}{}:{}", seat.kind, seat.launch_key())
 }
 
-/// Whether `launch` encodes a non-leader team seat (produced by [`seat_launch`]) rather than a
+/// Whether `launch` encodes a non-leader team seat (produced by `seat_launch`) rather than a
 /// supervised run id.
 pub fn is_seat_launch(launch: &str) -> bool {
     launch.starts_with(SEAT_LAUNCH_PREFIX)
@@ -585,7 +588,7 @@ pub enum Work {
 
 impl Work {
     /// What an open step waits on, in a phrase.
-    pub fn waits_on(&self) -> String {
+    pub(crate) fn waits_on(&self) -> String {
         match self {
             Self::Due => "its start".into(),
             Self::Held {
@@ -768,6 +771,17 @@ pub struct TimeoutChild {
 }
 
 impl TimeoutAgent {
+    fn bare(state: TimeoutAgentState) -> Self {
+        Self {
+            handle: None,
+            provider: None,
+            state,
+            since: None,
+            last_activity: None,
+            ask: None,
+        }
+    }
+
     /// Classify an agent's turn/waiting state from its projected state row.
     ///
     /// Used both for timeout snapshots (`WorkflowRoom::step_facts`) and live step state
@@ -778,14 +792,7 @@ impl TimeoutAgent {
         holder: Option<&crate::agents::AgentState>,
     ) -> Self {
         let Some(row) = holder.filter(|row| !row.agent_id.is_provisional()) else {
-            return Self {
-                handle: None,
-                provider: None,
-                state: TimeoutAgentState::Unknown,
-                since: None,
-                last_activity: None,
-                ask: None,
-            };
+            return Self::bare(TimeoutAgentState::Unknown);
         };
         let handle = row
             .name
@@ -799,6 +806,14 @@ impl TimeoutAgent {
             .is_none()
             .then_some(row.raised_ask.as_ref())
             .flatten();
+        let classified = |turn, since, ask| Self {
+            handle,
+            provider,
+            state: turn,
+            since,
+            last_activity: Some(row.last_activity),
+            ask,
+        };
         if native_waiting || raised_ask.is_some() {
             let since = if native_waiting {
                 row.open_ask
@@ -809,37 +824,19 @@ impl TimeoutAgent {
             } else {
                 raised_ask.map(|ask| ask.since())
             };
-            let ask = open_ask_text(state, row);
-            return Self {
-                handle,
-                provider,
-                state: TimeoutAgentState::AskingUser,
+            return classified(
+                TimeoutAgentState::AskingUser,
                 since,
-                last_activity: Some(row.last_activity),
-                ask,
-            };
+                open_ask_text(state, row),
+            );
         }
         let turn_lifecycle_supported = crate::agents::find_definition(row.kind.as_str())
             .is_some_and(|def| def.spec().capabilities.turn_lifecycle.is_ready());
         if !turn_lifecycle_supported {
-            return Self {
-                handle,
-                provider,
-                state: TimeoutAgentState::Unknown,
-                since: None,
-                last_activity: Some(row.last_activity),
-                ask: None,
-            };
+            return classified(TimeoutAgentState::Unknown, None, None);
         }
         if row.holds_open_turn() {
-            return Self {
-                handle,
-                provider,
-                state: TimeoutAgentState::MidTurn,
-                since: row.turn_started_at,
-                last_activity: Some(row.last_activity),
-                ask: None,
-            };
+            return classified(TimeoutAgentState::MidTurn, row.turn_started_at, None);
         }
         let rest_marker = row
             .context
@@ -859,68 +856,38 @@ impl TimeoutAgent {
             || row.budget_park.is_some()
             || never_started
         {
-            return Self {
-                handle,
-                provider,
-                state: TimeoutAgentState::Unknown,
-                since: None,
-                last_activity: Some(row.last_activity),
-                ask: None,
-            };
+            return classified(TimeoutAgentState::Unknown, None, None);
         }
         let since = [row.finished_at, row.turn_ended_at, rest_marker]
             .into_iter()
             .flatten()
             .max()
             .or_else(|| row.rest_instant());
-        Self {
-            handle,
-            provider,
-            state: TimeoutAgentState::AtRest,
-            since,
-            last_activity: Some(row.last_activity),
-            ask: None,
-        }
+        classified(TimeoutAgentState::AtRest, since, None)
     }
+}
+
+fn non_empty_trimmed(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn open_ask_text(
     state: &crate::disk::paths::StatePaths,
     row: &crate::agents::AgentState,
 ) -> Option<String> {
-    if let Ok(Some(detail)) = crate::agents::read_open_ask(state, row, None) {
-        if let Some(question) = detail
+    if let Ok(Some(detail)) = crate::agents::read_open_ask(state, row, None)
+        && let Some(text) = detail
             .questions
             .iter()
-            .map(|item| item.question.trim())
-            .find(|text| !text.is_empty())
-        {
-            return Some(question.to_owned());
-        }
-        if let Some(text) = detail
-            .open
-            .detail
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            return Some(text.to_owned());
-        }
-        if let Some(context) = detail
-            .context
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            return Some(context.to_owned());
-        }
+            .find_map(|item| non_empty_trimmed(Some(&item.question)))
+            .or_else(|| non_empty_trimmed(detail.open.detail.as_deref()))
+            .or_else(|| non_empty_trimmed(detail.context.as_deref()))
+    {
+        return Some(text);
     }
-    row.open_ask
-        .as_ref()
-        .and_then(|ask| ask.detail.as_deref())
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
+    non_empty_trimmed(row.open_ask.as_ref().and_then(|ask| ask.detail.as_deref()))
 }
 
 /// Snapshot of a timed-out agent or team step, read off-lock before the owed stop runs.
@@ -935,14 +902,7 @@ impl TimeoutSnapshot {
     /// Snapshot for a step that timed out before any supervised run registered for its pin.
     pub fn not_registered() -> Self {
         Self {
-            agent: TimeoutAgent {
-                handle: None,
-                provider: None,
-                state: TimeoutAgentState::NotRegistered,
-                since: None,
-                last_activity: None,
-                ask: None,
-            },
+            agent: TimeoutAgent::bare(TimeoutAgentState::NotRegistered),
             children: Vec::new(),
         }
     }
@@ -1123,7 +1083,7 @@ pub struct Sealed {
 }
 
 /// What a copy is sealed from.
-pub enum SealFrom<'a> {
+pub(crate) enum SealFrom<'a> {
     Dir(&'a Path),
     File(&'a Path),
     Text(&'a str),
@@ -1131,7 +1091,7 @@ pub enum SealFrom<'a> {
 }
 
 /// The sealed outcome under `dir` and the directory of its copy.
-pub fn copy_dir(dir: &Path) -> PathBuf {
+pub(crate) fn copy_dir(dir: &Path) -> PathBuf {
     dir.join("workflow")
 }
 
@@ -1190,20 +1150,6 @@ fn enumerate_homes(dir: &Path) -> Result<Option<Vec<(WorkflowRunId, PathBuf)>>> 
     Ok(Some(homes))
 }
 
-fn materialize_cached_homes(
-    prefix: &[(WorkflowRunId, PathBuf)],
-    files: &HashMap<WorkflowRunId, CachedHome>,
-    capacity: usize,
-) -> Vec<(WorkflowRunId, FileStamp, ListedHome)> {
-    let mut found = Vec::with_capacity(capacity);
-    for (id, _) in prefix {
-        if let Some(cached) = files.get(id) {
-            found.push((id.clone(), cached.stamp, cached.listed()));
-        }
-    }
-    found
-}
-
 fn read_home_record(id: &WorkflowRunId, record_path: &Path) -> Option<(FileStamp, ListedHome)> {
     let (read_stamp, bytes) = match crate::disk::parse_cache::read_stamped_bytes(record_path) {
         Ok(read) => read,
@@ -1227,9 +1173,19 @@ fn read_home_record(id: &WorkflowRunId, record_path: &Path) -> Option<(FileStamp
     Some((read_stamp, listed))
 }
 
-pub(crate) type StampedListing = (Arc<[Record]>, Arc<[FileStamp]>);
+type StampedListing = (Arc<[Record]>, Arc<[FileStamp]>);
 
 impl WorkflowRunListingCache {
+    fn materialize(&self, len: usize) -> Vec<(WorkflowRunId, FileStamp, ListedHome)> {
+        let mut found = Vec::with_capacity(self.homes.len());
+        for (id, _) in &self.homes[..len] {
+            if let Some(cached) = self.files.get(id) {
+                found.push((id.clone(), cached.stamp, cached.listed()));
+            }
+        }
+        found
+    }
+
     fn refresh(&mut self, dir: &Path) -> Result<StampedListing> {
         let scan_started = SystemTime::now();
         let directory = super::run::directory_stamp(dir).map_err(io_err(dir))?;
@@ -1266,13 +1222,7 @@ impl WorkflowRunListingCache {
                         );
                     }
                     if self.files.contains_key(id) {
-                        found.get_or_insert_with(|| {
-                            materialize_cached_homes(
-                                &self.homes[..pos],
-                                &self.files,
-                                self.homes.len(),
-                            )
-                        });
+                        found.get_or_insert_with(|| self.materialize(pos));
                     }
                     continue;
                 }
@@ -1288,25 +1238,15 @@ impl WorkflowRunListingCache {
             }
             match read_home_record(id, record_path) {
                 Some((read_stamp, listed)) => {
-                    found
-                        .get_or_insert_with(|| {
-                            materialize_cached_homes(
-                                &self.homes[..pos],
-                                &self.files,
-                                self.homes.len(),
-                            )
-                        })
-                        .push((id.clone(), read_stamp, listed));
+                    found.get_or_insert_with(|| self.materialize(pos)).push((
+                        id.clone(),
+                        read_stamp,
+                        listed,
+                    ));
                 }
                 None => {
                     if self.files.contains_key(id) {
-                        found.get_or_insert_with(|| {
-                            materialize_cached_homes(
-                                &self.homes[..pos],
-                                &self.files,
-                                self.homes.len(),
-                            )
-                        });
+                        found.get_or_insert_with(|| self.materialize(pos));
                     }
                 }
             }
@@ -1317,9 +1257,7 @@ impl WorkflowRunListingCache {
         {
             return Ok((listing.clone(), stamps.clone()));
         }
-        let found = found.unwrap_or_else(|| {
-            materialize_cached_homes(&self.homes, &self.files, self.homes.len())
-        });
+        let found = found.unwrap_or_else(|| self.materialize(self.homes.len()));
         let previous = self.listing.as_deref().unwrap_or_default();
         let mut files = HashMap::with_capacity(found.len());
         let mut rows = Vec::with_capacity(found.len());
@@ -1403,10 +1341,11 @@ fn load_record(path: &Path) -> Result<Option<Record>> {
     decode_record(path, &bytes).map(Some)
 }
 
-/// The runs not yet ended in every recorded room under `home`, each with its room. Strict fails on
-/// a room whose runs cannot be listed or that holds a run record this RimZ cannot read; best
-/// effort skips either.
-pub fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths, Record)>> {
+pub fn unended(strict: bool) -> Result<Vec<(crate::StatePaths, Record)>> {
+    unended_under(&crate::disk::paths::rimz_home(), strict)
+}
+
+fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths, Record)>> {
     let rooms = crate::disk::paths::recorded_rooms_under(home)?;
     let mut records = Vec::new();
     for state in rooms {
@@ -1457,7 +1396,7 @@ fn list_strict(state: &crate::StatePaths) -> Result<Vec<Record>> {
 
 /// Publish a run's first record by one rename of a staged home `staged`, which holds its first
 /// copy; refused when a home of that id exists.
-pub fn create(
+pub(crate) fn create(
     staged: &Path,
     paths: &WorkflowRunPaths,
     record: &Record,
@@ -1475,7 +1414,7 @@ pub fn create(
 /// `_guard`: the log of `next`'s generation and the journal are cut back to the lengths it holds
 /// (refused when shorter), `answers` and `entries` are appended and synced, and `next` replaces
 /// the record with the new lengths. A log of a generation other than `on_disk`'s was written
-/// whole by [`write_log`], and `next` names its cursor.
+/// whole by `write_log`, and `next` names its cursor.
 pub fn commit(
     paths: &WorkflowRunPaths,
     on_disk: &Record,
@@ -1488,18 +1427,23 @@ pub fn commit(
     if next.log.generation == on_disk.log.generation {
         let log = paths.answers(next.log.generation);
         let bytes = encode_lines(paths, next.log.generation, answers, false)?;
-        next.log.length = append_fitted(&log, on_disk.log.length, &bytes)?;
+        next.log.length = append_fitted(&log, on_disk.log.length, &bytes, ShortFile::Fail)?;
         next.log.lines = on_disk.log.lines + answers.len();
         let display = paths.calls(next.log.generation);
         let call_bytes = encode_lines(paths, next.log.generation, calls, true)?;
-        next.display_log = append_display_fitted(&display, on_disk.display_log, &call_bytes)?;
+        next.display_log = append_fitted(
+            &display,
+            on_disk.display_log,
+            &call_bytes,
+            ShortFile::ResetDisplay,
+        )?;
     }
     let mut journal = Vec::new();
     for entry in entries {
         serde_json::to_writer(&mut journal, entry).map_err(json_err(&paths.journal))?;
         journal.push(b'\n');
     }
-    next.journal = append_fitted(&paths.journal, on_disk.journal, &journal)?;
+    next.journal = append_fitted(&paths.journal, on_disk.journal, &journal, ShortFile::Fail)?;
     crate::disk::atomic::write_temp_then_rename(&paths.record, &next)?;
     Ok(next)
 }
@@ -1507,7 +1451,7 @@ pub fn commit(
 /// Write a whole new log of `generation` holding `lines` and display `calls`, replacing any file
 /// of that generation (one the record does not name yet), its large results and inputs included,
 /// and give its cursor and display-log length.
-pub fn write_log(
+pub(crate) fn write_log(
     paths: &WorkflowRunPaths,
     generation: u32,
     lines: &[AnswerLine],
@@ -1547,7 +1491,7 @@ pub fn write_log(
 }
 
 /// Remove every log, display call log, large sidecar, and files generation `record` does not name.
-pub fn remove_stale(
+pub(crate) fn remove_stale(
     paths: &WorkflowRunPaths,
     record: &Record,
     _guard: &WorkspaceLock,
@@ -1605,7 +1549,7 @@ pub fn answers(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLi
 /// The closed `workflow` calls recorded in the display call log (`calls.<generation>.jsonl`)
 /// that `record` covers. Missing or short display logs return empty, and malformed lines are
 /// skipped with a warning rather than failing.
-pub fn display_calls(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
+pub(crate) fn display_calls(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
     if record.display_log == 0 {
         return Ok(Vec::new());
     }
@@ -1646,6 +1590,11 @@ pub fn steps(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<Step>> {
     Ok(merged.into_values().collect())
 }
 
+fn read_json_value(file: &Path) -> Result<Value> {
+    let bytes = std::fs::read(file).map_err(io_err(file))?;
+    serde_json::from_slice(&bytes).map_err(json_err(file))
+}
+
 fn decode_lines(path: &Path, bytes: &[u8], display_only: bool) -> Result<Vec<AnswerLine>> {
     let mut decoded = Vec::new();
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -1664,44 +1613,34 @@ fn decode_lines(path: &Path, bytes: &[u8], display_only: bool) -> Result<Vec<Ans
         let settled = match wire.outcome {
             WireOutcome::Result(value) => Settled::Result(value),
             WireOutcome::Failure(value) => Settled::Failure(value),
-            WireOutcome::ResultFile(file) => {
-                let read = std::fs::read(&file)
-                    .map_err(io_err(&file))
-                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(json_err(&file)));
-                match read {
-                    Ok(value) => Settled::Result(value),
-                    Err(error) if display_only => {
-                        tracing::warn!(
-                            path = %file.display(),
-                            step = wire.number,
-                            %error,
-                            "skipping unreadable workflow call result sidecar"
-                        );
-                        Settled::Result(Value::Null)
-                    }
-                    Err(error) => return Err(error),
+            WireOutcome::ResultFile(file) => match read_json_value(&file) {
+                Ok(value) => Settled::Result(value),
+                Err(error) if display_only => {
+                    tracing::warn!(
+                        path = %file.display(),
+                        step = wire.number,
+                        %error,
+                        "skipping unreadable workflow call result sidecar"
+                    );
+                    Settled::Result(Value::Null)
                 }
-            }
+                Err(error) => return Err(error),
+            },
         };
         let input = match (wire.input, wire.input_file) {
             (Some(value), _) => Some(value),
-            (None, Some(file)) => {
-                match std::fs::read(&file)
-                    .map_err(io_err(&file))
-                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(json_err(&file)))
-                {
-                    Ok(value) => Some(value),
-                    Err(error) => {
-                        tracing::warn!(
-                            path = %file.display(),
-                            step = wire.number,
-                            %error,
-                            "skipping unreadable workflow step input sidecar"
-                        );
-                        None
-                    }
+            (None, Some(file)) => match read_json_value(&file) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    tracing::warn!(
+                        path = %file.display(),
+                        step = wire.number,
+                        %error,
+                        "skipping unreadable workflow step input sidecar"
+                    );
+                    None
                 }
-            }
+            },
             (None, None) => None,
         };
         decoded.push(AnswerLine {
@@ -1766,30 +1705,24 @@ fn encode_lines(
         let outcome = match &line.settled {
             Settled::Failure(value) => WireOutcome::Failure(value.clone()),
             Settled::Result(value) => {
-                let text = serde_json::to_vec(value).map_err(json_err(&paths.home))?;
-                if text.len() <= LINE_RESULT_CAP {
-                    WireOutcome::Result(value.clone())
-                } else {
-                    let suffix = if is_call { "call.json" } else { "json" };
-                    let file = spill_sidecar(paths, generation, line.number, suffix, &text)?;
-                    WireOutcome::ResultFile(file)
+                let suffix = if is_call { "call.json" } else { "json" };
+                match spill_if_large(paths, generation, line.number, suffix, value)? {
+                    Some(file) => WireOutcome::ResultFile(file),
+                    None => WireOutcome::Result(value.clone()),
                 }
             }
         };
         let (input, input_file) = match &line.input {
             None => (None, None),
             Some(value) => {
-                let text = serde_json::to_vec(value).map_err(json_err(&paths.home))?;
-                if text.len() <= LINE_RESULT_CAP {
-                    (Some(value.clone()), None)
+                let suffix = if is_call {
+                    "call.input.json"
                 } else {
-                    let suffix = if is_call {
-                        "call.input.json"
-                    } else {
-                        "input.json"
-                    };
-                    let file = spill_sidecar(paths, generation, line.number, suffix, &text)?;
-                    (None, Some(file))
+                    "input.json"
+                };
+                match spill_if_large(paths, generation, line.number, suffix, value)? {
+                    Some(file) => (None, Some(file)),
+                    None => (Some(value.clone()), None),
                 }
             }
         };
@@ -1820,71 +1753,58 @@ fn encode_lines(
     Ok(bytes)
 }
 
-fn spill_sidecar(
+fn spill_if_large(
     paths: &WorkflowRunPaths,
     generation: u32,
     number: u64,
     suffix: &str,
-    text: &[u8],
-) -> Result<PathBuf> {
+    value: &Value,
+) -> Result<Option<PathBuf>> {
+    let text = serde_json::to_vec(value).map_err(json_err(&paths.home))?;
+    if text.len() <= LINE_RESULT_CAP {
+        return Ok(None);
+    }
     let dir = paths.results();
     crate::disk::atomic::create_dir_all_mode(&dir, 0o700)?;
     let file = dir.join(format!("{generation}.{number}.{suffix}"));
-    crate::disk::atomic::write_bytes_atomically(&file, text)?;
-    Ok(file)
+    crate::disk::atomic::write_bytes_atomically(&file, &text)?;
+    Ok(Some(file))
 }
 
-/// Cut `path` back to `recorded` bytes, refusing a shorter file, append `bytes`, sync, and
-/// give the new length.
-fn append_fitted(path: &Path, recorded: u64, bytes: &[u8]) -> Result<u64> {
-    let found = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+enum ShortFile {
+    Fail,
+    ResetDisplay,
+}
+
+fn append_fitted(path: &Path, recorded: u64, bytes: &[u8], on_short: ShortFile) -> Result<u64> {
+    let existing = match std::fs::metadata(path) {
+        Ok(metadata) => Some(metadata.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(source) => return Err(io_err(path)(source)),
     };
-    if found < recorded {
-        return Err(WorkflowRunStoreErr::Short {
-            path: path.to_path_buf(),
-            recorded,
-            found,
-        });
-    }
+    let found = existing.unwrap_or(0);
+    let mut base = recorded;
     if found > recorded {
         crate::disk::atomic::truncate_file(path, recorded)?;
-    }
-    if bytes.is_empty() {
-        return Ok(recorded);
-    }
-    crate::disk::atomic::append_record_bytes(path, bytes)?;
-    crate::disk::atomic::sync_file_data(path)?;
-    Ok(recorded + bytes.len() as u64)
-}
-
-/// Like [`append_fitted`] for the display call log: cuts torn tails past `recorded`, and starts
-/// fresh at 0 instead of failing if the display log was removed or truncated externally.
-fn append_display_fitted(path: &Path, recorded: u64, bytes: &[u8]) -> Result<u64> {
-    let base = match std::fs::metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-        Err(source) => return Err(io_err(path)(source)),
-        Ok(metadata) => {
-            let found = metadata.len();
-            if found < recorded {
-                tracing::warn!(
-                    path = %path.display(),
-                    recorded,
-                    found,
-                    "display call log is shorter than its record; resetting it"
-                );
-                crate::disk::atomic::truncate_file(path, 0)?;
-                0
-            } else {
-                if found > recorded {
-                    crate::disk::atomic::truncate_file(path, recorded)?;
-                }
-                recorded
-            }
+    } else if found < recorded {
+        if matches!(on_short, ShortFile::Fail) {
+            return Err(WorkflowRunStoreErr::Short {
+                path: path.to_path_buf(),
+                recorded,
+                found,
+            });
         }
-    };
+        if existing.is_some() {
+            tracing::warn!(
+                path = %path.display(),
+                recorded,
+                found,
+                "display call log is shorter than its record; resetting it"
+            );
+            crate::disk::atomic::truncate_file(path, 0)?;
+        }
+        base = 0;
+    }
     if bytes.is_empty() {
         return Ok(base);
     }
@@ -1908,7 +1828,7 @@ pub fn sealed(dir: &Path) -> Result<Option<Sealed>> {
 /// Seal `from` at `dir`, whole or not at all: `read.json` holds `outcome`, and `workflow/`
 /// the copy, `workflow.js` for a file or text. A copy published first by another process stands,
 /// and is what this answers.
-pub fn seal(dir: &Path, outcome: &Sealed, from: SealFrom<'_>) -> Result<Sealed> {
+pub(crate) fn seal(dir: &Path, outcome: &Sealed, from: SealFrom<'_>) -> Result<Sealed> {
     let parent = dir.parent().unwrap_or(dir);
     crate::disk::atomic::create_dir_all_mode(parent, 0o700)?;
     let leaf = dir.file_name().unwrap_or_default().to_string_lossy();

@@ -850,11 +850,10 @@ fn cancel_removed_workflow_runs(path: &Path, canonical: Option<&Path>) -> Result
         let dir = normalize_path_lexical(dir);
         dir.starts_with(&path) || canonical.is_some_and(|path| dir.starts_with(path))
     };
-    let runs = rimz::store::workflow_run::unended_under(&rimz::disk::paths::rimz_home(), false)?;
+    let runs = rimz::store::workflow_run::unended(false)?;
     let mut failed = false;
     for (state, run) in &runs {
-        let holds = under(&run.checkout) || run.open_bases().any(|base| under(&base));
-        if !holds {
+        if !run.protected_paths().any(|dir| under(&dir)) {
             continue;
         }
         match rimz::launcher::workflow_start::cancel(state, &run.id) {

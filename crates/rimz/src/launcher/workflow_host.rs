@@ -1245,19 +1245,15 @@ fn layout_launch(
 /// When the agent of `launch` began waiting on the user (or `now` if the row carries no stamp),
 /// read by the same [`StepAgents`] rule `waits_on_user` and the views use.
 fn asking_at(agents: &StepAgents<'_>, launch: &str, now: Timestamp) -> Option<Timestamp> {
-    agents.asking(launch).then(|| {
-        let Some(agent) = agents.agent(launch) else {
-            return now;
-        };
-        let native = (agent.status == crate::agents::AgentStatus::Waiting)
-            .then_some(agent.waiting_since)
-            .flatten();
-        let raised = agent.raised_ask.as_ref().map(|ask| ask.since());
-        match (native, raised) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(ts), None) | (None, Some(ts)) => ts,
-            (None, None) => now,
-        }
+    let agent = agents.asking_agent(launch)?;
+    let native = (agent.status == crate::agents::AgentStatus::Waiting)
+        .then_some(agent.waiting_since)
+        .flatten();
+    let raised = agent.raised_ask.as_ref().map(|ask| ask.since());
+    Some(match (native, raised) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(ts), None) | (None, Some(ts)) => ts,
+        (None, None) => now,
     })
 }
 
