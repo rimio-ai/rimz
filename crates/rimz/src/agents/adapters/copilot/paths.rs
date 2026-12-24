@@ -1,7 +1,7 @@
 //! Copilot home, transcript, hook, and optional telemetry path resolution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -9,72 +9,86 @@ use super::super::{AgentErr, Result};
 
 const EVENTS_FILE: &str = "events.jsonl";
 
-pub(super) fn copilot_home() -> Option<PathBuf> {
-    copilot_home_from(
-        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
-        crate::utils::env::var_os("HOME").as_deref(),
-    )
+pub(super) fn copilot_home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    home_from(|key| login_env.get(key).map(OsString::from))
+}
+
+pub(super) fn process_copilot_home() -> Option<PathBuf> {
+    home_from(|key| crate::utils::env::var_os(key))
+}
+
+fn home_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let path = |key| non_empty_path(var(key).as_deref());
+    path("COPILOT_HOME").or_else(|| path("HOME").map(|home| home.join(".copilot")))
 }
 
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    hooks_path_from(
-        login_env.get("RIMZ_COPILOT_HOOKS").map(OsStr::new),
-        login_env.get("COPILOT_HOME").map(OsStr::new),
-        login_env.get("HOME").map(OsStr::new),
-    )
+    config_file_path(login_env, "RIMZ_COPILOT_HOOKS", "hooks/rimz.json", "hooks")
 }
 
 pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    settings_path_from(
-        login_env.get("RIMZ_COPILOT_SETTINGS").map(OsStr::new),
-        login_env.get("COPILOT_HOME").map(OsStr::new),
-        login_env.get("HOME").map(OsStr::new),
+    config_file_path(
+        login_env,
+        "RIMZ_COPILOT_SETTINGS",
+        "settings.json",
+        "settings",
     )
+}
+
+fn config_file_path(
+    login_env: &BTreeMap<String, String>,
+    override_key: &str,
+    relative: &str,
+    label: &str,
+) -> Result<PathBuf> {
+    if let Some(path) = non_empty_env_path(login_env, override_key) {
+        return Ok(path);
+    }
+    copilot_home(login_env)
+        .map(|home| home.join(relative))
+        .ok_or_else(|| AgentErr::Install {
+            agent: "copilot",
+            reason: format!("$COPILOT_HOME and $HOME are not set; cannot resolve Copilot {label}"),
+        })
 }
 
 pub(super) fn session_transcript_path(
     session_id: &str,
     login_env: &BTreeMap<String, String>,
 ) -> Option<PathBuf> {
-    session_transcript_path_from(
-        copilot_home_from(
-            login_env.get("COPILOT_HOME").map(OsStr::new),
-            login_env.get("HOME").map(OsStr::new),
-        )
-        .as_deref(),
-        session_id,
+    safe_session_component(session_id)?;
+    Some(
+        copilot_home(login_env)?
+            .join("session-state")
+            .join(session_id)
+            .join(EVENTS_FILE),
     )
 }
 
 pub(super) fn validated_transcript_path(path: &Path, session_id: &str) -> Option<PathBuf> {
-    validated_transcript_path_from(path, session_id)
+    safe_session_component(session_id)?;
+    (path.file_name() == Some(OsStr::new(EVENTS_FILE))
+        && path.parent().and_then(Path::file_name) == Some(OsStr::new(session_id)))
+    .then(|| path.to_path_buf())
 }
 
 pub(super) fn otel_source(
     prior_path: Option<&Path>,
     login_env: &BTreeMap<String, String>,
 ) -> Option<PathBuf> {
-    let exporter_path = login_env
-        .get("COPILOT_OTEL_FILE_EXPORTER_PATH")
-        .map(OsStr::new);
-    if prior_path.is_none_or(|path| !path.is_file())
-        && non_empty_path(exporter_path).is_none()
-        && otlp_only_config(
-            login_env.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(OsStr::new),
-            login_env.get("COPILOT_OTEL_EXPORTER_TYPE").map(OsStr::new),
-        )
-    {
+    if let Some(path) = prior_path.filter(|path| path.is_file()) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(path) = non_empty_env_path(login_env, "COPILOT_OTEL_FILE_EXPORTER_PATH") {
+        return Some(path);
+    }
+    if otlp_only_config(
+        login_env.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(OsStr::new),
+        login_env.get("COPILOT_OTEL_EXPORTER_TYPE").map(OsStr::new),
+    ) {
         return None;
     }
-    otel_source_from(
-        prior_path,
-        exporter_path,
-        copilot_home_from(
-            login_env.get("COPILOT_HOME").map(OsStr::new),
-            login_env.get("HOME").map(OsStr::new),
-        )
-        .as_deref(),
-    )
+    newest_direct_jsonl(&copilot_home(login_env)?.join("otel"))
 }
 
 pub(super) fn otlp_only_config(endpoint: Option<&OsStr>, exporter_type: Option<&OsStr>) -> bool {
@@ -87,68 +101,12 @@ pub(super) fn otlp_only_config(endpoint: Option<&OsStr>, exporter_type: Option<&
             && !exporter_type.is_some_and(|value| value.eq_ignore_ascii_case("file")))
 }
 
+fn non_empty_env_path(login_env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
+    non_empty_path(login_env.get(key).map(OsStr::new))
+}
+
 fn non_empty_path(raw: Option<&OsStr>) -> Option<PathBuf> {
     raw.filter(|value| !value.is_empty()).map(PathBuf::from)
-}
-
-pub(super) fn copilot_home_from(
-    copilot_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
-    non_empty_path(copilot_home).or_else(|| non_empty_path(home).map(|home| home.join(".copilot")))
-}
-
-pub(super) fn hooks_path_from(
-    override_path: Option<&OsStr>,
-    copilot_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf> {
-    if let Some(path) = non_empty_path(override_path) {
-        return Ok(path);
-    }
-    copilot_home_from(copilot_home, home)
-        .map(|home| home.join("hooks/rimz.json"))
-        .ok_or_else(|| AgentErr::Install {
-            agent: "copilot",
-            reason: "$COPILOT_HOME and $HOME are not set; cannot resolve Copilot hooks".to_owned(),
-        })
-}
-
-pub(super) fn settings_path_from(
-    override_path: Option<&OsStr>,
-    copilot_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf> {
-    if let Some(path) = non_empty_path(override_path) {
-        return Ok(path);
-    }
-    copilot_home_from(copilot_home, home)
-        .map(|home| home.join("settings.json"))
-        .ok_or_else(|| AgentErr::Install {
-            agent: "copilot",
-            reason: "$COPILOT_HOME and $HOME are not set; cannot resolve Copilot settings"
-                .to_owned(),
-        })
-}
-
-pub(super) fn session_transcript_path_from(
-    copilot_home: Option<&Path>,
-    session_id: &str,
-) -> Option<PathBuf> {
-    safe_session_component(session_id)?;
-    Some(
-        copilot_home?
-            .join("session-state")
-            .join(session_id)
-            .join(EVENTS_FILE),
-    )
-}
-
-pub(super) fn validated_transcript_path_from(path: &Path, session_id: &str) -> Option<PathBuf> {
-    safe_session_component(session_id)?;
-    (path.file_name() == Some(OsStr::new(EVENTS_FILE))
-        && path.parent().and_then(Path::file_name) == Some(OsStr::new(session_id)))
-    .then(|| path.to_path_buf())
 }
 
 fn safe_session_component(session_id: &str) -> Option<()> {
@@ -157,20 +115,6 @@ fn safe_session_component(session_id: &str) -> Option<()> {
         (Some(Component::Normal(value)), None) if !value.is_empty() => Some(()),
         _ => None,
     }
-}
-
-pub(super) fn otel_source_from(
-    prior_path: Option<&Path>,
-    exporter_path: Option<&OsStr>,
-    copilot_home: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(path) = prior_path.filter(|path| path.is_file()) {
-        return Some(path.to_path_buf());
-    }
-    if let Some(path) = non_empty_path(exporter_path) {
-        return Some(path);
-    }
-    newest_direct_jsonl(&copilot_home?.join("otel"))
 }
 
 fn newest_direct_jsonl(dir: &Path) -> Option<PathBuf> {
@@ -193,81 +137,83 @@ mod tests {
 
     use super::*;
 
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
     #[test]
     fn home_and_hook_precedence_ignore_empty_values() {
         assert_eq!(
-            copilot_home_from(
-                Some(OsStr::new("/alt/copilot")),
-                Some(OsStr::new("/home/user"))
-            ),
+            copilot_home(&env(&[
+                ("COPILOT_HOME", "/alt/copilot"),
+                ("HOME", "/home/user")
+            ])),
             Some(PathBuf::from("/alt/copilot"))
         );
         assert_eq!(
-            copilot_home_from(Some(OsStr::new("")), Some(OsStr::new("/home/user"))),
+            copilot_home(&env(&[("COPILOT_HOME", ""), ("HOME", "/home/user")])),
             Some(PathBuf::from("/home/user/.copilot"))
         );
         assert_eq!(
-            hooks_path_from(
-                Some(OsStr::new("/override/rimz.json")),
-                Some(OsStr::new("/alt/copilot")),
-                None,
-            )
+            hooks_path(&env(&[
+                ("RIMZ_COPILOT_HOOKS", "/override/rimz.json"),
+                ("COPILOT_HOME", "/alt/copilot"),
+            ]))
             .unwrap(),
             PathBuf::from("/override/rimz.json")
         );
         assert_eq!(
-            hooks_path_from(None, Some(OsStr::new("/alt/copilot")), None).unwrap(),
+            hooks_path(&env(&[("COPILOT_HOME", "/alt/copilot")])).unwrap(),
             PathBuf::from("/alt/copilot/hooks/rimz.json")
         );
-        assert!(hooks_path_from(None, Some(OsStr::new("")), None).is_err());
+        assert!(hooks_path(&env(&[("COPILOT_HOME", "")])).is_err());
         assert_eq!(
-            settings_path_from(
-                Some(OsStr::new("/override/settings.json")),
-                Some(OsStr::new("/alt/copilot")),
-                None,
-            )
+            settings_path(&env(&[
+                ("RIMZ_COPILOT_SETTINGS", "/override/settings.json"),
+                ("COPILOT_HOME", "/alt/copilot"),
+            ]))
             .unwrap(),
             PathBuf::from("/override/settings.json")
         );
         assert_eq!(
-            settings_path_from(None, Some(OsStr::new("/alt/copilot")), None).unwrap(),
+            settings_path(&env(&[("COPILOT_HOME", "/alt/copilot")])).unwrap(),
             PathBuf::from("/alt/copilot/settings.json")
         );
         assert_eq!(
-            settings_path_from(None, None, Some(OsStr::new("/home/user"))).unwrap(),
+            settings_path(&env(&[("HOME", "/home/user")])).unwrap(),
             PathBuf::from("/home/user/.copilot/settings.json")
         );
-        assert!(settings_path_from(None, Some(OsStr::new("")), None).is_err());
+        assert!(settings_path(&env(&[("COPILOT_HOME", "")])).is_err());
     }
 
     #[test]
     fn transcript_paths_require_one_safe_component_and_matching_native_parent() {
-        let home = Path::new("/alt/copilot");
+        let home_env = env(&[("COPILOT_HOME", "/alt/copilot")]);
         assert_eq!(
-            session_transcript_path_from(Some(home), "session-1"),
+            session_transcript_path("session-1", &home_env),
             Some(PathBuf::from(
                 "/alt/copilot/session-state/session-1/events.jsonl"
             ))
         );
         for unsafe_id in ["", ".", "..", "a/b", "/absolute"] {
             assert!(
-                session_transcript_path_from(Some(home), unsafe_id).is_none(),
+                session_transcript_path(unsafe_id, &home_env).is_none(),
                 "{unsafe_id}"
             );
         }
 
         let native = Path::new("/elsewhere/session-1/events.jsonl");
         assert_eq!(
-            validated_transcript_path_from(native, "session-1"),
+            validated_transcript_path(native, "session-1"),
             Some(native.to_path_buf())
         );
-        assert!(validated_transcript_path_from(native, "session-2").is_none());
+        assert!(validated_transcript_path(native, "session-2").is_none());
         assert!(
-            validated_transcript_path_from(
-                Path::new("/elsewhere/session-1/other.jsonl"),
-                "session-1"
-            )
-            .is_none()
+            validated_transcript_path(Path::new("/elsewhere/session-1/other.jsonl"), "session-1")
+                .is_none()
         );
     }
 
@@ -296,22 +242,19 @@ mod tests {
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(2))
             .unwrap();
 
+        let home_str = home.to_string_lossy();
+        let base_env = env(&[("COPILOT_HOME", &home_str)]);
+        let explicit_env = env(&[
+            ("COPILOT_HOME", &home_str),
+            ("COPILOT_OTEL_FILE_EXPORTER_PATH", "/explicit.jsonl"),
+        ]);
+
+        assert_eq!(otel_source(None, &base_env), Some(newer.clone()));
         assert_eq!(
-            otel_source_from(None, None, Some(&home)),
-            Some(newer.clone())
-        );
-        assert_eq!(
-            otel_source_from(None, Some(OsStr::new("/explicit.jsonl")), Some(&home)),
+            otel_source(None, &explicit_env),
             Some(PathBuf::from("/explicit.jsonl"))
         );
-        assert_eq!(
-            otel_source_from(
-                Some(&older),
-                Some(OsStr::new("/explicit.jsonl")),
-                Some(&home)
-            ),
-            Some(older)
-        );
+        assert_eq!(otel_source(Some(&older), &explicit_env), Some(older));
     }
 
     #[test]
