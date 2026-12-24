@@ -618,17 +618,17 @@ fn updater_argv(home: &Path, argv: &[OsString]) -> bool {
 
 fn pid_record_matches(record: &PidRecord) -> bool {
     #[cfg(target_os = "linux")]
-    if let Some(identity) = record
-        .process_identity
-        .as_ref()
-        .and_then(|value| LinuxProcessIdentity::deserialize(value).ok())
-        && let Some(boot_id) = crate::proc::boot_id()
     {
-        if boot_id != identity.boot_id {
+        let Some(metrics) = crate::proc::stat_metrics(record.pid) else {
             return false;
-        }
-        if let Some(metrics) = crate::proc::stat_metrics(record.pid) {
-            return metrics.start_ticks == identity.start_ticks;
+        };
+        if let Some(identity) = record
+            .process_identity
+            .as_ref()
+            .and_then(|value| LinuxProcessIdentity::deserialize(value).ok())
+            && let Some(boot_id) = crate::proc::boot_id()
+        {
+            return boot_id == identity.boot_id && metrics.start_ticks == identity.start_ticks;
         }
     }
     let pid = record.pid.to_string();
