@@ -567,6 +567,25 @@ fn launch_and_process_identity_match_mcode() {
 }
 
 #[test]
+fn is_interactive_process_handles_shell_wrappers_and_apostrophes() {
+    let definition = adapter();
+    for command in [
+        "sh -c 'mcode exec hello'",
+        "bash -lc 'mcode acp'",
+        "env FOO=1 sh -c 'mcode --model m exec hi'",
+    ] {
+        assert!(!definition.is_interactive_process(command), "{command}");
+    }
+    for command in [
+        "sh -c 'mcode -- hello'",
+        "mcode -- fix don't",
+        "/bin/rimz agents exec minimax --request-file \"/tmp/don't\"",
+    ] {
+        assert!(definition.is_interactive_process(command), "{command}");
+    }
+}
+
+#[test]
 fn pre_tool_use_emits_tool_start_and_excludes_child_and_post_tool() {
     use crate::agent_activity::ToolUse;
 

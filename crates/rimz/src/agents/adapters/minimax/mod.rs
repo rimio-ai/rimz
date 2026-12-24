@@ -241,16 +241,11 @@ impl LaunchCapability for MiniMaxAdapter {
     }
 
     fn is_interactive_process(&self, command: &str) -> bool {
-        let Some(words) = shlex::split(command) else {
-            return false;
-        };
-        let program = crate::proc::command::effective_program_info(command);
-        if program.from_exec_wrapper {
+        if crate::proc::command::effective_program_info(command).from_exec_wrapper {
             return true;
         }
-        let program = program.program;
-        let start = words.iter().position(|word| word == program).unwrap_or(0);
-        let mut words = words.iter().skip(start + 1);
+        let argv = crate::proc::command::effective_argv(command);
+        let mut words = argv.words.iter().skip(1).copied();
         let is_prompt = |word: &str| {
             !matches!(
                 word,
@@ -271,10 +266,10 @@ impl LaunchCapability for MiniMaxAdapter {
         };
         while let Some(word) = words.next() {
             if word == "--" {
-                return words.next().is_none_or(|word| is_prompt(word));
+                return words.next().is_none_or(is_prompt);
             }
             if matches!(
-                word.as_str(),
+                word,
                 "--model"
                     | "-m"
                     | "--session"
