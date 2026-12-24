@@ -334,7 +334,7 @@ impl crate::agents::capabilities::ContextCapability for KiroAdapter {
         )?;
         let stat = ctx.changed_transcript(TranscriptStat::from_path(&path)?)?;
         Some(LocalContextRefresh {
-            context: session::refresh_context(&path),
+            context: session::refresh_context(&path)?,
             transcript_path: Some(path.to_string_lossy().into_owned()),
             transcript_stat: Some(stat),
             ..LocalContextRefresh::default()
