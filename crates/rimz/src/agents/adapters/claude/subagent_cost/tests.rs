@@ -633,3 +633,73 @@ fn cursor_ignores_blank_and_padded_synthetic_models_and_trims_valid_model() {
 
     assert_eq!(advance(&parent, None).model.as_deref(), Some("model-a"));
 }
+
+#[test]
+fn advisor_iterations_price_when_main_usage_is_empty_or_not_priceable() {
+    let (_dir, parent, child) = session();
+    write_lines(
+        &child,
+        &[line(
+            "msg-1",
+            "req-1",
+            "model-a",
+            json!({
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "iterations": [{"type": "advisor_message", "model": "model-b", "input_tokens": 2}]
+            }),
+        )],
+    );
+    let empty_main = advance(&parent, None);
+    assert!(!empty_main.unpriced);
+    assert_eq!(empty_main.last_call, None);
+    assert_eq!(empty_main.display_cost(), Some(6.0));
+
+    write_lines(
+        &child,
+        &[line(
+            "msg-2",
+            "req-2",
+            "<synthetic>",
+            json!({
+                "input_tokens": 5,
+                "iterations": [{"type": "advisor_message", "model": "model-b", "input_tokens": 2}]
+            }),
+        )],
+    );
+    let synthetic_main = advance(&parent, None);
+    assert!(!synthetic_main.unpriced);
+    assert_eq!(synthetic_main.display_cost(), Some(6.0));
+
+    write_lines(
+        &child,
+        &[line(
+            "msg-3",
+            "req-3",
+            "model-a",
+            json!({
+                "input_tokens": 0,
+                "iterations": [{"type": "advisor_message", "model": "future-advisor", "input_tokens": 2}]
+            }),
+        )],
+    );
+    let unpriced_advisor = advance(&parent, None);
+    assert!(unpriced_advisor.unpriced);
+    assert_eq!(unpriced_advisor.display_cost(), None);
+
+    write_lines(
+        &child,
+        &[line(
+            "msg-4",
+            "req-4",
+            "future-main",
+            json!({
+                "input_tokens": 5,
+                "iterations": [{"type": "advisor_message", "model": "model-b", "input_tokens": 2}]
+            }),
+        )],
+    );
+    let unpriced_main = advance(&parent, None);
+    assert!(unpriced_main.unpriced);
+    assert_eq!(unpriced_main.display_cost(), None);
+}

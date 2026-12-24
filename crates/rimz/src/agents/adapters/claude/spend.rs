@@ -459,7 +459,7 @@ pub(super) fn parse(
             _ => {}
         }
         let usage = &entry.message.usage;
-        let Some(mut main_entry) = usage_entry(
+        if let Some(mut main_entry) = usage_entry(
             usage,
             entry.message.model.as_deref(),
             entry.cost_usd,
@@ -471,35 +471,34 @@ pub(super) fn parse(
             },
             prices,
             &mut unknown_models,
-        ) else {
-            continue;
-        };
-        if entry.is_sidechain != Some(true)
-            && let Some(retention) = cache_write_retention(usage)
-        {
-            tail.last_cache_write = Some(retention);
+        ) {
+            if entry.is_sidechain != Some(true)
+                && let Some(retention) = cache_write_retention(usage)
+            {
+                tail.last_cache_write = Some(retention);
+            }
+            main_entry.timing = state
+                .current_message
+                .as_ref()
+                .and_then(|current| current.start_ms)
+                .and_then(|start| iso_to_unix_ms(ts)?.checked_sub(start))
+                .and_then(|ms| response_timing(main_entry.output, ms));
+            for name in entry
+                .message
+                .content
+                .iter()
+                .filter(|block| block.kind.as_deref() == Some("tool_use"))
+                .filter_map(|block| block.name.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                main_entry.tool_calls.increment(name);
+            }
+            if origin.is_none() {
+                origin = origin_path(entry.cwd.as_deref());
+            }
+            entries.push(main_entry);
         }
-        main_entry.timing = state
-            .current_message
-            .as_ref()
-            .and_then(|current| current.start_ms)
-            .and_then(|start| iso_to_unix_ms(ts)?.checked_sub(start))
-            .and_then(|ms| response_timing(main_entry.output, ms));
-        for name in entry
-            .message
-            .content
-            .iter()
-            .filter(|block| block.kind.as_deref() == Some("tool_use"))
-            .filter_map(|block| block.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            main_entry.tool_calls.increment(name);
-        }
-        if origin.is_none() {
-            origin = origin_path(entry.cwd.as_deref());
-        }
-        entries.push(main_entry);
 
         for (index, iteration) in usage
             .iterations
@@ -532,6 +531,9 @@ pub(super) fn parse(
                 prices,
                 &mut unknown_models,
             ) {
+                if origin.is_none() {
+                    origin = origin_path(entry.cwd.as_deref());
+                }
                 entries.push(advisor_entry);
             }
         }
