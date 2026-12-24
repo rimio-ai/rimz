@@ -38,7 +38,7 @@ pub(super) const ANSWER_ACTIONS: AnswerActions = AnswerActions {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct AskUserQuestionResponse {
-    #[serde(deserialize_with = "null_to_default")]
+    #[serde(deserialize_with = "lossy_map")]
     annotations: Map<String, Value>,
     #[serde(deserialize_with = "null_to_default")]
     answers: Map<String, Value>,
@@ -233,6 +233,16 @@ fn value_text(value: &Value) -> Option<String> {
     }
 }
 
+fn lossy_map<'de, D>(deserializer: D) -> Result<Map<String, Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(
+        crate::agents::transcript_fs::deserialize_optional_object_lossy(deserializer)?
+            .unwrap_or_default(),
+    )
+}
+
 fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -373,6 +383,31 @@ mod tests {
                     "annotations": null,
                     "answers": { "Choose deployment path?": "safe" },
                     "questions": null
+                }),
+                vec![AskAnswer {
+                    question: Some("Choose deployment path?".to_owned()),
+                    chosen: vec!["safe".to_owned()],
+                    note: None,
+                }],
+            ),
+            (
+                "non-object annotations keep structured answers",
+                json!({
+                    "annotations": [],
+                    "answers": { "Choose deployment path?": "safe" },
+                    "questions": [{ "question": "Choose deployment path?" }]
+                }),
+                vec![AskAnswer {
+                    question: Some("Choose deployment path?".to_owned()),
+                    chosen: vec!["safe".to_owned()],
+                    note: None,
+                }],
+            ),
+            (
+                "scalar annotations keep structured answers",
+                json!({
+                    "annotations": "unexpected",
+                    "answers": { "Choose deployment path?": "safe" }
                 }),
                 vec![AskAnswer {
                     question: Some("Choose deployment path?".to_owned()),
