@@ -248,14 +248,12 @@ const OPENCODE_HOOKS: &[HookEventSpec] = &[
         "permission_ask",
         r#"{"session_id":"ses_1","request_id":"r","tool_name":"bash"}"#,
         AskKind::Permission,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::blocking(
         "question_ask",
         r#"{"session_id":"ses_1","request_id":"r","title":"Which database?"}"#,
         AskKind::Question,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "permission_replied",
         r#"{"session_id":"ses_1","request_id":"r","reply":"once"}"#,

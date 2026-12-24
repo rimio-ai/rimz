@@ -210,7 +210,6 @@ const COPILOT_HOOKS: &[HookEventSpec] = &[
         r#"{"sessionId":"sess-1","toolName":"ask_user","toolArgs":{"question":"Proceed?"}}"#,
         AskKind::Question,
     )
-    .synchronous()
     .with_matcher("ask_user")
     .with_lifecycle_fallback(),
     HookEventSpec::blocking(
@@ -230,8 +229,7 @@ const COPILOT_HOOKS: &[HookEventSpec] = &[
         "permissionRequest",
         r#"{"sessionId":"sess-1","toolName":"bash"}"#,
         AskKind::Permission,
-    )
-    .synchronous(),
+    ),
     HookEventSpec::lifecycle(
         "agentStop",
         r#"{"sessionId":"sess-1","stopReason":"end_turn"}"#,

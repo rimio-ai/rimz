@@ -11,12 +11,12 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use super::managed_source::RIMZ_MANAGED_MARKER;
 use super::provider_file;
 use super::{AgentErr, Result, StatusLineChange, managed_statusline, settings_json};
 use crate::agents::{HookInstallFilePreview, read_optional_file};
 
 const STATUS_LINE_KEY: &str = "statusLine";
-const LEGACY_MANAGED_KEY: &str = "_rimz_managed";
 const LEGACY_WRAPPED_KEY: &str = "_rimz_wrapped";
 
 /// One provider's statusline: whose it is, what RimZ writes, and which of the
@@ -300,7 +300,7 @@ fn strip_legacy_keys(value: Value) -> Value {
     let Value::Object(mut object) = value else {
         return value;
     };
-    object.remove(LEGACY_MANAGED_KEY);
+    object.remove(RIMZ_MANAGED_MARKER);
     object.remove(LEGACY_WRAPPED_KEY);
     Value::Object(object)
 }

@@ -282,7 +282,7 @@ fn helper_env(inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     let mut config = inherited
-        .get("OPENCODE_CONFIG_CONTENT")
+        .get(CONFIG_ENV)
         .and_then(|raw| crate::agents::jsonc::from_slice::<Value>(raw.as_bytes()).ok())
         .and_then(|value| value.as_object().cloned())
         .filter(|object| object.get("policies").is_none_or(Value::is_array))
@@ -304,10 +304,7 @@ fn helper_env(inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         policies.push(json!({"action":"integration.use", "resource":resource, "effect":"deny"}));
     }
     config.insert("policies".into(), Value::Array(policies));
-    env.insert(
-        "OPENCODE_CONFIG_CONTENT".into(),
-        Value::Object(config).to_string(),
-    );
+    env.insert(CONFIG_ENV.into(), Value::Object(config).to_string());
     for key in [
         "OPENCODE_DISABLE_MODELS_FETCH",
         "OPENCODE_FILEWATCHER_DISABLE",
