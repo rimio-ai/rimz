@@ -654,3 +654,37 @@ fn pre_tool_use_extracts_target_and_permission_request_emits_permission_tool() {
         })
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn managed_artifacts_present_ignores_symlinked_and_foreign_packages() {
+    let managed = adapter().managed_integration().unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let package = root.path().join("plugins/rimz");
+    std::fs::create_dir_all(package.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &package).unwrap();
+    let env = BTreeMap::from([("MINIMAX_DATA_DIR".into(), root.path().display().to_string())]);
+    assert!(!managed.managed_artifacts_present(&env));
+
+    std::fs::remove_file(&package).unwrap();
+    std::fs::create_dir_all(package.join(".minimax-plugin")).unwrap();
+    std::fs::write(
+        package.join(".minimax-plugin/plugin.json"),
+        r#"{"name":"user-plugin"}"#,
+    )
+    .unwrap();
+    assert!(!managed.managed_artifacts_present(&env));
+
+    std::fs::remove_dir_all(&package).unwrap();
+    std::fs::create_dir_all(package.join("hooks")).unwrap();
+    std::fs::write(package.join("hooks/user.json"), "{}").unwrap();
+    assert!(!managed.managed_artifacts_present(&env));
+
+    std::fs::remove_dir_all(&package).unwrap();
+    managed
+        .install(&env, crate::agents::HookInstallOptions::default())
+        .unwrap();
+    assert!(managed.managed_artifacts_present(&env));
+}
