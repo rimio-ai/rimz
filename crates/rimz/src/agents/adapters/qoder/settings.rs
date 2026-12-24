@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::agents::capabilities::LaunchBlocker;
+
+fn read_layer(path: PathBuf) -> Option<(PathBuf, Value)> {
+    let bytes = std::fs::read(&path).ok()?;
+    let value: Value = crate::agents::jsonc::from_slice(&bytes).ok()?;
+    Some((path, value))
+}
 
 pub(super) fn hook_blocker(
     cwd: &Path,
@@ -30,19 +36,22 @@ pub(super) fn hook_blocker(
             )));
         }
     }
-    let mut paths: Vec<_> = super::install::settings_path(env).into_iter().collect();
-    paths.extend([
-        cwd.join(".qoder/settings.json"),
-        cwd.join(".qoder/settings.local.json"),
-    ]);
-    let layers = paths
-        .into_iter()
-        .filter_map(|path| {
-            let bytes = std::fs::read(&path).ok()?;
-            let value: Value = crate::agents::jsonc::from_slice(&bytes).ok()?;
-            Some((path, value))
-        })
-        .collect::<Vec<_>>();
+    let user_layer = super::install::settings_path(env).ok().and_then(read_layer);
+    let trusted = super::folder_trust::is_trusted(cwd, user_layer.as_ref().map(|(_, value)| value));
+    let mut layers = Vec::new();
+    if let Some(layer) = user_layer {
+        layers.push(layer);
+    }
+    if trusted {
+        layers.extend(
+            [
+                cwd.join(".qoder/settings.json"),
+                cwd.join(".qoder/settings.local.json"),
+            ]
+            .into_iter()
+            .filter_map(read_layer),
+        );
+    }
     for (pointer, setting, disabled, fix) in [
         ("/disableAllHooks", "disableAllHooks", true, "false"),
         ("/hooksConfig/enabled", "hooksConfig.enabled", false, "true"),
