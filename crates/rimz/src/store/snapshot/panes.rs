@@ -11,7 +11,6 @@ use crate::agents::AgentState;
 use crate::agents::registry::command_agent_kind;
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::pane::{PaneRef, RuntimeOwnerKind};
-use crate::store::session_death::agent_owner_pid;
 use crate::store::snapshot::row::SidebarRow;
 
 mod lazy;
@@ -333,14 +332,9 @@ pub(super) fn is_daemon_owned(agent: &AgentState, daemon_pids: &BTreeSet<u32>) -
     if !daemon_hooked || agent.parent_agent_id.is_some() {
         return false;
     }
-    if agent
-        .runtime_owner
-        .as_ref()
-        .is_some_and(|owner| owner.kind == RuntimeOwnerKind::Daemon)
-    {
-        return true;
-    }
-    agent_owner_pid(agent).is_some_and(|pid| daemon_pids.contains(&pid))
+    agent.runtime_owner.as_ref().is_some_and(|owner| {
+        owner.kind == RuntimeOwnerKind::Daemon || daemon_pids.contains(&owner.pid)
+    })
 }
 
 /// Admission feeds rows, agent_panes, rimz agents, and message addressing. A

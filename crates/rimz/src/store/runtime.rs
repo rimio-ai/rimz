@@ -479,16 +479,7 @@ pub fn agent_liveness(agent: &AgentState) -> AgentLiveness {
 /// tokens (matching bare `<ticks>` against `ns:<ino>:<ticks>` across a reload, or
 /// either side omitting `process_start`).
 pub fn same_owner_process(left: &RuntimeOwner, right: &RuntimeOwner) -> bool {
-    if left.pid != right.pid {
-        return false;
-    }
-    match (
-        left.process_start.as_deref(),
-        right.process_start.as_deref(),
-    ) {
-        (Some(a), Some(b)) => crate::proc::start_tokens_compatible(a, b),
-        _ => true,
-    }
+    session_death::same_owner_process(left, right)
 }
 
 /// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`,

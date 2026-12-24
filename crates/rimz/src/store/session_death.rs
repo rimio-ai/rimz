@@ -20,30 +20,15 @@ use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
 /// abandoned one clears on its own.
 pub(super) const GHOST_SESSION_TTL_SECS: i64 = 3 * 60 * 60;
 
-pub(super) fn agent_is_pidless(agent: &AgentState) -> bool {
-    match agent.runtime_owner.as_ref().map(|owner| owner.kind) {
-        Some(RuntimeOwnerKind::Agent | RuntimeOwnerKind::Script) => false,
-        Some(RuntimeOwnerKind::Daemon) => true,
-        None => true,
-    }
-}
-
-/// The pid the hook recorded as this session's owner. In daemon mode this is
-/// the shared app-server daemon; in standalone mode it is the session's own
-/// process.
-pub(super) fn agent_owner_pid(agent: &AgentState) -> Option<u32> {
-    agent.runtime_owner.as_ref().map(|owner| owner.pid)
-}
-
-pub(super) fn session_age_secs(now: Timestamp, agent: &AgentState) -> i64 {
-    now.duration_since(agent.last_activity).as_secs()
-}
-
 // Provider-native subagents follow their parent, not these session reaps.
 pub(super) fn runtime_ghost(now: Timestamp, agent: &AgentState) -> bool {
+    let pidless = match agent.runtime_owner.as_ref().map(|owner| owner.kind) {
+        Some(RuntimeOwnerKind::Agent | RuntimeOwnerKind::Script) => false,
+        Some(RuntimeOwnerKind::Daemon) | None => true,
+    };
     !agent.is_provider_subagent()
-        && agent_is_pidless(agent)
-        && session_age_secs(now, agent) > GHOST_SESSION_TTL_SECS
+        && pidless
+        && now.duration_since(agent.last_activity).as_secs() > GHOST_SESSION_TTL_SECS
 }
 
 pub(super) fn runtime_superseded<'a>(
@@ -237,24 +222,26 @@ pub(in crate::store) fn same_instance_placement(
         (Some(older_owner), Some(newer_owner))
             if older_owner.kind == RuntimeOwnerKind::Agent
                 && newer_owner.kind == RuntimeOwnerKind::Agent
-                && older_owner.pid == newer_owner.pid
-                && compatible_start_tokens(
-                    older_owner.process_start.as_deref(),
-                    newer_owner.process_start.as_deref(),
-                )
+                && same_owner_process(older_owner, newer_owner)
     )
+}
+
+pub(super) fn same_owner_process(left: &RuntimeOwner, right: &RuntimeOwner) -> bool {
+    if left.pid != right.pid {
+        return false;
+    }
+    match (
+        left.process_start.as_deref(),
+        right.process_start.as_deref(),
+    ) {
+        (Some(a), Some(b)) => crate::proc::start_tokens_compatible(a, b),
+        _ => true,
+    }
 }
 
 fn compatible_tokens<T: PartialEq>(older: Option<&T>, newer: Option<&T>) -> bool {
     match (older, newer) {
         (Some(older), Some(newer)) => older == newer,
-        _ => true,
-    }
-}
-
-fn compatible_start_tokens(older: Option<&str>, newer: Option<&str>) -> bool {
-    match (older, newer) {
-        (Some(older), Some(newer)) => crate::proc::start_tokens_compatible(older, newer),
         _ => true,
     }
 }
@@ -314,10 +301,10 @@ fn cleared_conversation_supersedes(older: &AgentState, newer: &AgentState) -> bo
 /// instead.
 /// Unknown owners never collapse — a missing pid cannot prove a relaunch.
 fn relaunched_in_pane(older: &AgentState, newer: &AgentState) -> bool {
-    match (agent_owner_pid(older), agent_owner_pid(newer)) {
-        (Some(older_pid), Some(newer_pid)) => older_pid != newer_pid,
-        _ => false,
-    }
+    matches!(
+        (&older.runtime_owner, &newer.runtime_owner),
+        (Some(older), Some(newer)) if older.pid != newer.pid
+    )
 }
 
 #[cfg(test)]
