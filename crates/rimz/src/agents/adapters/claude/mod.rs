@@ -1504,8 +1504,15 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
             return None;
         }
         let matches_session = |path: &Path| {
-            path.components()
-                .any(|component| component.as_os_str().to_string_lossy().contains(session_id))
+            let file_name = path.file_name().and_then(std::ffi::OsStr::to_str);
+            if file_name == Some("chat.jsonl") {
+                path.parent()
+                    .and_then(Path::file_name)
+                    .and_then(std::ffi::OsStr::to_str)
+                    == Some(session_id)
+            } else {
+                file_name.and_then(|name| name.strip_suffix(".jsonl")) == Some(session_id)
+            }
         };
         let files: Vec<PathBuf> = self
             .transcript_files(login_env)
