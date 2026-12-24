@@ -290,31 +290,14 @@ fn live_stragglers_in_audit(store: &rimz::Store) -> Result<Vec<AgentState>> {
     let audit = store
         .runtime_projection(rimz::RuntimeScope::Audit)
         .context("reading audit agent rollup")?;
-    let holders = rimz::agents::state::LaunchHolders::new(&audit.agents);
-    let mut stragglers: Vec<AgentState> = audit
-        .agents
-        .iter()
-        .filter(|agent| rimz::store::runtime::is_live_straggler(&audit.agents, &holders, agent))
-        .cloned()
-        .collect();
-    stragglers.sort_by(|left, right| {
-        right
-            .last_activity
-            .cmp(&left.last_activity)
-            .then_with(|| right.agent_id.cmp(&left.agent_id))
-    });
+    let stragglers = rimz::store::runtime::live_stragglers(&audit.agents);
     let mut deduped: Vec<AgentState> = Vec::with_capacity(stragglers.len());
     for candidate in stragglers {
-        let duplicate_process = candidate.runtime_owner.as_ref().is_some_and(|owner| {
-            deduped.iter().any(|existing| {
-                existing
-                    .runtime_owner
-                    .as_ref()
-                    .is_some_and(|other| rimz::store::runtime::same_owner_process(owner, other))
-            })
-        });
-        if !duplicate_process {
-            deduped.push(candidate);
+        if !deduped
+            .iter()
+            .any(|existing| rimz::store::runtime::shares_owner_process(candidate, existing))
+        {
+            deduped.push(candidate.clone());
         }
     }
     Ok(deduped)

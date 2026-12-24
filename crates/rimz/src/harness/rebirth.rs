@@ -22,11 +22,24 @@ use crate::harness::resume::{
 use crate::ids::{AgentKind, AgentSessionId, WorkspaceId};
 use crate::mux::{MuxBackend, ResumeTab};
 use crate::store::event::{LastDeathMarker, SessionDeathAgent, SessionDeathCause};
-use crate::store::runtime::{
-    AgentLiveness, OWNER_EXIT_BOUND, agent_liveness, audit_projection, await_owner_exits,
-};
+use crate::store::runtime::{AgentLiveness, OWNER_EXIT_BOUND, agent_liveness, audit_projection};
 use crate::store::snapshot::find_agent;
 use crate::store::{live_roster, pending_recovery};
+
+const OWNER_EXIT_POLL: Duration = Duration::from_millis(25);
+
+fn await_owner_exits(agents: &[&AgentState], deadline: Instant) -> bool {
+    let mut slept = false;
+    while agents
+        .iter()
+        .any(|agent| matches!(agent_liveness(agent), AgentLiveness::Live { .. }))
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(OWNER_EXIT_POLL);
+        slept = true;
+    }
+    slept
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RebirthErr {

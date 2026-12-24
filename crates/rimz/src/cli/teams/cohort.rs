@@ -67,37 +67,20 @@ fn cohorts_with_stragglers<'a>(
         }
         grouped.insert(cohort.instance, cohort.members);
     }
-    let holders = rimz::agents::state::LaunchHolders::new(audit_agents);
-    let mut stragglers: Vec<&'a AgentState> = audit_agents
-        .iter()
+    for straggler in rimz::store::runtime::live_stragglers(audit_agents)
+        .into_iter()
         .filter(|agent| {
-            agent.parent_agent_id.is_none()
-                && !agent.is_provider_subagent()
-                && !seen_keys.contains(&(&agent.kind, &agent.agent_id))
-                && rimz::store::runtime::is_live_straggler(audit_agents, &holders, agent)
+            agent.parent_agent_id.is_none() && !seen_keys.contains(&(&agent.kind, &agent.agent_id))
         })
-        .collect();
-    stragglers.sort_by(|left, right| {
-        right
-            .last_activity
-            .cmp(&left.last_activity)
-            .then_with(|| right.agent_id.cmp(&left.agent_id))
-    });
-    for straggler in stragglers {
+    {
         let Some(instance) = straggler.team_instance() else {
             continue;
         };
         let entry = grouped.entry(instance).or_default();
-        let duplicate_process = straggler.runtime_owner.as_ref().is_some_and(|owner| {
-            entry.iter().any(|existing| {
-                existing.ended_at.is_some()
-                    && existing
-                        .runtime_owner
-                        .as_ref()
-                        .is_some_and(|other| rimz::store::runtime::same_owner_process(owner, other))
-            })
-        });
-        if !duplicate_process {
+        if !entry.iter().any(|existing| {
+            existing.ended_at.is_some()
+                && rimz::store::runtime::shares_owner_process(straggler, existing)
+        }) {
             entry.push(straggler);
         }
     }
