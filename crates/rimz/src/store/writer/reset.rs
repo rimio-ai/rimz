@@ -87,10 +87,12 @@ fn remove_owned_except_runs(
 
 fn cancel_active_runs_for_reset_locked(paths: &super::super::StatePaths) -> Result<Vec<RunRecord>> {
     let mut canceled = Vec::new();
-    for mut record in run::list(&paths.runs_dir)? {
-        if !record.mark_terminal(RunStatus::Canceled, Timestamp::now()) {
+    for record in run::listing(&paths.runs_dir)?.iter() {
+        if record.status.is_terminal() {
             continue;
         }
+        let mut record = record.clone();
+        record.mark_terminal(RunStatus::Canceled, Timestamp::now());
         run::write(&paths.runs_dir, &record)?;
         canceled.push(record);
     }

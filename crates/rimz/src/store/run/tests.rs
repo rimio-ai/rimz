@@ -29,8 +29,7 @@ fn run_listing_aged_directory_skips_record_stats_and_enumeration() {
     let before = super::super::sidecar::testkit::read_counts();
     let warm = listing(dir.path()).unwrap();
     assert_eq!(super::super::sidecar::testkit::read_counts(), before);
-    assert_eq!(warm.generation, cold.generation);
-    assert!(Arc::ptr_eq(&cold.records, &warm.records));
+    assert!(Arc::ptr_eq(&cold, &warm));
 }
 
 #[test]
@@ -40,12 +39,12 @@ fn run_listing_sees_write_after_aged_reuse() {
     write(dir.path(), &record).unwrap();
     set_directory_mtime(dir.path(), std::time::SystemTime::UNIX_EPOCH);
     let cold = listing(dir.path()).unwrap();
-    assert_eq!(listing(dir.path()).unwrap().generation, cold.generation);
+    assert!(Arc::ptr_eq(&listing(dir.path()).unwrap(), &cold));
     record.prompt = "new task".into();
     write(dir.path(), &record).unwrap();
     let changed = listing(dir.path()).unwrap();
     assert_eq!(changed[0].prompt, "new task");
-    assert_eq!(changed.generation, cold.generation + 1);
+    assert!(!Arc::ptr_eq(&changed, &cold));
 }
 
 #[test]
@@ -61,7 +60,7 @@ fn run_listing_sees_same_tick_write_inside_margin() {
     set_directory_mtime(dir.path(), modified);
     let changed = listing(dir.path()).unwrap();
     assert_eq!(changed[0].prompt, "new task");
-    assert_eq!(changed.generation, cold.generation + 1);
+    assert!(!Arc::ptr_eq(&changed, &cold));
 }
 
 #[test]
@@ -74,9 +73,7 @@ fn run_listing_reuses_unchanged_records_per_directory() {
     super::super::sidecar::testkit::reset_parse_reads();
     let warm = listing(first.path()).unwrap();
     assert_eq!(super::super::sidecar::testkit::parse_reads(), 0);
-    assert_eq!(cold.generation, 1);
-    assert_eq!(warm.generation, cold.generation);
-    assert!(std::sync::Arc::ptr_eq(&cold.records, &warm.records));
+    assert!(Arc::ptr_eq(&cold, &warm));
 }
 
 #[test]
@@ -90,7 +87,7 @@ fn run_listing_reloads_reopened_terminal_record() {
     write(dir.path(), &record).unwrap();
     super::super::sidecar::testkit::reset_parse_reads();
     let reopened = listing(dir.path()).unwrap();
-    assert_eq!(reopened.generation, cold.generation + 1);
+    assert!(!Arc::ptr_eq(&reopened, &cold));
     assert_eq!(reopened[0].status, RunStatus::Running);
     assert_eq!(super::super::sidecar::testkit::parse_reads(), 1);
 }
@@ -113,7 +110,7 @@ fn run_listing_detects_equal_length_and_timestamp_replacement() {
         .unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), metadata.len());
     let changed = listing(dir.path()).unwrap();
-    assert_eq!(changed.generation, cold.generation + 1);
+    assert!(!Arc::ptr_eq(&changed, &cold));
     assert_eq!(changed[0].prompt, "work");
 }
 
@@ -124,10 +121,10 @@ fn run_listing_drops_deleted_records_and_ignores_temps() {
     write(dir.path(), &record).unwrap();
     let cold = listing(dir.path()).unwrap();
     fs::write(dir.path().join("run.json.tmp.1.2"), "invalid").unwrap();
-    assert_eq!(listing(dir.path()).unwrap().generation, cold.generation);
+    assert!(Arc::ptr_eq(&listing(dir.path()).unwrap(), &cold));
     fs::remove_file(run_path(dir.path(), &record.run_id)).unwrap();
     let empty = listing(dir.path()).unwrap();
-    assert_eq!(empty.generation, cold.generation + 1);
+    assert!(!Arc::ptr_eq(&empty, &cold));
     assert!(empty.is_empty());
 }
 
@@ -364,7 +361,7 @@ fn write_load_and_list_runs() {
 
     let loaded = load(dir.path(), &first.run_id).unwrap();
     assert_eq!(loaded.prompt, "first");
-    let listed = list(dir.path()).unwrap();
+    let listed = listing(dir.path()).unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].run_id, second.run_id);
 }
