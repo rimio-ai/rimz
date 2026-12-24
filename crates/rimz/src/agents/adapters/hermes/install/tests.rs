@@ -178,3 +178,25 @@ fn consent_is_exact_per_event_and_command_and_never_granted_by_rimz() {
         assert_eq!(untrusted_at(&path), EVENTS);
     }
 }
+
+#[test]
+fn managed_artifacts_present_ignores_non_shell_hook_events() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.yaml");
+    let env = BTreeMap::from([("HERMES_HOME".to_owned(), root.path().display().to_string())]);
+    let integration = HermesAdapter.managed_integration().unwrap();
+    for reserved in ["output_spill", "outbound"] {
+        fs::write(
+            &path,
+            format!("hooks:\n  {reserved}:\n    - command: {COMMAND}\n      timeout: 10\n"),
+        )
+        .unwrap();
+        assert!(!integration.managed_artifacts_present(&env), "{reserved}");
+    }
+    fs::write(
+        &path,
+        format!("hooks:\n  pre_llm_call:\n    - command: {COMMAND}\n      timeout: 10\n"),
+    )
+    .unwrap();
+    assert!(integration.managed_artifacts_present(&env));
+}
