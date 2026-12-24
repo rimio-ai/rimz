@@ -1,5 +1,3 @@
-//! Fixed-point attention scores for group urgency and agent reports.
-
 use crate::agents::AgentStatus;
 
 use super::aggregate::AttentionWindows;
@@ -13,9 +11,6 @@ pub(super) fn age_secs(now: jiff::Timestamp, last_activity: jiff::Timestamp) -> 
         .min(i64::from(u32::MAX)) as u32
 }
 
-/// Base status weights in fixed-point score units. Waiting and failed sit close
-/// enough for heat to interleave an older failure above a fresh ask, while the
-/// lowest attention state still starts above the highest calm state.
 pub(super) fn status_weight(status: AgentStatus) -> u32 {
     match status {
         AgentStatus::Waiting => 600,
@@ -28,9 +23,6 @@ pub(super) fn status_weight(status: AgentStatus) -> u32 {
     }
 }
 
-/// Time curve in milli-units:
-/// Hot attention ramps 1.0→2.0, holding there for actionable rows. Warm work
-/// decays 1.0→0.0 until archive, where the band has already parked it.
 fn time_factor_milli(
     status: Option<AgentStatus>,
     age_secs: u32,
@@ -58,7 +50,6 @@ fn time_factor_milli(
     }
 }
 
-/// The age-derived sinks and score shared by sidebar rows and the CLI roster.
 pub(super) fn attention_facts(
     status: Option<AgentStatus>,
     age_secs: u32,

@@ -1,8 +1,3 @@
-//! The provider panel's budget reading: which bars a panel shows, in draw
-//! order, and what each window's bar reads at the snapshot clock. It is
-//! derived per call from the panel, never stored, since windows and credits
-//! are rewritten after the fold.
-
 use jiff::Timestamp;
 
 use crate::agents::context::PaceReading;
@@ -10,64 +5,45 @@ use crate::agents::{Entitlement, ExtraCredits, RateLimitWindow, WalletBalance};
 
 use super::SidebarProviderPanel;
 
-/// A panel's budget rows, in precedence order of the variants.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ProviderBudget<'a> {
-    /// No backing credential is known yet: no budget row.
     Undecided,
-    /// The plan lapsed; `since` is `None` when the stamp is unrepresentable.
-    Lapsed { since: Option<Timestamp> },
-    /// An unmetered account: one `api` credit row, plus optional prepaid wallet
-    /// balance rows kept separate from USD extra credits.
+    Lapsed {
+        since: Option<Timestamp>,
+    },
     Api {
         credits: CreditDisplay,
         balances: Vec<BalanceBar<'a>>,
     },
-    /// A metered account whose windows have not arrived: one unknown row per
-    /// definition-declared label, or one blank-label row when there are none.
     Pending(&'a [String]),
-    /// The metered rows in draw order; empty when every window is a sub-cap.
     Bars(Vec<ProviderBar<'a>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ProviderBar<'a> {
-    /// A window's row; the reference serves its label.
     Window {
         window: &'a RateLimitWindow,
         reading: WindowReading,
     },
-    /// The `ex` paid-usage row.
     Extra(CreditDisplay),
 }
 
-/// What one window's bar reads, resolved in variant order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WindowReading {
-    /// An unlimited window: a full `∞` bar without ticks.
     Lifted,
-    /// No usage reading and no spent longer window: an unknown track.
     Unknown,
     Draining {
-        /// Remaining percent; 0 when a longer window is spent.
         remaining: u8,
-        /// The countdown target; `None` when forced spent or not started.
         resets_at: Option<Timestamp>,
-        /// Burn pace, only beside a countdown.
         pace: Option<PaceReading>,
-        /// Remaining percents of the model sub-caps partitioning this window,
-        /// in panel order.
         sub_caps: Vec<u8>,
-        /// The absolute-amount ceiling a longer window sets, in percent.
         ceiling: Option<u8>,
     },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BalanceBarKind {
-    /// Topped-up / normal wallet balance (`bal`).
     Normal,
-    /// Granted / bonus wallet balance (`bns`), emitted only when positive.
     Bonus,
 }
 
@@ -110,14 +86,10 @@ impl CreditDisplay {
         if credits.limit_usd().is_some() {
             Self::Unknown
         } else {
-            // Preserve the legacy uncapped reading, including Claude/Kimi's
-            // "figures unreported" Known values.
             Self::Unlimited
         }
     }
 
-    /// Whether paid extra usage can still be spent: unlimited, or dollars left
-    /// above zero. Only available credit takes a metered row from a window.
     pub(super) fn is_available(self) -> bool {
         match self {
             Self::Unlimited => true,
@@ -128,11 +100,6 @@ impl CreditDisplay {
 }
 
 impl SidebarProviderPanel {
-    /// The budget bars this panel shows at `now`, the snapshot clock. A metered
-    /// account drains bars for the two shortest windows, or every named quota;
-    /// a spent longer cap stands alone, or leads available extra credit.
-    /// Model-scoped sub-caps partition their parent's bar without a row, and
-    /// lifted windows yield while an enforced candidate remains.
     pub(crate) fn budget(&self, now: Timestamp) -> ProviderBudget<'_> {
         if self.undecided {
             return ProviderBudget::Undecided;
@@ -215,8 +182,6 @@ impl SidebarProviderPanel {
     }
 }
 
-/// Normal and positive bonus wallet bars in the order supplied by the adapter.
-/// Bonus rows emit only when `bonus > 0`.
 fn select_balance_bars(wallets: &[WalletBalance]) -> Vec<BalanceBar<'_>> {
     let mut bars: Vec<BalanceBar<'_>> = wallets
         .iter()
@@ -238,10 +203,6 @@ fn select_balance_bars(wallets: &[WalletBalance]) -> Vec<BalanceBar<'_>> {
     bars
 }
 
-/// The rows in draw order. Named quotas each keep a row; otherwise the two
-/// shortest windows, unless a window longer than the first is spent: the
-/// longest spent one then shows alone, or leads the `ex` row when credit is
-/// available.
 fn select_provider_bars<'a>(
     credits: CreditDisplay,
     windows: &[&'a RateLimitWindow],
@@ -269,9 +230,6 @@ fn select_provider_bars<'a>(
             return vec![bar(longest_spent), ProviderBar::Extra(credits)];
         }
         if !std::ptr::eq(first, longest_spent) {
-            // A spent longer window forces every shorter one spent with no
-            // countdown, so their rows would only repeat it. A window with no
-            // known length gates nothing and is gated by nothing.
             let gates_first = first
                 .duration_mins
                 .filter(|mins| *mins > 0)
@@ -305,10 +263,6 @@ enum LongerWindowLimit {
     Ceiling(u8),
 }
 
-/// What the panel's longer unscoped windows impose on `window`: any spent one
-/// forces it spent, else the tightest absolute remainder below the shown one
-/// sets a ceiling. Reads every panel window, lifted and unknown ones included,
-/// not only the bar candidates.
 fn longer_window_limit(
     panel: &SidebarProviderPanel,
     window: &RateLimitWindow,
@@ -357,9 +311,6 @@ fn longer_window_limit(
     }
 }
 
-/// A window that has not started reads full without a countdown: these
-/// sliding windows begin counting only on the first token, so the provider
-/// keeps `resets_at` a full window ahead until then.
 fn window_reading(
     window: &RateLimitWindow,
     sub_caps: &[&RateLimitWindow],

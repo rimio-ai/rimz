@@ -10,8 +10,6 @@ use crate::store::snapshot::panes::{PaneBindingIndex, is_daemon_owned, pane_admi
 
 use super::SidebarSnapshot;
 
-/// Inputs for the runtime-side session reaps. Every field is optional and an
-/// absent input keeps every session (the tri-state fail-safe).
 pub(crate) struct RuntimeReapInputs<'a> {
     pub(crate) daemon_pids: &'a BTreeSet<u32>,
     pub(crate) loaded: Option<&'a BTreeSet<String>>,
@@ -19,28 +17,6 @@ pub(crate) struct RuntimeReapInputs<'a> {
 }
 
 impl SidebarSnapshot {
-    /// Reap daemon-mode sessions the per-user app-server daemon no longer
-    /// holds in memory. A daemon-backed session records the shared daemon's pid,
-    /// not its own CLI's, so process liveness keeps it while the daemon lives
-    /// and can never reap it. Without this a closed remote-control conversation
-    /// lingers as a ghost and binds its stale status, model, and tokens onto a
-    /// live `codex` pane by cwd
-    /// (`crate::store::snapshot::panes::lazy::agent_pane_for_pane`).
-    ///
-    /// Tri-state, and fail-safe by construction (the loaded-thread set and live
-    /// panes are liveness improvements, not a perfect pane signal, so they never
-    /// mass-reap):
-    /// - `loaded` is `None` — the daemon was unreachable or its `thread/loaded/list` could not be
-    ///   trusted — keep every session;
-    /// - `daemon_pids` is empty — no daemon is running, so every session is standalone — keep every
-    ///   session;
-    /// - a session is daemon-owned (`is_daemon_owned`), its id is absent from `loaded`, and it has
-    ///   no pane or its stamped pane is absent from the admitted live-pane set — reap it;
-    /// - host-pane roots are hidden; children stay with a surviving live parent;
-    /// - anything else — keep it.
-    ///
-    /// Callers run this before the live-pane fold, so a reaped session can
-    /// neither render a row nor attach stale stats to a live pane.
     pub(crate) fn reap_runtime(&mut self, inputs: RuntimeReapInputs<'_>) {
         let daemon_reap = inputs.loaded.filter(|_| !inputs.daemon_pids.is_empty());
         let admitted_pane_ids = daemon_reap.and(inputs.frame_panes).map(|panes| {
@@ -130,39 +106,13 @@ impl SidebarSnapshot {
             .retain(|agent| !dropped.contains(&(agent.kind.clone(), agent.agent_id.clone())));
     }
 
-    /// Reap ghost sessions from the agent rollup. This filters the *derived*
-    /// rollup only; the append-only event log is untouched, so it complements
-    /// the workspace-level `rimz gc`. Shared supersession collapses replacements,
-    /// and an ended row never hides an unended one; same-instance on-screen
-    /// switches protect open asks. Without focus evidence, the fallback proofs
-    /// keep concurrent owners and persistent forks that have not yielded their
-    /// slot.
-    ///
-    /// Ownerless sessions past `session_death::GHOST_SESSION_TTL_SECS` also
-    /// leave: process liveness cannot reap them, yet they have not reported in
-    /// hours. Recent ownerless sessions are kept.
     pub(crate) fn reap_stale_sessions(&mut self) {
         let now = self.now;
         retain_unsuperseded(Arc::make_mut(&mut self.agents));
         Arc::make_mut(&mut self.agents).retain(|agent| !session_death::runtime_ghost(now, agent));
     }
 
-    /// Whether every live, non-sidebar view in `panes` is a managed background
-    /// view (`dashboard` or `rimzd`) — i.e. the user has no working views left.
-    /// A view is a background view iff, after dropping its sidebar pane, it is
-    /// non-empty and every remaining pane is background-view infrastructure
-    /// (`pane_is_host`); a *working* view iff it holds any non-sidebar,
-    /// non-background pane. A sidebar-only view (a working tab mid-self-close)
-    /// counts as neither, so it neither trips nor blocks the signal. Returns
-    /// `false` for an empty or not-yet-born session.
-    ///
-    /// Keys on `view_id` + `pane_is_host` (which reads the command marker or
-    /// either background view name — both backends report the view name), so it
-    /// behaves identically on Zellij and tmux.
     pub(crate) fn only_daemon_view(panes: &[PaneRef]) -> bool {
-        // Per view_id: (dashboard pane count, working pane count). Sidebar panes
-        // are dropped but still register the view, so a sidebar-only view exists
-        // as an entry with zero of each — counted as neither daemon nor working.
         let mut views: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
         for pane in panes {
             let Some(view_id) = pane.view_id.as_deref() else {
@@ -193,16 +143,10 @@ impl SidebarSnapshot {
 }
 
 fn retain_unsuperseded(agents: &mut Vec<AgentState>) {
-    // Mark each superseded older session by position, borrowing `agents`
-    // read-only. Runs on every snapshot rebuild, so an owned key set would add
-    // avoidable string allocations per call; the parallel `Vec<bool>` keeps it
-    // allocation-free per agent.
     let superseded: Vec<bool> = agents
         .iter()
         .map(|older| session_death::runtime_superseded(older, agents.iter()))
         .collect();
-    // `Vec::retain` visits each element once, front to back, so a cursor over
-    // `superseded` stays aligned with `agents` without a hand-rolled index.
     let mut superseded = superseded.into_iter();
     agents.retain(|_| !superseded.next().unwrap_or(false));
 }

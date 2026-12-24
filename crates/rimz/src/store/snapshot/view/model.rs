@@ -13,12 +13,10 @@ use crate::ids::LinkTier;
 use crate::store::snapshot::row::{SidebarRow, SidebarSubAgent};
 use crate::theme::{Palette, Tone};
 
-/// The card's displayed idle origin, or real activity for a rowless child.
 pub fn agent_idle_since(agent: &AgentState, row: Option<&SidebarRow>) -> jiff::Timestamp {
     row.map_or_else(|| agent.effective_last_activity(), SidebarRow::idle_since)
 }
 
-/// The displayed status and phase: card first, then child, then rowless demotion.
 pub fn card_status(
     agent: &AgentState,
     row: Option<&SidebarRow>,
@@ -63,7 +61,6 @@ pub enum NeedsYouAsk {
     Delegated { child: String },
 }
 
-/// An actionable card, shared by the agent and team command scenes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeedsYou {
     pub status: AgentStatus,
@@ -125,9 +122,6 @@ pub fn inbox_key(
     }
 }
 
-/// Project attention using the sidebar's displayed status (including waiting-subagent
-/// projection), native-failure lift, and rowless demotion. A launched child without a
-/// card of its own reads its nested `child` card, as its status does.
 pub fn needs_you(
     agent: &crate::agents::AgentState,
     row: Option<&SidebarRow>,
@@ -153,8 +147,6 @@ pub fn needs_you(
             card.status = status;
             card.phase = phase;
             card.turn_error_label = rowless_label(agent, child, demotion, now);
-            // A live launched child lifted to Waiting by its raised ask carries no
-            // sidebar row of its own, so mirror project_display's ask detail and clock.
             let (rest_status, rest_phase) = agent.rowless_status(demotion, now);
             if status == AgentStatus::Waiting
                 && card.ask_detail.is_none()
@@ -252,7 +244,6 @@ pub fn needs_you(
     })
 }
 
-/// Starts held by one cause needing a fix, with the oldest start's reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThrottleNotice {
     pub kind: crate::ids::HoldKind,
@@ -260,7 +251,6 @@ pub struct ThrottleNotice {
     pub count: usize,
 }
 
-/// One configured time-windowed dollar cap and its current metered state.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DailyBudgetView {
     pub cap_usd: f64,
@@ -268,35 +258,17 @@ pub struct DailyBudgetView {
     pub parked: bool,
 }
 
-/// The reset-credit marker's answer: who redeems the banked credits, and
-/// whether now is a good time. RimZ redeems where the provider supports
-/// automatic redemption at the login's `gain` or `paced` auto-redeem level; the
-/// credits are the user's everywhere else, judged by the same rule as at `paced`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemForecast {
-    /// The user's to redeem, and nothing to do now.
     Manual,
-    /// RimZ redeems: a credit would be spent if the longest window ran dry
-    /// now, or no natural reset is known to wait for.
     Armed,
-    /// RimZ redeems, and nothing would fire: paid credit comes first or the
-    /// natural reset is near. Firm until that reset only when it is nearer than
-    /// the login's `min_gain` and the nearest credit outlives it by a day.
     Holding,
-    /// The user's: the longest window has under a tenth left, and a credit
-    /// would be worth redeeming once it runs dry.
     Soon,
-    /// The user's: a window is dry and redeeming a credit now is worth it, or
-    /// the credit a redemption would spend expires within a day.
     Now,
-    /// `Now`, while an agent on this login is stopped on a provider limit.
     NowWaiting,
 }
 
-/// Remote-control badge for this provider: hidden, shown green/red by
-/// managed-server health, or muted when the user started this room without it
-/// (the `⇅ rc` flag).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteControlBadge {
@@ -307,16 +279,12 @@ pub enum RemoteControlBadge {
     OffForRun,
 }
 
-/// A provider's raw plan tier and optional display name, from one reading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPlan {
     pub tier: String,
     pub name: Option<String>,
 }
 
-/// One login's aggregate dashboard block, pinned to the sidebar bottom. Pi
-/// carries alternate backing credentials inside the block; the renderer picks
-/// their plan and budgets while spend and tokens stay whole-login.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarProviderPanel {
     pub kind: String,
@@ -324,93 +292,57 @@ pub struct SidebarProviderPanel {
     pub account: crate::ids::LoginName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
-    /// Account cache identity selected by the adapter for this panel.
     #[serde(default, skip_serializing_if = "ProviderAccountScope::is_kind_wide")]
     pub account_scope: ProviderAccountScope,
     #[serde(default)]
     pub entitlement: Entitlement,
-    /// Opaque account fingerprint whose live windows this panel represents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
-    /// Theme-resolved product title; named accounts append ` · label`, falling
-    /// back to the account name when no valid display label is set.
     pub product_name: String,
-    /// Multi-line ASCII emblem, painted brand-colored at the block's left.
     pub art: Vec<String>,
-    /// Tinted emblem runs painted over the brand tone; empty for one-tone art.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub art_tints: Vec<crate::agents::EmblemTint>,
-    /// 256-color index for the emblem.
     pub color: u8,
-    /// Truecolor brand tone for renderers using RGB depth. Older snapshots may
-    /// omit it; renderers fall back to `color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_rgb: Option<(u8, u8, u8)>,
-    /// Palette role for brand tones linked to the active theme palette.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_role: Option<PaletteRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// Raw plan reading; labels are derived through the adapter's vocabulary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ProviderPlan>,
-    /// Whether the account is metered by rate-limit windows.
     pub metered: bool,
-    /// No backing credential is known yet; show neither plan nor budget bars.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undecided: bool,
-    /// Whether this login has a substantive probed signed-in account record
-    /// (not merely a live session or a logged-out CLI version stub).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logged_in: bool,
-    /// Other reported backing credentials, with shared stats and no nesting. A
-    /// write to the panel after the fold goes through `for_each_credential_mut`,
-    /// so the alternates keep the shared fields equal to the top level's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternates: Vec<SidebarProviderPanel>,
-    /// Visibility and managed-server health for the `⇅ rc` flag.
     #[serde(default)]
     pub remote_control: RemoteControlBadge,
-    /// Currently bound, identity-bearing root panes for this provider. This is
-    /// live room state and remains separate from historical transcript spend.
     #[serde(default)]
     pub active_sessions: u32,
-    /// JSONL-computed headline / week / month / trailing-year spend and tokens
-    /// for this provider, summed across all of its sessions' transcript history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spending: Option<Arc<SpendTally>>,
-    /// Configured provider-login local-day dollar cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub day_budget: Option<DailyBudgetView>,
-    /// Counting provider-login UTC-calendar-month dollar cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month_budget: Option<DailyBudgetView>,
-    /// Paid usage beyond subscription windows: provider extra credits or
-    /// API-key spend against a monthly budget or optional display ceiling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_credits: Option<ExtraCredits>,
-    /// Banked rate-limit reset credits, shown as a compact header marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<ResetCredits>,
-    /// Currency-tagged prepaid wallet balances reported by the provider, kept
-    /// apart from USD [`extra_credits`](Self::extra_credits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<Vec<WalletBalance>>,
-    /// The reset-credit marker's answer (see [`RedeemForecast`]). `None`
-    /// without reset credits, and on alternates and scoped credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeem_forecast: Option<RedeemForecast>,
-    /// Descriptor-declared budget-window labels, painted as placeholder tracks
-    /// while a metered account has no window readings yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub window_placeholders: Vec<String>,
-    /// The account-scoped budget windows, ordered short→long by duration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<RateLimitWindow>,
 }
 
 impl SidebarProviderPanel {
-    /// The brand plan label, preferring the provider's display name when known.
     pub(crate) fn plan_label(&self) -> Option<String> {
         self.plan
             .as_ref()
@@ -428,14 +360,10 @@ impl SidebarProviderPanel {
         self.alternates.iter_mut().for_each(update);
     }
 
-    /// A known API-key credential, whose credits RimZ projects from spend. An
-    /// undecided panel is unmetered too, but backs no known credential.
     pub(crate) fn is_api_key(&self) -> bool {
         !self.metered && !self.undecided
     }
 
-    /// Whether this panel backs a decided, signed-in unmetered account whose
-    /// adapter opts into direct usage reads (such as prepaid wallet balances).
     pub(crate) fn reads_unmetered_usage(&self) -> bool {
         self.is_api_key() && self.logged_in && kind_reads_unmetered_usage(&self.kind)
     }
@@ -478,15 +406,9 @@ pub(super) fn kind_reads_unmetered_usage(kind: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarWorktreeKind {
-    /// A cooperation lane. A listed checkout whose marker names the lane
-    /// supplies its place and git story; a plain lane leads with `#`.
     Channel,
-    /// A group root with a git story: a repo room's worktree checkout or a
-    /// git-backed row's own resolved worktree.
     Worktree,
-    /// A non-repo room's own place, including subfolders with no deeper git root.
     Root,
-    /// The catch-all for rows with no channel, known place, or pathless branch.
     External,
 }
 
@@ -507,7 +429,6 @@ pub enum WorktreePrState {
     Merged,
 }
 
-/// Where an open pull request stands with its forge's merge queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreePrQueue {
@@ -598,12 +519,10 @@ pub struct SidebarCohortEffort {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarPipeline {
-    /// Declared stages, excluding Done.
     pub stages: Vec<String>,
     pub stage: String,
     pub owner: Option<String>,
     pub started_at: Option<jiff::Timestamp>,
-    /// Start of the open visit to the board stage; absent when the ledger's open stage differs.
     pub stage_started_at: Option<jiff::Timestamp>,
     #[serde(default)]
     pub stage_prior_secs: u64,
@@ -630,7 +549,6 @@ impl SidebarPipeline {
             .map_or(PipelinePosition::Undeclared, PipelinePosition::At)
     }
 
-    /// Accumulated time in the current stage; `None` without an open visit or at `Done`.
     pub(crate) fn span_secs(&self, now: jiff::Timestamp) -> Option<u64> {
         if self.position() == PipelinePosition::Done {
             return None;
@@ -678,7 +596,6 @@ pub struct StackPr {
     pub url: Option<String>,
 }
 
-/// Landedness retained only while a group belongs to the inactive fold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarInactive {
@@ -686,44 +603,33 @@ pub enum SidebarInactive {
     Unlanded,
 }
 
-/// A live workflow run's sidebar line; an ended run has none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarWorkflow {
     pub run: crate::ids::WorkflowRunId,
     pub workflow: String,
     pub scope_path: String,
-    /// The step the line names: the one that waits on the user, else the oldest open step.
     pub step: Option<SidebarWorkflowStep>,
-    /// How many steps are open.
     pub open: usize,
     pub created_at: jiff::Timestamp,
-    /// The named step's agent, whose row the line follows.
     pub agent: Option<(crate::ids::AgentKind, crate::ids::AgentSessionId)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarWorkflowStep {
     pub summary: String,
-    /// What the step waits on, in a word.
     pub word: String,
-    /// Whether the step waits on the user.
     pub asking: bool,
     pub opened: jiff::Timestamp,
 }
 
-/// The folder whose work made a group: the project root, a listed worktree,
-/// or an agent's git root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarPlace {
     pub path: std::path::PathBuf,
-    /// Outside the project root and not a listed worktree.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub foreign: bool,
 }
 
 impl SidebarPlace {
-    /// The repo-folder qualifier a foreign place adds to its group's label, unless
-    /// the folder name would repeat that label.
     pub fn foreign_qualifier(&self, label: &str) -> Option<String> {
         let folder = self
             .path
@@ -738,101 +644,67 @@ impl SidebarPlace {
 pub struct SidebarWorktreeGroup {
     pub key: String,
     pub label: String,
-    /// Dim repo-folder qualifier for a foreign place, or the shortest trailing
-    /// path suffix distinguishing colliding labels; never one that repeats the
-    /// label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_qualifier: Option<String>,
-    /// The place's branch: the live checkout's once git facts arrive, else
-    /// the one its rows reported. The header shows it beside the lane label
-    /// only when the two differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub kind: SidebarWorktreeKind,
-    /// The root that made this group, independent of its rows' subfolders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<SidebarPlace>,
-    /// The unique non-empty team carried by this group's team-stamped rows.
-    /// Roleless processes and stray agents do not hide a cohort label; two
-    /// distinct teams make the group ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cohort_effort: Option<SidebarCohortEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<SidebarPipeline>,
-    /// The group's live workflow runs, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<SidebarWorkflow>,
-    /// Latest work clock of an unfinished unit projected as stuck; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled_since: Option<jiff::Timestamp>,
     pub status_counts: Vec<SidebarStatusCount>,
     pub rows: std::sync::Arc<Vec<SidebarRow>>,
-    /// Total insertions and deletions relative to trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_added: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_removed: Option<u32>,
-    /// Commits this worktree carries ahead of trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits_ahead: Option<u32>,
-    /// Commits trunk carries past this worktree's fork point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits_behind: Option<u32>,
-    /// The resolved trunk name the diff and commit delta compare against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trunk: Option<String>,
-    /// The resolved project-root group, independent of branch or label. It pins
-    /// below actionable groups and never becomes inactive, even without agents.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root_lane: bool,
-    /// Quiet past the landed or unlanded window, with no running or attention
-    /// member, no live workflow run, and no open pull request. Root-lane and
-    /// external groups never fold.
-    /// A renderer may defer admission while the group is viewed or the layout is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inactive: Option<SidebarInactive>,
-    /// Whether the working tree is clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clean: Option<bool>,
-    /// Whether committed content is proven landed on the resolved trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<bool>,
-    /// The semantic trunk state rendered by the group header's git cluster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trunk_sync: Option<WorktreeTrunkSync>,
-    /// Best-effort pull-request state for this worktree's branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_state: Option<WorktreePrState>,
-    /// Best-effort merge-queue state of this worktree's open pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_queue: Option<WorktreePrQueue>,
-    /// The open pull request conflicts with its base at its current forge head.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pr_conflicting: bool,
-    /// Best-effort CI verdict for the trunk's branch or the branch's open/merged pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<WorktreeCi>,
-    /// Best-effort linked pull-request number: the forge-resolved PR for the
-    /// branch, else the worktree marker's `--from-pr` provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_number: Option<u64>,
-    /// Best-effort web URL for the forge-resolved pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
     #[serde(default, skip_serializing_if = "PrStack::is_empty")]
     pub pr_stack: PrStack,
 }
 
-/// A work unit within one projected group; keys never merge across groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SidebarUnitKey<'a> {
     Team(&'a str),
     Solo(&'a str),
 }
 
-/// A work unit's counted buckets and their row carriers, independent of the cockpit lens.
 pub struct UnitStatus {
     buckets: Vec<AgentStatus>,
     calm_carrier: CalmCarrier,
@@ -845,8 +717,6 @@ enum CalmCarrier {
 }
 
 impl UnitStatus {
-    /// Pure verdict over `(attention status, is owner, row ID)`; unfinished boards without owners
-    /// use the unstaged rule.
     pub fn from_members<'a>(
         members: impl IntoIterator<Item = (AgentStatus, bool, &'a str)>,
         pipeline: Option<&SidebarPipeline>,
@@ -913,24 +783,20 @@ impl UnitStatus {
         self.buckets.first().copied().unwrap_or(AgentStatus::Idle)
     }
 
-    /// Whether the unit's calm verdict comes from a board at Done rather than member turns.
     pub fn is_board_done(&self) -> bool {
         matches!(self.calm_carrier, CalmCarrier::All)
     }
 }
 
 impl SidebarWorktreeGroup {
-    /// The branch the header draws beside the lane label: only one that differs.
     pub(crate) fn header_branch(&self) -> Option<&str> {
         super::layout::shown_branch(self.branch.as_deref(), &self.label)
     }
 
-    /// A channel named by a listed checkout's marker, even before git facts arrive.
     pub fn worktree_backed(&self) -> bool {
         self.kind == SidebarWorktreeKind::Channel && self.place.is_some()
     }
 
-    /// The place whose git and PR facts this group carries.
     pub(crate) fn git_checkout(&self) -> Option<&std::path::Path> {
         match self.kind {
             SidebarWorktreeKind::Worktree | SidebarWorktreeKind::Channel => {
@@ -940,8 +806,6 @@ impl SidebarWorktreeGroup {
         }
     }
 
-    /// A live workflow run or an open pull request: what keeps a group standing
-    /// once it has no rows, and what keeps any group out of the inactive fold.
     pub(crate) fn stands_without_rows(&self) -> bool {
         self.pr_state == Some(WorktreePrState::Open) || !self.workflows.is_empty()
     }
@@ -985,7 +849,6 @@ impl SidebarWorktreeGroup {
         })
     }
 
-    /// The row of `run`'s step agent.
     pub(crate) fn workflow_owner(&self, run: &SidebarWorkflow) -> Option<&SidebarRow> {
         let (kind, session) = run.agent.as_ref()?;
         self.rows
@@ -1002,8 +865,6 @@ impl SidebarWorktreeGroup {
         SidebarUnitKey::Solo(&row.id)
     }
 
-    /// An inactive roster with any agent collapses behind the two-line receipt.
-    /// Process-only groups stay open.
     pub(crate) fn collapses(&self) -> bool {
         self.inactive.is_some() && self.rows.iter().any(SidebarRow::is_agent)
     }
@@ -1062,8 +923,6 @@ impl SidebarWorktreeGroup {
     }
 }
 
-/// The unique non-empty team in a cohort. Unstamped members are tolerated;
-/// two distinct stamped teams make the cohort ambiguous.
 pub(super) fn cohort_team<'a>(teams: impl IntoIterator<Item = Option<&'a str>>) -> Option<&'a str> {
     let mut unique = None;
     for team in teams.into_iter().flatten().filter(|team| !team.is_empty()) {
@@ -1082,13 +941,6 @@ pub struct SidebarStatusCount {
     pub count: usize,
 }
 
-/// The single highest-priority unread row: the oldest (min `last_activity`)
-/// unread row that needs an *answer* (`waiting`/`failed`). The one global
-/// attention lead the sidebar shimmers and snaps the viewport to — computed over
-/// the whole unfiltered roster so a make-up filter never shifts it, mirroring
-/// the `␣` triage head (oldest actionable first). `None` when nothing unread
-/// needs an answer. The single home for the lead-unread rule; the renderer's
-/// `lead_unread` and the viewport's unread-focus snap both read it.
 pub(crate) fn lead_unread_row(groups: &[SidebarWorktreeGroup]) -> Option<&SidebarRow> {
     groups
         .iter()
@@ -1101,9 +953,6 @@ pub(crate) fn lead_unread_row(groups: &[SidebarWorktreeGroup]) -> Option<&Sideba
         .min_by_key(|row| row.last_activity)
 }
 
-/// Triage tier for the `space`/`n` inbox walk. The jump banner count, the inbox
-/// walk, and the lead unread row all read this vocabulary: unread rows that need
-/// one look first, then read actionable rows, oldest activity first within each.
 pub(crate) fn triage_key(row: &SidebarRow) -> Option<(u8, jiff::Timestamp)> {
     let status = row.attention_status()?;
     if row.unread && status.needs_a_look() {
@@ -1115,8 +964,6 @@ pub(crate) fn triage_key(row: &SidebarRow) -> Option<(u8, jiff::Timestamp)> {
     }
 }
 
-/// Units the jump banner counts: at least one unread member needs an answer,
-/// matching [`lead_unread_row`]'s row predicate.
 pub(crate) fn actionable_unread_count(groups: &[SidebarWorktreeGroup]) -> usize {
     groups
         .iter()
@@ -1144,7 +991,6 @@ pub enum SidebarLinkFreshness {
     Stale,
 }
 
-/// Machine resources in footer order within each stall phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarStallResource {
@@ -1160,7 +1006,6 @@ pub enum SidebarStallPhase {
     Fading,
 }
 
-/// One classified machine stall, with the current ten-second whole percent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarStallItem {
     pub resource: SidebarStallResource,
@@ -1168,8 +1013,6 @@ pub struct SidebarStallItem {
     pub phase: SidebarStallPhase,
 }
 
-/// The producer's raw client-presence sample, classified into
-/// [`SidebarPresence`] at enrich time against the configured idle window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceSample {
     pub human_clients: usize,
@@ -1182,7 +1025,6 @@ pub struct PresenceSample {
         deserialize_with = "deserialize_client_clocks"
     )]
     pub client_input_ms: BTreeMap<crate::ids::MuxClientId, u64>,
-    /// Typing-viewer pairs from the same read as the input clocks; topology stays in the frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_views: Vec<crate::pane::ClientPaneView>,
     pub sampled_at_ms: u64,
@@ -1211,9 +1053,6 @@ pub enum SidebarPresence {
 }
 
 impl SidebarPresence {
-    /// Classify client presence from the producer's mux sample against the
-    /// reader's clock. With no known input clock, an attached client on either
-    /// backend reads active until input supplies a clock or the client detaches.
     pub(crate) fn classify(sample: PresenceSample, now_ms: u64, idle_threshold_ms: u64) -> Self {
         if sample.human_clients == 0 {
             return Self::Detached;
@@ -1246,7 +1085,6 @@ pub struct SidebarLinkHealth {
     pub sampled_at_ms: u64,
 }
 
-/// The room's paste upload, folded from the receiver's live upload lane.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum SidebarUpload {
