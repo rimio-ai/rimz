@@ -1166,8 +1166,8 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         };
         decoded.set_routing(
             HookRouting::split(
-                optional_payload_string(payload, &["agent_id", "session_id"]).map(Into::into),
-                optional_payload_string(payload, &["session_id", "agent_id"]).map(Into::into),
+                non_blank_payload_string(payload, &["agent_id", "session_id"]).map(Into::into),
+                non_blank_payload_string(payload, &["session_id", "agent_id"]).map(Into::into),
             )
             .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
@@ -1756,7 +1756,7 @@ fn build_claude_observation(
     parent_agent_id: Option<crate::ids::AgentSessionId>,
     prefetched_tail: Option<Option<&crate::agents::transcript_fs::TranscriptTail>>,
 ) -> AgentLifecycleObservation {
-    let transcript_path = optional_payload_string(payload, &["session_id"])
+    let transcript_path = non_blank_payload_string(payload, &["session_id"])
         .and_then(|_| optional_payload_string(payload, &["transcript_path"]));
     let usage = match hook {
         ClaudeHook::SubagentStop {
