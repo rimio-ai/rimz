@@ -9,10 +9,10 @@ use crate::agents::context::AgentAccount;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct CredentialShape {
-    access_token: Option<String>,
+pub(super) struct Credentials {
+    pub(super) access_token: Option<String>,
     refresh_token: Option<String>,
-    expires_at: Option<f64>,
+    pub(super) expires_at: Option<f64>,
 }
 
 /// The `[providers."managed:kimi-code"]` entry `kimi login` writes to `config.toml`.
@@ -64,8 +64,8 @@ fn managed_provider_at(path: &Path) -> Option<ManagedProvider> {
         .ok()
 }
 
-pub(super) fn credentials_path() -> PathBuf {
-    credentials_path_under(&super::wire::kimi_home(), managed_provider().as_ref())
+pub(super) fn credentials_path_for(provider: Option<&ManagedProvider>) -> PathBuf {
+    credentials_path_under(&super::wire::kimi_home(), provider)
 }
 
 fn credentials_path_under(home: &Path, provider: Option<&ManagedProvider>) -> PathBuf {
@@ -74,7 +74,7 @@ fn credentials_path_under(home: &Path, provider: Option<&ManagedProvider>) -> Pa
 }
 
 pub(super) fn probe() -> AccountProbe {
-    probe_at(&credentials_path())
+    probe_at(&credentials_path_for(managed_provider().as_ref()))
 }
 
 fn probe_at(path: &Path) -> AccountProbe {
@@ -85,14 +85,14 @@ fn probe_at(path: &Path) -> AccountProbe {
         }
         Err(_) => return AccountProbe::Unavailable(AccountProbeError::ReadFailed),
     };
-    let Ok(shape) = serde_json::from_slice::<CredentialShape>(&bytes) else {
+    let Ok(credentials) = serde_json::from_slice::<Credentials>(&bytes) else {
         return AccountProbe::Unavailable(AccountProbeError::UnparseableOutput);
     };
-    let has_access = shape
+    let has_access = credentials
         .access_token
         .as_deref()
         .is_some_and(|token| !token.trim().is_empty());
-    let refreshable = shape
+    let refreshable = credentials
         .refresh_token
         .as_deref()
         .is_some_and(|token| !token.trim().is_empty());
@@ -100,20 +100,15 @@ fn probe_at(path: &Path) -> AccountProbe {
         return AccountProbe::LoggedOut;
     }
     let access_fresh = has_access
-        && shape.expires_at.is_some_and(|seconds| {
+        && credentials.expires_at.is_some_and(|seconds| {
             seconds.is_finite() && seconds > jiff::Timestamp::now().as_second() as f64
         });
     if !refreshable && !access_fresh {
         return AccountProbe::LoggedOut;
     }
     AccountProbe::Found(AgentAccount {
-        profile_fingerprint: None,
-        scope: Default::default(),
         plan: Some("Code".to_owned()),
-        account_id: None,
         metered: Some(true),
-        version: None,
-        sub_provider: None,
         credentials_updated_at_ms: crate::agents::account::file_mtime_ms(path),
         ..Default::default()
     })
