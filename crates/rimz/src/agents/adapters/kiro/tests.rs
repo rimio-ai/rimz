@@ -1067,12 +1067,15 @@ fn hook_install_refuses_releases_before_one_home() {
 
 #[test]
 fn legacy_owned_hook_file_is_reclaimed_and_removed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let legacy = r#"{"version":"v1","hooks":[{"action":{"command":"/old/rimz hooks feed --source kiro --event Stop"}}]}"#;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hooks/rimz.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
     std::fs::write(&path, legacy).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(install::managed_at(&path));
     assert!(!KIRO_MANAGED_SOURCE.installed_at(&path));
     let preview = install::preview_at(&path, None).unwrap();
@@ -1081,6 +1084,10 @@ fn legacy_owned_hook_file_is_reclaimed_and_removed() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
     assert!(install::install_at(&path, None).unwrap().files[0].existed);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), HOOK_SOURCE);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     std::fs::write(&path, legacy).unwrap();
     let removed = install::uninstall_from(&path).unwrap();
@@ -1100,15 +1107,22 @@ fn legacy_owned_hook_file_is_reclaimed_and_removed() {
 
 #[test]
 fn a_symlinked_legacy_hook_file_is_replaced_and_removed_at_its_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let legacy = r#"{"version":"v1","hooks":[{"action":{"command":"/old/rimz hooks feed --source kiro --event Stop"}}]}"#;
     let dir = tempfile::tempdir().unwrap();
     let (path, target) = (dir.path().join("rimz.json"), dir.path().join("shared.json"));
     std::os::unix::fs::symlink(&target, &path).unwrap();
 
     std::fs::write(&target, legacy).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
     install::install_at(&path, None).unwrap();
     assert!(path.is_symlink());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), HOOK_SOURCE);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     std::fs::write(&target, legacy).unwrap();
     install::uninstall_from(&path).unwrap();
