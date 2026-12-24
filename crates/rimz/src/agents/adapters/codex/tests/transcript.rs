@@ -1547,6 +1547,42 @@ fn plan_detector_rejects_aborts_errors_and_update_plan_tools() {
 }
 
 #[test]
+fn plan_detector_rejects_unrecovered_rollout_error_before_task_complete() {
+    let failed_after_plan = concat!(
+        r#"{"timestamp":"2026-07-13T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-plan"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","text":"ship"}}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:02Z","type":"event_msg","payload":{"type":"error","message":"provider failed"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":null}}"#,
+    );
+    assert!(detect_plan_proposed(failed_after_plan).is_none());
+    let outcome =
+        scan_transcript_tail(failed_after_plan, TranscriptScanNeed::UsageAndOutcome).outcome;
+    let Some(RestingTurnOutcome::Died(error)) = outcome else {
+        panic!("unrecovered error before task_complete must resolve as Died");
+    };
+    assert!(error.ended_turn);
+    assert_eq!(error.at, "2026-07-13T10:00:03Z".parse().unwrap());
+    assert_eq!(error.label.as_deref(), Some("provider failed"));
+
+    let recovered_after_plan = concat!(
+        r#"{"timestamp":"2026-07-13T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-plan"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","text":"ship"}}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:02Z","type":"event_msg","payload":{"type":"error","message":"transient retry"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"recovered"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:04Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"recovered"}}"#,
+    );
+    let plan = detect_plan_proposed(recovered_after_plan).expect("recovered turn proposes plan");
+    assert_eq!(plan.text, "ship");
+}
+
+#[test]
 fn transcript_refresh_stamps_plan_marker_instead_of_completion() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-plan.jsonl");
