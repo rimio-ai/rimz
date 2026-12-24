@@ -25,7 +25,6 @@ fn env_for(
     if let Some(bin_dir) = bin_dir {
         env.insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
     } else {
-        // Isolate from host PATH so host `dsh` cannot skew unit tests.
         env.insert("PATH".to_owned(), String::new());
     }
     env
@@ -82,7 +81,6 @@ fn stock_patch_install_and_uninstall_round_trips_byte_identical() {
     );
     assert!(installed_patch.starts_with("# User patches for profile \"dsh-tui\".\n"));
 
-    // Idempotent re-install leaves bytes unchanged.
     DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), installed_patch);
 
@@ -312,7 +310,6 @@ fn preserves_sibling_anchors_aliases_and_custom_tags_and_detects_flow_sequences(
     let after_install = fs::read_to_string(&patch).unwrap();
     assert!(after_install.starts_with(original), "{after_install}");
 
-    // Global override still detected even when profile patch carries !!js tags.
     let global_patch = dsh_home.join("cordis.patch.yml");
     fs::write(
         &global_patch,
@@ -328,7 +325,6 @@ fn preserves_sibling_anchors_aliases_and_custom_tags_and_detects_flow_sequences(
     DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), original);
 
-    // Non-empty flow sequence refuses editing yet still reports installed() and hooks_disabled().
     fs::write(
         plugin_path(&dsh_home),
         format!("// {RIMZ_MANAGED_MARKER}\nexport function apply() {{}}\n"),
@@ -364,7 +360,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     )
     .unwrap();
 
-    // Override before insert is ignored by dsh applyPatches.
     fs::write(
         &patch,
         format!("- id: rimz-deepseek\n  disabled: true\n- insert:\n    - id: rimz-deepseek\n      name: {quoted}\n"),
@@ -372,7 +367,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     .unwrap();
     assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
-    // Override with mismatched name does not disable the inserted plugin.
     fs::write(
         &global_patch,
         "- id: rimz-deepseek\n  name: \"/other/rimz.mjs\"\n  disabled: true\n",
@@ -380,7 +374,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     .unwrap();
     assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
-    // Non-literal tagged disabled value is not treated as literal bool true.
     fs::write(
         &global_patch,
         "- id: rimz-deepseek\n  disabled: !!js/string true\n",
@@ -388,7 +381,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     .unwrap();
     assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
-    // Override with matching name disables it.
     fs::write(
         &global_patch,
         format!("- id: rimz-deepseek\n  name: {quoted}\n  disabled: true\n"),
@@ -399,7 +391,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 
-    // A later literal false re-enables it.
     fs::write(
         &global_patch,
         format!(
@@ -409,7 +400,6 @@ fn hooks_disabled_follows_apply_patches_order_name_match_and_literal_bools() {
     .unwrap();
     assert!(DeepSeekAdapter.hooks_disabled(&env).is_none());
 
-    // Nested insert into a declared group counts as inserted for later overrides.
     fs::remove_file(&global_patch).unwrap();
     fs::write(
         &patch,
@@ -443,11 +433,9 @@ fn inline_disabled_key_on_rimz_insert_is_recognized_preserved_and_uninstalled() 
         Some(HookPreflightErr::HooksDisabled { .. })
     ));
 
-    // Idempotent reinstall preserves the user's disabled: true flag.
     DeepSeekAdapter.install(&env, Default::default()).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), disabled_patch);
 
-    // Uninstall cleanly removes the disabled RimZ entry.
     DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), "[]\n");
     assert!(!plugin_path(&dsh_home).exists());
@@ -455,7 +443,6 @@ fn inline_disabled_key_on_rimz_insert_is_recognized_preserved_and_uninstalled() 
 
 #[test]
 fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
-    // 1. Multi-line empty flow sequence with inner comment.
     {
         let temp = tempfile::tempdir().unwrap();
         let dsh_home = temp.path().join("dsh");
@@ -473,7 +460,6 @@ fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
         assert_eq!(fs::read_to_string(&patch).unwrap(), "  # keep me\n[]\n");
     }
 
-    // 2. CRLF line endings preserved on install and uninstall.
     {
         let temp = tempfile::tempdir().unwrap();
         let dsh_home = temp.path().join("dsh");
@@ -493,7 +479,6 @@ fn preserves_multiline_empty_flow_comments_crlf_and_missing_trailing_newline() {
         assert_eq!(fs::read_to_string(&patch).unwrap(), original);
     }
 
-    // 3. Missing final newline preserved across install and uninstall.
     {
         let temp = tempfile::tempdir().unwrap();
         let dsh_home = temp.path().join("dsh");
@@ -554,7 +539,6 @@ fn rejects_invalid_dsh_home_without_falling_back_to_user_home() {
             "bad={bad}"
         );
     }
-    // Real fallback ~/.dsh stayed untouched.
     assert!(DeepSeekAdapter.installed(&valid_env));
 }
 
@@ -691,7 +675,6 @@ fn semantic_read_tolerates_custom_tags_non_string_sibling_keys_and_rejects_tagge
     DeepSeekAdapter.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), complex_siblings);
 
-    // Duplicate keys inside RimZ's own insert item are rejected as unsafe mixed YAML.
     let quoted = serde_json::to_string(&plugin.to_string_lossy()).unwrap();
     fs::write(
         &plugin,

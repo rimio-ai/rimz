@@ -121,7 +121,6 @@ fn reader_decodes_multiframe_zstd_log_with_ordered_seq_and_position_across_appen
     assert_eq!(pos_before_append, 3);
     assert!(log.records_from(pos_before_append).is_empty());
 
-    // Append a fourth frame and verify `records_from(pos_before_append)` yields only new records.
     bytes.extend_from_slice(&frame(&[
         event_line("turn/start", 3, 1_760_000_010_000, json!({ "turn": 2 })),
         event_line(
@@ -161,7 +160,6 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     )]);
     assert!(frame3.len() > 8);
 
-    // Truncate the third frame mid-payload to simulate a crash mid-flush.
     let mut torn = Vec::new();
     torn.extend_from_slice(&frame1);
     torn.extend_from_slice(&frame2);
@@ -174,7 +172,6 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     let pos = partial.next_position();
     assert_eq!(pos, 1);
 
-    // Corrupting the 4-byte XXH64 content checksum of frame3 also discards only frame3.
     let mut bad_checksum = Vec::new();
     bad_checksum.extend_from_slice(&frame1);
     bad_checksum.extend_from_slice(&frame2);
@@ -188,7 +185,6 @@ fn reader_tolerates_torn_trailing_zstd_frame_and_recovers_when_completed() {
     assert_eq!(checked.records_from(0).len(), 1);
     assert_eq!(checked.next_position(), 1);
 
-    // Completing frame3 resumes cleanly from the prior position.
     let mut complete = Vec::new();
     complete.extend_from_slice(&frame1);
     complete.extend_from_slice(&frame2);
@@ -265,7 +261,6 @@ fn reader_rejects_wrong_header_and_skips_unknown_records() {
         ]
     );
 
-    // Unknown record types are skipped without error, while still advancing `next_position()`.
     let mixed = dir.path().join(ZSTD_LOG_FILENAME);
     let bytes = frame(&[
         header_line("sess-unknown", 1_760_000_000_000, "/work/repo"),
@@ -292,7 +287,6 @@ fn reader_rejects_wrong_header_and_skips_unknown_records() {
     assert_eq!(log.records_from(0)[1].seq, 2);
     assert_eq!(log.next_position(), 4);
 
-    // Headers omitting optional fields (`isSeeded`, `delegationDepth`) are still valid v4 logs.
     let minimal = dir.path().join("minimal.jsonl");
     fs::write(
         &minimal,
@@ -495,7 +489,6 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
         json!({ "id": "req-2", "outcome": "allowed-once" }),
     );
 
-    // Open editing turn -> Running(Acting)
     let running = fold_lines(
         "running",
         &[hdr.clone(), t_start.clone(), edit_call.clone()],
@@ -503,7 +496,6 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
     assert_eq!(running.state.status, AgentStatus::Running);
     assert_eq!(running.state.phase, TurnPhase::Acting);
 
-    // Open ask -> Waiting with detail and timestamp
     let waiting = fold_lines(
         "waiting",
         &[
@@ -524,7 +516,6 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
         Some(Timestamp::from_millisecond(1_760_000_002_000).unwrap())
     );
 
-    // Two concurrent asks, one decided -> still Waiting on the remaining ask
     let still_waiting = fold_lines(
         "still-waiting",
         &[
@@ -546,7 +537,6 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
         Some(Timestamp::from_millisecond(1_760_000_003_000).unwrap())
     );
 
-    // Both asks decided -> back to Running(Acting)
     let resumed = fold_lines(
         "resumed",
         &[
@@ -564,8 +554,6 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
     assert_eq!(resumed.state.waiting_since, None);
     assert_eq!(resumed.state.native_prompt_detail, None);
 
-    // Ask across a settle: turn/end clears pending ask and a later approval/decided must not reopen
-    // Running.
     let settled_then_decided = fold_lines(
         "across-settle",
         &[
@@ -626,7 +614,6 @@ fn fold_ignores_non_user_user_messages_and_control_tags() {
         Timestamp::from_millisecond(created_ms).unwrap()
     );
 
-    // Control-tagged user prompts are stripped by `sanitize_user_prompt`.
     for (idx, tag) in CONTROL_TAG_PREFIXES.iter().enumerate() {
         let p = dir.path().join(format!("ctrl-{idx}.jsonl"));
         let content = format!(
@@ -639,7 +626,6 @@ fn fold_ignores_non_user_user_messages_and_control_tags() {
         assert_eq!(folded.state.latest_prompt, None, "tag {tag}");
     }
 
-    // Real user message sets both `latest_prompt` and `first_event_at`.
     let real_path = dir.path().join("real-user.jsonl");
     let content = format!(
         "{}\n{}\n{}\n",
@@ -655,8 +641,6 @@ fn fold_ignores_non_user_user_messages_and_control_tags() {
         Some(Timestamp::from_millisecond(created_ms + 900).unwrap())
     );
 
-    // Only append-origin (`surfaceOp == "append"`) records count as visible user turns;
-    // replacements (such as compaction checkpoints) and omitted `surfaceOp` records stay hidden.
     let replace_path = dir.path().join("surface-op.jsonl");
     let appended_user = user_message_line(0, created_ms + 1_000, "user", "visible prompt");
     let compact_checkpoint = json!({
@@ -736,7 +720,6 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
         fs::write(session_dir.join(ZSTD_LOG_FILENAME), frame(lines)).unwrap();
     };
 
-    // Two distinct workspaces colliding into the same lossy projectKey bucket.
     write_session(
         &colliding_bucket,
         "sess-slash",
@@ -754,8 +737,6 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
             event_line("turn/start", 0, 1_760_000_001_500, json!({ "turn": 1 })),
         ],
     );
-    // Ordinary `/fork` or rewind carries `parentSession` without `origin: "subagent"`:
-    // it is a root session and must be discovered.
     write_session(
         &colliding_bucket,
         "sess-fork",
@@ -778,8 +759,6 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
             ),
         ],
     );
-    // Delegated subagent child (`origin: "subagent"`, with or without `parentSession`)
-    // must never be returned.
     write_session(
         &colliding_bucket,
         "sess-child-subagent",
@@ -809,12 +788,10 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
             "origin": "subagent"
         })],
     );
-    // Corrupt session in the same bucket costs itself alone.
     let corrupt_dir = colliding_bucket.join("sess-corrupt");
     fs::create_dir_all(&corrupt_dir).unwrap();
     fs::write(corrupt_dir.join(ZSTD_LOG_FILENAME), b"not-zstd-bytes").unwrap();
 
-    // Non-v4 session in another bucket costs itself alone.
     let old_dir = dsh_home.join("sessions/--other--/sess-v3");
     fs::create_dir_all(&old_dir).unwrap();
     fs::write(
@@ -863,7 +840,6 @@ fn discovery_cache_does_not_redecode_unchanged_logs() {
     assert_eq!(scans_after_first, 1);
     assert_eq!(parses_after_first, 1);
 
-    // Unchanged log on subsequent refresh does zero re-scans and zero re-decodes.
     let second = harness.refresh(
         &dsh_home,
         &[Path::new("/work/cache")],
@@ -872,7 +848,6 @@ fn discovery_cache_does_not_redecode_unchanged_logs() {
     assert_eq!(second.len(), 1);
     assert_eq!(harness.work(), (scans_after_first, parses_after_first));
 
-    // Appending a frame invalidates the file stamp and re-decodes the updated turn state.
     bytes.extend_from_slice(&frame(&[event_line(
         "turn/end",
         1,
@@ -1256,7 +1231,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
     let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
     let cwd = Path::new("/work/current");
 
-    // Non-existent DSH_HOME cannot prove absence -> None.
     assert_eq!(
         DeepSeekAdapter.local_conversation_present(
             &AgentSessionId::from("sess-missing"),
@@ -1274,7 +1248,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
         None
     );
 
-    // Existing DSH_HOME without sessions/ proves absence -> Some(false).
     fs::create_dir_all(&dsh_home).unwrap();
     assert_eq!(
         DeepSeekAdapter.local_conversation_present(
@@ -1285,7 +1258,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
         Some(false)
     );
 
-    // Zstd v4 log in the matching cwd bucket -> Some(true).
     let zstd_dir = dsh_home.join("sessions/--work-current--/sess-zstd");
     fs::create_dir_all(&zstd_dir).unwrap();
     let zstd_path = zstd_dir.join(ZSTD_LOG_FILENAME);
@@ -1295,7 +1267,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
     )
     .unwrap();
 
-    // Plain v4 log in ANOTHER cwd bucket -> still Some(true) because dsh scans all project dirs.
     let other_dir = dsh_home.join("sessions/--work-other--/sess-other-cwd");
     fs::create_dir_all(&other_dir).unwrap();
     let other_path = other_dir.join(PLAIN_LOG_FILENAME);
@@ -1308,7 +1279,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
     )
     .unwrap();
 
-    // Encoded segment id (`:` `/` `~` -> `~003A` `~002F` `~007E`).
     let encoded_id = "sess:a/b~1";
     let encoded_dir = dsh_home.join("sessions/--work-other--/sess~003Aa~002Fb~007E1");
     fs::create_dir_all(&encoded_dir).unwrap();
@@ -1319,7 +1289,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
     )
     .unwrap();
 
-    // v3-only directory (old filename and v3 header in v4 filename) -> Some(false).
     let v3_dir = dsh_home.join("sessions/--work-current--/sess-v3-only");
     fs::create_dir_all(&v3_dir).unwrap();
     fs::write(
@@ -1335,7 +1304,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
     )
     .unwrap();
 
-    // Wrong header id in expected dir -> Some(false).
     let wrong_id_dir = dsh_home.join("sessions/--work-current--/sess-wrong");
     fs::create_dir_all(&wrong_id_dir).unwrap();
     fs::write(
@@ -1420,7 +1388,6 @@ fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
         DeepSeekAdapter.session_transcript("sess-absent", None, &login_env),
         None
     );
-    // A prior_path belonging to another session must not be reused.
     assert_eq!(
         DeepSeekAdapter.session_transcript("sess-other-cwd", Some(&zstd_path), &login_env),
         Some(other_path)
@@ -1458,8 +1425,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ),
     ];
 
-    // Every non-user MessageSourceMap kind declared across dsh packages must never render as the
-    // user.
     let non_user_kinds = [
         "agent-instructions",
         "runtime-context",
@@ -1499,7 +1464,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ));
     }
 
-    // Real user turn 1
     let user1_at = t0 + 10_000;
     lines.push(user_message_line(
         next_seq(),
@@ -1507,14 +1471,12 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         "user",
         "audit the parser",
     ));
-    // Assistant attempt (failed/retried, non-surface) must not appear.
     lines.push(event_line(
         "assistant/attempt",
         next_seq(),
         t0 + 11_000,
         json!({ "turn": 1, "step": 1, "stream": [] }),
     ));
-    // Tool-only assistant step (reasoning + tool-call, no visible text) must not appear.
     lines.push(append_assistant_line(
         next_seq(),
         t0 + 12_000,
@@ -1538,7 +1500,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         json!("append"),
         json!({ "turn": 1, "step": 1, "message": { "id": "tr-1", "role": "tool", "toolCallId": "c1", "content": [{ "type": "text", "text": "file body" }], "isError": false, "source": { "kind": "tool", "callId": "c1" } } }),
     ));
-    // Visible assistant reply with reasoning + text + tool-call blocks keeps only text blocks.
     let asst1_at = t0 + 13_000;
     lines.push(append_assistant_line(
         next_seq(),
@@ -1552,8 +1513,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ]),
         None,
     ));
-    // Replacement records (compaction checkpoint, replaced user, replaced assistant) must never
-    // render.
     lines.push(surface_event_line(
         "user/message",
         next_seq(),
@@ -1568,7 +1527,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         json!({ "op": "replace", "startSeq": 0, "endSeq": 5 }),
         json!({ "turn": 1, "step": 2, "message": { "id": "a-rep", "role": "assistant", "content": [{ "type": "text", "text": "rewritten assistant" }], "source": { "kind": "model", "provider": "deepseek-official", "model": "deepseek-flash" } }, "stream": [] }),
     ));
-    // Missing surfaceOp and control-tagged user prompts must never render.
     lines.push(event_line(
         "user/message",
         next_seq(),
@@ -1586,7 +1544,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         "user",
         &format!("{}synthetic wake", CONTROL_TAG_PREFIXES[0]),
     ));
-    // Second real turn
     let user2_at = t0 + 20_000;
     let asst2_at = t0 + 21_000;
     lines.push(user_message_line(next_seq(), user2_at, "user", "ship it"));
@@ -1630,7 +1587,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ]
     );
 
-    // Mismatched session id yields no messages from another session's log.
     let other_sid = AgentSessionId::from("sess-other");
     assert!(
         DeepSeekAdapter
@@ -1639,7 +1595,6 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
             .is_empty()
     );
 
-    // Unreadable or corrupt files return Err rather than silent empty history.
     assert!(
         DeepSeekAdapter
             .read_transcript_messages(&dir.path().join("missing.zstd"), None)
@@ -1703,7 +1658,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
     )]);
     assert!(frame3.len() > 8);
 
-    // Frame 1 only.
     fs::write(&path, &frame1).unwrap();
     let pos1 = DeepSeekAdapter
         .transcript_position(&path, Some(&sid))
@@ -1715,7 +1669,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
     assert_eq!(empty_page.next, pos1);
     assert!(empty_page.messages.is_empty());
 
-    // Attach cursor at frame 1 so existing assistant text is skipped.
     let mut cursor = TranscriptCursor::new(false);
     let opens = super::log::test_file_opens();
     assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
@@ -1730,7 +1683,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
         "an attach or an idle poll decodes the log once"
     );
 
-    // Append frame 2: exact assistant replies after pos1 appear once.
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&frame1);
     bytes.extend_from_slice(&frame2);
@@ -1746,7 +1698,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
         vec!["reply two", "reply three"]
     );
 
-    // Append a torn trailing frame 3: position stays at 5, zero messages emitted, no cursor reset.
     let mut torn = bytes.clone();
     torn.extend_from_slice(&frame3[..frame3.len() / 2]);
     fs::write(&path, &torn).unwrap();
@@ -1762,7 +1713,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
     assert!(torn_page.messages.is_empty());
     assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
 
-    // Complete frame 3: reply four emits exactly once and advances position.
     bytes.extend_from_slice(&frame3);
     fs::write(&path, &bytes).unwrap();
 
@@ -1777,7 +1727,6 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
     );
     assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
 
-    // Corrupt/non-v4 files abstain.
     let corrupt = dir.path().join("bad.zstd");
     fs::write(&corrupt, b"corrupt").unwrap();
     assert_eq!(DeepSeekAdapter.transcript_position(&corrupt, None), None);
@@ -1855,7 +1804,6 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
         Some(40)
     );
 
-    // Unchanged stat gate returns None and leaves observed_at untouched once a fold exists.
     let mut second_ctx = refresh_ctx(
         &login_env,
         "sess-ctx",
@@ -1868,7 +1816,6 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
     assert!(second.is_none());
     assert_eq!(record.context.observed_at, first_at);
 
-    // Model switch via model/selection updates model id, display name, and effort.
     bytes.extend_from_slice(&frame(&[event_line(
         "model/selection",
         3,
@@ -1954,7 +1901,6 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         Some(40)
     );
 
-    // Failed compaction (start + end with error, no summary/checkpoint) preserves prior fill.
     bytes.extend_from_slice(&frame(&[
         event_line(
             "compaction/start",
@@ -1995,7 +1941,6 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         Some(40)
     );
 
-    // Committed compaction invalidates pre-compaction fill and ignores compaction/summary.usage.
     bytes.extend_from_slice(&frame(&[
         event_line(
             "compaction/start",
@@ -2084,7 +2029,6 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         None
     );
 
-    // Next post-compaction assistant/message usage restores the live gauge.
     bytes.extend_from_slice(&frame(&[append_assistant_line(
         9,
         t0 + 10_000,
@@ -2141,8 +2085,6 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
     let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
     let t0 = 1_760_000_000_000_i64;
 
-    // 1. Fresh complete session with window and no assistant usage yet -> 0%, preserving any
-    //    established fill.
     let fresh_dir = dsh_home.join("sessions/--work-repo--/sess-fresh");
     fs::create_dir_all(&fresh_dir).unwrap();
     let fresh_path = fresh_dir.join(ZSTD_LOG_FILENAME);
@@ -2193,7 +2135,6 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
         None
     );
 
-    // Applying the fresh-zero patch onto an established 40% record preserves 40%.
     let mut established = AgentContextRecord::new(
         "deepseek",
         "sess-fresh",
@@ -2221,7 +2162,6 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
         Some(40)
     );
 
-    // 2. Torn trailing zstd frame with no usage seen yet -> unknown (None), NOT fresh zero.
     let tail_frame = frame(&[append_assistant_line(
         2,
         t0 + 2_500,
@@ -2282,7 +2222,6 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
         None
     );
 
-    // 3. Corrupt / missing file -> returns None (unknown).
     let corrupt_dir = dsh_home.join("sessions/--work-repo--/sess-corrupt-ctx");
     fs::create_dir_all(&corrupt_dir).unwrap();
     fs::write(corrupt_dir.join(ZSTD_LOG_FILENAME), b"not-zstd").unwrap();
@@ -2358,7 +2297,6 @@ fn fold_tracks_ask_user_question_open_result_across_settle_and_timed_mode() {
         }),
     );
 
-    // Unresolved ask_user_question tool/call raises Waiting with question text.
     let waiting = fold_lines(
         "open-question",
         &[hdr.clone(), t_start.clone(), ask_q.clone()],
@@ -2374,7 +2312,6 @@ fn fold_tracks_ask_user_question_open_result_across_settle_and_timed_mode() {
         Some(Timestamp::from_millisecond(t0 + 2_000).unwrap())
     );
 
-    // Matching tool/result clears Waiting and returns to Running.
     let answered = fold_lines(
         "answered-question",
         &[hdr.clone(), t_start.clone(), ask_q.clone(), ask_result],
@@ -2384,8 +2321,6 @@ fn fold_tracks_ask_user_question_open_result_across_settle_and_timed_mode() {
     assert_eq!(answered.state.waiting_since, None);
     assert_eq!(answered.state.native_prompt_detail, None);
 
-    // Keyed wait tested across a settle: turn/end clears pending question and a late tool/result
-    // must not reopen Running.
     let settled_then_late_result = fold_lines(
         "question-across-settle",
         &[
@@ -2422,8 +2357,6 @@ fn fold_tracks_ask_user_question_open_result_across_settle_and_timed_mode() {
     assert_eq!(settled_then_late_result.state.waiting_since, None);
     assert_eq!(settled_then_late_result.state.native_prompt_detail, None);
 
-    // Timed mode returns an immediate `{pending: true}` tool/result; that result clears the wait
-    // and returns the fold to Running.
     let timed_call = event_line(
         "tool/call",
         1,
@@ -2560,7 +2493,6 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
     let stat = first.transcript_stat.as_ref().expect("transcript stat");
     let fold = first.spend_fold.as_set().expect("initial spend fold");
 
-    // Unchanged tick with prior path + stat + fold must stat-gate without opening the file.
     let opens_before_unchanged = super::log::test_file_opens();
     let mut unchanged_ctx = refresh_ctx(
         &login_env,
@@ -2581,7 +2513,6 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
         "unchanged prior_transcript_path must cost zero file opens"
     );
 
-    // Unchanged tick with current_transcript_path also costs zero opens.
     let opens_before_current = super::log::test_file_opens();
     let mut current_ctx = refresh_ctx(
         &login_env,
@@ -2603,7 +2534,6 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
         "unchanged current_transcript_path must cost zero file opens"
     );
 
-    // Appended log triggers exactly one full open (not a header open plus a full open).
     bytes.extend_from_slice(&frame(&[append_assistant_line(
         2,
         t0 + 2_000,
@@ -2632,8 +2562,6 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
     );
     assert_eq!(refreshed.transcript_path.as_deref(), Some(path_str));
 
-    // A wrong-session prior path falls back to locating the real session log instead of
-    // returning the other session's context.
     let other_str = other_path.to_string_lossy().into_owned();
     let fallback = DeepSeekAdapter
         .local_context_refresh(
@@ -2649,7 +2577,6 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
         .expect("falls back to real session log");
     assert_eq!(fallback.transcript_path.as_deref(), Some(path_str));
 
-    // Wrong-session path with no matching session in DSH_HOME returns None.
     assert!(
         DeepSeekAdapter
             .local_context_refresh(
@@ -2742,7 +2669,6 @@ fn locate_session_resolves_root_sessions_and_rejects_children_and_missing() {
     assert_eq!(state.status, AgentStatus::Success);
     assert_eq!(state.latest_prompt.as_deref(), Some("adopt me"));
 
-    // A `/fork` or rewind carries `parentSession` without `origin: "subagent"` and must locate.
     let crate::agents::session::LocalSessionLookup::Found(fork_obs) =
         DeepSeekAdapter.locate_session(&AgentSessionId::from("sess-fork"), &login_env)
     else {
@@ -2811,9 +2737,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     )
     .unwrap();
 
-    // Detached `/fork` shaped like dsh-tui 0.20.2's real output: copied records
-    // including the source's own plain `session/end-seed`, then `{ inherited: true }`,
-    // then `session/title`, with a newer `createdAt` while the TUI stays on `source_id`.
     let fork_dir = bucket.join(fork_id);
     fs::create_dir_all(&fork_dir).unwrap();
     let fork_log_path = fork_dir.join(ZSTD_LOG_FILENAME);
@@ -2862,7 +2785,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
         .expect("detached fork is still discovered");
     assert_eq!(fork_obs.fresh_binding_at, None);
 
-    // Fresh pane stays bound to the source session, not the detached fork.
     let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
         crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
         Vec::new(),
@@ -2872,7 +2794,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     assert_eq!(snapshot.agents.len(), 1);
     assert_eq!(snapshot.agents[0].agent_id.as_str(), source_id);
 
-    // `locate_session` and an explicit `--resume <fork_id>` pane still find and bind the fork.
     let crate::agents::session::LocalSessionLookup::Found(located) =
         DeepSeekAdapter.locate_session(&AgentSessionId::from(fork_id), &login_env)
     else {
@@ -2894,8 +2815,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     assert_eq!(resumed_snapshot.agents.len(), 1);
     assert_eq!(resumed_snapshot.agents[0].agent_id.as_str(), fork_id);
 
-    // Once the fork starts its own first turn (e.g. a rewound session receiving a prompt),
-    // `fresh_binding_at` becomes that `turn/start` timestamp and the fresh pane rebinds to it.
     fork_bytes.extend_from_slice(&frame(&[
         event_line("turn/start", 6, t0 + 15_000, json!({ "turn": 2 })),
         user_message_line(7, t0 + 15_100, "user", "continue on fork"),
@@ -2930,7 +2849,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     assert_eq!(rebound_snapshot.agents.len(), 1);
     assert_eq!(rebound_snapshot.agents[0].agent_id.as_str(), fork_id);
 
-    // A second own turn does not advance `fresh_binding_at` past the first own `turn/start`.
     fork_bytes.extend_from_slice(&frame(&[
         event_line("turn/start", 9, t0 + 25_000, json!({ "turn": 3 })),
         user_message_line(10, t0 + 25_100, "user", "second turn on fork"),
@@ -2950,8 +2868,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
         Some(Timestamp::from_millisecond(t0 + 15_000).unwrap())
     );
 
-    // A detached fork resumed later (plain `session/end-seed` after `{ inherited: true }` and
-    // `session/title`) binds on the restore timestamp with `last_activity` lifted to match.
     let resumed_fork_dir = bucket.join(resumed_fork_id);
     fs::create_dir_all(&resumed_fork_dir).unwrap();
     fs::write(
@@ -2985,7 +2901,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     )
     .unwrap();
 
-    // A fork of an active fork clears the ancestor's own turn/resume evidence too.
     let nested_fork_dir = bucket.join(nested_fork_id);
     fs::create_dir_all(&nested_fork_dir).unwrap();
     fs::write(
@@ -3019,7 +2934,6 @@ fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
     )
     .unwrap();
 
-    // A non-UUID seeded session still gets `fresh_binding_at: None` even after its own turn.
     let non_uuid_dir = bucket.join(non_uuid_fork_id);
     fs::create_dir_all(&non_uuid_dir).unwrap();
     fs::write(
@@ -3098,7 +3012,6 @@ fn resumed_session_with_plain_end_seed_binds_pane_while_inherited_seed_does_not(
     let resumed_id = "33333333-3333-4333-8333-333333333333";
     let inherited_id = "44444444-4444-4444-8444-444444444444";
 
-    // Session created before pane start, resumed after pane start -> plain `session/end-seed`.
     let resumed_dir = bucket.join(resumed_id);
     fs::create_dir_all(&resumed_dir).unwrap();
     fs::write(
@@ -3118,8 +3031,6 @@ fn resumed_session_with_plain_end_seed_binds_pane_while_inherited_seed_does_not(
     )
     .unwrap();
 
-    // Session with an `{ inherited: true }` marker and no subsequent own turn or plain end-seed
-    // has no fresh-binding evidence at all (`None`), even if the marker has a later timestamp.
     let inherited_dir = bucket.join(inherited_id);
     fs::create_dir_all(&inherited_dir).unwrap();
     fs::write(
@@ -3178,8 +3089,6 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
     let dir = tempfile::tempdir().unwrap();
     let t0 = 1_760_000_000_000_i64;
 
-    // 1. Single zstd frame > 16 MiB decompressed (modeling a `/fork` or rewind seed frame of
-    // a long session): header + turn/start + 200 x 90 KiB lines (~18 MiB) + prompt + turn/end.
     let big_path = dir.path().join(ZSTD_LOG_FILENAME);
     let mut big_lines = Vec::with_capacity(204);
     big_lines.push(header_line("sess-fork-seed", t0, "/work/repo"));
@@ -3212,11 +3121,9 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
     ));
     fs::write(&big_path, frame(&big_lines)).unwrap();
 
-    // Header-only reader must stream line 1 through FirstLineSink without failing on frame size.
     let header = read_session_header(&big_path).expect("header reads from >16 MiB first frame");
     assert_eq!(header.id, "sess-fork-seed");
 
-    // Full reader must stream the entire >16 MiB frame and fold every record.
     let log = read_session_log(&big_path).expect(">16 MiB single-frame log decodes");
     assert!(!log.has_torn_tail());
     assert_eq!(log.records_from(0).len(), 203);
@@ -3228,8 +3135,6 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
         Some("after large fork seed")
     );
 
-    // 2. Under a lowered per-line bound, a single frame holding many small lines whose total
-    // exceeds the line bound by >5x still decodes completely (only individual lines are bounded).
     let bound = 2048;
     let many_path = dir.path().join("many.v4.jsonl.zstd");
     let mut many_lines = vec![
@@ -3270,8 +3175,6 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
         many_folded.state.latest_prompt.as_deref(),
         Some("all lines in one frame")
     );
-    // 3. Header-only reader caps line 1 at MAX_HEADER_LINE_BYTES (256 KiB) while returning
-    //    Ok(None).
     let oversized_hdr_path = dir.path().join("oversized-hdr.v4.jsonl.zstd");
     let mut oversized_hdr = header_line("sess-oversized-hdr", t0, "/work/repo");
     oversized_hdr["extra"] = json!("h".repeat(300 * 1024));
@@ -3289,8 +3192,6 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     let t0 = 1_760_000_000_000_i64;
     let bound = 2048;
 
-    // 1. An over-long line INSIDE a zstd frame is skipped while records before and after it in
-    // the SAME frame are kept, and a valid line split across two frames still reassembles.
     let zstd_path = dir.path().join(ZSTD_LOG_FILENAME);
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&frame(&[header_line("sess-overlong", t0, "/work/repo")]));
@@ -3337,8 +3238,6 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
         Some("split across frames")
     );
 
-    // 2. Over-long header line rejects the log (zstd and plain), and plain `.jsonl` skips an
-    // over-long interior line while keeping records around it.
     let bad_hdr_zstd = dir.path().join("bad-hdr.v4.jsonl.zstd");
     let mut big_hdr = header_line("sess-bad-hdr", t0, "/work/repo");
     big_hdr["extra"] = json!("h".repeat(bound * 2));
@@ -3366,8 +3265,6 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     assert_eq!(plain_log.records_from(0).len(), 2);
     assert_eq!(fold_log(&plain_log).state.status, AgentStatus::Success);
 
-    // 3. A corrupt final frame (bad XXH64 checksum) rolls back every record and `next_seq`
-    // advance it produced while streaming, even when it also completes a partial prior line.
     let corrupt_path = dir.path().join("corrupt-tail.v4.jsonl.zstd");
     let split_tail = format!(
         "{}\n",
@@ -3420,8 +3317,6 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     assert_eq!(rolled_folded.state.status, AgentStatus::Running);
     assert_eq!(rolled_folded.state.latest_prompt, None);
 
-    // 4. A corrupt first frame rolls back the header too (both full and header readers return
-    //    None).
     let bad_first_path = dir.path().join("corrupt-first.v4.jsonl.zstd");
     let mut bad_first = frame(&[
         header_line("sess-bad-first", t0, "/work/repo"),
@@ -3485,7 +3380,6 @@ fn fold_tracks_exit_plan_mode_open_result_and_across_settle() {
         }),
     );
 
-    // Unresolved exit_plan_mode tool/call raises Waiting with the plan heading.
     let waiting = fold_lines(
         "open-plan",
         &[hdr.clone(), t_start.clone(), exit_plan.clone()],
@@ -3501,7 +3395,6 @@ fn fold_tracks_exit_plan_mode_open_result_and_across_settle() {
         Some(Timestamp::from_millisecond(t0 + 2_000).unwrap())
     );
 
-    // Matching tool/result clears Waiting and returns to Running.
     let approved = fold_lines(
         "approved-plan",
         &[hdr.clone(), t_start.clone(), exit_plan.clone(), plan_result],
@@ -3511,8 +3404,6 @@ fn fold_tracks_exit_plan_mode_open_result_and_across_settle() {
     assert_eq!(approved.state.waiting_since, None);
     assert_eq!(approved.state.native_prompt_detail, None);
 
-    // Keyed wait across a settle: turn/end clears pending plan review and a late result does not
-    // reopen Running.
     let settled = fold_lines(
         "plan-across-settle",
         &[
@@ -3549,7 +3440,6 @@ fn fold_tracks_exit_plan_mode_open_result_and_across_settle() {
     assert_eq!(settled.state.waiting_since, None);
     assert_eq!(settled.state.native_prompt_detail, None);
 
-    // Plan without a markdown heading falls back to a clean label.
     let untitled = fold_lines(
         "untitled-plan",
         &[
@@ -3598,7 +3488,6 @@ fn discovery_retries_half_written_or_empty_log_without_waiting_for_backstop() {
     ]);
     assert!(torn_complete.len() > 8);
 
-    // First scan sees one empty log and one truncated mid-first-frame log.
     fs::write(&empty_path, b"").unwrap();
     fs::write(&torn_path, &torn_complete[..torn_complete.len() / 2]).unwrap();
 
@@ -3610,8 +3499,6 @@ fn discovery_retries_half_written_or_empty_log_without_waiting_for_backstop() {
             .is_empty()
     );
 
-    // Completing both files (without touching the bucket dir) makes both visible immediately,
-    // well inside the 30s backstop interval.
     fs::write(&empty_path, &empty_complete).unwrap();
     fs::write(&torn_path, &torn_complete).unwrap();
 
@@ -3727,8 +3614,6 @@ fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
             ),
         ],
     );
-    // Newer headless session (`session-<uuid>`) with a plain `session/end-seed` must still get
-    // `fresh_binding_at: None` so it never steals a fresh TUI pane.
     write_session(
         headless_id,
         &[
@@ -3744,7 +3629,6 @@ fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
             event_line("session/end-seed", 3, t0 + 6_000, json!({})),
         ],
     );
-    // Custom `--session <id>` also gets no fresh binding.
     write_session(
         custom_id,
         &[
@@ -3769,7 +3653,6 @@ fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
     assert_eq!(find_obs(headless_id).fresh_binding_at, None);
     assert_eq!(find_obs(custom_id).fresh_binding_at, None);
 
-    // A fresh hand-started TUI pane stays on the bare-UUID TUI session.
     let fresh_pane = live_deepseek_pane("%1", "/work/repo", t0);
     let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
         crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
@@ -3780,7 +3663,6 @@ fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
     assert_eq!(snapshot.agents.len(), 1);
     assert_eq!(snapshot.agents[0].agent_id.as_str(), tui_id);
 
-    // An explicit `--resume <headless-id>` pane still binds the headless session by exact id.
     let mut resumed_pane = live_deepseek_pane("%2", "/work/repo", t0 + 9_000);
     resumed_pane.command = Some(format!("dsh-tui --resume {headless_id}"));
     resumed_pane.spawn_command = resumed_pane.command.clone();
@@ -3794,7 +3676,6 @@ fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
     assert_eq!(resumed_snapshot.agents.len(), 1);
     assert_eq!(resumed_snapshot.agents[0].agent_id.as_str(), headless_id);
 
-    // Exact-id adoption still locates the headless session.
     let crate::agents::session::LocalSessionLookup::Found(located) =
         DeepSeekAdapter.locate_session(&AgentSessionId::from(headless_id), &login_env)
     else {
@@ -3900,7 +3781,6 @@ fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_h
     let cwd = Path::new("/work/a");
     let t0 = 1_760_000_000_000_i64;
 
-    // 1. Same session id present in two project buckets -> Unknown (dsh `findLog` throws).
     for (bucket, work) in [("--work-a--", "/work/a"), ("--work-b--", "/work/b")] {
         let session_dir = dsh_home.join("sessions").join(bucket).join("sess-dup");
         fs::create_dir_all(&session_dir).unwrap();
@@ -3927,7 +3807,6 @@ fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_h
         crate::agents::session::LocalSessionLookup::NotFound
     ));
 
-    // 2. Single bucket containing both `.zstd` and plain `.jsonl` is NOT a cross-bucket duplicate.
     let dual_dir = dsh_home.join("sessions/--work-a--/sess-dual");
     fs::create_dir_all(&dual_dir).unwrap();
     let dual_zstd = dual_dir.join(ZSTD_LOG_FILENAME);
@@ -3946,7 +3825,6 @@ fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_h
         SessionLogLookup::Found(dual_zstd)
     );
 
-    // 3. Matching log file whose header cannot be read due to an I/O error -> Unknown, not Absent.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -3976,7 +3854,6 @@ fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_h
             fs::write(&log_path, payload).unwrap();
             fs::set_permissions(&log_path, fs::Permissions::from_mode(0o000)).unwrap();
             let _guard = RestoreMode(log_path.clone());
-            // Skip permission assertion only if running with root/CAP_DAC_OVERRIDE.
             if fs::File::open(&log_path).is_err() {
                 assert_eq!(
                     locate_session_log(id, &login_env),
@@ -4012,7 +3889,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
             .expect("decode_hook")
     };
 
-    // 1. session_start -> Registered
     let mut start = decode(
         "session_start",
         json!({
@@ -4030,7 +3906,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
     assert_eq!(obs.signal, LifecycleSignal::Registered);
     assert_eq!(obs.worktree_path.as_deref(), Some("/work/repo"));
 
-    // 2. turn_start with prompt + turn id -> Running/Reasoning
     let mut turn_start = decode(
         "turn_start",
         json!({
@@ -4052,8 +3927,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
     assert_eq!(t1.next.status, AgentStatus::Running);
     assert_eq!(t1.next.phase, TurnPhase::Reasoning);
 
-    // 3. tool_start (edit) moves phase to Acting; tool_end (ok) records name + Editing; tool_end
-    //    (error) records Observed
     let mut tool_start = decode(
         "tool_start",
         json!({
@@ -4113,7 +3986,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
         }
     );
 
-    // 4. compaction_start / compaction_end (auto & manual & failed)
     let mut c_start = decode(
         "compaction_start",
         json!({"session_id": "sess-1", "compaction_id": "cmp-1", "auto": true}),
@@ -4135,7 +4007,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
         }
     );
 
-    // 5. turn_end variants share log::parse_turn_end_reason and session::format_error_detail
     let mut completed = decode(
         "turn_end",
         json!({
@@ -4203,8 +4074,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
         );
     }
 
-    // Real dsh nests `{ code, message }` inside `reason.error`; detail collapses whitespace,
-    // falls back to `code`, and stays `None` when both are absent.
     for (label, error_obj, expected_detail) in [
         (
             "message preferred and collapsed",
@@ -4248,7 +4117,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
         );
     }
 
-    // 6. session_end ends the session cleanly
     let mut end = decode("session_end", json!({"session_id": "sess-1"}));
     assert!(end.ends_session());
     assert_eq!(
@@ -4267,7 +4135,6 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
     );
     assert_eq!(final_step.next.status, AgentStatus::Idle);
 
-    // 7. Unknown events (including removed agent_status) stay silent with no lifecycle
     assert!(
         !super::DEEPSEEK_HOOKS
             .iter()
@@ -4296,7 +4163,6 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             .expect("decode_hook")
     };
 
-    // Permission approval ask + resolution
     let mut approval = decode(
         "approval_request",
         json!({
@@ -4326,7 +4192,6 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
         }
     );
 
-    // Keyed ask survives a sibling tool completion and clears only on matching resolution
     let waiting = LifecycleState {
         status: AgentStatus::Waiting,
         phase: TurnPhase::Idle,
@@ -4366,7 +4231,6 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
     );
     assert_eq!(cleared.next.status, AgentStatus::Running);
 
-    // Settling the turn clears the keyed approval wait; a late approval_resolved stays settled.
     let mut turn_settled = decode(
         "turn_end",
         json!({"session_id": "sess-1", "turn": 1, "reason": {"kind": "completed"}}),
@@ -4388,7 +4252,6 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
     assert_eq!(late_approval.next.status, AgentStatus::Success);
     assert!(matches!(late_approval.kind, TransitionKind::Ignored { .. }));
 
-    // Question + plan_approval + permission intents on user_questions_request
     let mut question = decode(
         "user_questions_request",
         json!({
@@ -4484,7 +4347,6 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
     assert_eq!(late_question.next.status, AgentStatus::Success);
     assert!(matches!(late_question.kind, TransitionKind::Ignored { .. }));
 
-    // Sparse / malformed payloads never panic and stay silent
     for event in [
         "session_start",
         "turn_start",
@@ -4586,7 +4448,6 @@ fn hook_subagents_resolve_distinct_child_and_quarantine_bad_ids() {
         );
     }
 
-    // Equal child and parent ids are quarantined
     let quarantined = DeepSeekAdapter
         .decode_hook(
             "subagent_start",
@@ -4633,7 +4494,6 @@ fn hook_observe_context_stamps_agent_version_and_decode_stamps_transcript_path()
             .is_none()
     );
 
-    // When the session log already exists under DSH_HOME, decode_hook stamps transcript_path.
     let dir = tempfile::tempdir().unwrap();
     let dsh_home = dir.path().join("dsh");
     let log_path = dsh_home.join("sessions/--work-repo--/sess-v/session.v4.jsonl.zstd");
@@ -4647,8 +4507,6 @@ fn hook_observe_context_stamps_agent_version_and_decode_stamps_transcript_path()
         "DSH_HOME".to_owned(),
         dsh_home.to_string_lossy().into_owned(),
     )]);
-    // Durable transcript boundaries stamp transcript_path; mid-turn events, turn_start,
-    // and state_snapshot updates skip the scan because the event log strips them there.
     let expected_path = log_path.to_string_lossy();
     for (event, payload) in [
         (

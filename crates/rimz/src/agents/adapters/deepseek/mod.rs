@@ -1,8 +1,3 @@
-//! DeepSeek (`dsh-tui`) built-in adapter: in-process Cordis plugin hooks and
-//! installer, pane recognition, composer messaging keys, platform account grant
-//! and wallet balance probes, and session-log-derived discovery, fallback
-//! lifecycle, resume, history, context fill, and spend.
-
 mod account;
 mod context;
 mod install;
@@ -142,10 +137,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             home_series: Some("DeepSeek"),
             ..DefinitionSpec::EMPTY
         },
-        // `DSH_PERMISSION_MODE` is read on fresh launches; dsh ignores it when resuming a session
-        // that already recorded permission planes. `auto` is reserved and refused by dsh, so Auto
-        // downgrades to Ask (`workspace-write`), while AutoApprove uses Yolo (`danger-full-access`)
-        // and records AutoApprove. No default keeps `~/.dsh-tui/permission.json`.
         permission: LaunchPermissionArgs {
             env: Some(PermissionEnv {
                 key: "DSH_PERMISSION_MODE",
@@ -164,8 +155,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..LaunchPermissionArgs::EMPTY
         },
-        // Built-in `dsh-compaction-basic` ships with `auto: true`, `thresholdRatio: 0.8`,
-        // `headroomTokens: 65536` and no launch ceiling flag, so RimZ must not double-enforce.
         native_auto_compact: true,
         presets: PresetMatchers {
             model_unsupported_reason: Some(
@@ -181,12 +170,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     actions: ActionRecipes {
         deliver: Some(DeliverRecipes {
             send_now: Some(&[KeyStep::now(NamedKey::Enter)]),
-            // On Chat, Tab runs queueSend only while working (no-op when resting); Space
-            // then Backspace leaves the draft unchanged (even after a paste fold block),
-            // and Enter submits when resting or is a no-op on the cleared draft after Tab
-            // queues. On Launchpad, Tab moves focus off the input onto the first param
-            // chip, Space appends a space and returns focus to the input box, Backspace
-            // removes the space, and Enter submits instead of opening the model picker.
             queue: Some(&[
                 KeyStep::now(NamedKey::Tab),
                 KeyStep::after_ms(100, NamedKey::Space),
@@ -196,8 +179,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
             interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
         }),
-        // dsh-tui intercepts `/compact` locally ignoring trailing text, and refuses it with a
-        // warning toast while `state.working` is true (`channel/compaction.js`).
         compact: Some(CompactRecipe {
             token: "/compact",
             guidance: CompactGuidance::Bare,
@@ -347,9 +328,6 @@ impl LaunchCapability for DeepSeekAdapter {
     }
 
     fn launch_env(&self) -> Vec<(&'static str, &'static str)> {
-        // Skip Launchpad (whose single-line paste flattens newlines needed for
-        // delivery alignment) and set the workspace target so fresh homes without
-        // ~/.dsh-tui/home.json skip the one-shot workspace home screen.
         vec![
             ("DSH_TUI_NO_LAUNCHPAD", "1"),
             ("DSH_TUI_WORKSPACE_TARGET", "."),
@@ -365,9 +343,6 @@ impl LaunchCapability for DeepSeekAdapter {
     }
 
     fn is_interactive_process(&self, command: &str) -> bool {
-        // RimZ's `rimz agents exec deepseek` wrapper launches the interactive TUI
-        // only, and carries provider extra args inside `--request-file` (checked by
-        // `rejected_extra_arg` before launch) rather than on the wrapper argv.
         if crate::proc::command::effective_program_info(command).from_exec_wrapper {
             return true;
         }
@@ -427,10 +402,7 @@ enum ParsedTuiArgs {
     ForeignBackend,
 }
 
-/// Classify `dsh-tui` / `dst` arguments following `bin/dsh-tui.js`, distinguishing
-/// a non-`dsh` or malformed `--backend` from other non-interactive subcommands.
 fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
-    // Stage 1: exact first-argument subcommand/help/version dispatch in `dsh-tui.js`.
     if let Some(&first) = args.first()
         && matches!(
             first,
@@ -460,8 +432,6 @@ fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
         return ParsedTuiArgs::NonInteractive;
     }
 
-    // Stage 2+3: scan leading host prefix, `--backend`, and resume flags up to `--`,
-    // matching `bin/dsh-tui.js:1656-1758` ("each flag sets it, the last one wins").
     let mut seen_app_arg = false;
     let mut backend: Option<&str> = None;
     let mut last_resume: Option<Option<&str>> = None;
@@ -623,9 +593,6 @@ impl ContextCapability for DeepSeekAdapter {
         _trigger: RefreshTrigger<'_>,
         ctx: &LocalContextRefreshCtx<'_>,
     ) -> Option<LocalContextRefresh> {
-        // Gate known paths by stat before opening so unchanged ticks avoid file opens and
-        // zstd frame decodes; full-read header verification rejects wrong-session paths and
-        // falls back to locating the session by id.
         let mut hints = [ctx.current_transcript_path, ctx.prior_transcript_path];
         if hints[0] == hints[1] {
             hints[1] = None;
@@ -1025,5 +992,4 @@ impl AccountCapability for DeepSeekAdapter {
     }
 }
 
-// Capabilities this adapter has no wiring for; every method keeps its default.
 impl RuntimeControlCapability for DeepSeekAdapter {}

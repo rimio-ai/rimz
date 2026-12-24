@@ -1,10 +1,3 @@
-//! Non-destructive DeepSeek (`dsh-tui`) Cordis plugin installer and engine version gate.
-//!
-//! Writes RimZ's observation-only plugin to `$DSH_HOME/profiles/dsh-tui/rimz.mjs`
-//! and registers it via an `insert` entry in `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`.
-//! Never creates `profiles/dsh-tui/package.json` so `dsh-tui` still runs its own
-//! first-run profile bootstrap when the user launches it for the first time.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -50,8 +43,6 @@ impl ManagedIntegration for DeepSeekAdapter {
         let preview = self.preview(env, options)?;
         let plugin_file = &preview.files[0];
         let patch_file = &preview.files[1];
-        // Write the plugin before referencing it from cordis.patch.yml so a concurrent
-        // dsh boot never sees a dangling insert path.
         if plugin_file.original.as_deref() != Some(plugin_file.candidate.as_str()) {
             provider_file::write_bytes(&plugin_file.path, plugin_file.candidate.as_bytes())?;
         }
@@ -121,8 +112,6 @@ impl ManagedIntegration for DeepSeekAdapter {
         let paths = resolve_paths(env)?;
         let mut removed_any = false;
 
-        // Remove the patch reference before deleting rimz.mjs so a live dsh boot
-        // never attempts to import a missing plugin file.
         let mut patch_report = None;
         if let Some(patch_original) = read_regular_optional(&paths.patch)? {
             let parsed = PatchFile::parse_editable(&patch_original, &paths.patch)?;
@@ -149,8 +138,6 @@ impl ManagedIntegration for DeepSeekAdapter {
             });
         }
 
-        // Report in install order, plugin first: the renderer labels the first
-        // file as the hooks file.
         Ok(HookUninstallReport {
             agent: "deepseek",
             files: plugin_report.into_iter().chain(patch_report).collect(),
@@ -257,7 +244,6 @@ impl ManagedIntegration for DeepSeekAdapter {
             DshHome::UnsetNoHome => return None,
         };
         let mut state = EffectiveState::default();
-        // dsh applies profile patches first, then global $DSH_HOME/cordis.patch.yml.
         for path in [&paths.patch, &paths.global_patch] {
             let Ok(Some(text)) = read_regular_optional(path) else {
                 continue;
@@ -369,7 +355,6 @@ fn patch_refusal(path: &Path) -> AgentErr {
 
 fn semantic_options() -> Options {
     let mut opts = Options::default();
-    // Leave reject_unsupported_tags false so sibling !!js/* and !custom tags parse.
     opts.duplicate_keys = DuplicateKeyPolicy::PassThrough;
     opts.merge_keys = MergeKeyPolicy::AsOrdinary;
     opts.strict_booleans = true;
@@ -633,9 +618,6 @@ struct EffectiveRimz {
 }
 
 impl EffectiveState {
-    /// Models `@deepseek-ai/dsh-app-boot`'s `applyPatches` across composed patch layers:
-    /// non-insert overrides apply only after `rimz-deepseek` has been inserted earlier in
-    /// order and only when `name` is omitted/empty or matches the inserted entry's `name`.
     fn apply_layer(&mut self, items: &[SemanticItem], path: &Path) {
         for item in items {
             let Some(map) = item.as_map() else {
@@ -1103,9 +1085,6 @@ fn find_block_item_line_start(text: &str, floor: usize, item_start: usize) -> Op
     if item_start < floor || item_start > text.len() {
         return None;
     }
-    // Scan forward from the prior top-level item's end so node properties
-    // (`&anchor`, `!!tag`) or comments between `-` and the item value stay
-    // inside the item's span, while document markers (`---`) are skipped.
     let mut cursor = floor;
     while cursor < item_start {
         let line_end = text[cursor..item_start]

@@ -1,5 +1,3 @@
-//! Context-fill, model, and reasoning-effort folding over `log.rs`.
-
 use jiff::Timestamp;
 
 use super::log::{RecordKind, SessionLog};
@@ -151,8 +149,6 @@ pub(super) fn refresh_context(log: &SessionLog) -> LocalContextPatch {
     }
 }
 
-/// Format a DeepSeek model id using RimZ's shared display formatter, falling back
-/// to the raw id when formatting produces an empty string.
 fn model_display_name(model_id: &str) -> String {
     let formatted = display_model_for_kind(model_id, Some("deepseek"));
     if formatted.is_empty() {

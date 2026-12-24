@@ -86,7 +86,6 @@ fn probe_account_reads_official_grant_as_unmetered_with_hashed_non_secret_key() 
     assert!(!key.contains(TEST_TOKEN));
     assert!(!format!("{account:?}").contains(TEST_TOKEN));
 
-    // A different token produces a different account key.
     write_credentials(
         dir.path(),
         &valid_credentials_yaml("other-synthetic-token", "https://platform.deepseek.com/"),
@@ -152,7 +151,6 @@ fn probe_account_classifies_malformed_credentials_and_io_errors() {
         );
     }
 
-    // A directory at `.credentials.yaml` produces a read failure.
     let path = dir.path().join(".credentials.yaml");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -205,7 +203,6 @@ fn probe_usage_returns_no_credentials_offline_when_grant_absent_and_never_leaks_
         AccountUsageProbe::NoCredentials(_)
     ));
 
-    // Malformed YAML with secret text returns Failed and never mentions the secret.
     write_credentials(dir.path(), &format!("records: [unterminated {TEST_TOKEN}"));
     let probe = DeepSeekAdapter.probe_account_usage(&env);
     assert!(matches!(probe, AccountUsageProbe::Failed(_)));
@@ -251,7 +248,6 @@ fn parse_summary_filters_active_wallets_in_upstream_order_and_accepts_any_curren
         }])
     );
 
-    // Bonus-only currency and omitted integer/fraction forms (`.5`, `5.`, `-1.25`).
     let edge = serde_json::json!({
         "code": 0,
         "data": {
@@ -285,7 +281,6 @@ fn parse_summary_filters_active_wallets_in_upstream_order_and_accepts_any_curren
         ])
     );
 
-    // Zero normal with positive bonus keeps only the bonus-bearing wallet.
     let bonus_only_active = serde_json::json!({
         "code": 0,
         "data": {
@@ -312,7 +307,6 @@ fn parse_summary_filters_active_wallets_in_upstream_order_and_accepts_any_curren
         }])
     );
 
-    // All-zero wallets collapse to the first wallet in upstream order.
     let all_zero = serde_json::json!({
         "code": 0,
         "data": {
@@ -338,7 +332,6 @@ fn parse_summary_filters_active_wallets_in_upstream_order_and_accepts_any_curren
         }])
     );
 
-    // Multiple active wallets stay in upstream order, accepting any non-empty currency code.
     let multi = serde_json::json!({
         "code": 0,
         "data": {
@@ -437,7 +430,6 @@ fn fetch_balance_sends_auth_header_refuses_untrusted_urls_and_redirects_and_maps
         }])
     );
 
-    // HTTP 401 maps to NoCredentials and hides the token.
     let (origin, server) = serve_once("401 Unauthorized", "", TEST_TOKEN);
     let err = fetch_balance_with_url(
         &format!("{origin}/api/v0/users/get_user_summary"),
@@ -451,7 +443,6 @@ fn fetch_balance_sends_auth_header_refuses_untrusted_urls_and_redirects_and_maps
     let mapped = map_account_usage_probe(Err(err), AccountUsageIdentity::default(), "deepseek");
     assert!(matches!(mapped, AccountUsageProbe::NoCredentials(_)));
 
-    // HTTP 403 and 302 stay transient Failed (never follow redirect, never drop token).
     let redirect_target = TcpListener::bind("127.0.0.1:0").unwrap();
     redirect_target.set_nonblocking(true).unwrap();
     let redirect_header = format!(
@@ -481,7 +472,6 @@ fn fetch_balance_sends_auth_header_refuses_untrusted_urls_and_redirects_and_maps
         "balance fetch must not connect to the redirect target"
     );
 
-    // Untrusted non-official URLs are refused without dialing.
     for url in [
         "https://evil.example/api/v0/users/get_user_summary",
         "http://platform.deepseek.com/api/v0/users/get_user_summary",

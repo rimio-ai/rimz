@@ -1,9 +1,3 @@
-//! Conversation history and incremental assistant-page reader over `log.rs`.
-//!
-//! DeepSeek logs are multi-frame zstd streams on disk, so every transcript
-//! surface decodes through `super::log` instead of raw line reads in
-//! `transcript_fs.rs`.
-
 use std::io;
 use std::path::Path;
 
@@ -65,8 +59,6 @@ fn read_matching_log(
 }
 
 fn record_to_transcript_message(record: &SessionRecord) -> Option<TranscriptMessage> {
-    // Only append-origin surface events belong in human conversation history;
-    // model-only replacements (`surfaceOp: { op: "replace", ... }`) stay hidden.
     if !record.is_append_surface {
         return None;
     }
