@@ -246,14 +246,16 @@ fn tool_result_label(entry: &Value) -> Option<String> {
 }
 
 fn first_text_label(content: &Value) -> Option<String> {
-    let text = match content {
-        Value::String(text) => text.as_str(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .find_map(|block| block.get("text").and_then(Value::as_str))?,
-        _ => return None,
-    };
-    cap_turn_error_label(text)
+    match content {
+        Value::String(text) => cap_turn_error_label(text),
+        Value::Array(blocks) => blocks.iter().find_map(|block| {
+            block
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(cap_turn_error_label)
+        }),
+        _ => None,
+    }
 }
 
 pub(super) fn last_assistant_message(tail: &str) -> Option<String> {
