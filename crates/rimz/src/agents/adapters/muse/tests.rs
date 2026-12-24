@@ -448,3 +448,40 @@ fn pre_tool_use_extracts_target_and_permission_request_emits_permission_tool_fro
         })
     );
 }
+
+#[test]
+fn outdated_files_accepts_extra_env_vars_and_reinstall_preserves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([("XDG_CONFIG_HOME".into(), dir.path().display().to_string())]);
+    let home = dir.path().join("muse");
+    let integration = muse().managed_integration().expect("managed install");
+    super::install::install_at(&home, Some("1.4.9")).unwrap();
+
+    let settings_path = home.join("settings.json");
+    let mut settings: Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    settings["managed_hooks_env_vars"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("USER_CUSTOM_VAR"));
+    std::fs::write(&settings_path, settings.to_string()).unwrap();
+    assert!(integration.installed(&env));
+
+    let hooks_path = home.join("rimz-hooks.json");
+    std::fs::write(&hooks_path, "{}").unwrap();
+    assert!(!integration.installed(&env));
+    assert_eq!(
+        integration.outdated_files(&env, Default::default()),
+        vec![hooks_path]
+    );
+
+    super::install::install_at(&home, Some("1.4.9")).unwrap();
+    let reinstalled: Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    assert!(
+        reinstalled["managed_hooks_env_vars"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("USER_CUSTOM_VAR"))
+    );
+}

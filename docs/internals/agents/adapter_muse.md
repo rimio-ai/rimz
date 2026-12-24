@@ -22,7 +22,7 @@ Ownership in `crates/rimz/src/agents/adapters/muse/install.rs::MuseManagedIntegr
 
 `crates/rimz/src/agents/adapters/muse/install.rs::refuse_old_cli` enforces the 1.4.9 floor because 1.4.9 is the oldest captured release. `settings_candidate` refuses an existing `settings.json` whose `schema_version` is not `1`, because Muse refuses to start on it and RimZ does not repair broken settings. It also refuses when `managed_hooks_path` names another file, so RimZ never displaces another managed hook source. `install_at` writes `rimz-hooks.json` before `settings.json`, because Muse accepts a `managed_hooks_path` that names a missing file and then runs no hooks. Because `install_blocker` delegates to `preview`, detected installs skip a blocked Muse install while `rimz hooks install muse` reports the refusal ([adapter.md](./adapter.md#hook-install)).
 
-Two discrepancies in `MuseManagedIntegration` are known. `installed` accepts extra names in `managed_hooks_env_vars`, while `outdated_files` wants an exact match, so a settings file with extra names is listed as outdated only when something else is stale. `uninstall_at` reports removed events only when `rimz-hooks.json` existed, even if it cleaned up `settings.json` alone.
+`uninstall_at` reports removed events only when `rimz-hooks.json` existed, even if it cleaned up `settings.json` alone.
 
 Of Muse's settings, RimZ reads only the user `settings.json` and never the enterprise policy planes (`MuseManagedIntegration::installed`), so a passing detection does not prove hooks run under an enterprise policy. Whether a policy can override `managed_hooks_path` or `managed_hooks_env_vars` is unestablished upstream.
 
