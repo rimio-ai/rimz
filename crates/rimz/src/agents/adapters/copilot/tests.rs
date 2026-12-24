@@ -1637,3 +1637,78 @@ fn permission_request_emits_permission_tool_from_object_and_json_string_args() {
     );
     assert_eq!(question.permission_tool(), None);
 }
+
+#[test]
+fn hook_env_keys_capture_otlp_only_config_for_hook_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("copilot-home");
+    let otel_dir = home.join("otel");
+    std::fs::create_dir_all(&otel_dir).unwrap();
+    std::fs::write(
+        otel_dir.join("stale.jsonl"),
+        include_str!("tests/fixtures/otel.jsonl"),
+    )
+    .unwrap();
+    let settings = dir.path().join("settings.json");
+    let pricing = dir.path().join("pricing.json");
+    let capture_for_hook = |process_env: &[(&str, String)]| {
+        let keys = CopilotAdapter.hook_env_keys();
+        process_env
+            .iter()
+            .filter(|(name, _)| {
+                name.starts_with("RIMZ_")
+                    || CopilotAdapter.config_home_env_keys().contains(name)
+                    || keys.contains(name)
+            })
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let run_refresh = |login_env: &BTreeMap<String, String>| {
+        let ctx = LocalContextRefreshCtx {
+            open_permission_since: None,
+            prior_permission_settle: None,
+            login_env,
+            agent_id: "session-fixture",
+            model_hint: None,
+            prior_session_name: None,
+            prior_model_display_name: None,
+            current_transcript_path: None,
+            prior_transcript_path: None,
+            prior_transcript_stat: None,
+            prior_spend_fold: None,
+            prior_model_context_limits_key: None,
+            shared_pricing_cache_path: &pricing,
+        };
+        CopilotAdapter.local_context_refresh(RefreshTrigger::Hook("agentStop"), &ctx)
+    };
+
+    let base_env = vec![
+        ("COPILOT_HOME", home.to_string_lossy().into_owned()),
+        (
+            "RIMZ_COPILOT_SETTINGS",
+            settings.to_string_lossy().into_owned(),
+        ),
+    ];
+    assert!(
+        run_refresh(&capture_for_hook(&base_env)).is_some(),
+        "stale home OTel file must load when no OTLP-only exporter is configured"
+    );
+
+    for (key, value) in [
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+        ("COPILOT_OTEL_EXPORTER_TYPE", "otlp"),
+    ] {
+        let mut env = base_env.clone();
+        env.push((key, value.to_owned()));
+        let captured = capture_for_hook(&env);
+        assert_eq!(
+            captured.get(key).map(String::as_str),
+            Some(value),
+            "hook_env_keys must retain {key}"
+        );
+        assert!(
+            run_refresh(&captured).is_none(),
+            "OTLP-only hook refresh with {key} must not read stale $COPILOT_HOME/otel"
+        );
+    }
+}

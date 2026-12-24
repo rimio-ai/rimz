@@ -311,7 +311,11 @@ impl crate::agents::capabilities::CoreCapability for CopilotAdapter {
 
 impl crate::agents::capabilities::HookCapability for CopilotAdapter {
     fn hook_env_keys(&self) -> &'static [&'static str] {
-        &["COPILOT_OTEL_FILE_EXPORTER_PATH"]
+        &[
+            "COPILOT_OTEL_FILE_EXPORTER_PATH",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "COPILOT_OTEL_EXPORTER_TYPE",
+        ]
     }
 
     fn decode_hook(
