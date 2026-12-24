@@ -1205,13 +1205,16 @@ fn two_file_transactions_roll_back_both_install_and_uninstall_failures() {
 #[test]
 fn statusline_health_suppresses_otel_and_replacement_restores_it() {
     let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks/rimz.json");
+    let settings = dir.path().join("settings.json");
+    let env = install_env(&hooks, &settings);
     let otel = dir.path().join("otel.jsonl");
     std::fs::write(&otel, include_str!("tests/fixtures/otel.jsonl")).unwrap();
     let pricing = dir.path().join("pricing.json");
     let ctx = LocalContextRefreshCtx {
         open_permission_since: None,
         prior_permission_settle: None,
-        login_env: &std::collections::BTreeMap::new(),
+        login_env: &env,
         agent_id: "session-fixture",
         model_hint: None,
         prior_session_name: None,
@@ -1224,11 +1227,22 @@ fn statusline_health_suppresses_otel_and_replacement_restores_it() {
         shared_pricing_cache_path: &pricing,
     };
 
+    install::MANAGED_INTEGRATION
+        .install(&env, HookInstallOptions::default())
+        .unwrap();
     assert!(
-        local_context_refresh_with_statusline(true, RefreshTrigger::Tick, &ctx).is_none(),
+        CopilotAdapter
+            .local_context_refresh(RefreshTrigger::Tick, &ctx)
+            .is_none(),
         "a healthy statusline is the authoritative enrichment source"
     );
-    let fallback = local_context_refresh_with_statusline(false, RefreshTrigger::Tick, &ctx)
+    std::fs::write(
+        &settings,
+        r#"{"statusLine":{"type":"command","command":"printf user"}}"#,
+    )
+    .unwrap();
+    let fallback = CopilotAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx)
         .expect("missing or replaced statusline restores OTel");
     assert_eq!(
         fallback.context.model_id.as_set().map(String::as_str),

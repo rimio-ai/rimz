@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::paths;
+use crate::agents::payload::non_empty_trimmed;
 use crate::agents::spending::{
     CachedEntry, SpendCursor, SpendParse, SpendUpdate, iso_to_unix_secs, origin_path, price_split,
 };
@@ -84,11 +85,10 @@ enum ModelIdentity {
 
 impl ModelIdentity {
     fn into_name(self) -> Option<String> {
-        let raw = match self {
-            Self::Name(name) => Some(name),
+        match self {
+            Self::Name(name) => non_empty_trimmed(&name),
             Self::Detail(detail) => detail.id.or(detail.name),
-        }?;
-        non_empty(raw)
+        }
     }
 }
 
@@ -330,7 +330,7 @@ fn shutdown_models(data: ShutdownData) -> Vec<(String, ModelCounters)> {
             .model_metrics
             .into_iter()
             .filter_map(|(model, metric)| {
-                let model = non_empty(model)?;
+                let model = non_empty_trimmed(&model)?;
                 Some((
                     model,
                     ModelCounters::from_parts(
@@ -345,7 +345,7 @@ fn shutdown_models(data: ShutdownData) -> Vec<(String, ModelCounters)> {
     let model = data
         .model
         .and_then(ModelIdentity::into_name)
-        .or_else(|| data.model_id.and_then(non_empty));
+        .or(data.model_id);
     let usage = data.usage.or_else(|| {
         (data.input_tokens.is_some()
             || data.output_tokens.is_some()
@@ -404,7 +404,7 @@ fn dedup_key(
     model: &str,
     counters: ModelCounters,
 ) -> String {
-    let record = record_id.filter(|id| !id.trim().is_empty()).map_or_else(
+    let record = record_id.map_or_else(
         || {
             format!(
                 "{timestamp}:{}:{}:{}:{}",
@@ -417,11 +417,6 @@ fn dedup_key(
         str::to_owned,
     );
     format!("copilot:{session_id}:{record}:{model}")
-}
-
-fn non_empty(value: String) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn deserialize_model_metrics_lossy<'de, D>(
