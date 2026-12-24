@@ -385,7 +385,7 @@ fn lifecycle(
             "qoder",
             event,
             hook.agent_id.as_deref(),
-            hook.common.session_id.as_deref(),
+            hook.session_id.as_deref(),
             payload,
         ) {
             SubagentIdentity::Resolved {
@@ -399,7 +399,7 @@ fn lifecycle(
             "qoder",
             event,
             hook.agent_id.as_deref(),
-            hook.common.session_id.as_deref(),
+            hook.session_id.as_deref(),
         ) {
             RootIdentity::Root { agent_id } => (agent_id, None),
             RootIdentity::ForeignChild => return None,

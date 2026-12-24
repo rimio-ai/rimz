@@ -721,3 +721,66 @@ fn config_dir_forms_return_the_same_refusal() {
         "Qoder's --config-dir selects a different hook home; remove --config-dir and use QODER_CONFIG_DIR instead"
     );
 }
+
+#[test]
+fn mistyped_optional_hook_fields_preserve_sibling_fields() {
+    let stop_failure = hook_output(
+        &QoderAdapter,
+        "StopFailure",
+        &json!({
+            "session_id": "root",
+            "error": "rate_limit",
+            "last_assistant_message": "Rate limited",
+            "model": 42
+        }),
+    );
+    assert_eq!(
+        stop_failure.turn_error().map(|e| e.class),
+        Some(TurnErrorClass::PausedRateLimit)
+    );
+    assert_eq!(stop_failure.final_message(), Some("Rate limited"));
+    assert_eq!(
+        stop_failure.lifecycle().and_then(|o| o.agent_id.as_deref()),
+        Some("root")
+    );
+
+    let permission = hook_output(
+        &QoderAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "root",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": 99
+        }),
+    );
+    assert_eq!(permission.ask_kind(), Some(AskKind::Question));
+    assert_eq!(
+        permission.lifecycle().and_then(|o| o.agent_id.as_deref()),
+        Some("root")
+    );
+
+    let child = hook_lifecycle(
+        &QoderAdapter,
+        "SubagentStart",
+        &json!({
+            "session_id": "root",
+            "agent_id": "child",
+            "agent_type": "review",
+            "source": 42,
+            "trigger": [],
+            "error": {}
+        }),
+    );
+    assert_eq!(child.agent_id.as_deref(), Some("child"));
+    assert_eq!(child.parent_agent_id.as_deref(), Some("root"));
+    assert_eq!(child.task.as_deref(), Some("review"));
+
+    let malformed_source = hook_lifecycle(
+        &QoderAdapter,
+        "SessionStart",
+        &json!({"session_id": "root", "source": 42, "model": "qoder-1"}),
+    );
+    assert_eq!(malformed_source.agent_id.as_deref(), Some("root"));
+    assert_eq!(malformed_source.origin, None);
+    assert_eq!(malformed_source.launch.model.as_deref(), Some("qoder-1"));
+}
