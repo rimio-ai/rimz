@@ -1002,3 +1002,52 @@ fn configure_launch_settings_leaves_empty_requests_and_profile_files_untouched_a
         json!([routine[0], routine[1], notes_path, added[0]])
     );
 }
+
+#[test]
+fn session_transcript_matches_exact_session_identity_and_ignores_folder_substrings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("claude");
+    let session_id = "11111111-1111-1111-1111-111111111111";
+    let folder_match = config
+        .join("projects")
+        .join(format!("-tmp-claude-{session_id}-scratch"))
+        .join("22222222-2222-2222-2222-222222222222.jsonl");
+    let stem_superstring = config
+        .join("projects/-work")
+        .join(format!("{session_id}-extra.jsonl"));
+    let non_chat_in_dir = config
+        .join("projects/-work")
+        .join(session_id)
+        .join("other.jsonl");
+    for path in [&folder_match, &stem_superstring, &non_chat_in_dir] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}\n").unwrap();
+    }
+    let env = std::collections::BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        config.to_string_lossy().into_owned(),
+    )]);
+    assert_eq!(
+        ClaudeAdapter.session_transcript(session_id, None, &env),
+        None
+    );
+
+    let flat = config
+        .join("projects/-work")
+        .join(format!("{session_id}.jsonl"));
+    std::fs::write(&flat, "{}\n").unwrap();
+    assert_eq!(
+        ClaudeAdapter.session_transcript(session_id, None, &env),
+        Some(flat)
+    );
+
+    let chat = config
+        .join("projects/-work")
+        .join(session_id)
+        .join("chat.jsonl");
+    std::fs::write(&chat, "{}\n").unwrap();
+    assert_eq!(
+        ClaudeAdapter.session_transcript(session_id, None, &env),
+        Some(chat)
+    );
+}
