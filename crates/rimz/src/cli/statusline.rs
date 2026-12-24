@@ -360,12 +360,25 @@ fn forward_to_wrapped(command: &str, payload: &[u8]) -> Result<()> {
 
     // Forward the child's exit code so a failing statusline surfaces as it would
     // without RimZ in the middle.
-    if let Some(code) = output.status.code()
-        && code != 0
-    {
+    if let Some(code) = wrapped_exit_code(output.status) {
         std::process::exit(code);
     }
     Ok(())
+}
+
+fn wrapped_exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return (code != 0).then_some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        Some(status.signal().map_or(1, |sig| 128_i32.saturating_add(sig)))
+    }
+    #[cfg(not(unix))]
+    {
+        (!status.success()).then_some(1)
+    }
 }
 
 #[cfg(test)]
@@ -579,5 +592,16 @@ mod tests {
         assert_eq!(unnamed.cost_usd, Some(0.25));
         let named = observed.with_cursor(Some(&cursor(Some("transcript-model"))));
         assert_eq!(named.model.as_deref(), Some("transcript-model"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapped_exit_code_forwards_nonzero_codes_and_unix_signals() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+
+        assert_eq!(wrapped_exit_code(ExitStatus::from_raw(0)), None);
+        assert_eq!(wrapped_exit_code(ExitStatus::from_raw(7 << 8)), Some(7));
+        assert_eq!(wrapped_exit_code(ExitStatus::from_raw(15)), Some(143));
     }
 }
