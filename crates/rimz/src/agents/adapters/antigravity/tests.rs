@@ -11569,6 +11569,52 @@ fn failed_plugin_or_global_write_rolls_back_install_and_keeps_legacy_hooks() {
 }
 
 #[test]
+fn uninstall_validates_before_removing_plugin_and_skips_global_hooks_for_standalone_account() {
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+    std::fs::write(&home.paths.hooks, "{ malformed").unwrap();
+    let before = home.snapshot();
+    managed.uninstall(&env()).unwrap_err();
+    assert!(home.plugin.exists());
+    assert_eq!(home.snapshot(), before);
+
+    let account = home._dir.path().join("accounts/work");
+    let account_settings = account.join("settings.json");
+    let account_state = account.join("rimz-statusline.json");
+    let original_statusline = json!({"type": "command", "command": "my-statusline"});
+    write_json(
+        &account_settings,
+        &json!({"statusLine": rimz_statusline(json!({"stack_with_default": false}))}),
+    );
+    write_json(&account_state, &json!({"statusLine": original_statusline}));
+    let account_env = BTreeMap::from([
+        (
+            session::HOME_ENV.to_owned(),
+            account.to_string_lossy().into_owned(),
+        ),
+        (
+            "RIMZ_ANTIGRAVITY_HOOKS".to_owned(),
+            home.paths.hooks.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let report = install::MANAGED_INTEGRATION
+        .uninstall(&account_env)
+        .unwrap();
+    assert!(report.removed_events.is_empty());
+    assert!(home.plugin.exists());
+    assert_eq!(
+        std::fs::read_to_string(&home.paths.hooks).unwrap(),
+        "{ malformed"
+    );
+    assert_eq!(
+        read_json(&account_settings),
+        json!({"statusLine": original_statusline})
+    );
+    assert!(!account_state.exists());
+}
+
+#[test]
 fn a_mounted_accounts_subagent_logs_resolve_from_agys_path_to_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
