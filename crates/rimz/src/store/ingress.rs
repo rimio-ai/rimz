@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::disk::atomic;
-use crate::disk::lock::{SharedAppendLock, WorkspaceLock};
+use crate::disk::lock::{LockErr, SharedAppendLock, WorkspaceLock};
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::ids::{AgentKind, EventId};
 
@@ -33,35 +33,31 @@ pub(crate) struct DrainerStop {
 }
 
 pub(crate) fn stop_drainer(runtime: &RuntimePaths) -> Result<DrainerStop, EventLogErr> {
-    use crate::disk::lock::{LOCK_TIMEOUT, LockErr};
+    use crate::disk::lock::LOCK_TIMEOUT;
     use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
-    let spawn = WorkspaceLock::acquire(&runtime.hook_drainer_spawn_lock())
-        .map_err(|error| io_error(&runtime.hook_drainer_spawn_lock(), io::Error::other(error)))?;
+    let spawn_lock = runtime.hook_drainer_spawn_lock();
+    let spawn = WorkspaceLock::acquire(&spawn_lock).map_err(lock_error(&spawn_lock))?;
     let path = runtime.hook_drainer_lock();
     let started = Instant::now();
     let lifetime = loop {
-        if let Some(lock) = WorkspaceLock::try_acquire(&path)
-            .map_err(|error| io_error(&path, io::Error::other(error)))?
-        {
+        if let Some(lock) = WorkspaceLock::try_acquire(&path).map_err(lock_error(&path))? {
             break lock;
         }
         let remaining = LOCK_TIMEOUT.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(io_error(
-                &path,
-                io::Error::other(LockErr::Timeout {
-                    path: path.clone(),
-                    waited: started.elapsed(),
-                }),
-            ));
+            return Err(lock_error(&path)(LockErr::Timeout {
+                path: path.clone(),
+                waited: started.elapsed(),
+            }));
         }
-        if let Ok(mut stream) = UnixStream::connect(runtime.hook_drainer_socket_path()) {
+        let socket_path = runtime.hook_drainer_socket_path();
+        if let Ok(mut stream) = UnixStream::connect(&socket_path) {
             stream
                 .set_write_timeout(Some(Duration::from_millis(200)))
-                .map_err(|error| io_error(&runtime.hook_drainer_socket_path(), error))?;
+                .map_err(EventLogErr::io(&socket_path))?;
             let request = serde_json::json!({"through": 0, "reply_for": null, "stop": true});
             let _ = writeln!(stream, "{request}");
         }
@@ -135,7 +131,7 @@ pub fn append(
     _lock: &SharedAppendLock,
 ) -> Result<u64, EventLogErr> {
     event_log::append(&paths.hook_ingress_log, frame)?;
-    log_len(paths)
+    event_log::log_len(&paths.hook_ingress_log)
 }
 
 /// Read frames through an ingress-locked length snapshot, returning the last complete offset;
@@ -147,8 +143,8 @@ pub fn read_from_offset(
 ) -> Result<(Vec<(HookIngress, u64)>, u64), EventLogErr> {
     let through = {
         let _lock = WorkspaceLock::acquire(&paths.hook_ingress_lock)
-            .map_err(|error| io_error(&paths.hook_ingress_lock, io::Error::other(error)))?;
-        log_len(paths)?
+            .map_err(lock_error(&paths.hook_ingress_lock))?;
+        event_log::log_len(&paths.hook_ingress_log)?
     };
     let mut frames = Vec::new();
     let end = event_log::visit_records_through_offset(
@@ -165,7 +161,7 @@ pub fn read_from_offset(
 /// Repair and read pending ingress while holding workspace, then exclusive ingress. Corrupt
 /// terminated rows retain their offsets and become skipped records; an unterminated tail is cut
 /// before application.
-pub fn repair_and_read(
+pub(crate) fn repair_and_read(
     paths: &StatePaths,
     start: u64,
     _workspace: &WorkspaceLock,
@@ -175,7 +171,7 @@ pub fn repair_and_read(
     use crate::diag::record::DiagEvent;
 
     let _ingress = WorkspaceLock::acquire_with_timeout(&paths.hook_ingress_lock, wait)
-        .map_err(|error| io_error(&paths.hook_ingress_lock, io::Error::other(error)))?;
+        .map_err(lock_error(&paths.hook_ingress_lock))?;
     let mut records = Vec::new();
     for (at, terminated, bytes) in event_log::frame::read_rows(&paths.hook_ingress_log, start)? {
         let end = at + bytes.len() as u64 + u64::from(terminated);
@@ -226,20 +222,17 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(Some(HookDrainCursor::default()));
         }
-        Err(source) => return Err(io_error(path, source)),
+        Err(source) => return Err(EventLogErr::io(path)(source)),
     };
     let cursor: HookDrainCursor =
         serde_json::from_slice(&bytes).map_err(atomic::AtomicErr::Json)?;
     if cursor.version != CURSOR_VERSION {
-        return Err(io_error(
-            path,
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unsupported hook drain cursor version {}", cursor.version),
-            ),
-        ));
+        return Err(EventLogErr::io(path)(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported hook drain cursor version {}", cursor.version),
+        )));
     }
-    let len = log_len(paths)?;
+    let len = event_log::log_len(&paths.hook_ingress_log)?;
     if cursor.applied > len || cursor.claimed > len {
         return Ok(None);
     }
@@ -276,9 +269,9 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
 /// concurrent truncation between reads (`len != cursor.applied`) lets
 /// fail-closed callers drain or hold instead of trusting a potentially stale
 /// snapshot.
-pub fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogErr> {
+pub(crate) fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogErr> {
     let cursor = read_cursor(paths)?;
-    let len = log_len(paths)?;
+    let len = event_log::log_len(&paths.hook_ingress_log)?;
     Ok(len != cursor.applied)
 }
 
@@ -286,13 +279,13 @@ pub fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogErr> {
 /// `harness::run::settle_stranded_park` so polling checks do not contend with feed appends).
 /// An append in flight is missed and a truncation racing the read can fail it, so a caller reads
 /// an error as frames pending.
-pub fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr> {
+pub(crate) fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr> {
     let start = read_cursor(paths)?.applied;
     let mut frames = Vec::new();
     event_log::visit_records_through_offset(
         &paths.hook_ingress_log,
         start,
-        log_len(paths)?,
+        event_log::log_len(&paths.hook_ingress_log)?,
         |frame, _| frames.push(frame),
     )?;
     Ok(frames)
@@ -302,7 +295,7 @@ pub fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr>
 /// Takes no lock and reads that one frame whatever the backlog. A frame that
 /// cannot be dated (torn, corrupt, or behind a cursor [`read_cursor`] would
 /// reset) reads as no lag.
-pub fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, EventLogErr> {
+pub(crate) fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, EventLogErr> {
     let Some(cursor) = read_valid_cursor(paths)? else {
         return Ok(None);
     };
@@ -323,16 +316,12 @@ pub fn drain_lag(paths: &StatePaths) -> Result<Option<HookDrainLag>, EventLogErr
 /// Publish the cursor durably while the caller holds `paths.workspace_lock`.
 /// The drainer uses this for claims and applications without a known matching boot.
 #[must_use = "durability barrier; check the result"]
-pub fn write_cursor(
+pub(crate) fn write_cursor(
     paths: &StatePaths,
     cursor: &HookDrainCursor,
     _lock: &WorkspaceLock,
 ) -> Result<(), EventLogErr> {
-    let path = &paths.hook_drain_cursor;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-    }
-    atomic::write_temp_then_rename(path, cursor)?;
+    atomic::write_temp_then_rename(&paths.hook_drain_cursor, cursor)?;
     Ok(())
 }
 
@@ -351,10 +340,13 @@ pub(crate) fn write_cursor_cache(
 /// workspace lock, acquiring ingress second. Only `applied == claimed == len`
 /// permits truncation; empty or unfinished logs return `false`.
 #[must_use = "durability barrier; check the result"]
-pub fn truncate_drained(paths: &StatePaths, lock: &WorkspaceLock) -> Result<bool, EventLogErr> {
+pub(crate) fn truncate_drained(
+    paths: &StatePaths,
+    lock: &WorkspaceLock,
+) -> Result<bool, EventLogErr> {
     let _ingress = WorkspaceLock::acquire(&paths.hook_ingress_lock)
-        .map_err(|error| io_error(&paths.hook_ingress_lock, io::Error::other(error)))?;
-    let len = log_len(paths)?;
+        .map_err(lock_error(&paths.hook_ingress_lock))?;
+    let len = event_log::log_len(&paths.hook_ingress_log)?;
     if len == 0 {
         return Ok(false);
     }
@@ -374,12 +366,8 @@ pub fn truncate_drained(paths: &StatePaths, lock: &WorkspaceLock) -> Result<bool
     Ok(true)
 }
 
-fn log_len(paths: &StatePaths) -> Result<u64, EventLogErr> {
-    event_log::log_len(&paths.hook_ingress_log)
-}
-
-fn io_error(path: &Path, source: io::Error) -> EventLogErr {
-    EventLogErr::io(path)(source)
+fn lock_error(path: &Path) -> impl FnOnce(LockErr) -> EventLogErr + '_ {
+    move |error| EventLogErr::io(path)(io::Error::other(error))
 }
 
 mod sampler;

@@ -183,48 +183,46 @@ pub enum StoreErr {
 pub(crate) type Result<T> = std::result::Result<T, StoreErr>;
 
 impl Store {
-    pub fn open(mut paths: StatePaths, mut runtime: RuntimePaths) -> Result<Self> {
-        crate::disk::paths::check_workspace_layout(&paths.root)?;
+    fn from_parts(mut paths: StatePaths, mut runtime: RuntimePaths) -> Self {
         runtime.bind_state_locks(&paths);
         paths.bind_runtime_checkpoint(&runtime);
-        paths.ensure_dirs()?;
-        runtime.ensure_dirs()?;
-        crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
-        Ok(Self {
+        Self {
             inner: Arc::new(StoreInner { paths, runtime }),
             ingress: None,
             hook_transaction: None,
             frame_read: None,
-        })
+        }
+    }
+
+    pub fn open(paths: StatePaths, runtime: RuntimePaths) -> Result<Self> {
+        crate::disk::paths::check_workspace_layout(&paths.root)?;
+        let store = Self::from_parts(paths, runtime);
+        store.paths().ensure_dirs()?;
+        store.runtime_paths().ensure_dirs()?;
+        crate::workspace::record::sync_host_pid_ns_authority(&store.paths().workspace_record);
+        Ok(store)
     }
 
     /// Open a room with a readable workspace record without creating directories.
     #[must_use]
-    pub fn open_existing(mut paths: StatePaths, mut runtime: RuntimePaths) -> Option<Self> {
+    pub fn open_existing(paths: StatePaths, runtime: RuntimePaths) -> Option<Self> {
         if crate::workspace::record::read(&paths.workspace_record).is_err() {
             return None;
         }
-        runtime.bind_state_locks(&paths);
-        paths.bind_runtime_checkpoint(&runtime);
-        Some(Self {
-            inner: Arc::new(StoreInner { paths, runtime }),
-            ingress: None,
-            hook_transaction: None,
-            frame_read: None,
-        })
+        Some(Self::from_parts(paths, runtime))
     }
 
     pub fn paths(&self) -> &StatePaths {
         &self.inner.paths
     }
 
-    pub fn hook_ingress_id(&self) -> Option<&crate::ids::EventId> {
+    pub(crate) fn hook_ingress_id(&self) -> Option<&crate::ids::EventId> {
         self.ingress.as_ref().map(|(id, _)| id)
     }
 
     /// When the hook frame this handle applies was received, for a fold that must tell a
     /// delayed hook from a later one.
-    pub fn hook_ingress_at(&self) -> Option<jiff::Timestamp> {
+    pub(crate) fn hook_ingress_at(&self) -> Option<jiff::Timestamp> {
         self.ingress.as_ref().map(|(_, at)| *at)
     }
 
@@ -290,7 +288,7 @@ impl Store {
     /// fetch racing a just-appended event and re-projects instead. Cached
     /// snapshots also attach cache-class agent context so every address
     /// resolver sees the same rest certificates as pane ownership.
-    /// Reads that need only selected context use [`Self::snapshot_with_context`].
+    /// Reads that need only selected context use `Self::snapshot_with_context`.
     /// Attaching it reads every agent's sidecar, so the cost grows with the
     /// fleet: a per-hook path (Stop, prompt) reads its rows through
     /// `snapshot_with_context(|_, _| false)`.
@@ -338,7 +336,7 @@ impl Store {
     /// Copies of the live `rows` with their current context, beside the ended
     /// rows borrowed raw. Reads only the live rows' sidecars, and none when
     /// every row has ended.
-    pub fn rows_with_live_context<'a>(
+    pub(crate) fn rows_with_live_context<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a crate::agents::AgentState>,
     ) -> Vec<Cow<'a, crate::agents::AgentState>> {
@@ -375,11 +373,12 @@ impl Store {
     /// context attached only to selected `(kind, agent_id)` keys. Unselected
     /// rows stay raw. An empty selection performs no sidecar read and leaves
     /// this thread's sidecar parse cache intact.
-    pub fn snapshot_with_context(
+    pub(crate) fn snapshot_with_context(
         &self,
         mut select: impl FnMut(&AgentKind, &AgentSessionId) -> bool,
     ) -> Result<SidebarSnapshot> {
-        let snapshot = self.cached_snapshot()?;
+        let mut snapshot = self.cached_snapshot_raw()?;
+        raised::attach(&mut snapshot.agents, self.paths());
         let mut keys = snapshot
             .agents
             .iter()
@@ -391,12 +390,6 @@ impl Store {
         }
         let context = agent_context::read_for_keys(&self.inner.runtime, keys);
         Ok(snapshot.with_agent_context(context))
-    }
-
-    fn cached_snapshot(&self) -> Result<SidebarSnapshot> {
-        let mut snapshot = self.cached_snapshot_raw()?;
-        raised::attach(&mut snapshot.agents, self.paths());
-        Ok(snapshot)
     }
 
     fn cached_snapshot_raw(&self) -> Result<SidebarSnapshot> {
