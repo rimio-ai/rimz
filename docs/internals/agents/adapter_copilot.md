@@ -2,266 +2,92 @@
 
 > Read [model.md](./model.md) for the provider-neutral agent model and [adapter.md](./adapter.md) for the integration layer every adapter implements. Accounts and balances are in [providers.md](./providers.md), spend and pricing in [spending.md](./spending.md). Upstream facts, and the Copilot CLI captures they rest on, are in [copilot-reference.md](../../externals/agent-adapter/copilot-reference.md).
 
-GitHub Copilot CLI reaches RimZ through two RimZ-owned artifacts. A whole hook file of native camelCase command hooks carries lifecycle truth and the blocking asks. A managed command statusline in Copilot's `settings.json` carries live context and cost. When the statusline is not installed, metadata-only OpenTelemetry `chat` spans stand in for it. The adapter lives in `crates/rimz/src/agents/adapters/copilot/`:
-
-| File | Owns |
-| --- | --- |
-| `mod.rs` | `COPILOT_DESCRIPTOR`, the hook catalog `COPILOT_HOOKS`, `CopilotAdapter::decode_hook`, the statusline spec, room and launch environment |
-| `hooks.json` | the installed hook file, embedded as `HOOK_SOURCE` |
-| `payloads.rs` | tolerant hook payload decoding, tool-call normalization, the command key |
-| `subagent.rs` | the parent-transcript fold that joins child hook sessions |
-| `install.rs` | `CopilotManagedIntegration`: paired hook-file and statusline install, readiness, uninstall |
-| `settings.rs` | read-only `disableAllHooks` and `defaultPermissionMode` precedence |
-| `paths.rs` | Copilot home, hook, settings, transcript, and OTel path resolution |
-| `transcript.rs` | visible messages and the final assistant message from `events.jsonl` |
-| `statusline.rs` | the statusline payload projection and its session cost |
-| `otel.rs` | the OTel fallback reader |
-| `account.rs`, `account_usage.rs` | the login identity probe and the account usage request |
-| `spend.rs` | the shutdown-history spend parser |
+GitHub Copilot CLI integrates through two RimZ-owned artifacts: a whole hook file of native camelCase command hooks carrying lifecycle truth and blocking asks, and a managed `statusLine` command in Copilot's `settings.json` carrying live context and cost. When the canonical statusline is not installed, metadata-only OpenTelemetry `chat` spans stand in for live context.
 
 ## Hooks and lifecycle
 
-Every installed command has the form `RIMZ_AGENT_PID=$PPID rimz hooks feed --source copilot --event <event> || true`, with a 30-second `timeoutSec`. `$PPID` is the Copilot process that spawned the hook shell, so that process becomes the runtime owner without an `exec`. Ancestry fallback recognizes `process_names` `copilot` and `node`. The `|| true` makes the hook fail open when RimZ is missing, panics, or rejects its arguments. Decision stdout stays empty, so Copilot's own permission engine and question UI decide every ask. Only `postToolUse` may reply, with deadline `additionalContext` (`HookContextReply::TopLevel`).
+In `crates/rimz/src/agents/adapters/copilot/mod.rs::HOOK_SOURCE`, every hook command stamps `RIMZ_AGENT_PID=$PPID` so the Copilot process spawning the hook shell becomes the runtime owner without an `exec`, and appends `|| true` so a missing binary, panic, or argument refusal fails open rather than denying tool calls. Decision stdout stays empty so Copilot's own permission engine and question UI decide every ask; only `postToolUse` may return `additionalContext` (`HookContextReply::TopLevel`). The native `subagentStart` and `subagentStop` hooks are not installed because `subagentStart` carries no child ID and `subagentStop` duplicates what the child's own `agentStop` reports.
 
-| Native event | Channel | Signal | Detail |
-| --- | --- | --- | --- |
-| `sessionStart` | lifecycle | `TurnStarted` when `initialPrompt` is non-empty, else `Registered` | `source` `startup` or `new` marks `SessionOrigin::Fresh`. `resume` keeps the existing lineage |
-| `userPromptSubmitted` | lifecycle | `TurnStarted` | the sanitized `prompt` becomes the row's task and prompt |
-| `preToolUse`, matcher `ask_user` | awaiting-user (`Question`) | `AwaitingInput` | first line of the question text from the call's arguments, see [Tool payloads](#tool-payloads-and-the-post-tool-edge) |
-| `preToolUse`, any other tool | lifecycle | `ToolUsed`, not mutating | only a hook file with no matcher sends these |
-| `notification` with `notification_type` `elicitation_dialog` | awaiting-user (`Question`) | `AwaitingInput` | `message` is the detail. Every other notification type produces no signal |
-| `postToolUse`, `postToolUseFailure` | lifecycle | `ToolUsed` | mutation and edit flags, and the command key |
-| `permissionRequest` | awaiting-user (`Permission`) | `AwaitingInput` | the tool name is the detail, the command key keys the ask |
-| `agentStop` | lifecycle | `TurnEnded` | the final message comes from the validated transcript |
-| `preCompact` | lifecycle | `Compacting` | opens the compaction bracket |
-| `errorOccurred` | enrichment | none | a non-recoverable error becomes a turn-error marker |
-| `sessionEnd` | lifecycle | `Ended` | see [instances.md](./instances.md#session-death) |
+A prompt-seeded launch fires `userPromptSubmitted` ahead of `sessionStart` and repeats the prompt in `sessionStart.initialPrompt` ([captured order](../../externals/agent-adapter/copilot-reference.md#captured-hook-wire)). `crates/rimz/src/agents/adapters/copilot/mod.rs::CopilotAdapter::decode_hook` maps a non-empty `initialPrompt` to a second `TurnStarted` so the row stays Running where `Registered` would reset it to Idle, and leaves its text out because the first edge already carried it; a promptless `sessionStart` stays `Registered`.
 
-A child session's `userPromptSubmitted` and `agentStop` become `SubagentStarted` and `SubagentStopped` once the child is joined to its parent ([Subagents](#subagents)). The native `subagentStart` and `subagentStop` hooks are not installed: the first carries no child ID, and the second repeats what the child's `agentStop` reports.
+Every `postToolUse` and `postToolUseFailure` clears Waiting, including read-only and unnamed calls and calls whose argument JSON fails to parse, because Copilot fires `postToolUse` as soon as an `ask_user` answer is selected or dismissed. A payload that fails to decode as a whole degrades through `crates/rimz/src/agents/payload.rs::decode_or_default` to an empty payload with no `session_id` and is quarantined without clearing anything (`crates/rimz/src/store/snapshot/project.rs::ReducerState::reduce_lifecycle_event`), and an open keyed permission ask holds across any post-tool edge that does not carry its key (`crates/rimz/src/agents/lifecycle.rs::step`).
 
-Hook payloads decode into `payloads::CopilotHookPayload` through the shared `crates/rimz/src/agents/payload.rs::decode_or_default`; the payload accepts camelCase and snake_case field names. A payload that fails to deserialize as a whole decodes as an empty payload, so it carries no session and produces no observation. Routing reads the worktree from `worktree_path`, else `cwd`.
-
-### Prompt-seeded starts
-
-A prompt-seeded launch fires `userPromptSubmitted` before `sessionStart`, and `sessionStart.initialPrompt` repeats the prompt ([captured order](../../externals/agent-adapter/copilot-reference.md#captured-hook-wire)). The adapter maps a non-empty `initialPrompt` to a second `TurnStarted` without copying its text, so the turn the first edge opened stays open. A promptless `sessionStart` stays `Registered`. The clear and rebirth flows depend on that registration reset.
-
-### Tool payloads and the post-tool edge
-
-Copilot sends tool detail in two shapes: the singular `toolName` and `toolArgs`, and a batch `toolCalls: [{name, args}]`. `CopilotHookPayload::normalized_tool_calls` presents both as one list. Either argument field may be an object or a JSON-encoded string, and `toolInput` is an alias. When a batch holds `ask_user`, that call wins selection for the blocking class and the question text. Mutation and edit flags aggregate across the whole batch.
-
-The question text is the first string under `question`, `prompt`, or `message`, else the first string value of the arguments. The ask carries one question with no options and `multi_select` false. A `postToolUseFailure` whose `error` is a plain string still decodes, because `CopilotHookError` accepts a string or the `{message}` object `errorOccurred` carries.
-
-Every `postToolUse` and `postToolUseFailure` clears Waiting, even for a read-only, unnamed, or partly malformed call. Copilot fires `postToolUse` as soon as an `ask_user` answer is selected or dismissed, so a post-tool edge proves the boundary completed. The one exception is a keyed permission ask, below.
-
-`ToolClassification` names the mutating tools `bash`, `powershell`, `create`, and `edit`, and the editing tools `create` and `edit`. Classification reads the tool name only, never the command text.
+`errorOccurred` attaches only an `AgentTurnError` when `recoverable` is `false` with a non-empty message, and emits no lifecycle observation because recoverable model-call retries occur mid-turn while `agentStop` stays turn truth and `sessionEnd` stays session truth. Copilot has no post-compaction hook, so `preCompact` opens the compaction bracket and the next lifecycle signal closes it (with the display window as backstop).
 
 ### Keyed permission asks
 
-No Copilot hook carries a tool call ID, and a `permissionRequest` narrows `toolInput` to `{command}` while the same call's post-tool `toolArgs` adds more fields. `NormalizedToolCalls::command_key` therefore keys a call by the tool name plus a SHA-256 digest of the `command` argument. It returns no key for a batch or for a call without a `command` string.
-
-A `permissionRequest` with a key opens a keyed ask. While it is open, a tool edge with a different key or no key leaves the row Waiting (`crates/rimz/src/agents/lifecycle.rs::step`). A post-tool edge with the same key clears it. The key is the command text, so two calls that run a byte-identical command clear each other's asks. A denied call fires no post-tool hook and holds attention, `rimz asks`, and parked messages until `agentStop`, `preCompact`, `sessionEnd`, or the next prompt.
-
-### Turn errors
-
-`errorOccurred` is an enrichment because recoverable model-call retries happen mid-turn. Only `recoverable: false` with a non-empty message creates an `AgentTurnError`. The label is trimmed and capped at 500 characters, and the payload's millisecond `timestamp` stamps it, else the current time. `agentStop` stays turn truth and `sessionEnd` session truth.
-
-### Compaction
-
-Copilot has no post-compaction hook. `preCompact` opens the bracket, and the shared state machine closes it on the next lifecycle signal, with the display window as the backstop for a missed edge.
+In the 1.0.83 capture, none of the three hooks for one `bash` call carried a tool call ID, and `permissionRequest` narrowed `toolInput` to `{command}` while `postToolUse`'s `toolArgs` added fields such as `description`, `initial_wait`, and `mode` ([captured wire](../../externals/agent-adapter/copilot-reference.md#captured-hook-wire)). `crates/rimz/src/agents/adapters/copilot/payloads.rs::NormalizedToolCalls::command_key` therefore keys a single call by its tool name plus a SHA-256 digest of `command`, leaving a batch, or a call without a tool name or string `command`, keyless because one key cannot name every call in a batch. Two calls of the same tool running a byte-identical command share one key and clear each other's asks; when a denied keyed call fires no post-tool hook (observed for a 1.0.83 hook deny; native prompt denials are uncaptured), it holds attention, `rimz asks`, and parked messages until a byte-identical rerun of the same tool, a newer ask that replaces it, or a session or turn boundary (`agentStop`, `preCompact`, promptless `sessionStart`, `sessionEnd`, or the next prompt).
 
 ### Subagents
 
-Copilot runs the installed prompt, tool, and `agentStop` hooks for each child, under the child's own `sessionId`. That ID is the top-level `agentId` of the parent's `subagent.started` record. When the record has no `agentId`, the parent task call's `toolCallId` is the fallback key (`crates/rimz/src/agents/adapters/copilot/subagent.rs::correlated`). The child's `agentStop.transcriptPath` names the parent's file, which the [transcript path rule](#context-and-transcript) rejects, so a child publishes no transcript path of its own.
+Copilot runs prompt, tool, and `agentStop` hooks for each child under the child's own `sessionId`. In `crates/rimz/src/agents/adapters/copilot/subagent.rs::correlated`, that ID matches the parent `subagent.started` record's top-level `agentId` (equal to `toolCallId` in 1.0.71, a UUID from 1.0.83), falling back to `toolCallId` when `agentId` is absent or blank. A child's `agentStop.transcriptPath` is empty in 1.0.71 and names the parent's `events.jsonl` in 1.0.83, whose directory does not match the child session ID; `crates/rimz/src/agents/adapters/copilot/paths.rs::validated_transcript_path` rejects both, so a child publishes a path only when its own `session-state/<sessionId>/events.jsonl` exists.
 
-The first join happens in `crates/rimz/src/hook_drain/lifecycle/observe.rs::correlate_subagent_observation`, on a child's `TurnStarted` or `TurnEnded`:
+`crates/rimz/src/agents/observation.rs::AgentLifecycleObservation::correlate_subagent_inner` joins a child on each `TurnStarted` or `TurnEnded` until a parent is stored against at most `MAX_SUBAGENT_PARENT_CANDIDATES` other Copilot rows in the same pane (`CopilotAdapter::correlate_subagent`), skipping the join above that bound or quarantining it if two candidates match and leaving the child to the parent's completion pass below. Because a child's `agentStop` precedes `subagent.completed`, the parent's next post-tool edge (`postToolUse` or `postToolUseFailure`) or `agentStop` calls `CopilotAdapter::spawned_subagents` to reconcile completion model and exact `totalTokens` onto a joined child while keeping its parent, pane, and any settled verdict (`crates/rimz/src/store/writer/lifecycle.rs::append_reconciliation`), and adopts a completed child the first join missed or fills spawn metadata on a joined child still awaiting it (`crates/rimz/src/store/writer/lifecycle.rs::append_adoption`).
 
-1. Candidates. The candidates are the other Copilot rows in the same pane, at most 64 (`MAX_SUBAGENT_PARENT_CANDIDATES`). Above that bound the join is skipped.
-2. Fold. `CopilotAdapter::correlate_subagent` folds each candidate's transcript tail (`crates/rimz/src/agents/adapters/copilot/subagent.rs::fold`), reading only the `tool.execution_start` (tool `task`), `subagent.started`, and `subagent.completed` records.
-3. Match. Exactly one candidate must match the child ID. Two matches quarantine the join.
-4. Publish. The child is stored under the candidate's root parent, with its name and task recovered from the `task` call and the start model.
+A child's `permissionRequest` carries the parent `sessionId` and places Waiting on the parent card. When the child's post-tool edge carries that ask's command key, `crates/rimz/src/store/writer/lifecycle.rs::derive_lifecycle_events` appends a derived `SubagentAskAnswered` edge on the parent to clear the wait; any other child call leaves it open, and a denied keyed child call that fires no post-tool hook holds until one of the clearing boundaries above rather than clearing on the `task` call's unrelated `postToolUse` (a keyless ask clears on the parent's own `postToolUse`).
 
-Once joined, the stored parent carries every later child edge, and the child's `postToolUse` updates the child card. The child's `agentStop` precedes `subagent.completed`. The parent's next `postToolUse` or `agentStop` reads the completed records (`CopilotAdapter::spawned_subagents`) and reconciles the completion model and exact `totalTokens` onto the established child. That pass never changes the child's parent, task, verdict, or pane, and a repeated pass is a no-op.
+## Install and settings checks
 
-A child's `permissionRequest` carries the parent `sessionId`, so the wait lands on the parent card. When the child's post-tool edge carries that ask's command key, Store appends a derived `SubagentAskAnswered` edge to the parent and clears the wait (`store/writer/lifecycle.rs`). Any other child call leaves it open. A denied child call fires no post-tool hook, so that keyed wait holds until a parent turn boundary, not the `task` call's unrelated `postToolUse`.
+`crates/rimz/src/agents/adapters/copilot/install.rs::CopilotManagedIntegration` installs the hook file and `settings.json` statusline as one change resolved from the caller's `login_env`, so launches whose definition or project `env` sets `COPILOT_HOME` check against the home they run in. Declining a refresh on an older marked hook file keeps its prior commands, including any that deny on error.
 
-## Install
+Readiness (`installed`), `managed_artifacts_present`, and `wrapped_status_line_command` read `settings.json` as JSONC (`crates/rimz/src/agents/adapters/copilot/settings.rs::read_jsonc_object`), while `CopilotManagedIntegration::outdated_files`, `preview`, `install`, and `uninstall` parse it strictly (`crates/rimz/src/agents/settings_json.rs::read_json_object`) so a file with comments or trailing commas never reads as outdated and is refused instead of silently losing its comments.
 
-Install writes two artifacts as one change, through `CopilotManagedIntegration`:
+`HOOK_SOURCE` embeds `_rimz_managed` as an unknown top-level key on line 1 of `hooks.json` (`crates/rimz/src/agents/managed_source.rs::file_is_rimz_managed`), which assumes Copilot tolerates unknown top-level keys.
 
-| Artifact | Path | Override |
-| --- | --- | --- |
-| Hook file | `$COPILOT_HOME/hooks/rimz.json`, else `~/.copilot/hooks/rimz.json` | `RIMZ_COPILOT_HOOKS` |
-| Statusline | the `statusLine` object in `$COPILOT_HOME/settings.json`, else `~/.copilot/settings.json` | `RIMZ_COPILOT_SETTINGS` |
-
-Both paths resolve from the login environment the caller passes (`paths::hooks_path`, `paths::settings_path`), so a launch whose definition or project `env` sets `COPILOT_HOME` is checked against the home it runs in.
-
-The hook file is whole-file managed through its first-line `_rimz_managed` marker (`agents/managed_source.rs`). Install reclaims a marked file and refuses an unmarked file at the same path. The statusline is one reversible command object. Install refuses any existing `statusLine` that is not a command-mode object with a non-empty command. It wraps a foreign command by storing the complete prior value under `_rimz_wrapped`, and it canonicalizes an already-managed statusline without nesting. The managed object keeps the `padding` and `refreshInterval` rendering options. At run time `rimz statusline feed` passes the provider payload byte for byte to the wrapped command and forwards its stdout. It forwards a numeric exit status, and a wrapped command killed by a signal reports success.
-
-Preview builds both candidates and shows both diffs before either file is written. Install then writes the settings file and the hook file in that order, and a failed hook write restores both originals (`crates/rimz/src/agents/settings_json.rs::commit_pair`). Uninstall strips only the managed statusline first, restoring a wrapped value, then removes only the marked hook file. A failed hook removal restores the original settings bytes.
-
-Readiness (`installed`) requires the marked hook file and the canonical statusline command together. Either artifact alone counts as a partial install (`managed_artifacts_present`), which repair and uninstall still see. `outdated_files` lists a marked hook file whose bytes differ from the embedded source and settings whose managed statusline differs from the install candidate. User formatting and unrelated settings do not count. `rimz start` and `rimz setup` offer a refresh. Declining keeps the old commands, including any that deny on error.
-
-Readiness, partial-artifact detection, and the wrapped-command read parse `settings.json` as JSONC. The upgrade probe (`crates/rimz/src/agents/adapters/copilot/install.rs::outdated_files_at`), preview, install, and uninstall parse it strictly, so a file with comments or trailing commas never reads as outdated and is refused rather than losing its comments.
-
-The marker is an unknown top-level key, so the hook file works only while Copilot tolerates unknown keys. If a release rejects them, the marker moves into the first hook entry's `env` overlay, as the comment above `HOOK_SOURCE` records.
-
-## Settings checks
-
-Two Copilot settings can silence RimZ or the ask posture, and `settings.rs` resolves each one independently. A key's value comes from the first file that sets it:
-
-1. The repository `.github/copilot/settings.local.json`.
-2. The repository `.github/copilot/settings.json`.
-3. The user `settings.json`: `RIMZ_COPILOT_SETTINGS`, else the login environment's `COPILOT_HOME`, else `HOME/.copilot`.
-
-The repository root is the nearest ancestor of the cwd that holds a `.git` file or directory, else the cwd itself. Files parse as JSONC, and a missing, unreadable, or malformed file counts as unset. This matches upstream's order for these files ([configuration directory](../../externals/agent-adapter/copilot-reference.md#configuration-directory)). The probe does not read managed settings, environment variables, or flags, which upstream ranks around them.
-
-| Setting | Conflict when | Where it is checked |
-| --- | --- | --- |
-| `disableAllHooks` | the effective value is `true` and RimZ's hooks are installed | `rimz doctor` shows an installed but disabled row at warning severity, with the file, key, and fix. Launch compilation refuses every permission mode |
-| `defaultPermissionMode` | the effective value is a string other than `manual`, and the launch's extra arguments contain the ask vector `--mode interactive` | launch compilation refuses |
-
-Both launch checks run in `harness/launch.rs`, before the argv is built. The refusal names the agent, file, key, value, and fix. For the user file the fix is a `copilot config defaultPermissionMode manual` command, prefixed with `COPILOT_HOME=<home>` when the account's home is not `~/.copilot`. Without RimZ's hooks installed, `disableAllHooks` silences nothing of RimZ's and the launch proceeds. Doctor resolves the settings for its own cwd and the ambient environment. Messages to an agent that is already running are not checked again.
-
-The `defaultPermissionMode` check also runs on resume, though upstream says the setting does not apply to resumed sessions ([modes and permissions](../../externals/agent-adapter/copilot-reference.md#modes-and-permissions)). The refusal is conservative there.
+`crates/rimz/src/agents/adapters/copilot/settings.rs::hooks_disabled` and `ask_unenforced` resolve `disableAllHooks` and `defaultPermissionMode` independently across `.github/copilot/settings.local.json`, `.github/copilot/settings.json`, and the user `settings.json`, matching upstream's order for those files ([configuration directory](../../externals/agent-adapter/copilot-reference.md#configuration-directory)) while omitting managed settings, organization-targeted Assisted defaults, environment variables, CLI flags, and `.claude/settings*.json`. `crates/rimz/src/harness/launch.rs::compile_agent_process_in` runs these checks before building argv: `disableAllHooks` is checked only when `CopilotManagedIntegration::installed` holds, because without RimZ's hooks it silences nothing of RimZ's (a marked hook file beside a missing or altered statusline therefore goes unchecked here), and a `defaultPermissionMode` string other than `manual` refuses `--mode interactive` launches, conservatively on resume too even though upstream says the setting does not apply to resumed sessions ([modes and permissions](../../externals/agent-adapter/copilot-reference.md#modes-and-permissions)). Already-running sessions are not rechecked when settings change (`crates/rimz/src/cli/doctor/agents.rs::collect_hooks` checks only doctor's cwd and ambient environment).
 
 ## Launch and resume
 
-| Launch | Argv |
-| --- | --- |
-| Fresh | `copilot` |
-| Resume | `copilot --resume <session_id>` |
-| Bare `--resume` | `copilot --resume`, Copilot's own picker |
-| Prompt-seeded | `--interactive <prompt>` after profile and permission arguments |
-| Ask | `--mode interactive`, which overrides `defaultMode` |
-| Plan | `--plan` |
-| Auto | `--autopilot` |
-| Auto-approve and Yolo | `--allow-all` (`Auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `copilot`) |
-| Model preset | `--model` |
-| Effort preset | `--reasoning-effort`. `--effort` is also matched, so an existing value of either spelling is replaced |
+In `crates/rimz/src/agents/adapters/copilot/mod.rs::COPILOT_DESCRIPTOR`, resume passes the session ID to `--resume` as a separate argument even though upstream types the option as `--resume[=VALUE]` ([selecting a session](../../externals/agent-adapter/copilot-reference.md#selecting-a-session)). Fork is unsupported because upstream `/fork` exists only inside the interactive UI.
 
-Fork is unsupported: the descriptor declares no fork command, and upstream `/fork` exists only inside the interactive UI ([selecting a session](../../externals/agent-adapter/copilot-reference.md#selecting-a-session)). The descriptor also declares no `fast` or `auto-compact` preset, and `/compact` is the compaction command, without instructions.
-
-RimZ passes the session ID to `--resume` as a separate argument. Upstream types the value as optional (`--resume[=VALUE]`), and `--session-id <id>` is the exact-match form with a required value if a parser stops binding it.
-
-Prompt-seeded panes and supervised `rimz agents copilot -p` runs both launch the stock interactive UI with `--interactive`, keeping native asks and the hook-driven completion path. A supervised run takes its lifecycle and exit status from `agentStop` and pane liveness. On `agentStop` the adapter reads the final visible `assistant.message` from the validated transcript, so the run record, `agents wait --stream`, the durable transcript, and `agents history` share one source. Copilot's own non-interactive `-p` mode is not used (see [Known gaps](#known-gaps)).
+Prompt-seeded panes and supervised `rimz agents copilot -p` runs both launch the stock interactive UI with `--interactive` rather than Copilot's non-interactive `-p` mode, keeping native asks and the hook-driven completion path without a second supervised-run backend. The final message on `agentStop` (`CopilotAdapter::decode_hook`), `agents wait --stream`, and `agents history` all read the session's `events.jsonl` through `crates/rimz/src/agents/adapters/copilot/transcript.rs::parse_messages`, so they agree.
 
 ## Context and transcript
 
-The conversation source is `$COPILOT_HOME/session-state/<sessionId>/events.jsonl`, an append-only file. `paths::validated_transcript_path` accepts a hook's `transcriptPath` only when its file name is `events.jsonl` and its parent directory is named after the session ID. Without an accepted path, the adapter derives that path for a session ID that is one safe path component, and publishes it once the file exists. The check is structural: it does not require the path to sit under `COPILOT_HOME`.
-
-The visible-message reader (`crates/rimz/src/agents/adapters/copilot/transcript.rs::parse_messages`) keeps only `user.message` and `assistant.message` records, reads `data.content`, and parses the RFC 3339 top-level `timestamp`. It skips a record with a top-level `agentId`, which marks a child's message in the parent file. User text passes through the shared control-prompt sanitizer, and assistant text is kept as written. Final-message extraction reads the shared 64 KiB record-aligned tail, and falls back to the full file only when the tail holds no assistant message of the session's own.
+`crates/rimz/src/agents/adapters/copilot/paths.rs::validated_transcript_path` validates a hook's `transcriptPath` structurally (`<sessionId>/events.jsonl`) without requiring it to live under `COPILOT_HOME`. `crates/rimz/src/agents/adapters/copilot/transcript.rs::parse_messages` skips any record carrying a top-level `agentId` so child messages written into the parent file stay out of the parent conversation.
 
 ### Statusline
 
-The managed statusline runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source copilot`. The payload's `session_id` binds the context sidecar to the lifecycle row, and `crates/rimz/src/agents/adapters/copilot/statusline.rs::StatuslinePayload` projects the reading shape from the `copilot` row in [adapter.md](./adapter.md#context-reading-decision-table) and the shared [author rules](./adapter.md#context-reading-author-rules):
+`crates/rimz/src/agents/adapters/copilot/statusline.rs::resolve_model` extracts an `auto` selector's resolved target after the rightmost `→` or `->` and strips recognized terminal effort and multiplier qualifiers so both `model_id` and `model_display_name` publish the concrete model. An `auto` selector with no arrow, or with nothing left after the arrow once recognized qualifiers are stripped (`crates/rimz/src/agents/adapters/copilot/statusline.rs::auto_target`), keeps the provider's `id` and trimmed `display_name` with no effort because the original name is useful provider data.
 
-| Context value | Source, first present wins |
-| --- | --- |
-| Session name, CLI version | `session_name`, `version` |
-| Model | `model.id`. For `auto`, the target after the rightmost `→` or `->` in `model.display_name` |
-| Display label and effort | `model.display_name`, with a trailing effort qualifier such as ` (high)` split off as the effort |
-| Window size | `displayed_context_limit`, `context_window_size` |
-| Fill | `current_context_tokens` (over the window via `ContextFill`), else `current_context_used_percentage`, else `used_percentage` (with percentage kept as a companion beside token occupancy only when no positive window is present) |
-| Occupied tokens | `current_context_tokens` |
-| Latest-call composition | `current_usage`, component for component |
-| Session tokens | the cumulative `total_*` counters, below |
-| Duration and line counts | `cost.total_duration_ms`, `total_api_duration_ms`, `total_lines_added`, `total_lines_removed` |
-
-For an `auto` selector, the resolved target becomes both the model ID and the display label. Recognized terminal effort and multiplier qualifiers are stripped from it, and the first effort found is published. A malformed or targetless `auto` selector keeps the literal `auto` and the provider's display name.
-
-Copilot's cumulative counters overlap, so the adapter makes them disjoint (`ContextWindow::session_usage`). `total_input_tokens` includes cache writes and cache reads, so fresh input is its saturating difference from `total_cache_write_tokens` and `total_cache_read_tokens`. `total_output_tokens` includes `total_reasoning_tokens`, so output is their saturating difference and reasoning is published as thinking. Display and local pricing add these fields once each. `total_tokens` and `last_call_input_tokens` are ambiguous and stay unread.
+`crates/rimz/src/agents/adapters/copilot/statusline.rs::ContextWindow::session_usage` makes Copilot's overlapping cumulative counters disjoint (`total_input_tokens` includes cache writes and reads; `total_output_tokens` includes `total_reasoning_tokens`) so display and local pricing add each bucket once.
 
 ### OTel fallback
 
-The OTel reader runs only while the canonical statusline is not installed for the login (`CopilotAdapter::local_context_refresh`). A missing, replaced, or unreadable statusline all count as not installed. While it is installed, OTel refresh is off, so a sparse span arriving late cannot replace the statusline's token scopes. Hook-triggered refreshes run on `sessionStart`, `userPromptSubmitted`, `postToolUse`, `postToolUseFailure`, and `agentStop`, and Tick and Watch refreshes run as well.
+`crates/rimz/src/agents/adapters/copilot/mod.rs::CopilotAdapter::local_context_refresh` skips OTel fallback while `crates/rimz/src/agents/adapters/copilot/install.rs::statusline_installed` holds, so sparse late-arriving spans cannot overwrite statusline token scopes. `crates/rimz/src/agents/adapters/copilot/mod.rs::room_env_from` defaults unconfigured rooms to the room's private `copilot-otel.jsonl` with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false` (warning on OTLP-only setups that fallback has no file source), while `CopilotAdapter::launch_env` pins capture off for every RimZ-launched Copilot; a hand-started Copilot keeps the user's own setting when an explicit file path or OTLP-only exporter is configured.
 
-A newly born room's session environment (`room_env_from`) sets up the file exporter:
+`crates/rimz/src/agents/adapters/copilot/otel.rs::refresh` filters any `prior_transcript_path` accepted by `validated_transcript_path` out of the prior OTel slot because a hook refresh passes the hook's own transcript path in that slot whenever it has one (`crates/rimz/src/hook_drain/lifecycle/context.rs::merge_agent_context_sidecars`). With no live prior file and no explicit exporter path, `crates/rimz/src/agents/adapters/copilot/paths.rs::otel_source` skips `$COPILOT_HOME/otel` when `otlp_only_config` holds so an OTLP-only configuration does not redirect to a stale home file; accepted gap: this guard fires on Tick and Watch refreshes only because `CopilotAdapter::hook_env_keys` lists only `COPILOT_OTEL_FILE_EXPORTER_PATH`, so `crates/rimz/src/hook_drain.rs::capture_env` omits `OTEL_EXPORTER_OTLP_ENDPOINT` and `COPILOT_OTEL_EXPORTER_TYPE`, and a hook refresh can record a stale home file that Tick and Watch then keep as the live prior. Once the resolved file exists, `refresh` records it even before a usable span appears so later asynchronous appends are read on subsequent refreshes.
 
-| Ambient configuration | Room environment |
-| --- | --- |
-| `COPILOT_OTEL_FILE_EXPORTER_PATH` is set | passed through unchanged, with any ambient OTel keys |
-| An OTLP-only exporter (`OTEL_EXPORTER_OTLP_ENDPOINT`, or a `COPILOT_OTEL_EXPORTER_TYPE` other than `file`) | passed through unchanged, with a warning that the fallback has no file source |
-| Neither | `COPILOT_OTEL_FILE_EXPORTER_PATH` set to the room's private `agent-telemetry/copilot-otel.jsonl` (`RuntimePaths::copilot_otel_path`) |
-
-Separately, every Copilot spawn pins `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false` through `launch_env`, applied over any configured environment, so no exporter receives message content. `COPILOT_OTEL_FILE_EXPORTER_PATH` is also a hook environment key, so an applied hook resolves the same file.
-
-`paths::otel_source` picks the file in this order:
-
-1. The anchored sidecar path, when that file exists.
-2. The login environment's `COPILOT_OTEL_FILE_EXPORTER_PATH`.
-3. The newest direct `.jsonl` child of `$COPILOT_HOME/otel`.
-
-With none of these present and an OTLP-only configuration, there is no source.
-
-`crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage` reads the bounded tail for records matching `gen_ai.conversation.id` equal to the session ID, tracking the latest `chat` model, the latest `chat` span with a measured call split, and compaction or truncation fence records (`session.compaction_complete`, `session.truncation`, or matching `event.name` / `span.name`) independently under the `copilot` OTel row in [adapter.md](./adapter.md#context-reading-decision-table). It selects the newest measured `chat` span only when no newer fence invalidates it, so a usage-less or zero-input `chat` span neither masks a compaction fence nor hides an earlier measured call; when a fence is newer than any measured `chat` span, the refresh emits an explicit reading clear while preserving the model (`gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model). Otherwise the span's input, cache read, cache write, and output counts become a `Call` reading. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
-
-The OTel source supplies a model and a latest-call composition only, with no window size. Without a window size the card draws no fill gauge or window token. A composition with nonzero input or cache tokens counts as session history, and output alone does not (`ContextFill::is_nonzero` through `AgentCard::has_session_history`). OTel carries no dollar figure: `github.copilot.cost` is a billing multiplier ([traces](../../externals/agent-adapter/copilot-reference.md#traces)).
+In `crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage` (under the `copilot` OTel row in [adapter.md](./adapter.md#context-reading-decision-table)), usage-less or zero-input `chat` spans never form a `CallSplit` so they neither mask a compaction boundary nor hide an earlier measured call, while dropping any call not strictly newer than the latest boundary (a `github.copilot.session.truncation` or non-failed `github.copilot.session.compaction_complete` span event) emits a reading clear and keeps the model. OTel supplies no window size (so without a prior window the card keeps an empty placeholder gauge and shows no window token) and no dollar figure (`github.copilot.cost` is a billing multiplier, [traces](../../externals/agent-adapter/copilot-reference.md#traces)).
 
 ## Account and balance
 
-The account probe reads only the non-secret login identity in `$COPILOT_HOME/config.json`: `lastLoggedInUser`, else the first valid `loggedInUsers` entry (`CopilotConfig::active_identity`). The file is JSONC, read through the shared comment-tolerant reader. A github.com login reports as `account_id`, and an enterprise login as `login@host`, so identities on different GitHub hosts stay distinct. Host normalization accepts the CLI's scheme, path, and port forms, folds case and trailing dots, and rejects malformed authorities.
+`crates/rimz/src/agents/adapters/copilot/account.rs::CopilotConfig::account_id` qualifies every host other than `github.com` as `login@host` so accounts on different GitHub hosts stay distinct, and `probe_loaded` takes the login from `config.json` alone, so an environment token never claims a logged-in account, and publishes no secret.
 
-| Config state | Probe result |
-| --- | --- |
-| A valid identity | the account |
-| Missing file, or valid file without an identity | logged out |
-| Unreadable or malformed file | unavailable, on the short retry path |
+In `crates/rimz/src/agents/adapters/copilot/account_usage.rs::select_credential`, unless `config.json` is unreadable or malformed or the host is invalid, any present environment token (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`) wins, including Codespaces' auto-injected `GITHUB_TOKEN`, where upstream lets a `/login` account override it ([authentication](../../externals/agent-adapter/copilot-reference.md#authentication-and-account)). A `copilotTokens` entry is accepted only when its host and login match the active identity (`CopilotConfig::token_for`) and that host equals the resolved host, so config tokens never cross identities or host overrides. `account_key` is a versioned SHA-256 digest of host and token so the token never reaches durable state.
 
-An environment token alone never claims a login. The probe and the usage request read the RimZ process's own environment and ambient Copilot home, never the login environment (`CopilotAdapter::probe_account` and `probe_account_usage` ignore it).
+Both quota scopes (`chat` and `premium_interactions`) in `crates/rimz/src/agents/adapters/copilot/account_usage.rs::UsageWire::into_snapshot` omit `duration_mins`, keeping them out of 5h and 7d pace, roll-forward, and the auto-continue deadline; their `scope` keeps them out of `crates/rimz/src/agents/account.rs::provider_budget_gate`, while omitting `duration_mins` lets a limit card turn from Paused to Failed once the spent quota resets (`crates/rimz/src/agents/park.rs::rate_limit_window_kinds`). An explicit `unlimited` quota becomes a lifted window whose dashboard bar is omitted while another quota is enforced ([provider dashboard](../../interface/sidebar.md#the-provider-dashboard)).
 
-For a metered login, the shared account-usage refresh sends `GET https://<api-host>/copilot_internal/user` (`crates/rimz/src/agents/adapters/copilot/account_usage.rs::probe_usage`). The credential and host resolve in this order:
-
-| Input | Order |
-| --- | --- |
-| Credential | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then the `copilotTokens` entry whose normalized `<host>:<login>` key matches the active identity |
-| Host | `COPILOT_GH_HOST`, `GH_HOST`, the active identity's host, then `github.com` |
-| API host | `api.github.com` for github.com, otherwise the host with one `api.` prefix, keeping a valid port |
-
-A config token is used only when its identity's host equals the resolved host, so it never crosses identities or host overrides. Any present environment token wins, including Codespaces' auto-injected `GITHUB_TOKEN`, which upstream lets a `/login` account override ([authentication](../../externals/agent-adapter/copilot-reference.md#authentication-and-account)).
-
-The request keeps only a versioned SHA-256 digest of the host and credential as its cache owner, and a config-backed read also carries `config.json`'s mtime. Headers, response bodies, plaintext credentials, and request paths stay out of errors and durable state. Faults split two ways (`CopilotUsageErr::fault`):
-
-- Missing credentials, an unreadable config, an invalid host, and a provider-rejected credential settle quietly as no credentials.
-- Transport failures, unexpected HTTP status, and unusable responses take the shared short retry and reporting path.
-
-The response maps to named scopes. `quota_snapshots` wins per scope, and a missing scope falls back to `monthly_quotas` as entitlement and `limited_user_quotas` as remaining. The provider's `percent_remaining` wins, otherwise RimZ derives it from a positive entitlement and the remaining count, then clamps it. Resets accept RFC 3339 or a bare date. A zero-entitlement placeholder is dropped, and an explicit `unlimited` becomes a lifted quota. Its dashboard bar is omitted while another quota is enforced; a single unlimited quota, or an all-unlimited set, keeps its full `∞` bars ([budget bars](../../interface/sidebar.md#budget-bars)).
-
-| Scope | Label |
-| --- | --- |
-| `chat` | `cr` when `token_based_billing` is true (`rimz accounts` prints "AI credits"), else `cht` |
-| `premium_interactions` | `prm` |
-
-Both scopes are authoritative and have no duration. Copilot therefore shows no 5h or 7d windows, and these allowances stay out of pace, roll-forward, auto-continue, and provider-capacity policy. A response with only a plan keeps the trimmed `copilot_plan`.
+`crates/rimz/src/agents/adapters/copilot/paths.rs::process_copilot_home` reads `COPILOT_HOME` and `HOME` from the process environment (or active hook frame) rather than `login_env`, so its two production callers (`crates/rimz/src/agents/adapters/copilot/account.rs::load_process_config` and `CopilotAdapter::spending_sources`) ignore the login env; Copilot has only the `default` login, whose env is the ambient one ([logins](./providers.md#logins)).
 
 ## Cost
 
-Live cost comes from the statusline (`StatuslinePayload::cost`). A positive `ai_used.total_nano_aiu` wins: 1,000,000,000 nano AI units is one AI credit, billed at $0.01 ([billing](../../externals/agent-adapter/copilot-reference.md#billing-and-ai-credits)). Without credits, the session's disjoint token scopes are priced against the local price book: fresh input, output plus thinking, cache writes, and cache reads. The price is the one for the concrete model the statusline publishes, and a positive finite result becomes the estimated session cost. Model changes inside one session are not reconstructed, so every token is priced at the current model.
+`crates/rimz/src/agents/adapters/copilot/statusline.rs::StatuslinePayload::cost` prefers positive `ai_used.total_nano_aiu` over local token pricing ([billing](../../externals/agent-adapter/copilot-reference.md#billing-and-ai-credits)). Without credits, disjoint session tokens are priced at the concrete model published by the statusline; mid-session model changes are not reconstructed, so all session tokens take the current model's rate.
 
-Historical spend (`crates/rimz/src/agents/adapters/copilot/spend.rs::parse`) reads each `$COPILOT_HOME/session-state/*/events.jsonl` file and takes the origin directory from `session.start.data.context.cwd`. Each `session.shutdown` record carries cumulative per-model counters, and the cursor keeps the last value of each, so a resumed parse emits only growth:
+`crates/rimz/src/agents/adapters/copilot/spend.rs::parse` retains per-model cumulative baselines across `session.shutdown` records so resumed parses emit only growth. A cursor carrying token baselines without a credit baseline prices its next delta from tokens because its first credit delta would replay the whole cumulative total; a shutdown whose token delta is zero emits no entry even when credits grew while still advancing the credit baseline, and a counter that decreases resets its baseline and contributes zero to that entry. Creditless unknown models emit zero-dollar token entries so a later price-book update can heal the file.
 
-- Detailed `tokenDetails` win. Aggregate `usage.inputTokens` minus both cache categories is the fallback for fresh input.
-- When `modelMetrics` is absent, a concrete top-level model and usage record is the fallback.
-- An omitted field keeps its baseline. A field that goes down resets its baseline and emits nothing.
-- A positive `totalNanoAiu` delta prices the entry at $0.01 per credit, even for a model the price book lacks.
-- Without credits, known models use the price book, and unknown models keep zero-dollar token entries for the normal price-refresh path.
-- A shutdown whose token delta is zero emits no entry, even when credits grew. The credit baseline still advances.
-- A cursor that has token baselines but no credit baseline prices its next delta from tokens, since its first credit delta would replay the whole total.
-
-A finalized session's cached entries keep their dollars until a `SPENDING_CACHE_VERSION` bump forces a cold reprice (`agents/spending/cache.rs`). A session cached with token-priced dollars keeps them, so `rimz stats` can show metered and estimated Copilot rows side by side. `Capabilities::authoritative_account_spend` stays `false` because shutdown credits give session dollars and no account dollar ledger exists.
+Finalized session entries retain their cached dollars until the file is reparsed from the start (for example after a `crates/rimz/src/agents/spending/cache.rs::SPENDING_CACHE_VERSION` bump, a non-growing file change, or when `crates/rimz/src/agents/spending/refresh.rs::has_healed_unknown` finds a price for an unknown model recorded inside the widest spend window), so `rimz stats` can show metered and estimated Copilot sessions side by side. `Capabilities::authoritative_account_spend` stays `false` in `COPILOT_DESCRIPTOR` because shutdown credits give session dollars and no account dollar ledger exists.
 
 ## Known gaps
 
-`rimz coverage --wiring` prints the support grids. The gaps below are the ones whose reason the grids do not carry.
+`rimz coverage --wiring` prints the support grids.
 
-- The settings probe is incomplete. It reads the three files in [Settings checks](#settings-checks), and not managed settings, organization-targeted Assisted defaults, environment variables, flags, or `.claude/settings*.json`.
-- Contradictory profiles stay contradictory. Raw `--plan`, `--autopilot`, or `--mode` arguments beside an ask profile are not reconciled beyond the existing permission-vector stripping.
-- Elicitation is asynchronous. Waiting can arrive after the user answers, and no event clears an elicitation, so clearing waits for later lifecycle activity. If `ask_user` also emits `elicitation_dialog`, its message may replace the question text and mint a fresh ask. Neither behaviour is captured.
-- The batch matcher is unverified. A `toolCalls` batch has no top-level `toolName`, so the `ask_user` matcher may miss a batch that contains a question.
-- Copilot's sandbox is unverified. If it blocks RimZ's home, the `|| true` guard keeps the tool from being denied, but card edges can be lost. A `sandbox.userPolicy` grant is a likely fix, not a verified one.
-- Account dollars are unavailable. RimZ does not read keychains or browser cookies, write plaintext `copilotTokens`, query billing budgets, or synthesize extra-credit balances. An account on the legacy premium-request platform is billed per request, so its credit-based dollars are a list-rate figure.
-- A child's permission ask can hold the parent. An approved call with a `command` argument clears at the child's matching post-tool edge. A denied keyed call holds the parent Waiting until a parent turn boundary. A keyless ask cannot clear from a child edge and waits for the parent's own activity.
-- Yolo has no policy preflight. Managed `permissions.disableBypassPermissionsMode = "disable"` suppresses `--allow-all`, so a `copilot-yolo` launch under that policy runs with normal permission prompts instead of failing at entry. The fail-fast fix resolves the merged policy at launch and refuses an unavailable bypass, and it waits on a merged-policy read.
-- Native `-p` is not adopted. Copilot's non-interactive mode would add a second supervised-run backend and remove the pane's interactive answer surface.
-- There is no default context window. `default_context_window` is `None` because the window depends on the live model and the `--context` tier, and the statusline's window size is authoritative.
-- Remote control is unsupported. The statusline's `remote.connected` and premium-request counters establish no RimZ remote-control transport and no billing adjustment.
-- Live behaviour not yet captured: permission variants, `ask_user` options, resume PID ancestry, multi-turn interactive streaming, and remote sessions. [Upstream scope](../../externals/agent-adapter/copilot-reference.md#upstream-scope) lists the contracts upstream leaves open.
+- Contradictory raw `--plan`, `--autopilot`, or `--mode` arguments beside an ask profile are not reconciled beyond permission-vector stripping.
+- `elicitation_dialog` is asynchronous and has no clearing event, so Waiting can arrive after the user answers and holds until later lifecycle activity; if `ask_user` also emits `elicitation_dialog`, its message may replace the question text and mint a fresh ask. Neither behaviour is captured.
+- A `toolCalls` batch has no top-level `toolName`, so the `ask_user` matcher in `hooks.json` is unverified against batched questions.
+- Copilot's sandbox is unverified: if it blocks RimZ's home, `|| true` prevents tool denial but card edges can be lost; a `sandbox.userPolicy` grant is unverified.
+- Account dollars are unavailable: the Copilot adapter does not read keychains or browser cookies, write plaintext `copilotTokens`, query billing budgets, or synthesize extra-credit balances. Accounts on the legacy billing platform see premium requests rather than AI credits ([billing](../../externals/agent-adapter/copilot-reference.md#billing-and-ai-credits)), which carry no published dollar conversion ([session event log](../../externals/agent-adapter/copilot-reference.md#session-event-log)), so credit-based dollars there are a list-rate figure.
+- Yolo launches have no managed-policy preflight: `permissions.disableBypassPermissionsMode` set to `"disable"`, `"allow-auto-only"`, or an unrecognized value blocks `--allow-all` ([modes and permissions](../../externals/agent-adapter/copilot-reference.md#modes-and-permissions)), so a yolo launch falls back to prompts instead of failing fast.
+- `default_context_window` is `None` in `COPILOT_DESCRIPTOR` because the window depends on the live model and `--context` tier and the statusline's window size is authoritative.
+- Remote control is unsupported: `remote.connected` and premium-request statusline counters establish neither a RimZ remote-control transport nor a billing adjustment.
+- Live behaviour not yet captured: permission variants ([upstream scope](../../externals/agent-adapter/copilot-reference.md#upstream-scope)), `ask_user` options, resume PID ancestry, multi-turn interactive streaming, and remote sessions.
