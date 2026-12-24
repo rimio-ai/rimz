@@ -228,13 +228,13 @@ A non-child launch gets the other side of that body, the subagent catalog its pr
 
 Agent-scoped `list`, `wait`, and `stop` select through [`address::launched_children`](../../../crates/rimz/src/address.rs). It keeps rows where `is_launched_child` holds and `parent_is` accepts some row of the caller's launch, then sorts by registration. Widening the parent to its whole launch keeps the family together when a launched parent adopts its provider session id, and when a child stamped with one conversation's session id must list under the successor that replaced it. Because a child cannot launch again, the set is exactly the caller's direct launched children: peers carry no parent, and provider-native children carry no generation.
 
-A session-id link resolves only where the row it names is visible, which costs the sidebar one case. The harness verbs, the watchdog's seed and confirmation helper, and the orphan scan read `RuntimeScope::Audit`, which keeps ended rows, so they reach the parent through an ended predecessor. The sidebar reads `RuntimeScope::Runtime`, which hides ended rows, so a child holding a session-id link renders promoted to its own card once that conversation ends. Callers with a launch id never produce such links.
+A session-id link resolves only where the row it names is visible, which costs the sidebar one case. The harness verbs, the watchdog's seed and confirmation helper, and the orphan scan read `RuntimeScope::Audit`, which keeps ended rows, so they reach the parent through an ended predecessor. The sidebar reads `RuntimeScope::Runtime`, which drops an ended parent, so a child holding a session-id link renders promoted to its own card once that conversation ends. Callers with a launch id never produce such links.
 
 | Verb | Caller | Projection | Selects |
 | --- | --- | --- | --- |
-| `list` | resolved agent, no `parent` term | published room snapshot's selector rows, plus `RuntimeScope::Audit` closed rows | the caller's children, ended ones included, so completed work stays listable |
+| `list` | resolved agent, no `parent` or `launcher` term | published room snapshot's selector rows, plus `RuntimeScope::Audit` closed rows | the caller's children, ended ones included, so completed work stays listable |
 | `wait` | resolved agent | `RuntimeScope::Audit` | the caller's children, ended ones included, so completed work stays joinable |
-| `list` | unresolved (user shell), or a `parent` term | published room snapshot's selector rows, plus `RuntimeScope::Audit` closed rows | launched children in the current channel, or every channel when there is none |
+| `list` | unresolved (user shell), or a `parent` or `launcher` term | published room snapshot's selector rows, plus `RuntimeScope::Audit` closed rows | launched children in the current channel, or in every channel when there is none or a term names `lane` or `launcher` |
 | `stop` | resolved agent | alive snapshot, then `ended_at.is_none()` for `--all` | the caller's live children |
 | `wait`, `stop` | unresolved | none | refuse, since they need a durable caller |
 
@@ -306,7 +306,7 @@ A launcher's fleet is its launched children plus the peers it stamped with `laun
 `harness::fleet::FleetRuns` is the one settlement rule. The reporter, its orphan-sweep backstop, the owed-wake fleet term ([parked runs](./scripting.md#parked-runs)), and the pending-wait projection all read it. For each member it selects:
 
 - its newest run that is not a peer turn, matched by the launch id the run was stamped with, else by kind and either session id or a present name (`RunRecord::matches_agent`)
-- every peer turn (`RunRecord.peer`) that is open or still owes a report, matched by kind and launch or bound session identity, never by name
+- every peer turn (`RunRecord.peer`) that is open or still owes a report, matched by launch id across kinds, or by kind and bound session, never by name
 
 It then drops each selected run whose `report_to` is `nobody`, and deduplicates by run id. A supervised parent parks at a clean end while any selected run is live or owes an answer's report, and the queued digest then holds it until delivery opens its next turn.
 
@@ -508,7 +508,7 @@ A settled child can take another turn: a live interactive child through an ordin
 
 1. moves the replaced answer into `earlier_answers` with its digest link, its `failure_tail` and its `limit_failure`, unless it was joined or reported to `nobody`, and drops joined earlier entries
 2. increments `follow_ups` and sets `follow_up.started_at` to the reopen time with no prompt, then clears `opened_by`
-3. sets `report_to` to `launcher` and status `Running`, clearing `completed_at`, `parked_at`, `parked_answer`, `joined_at`, `report_message_id`, `last_message`, `failure_tail`, `limit_failure`, `limit_hold`, and `deadline_notice_at` (`stall_noticed_at` stays set)
+3. sets `report_to` to `launcher` and status `Running`, and clears the previous answer's outcome, park, and report fields (`stall_noticed_at` and `park_noticed_activity` stay)
 4. re-arms the deadline to `now + timeout`. A record without a stored timeout re-arms by the previous answer's own span (from `follow_up.started_at`, else `started_at`), so later reopens do not compound the timeout
 
 The next completion is newly terminal again and can produce another digest without losing the earlier answer. Verification retries and park and unpark cycles keep the same ordinal. A message queued for the child before its clean turn end parks the run on `message` instead of letting it complete and reopen: the unpark takes step 4's deadline rearm and nothing else, so the prompt's turn joins the same answer with no new ordinal ([parked runs](./scripting.md#parked-runs)).

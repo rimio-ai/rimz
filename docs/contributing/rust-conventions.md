@@ -145,7 +145,7 @@ impl MessageStatus {
 }
 ```
 
-The enum carries the vocabulary and the store boundary carries the rule: the lifecycle rules in [messaging.md](../internals/harness/messaging.md) (record first, claim before send, terminal is final) live in `store/message_store.rs` and `store/writer/queue.rs`, not in the status enum. `AgentStatus`, `PermissionPosture`, gates, and delivery outcomes take the same shape.
+The enum carries the vocabulary and the store boundary carries the rule: the lifecycle rules in [messaging.md](../internals/harness/messaging.md) (record first, claim before send, terminal is final) live in `store/writer/queue.rs`, not in the status enum. `AgentStatus`, `PermissionPosture`, gates, and delivery outcomes take the same shape.
 
 ## Durable-state handle pattern
 
@@ -162,7 +162,7 @@ impl Store {
     pub fn queue_message(&self, message: &MessageRecord, session_name: &str) -> Result<()> {
         {
             let _guard = lock::WorkspaceLock::acquire(&self.inner.paths.workspace_lock)?;
-            message_store::write(&self.inner.paths.messages_dir, message)?;
+            message::write_queue(&self.inner.paths.messages_dir, /* messages */)?;
             event_log::append(&self.inner.paths.events_log, /* envelope */)?;
             snapshot::rebuild(&self.inner.paths)?;
         }
