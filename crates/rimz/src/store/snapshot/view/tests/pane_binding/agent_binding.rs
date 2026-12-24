@@ -786,6 +786,52 @@ fn closing_a_nested_child_pane_clears_its_binding() {
 }
 
 #[test]
+fn closing_a_delegated_wait_pane_clears_its_binding_and_keeps_the_wait() {
+    let child_pane = PaneId::from_parts(MuxName::Tmux, "%2");
+    for clear_child_pane_first in [false, true] {
+        let parent = agent("claude", "parent", AgentStatus::Running, 1_000)
+            .worktree("/repo/main")
+            .in_pane("%1");
+        let mut child = child_state("parent", "child", AgentStatus::Waiting, 5)
+            .worktree("/repo/main")
+            .in_pane("%2");
+        child.launch_depth = Some(1);
+        let mut snapshot = room(vec![parent, child]).with_live_panes(
+            vec![
+                pane("%1", "claude", "/repo/main"),
+                pane("%2", "claude", "/repo/main"),
+            ],
+            None,
+        );
+        assert_eq!(
+            rows(&snapshot)[0]
+                .delegated_wait()
+                .and_then(|wait| wait.pane.as_ref()),
+            Some(&child_pane),
+            "clear_child_pane_first={clear_child_pane_first}"
+        );
+        if clear_child_pane_first {
+            std::sync::Arc::make_mut(
+                &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+            )[0]
+            .as_agent_mut()
+            .unwrap()
+            .sub_agents[0]
+                .pane = None;
+        }
+        let removed = snapshot.remove_pane_rows(&child_pane);
+        let wait = rows(&snapshot)[0]
+            .delegated_wait()
+            .expect("delegated wait survives pane close");
+        assert_eq!(
+            (removed, wait.pane.as_ref()),
+            (true, None),
+            "clear_child_pane_first={clear_child_pane_first}"
+        );
+    }
+}
+
+#[test]
 fn closing_an_unrelated_pane_preserves_shared_cards() {
     let mut snapshot =
         room_with_agent_panes(vec![agent("claude", "parent", AgentStatus::Running, 0)]);

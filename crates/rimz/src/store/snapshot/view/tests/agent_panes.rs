@@ -343,3 +343,64 @@ fn a_laned_row_reads_its_lanes_name_and_a_lane_less_row_of_that_lane_reads_none(
         }
     }
 }
+
+#[test]
+fn replaced_agent_pane_drops_role_while_live_agent_keeps_role() {
+    let mut live_root = agent("claude", "live-root", AgentStatus::Running, 1_000)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    live_root.role = Some("lead".to_owned());
+
+    let mut replaced_root = agent("claude", "replaced-root", AgentStatus::Running, 1_000)
+        .worktree("/repo/main")
+        .in_pane("%2");
+    replaced_root.role = Some("old-lead".to_owned());
+    replaced_root.replaced = true;
+
+    let mut live_child = child_state("live-root", "live-child", AgentStatus::Running, 5)
+        .worktree("/repo/main")
+        .in_pane("%3");
+    live_child.launch_depth = Some(1);
+    live_child.role = Some("reviewer".to_owned());
+
+    let mut replaced_child = child_state("live-root", "replaced-child", AgentStatus::Running, 5)
+        .worktree("/repo/main")
+        .in_pane("%4");
+    replaced_child.launch_depth = Some(1);
+    replaced_child.role = Some("old-reviewer".to_owned());
+    replaced_child.replaced = true;
+
+    let snapshot = room(vec![live_root, replaced_root, live_child, replaced_child])
+        .with_live_panes(
+            vec![
+                pane("%1", "claude", "/repo/main"),
+                pane("%2", "claude", "/repo/main"),
+                pane("%3", "claude", "/repo/main"),
+                pane("%4", "claude", "/repo/main"),
+            ],
+            None,
+        );
+
+    let mut top_level_ids: Vec<&str> = rows(&snapshot)
+        .into_iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    top_level_ids.sort_unstable();
+    assert_eq!(top_level_ids, vec!["live-root", "replaced-root"]);
+
+    let mut roles: Vec<(Option<&str>, Option<&str>)> = snapshot
+        .agent_panes
+        .iter()
+        .map(|pane| (pane.agent_id.as_deref(), pane.role.as_deref()))
+        .collect();
+    roles.sort_unstable();
+    assert_eq!(
+        roles,
+        vec![
+            (Some("live-child"), Some("reviewer")),
+            (Some("live-root"), Some("lead")),
+            (Some("replaced-child"), None),
+            (Some("replaced-root"), None),
+        ]
+    );
+}
