@@ -997,7 +997,7 @@ impl HookCapability for DeepSeekAdapter {
 
 impl InstallationCapability for DeepSeekAdapter {
     fn managed_integration(&self) -> Option<&'static dyn ManagedIntegration> {
-        Some(&install::MANAGED_INTEGRATION)
+        Some(&DeepSeekAdapter)
     }
 }
 
