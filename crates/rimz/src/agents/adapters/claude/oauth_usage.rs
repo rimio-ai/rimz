@@ -225,6 +225,7 @@ struct ClaudeAiOauth {
 struct UsageWire {
     five_hour: Option<WindowWire>,
     seven_day: Option<WindowWire>,
+    #[serde(deserialize_with = "deserialize_extra_usage")]
     extra_usage: Option<ExtraUsageWire>,
     limits: Vec<LimitWire>,
     cedar_ember: Option<LimitResetsWire>,
@@ -282,6 +283,24 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn deserialize_extra_usage<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<ExtraUsageWire>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let serde_json::Value::Object(obj) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if obj
+        .get("is_enabled")
+        .is_some_and(|value| !value.is_null() && !value.is_boolean())
+    {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(serde_json::Value::Object(obj)).ok())
 }
 
 #[derive(Deserialize)]
@@ -488,7 +507,9 @@ struct WindowWire {
 #[serde(default)]
 struct ExtraUsageWire {
     is_enabled: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
     used_credits: Option<f64>,
+    #[serde(deserialize_with = "lenient")]
     monthly_limit: Option<f64>,
 }
 
@@ -827,11 +848,24 @@ fn collect_extra_usage(field: Option<ExtraUsageWire>) -> Option<ExtraCredits> {
     if field.is_enabled == Some(false) {
         return Some(ExtraCredits::Disabled);
     }
-    Some(ExtraCredits::known(
+    let credits = ExtraCredits::known(
         field.used_credits.map(|v| v / 100.0),
         None,
         field.monthly_limit.map(|v| v / 100.0),
-    ))
+    );
+    if field.is_enabled != Some(true)
+        && matches!(
+            credits,
+            ExtraCredits::Known {
+                used_usd: None,
+                remaining_usd: None,
+                limit_usd: None,
+            }
+        )
+    {
+        return None;
+    }
+    Some(credits)
 }
 
 #[cfg(test)]

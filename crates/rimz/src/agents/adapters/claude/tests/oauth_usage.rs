@@ -1300,3 +1300,29 @@ fn prepare_reset_credit_skips_profile_when_held_and_trims_org_uuid() {
         crate::agents::account::RedemptionCode::AlreadyRedeemed
     );
 }
+
+#[test]
+fn empty_and_malformed_extra_usage_yield_none_without_dropping_windows() {
+    for body in [
+        r#"{"five_hour":{"utilization":10},"extra_usage":{}}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":null}}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":null,"used_credits":null,"monthly_limit":null}}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":"false","used_credits":0,"monthly_limit":5000}}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":0,"used_credits":0,"monthly_limit":5000}}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":[]}"#,
+        r#"{"five_hour":{"utilization":10},"extra_usage":"off"}"#,
+    ] {
+        let usage = parse_usage_response(body).unwrap_or_else(|err| panic!("{body}: {err}"));
+        assert_eq!(usage.extra_credits, None, "{body}");
+        assert!(usage.rate_limits.is_some(), "{body}");
+    }
+
+    let enabled_only = parse_usage_response(r#"{"extra_usage":{"is_enabled":true}}"#).unwrap();
+    assert_eq!(
+        enabled_only.extra_credits,
+        Some(ExtraCredits::known(None, None, None))
+    );
+
+    let disabled = parse_usage_response(r#"{"extra_usage":{"is_enabled":false}}"#).unwrap();
+    assert_eq!(disabled.extra_credits, Some(ExtraCredits::Disabled));
+}
