@@ -15,11 +15,22 @@ pub(super) fn parse_json_object(
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
-    let value: Value = serde_json::from_str(text).map_err(|source| AgentErr::InstallParse {
-        agent,
-        path: path.to_path_buf(),
-        source: Box::new(source),
-    })?;
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(source) => {
+            if let Some(refusal) = super::jsonc::comment_refusal::<Value>(text.as_bytes()) {
+                return Err(AgentErr::Install {
+                    agent,
+                    reason: format!("{} {}", path.display(), refusal.reason()),
+                });
+            }
+            return Err(AgentErr::InstallParse {
+                agent,
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            });
+        }
+    };
     match value {
         Value::Object(root) => Ok(root),
         other => Err(AgentErr::Install {
@@ -519,5 +530,71 @@ mod transaction_tests {
         let rendered = render_json("claude", &read).unwrap();
         assert!(!rendered.starts_with('\u{feff}'));
         assert!(rendered.ends_with('\n'));
+    }
+
+    #[test]
+    fn parse_json_object_names_comments_when_refusing_commented_json() {
+        let path = Path::new("/tmp/settings.json");
+
+        for (label, raw, expected_suffix) in [
+            (
+                "line comment",
+                "// comment\n{\"a\": 1}",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "block comment",
+                "{\"a\": /* comment */ 1}",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "bom + comment",
+                "\u{feff}{\n  // note\n  \"a\": 1\n}",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "comment only",
+                "// just a note\n",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "block comment only",
+                "/* just a note */",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "comment and trailing comma",
+                "{\"a\": 1, // note\n}",
+                "contains JSON comments and trailing commas; remove them before RimZ rewrites it",
+            ),
+        ] {
+            let err = parse_json_object("antigravity", path, raw).unwrap_err();
+            match err {
+                AgentErr::Install { reason, .. } => {
+                    assert_eq!(
+                        reason,
+                        format!("{} {expected_suffix}", path.display()),
+                        "{label}"
+                    );
+                }
+                other => panic!("{label}: expected AgentErr::Install, got {other:?}"),
+            }
+        }
+
+        for (label, raw) in [
+            ("broken with comment", "// comment\n{\"a\": [1,,]}"),
+            ("unterminated block comment", "{\"a\": 1} /* open"),
+            ("trailing comma only", "{\"a\": 1,}"),
+        ] {
+            let err = parse_json_object("antigravity", path, raw).unwrap_err();
+            assert!(
+                matches!(err, AgentErr::InstallParse { .. }),
+                "{label}: expected AgentErr::InstallParse, got {err:?}"
+            );
+            assert!(
+                !err.to_string().contains("JSON comments"),
+                "{label}: unexpected comment refusal in {err}"
+            );
+        }
     }
 }

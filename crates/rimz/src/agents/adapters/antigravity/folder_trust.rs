@@ -88,8 +88,13 @@ fn read(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, Saved), (PathB
         .map_err(|err| (PathBuf::new(), err.to_string()))?;
     let saved = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
         let text = settings_text(original.as_deref());
-        let value = crate::agents::jsonc::from_slice(text.as_bytes())
-            .map_err(|err| format!("invalid JSON: {err}"))?;
+        let value = match crate::agents::jsonc::from_slice(text.as_bytes()) {
+            Ok(value) => value,
+            Err(_) if crate::agents::jsonc::comment_refusal::<Value>(text.as_bytes()).is_some() => {
+                Value::Object(Map::new())
+            }
+            Err(err) => return Err(format!("invalid JSON: {err}")),
+        };
         let Value::Object(root) = value else {
             return Err("expected a JSON object".to_owned());
         };
@@ -163,8 +168,18 @@ fn settings_text(original: Option<&str>) -> &str {
 }
 
 fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, String> {
-    let mut root: Map<String, Value> = serde_json::from_str(settings_text(original.as_deref()))
-        .map_err(|err| format!("invalid JSON: {err}"))?;
+    let text = settings_text(original.as_deref());
+    let mut root: Map<String, Value> = match serde_json::from_str(text) {
+        Ok(root) => root,
+        Err(err) => {
+            if let Some(refusal) =
+                crate::agents::jsonc::comment_refusal::<Map<String, Value>>(text.as_bytes())
+            {
+                return Err(refusal.reason().to_owned());
+            }
+            return Err(format!("invalid JSON: {err}"));
+        }
+    };
     root.entry(TRUSTED)
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
