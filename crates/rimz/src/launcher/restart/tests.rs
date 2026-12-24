@@ -312,7 +312,10 @@ fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
 #[test]
 fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
     let room = Room::new("claude");
-    let _wrapper = room.wrapper();
+    let socket = room.wrapper();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
     let (store, pane) = (&room.store, &room.pane);
     let order = order(None);
     let rest = |restart| {
@@ -328,22 +331,21 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
     let (outcome, stopped_again) = std::thread::scope(|scope| {
         let wrapper = scope.spawn(|| {
             drop_the_order();
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline {
-                if let [entry] = &crate::store::hibernate::read(store.paths())[..]
-                    && entry.restart.as_ref() == Some(&order)
-                {
-                    let stage = entry.stage();
-                    drop_the_order();
-                    return Some(stage);
-                }
-                std::thread::sleep(AWAIT_POLL);
-            }
-            None
+            let mut nudge = [0u8; 1];
+            socket.recv(&mut nudge).unwrap();
+            let entries = crate::store::hibernate::read(store.paths());
+            drop_the_order();
+            (nudge, entries)
         });
         (room.restart().wait(&order, pane), wrapper.join().unwrap())
     });
-    assert_eq!(stopped_again, Some(Stage::Stopping));
+    let (nudge, entries) = stopped_again;
+    assert_eq!(&nudge, b"u");
+    let [entry] = &entries[..] else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(entry.stage(), Stage::Stopping);
+    assert_eq!(entry.restart.as_ref(), Some(&order));
     assert!(matches!(outcome, Ok(None)), "{outcome:?}");
 }
 
