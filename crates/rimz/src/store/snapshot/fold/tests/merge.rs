@@ -28,6 +28,32 @@ fn root_lane_stamp_copies_only_changed_rows() {
 }
 
 #[test]
+fn carryover_trunk_lane_is_stamped_as_root_lane_on_empty_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut row = agent("claude", "carried", AgentStatus::Idle, 1_000);
+    row.lane = Some(crate::ids::Lane::own(
+        crate::ids::LaneHome::Trunk,
+        dir.path().display().to_string(),
+    ));
+    row.root_lane = false;
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![row],
+            ..EventCarryover::default()
+        },
+    )
+    .unwrap();
+
+    let (_, agents, _) = catch_up_rollup(&paths).unwrap();
+    assert_eq!(agents.len(), 1);
+    assert!(agents[0].root_lane);
+}
+
+#[test]
 fn rebirth_map_pass_shares_already_unstamped_rows() {
     let original = rebirth_rows();
     let mut unstamped = original.clone();
