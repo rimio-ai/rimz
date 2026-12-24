@@ -283,7 +283,7 @@ impl SidebarSnapshot {
             .0
     }
 
-    pub fn card_admitted_live_panes(&self, panes: Vec<PaneRef>) -> Vec<PaneRef> {
+    pub(crate) fn card_admitted_live_panes(&self, panes: Vec<PaneRef>) -> Vec<PaneRef> {
         let bindings = PaneBindingIndex::new(&self.agents);
         panes
             .into_iter()

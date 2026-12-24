@@ -71,17 +71,18 @@ pub(crate) use view::{
     BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, WindowReading,
 };
 pub use view::{
-    DailyBudgetView, PipelinePosition, PrStack, PresenceSample, ProviderPlan, RedeemForecast,
-    RemoteControlBadge, RuntimeReapInputs, SNAPSHOT_VERSION, SidebarCohortEffort, SidebarInactive,
-    SidebarLinkFreshness, SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence,
-    SidebarProviderPanel, SidebarSeatEffort, SidebarSnapshot, SidebarStallItem, SidebarStallPhase,
-    SidebarStallResource, SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow,
-    SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
-    TruthNotice, UnitStatus, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
-    WorktreeTrunkSync, lead_unread_row,
+    DailyBudgetView, PrStack, PresenceSample, ProviderPlan, RedeemForecast, RemoteControlBadge,
+    SNAPSHOT_VERSION, SidebarCohortEffort, SidebarInactive, SidebarLinkFreshness,
+    SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence, SidebarProviderPanel,
+    SidebarSeatEffort, SidebarSnapshot, SidebarStallItem, SidebarStallPhase, SidebarStallResource,
+    SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow, SidebarWorkflowStep,
+    SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice, TruthNotice, UnitStatus,
+    WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState, WorktreeTrunkSync,
 };
 pub(crate) use view::{HeldRank, group_partition};
-pub(crate) use view::{actionable_unread_count, triage_key};
+pub(crate) use view::{
+    PipelinePosition, RuntimeReapInputs, actionable_unread_count, lead_unread_row, triage_key,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotErr {

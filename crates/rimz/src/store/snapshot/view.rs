@@ -43,18 +43,17 @@ pub use layout::{AgentWorktreeGroup, group_live_agents_by_worktree};
 pub(crate) use layout::{HeldRank, group_partition};
 use model::cohort_team;
 pub use model::{
-    DailyBudgetView, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PipelinePosition, PrStack,
-    PresenceSample, ProviderPlan, RedeemForecast, RemoteControlBadge, SidebarCohortEffort,
-    SidebarInactive, SidebarLinkFreshness, SidebarLinkHealth, SidebarPipeline, SidebarPlace,
-    SidebarPresence, SidebarProviderPanel, SidebarSeatEffort, SidebarStallItem, SidebarStallPhase,
+    DailyBudgetView, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, PresenceSample,
+    ProviderPlan, RedeemForecast, RemoteControlBadge, SidebarCohortEffort, SidebarInactive,
+    SidebarLinkFreshness, SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence,
+    SidebarProviderPanel, SidebarSeatEffort, SidebarStallItem, SidebarStallPhase,
     SidebarStallResource, SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow,
     SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
     UnitStatus, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
-    WorktreeTrunkSync, agent_idle_since, card_status, inbox_key, lead_unread_row, needs_you,
-    rowless_label,
+    WorktreeTrunkSync, agent_idle_since, card_status, inbox_key, needs_you, rowless_label,
 };
-pub(crate) use model::{actionable_unread_count, triage_key};
-pub use reap::RuntimeReapInputs;
+pub(crate) use model::{PipelinePosition, actionable_unread_count, lead_unread_row, triage_key};
+pub(crate) use reap::RuntimeReapInputs;
 
 #[cfg(test)]
 pub(super) use aggregate::{attach_sub_agents, sub_agent_from_state};
@@ -108,7 +107,7 @@ pub struct SkippedSettings {
 impl SkippedSettings {
     /// `None` for an empty list. The digest ignores the list's order and frames each field by
     /// its length, so `("ab", "c")` and `("a", "bc")` differ.
-    pub fn of(skipped: &[crate::workspace::record::SkippedSetting]) -> Option<Self> {
+    pub(crate) fn of(skipped: &[crate::workspace::record::SkippedSetting]) -> Option<Self> {
         use sha2::{Digest, Sha256};
 
         if skipped.is_empty() {
@@ -452,7 +451,7 @@ impl SidebarSnapshot {
 
     /// The row whose own pane is `pane`, else the row listing it as a child's pane:
     /// a child promoted to its own card can still be listed under its parent.
-    pub fn row_owning_pane(&self, pane: &PaneId) -> Option<&SidebarRow> {
+    pub(crate) fn row_owning_pane(&self, pane: &PaneId) -> Option<&SidebarRow> {
         let own = |row: &&SidebarRow| row.pane.as_ref().is_some_and(|own| &own.pane_id == pane);
         self.rows()
             .find(own)
@@ -467,7 +466,11 @@ impl SidebarSnapshot {
     }
 
     #[cfg(test)]
-    pub fn build(workspace_id: WorkspaceId, events: Vec<EventEnvelope>, now: Timestamp) -> Self {
+    pub(crate) fn build(
+        workspace_id: WorkspaceId,
+        events: Vec<EventEnvelope>,
+        now: Timestamp,
+    ) -> Self {
         Self::build_with_carryover(workspace_id, events, Vec::new(), now)
     }
 
@@ -475,7 +478,7 @@ impl SidebarSnapshot {
     /// pre-rotation observations survive event-log archiving. Live events
     /// with a newer `last_seen` override the carryover.
     #[cfg(test)]
-    pub fn build_with_carryover(
+    pub(crate) fn build_with_carryover(
         workspace_id: WorkspaceId,
         events: Vec<EventEnvelope>,
         carryover_agents: Vec<AgentState>,
@@ -607,7 +610,7 @@ impl SidebarSnapshot {
     /// `with_project_root`, filled from the workspace record after
     /// construction (the reducer can't read it); the pure path keeps the
     /// `Repo` default.
-    pub fn with_root_class(mut self, root_class: RootClass) -> Self {
+    pub(crate) fn with_root_class(mut self, root_class: RootClass) -> Self {
         self.root_class = root_class;
         self
     }
