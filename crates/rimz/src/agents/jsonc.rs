@@ -1,11 +1,53 @@
 use serde::de::DeserializeOwned;
 
-pub(super) fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
-    serde_json::from_slice(&normalize(bytes))
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CommentRefusal {
+    Comments,
+    CommentsAndTrailingCommas,
 }
 
-fn normalize(bytes: &[u8]) -> Vec<u8> {
+impl CommentRefusal {
+    pub(super) const fn reason(self) -> &'static str {
+        match self {
+            Self::Comments => "contains JSON comments; remove the comments before RimZ rewrites it",
+            Self::CommentsAndTrailingCommas => {
+                "contains JSON comments and trailing commas; remove them before RimZ rewrites it"
+            }
+        }
+    }
+}
+
+pub(super) fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+    serde_json::from_slice(&normalize(bytes).bytes)
+}
+
+pub(super) fn comment_refusal<T: DeserializeOwned>(bytes: &[u8]) -> Option<CommentRefusal> {
+    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+    let normalized = normalize(bytes);
+    if !normalized.saw_comment {
+        return None;
+    }
+    let valid_or_blank = normalized.bytes.iter().all(u8::is_ascii_whitespace)
+        || serde_json::from_slice::<T>(&normalized.bytes).is_ok();
+    if !valid_or_blank {
+        return None;
+    }
+    Some(if normalized.saw_trailing_comma {
+        CommentRefusal::CommentsAndTrailingCommas
+    } else {
+        CommentRefusal::Comments
+    })
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Normalized {
+    bytes: Vec<u8>,
+    saw_comment: bool,
+    saw_trailing_comma: bool,
+}
+
+fn normalize(bytes: &[u8]) -> Normalized {
     #[derive(Clone, Copy)]
     enum State {
         Normal,
@@ -15,6 +57,8 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
     }
 
     let mut normalized = bytes.to_vec();
+    let mut saw_comment = false;
+    let mut saw_trailing_comma = false;
     let mut state = State::Normal;
     let mut last_significant = None;
     let mut trailing_comma = None;
@@ -32,18 +76,21 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
                 b'/' if bytes.get(index + 1) == Some(&b'/') => {
                     normalized[index] = b' ';
                     normalized[index + 1] = b' ';
+                    saw_comment = true;
                     state = State::LineComment;
                     index += 2;
                 }
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
                     normalized[index] = b' ';
                     normalized[index + 1] = b' ';
+                    saw_comment = true;
                     state = State::BlockComment { start: index };
                     index += 2;
                 }
                 b'}' | b']' => {
                     if let Some(comma) = trailing_comma.take() {
                         normalized[comma] = b' ';
+                        saw_trailing_comma = true;
                     }
                     last_significant = Some(bytes[index]);
                     index += 1;
@@ -95,7 +142,11 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
         normalized[start + 1] = b'*';
     }
 
-    normalized
+    Normalized {
+        bytes: normalized,
+        saw_comment,
+        saw_trailing_comma,
+    }
 }
 
 #[cfg(test)]
@@ -124,14 +175,21 @@ mod tests {
                 "items": [1, 2],
             })
         );
-        assert_eq!(normalize(input).len(), input.len());
+        assert_eq!(normalize(input).bytes.len(), input.len());
     }
 
     #[test]
     fn strict_json_passes_through_byte_identical() {
         let input = br#"{"nested":[true,false],"text":"comma, slash // star /*"}"#;
 
-        assert_eq!(normalize(input), input);
+        assert_eq!(
+            normalize(input),
+            Normalized {
+                bytes: input.to_vec(),
+                saw_comment: false,
+                saw_trailing_comma: false,
+            }
+        );
         assert!(from_slice::<serde_json::Value>(input).is_ok());
     }
 
@@ -160,5 +218,30 @@ mod tests {
         }
         assert!(from_slice::<serde_json::Value>(br#"{"value": 1} /* open"#).is_err());
         assert!(from_slice::<serde_json::Value>(br#"{"value": 1} /*"#).is_err());
+    }
+
+    #[test]
+    fn comment_refusal_distinguishes_comments_trailing_commas_and_malformed_json() {
+        assert_eq!(
+            comment_refusal::<serde_json::Value>(b"// note\n"),
+            Some(CommentRefusal::Comments)
+        );
+        assert_eq!(
+            comment_refusal::<serde_json::Value>(b"/* note */"),
+            Some(CommentRefusal::Comments)
+        );
+        assert_eq!(
+            comment_refusal::<serde_json::Value>(br#"{"a": 1} // note"#),
+            Some(CommentRefusal::Comments)
+        );
+        assert_eq!(
+            comment_refusal::<serde_json::Value>(b"{\"a\": 1, // note\n}"),
+            Some(CommentRefusal::CommentsAndTrailingCommas)
+        );
+        assert_eq!(comment_refusal::<serde_json::Value>(br#"{"a": 1,}"#), None);
+        assert_eq!(
+            comment_refusal::<serde_json::Value>(b"// note\n{\"a\": [1,,]}"),
+            None
+        );
     }
 }

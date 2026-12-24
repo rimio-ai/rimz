@@ -12395,15 +12395,64 @@ mod folder_trust {
 
     #[test]
     fn a_commented_settings_file_is_read_but_never_rewritten() {
-        let f = Fixture::new();
-        let repo = f.repo();
-        f.write_settings("{\n  // agy's own\n  \"theme\": \"dark\"\n}");
-        let gap = f.gap(&repo, Some(&repo));
-        let error = gap.grant.unwrap_err();
-        assert!(
-            error.starts_with(&format!("repair `{}`: ", f.settings().display())),
-            "{error}"
-        );
+        use crate::agents::ManagedIntegration as _;
+
+        for (label, body, expected_reason) in [
+            (
+                "object with line comment",
+                "{\n  // agy's own\n  \"theme\": \"dark\"\n}",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "comment only",
+                "// just a note\n",
+                "contains JSON comments; remove the comments before RimZ rewrites it",
+            ),
+            (
+                "comment and trailing comma",
+                "{\"theme\": \"dark\", // agy's own\n}",
+                "contains JSON comments and trailing commas; remove them before RimZ rewrites it",
+            ),
+        ] {
+            let f = Fixture::new();
+            let repo = f.repo();
+            f.write_settings(body);
+            let gap = f.gap(&repo, Some(&repo));
+            let error = gap.grant.unwrap_err();
+            assert_eq!(
+                error,
+                format!("repair `{}`: {expected_reason}", f.settings().display()),
+                "{label}"
+            );
+
+            let home = super::AgyHome::new();
+            std::fs::write(&home.paths.settings, body).unwrap();
+            let managed = home.integration();
+            for (op, err) in [
+                (
+                    "preview",
+                    managed
+                        .preview(&super::env(), Default::default())
+                        .unwrap_err(),
+                ),
+                (
+                    "install",
+                    managed
+                        .install(&super::env(), Default::default())
+                        .unwrap_err(),
+                ),
+                ("uninstall", managed.uninstall(&super::env()).unwrap_err()),
+            ] {
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "install failed for antigravity: {} {expected_reason}",
+                        home.paths.settings.display()
+                    ),
+                    "{label} / {op}"
+                );
+            }
+        }
     }
 
     #[test]
