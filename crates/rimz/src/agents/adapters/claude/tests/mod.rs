@@ -1051,3 +1051,49 @@ fn session_transcript_matches_exact_session_identity_and_ignores_folder_substrin
         Some(chat)
     );
 }
+
+#[test]
+fn deny_native_tool_inserts_before_double_dash_and_leaves_operands_intact() {
+    let mut args = vec![
+        "--model".to_owned(),
+        "opus".to_owned(),
+        "--".to_owned(),
+        "hello".to_owned(),
+    ];
+    deny_native_tool(&mut args, "Agent");
+    deny_native_tool(&mut args, "AskUserQuestion");
+    assert_eq!(
+        args,
+        [
+            "--model",
+            "opus",
+            "--disallowedTools",
+            "Agent",
+            "AskUserQuestion",
+            "--",
+            "hello",
+        ]
+    );
+
+    let mut with_operand_flag = vec![
+        "--disallowedTools".to_owned(),
+        "Read".to_owned(),
+        "--".to_owned(),
+        "--disallowedTools".to_owned(),
+        "Write".to_owned(),
+        "hello".to_owned(),
+    ];
+    deny_native_tool(&mut with_operand_flag, "Agent");
+    assert_eq!(
+        with_operand_flag,
+        [
+            "--disallowedTools",
+            "Read",
+            "Agent",
+            "--",
+            "--disallowedTools",
+            "Write",
+            "hello",
+        ]
+    );
+}

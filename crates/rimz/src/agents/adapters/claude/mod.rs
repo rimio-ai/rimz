@@ -996,6 +996,10 @@ fn deny_native_tool(extra_args: &mut Vec<String>, denied_tool: &str) {
     let mut index = 0;
     while index < extra_args.len() {
         let arg = &extra_args[index];
+        if arg == "--" {
+            retained.extend(extra_args[index..].iter().cloned());
+            break;
+        }
         if FLAGS.contains(&arg.as_str()) {
             index += 1;
             while index < extra_args.len() && !extra_args[index].starts_with('-') {
@@ -1028,8 +1032,14 @@ fn deny_native_tool(extra_args: &mut Vec<String>, denied_tool: &str) {
         }
     }
     unique_denied.push(denied_tool.to_owned());
-    retained.push("--disallowedTools".to_owned());
-    retained.extend(unique_denied);
+    let insert_at = retained
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(retained.len());
+    retained.splice(
+        insert_at..insert_at,
+        std::iter::once("--disallowedTools".to_owned()).chain(unique_denied),
+    );
     *extra_args = retained;
 }
 
