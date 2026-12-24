@@ -613,3 +613,23 @@ fn compact_boundary_drops_child_last_call_while_keeping_cost() {
     assert_eq!(cursor.last_call, None);
     assert_eq!(cursor.display_cost(), Some(20.0));
 }
+
+#[test]
+fn cursor_ignores_blank_and_padded_synthetic_models_and_trims_valid_model() {
+    let (_dir, parent, child) = session();
+    write_lines(
+        &child,
+        &[
+            line("msg-1", "req-1", "  model-a  ", json!({"input_tokens": 2})),
+            line("msg-2", "req-2", "   ", json!({"input_tokens": 1})),
+            line(
+                "msg-3",
+                "req-3",
+                " <synthetic> ",
+                json!({"input_tokens": 1}),
+            ),
+        ],
+    );
+
+    assert_eq!(advance(&parent, None).model.as_deref(), Some("model-a"));
+}
