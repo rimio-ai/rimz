@@ -2272,3 +2272,159 @@ fn trimmed_equal_agent_and_session_ids_stay_root_in_decode_and_sampling() {
         );
     }
 }
+
+#[test]
+fn blank_model_agent_type_and_effort_fall_back_or_stay_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("sess.jsonl");
+    std::fs::write(
+        &transcript,
+        r#"{"type":"assistant","timestamp":"2026-06-04T03:00:00Z","message":{"model":"claude-opus-4-8","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+    )
+    .unwrap();
+
+    for blank in ["", "   "] {
+        let start = hook_lifecycle(
+            &ClaudeAdapter,
+            "SessionStart",
+            &json!({
+                "session_id": "sess-1",
+                "model": blank,
+                "transcript_path": transcript.to_str().unwrap(),
+            }),
+        );
+        assert_eq!(
+            start.launch.model.as_deref(),
+            Some("claude-opus-4-8"),
+            "blank={blank:?}"
+        );
+
+        let start_no_transcript = hook_lifecycle(
+            &ClaudeAdapter,
+            "SessionStart",
+            &json!({
+                "session_id": "sess-1",
+                "model": blank,
+            }),
+        );
+        assert_eq!(start_no_transcript.launch.model, None, "blank={blank:?}");
+
+        let tool_blank_model = hook_lifecycle(
+            &ClaudeAdapter,
+            "PreToolUse",
+            &json!({
+                "session_id": "sess-1",
+                "tool_name": "Bash",
+                "model": blank,
+            }),
+        );
+        assert_eq!(tool_blank_model.launch.model, None, "blank={blank:?}");
+
+        let sub_start = hook_lifecycle(
+            &ClaudeAdapter,
+            "SubagentStart",
+            &json!({
+                "session_id": "sess-1",
+                "agent_id": "child-1",
+                "agent_type": blank,
+                "subagent_type": blank,
+                "description": " Inspect files ",
+            }),
+        );
+        assert_eq!(
+            sub_start.task.as_deref(),
+            Some("Inspect files"),
+            "blank={blank:?}"
+        );
+
+        let sub_stop_typeless = hook_lifecycle(
+            &ClaudeAdapter,
+            "SubagentStop",
+            &json!({
+                "session_id": "sess-1",
+                "agent_id": "child-2",
+                "agent_type": blank,
+            }),
+        );
+        assert_eq!(sub_stop_typeless.task, None, "blank={blank:?}");
+
+        let stop_fallback = hook_output(
+            &ClaudeAdapter,
+            "Stop",
+            &json!({
+                "session_id": "sess-1",
+                "effort": { "level": blank },
+                "thinking_level": " medium ",
+            }),
+        );
+        assert_eq!(
+            stop_fallback.lifecycle().unwrap().launch.effort.as_deref(),
+            Some("medium"),
+            "blank={blank:?}"
+        );
+        assert!(
+            stop_fallback.observed_context().is_none(),
+            "blank={blank:?}"
+        );
+
+        let stop_with_context = hook_output(
+            &ClaudeAdapter,
+            "Stop",
+            &json!({
+                "session_id": "sess-1",
+                "version": "2.1.350",
+                "effort": { "level": blank },
+                "thinking_level": " medium ",
+            }),
+        );
+        assert_eq!(
+            stop_with_context
+                .lifecycle()
+                .unwrap()
+                .launch
+                .effort
+                .as_deref(),
+            Some("medium"),
+            "blank={blank:?}"
+        );
+        assert_eq!(
+            stop_with_context
+                .observed_context()
+                .expect("version emits observed context")
+                .context
+                .effort,
+            None,
+            "blank={blank:?}"
+        );
+
+        let sub_stop_blank_effort = hook_lifecycle(
+            &ClaudeAdapter,
+            "SubagentStop",
+            &json!({
+                "session_id": "sess-1",
+                "agent_id": "child-3",
+                "effort": { "level": blank },
+                "thinking_level": blank,
+            }),
+        );
+        assert_eq!(sub_stop_blank_effort.launch.effort, None, "blank={blank:?}");
+    }
+
+    let padded_effort = hook_output(
+        &ClaudeAdapter,
+        "Stop",
+        &json!({
+            "session_id": "sess-1",
+            "effort": { "level": " high " },
+        }),
+    );
+    assert_eq!(
+        padded_effort
+            .observed_context()
+            .expect("effort emits observed context")
+            .context
+            .effort
+            .as_deref(),
+        Some("high")
+    );
+}

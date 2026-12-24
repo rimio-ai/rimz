@@ -465,7 +465,9 @@ fn context_from_fields(
         session_name: map_str(fields, "session_name"),
         model_id: model.and_then(|model| map_str(model, "id")),
         model_display_name: model.and_then(|model| map_str(model, "display_name")),
-        effort: map_obj(fields, "effort").and_then(|effort| map_str(effort, "level")),
+        effort: map_obj(fields, "effort")
+            .and_then(|effort| effort.get("level").and_then(Value::as_str))
+            .and_then(non_empty_trimmed),
         fast: map_bool(fields, "fast_mode"),
         permission_mode: map_str(fields, "permission_mode")
             .as_deref()
