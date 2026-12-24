@@ -716,7 +716,11 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     let observed_at = Timestamp::now();
     let object = payload.as_object()?;
     let wire = PluginContextWire::deserialize(payload).ok()?;
-    let model_id = wire.model_id.or_else(|| envelope.model.clone());
+    let model_id = wire
+        .model_id
+        .as_deref()
+        .and_then(super::non_empty_trimmed)
+        .or_else(|| envelope.model.as_deref().and_then(super::non_empty_trimmed));
     let cost = wire.cost.or_else(|| {
         envelope.total_cost_usd.map(|total_cost_usd| AgentCost {
             total_cost_usd: Some(total_cost_usd),
@@ -734,7 +738,7 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     context.model_display_name = wire.model_display_name;
     context.model_provider = wire.model_provider;
     context.sub_provider = wire.sub_provider;
-    context.effort = wire.effort;
+    context.effort = wire.effort.as_deref().and_then(super::non_empty_trimmed);
     context.fast = wire.fast;
     context.thinking_enabled = wire.thinking_enabled;
     context.output_style = wire.output_style;

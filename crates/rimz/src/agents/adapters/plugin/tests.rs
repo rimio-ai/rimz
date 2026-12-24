@@ -2416,6 +2416,71 @@ fn blank_and_padded_envelope_fields_normalize_consistently_in_decode_and_replay(
         Some("feat/x")
     );
 
+    let blank_context_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model": "",
+        "effort": "   "
+    });
+    for context in [
+        adapter
+            .observe_context("testbot", &blank_context_payload)
+            .expect("observe_context blank model/effort")
+            .context,
+        adapter
+            .decode_hook("context", &blank_context_payload, &BTreeMap::new())
+            .unwrap()
+            .observed_context()
+            .expect("decode_hook blank model/effort")
+            .context
+            .clone(),
+    ] {
+        assert_eq!(context.model_id, None);
+        assert_eq!(context.effort, None);
+        let t0 = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        let t1 = jiff::Timestamp::from_second(1_700_000_010).unwrap();
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            "testbot",
+            "root",
+            AgentContext {
+                model_id: Some("stored-model".into()),
+                model_provider: Some("anthropic".into()),
+                effort: Some("high".into()),
+                ..AgentContext::new("testbot", t0)
+            },
+        );
+        record.merge_observed("testbot", context, t1);
+        assert_eq!(record.context.model_id.as_deref(), Some("stored-model"));
+        assert_eq!(record.context.model_provider.as_deref(), Some("anthropic"));
+        assert_eq!(record.context.effort.as_deref(), Some("high"));
+    }
+
+    let fallback_context_payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model_id": " ",
+        "model": " real ",
+        "effort": " high "
+    });
+    for context in [
+        adapter
+            .observe_context("testbot", &fallback_context_payload)
+            .expect("observe_context fallback model")
+            .context,
+        adapter
+            .decode_hook("context", &fallback_context_payload, &BTreeMap::new())
+            .unwrap()
+            .observed_context()
+            .expect("decode_hook fallback model")
+            .context
+            .clone(),
+    ] {
+        assert_eq!(context.model_id.as_deref(), Some("real"));
+        assert_eq!(context.effort.as_deref(), Some("high"));
+    }
+
     let padded_context = adapter
         .decode_hook(
             "context",
