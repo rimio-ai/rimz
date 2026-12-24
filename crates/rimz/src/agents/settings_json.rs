@@ -80,6 +80,7 @@ pub(super) fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct PendingWrite<'a> {
     path: &'a Path,
     candidate: Option<&'a [u8]>,
@@ -99,6 +100,10 @@ impl<'a> PendingWrite<'a> {
             candidate: candidate.map(str::as_bytes),
         }
     }
+
+    pub(super) fn optional_bytes(path: &'a Path, candidate: Option<&'a [u8]>) -> Self {
+        Self { path, candidate }
+    }
 }
 
 pub(super) fn commit_pair(
@@ -108,26 +113,36 @@ pub(super) fn commit_pair(
     first_original: Option<&[u8]>,
     second_original: Option<&[u8]>,
 ) -> Result<()> {
-    commit_pair_with(
+    commit_writes_with(
         agent,
-        first,
-        second,
-        first_original,
-        second_original,
+        &[(first, first_original), (second, second_original)],
         provider_file::write_bytes,
     )
 }
 
+#[cfg(test)]
 fn commit_pair_with(
     agent: &'static str,
     first: PendingWrite<'_>,
     second: PendingWrite<'_>,
     first_original: Option<&[u8]>,
     second_original: Option<&[u8]>,
+    write: impl FnMut(&Path, &[u8]) -> atomic::Result<()>,
+) -> Result<()> {
+    commit_writes_with(
+        agent,
+        &[(first, first_original), (second, second_original)],
+        write,
+    )
+}
+
+pub(super) fn commit_writes_with(
+    agent: &'static str,
+    writes: &[(PendingWrite<'_>, Option<&[u8]>)],
     mut write: impl FnMut(&Path, &[u8]) -> atomic::Result<()>,
 ) -> Result<()> {
     let mut attempted = Vec::new();
-    for (pending, original) in [(first, first_original), (second, second_original)] {
+    for &(pending, original) in writes {
         let Some(candidate) = pending.candidate else {
             continue;
         };
