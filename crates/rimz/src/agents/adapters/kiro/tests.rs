@@ -1538,3 +1538,75 @@ fn stop_last_reply_reads_only_the_bounded_transcript_tail() {
         Some("reply inside tail")
     );
 }
+
+#[test]
+fn malformed_metadata_and_event_values_preserve_activity_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let id = "sess_66666666-6666-4666-8666-666666666666";
+    let session_dir = dir
+        .path()
+        .join("sessions")
+        .join(session::workspace_bucket(&workspace).unwrap())
+        .join(id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(
+        session_dir.join("session.json"),
+        json!({
+            "id": id,
+            "schemaVersion": "1.0.0",
+            "dataModelVersion": 1,
+            "workspacePaths": [workspace],
+            "createdAt": "2025-01-01T00:00:00Z",
+            "status": "idle"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let messages = session_dir.join("messages.jsonl");
+    let initial = [
+        r#"{"id":"e1","timestamp":"2025-01-01T00:00:05Z","payload":{"type":"session_metadata","key":"title","value":"plain string"}}"#,
+        r#"{"id":"e2","timestamp":"2025-01-01T00:00:10Z","payload":{"type":"session_metadata","key":"contextUsage","value":{"usagePercentage":42.5}}}"#,
+        r#"{"id":"e3","timestamp":"2025-01-01T00:00:15Z","payload":{"type":"session_metadata","key":"contextUsage","value":{"usagePercentage":"bad"}}}"#,
+        r#"{"id":"e4","timestamp":"2025-01-01T00:00:20Z","payload":{"type":"session_event","category":"session_pause","context":"not-an-object"}}"#,
+        r#"{"id":"e5","timestamp":"2025-01-01T00:00:25Z","payload":{"type":"session_event","category":"session_pause","context":{"status":123}}}"#,
+    ]
+    .join("\n");
+    std::fs::write(&messages, format!("{initial}\n")).unwrap();
+
+    let observations = session::discover_under(dir.path(), &workspace);
+    assert_eq!(observations.len(), 1);
+    let obs = &observations[0];
+    assert_eq!(
+        obs.first_event_at,
+        Some("2025-01-01T00:00:05Z".parse().unwrap())
+    );
+    assert_eq!(obs.last_activity, "2025-01-01T00:00:25Z".parse().unwrap());
+    let LocalSessionProjection::Lifecycle(state) = &obs.projection else {
+        panic!("expected lifecycle projection");
+    };
+    assert_eq!(state.status, crate::agents::AgentStatus::Idle);
+    assert_eq!(
+        state
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.reading())
+            .and_then(|reading| reading.occupancy_percent()),
+        Some(42.5)
+    );
+
+    let with_pause = format!(
+        "{initial}\n{{\"id\":\"e6\",\"timestamp\":\"2025-01-01T00:00:30Z\",\"payload\":{{\"type\":\"session_event\",\"category\":\"session_pause\",\"context\":{{\"status\":\"success\"}}}}}}\n"
+    );
+    std::fs::write(&messages, with_pause).unwrap();
+    let observations = session::discover_under(dir.path(), &workspace);
+    assert_eq!(observations.len(), 1);
+    let obs = &observations[0];
+    assert_eq!(obs.last_activity, "2025-01-01T00:00:30Z".parse().unwrap());
+    let LocalSessionProjection::Lifecycle(state) = &obs.projection else {
+        panic!("expected lifecycle projection");
+    };
+    assert_eq!(state.status, crate::agents::AgentStatus::Success);
+}
