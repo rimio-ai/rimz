@@ -22,9 +22,6 @@ fn fold_delta(
     super::fold_delta(seed, carryover, events, now).expect("fold delta")
 }
 
-/// The disk-backed fold these tests pin: resume from `rollup.json` on every
-/// call, never from the thread's held fold, flattened for comparison. The
-/// thread-served read is [`thread_catch_up`].
 fn catch_up_rollup(
     paths: &StatePaths,
 ) -> Result<(RollupCache, Vec<AgentState>, Vec<ResumeOutcome>)> {

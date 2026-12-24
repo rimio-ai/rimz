@@ -1,6 +1,3 @@
-//! The resumable event-log fold: the persisted rollup cache, its extent
-//! stamp, and the carryover that survives log rotation.
-
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -31,15 +28,6 @@ use crate::store::event_log::{self};
 use crate::store::message::{DeliveryGate, MessageBody, MessageStatus};
 use crate::store::runtime;
 
-/// Carryover state preserved across event-log rotation. Today this is the
-/// agent rollup and terminal resume-message outcomes.
-///
-/// The file is unversioned: neither `SNAPSHOT_VERSION` nor
-/// `ROLLUP_CACHE_VERSION` reaches it, and an older binary that cannot decode a
-/// carried `AgentState` field fails every fold until the file is replaced. A
-/// change to a carried field's serialized shape writes the new shape under a new
-/// serde key rather than reshaping the old one, and pins that with a decode of
-/// the new row through the old struct.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct EventCarryover {
     #[serde(default)]
@@ -50,9 +38,6 @@ struct EventCarryover {
     resume_outcomes: Vec<ResumeOutcome>,
 }
 
-/// One terminal resume-gated prompt outcome, deduplicated by message id.
-///
-/// The rollup retains every terminal outcome within the seven-day retention window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeOutcome {
     pub message_id: MessageId,
@@ -64,10 +49,6 @@ pub struct ResumeOutcome {
     pub updated_at: Timestamp,
 }
 
-/// Always-on observability seam beside the carryover read, the twin of
-/// [`event_log::testkit`]: carryover bytes parsed, so the performance tier
-/// can prove a warm fold re-parses no history and the sidebar tick meter
-/// counts a re-parse storm as fold bytes.
 #[doc(hidden)]
 pub mod testkit {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,9 +57,6 @@ pub mod testkit {
     static ROLLUP_ROWS_MATERIALIZED: AtomicU64 = AtomicU64::new(0);
     static FOLD_ROW_COPIES: AtomicU64 = AtomicU64::new(0);
 
-    /// Row copies from flattening, runtime projections, shared context
-    /// vectors, own-row reads, live launch members read with context and
-    /// dispatch views; borrowed readers add nothing.
     #[cfg(any(test, feature = "testkit"))]
     pub fn rollup_rows_materialized() -> u64 {
         ROLLUP_ROWS_MATERIALIZED.load(Ordering::Relaxed)
@@ -88,7 +66,6 @@ pub mod testkit {
         ROLLUP_ROWS_MATERIALIZED.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Deep `AgentState` copies inside the fold since process start.
     #[cfg(any(test, feature = "testkit"))]
     pub fn fold_row_copies() -> u64 {
         FOLD_ROW_COPIES.load(Ordering::Relaxed)
@@ -98,7 +75,6 @@ pub mod testkit {
         FOLD_ROW_COPIES.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// `agents.carryover.json` bytes parsed since process start.
     #[cfg(feature = "testkit")]
     pub fn carryover_bytes_parsed() -> u64 {
         CARRYOVER_BYTES_PARSED.load(Ordering::Relaxed)
@@ -135,17 +111,9 @@ fn write_carryover(path: &Path, carryover: &EventCarryover) -> Result<()> {
 
 type CarryoverIndex<K> = OnceLock<HashMap<K, Vec<Arc<AgentState>>>>;
 
-/// `agents.carryover.json` made fold-ready once per file identity: card
-/// identities backfilled and rows key-sorted with unique keys (the last row
-/// for a duplicated key wins, as the fold's keyed maps always did). Shared
-/// read-only by every fold on this thread until the file changes. The cached
-/// form normalizes legacy prompt labels and trims ended rows' pane commands.
-/// Rotation staging writes these labels and backfilled identities into the
-/// durable carryover.
 #[derive(Clone, Debug, Default)]
 pub(super) struct FoldCarryover {
     agents: Vec<Arc<AgentState>>,
-    /// The file's identity state as written — the cold fold's seed.
     agent_identity: AgentIdentityState,
     resume_outcomes: Vec<ResumeOutcome>,
     reborn: OnceLock<Arc<Self>>,
@@ -183,8 +151,6 @@ impl FoldCarryover {
         }
     }
 
-    /// The provisional rows: reservations a stamped event can adopt or
-    /// release though no event in the active log names their key.
     fn provisionals(&self) -> &[Arc<AgentState>] {
         self.provisionals.get_or_init(|| {
             self.agents
@@ -195,9 +161,6 @@ impl FoldCarryover {
         })
     }
 
-    /// Non-provisional, non-subagent rows indexed by `(kind, pane_id, agent_pid)`,
-    /// built once per carryover parse on the first pre-rebirth placed lifecycle
-    /// lookup.
     pub(super) fn same_instance(&self, instance: &LaunchInstanceKey) -> &[Arc<AgentState>] {
         if self.agents.is_empty() {
             return &[];
@@ -236,9 +199,6 @@ impl FoldCarryover {
             .map(|index| &self.agents[index])
     }
 
-    /// The copy a session rebirth folds against: pane, on-screen and ordinal
-    /// stamps retired.
-    /// Keys are untouched, so the sort order holds.
     fn unstamped_for_rebirth(&self) -> Arc<Self> {
         Arc::clone(self.reborn.get_or_init(|| {
             let mut agents = self.agents.clone();
@@ -274,15 +234,9 @@ fn stamp_root_lane(agent: &mut Arc<AgentState>) {
 }
 
 thread_local! {
-    /// This thread's last fold-ready carryover — parsed and backfilled once
-    /// per file identity instead of once per fold.
     static CARRYOVER_PARSE_CACHE: ParseCache<FoldCarryover> = const { ParseCache::new() };
 }
 
-/// The fold-ready carryover under the file identity observed before the read.
-/// Rotation and prune replace the file by atomic rename, so a changed payload
-/// changes `(len, mtime, dev, ino)` and re-parses exactly once. An error is
-/// never cached: a corrupt replacement fails every fold until it is replaced.
 fn fold_carryover(path: &Path) -> Result<Arc<FoldCarryover>> {
     let stamped = StampedPath::of(path);
     if let Some(carryover) = CARRYOVER_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
@@ -298,15 +252,10 @@ fn workspace_carryover(paths: &StatePaths) -> Result<Arc<FoldCarryover>> {
     fold_carryover(&paths.agents_carryover)
 }
 
-/// The carryover-merged rollup: fold-ready carryover beneath the winning
-/// active-log rows, in `(kind, agent_id)` order. Both layers share individual
-/// rows; folds deep-copy only rows they change. A cold reader still decodes
-/// every persisted row before sharing it.
 #[derive(Clone, Debug, Default)]
 pub struct AgentRollup {
     base: Arc<FoldCarryover>,
     live: Arc<[Arc<AgentState>]>,
-    /// Carryover reservations the active log retired into a session.
     retired: Arc<[Arc<AgentState>]>,
 }
 
@@ -370,11 +319,6 @@ impl AgentRollup {
         self.iter().count()
     }
 
-    /// The row for an exact provider and session identity: the live row when
-    /// the active log has one, else the carried row unless it was retired.
-    /// Only [`Self::layered`] puts rows beneath the live layer, and it keeps
-    /// both layers key-sorted, so a carryover-backed rollup answers by binary
-    /// search; rows a fold owns outright keep their given order and are scanned.
     pub fn find(&self, kind: &str, agent_id: &AgentSessionId) -> Option<&AgentState> {
         if self.base.agents.is_empty() {
             return self
@@ -403,7 +347,6 @@ impl AgentRollup {
     }
 }
 
-/// Rows a fold already owns, with no carryover beneath them.
 impl From<Vec<AgentState>> for AgentRollup {
     fn from(rows: Vec<AgentState>) -> Self {
         Self {
@@ -434,22 +377,8 @@ pub(crate) fn agent_rollup_with_carryover(
     .to_vec()
 }
 
-/// Bump when [`RollupCache`]'s shape, a reducer's semantics, or
-/// [`AgentState::normalize_prompt_labels`]'s rules change — a
-/// mismatched cache reads as absent and cold-rebuilds. A reducer that folds
-/// one log to different row values bumps [`super::SNAPSHOT_VERSION`] too.
 const ROLLUP_CACHE_VERSION: u32 = 108;
 
-/// The resumable agent-rollup fold base persisted in `snapshots/rollup.json`:
-/// the raw pre-projection fold map stamped with the log extent folded so far.
-/// Cache-class — reconstructible from the event log and the carryover at any
-/// time, so it renames atomically without fsync and any read failure falls back
-/// to the full fold.
-///
-/// A change to what this cache or the carryover stores keeps
-/// `fold_seed_delta_equals_fold_empty_all_over_arbitrary_sequences` in
-/// `fold/tests/integrity.rs` passing (a warm fold over the cache equals a cold
-/// fold from empty): run it before any other fold test.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RollupCache {
     version: u32,
@@ -513,8 +442,6 @@ fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
         path: path.to_path_buf(),
         stamp: FileStamp::from_metadata(&meta),
     };
-    // Only the parse is cached; callers revalidate the generation, log file
-    // identity and extent against the live log before resuming from it.
     if let Some(cache) = ROLLUP_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
         return Some(cache);
     }
@@ -530,7 +457,6 @@ fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
     Some(cache)
 }
 
-/// The fold base a fold may consume, sharing rows with any remaining holders.
 fn owned_base(base: Arc<RollupCache>) -> RollupCache {
     Arc::unwrap_or_clone(base)
 }
@@ -540,9 +466,6 @@ struct LogGeneration {
     generation: u64,
 }
 
-/// Read the durable active-log generation without caching or loading the fold.
-/// Missing, undecodable or oversized records read as zero. The bounded read
-/// also serves the parked wrapper without a log- or fold-sized allocation.
 pub fn lifecycle_log_generation(paths: &StatePaths) -> u64 {
     read_log_generation(paths).unwrap_or(0)
 }
@@ -564,8 +487,6 @@ fn read_log_generation(paths: &StatePaths) -> Option<u64> {
     Some(record.generation)
 }
 
-/// Durably add one to the active-log generation. Only `Store::commit_boundary`
-/// calls this, under the workspace lock, after a mutation replaced the log.
 pub(crate) fn advance_log_generation(paths: &StatePaths) -> Result<()> {
     let generation = lifecycle_log_generation(paths).saturating_add(1);
     write_temp_then_rename(&paths.log_generation, &LogGeneration { generation })?;
@@ -573,8 +494,6 @@ pub(crate) fn advance_log_generation(paths: &StatePaths) -> Result<()> {
 }
 
 thread_local! {
-    /// This thread's last `rollup.json` parse — the fold base a cold
-    /// catch-up fold resumes from.
     static ROLLUP_PARSE_CACHE: ParseCache<RollupCache> = const { ParseCache::new() };
 }
 
@@ -615,12 +534,6 @@ impl FoldDeltaSeed {
     }
 }
 
-/// Hydrate a carried row that depends on reduced placement or claim handles
-/// inside the reducer at the event that reaches it, never up front across the
-/// whole `events` slice: a cold fold runs one slice over the log, and a warm
-/// fold runs one slice per append. Such a hydration restores handle and ordinal
-/// claims through `CardIdentityAllocator::restore_carried_row` and skips
-/// `launch_consumed` and `is_side_session` rows.
 fn fold_delta(
     mut seed: FoldDeltaSeed,
     carryover: Arc<FoldCarryover>,
@@ -632,22 +545,12 @@ fn fold_delta(
         .iter()
         .position(|event| matches!(event.kind, EventKind::SessionRebirth));
     seed.saw_session_rebirth |= rebirth.is_some();
-    // The shared parse is never mutated: a rebirth folds against its own copy.
     let carryover = if rebirth_precedes_delta {
         carryover.unstamped_for_rebirth()
     } else {
         carryover
     };
 
-    // Hydrate continuing rows at rebirth, plus observed keys, linked predecessors,
-    // command or soft-compaction receivers, and the rows of an announced launch at
-    // the announcement's epoch or later (the only rows that can consume it: an
-    // older row would hand the warm fold a handle owner the cold fold never picks).
-    // Before rebirth, the reducer also hydrates carried same-instance roots on
-    // demand when reducing a root lifecycle event without a launch id so /clear
-    // successors link across a rotation with warm == cold parity. Stamps persist in
-    // raw_agents, not the shared carryover. A carried reservation an earlier
-    // catch-up retired into its session never returns.
     let (before_rebirth, after_rebirth) = events.split_at(rebirth.unwrap_or(0));
     for delta in std::iter::once(before_rebirth)
         .filter(|delta| !delta.is_empty())
@@ -762,7 +665,6 @@ fn fold_delta(
     }
     let merged = AgentRollup::layered(carryover, &raw_agents, &agent_identity);
 
-    // Reducer-unassigned identities belong to the projection, not the next delta's claims.
     for (index, name, name_explicit) in provisional {
         let agent = agent_mut(&mut raw_agents[index]);
         agent.name = name;
@@ -783,17 +685,6 @@ fn fold_delta(
     })
 }
 
-/// Catch the rollup up to the live log and return the shared [`Rollup`].
-///
-/// Served by this thread's held [`RollupCursor`]: the first read parses
-/// `snapshots/rollup.json` and the carryover, a read after an append folds only
-/// the new frames, and an unchanged log and carryover need only the bounded
-/// generation read and metadata checks, without reopening either fold input.
-/// The slot holds one workspace, keyed by the fold's input paths; a read of
-/// another workspace replaces it, so a thread holds at most one rollup.
-/// Read-only: the caller that owns a write serialization point (a locked
-/// rebuild, the single-flighted publisher) persists the returned cache; a
-/// plain reader just uses it.
 pub(crate) fn catch_up_rollup(paths: &StatePaths) -> Result<Rollup> {
     crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     thread_local! {
@@ -813,7 +704,6 @@ pub(crate) fn catch_up_rollup(paths: &StatePaths) -> Result<Rollup> {
     })
 }
 
-/// The thread's one held fold and the workspace files it folded.
 struct ThreadRollup {
     inputs: FoldInputs,
     cursor: RollupCursor,
@@ -836,9 +726,6 @@ impl FoldInputs {
     }
 }
 
-/// [`catch_up_rollup`] with a hook transaction's staged, unappended events
-/// folded on top. With nothing staged the shared rollup passes through; with
-/// events staged the reducer shares the rows and copies only those it changes.
 pub(in crate::store) fn catch_up_with_pending(
     paths: &StatePaths,
     pending: &[EventEnvelope],
@@ -891,13 +778,6 @@ fn catch_up_rollup_layered(paths: &StatePaths) -> Result<Rollup> {
     )
 }
 
-/// The base-parameterized fold core every entry point shares: resume from
-/// `base` (a fold cold from offset zero when `None`), fold only the frames
-/// appended past it, and return the refreshed [`Rollup`]. The disk-backed
-/// wrapper ([`catch_up_rollup`]) and the in-memory [`RollupCursor`] both
-/// delegate here — one implementation, so the keystone fold equivalence holds
-/// for every reader by construction. Callers validate the base against `log`,
-/// stamped before reading any bytes.
 fn catch_up_from(
     base: Option<RollupCache>,
     paths: &StatePaths,
@@ -1010,7 +890,6 @@ fn resume_outcome_cmp(left: &ResumeOutcome, right: &ResumeOutcome) -> Ordering {
         .then_with(|| left.updated_at.cmp(&right.updated_at))
 }
 
-/// Preserve retained audit identity before the active event log rotates.
 pub(crate) fn stage_carryover_for_rotation(paths: &StatePaths, min_bytes: u64) -> Result<usize> {
     let generation = lifecycle_log_generation(paths);
     let meta = match fs::metadata(&paths.events_log) {
@@ -1055,7 +934,6 @@ pub(crate) fn stage_carryover_for_rotation(paths: &StatePaths, min_bytes: u64) -
     Ok(carryover_agents)
 }
 
-/// Prune expired carryover rows without changing the active-log fold extent.
 pub(crate) fn prune_carryover(paths: &StatePaths, older_than: Duration) -> Result<usize> {
     let mut carryover = read_carryover(&paths.agents_carryover)?;
     let before = carryover.agents.len();
@@ -1080,25 +958,6 @@ fn retain_carryover_agents(agents: Vec<AgentState>, older_than: Duration) -> Vec
         .collect()
 }
 
-/// A long-lived reader's in-memory fold base: the last `RollupCache` this
-/// cursor folded to, the merged rollup it produced, and the identity of the
-/// log file it folded. A cursor reads only new log bytes per wakeup, with a
-/// bounded generation read and one `stat` each of the log and carryover,
-/// parsing neither base. An unchanged log and carryover return
-/// the held rollup without opening either fold input. A long-lived reader
-/// (the sidebar fetch worker) owns its cursor across its loop; every other
-/// store read goes through the thread's one held cursor in `catch_up_rollup`.
-/// Deltas still walk retained keys and names, sharing rows and copying only
-/// those they change. A cold reload decodes every persisted row once.
-///
-/// Staleness is structural, not best-effort: a swapped log file — rotation's
-/// rename-and-recreate, the identity rewrite's rename-over — changes the
-/// `(dev, ino)` identity captured by the same `stat`, and an offset past the
-/// live length or a changed durable generation means the same, so any of
-/// these drops the in-memory base and reloads a validated `rollup.json`.
-/// A warm fold that errors retries cold once before propagating, so a stale
-/// base can never surface as corruption; an error out of the cold fold is
-/// the same real corruption every reader reports.
 #[derive(Debug, Default)]
 pub struct RollupCursor {
     held: Option<CursorState>,
@@ -1107,16 +966,9 @@ pub struct RollupCursor {
 #[derive(Debug)]
 struct CursorState {
     rollup: Rollup,
-    /// The carryover stamp observed before this base was folded: GC can
-    /// prune the carryover while the log stands still, so an unchanged log
-    /// alone does not make the held merge current.
     carryover: FileStamp,
 }
 
-/// Identity of the log file a base folded: device + inode on unix, so a
-/// recreated or renamed-over log reads as a different file even when the
-/// regrown log is longer than the held offset. Targets without that identity
-/// get `None` and retain the generation and offset guards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LogFileId {
     #[cfg(unix)]
@@ -1169,14 +1021,9 @@ impl RollupCursor {
         Self::default()
     }
 
-    /// Catch the held rollup up to the live log and return the shared
-    /// [`Rollup`]. The cursor twin of `catch_up_rollup`; see the type docs for
-    /// the staleness guards.
     pub fn fold(&mut self, paths: &StatePaths) -> Result<Rollup> {
         let generation = lifecycle_log_generation(paths);
         let log = LogHead::new(generation, fs::metadata(&paths.events_log).ok());
-        // Stamped before any read, so a carryover replaced mid-fold reads as
-        // changed on the next call rather than hiding behind this one.
         let carryover_stamp = StampedPath::of(&paths.agents_carryover).stamp;
         let mut warm = None;
         if let Some(held) = self.held.take() {
@@ -1185,15 +1032,10 @@ impl RollupCursor {
                 && held.rollup.extent().offset == log.len
                 && held.carryover == carryover_stamp
             {
-                // Nothing appended and the carryover unchanged: serve the
-                // held fold without reopening the log or carryover.
                 let out = held.rollup.clone();
                 self.held = Some(held);
                 return Ok(out);
             }
-            // A warm fold that errors falls through to the cold reload: if
-            // the log is genuinely corrupt the cold fold errors the same way,
-            // so nothing is masked — only a stale base heals.
             if current
                 && held.rollup.extent().offset < log.len
                 && let Ok(carryover) = workspace_carryover(paths)
@@ -1201,8 +1043,6 @@ impl RollupCursor {
                 warm =
                     catch_up_from(Some(owned_base(held.rollup.base)), paths, carryover, log).ok();
             }
-            // Identity changed, the offset regressed, or only the carryover
-            // moved: the in-memory merge is stale, so reload from disk.
         }
         let rollup = match warm {
             Some(rollup) => rollup,

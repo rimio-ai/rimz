@@ -106,13 +106,6 @@ fn ended_labels_survive_lifecycle_and_launch_revival_in_every_fold() {
 
 #[test]
 fn catch_up_rollup_rejects_a_zeroed_middle_frame() {
-    // Crash-sim for writeback reordering: an earlier frame's data pages
-    // zeroed while a later frame survived. Reachable only when the
-    // single-writer flock contract is broken (concurrent `O_APPEND`
-    // appenders), so the fold must fail loudly rather than silently drop
-    // the surviving frames behind the hole — this is the recovery
-    // boundary the `O_APPEND` rejection in
-    // `docs/internals/performance.md` leans on.
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
@@ -134,8 +127,6 @@ fn catch_up_rollup_rejects_a_zeroed_middle_frame() {
         frame_ends.push(std::fs::metadata(&paths.events_log).unwrap().len());
     }
 
-    // Zero the middle frame's bytes but keep its newline terminator, so
-    // the log still frames three entries with an unreadable second one.
     use std::io::{Seek, SeekFrom, Write};
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -158,12 +149,6 @@ fn catch_up_rollup_rejects_a_zeroed_middle_frame() {
     );
 }
 
-/// One generated event. Actions 12-14 are a swap of `agent_id`'s launch at
-/// `epoch` (its reservation starting, bound, failed) and 15 its session's
-/// registration stamped at `epoch`; a lifecycle action is stamped one epoch
-/// lower when `epoch` is above 0, and unstamped at 0. Action 16 is a turn end
-/// parked on background work, 17 a manual compaction close, and 18 that close
-/// retiring a context reading.
 fn sequence_event(
     workspace: &WorkspaceId,
     kind: &str,
@@ -342,11 +327,6 @@ fn sequence_event(
 }
 
 proptest::proptest! {
-    /// The keystone fold invariant, generalized from the hand-built case
-    /// above: over arbitrary lifecycle sequences and an arbitrary
-    /// prefix/delta split, resuming from a persisted base equals folding
-    /// the whole log cold — agents and extent alike, swaps and their stamped
-    /// events included.
     #[test]
     fn fold_seed_delta_equals_fold_empty_all_over_arbitrary_sequences(
         seq in proptest::collection::vec((0usize..2, 0usize..19, 0usize..3, 0u32..3), 1..12),
@@ -379,8 +359,6 @@ proptest::proptest! {
         write_rollup_cache(&paths, &prefix_cache).unwrap();
         let mut cursor = RollupCursor::new();
         cursor.fold(&paths).unwrap();
-        // Cases share this thread, so the thread's held fold also crosses
-        // from the previous case's workspace here.
         thread_catch_up(&paths).unwrap();
         for event in &events[at..] {
             event_log::append(&paths.events_log, event).unwrap();
@@ -424,9 +402,6 @@ proptest::proptest! {
 
 #[test]
 fn rebirth_boundary_unstamps_carryover_agents() {
-    // The carryover predates every event in the current log, so a rebirth
-    // boundary anywhere in the window clears its stamps too — a rotated-out
-    // session can no more own a reborn pane id than an in-log one.
     let workspace = WorkspaceId::from_project_root(Path::new("/tmp/x"));
     let carried = agent("codex", "sess-old", AgentStatus::Success, 1_000).in_pane("terminal_6");
     let boundary = EventEnvelope::session_rebirth(workspace, "session");
@@ -449,7 +424,6 @@ fn rebirth_boundary_unstamps_carryover_agents() {
     );
 }
 
-/// A launch event of the agent `launch_a` under row key `key` at `epoch`.
 fn swap_launch(
     state: AgentLaunchState,
     key: &str,
@@ -481,7 +455,6 @@ fn swap_launch(
     )
 }
 
-/// A hook of `session` on `pane`, stamped with `launch_a` at `epoch`.
 fn swap_hook(
     workspace: &WorkspaceId,
     session: &str,
@@ -572,9 +545,6 @@ fn a_carryover_boundary_inside_a_swap_keeps_the_holder() {
     }
 }
 
-/// A wake-up's events: the wrapper's re-announce of the launch at `epoch`,
-/// its attach of `session` on `pane`, and its resume trace, which carries the
-/// launch but no pane.
 fn wake_up(workspace: &WorkspaceId, session: &str, epoch: u32, pane: &str) -> [EventEnvelope; 3] {
     let mut resumed = lifecycle_at(
         workspace,
@@ -622,11 +592,6 @@ fn wake_up(workspace: &WorkspaceId, session: &str, epoch: u32, pane: &str) -> [E
     ]
 }
 
-/// A launch woken after its sessions ended re-announces its reservation. With
-/// a rotation at any point of that history and a catch-up after every event,
-/// a warm fold, a held cursor, and a cold fold agree on rows and identity, and
-/// the launch gains no row: for one session, and for a swapped launch in
-/// either order of its two session keys.
 #[test]
 fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
     let registered = || lifecycle::LifecycleSignal::Registered;
@@ -668,13 +633,11 @@ fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
                     ends.reverse();
                 }
                 history.extend(ends);
-                // Another agent's hook, so a catch-up after a rotation here is
-                // warm when the re-announce folds.
                 history.push(lifecycle_at(
                     ws,
                     "claude",
                     "SessionStart",
-                    "other",
+                    "keeps-the-catch-up-warm",
                     registered(),
                 ));
                 (1, "tmux:%2")
@@ -706,7 +669,6 @@ fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
                 let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
                 let cursor_rollup = cursor.fold(&paths).unwrap();
                 let (cursor_cache, cursor_rows) = (cursor_rollup.base, cursor_rollup.agents);
-                // The first event has no `rollup.json` yet.
                 let rollup = paths.rollup_cache().unwrap();
                 if rollup.exists() {
                     fs::remove_file(rollup).unwrap();
@@ -722,20 +684,23 @@ fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
                     sorted_value(cold),
                     "{case}"
                 );
-                // After the replaced session's late end, the warm fold re-adds the
-                // handle from that session at the re-announce, and the cold fold
-                // keeps the holder until the holder's next hook takes it back:
-                // `CardIdentityAllocator::from_map_and_state` drops a handle whose
-                // owner is outside the map.
-                let identity = |cache: &RollupCache| {
+                let settled_identity = |cache: &RollupCache| {
                     let mut identity = serde_json::to_value(&cache.agent_identity).unwrap();
                     if late_end && (reannounce..events.len() - 1).contains(&index) {
                         identity.as_object_mut().unwrap().remove("names");
                     }
                     identity
                 };
-                assert_eq!(identity(&warm_cache), identity(&cold_cache), "{case}");
-                assert_eq!(identity(&cursor_cache), identity(&cold_cache), "{case}");
+                assert_eq!(
+                    settled_identity(&warm_cache),
+                    settled_identity(&cold_cache),
+                    "{case}"
+                );
+                assert_eq!(
+                    settled_identity(&cursor_cache),
+                    settled_identity(&cold_cache),
+                    "{case}"
+                );
                 assert!(
                     index < reannounce
                         || !warm.iter().any(|agent| {
@@ -772,9 +737,6 @@ fn a_launch_woken_across_a_rotation_at_any_point_gains_no_row() {
     }
 }
 
-/// A bound reservation carried over a rotation, taken by its session in one
-/// catch-up, stays taken in every later one: through a direct-key event, a
-/// rebirth, and its session's stamped end, a warm fold equals a cold one.
 #[test]
 fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
     use crate::agents::state::{AgentEnd, agent_end};
@@ -836,8 +798,6 @@ fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
             "SessionStart",
             "tmux:%2",
         ));
-        // A direct-key event of the taken reservation, as a late launch
-        // write of it would be.
         events.push(swap_launch(AgentLaunchState::Failed, "launch_b", 1, None));
         if rebirth {
             events.push(EventEnvelope::session_rebirth(workspace.clone(), "session"));
@@ -867,9 +827,6 @@ fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
             event_log::append(&paths.events_log, event).unwrap();
             let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
             let cursor_rows = cursor.fold(&paths).unwrap().agents;
-            // A fresh cursor with no `rollup.json` folds the log and the
-            // carryover from scratch; the thread's held fold would serve
-            // the warm rows again.
             fs::remove_file(paths.rollup_cache().unwrap()).unwrap();
             let cold = RollupCursor::new().fold(&paths).unwrap().agents.to_vec();
             assert_eq!(
@@ -901,9 +858,6 @@ fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
     }
 }
 
-/// Placing a log rotation at every boundary in a `/clear` sequence keeps warm,
-/// cursor, and cold folds identical in both rows and `agent_identity` (names
-/// included), for hand-started and RimZ-launched agents alike.
 #[test]
 fn clear_across_rotation_at_any_boundary_matches_warm_cursor_and_cold() {
     let pid = std::process::id();
@@ -1040,12 +994,11 @@ fn clear_across_rotation_at_any_boundary_matches_warm_cursor_and_cold() {
             None,
             None,
         ));
-        // Unrelated agent event so deltas before sess-b aren't empty after rotation.
         history.push(lifecycle_at(
             &placeholder,
             "claude",
             "SessionStart",
-            "unrelated",
+            "keeps-the-delta-non-empty",
             lifecycle::LifecycleSignal::Registered,
         ));
         let start_b = clear_event(

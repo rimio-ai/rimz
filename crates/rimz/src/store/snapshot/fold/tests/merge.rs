@@ -95,6 +95,84 @@ fn launch_warnings_hydrate_a_rotated_row() {
 }
 
 #[test]
+fn tune_and_reminder_claims_hydrate_a_rotated_row() {
+    let workspace = WorkspaceId::from_project_root(Path::new("/tmp/x"));
+    let kind = AgentKind::new_unchecked("codex");
+    let tune = EventEnvelope::agent_tune(
+        workspace.clone(),
+        "session",
+        &kind,
+        &crate::store::event::AgentTunePayload {
+            agent_id: "agent-1".into(),
+            setting: crate::agents::state::TuneSetting::SmartCompact,
+            value: Some("70%".to_owned()),
+            by: None,
+        },
+    );
+    let claim = EventEnvelope::agent_soft_compact_claimed(
+        workspace,
+        "session",
+        &kind,
+        &crate::store::event::SoftCompactClaim {
+            agent_id: "agent-1".into(),
+            compactions: 0,
+            rung: 1,
+            threshold: crate::store::message::AutoCompact::Tokens(100_000),
+            label: None,
+            occupied_tokens: None,
+        },
+    );
+    for (event, stored, expected) in [
+        (tune, "/tune/smart_compact/value", serde_json::json!("70%")),
+        (claim, "/soft_compact_mark/rung", serde_json::json!(1)),
+    ] {
+        let carried = agent("codex", "agent-1", AgentStatus::Idle, 1_000);
+        let merged = agent_rollup_with_carryover(&[event], vec![carried]);
+        assert_eq!(
+            serde_json::to_value(&merged[0]).unwrap().pointer(stored),
+            Some(&expected)
+        );
+    }
+}
+
+#[test]
+fn a_cold_fold_numbers_a_new_session_from_the_stored_identity_not_the_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut pruned = agent("claude", "pruned", AgentStatus::Idle, 1_000);
+    pruned.kind_ordinal = Some(2);
+    let mut unnumbered = agent("claude", "unnumbered", AgentStatus::Idle, 1_000);
+    unnumbered.kind_ordinal = None;
+    unnumbered.ended_at = Some(recent(60));
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![unnumbered],
+            agent_identity: AgentIdentityState::default().with_agent_ordinals(&[pruned]),
+            ..EventCarryover::default()
+        },
+    )
+    .unwrap();
+    event_log::append(
+        &paths.events_log,
+        &lifecycle_at(
+            &workspace,
+            "claude",
+            "SessionStart",
+            "new",
+            lifecycle::LifecycleSignal::Registered,
+        ),
+    )
+    .unwrap();
+
+    let (_, agents, _) = catch_up_rollup(&paths).unwrap();
+    let new = agents.iter().find(|agent| agent.agent_id == "new").unwrap();
+    assert_eq!(new.kind_ordinal, Some(3));
+}
+
+#[test]
 fn merge_carryover_prefers_newer_observation_and_preserves_orphans() {
     for (label, carried_seen, live_seen) in [
         ("strictly newer live observation wins", 1_000, 2_000),
@@ -636,8 +714,6 @@ fn launch_and_attach_first_events_reduce_against_the_carried_agent() {
     });
     assert_eq!(actual, [Some(200_000), Some(372_000), None]);
 
-    // A carried bound non-provisional session hydrates so the fold ignores a duplicate or stale
-    // `Bound` for the same launch, while a higher-epoch `Bound` still folds.
     let mut carried_session = carried;
     carried_session.launch_bound = true;
     carried_session.epoch = 1;

@@ -194,7 +194,6 @@ fn legacy_launch_record_agent_survives_warm_cache_rotation_and_cold_fold() {
     );
     event_log::append(&paths.events_log, &launched).unwrap();
 
-    // Warm cache fold keeps the legacy value verbatim.
     let (cache, warm_agents, _) = catch_up_rollup(&paths).unwrap();
     write_rollup_cache(&paths, &cache).unwrap();
     let warm_record = warm_agents
@@ -205,7 +204,6 @@ fn legacy_launch_record_agent_survives_warm_cache_rotation_and_cold_fold() {
     assert_eq!(warm_record.agent.as_deref(), Some("reviewer"));
     assert_eq!(warm_record.harness, None);
 
-    // Stage carryover, rotate the event log, drop the rollup cache, and cold-fold.
     stage_carryover_for_rotation(&paths, 1).unwrap();
     assert!(rotate(&paths).rotation.is_rotated());
     let _ = std::fs::remove_file(paths.rollup_cache().unwrap());
@@ -263,9 +261,6 @@ fn rollup_rows_keep_the_plain_row_wire_bytes() {
     );
 }
 
-/// A log an older RimZ wrote, with the table engine's `workflow` pin on a launch and its
-/// `agent.workflow_cleared` event, still folds: the pin is ignored and the clear folds into
-/// nothing.
 #[test]
 fn an_older_logs_workflow_pin_and_its_clear_still_fold() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,11 +310,11 @@ fn pre_molt_rollup_cache_refolds_the_succession_link() {
         workspace, "session", "claude", "agent", "agent.launched",
         serde_json::json!({"agent_id": "launch_new", "agent_name": "successor", "molted_from": "launch_old"}),
     )).unwrap();
+    const LAST_PRE_MOLT_ROLLUP_VERSION: u32 = 30;
     write_rollup_cache(
         &paths,
         &RollupCache {
-            // The last version written without `molted_from`.
-            version: 30,
+            version: LAST_PRE_MOLT_ROLLUP_VERSION,
             file_id: None,
             extent: event_log::LogExtent {
                 generation: 0,
@@ -635,11 +630,9 @@ fn mismatched_rollup_cache_falls_back_to_the_cold_fold() {
         );
     };
 
-    // A shape from a different version reads as absent.
     write_rollup_cache(&paths, &ghost_cache(55, 0)).unwrap();
     assert_cold("version mismatch");
 
-    // An extent past the live log is a rotation this cache predates.
     write_rollup_cache(&paths, &ghost_cache(ROLLUP_CACHE_VERSION, full_len + 999)).unwrap();
     assert_cold("extent past the log");
 }
@@ -834,8 +827,6 @@ fn rollup_parse_cache_hits_on_same_identity_and_misses_when_republish_changes_id
         "identical identity serves the cached parse"
     );
 
-    // A different-length republish changes the identity even when both writes
-    // land in one filesystem mtime tick, so the read re-parses.
     write_rollup_cache(&paths, &cache_with("cccc-longer")).unwrap();
     let miss = read_rollup_cache(&path).unwrap();
     assert_eq!(
@@ -880,7 +871,6 @@ fn carryover_parse_is_shared_per_identity_and_corruption_errors_until_replaced()
         "the shared parse is fold-ready: identities backfilled"
     );
 
-    // Atomic replacement with identical bytes still changes the inode.
     write_carryover(&path, &carryover_with("aaaa")).unwrap();
     assert!(
         !Arc::ptr_eq(&first, &fold_carryover(&path).unwrap()),
@@ -925,9 +915,6 @@ fn cursor_serves_the_held_fold_while_the_log_is_unchanged() {
     let first_rollup = cursor.fold(&paths).unwrap();
     let (first_extent, first) = (first_rollup.extent(), first_rollup.agents);
 
-    // Plant a ghost base on disk. A warm cursor over an unchanged log serves
-    // its held fold — it never re-reads `rollup.json`, so the ghost cannot
-    // leak into the merge.
     write_rollup_cache(
         &paths,
         &RollupCache {
@@ -1109,7 +1096,6 @@ fn thread_fold_serves_a_replaced_carryover_at_an_unchanged_log() {
     let first = thread_catch_up(&paths).unwrap().agents;
     assert_eq!(first.len(), 2);
 
-    // GC prunes or rotation rewrites the carryover while the log stands still.
     write_carryover(
         &paths.agents_carryover,
         &EventCarryover {
