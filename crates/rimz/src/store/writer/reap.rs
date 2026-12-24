@@ -149,10 +149,7 @@ impl Store {
                     return None;
                 } else if runtime::agent_liveness(agent) == AgentLiveness::Dead {
                     "ReapedDead"
-                } else if session_death::agent_is_pidless(agent)
-                    && session_death::session_age_secs(now, agent)
-                        > session_death::GHOST_SESSION_TTL_SECS
-                {
+                } else if session_death::runtime_ghost(now, agent) {
                     "ReapedStale"
                 } else {
                     return None;
