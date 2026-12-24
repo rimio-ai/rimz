@@ -70,7 +70,7 @@ The emitter is the triage pointer. Producer kinds describe pane-source truth, re
 | `topology_writer_changed`, `topology_write_rejected` | `sidebar::presence` | Zellij topology writer generation flips and rejected stale writers, with plugin id, loaded-at generation, accepted writer, and reject count |
 | `tick_budget_breach` | `sidebar::meter` | Sustained over-budget producer ticks ([tick budget breaches](#tick-budget-breaches)) |
 | `frame_anomaly` | the host's `sidebar::observe` writer thread | Detector verdicts on the rendered stream, each with its detector key, evidence, and frame stamp |
-| `row_conflict`, `newborn_quarantined`, `local_session_bind_rejected`, `ghost_session_bind` | `store::snapshot::view` | Duplicate agent identity suppression, a newborn known-command pane held until its cwd resolves, a contained evidence-free or stale local-session bind, and an old exact session stamp contradicted by a newer durable launch |
+| `row_conflict`, `newborn_quarantined`, `local_session_bind_rejected`, `ghost_session_bind` | `store::snapshot::view` | Duplicate agent identity suppression, a newborn known-command pane held until its cwd resolves, a contained local-session bind (reserved pane, no evidence, or a stale launch clock), and a session stamped on or co-resident with a pane that a newer durable launch contradicts |
 | `pane_cache_divergence`, `sidebar_orphan_reaped` | `reload` (`rimz reload`, `rimz sidebar repair`) | A fresh pane cache omitted a sidebar process that authoritative mux truth proved alive, and a sidebar reaped after two authoritative omissions |
 | `presence_roster_stale` | `reload` (`rimz sidebar repair`) | The plugin published terminal ids already absent from the preceding live pane list: session, normalized `ghost_panes`, cache `produced_at_ms`, live `observed_at_ms`, and optional writer `plugin_id` and `loaded_at_ms`. Identity is the session and writer generation. Doctor warns that the roster is frozen and that a reattach or restart reloads it. Structural repair continues independently |
 | `subagent_digest_backstopped`, `subagent_orphan_reaped`, `subagent_orphan_repair_failed` | hidden helpers started by `harness::orphan_sweep` | A fleet digest the normal wrapper path missed, queued from durable run records (identity: the parent), a child closed after its parent launch stayed ended or absent past `ORPHAN_GRACE` (10 minutes), or the repair error when that failed ([subagents.md](./harness/subagents.md#the-orphan-sweep)) |
@@ -478,7 +478,7 @@ rimz sidebar snapshot --json --no-produce | jq '
     observed_at: .context.observed_at }'
 ```
 
-The split inside that one object is the provenance map. Bare row fields (`status`, `context_pct`, `total_tokens`, `compaction_count`) are rollup truth derived from hooks and transcript tails, while everything under `context` is the session's context sidecar, stamped `observed_at`. Statusline and app-server reports, local transcript refreshes, and sparse hook observations all merge into it (`crates/rimz/src/store/agent_context.rs`). A figure wrong in only one half names the half to debug.
+The split inside that one object is the provenance map. On a session row, bare row fields (`status`, `context_pct`, `total_tokens`, `compaction_count`) are rollup truth derived from hooks and transcript tails (a subagent row's missing bare usage can also be filled by `crates/rimz/src/store/snapshot/view.rs::SidebarSnapshot::with_subagent_context`), while everything under `context` is the session's context sidecar, stamped `observed_at`. Statusline and app-server reports, local transcript refreshes, and sparse hook observations all merge into it (`crates/rimz/src/store/agent_context.rs`). A figure wrong in only one half names the half to debug.
 
 Raw sidecars confirm what a producer actually wrote. Filenames are digests because session ids are free strings, so scan by record content:
 
@@ -488,7 +488,7 @@ jq -r '[.kind, .agent_id, .context.session_name] | @tsv' live/agent_context/ctx.
 jq . live/agent_context/ctx.<digest>.json                                                # the full record
 ```
 
-The store's own view without the sidecar fold is the published checkpoint plus log tail ([store.md](./store.md#the-read-path)). Comparing it against the snapshot attributes a wrong figure to the rollup, the sidecar, or the fold. The renderer-side derivations a card dispute usually hinges on live on the view model: the context measurement is [`AgentCard::context_fill`](../../crates/rimz/src/store/snapshot/row.rs), and the card shape is chosen by `CardStage` in [`agent_card/template.rs`](../../crates/rimz/src/sidebar_pane/render/sections/agent_card/template.rs).
+The store's own view without the sidecar fold is the published checkpoint plus log tail ([store.md](./store.md#the-read-path)). Comparing it against the snapshot attributes a wrong figure to the rollup, the sidecar, or the fold. The renderer-side derivations a card dispute usually hinges on live on the view model: the context measurement is `crates/rimz/src/store/snapshot/row.rs::SidebarRow::context_fill`, with `SidebarRow::context_meter` for the gauge's window and compaction scale, and the card shape is chosen by `CardStage` in [`agent_card/template.rs`](../../crates/rimz/src/sidebar_pane/render/sections/agent_card/template.rs).
 
 ## Off-box error reporting
 
