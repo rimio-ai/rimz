@@ -161,12 +161,15 @@ pub fn update_record(
         &runtime.agent_context_dir,
         kind,
         agent_id,
-        || AgentContextRecord::new(kind, agent_id, AgentContext::new(kind, observed_at)),
-        |record, existed| {
+        |prior: Option<AgentContextRecord>| {
+            let existed = prior.is_some();
+            let mut record = prior.unwrap_or_else(|| {
+                AgentContextRecord::new(kind, agent_id, AgentContext::new(kind, observed_at))
+            });
             let had_waiting_settle = record.context.has_waiting_settle();
             let prior_wait_released_at = record.context.wait_released_at;
-            if !update(record, existed) {
-                return false;
+            if !update(&mut record, existed) {
+                return None;
             }
             let released = had_waiting_settle && !record.context.has_waiting_settle();
             let carried = record.context.wait_released_at.max(prior_wait_released_at);
@@ -178,7 +181,7 @@ pub fn update_record(
             if released {
                 record.context.wait_observed_at = None;
             }
-            true
+            Some(record)
         },
     )
 }

@@ -68,30 +68,32 @@ pub fn record(
     report: &ModReport,
 ) -> Result<(), atomic::AtomicErr> {
     let now = Timestamp::now();
-    let fresh = || ModCheckinRecord {
-        kind: AgentKind::new_unchecked(kind),
-        agent_id: report.session_id.as_str().into(),
-        mod_version: report.mod_version.clone(),
-        provider_version: report.provider_version.clone(),
-        reported_at: now,
-        first_reported_at: Some(now),
-        readings_at: None,
-        turn_report_at: None,
-    };
     sidecar::update(
         runtime,
         &runtime.mod_checkin_dir,
         kind,
         &report.session_id,
-        fresh,
-        |record, _| {
-            *record = ModCheckinRecord {
-                first_reported_at: Some(record.checked_in_at()),
-                readings_at: report.readings.then_some(now).or(record.readings_at),
-                turn_report_at: report.turn_report.then_some(now).or(record.turn_report_at),
-                ..fresh()
-            };
-            true
+        |prior: Option<ModCheckinRecord>| {
+            let first_reported_at =
+                Some(prior.as_ref().map_or(now, ModCheckinRecord::checked_in_at));
+            let readings_at = report
+                .readings
+                .then_some(now)
+                .or(prior.as_ref().and_then(|record| record.readings_at));
+            let turn_report_at = report
+                .turn_report
+                .then_some(now)
+                .or(prior.as_ref().and_then(|record| record.turn_report_at));
+            Some(ModCheckinRecord {
+                kind: AgentKind::new_unchecked(kind),
+                agent_id: report.session_id.as_str().into(),
+                mod_version: report.mod_version.clone(),
+                provider_version: report.provider_version.clone(),
+                reported_at: now,
+                first_reported_at,
+                readings_at,
+                turn_report_at,
+            })
         },
     )
     .map(|_| ())

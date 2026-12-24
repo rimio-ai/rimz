@@ -148,24 +148,17 @@ pub(super) fn read_one<R: SidecarRecord>(dir: &Path, kind: &str, agent_id: &str)
     (record.kind() == kind && record.agent_id() == agent_id).then_some(record)
 }
 
-/// Mutate one record against its latest published bytes under the canonical
-/// per-record lock. Missing, malformed, or key-mismatched bytes use `default`;
-/// returning `false` leaves the file untouched.
 pub(super) fn update<R: SidecarRecord>(
     runtime: &RuntimePaths,
     dir: &Path,
     kind: &str,
     agent_id: &str,
-    default: impl FnOnce() -> R,
-    apply: impl FnOnce(&mut R, bool) -> bool,
+    apply: impl FnOnce(Option<R>) -> Option<R>,
 ) -> Result<bool, atomic::AtomicErr> {
     let _lock = RecordLock::acquire(runtime, R::FILE_PREFIX, kind, agent_id)?;
-    let prior = read_one(dir, kind, agent_id);
-    let existed = prior.is_some();
-    let mut record = prior.unwrap_or_else(default);
-    if !apply(&mut record, existed) {
+    let Some(record) = apply(read_one(dir, kind, agent_id)) else {
         return Ok(false);
-    }
+    };
     atomic::write_temp_then_rename_cache(&path(dir, R::FILE_PREFIX, kind, agent_id), &record)?;
     Ok(true)
 }
@@ -188,6 +181,34 @@ pub(super) fn remove_locked<R: SidecarRecord>(
     }
 }
 
+fn read_cached<R: SidecarRecord>(
+    cache: &mut HashMap<PathBuf, ParsedSidecar<R>>,
+    path: PathBuf,
+    meta: &fs::Metadata,
+) -> Option<R> {
+    let stamp = FileStamp::from_metadata(meta);
+    if let Some(parsed) = cache.get(&path)
+        && parsed.stamp == stamp
+    {
+        return parsed.record.clone();
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        cache.remove(&path);
+        return None;
+    };
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_parse_read();
+    let record = serde_json::from_slice(&bytes).ok();
+    cache.insert(
+        path,
+        ParsedSidecar {
+            stamp,
+            record: record.clone(),
+        },
+    );
+    record
+}
+
 pub(super) fn read_all<R: SidecarRecord>(dir: &Path, cache: &ParseCache<R>) -> Vec<R> {
     #[cfg(any(test, feature = "testkit"))]
     testkit::record_enumeration();
@@ -205,30 +226,10 @@ pub(super) fn read_all<R: SidecarRecord>(dir: &Path, cache: &ParseCache<R>) -> V
         #[cfg(any(test, feature = "testkit"))]
         testkit::record_stat();
         let Ok(meta) = entry.metadata() else { continue };
-        let stamp = FileStamp::from_metadata(&meta);
         seen.insert(path.clone());
-        let record = match cache.get(&path) {
-            Some(parsed) if parsed.stamp == stamp => parsed.record.clone(),
-            _ => {
-                let Ok(bytes) = fs::read(&path) else {
-                    cache.remove(&path);
-                    continue;
-                };
-                #[cfg(any(test, feature = "testkit"))]
-                testkit::record_parse_read();
-                let record = serde_json::from_slice(&bytes).ok();
-                cache.insert(
-                    path,
-                    ParsedSidecar {
-                        stamp,
-                        record: record.clone(),
-                    },
-                );
-                record
-            }
-        };
-        let Some(record) = record else { continue };
-        out.push(record);
+        if let Some(record) = read_cached(&mut cache, path, &meta) {
+            out.push(record);
+        }
     }
     cache.retain(|path, _| seen.contains(path));
     out
@@ -275,27 +276,7 @@ pub(super) fn read_for_keys_with_holds<'a, R: SidecarRecord>(
                 cache.remove(&record_path);
                 return None;
             };
-            let stamp = FileStamp::from_metadata(&meta);
-            let record = match cache.get(&record_path) {
-                Some(parsed) if parsed.stamp == stamp => parsed.record.clone(),
-                _ => {
-                    let Ok(bytes) = fs::read(&record_path) else {
-                        cache.remove(&record_path);
-                        return None;
-                    };
-                    #[cfg(any(test, feature = "testkit"))]
-                    testkit::record_parse_read();
-                    let record = serde_json::from_slice(&bytes).ok();
-                    cache.insert(
-                        record_path,
-                        ParsedSidecar {
-                            stamp,
-                            record: record.clone(),
-                        },
-                    );
-                    record
-                }
-            }?;
+            let record = read_cached(&mut cache, record_path, &meta)?;
             (record.kind() == kind && record.agent_id() == agent_id).then_some(record)
         })
         .collect();
@@ -485,34 +466,21 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !update(
-                &runtime,
-                dir.path(),
-                "codex",
-                "sess-1",
-                || record("sess-1", 1),
-                |_, existed| {
-                    assert!(!existed);
-                    false
-                },
-            )
+            !update::<TestRecord>(&runtime, dir.path(), "codex", "sess-1", |prior| {
+                assert!(prior.is_none());
+                None
+            })
             .unwrap()
         );
         assert!(!path(dir.path(), "test", "codex", "sess-1").exists());
 
         assert!(
-            update(
-                &runtime,
-                dir.path(),
-                "codex",
-                "sess-1",
-                || record("sess-1", 1),
-                |record, existed| {
-                    assert!(!existed);
-                    record.note = "created".to_owned();
-                    true
-                },
-            )
+            update(&runtime, dir.path(), "codex", "sess-1", |prior| {
+                assert!(prior.is_none());
+                let mut record = record("sess-1", 1);
+                record.note = "created".to_owned();
+                Some(record)
+            })
             .unwrap()
         );
         assert_eq!(
@@ -528,18 +496,11 @@ mod tests {
         latest.note = "direct!".to_owned();
         std::fs::write(&record_path, serde_json::to_vec(&latest).unwrap()).unwrap();
         assert!(
-            update(
-                &runtime,
-                dir.path(),
-                "codex",
-                "sess-1",
-                || record("sess-1", 2),
-                |record, existed| {
-                    assert!(existed);
-                    record.note.push_str(" updated");
-                    true
-                },
-            )
+            update::<TestRecord>(&runtime, dir.path(), "codex", "sess-1", |prior| {
+                let mut record = prior.expect("existing record");
+                record.note.push_str(" updated");
+                Some(record)
+            })
             .unwrap()
         );
         assert_eq!(
@@ -644,18 +605,10 @@ mod tests {
         let record_path = path(dir.path(), "test", "codex", "sess-decline");
 
         assert!(
-            !update(
-                &runtime,
-                dir.path(),
-                "codex",
-                "sess-decline",
-                || record("sess-decline", 1),
-                |rec, existed| {
-                    assert!(!existed);
-                    rec.note = "should-not-write".to_owned();
-                    false
-                },
-            )
+            !update::<TestRecord>(&runtime, dir.path(), "codex", "sess-decline", |prior| {
+                assert!(prior.is_none());
+                None
+            })
             .unwrap()
         );
         assert!(!record_path.exists());
@@ -663,18 +616,10 @@ mod tests {
         let original_bytes = serde_json::to_vec(&record("sess-decline", 10)).unwrap();
         std::fs::write(&record_path, &original_bytes).unwrap();
         assert!(
-            !update(
-                &runtime,
-                dir.path(),
-                "codex",
-                "sess-decline",
-                || record("sess-decline", 2),
-                |rec, existed| {
-                    assert!(existed);
-                    rec.note = "mutated-but-declined".to_owned();
-                    false
-                },
-            )
+            !update::<TestRecord>(&runtime, dir.path(), "codex", "sess-decline", |prior| {
+                assert!(prior.is_some());
+                None
+            })
             .unwrap()
         );
         assert_eq!(std::fs::read(&record_path).unwrap(), original_bytes);
