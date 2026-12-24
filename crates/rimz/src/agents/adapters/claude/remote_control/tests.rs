@@ -800,3 +800,66 @@ fn endpoint_conflict_flags_slash_and_allows_blank_and_official_trailing_slash() 
     assert!(!conflicts("   "));
     assert!(!conflicts("https://api.anthropic.com/"));
 }
+
+#[test]
+fn third_party_provider_flags_require_truthy_values_while_traffic_switches_use_presence() {
+    for var in THIRD_PARTY_PROVIDER_VARS {
+        for falsy in [
+            json!("0"),
+            json!("false"),
+            json!("FALSE"),
+            json!("no"),
+            json!("off"),
+            json!("2"),
+            json!(""),
+            json!("   "),
+            json!(0),
+            json!(false),
+            Value::Null,
+        ] {
+            assert!(
+                !settings(json!({ "env": { (var): falsy } })).env_endpoint_conflict,
+                "{var}={falsy}"
+            );
+        }
+        for truthy in [
+            json!("1"),
+            json!("true"),
+            json!("TRUE"),
+            json!(" yes "),
+            json!("on"),
+            json!(1),
+            json!(true),
+        ] {
+            assert!(
+                settings(json!({ "env": { (var): truthy } })).env_endpoint_conflict,
+                "{var}={truthy}"
+            );
+        }
+    }
+    for switch in TRAFFIC_SWITCHES {
+        for present in [json!("0"), json!("false"), json!("1")] {
+            assert_eq!(
+                settings(json!({ "env": { (switch): present } })).env_traffic_switch,
+                Some(switch),
+                "{switch}={present}"
+            );
+        }
+    }
+    let env_lookup = |k: &'static str, v: &'static str| {
+        LaunchRcEnv::from_env(move |key| (key == k).then(|| std::ffi::OsString::from(v)))
+    };
+    for var in THIRD_PARTY_PROVIDER_VARS {
+        for falsy in ["0", "false", "FALSE", "no", "off", "2", "", "   "] {
+            assert!(!env_lookup(var, falsy).endpoint_conflict, "{var}={falsy}");
+        }
+        for truthy in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(env_lookup(var, truthy).endpoint_conflict, "{var}={truthy}");
+        }
+    }
+    for switch in TRAFFIC_SWITCHES {
+        assert_eq!(env_lookup(switch, "0").traffic_switch, Some(switch));
+        assert_eq!(env_lookup(switch, "false").traffic_switch, Some(switch));
+        assert_eq!(env_lookup(switch, "").traffic_switch, None);
+    }
+}

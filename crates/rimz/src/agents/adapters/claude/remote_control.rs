@@ -119,20 +119,25 @@ struct LaunchRcEnv {
 
 impl LaunchRcEnv {
     fn current() -> Self {
+        Self::from_env(|key| crate::utils::env::var_os(key))
+    }
+
+    fn from_env(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let present = |key| get(key).is_some_and(|value| !value.is_empty());
+        let truthy = |key| {
+            get(key)
+                .and_then(|value| value.into_string().ok())
+                .is_some_and(|value| env_flag_truthy(&value))
+        };
         Self {
-            api_key: env_value_present(ANTHROPIC_API_KEY),
-            auth_token: env_value_present(ANTHROPIC_AUTH_TOKEN),
-            oauth_token: env_value_present(CLAUDE_CODE_OAUTH_TOKEN),
-            endpoint_conflict: crate::utils::env::var(ANTHROPIC_BASE_URL)
-                .ok()
+            api_key: present(ANTHROPIC_API_KEY),
+            auth_token: present(ANTHROPIC_AUTH_TOKEN),
+            oauth_token: present(CLAUDE_CODE_OAUTH_TOKEN),
+            endpoint_conflict: get(ANTHROPIC_BASE_URL)
+                .and_then(|value| value.into_string().ok())
                 .is_some_and(|value| endpoint_is_conflicting(&value))
-                || THIRD_PARTY_PROVIDER_VARS
-                    .iter()
-                    .any(|key| env_value_present(key)),
-            traffic_switch: TRAFFIC_SWITCHES
-                .iter()
-                .copied()
-                .find(|key| env_value_present(key)),
+                || THIRD_PARTY_PROVIDER_VARS.iter().any(|key| truthy(key)),
+            traffic_switch: TRAFFIC_SWITCHES.iter().copied().find(|key| present(key)),
         }
     }
 }
@@ -195,8 +200,11 @@ fn auth_conflict_sources(
     .collect()
 }
 
-fn env_value_present(key: &str) -> bool {
-    crate::utils::env::var_os(key).is_some_and(|value| !value.is_empty())
+fn env_flag_truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 fn setting_value_present(value: &Value) -> bool {
@@ -210,13 +218,22 @@ fn setting_value_present(value: &Value) -> bool {
     }
 }
 
+fn setting_flag_truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_i64() == Some(1) || value.as_u64() == Some(1),
+        Value::String(value) => env_flag_truthy(value),
+        _ => false,
+    }
+}
+
 fn endpoint_conflict_in(env: &Map<String, Value>) -> bool {
     env.get(ANTHROPIC_BASE_URL)
         .and_then(Value::as_str)
         .is_some_and(endpoint_is_conflicting)
         || THIRD_PARTY_PROVIDER_VARS
             .iter()
-            .any(|key| env.get(*key).is_some_and(setting_value_present))
+            .any(|key| env.get(*key).is_some_and(setting_flag_truthy))
 }
 
 fn endpoint_is_conflicting(value: &str) -> bool {
