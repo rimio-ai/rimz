@@ -911,9 +911,23 @@ fn needs_you_plan_proposed_does_not_misclassify_auto_reviewed_permission() {
     );
 }
 
+fn row_inbox_key(
+    row: &SidebarRow,
+    needs: Option<&crate::store::snapshot::view::model::NeedsYou>,
+    ordinal: usize,
+) -> crate::store::snapshot::view::model::InboxKey {
+    crate::store::snapshot::view::model::inbox_key(
+        row.attention_status(),
+        row.unread,
+        row.last_activity,
+        needs,
+        ordinal,
+    )
+}
+
 #[test]
 fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
-    use crate::store::snapshot::view::model::{InboxTier, NeedsYou, WaitClock, inbox_key};
+    use crate::store::snapshot::view::model::{InboxTier, NeedsYou, WaitClock};
 
     let make_row = |id: &str, status: AgentStatus, unread: bool, activity_ago: i64| {
         let state = agent("claude", id, status, 0).active_ago(activity_ago);
@@ -979,30 +993,39 @@ fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
         .push(sub);
 
     assert_eq!(
-        inbox_key(&waiting_read, None, 0).tier(),
+        row_inbox_key(&waiting_read, None, 0).tier(),
         InboxTier::NeedsYou
     );
     assert_eq!(
-        inbox_key(&waiting_unread, None, 0).tier(),
+        row_inbox_key(&waiting_unread, None, 0).tier(),
         InboxTier::NeedsYou
     );
-    assert_eq!(inbox_key(&failed_read, None, 0).tier(), InboxTier::NeedsYou);
     assert_eq!(
-        inbox_key(&native_failed_parent, None, 0).tier(),
+        row_inbox_key(&failed_read, None, 0).tier(),
         InboxTier::NeedsYou
     );
-    assert_eq!(inbox_key(&paused_unread, None, 0).tier(), InboxTier::Unread);
     assert_eq!(
-        inbox_key(&success_unread, None, 0).tier(),
+        row_inbox_key(&native_failed_parent, None, 0).tier(),
+        InboxTier::NeedsYou
+    );
+    assert_eq!(
+        row_inbox_key(&paused_unread, None, 0).tier(),
         InboxTier::Unread
     );
     assert_eq!(
-        inbox_key(&process_unread, None, 0).tier(),
+        row_inbox_key(&success_unread, None, 0).tier(),
         InboxTier::Unread
     );
-    assert_eq!(inbox_key(&paused_read, None, 0).tier(), InboxTier::Rest);
-    assert_eq!(inbox_key(&idle_read, None, 0).tier(), InboxTier::Rest);
-    assert_eq!(inbox_key(&process_read, None, 0).tier(), InboxTier::Rest);
+    assert_eq!(
+        row_inbox_key(&process_unread, None, 0).tier(),
+        InboxTier::Unread
+    );
+    assert_eq!(row_inbox_key(&paused_read, None, 0).tier(), InboxTier::Rest);
+    assert_eq!(row_inbox_key(&idle_read, None, 0).tier(), InboxTier::Rest);
+    assert_eq!(
+        row_inbox_key(&process_read, None, 0).tier(),
+        InboxTier::Rest
+    );
 
     let waiting_old_ask = make_needs(AgentStatus::Waiting, 300);
     let waiting_mid_ask = make_needs(AgentStatus::Waiting, 100);
@@ -1010,40 +1033,43 @@ fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
     let paused_ancient_ask = make_needs(AgentStatus::Paused, 2000);
 
     let mut ranked = vec![
-        ("rest_ord2", inbox_key(&idle_read, None, 2)),
+        ("rest_ord2", row_inbox_key(&idle_read, None, 2)),
         (
             "rest_ord1_paused",
-            inbox_key(&paused_read, Some(&paused_ancient_ask), 1),
+            row_inbox_key(&paused_read, Some(&paused_ancient_ask), 1),
         ),
         (
             "unread_ord2_paused",
-            inbox_key(&paused_unread, Some(&paused_ancient_ask), 2),
+            row_inbox_key(&paused_unread, Some(&paused_ancient_ask), 2),
         ),
-        ("unread_ord0_success", inbox_key(&success_unread, None, 0)),
-        ("unread_ord1_proc", inbox_key(&process_unread, None, 1)),
+        (
+            "unread_ord0_success",
+            row_inbox_key(&success_unread, None, 0),
+        ),
+        ("unread_ord1_proc", row_inbox_key(&process_unread, None, 1)),
         (
             "failed_newer_fallback",
-            inbox_key(&native_failed_parent, None, 0),
+            row_inbox_key(&native_failed_parent, None, 0),
         ),
         (
             "failed_older",
-            inbox_key(&failed_read, Some(&failed_ancient_ask), 9),
+            row_inbox_key(&failed_read, Some(&failed_ancient_ask), 9),
         ),
         (
             "waiting_tie_ord5",
-            inbox_key(&waiting_read, Some(&waiting_mid_ask), 5),
+            row_inbox_key(&waiting_read, Some(&waiting_mid_ask), 5),
         ),
         (
             "waiting_tie_ord2",
-            inbox_key(&waiting_unread, Some(&waiting_mid_ask), 2),
+            row_inbox_key(&waiting_unread, Some(&waiting_mid_ask), 2),
         ),
         (
             "waiting_oldest_via_needs",
-            inbox_key(&waiting_unread, Some(&waiting_old_ask), 8),
+            row_inbox_key(&waiting_unread, Some(&waiting_old_ask), 8),
         ),
         (
             "waiting_fallback_activity",
-            inbox_key(&waiting_read, None, 0),
+            row_inbox_key(&waiting_read, None, 0),
         ),
     ];
     ranked.sort_by_key(|(_, key)| *key);
@@ -1068,7 +1094,7 @@ fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
 
 #[test]
 fn inbox_key_lifts_failed_native_child_to_failed_key_at_row_activity() {
-    use crate::store::snapshot::view::model::{InboxTier, inbox_key};
+    use crate::store::snapshot::view::model::InboxTier;
 
     let snapshot = room_with_agent_panes(vec![
         agent_in("parent", "/repo/main", AgentStatus::Success, 1_000).active_ago(45),
@@ -1082,7 +1108,7 @@ fn inbox_key_lifts_failed_native_child_to_failed_key_at_row_activity() {
     assert_eq!(parent_row.last_activity, ago(30));
     assert_eq!(direct_fail_row.last_activity, ago(30));
 
-    let key = inbox_key(parent_row, None, 7);
-    assert_eq!(key, inbox_key(direct_fail_row, None, 7));
+    let key = row_inbox_key(parent_row, None, 7);
+    assert_eq!(key, row_inbox_key(direct_fail_row, None, 7));
     assert_eq!(key.tier(), InboxTier::NeedsYou);
 }

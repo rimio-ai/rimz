@@ -94,19 +94,22 @@ impl InboxKey {
     }
 }
 
-pub fn inbox_key(row: &SidebarRow, needs: Option<&NeedsYou>, ordinal: usize) -> InboxKey {
-    if let Some(status) = row
-        .attention_status()
-        .filter(|status| status.is_actionable())
-    {
+pub fn inbox_key(
+    status: Option<AgentStatus>,
+    unread: bool,
+    last_activity: jiff::Timestamp,
+    needs: Option<&NeedsYou>,
+    ordinal: usize,
+) -> InboxKey {
+    if let Some(status) = status.filter(|status| status.is_actionable()) {
         return InboxKey {
             tier: InboxTier::NeedsYou,
             status_rank: u8::from(status != AgentStatus::Waiting),
-            since: Some(needs.map_or(row.last_activity, |needs| needs.since)),
+            since: Some(needs.map_or(last_activity, |needs| needs.since)),
             ordinal,
         };
     }
-    if row.unread {
+    if unread {
         return InboxKey {
             tier: InboxTier::Unread,
             status_rank: 0,

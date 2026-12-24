@@ -43790,7 +43790,13 @@ fn agents_same_lane_twins_show_pet_name_slot_and_label() {
             ask: None,
             reason: None,
         });
-        c.inbox_key = rimz::store::snapshot::inbox_key(&row, needs.as_ref(), ordinal);
+        c.inbox_key = rimz::store::snapshot::inbox_key(
+            row.attention_status(),
+            row.unread,
+            row.last_activity,
+            needs.as_ref(),
+            ordinal,
+        );
         c
     };
 
