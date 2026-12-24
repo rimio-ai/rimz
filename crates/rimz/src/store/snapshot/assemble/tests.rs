@@ -1757,6 +1757,64 @@ fn pre_stall_snapshot_is_not_a_fresh_view() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_warm_fold_fences_a_dead_owner_once_the_record_names_this_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    write_workspace_record(&paths, dir.path().to_path_buf(), RootClass::Repo);
+    let host_ns = crate::proc::pid_namespace_id().unwrap();
+    let dead = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "claude",
+        "SessionStart",
+        &AgentLifecycleObservation {
+            agent_pid: Some(42),
+            agent_process_start: Some(format!("ns:{host_ns}9:42")),
+            ..AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("sess-dead")),
+                LifecycleSignal::Registered,
+            )
+        },
+    );
+    event_log::append(&paths.events_log, &dead).unwrap();
+    let mut cursor = RollupCursor::new();
+    let mut read = || {
+        let rollup = cursor.fold(&paths).unwrap();
+        let snapshot = assemble(&paths, &rollup, RuntimeScope::Runtime);
+        (
+            snapshot
+                .agents
+                .iter()
+                .any(|agent| agent.agent_id == "sess-dead"),
+            snapshot.fenced_sessions.contains(&(
+                AgentKind::new_unchecked("claude"),
+                AgentSessionId::from("sess-dead"),
+            )),
+        )
+    };
+    assert_eq!(
+        read(),
+        (true, false),
+        "a reader the record does not name as the host cannot judge another namespace"
+    );
+
+    let mut stamped: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths.workspace_record).unwrap()).unwrap();
+    stamped["host_pid_ns"] = host_ns.into();
+    std::fs::write(&paths.workspace_record, stamped.to_string()).unwrap();
+    event_log::append(&paths.events_log, &lifecycle(&workspace, "sess-live", None)).unwrap();
+
+    assert_eq!(
+        read(),
+        (false, true),
+        "the fold that reads the delta learns the host namespace before liveness is judged"
+    );
+}
+
 /// [`read_fresh_latest`] on a fresh thread, past this thread's parse
 /// cache: the reader a new binary starts with, for a check whose
 /// production path is always a cold-cache event.

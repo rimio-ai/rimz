@@ -17,7 +17,7 @@ use super::project::{
     AgentIdentityState, EndedPaneKey, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
     backfill_agent_identities, decode_events, ended_pane_key, launch_instance_key,
     message_agent_key, reduce_agent_states_seeded_with_identity,
-    reduce_agent_states_with_same_instance, unstamp_for_rebirth,
+    reduce_agent_states_with_same_instance, row_key, unstamp_for_rebirth,
 };
 use super::{Result, SnapshotErr};
 use crate::agents::AgentState;
@@ -134,8 +134,6 @@ fn write_carryover(path: &Path, carryover: &EventCarryover) -> Result<()> {
     Ok(())
 }
 
-type CarryoverEndedByPane = HashMap<EndedPaneKey, Vec<Arc<AgentState>>>;
-
 /// `agents.carryover.json` made fold-ready once per file identity: card
 /// identities backfilled and rows key-sorted with unique keys (the last row
 /// for a duplicated key wins, as the fold's keyed maps always did). Shared
@@ -146,14 +144,13 @@ type CarryoverEndedByPane = HashMap<EndedPaneKey, Vec<Arc<AgentState>>>;
 #[derive(Clone, Debug, Default)]
 struct FoldCarryover {
     agents: Vec<Arc<AgentState>>,
-    project_root: Option<PathBuf>,
     /// The file's identity state as written — the cold fold's seed.
     agent_identity: AgentIdentityState,
     resume_outcomes: Vec<ResumeOutcome>,
     reborn: OnceLock<Arc<Self>>,
     provisionals: OnceLock<Vec<Arc<AgentState>>>,
     by_instance: OnceLock<HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>>>,
-    ended_by_pane: OnceLock<CarryoverEndedByPane>,
+    ended_by_pane: OnceLock<HashMap<EndedPaneKey, Vec<Arc<AgentState>>>>,
 }
 
 impl FoldCarryover {
@@ -167,24 +164,21 @@ impl FoldCarryover {
                     .is_some_and(crate::store::message::prompt_is_wake_only);
             }
             agent.trim_ended_text();
+            agent.root_lane = agent.in_trunk();
         }
         let mut agents: Vec<_> = raw.agents.into_iter().map(Arc::new).collect();
         backfill_agent_identities(&mut agents, raw.agent_identity.clone());
         let agents = agents
             .into_iter()
-            .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent))
+            .map(|agent| (row_key(&agent), agent))
             .collect::<BTreeMap<_, _>>()
             .into_values()
             .collect();
         Self {
             agents,
-            project_root: None,
             agent_identity: raw.agent_identity,
             resume_outcomes: raw.resume_outcomes,
-            reborn: OnceLock::new(),
-            provisionals: OnceLock::new(),
-            by_instance: OnceLock::new(),
-            ended_by_pane: OnceLock::new(),
+            ..Self::default()
         }
     }
 
@@ -209,16 +203,11 @@ impl FoldCarryover {
         }
         self.by_instance
             .get_or_init(|| {
-                let mut index: HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>> = HashMap::new();
-                for agent in &self.agents {
-                    if !agent.is_provider_subagent()
-                        && !agent.agent_id.is_provisional()
-                        && let Some(key) = launch_instance_key(agent)
-                    {
-                        index.entry(key).or_default().push(Arc::clone(agent));
-                    }
-                }
-                index
+                group_carryover(&self.agents, |agent| {
+                    (!agent.is_provider_subagent() && !agent.agent_id.is_provisional())
+                        .then(|| launch_instance_key(agent))
+                        .flatten()
+                })
             })
             .get(instance)
             .map_or(&[], Vec::as_slice)
@@ -228,32 +217,15 @@ impl FoldCarryover {
         if self.agents.is_empty() {
             return &[];
         }
-        let index = self.ended_by_pane.get_or_init(|| {
-            let mut index = CarryoverEndedByPane::new();
-            for agent in &self.agents {
-                if let Some(key) = ended_pane_key(agent) {
-                    index.entry(key).or_default().push(Arc::clone(agent));
-                }
-            }
-            index
-        });
+        let index = self
+            .ended_by_pane
+            .get_or_init(|| group_carryover(&self.agents, ended_pane_key));
         if index.is_empty() {
             return &[];
         }
         index
             .get(&(kind.clone(), pane_id.clone()))
             .map_or(&[], Vec::as_slice)
-    }
-
-    fn stamp_root_lane(&mut self, project_root: Option<&Path>) {
-        self.project_root = project_root.map(Path::to_path_buf);
-        self.reborn = OnceLock::new();
-        self.provisionals = OnceLock::new();
-        self.by_instance = OnceLock::new();
-        self.ended_by_pane = OnceLock::new();
-        for agent in &mut self.agents {
-            stamp_root_lane(agent);
-        }
     }
 
     fn get(&self, kind: &AgentKind, agent_id: &AgentSessionId) -> Option<&Arc<AgentState>> {
@@ -272,20 +244,29 @@ impl FoldCarryover {
             unstamp_for_rebirth(&mut agents);
             Arc::new(Self {
                 agents,
-                project_root: self.project_root.clone(),
                 agent_identity: self.agent_identity.clone(),
                 resume_outcomes: self.resume_outcomes.clone(),
-                reborn: OnceLock::new(),
-                provisionals: OnceLock::new(),
-                by_instance: OnceLock::new(),
-                ended_by_pane: OnceLock::new(),
+                ..Self::default()
             })
         }))
     }
 }
 
+fn group_carryover<K: Eq + std::hash::Hash>(
+    agents: &[Arc<AgentState>],
+    mut key: impl FnMut(&AgentState) -> Option<K>,
+) -> HashMap<K, Vec<Arc<AgentState>>> {
+    let mut index: HashMap<K, Vec<Arc<AgentState>>> = HashMap::new();
+    for agent in agents {
+        if let Some(key) = key(agent) {
+            index.entry(key).or_default().push(Arc::clone(agent));
+        }
+    }
+    index
+}
+
 fn stamp_root_lane(agent: &mut Arc<AgentState>) {
-    let root_lane = agent.lane.as_ref().is_some_and(crate::ids::Lane::is_trunk);
+    let root_lane = agent.in_trunk();
     if agent.root_lane != root_lane {
         agent_mut(agent).root_lane = root_lane;
     }
@@ -301,26 +282,19 @@ thread_local! {
 /// Rotation and prune replace the file by atomic rename, so a changed payload
 /// changes `(len, mtime, dev, ino)` and re-parses exactly once. An error is
 /// never cached: a corrupt replacement fails every fold until it is replaced.
-fn fold_carryover(path: &Path, project_root: Option<&Path>) -> Result<Arc<FoldCarryover>> {
+fn fold_carryover(path: &Path) -> Result<Arc<FoldCarryover>> {
     let stamped = StampedPath::of(path);
-    let (mut carryover, cached) =
-        match CARRYOVER_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
-            Some(carryover) => (carryover, true),
-            None => (
-                Arc::new(FoldCarryover::from_raw(read_carryover(path)?)),
-                false,
-            ),
-        };
-    if !cached || carryover.project_root.as_deref() != project_root {
-        Arc::make_mut(&mut carryover).stamp_root_lane(project_root);
+    if let Some(carryover) = CARRYOVER_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
+        return Ok(carryover);
     }
+    let carryover = Arc::new(FoldCarryover::from_raw(read_carryover(path)?));
     CARRYOVER_PARSE_CACHE.with(|cache| cache.store_stamped(&stamped, Arc::clone(&carryover)));
     Ok(carryover)
 }
 
 fn workspace_carryover(paths: &StatePaths) -> Result<Arc<FoldCarryover>> {
-    let identity = super::assemble::WorkspaceSnapshotIdentity::from_paths(paths);
-    fold_carryover(&paths.agents_carryover, identity.project_root.as_deref())
+    crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
+    fold_carryover(&paths.agents_carryover)
 }
 
 /// The carryover-merged rollup: fold-ready carryover beneath the winning
@@ -605,16 +579,11 @@ thread_local! {
 
 #[must_use = "atomicity barrier; check the result"]
 pub(super) fn write_rollup_cache(paths: &StatePaths, rollup: &Rollup) -> Result<()> {
-    write_cache(paths, &rollup.base)
-}
-
-#[must_use = "atomicity barrier; check the result"]
-fn write_cache(paths: &StatePaths, cache: &RollupCache) -> Result<()> {
     let Some(path) = paths.rollup_cache() else {
         return Ok(());
     };
     let _ = atomic::sweep_stale_temp_siblings(&path, Duration::from_secs(3_600));
-    atomic::write_checkpoint(&path, cache)?;
+    atomic::write_checkpoint(&path, &*rollup.base)?;
     Ok(())
 }
 
@@ -631,8 +600,18 @@ struct FoldedDelta {
 struct FoldDeltaSeed {
     agents: BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     identity: AgentIdentityState,
-    resume_outcomes: BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome>,
+    resume_outcomes: Vec<ResumeOutcome>,
     saw_session_rebirth: bool,
+}
+
+impl FoldDeltaSeed {
+    fn hydrate(&mut self, carried: &Arc<AgentState>) {
+        if !self.identity.launch_consumed(&carried.agent_id) {
+            self.agents
+                .entry(row_key(carried))
+                .or_insert_with(|| Arc::clone(carried));
+        }
+    }
 }
 
 /// Hydrate a carried row that depends on reduced placement or claim handles
@@ -678,10 +657,8 @@ fn fold_delta(
             .is_some_and(|event| matches!(event.kind, EventKind::SessionRebirth));
         if starts_with_rebirth {
             for carried in &carryover.agents {
-                if carried.ended_at.is_none() && !seed.identity.launch_consumed(&carried.agent_id) {
-                    seed.agents
-                        .entry((carried.kind.clone(), carried.agent_id.clone()))
-                        .or_insert_with(|| Arc::clone(carried));
+                if carried.ended_at.is_none() {
+                    seed.hydrate(carried);
                 }
             }
         }
@@ -719,30 +696,22 @@ fn fold_delta(
                     carried.kind == key.0
                         && carried.launch_key() == launch
                         && carried.epoch >= epoch
-                        && !seed.identity.launch_consumed(&carried.agent_id)
                 }) {
-                    seed.agents
-                        .entry((carried.kind.clone(), carried.agent_id.clone()))
-                        .or_insert_with(|| Arc::clone(carried));
+                    seed.hydrate(carried);
                 }
             }
             if let Some(launch) = launch {
                 for carried in carryover.provisionals().iter().filter(|carried| {
-                    carried.kind == key.0
-                        && carried.launch_id.as_ref() == Some(launch)
-                        && !seed.identity.launch_consumed(&carried.agent_id)
+                    carried.kind == key.0 && carried.launch_id.as_ref() == Some(launch)
                 }) {
-                    seed.agents
-                        .entry((carried.kind.clone(), carried.agent_id.clone()))
-                        .or_insert_with(|| Arc::clone(carried));
+                    seed.hydrate(carried);
                 }
             }
             for key in std::iter::once(key).chain(predecessor) {
-                if seed.agents.contains_key(&key) || seed.identity.launch_consumed(&key.1) {
-                    continue;
-                }
-                if let Some(carried) = carryover.get(&key.0, &key.1) {
-                    seed.agents.insert(key, Arc::clone(carried));
+                if !seed.agents.contains_key(&key)
+                    && let Some(carried) = carryover.get(&key.0, &key.1)
+                {
+                    seed.hydrate(carried);
                 }
             }
         }
@@ -761,10 +730,12 @@ fn fold_delta(
     }
 
     let (map, mut agent_identity) = (seed.agents, seed.identity);
-    let resume_outcomes: Vec<ResumeOutcome> =
-        reduce_resume_outcomes_seeded(seed.resume_outcomes, events, now)
-            .into_values()
-            .collect();
+    let resume_outcomes = fold_resume_outcomes(
+        seed.resume_outcomes
+            .into_iter()
+            .chain(events.iter().filter_map(resume_outcome_for_event)),
+        now,
+    );
     let mut raw_agents: Vec<_> = map.into_values().collect();
     let provisional: Vec<_> = raw_agents
         .iter()
@@ -773,8 +744,14 @@ fn fold_delta(
         .map(|(index, agent)| (index, agent.name.clone(), agent.name_explicit))
         .collect();
     let reducer_identity = (!provisional.is_empty()).then(|| agent_identity.clone());
-    let merged_resume_outcomes =
-        merge_resume_outcomes(&carryover.resume_outcomes, &resume_outcomes, now);
+    let merged_resume_outcomes = fold_resume_outcomes(
+        carryover
+            .resume_outcomes
+            .iter()
+            .chain(&resume_outcomes)
+            .cloned(),
+        now,
+    );
     let carryover = if seed.saw_session_rebirth && !rebirth_precedes_delta {
         carryover.unstamped_for_rebirth()
     } else {
@@ -876,7 +853,7 @@ pub(in crate::store) fn catch_up_with_pending(
     let seed: BTreeMap<_, _> = rollup
         .agents
         .iter_shared()
-        .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent.clone()))
+        .map(|agent| (row_key(agent), agent.clone()))
         .collect();
     let (agents, identity) = reduce_agent_states_seeded_with_identity(
         seed,
@@ -895,16 +872,24 @@ pub(in crate::store) fn catch_up_with_pending(
     })
 }
 
-fn catch_up_rollup_layered(paths: &StatePaths) -> Result<Rollup> {
-    let generation = lifecycle_log_generation(paths);
-    let log = LogHead::new(generation, fs::metadata(&paths.events_log).ok());
-    let base = paths
+fn persisted_base(paths: &StatePaths, log: LogHead) -> Option<RollupCache> {
+    paths
         .rollup_cache()
         .as_deref()
         .and_then(read_rollup_cache)
         .filter(|cache| log.accepts(cache))
-        .map(owned_base);
-    catch_up_from(base, paths, workspace_carryover(paths)?, log)
+        .map(owned_base)
+}
+
+fn catch_up_rollup_layered(paths: &StatePaths) -> Result<Rollup> {
+    let generation = lifecycle_log_generation(paths);
+    let log = LogHead::new(generation, fs::metadata(&paths.events_log).ok());
+    catch_up_from(
+        persisted_base(paths, log),
+        paths,
+        workspace_carryover(paths)?,
+        log,
+    )
 }
 
 /// The base-parameterized fold core every entry point shares: resume from
@@ -932,26 +917,13 @@ fn catch_up_from(
         }) => {
             let seed: BTreeMap<_, _> = raw_agents
                 .into_iter()
-                .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent))
-                .collect();
-            let resume_seed = resume_outcomes
-                .into_iter()
-                .map(|outcome| {
-                    (
-                        (
-                            outcome.kind.clone(),
-                            outcome.agent_id.clone(),
-                            outcome.message_id.clone(),
-                        ),
-                        outcome,
-                    )
-                })
+                .map(|agent| (row_key(&agent), agent))
                 .collect();
             (
                 FoldDeltaSeed {
                     agents: seed,
                     identity: agent_identity,
-                    resume_outcomes: resume_seed,
+                    resume_outcomes,
                     saw_session_rebirth,
                 },
                 extent.offset,
@@ -988,19 +960,28 @@ fn catch_up_from(
     })
 }
 
-fn reduce_resume_outcomes_seeded(
-    mut seed: BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome>,
-    events: &[FoldEvent<'_>],
+fn fold_resume_outcomes(
+    outcomes: impl IntoIterator<Item = ResumeOutcome>,
     now: Timestamp,
-) -> BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome> {
-    for event in events {
-        let Some(outcome) = resume_outcome_for_event(event) else {
-            continue;
-        };
-        upsert_resume_outcome(&mut seed, outcome);
+) -> Vec<ResumeOutcome> {
+    let mut map: BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome> = BTreeMap::new();
+    for outcome in outcomes {
+        let key = (
+            outcome.kind.clone(),
+            outcome.agent_id.clone(),
+            outcome.message_id.clone(),
+        );
+        match map.get(&key) {
+            Some(existing) if resume_outcome_cmp(existing, &outcome).is_ge() => {}
+            _ => {
+                map.insert(key, outcome);
+            }
+        }
     }
-    prune_resume_outcomes(&mut seed, now);
-    seed
+    map.retain(|_, outcome| {
+        now.duration_since(outcome.updated_at).as_secs() <= RESUME_OUTCOME_RETENTION_SECS
+    });
+    map.into_values().collect()
 }
 
 fn resume_outcome_for_event(event: &FoldEvent<'_>) -> Option<ResumeOutcome> {
@@ -1024,50 +1005,10 @@ fn resume_outcome_for_event(event: &FoldEvent<'_>) -> Option<ResumeOutcome> {
     })
 }
 
-fn merge_resume_outcomes(
-    carryover: &[ResumeOutcome],
-    live: &[ResumeOutcome],
-    now: Timestamp,
-) -> Vec<ResumeOutcome> {
-    let mut map = BTreeMap::new();
-    for outcome in carryover.iter().chain(live) {
-        upsert_resume_outcome(&mut map, outcome.clone());
-    }
-    prune_resume_outcomes(&mut map, now);
-    map.into_values().collect()
-}
-
-fn upsert_resume_outcome(
-    map: &mut BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome>,
-    outcome: ResumeOutcome,
-) {
-    let key = (
-        outcome.kind.clone(),
-        outcome.agent_id.clone(),
-        outcome.message_id.clone(),
-    );
-    match map.get(&key) {
-        Some(existing) if resume_outcome_cmp(existing, &outcome).is_ge() => {}
-        _ => {
-            map.insert(key, outcome);
-        }
-    }
-}
-
-fn resume_outcome_cmp(left: &ResumeOutcome, right: &ResumeOutcome) -> std::cmp::Ordering {
+fn resume_outcome_cmp(left: &ResumeOutcome, right: &ResumeOutcome) -> Ordering {
     left.enqueued_at
         .cmp(&right.enqueued_at)
         .then_with(|| left.updated_at.cmp(&right.updated_at))
-        .then_with(|| left.message_id.as_str().cmp(right.message_id.as_str()))
-}
-
-fn prune_resume_outcomes(
-    map: &mut BTreeMap<(AgentKind, AgentSessionId, MessageId), ResumeOutcome>,
-    now: Timestamp,
-) {
-    map.retain(|_, outcome| {
-        now.duration_since(outcome.updated_at).as_secs() <= RESUME_OUTCOME_RETENTION_SECS
-    });
 }
 
 /// Preserve retained audit identity before the active event log rotates.
@@ -1090,16 +1031,12 @@ pub(crate) fn stage_carryover_for_rotation(paths: &StatePaths, min_bytes: u64) -
         return Ok(read_carryover(&paths.agents_carryover)?.agents.len());
     }
 
-    let base = paths
-        .rollup_cache()
-        .as_deref()
-        .and_then(read_rollup_cache)
-        .filter(|cache| log.accepts(cache))
-        .map(owned_base);
-    let identity = super::assemble::WorkspaceSnapshotIdentity::from_paths(paths);
-    let mut carryover = FoldCarryover::from_raw(read_carryover(&paths.agents_carryover)?);
-    carryover.stamp_root_lane(identity.project_root.as_deref());
-    let rollup = catch_up_from(base, paths, Arc::new(carryover), log)?;
+    crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
+    let base = persisted_base(paths, log);
+    let carryover = Arc::new(FoldCarryover::from_raw(read_carryover(
+        &paths.agents_carryover,
+    )?));
+    let rollup = catch_up_from(base, paths, carryover, log)?;
     let agents = retain_carryover_agents(rollup.agents.to_vec(), event_log::DEFAULT_RETENTION);
     let carryover_agents = agents.len();
     let agent_identity = rollup
@@ -1242,6 +1179,7 @@ impl RollupCursor {
         // Stamped before any read, so a carryover replaced mid-fold reads as
         // changed on the next call rather than hiding behind this one.
         let carryover_stamp = StampedPath::of(&paths.agents_carryover).stamp;
+        let mut warm = None;
         if let Some(held) = self.held.take() {
             let current = log.accepts(&held.rollup.base);
             if current
@@ -1260,19 +1198,17 @@ impl RollupCursor {
             if current
                 && held.rollup.extent().offset < log.len
                 && let Ok(carryover) = workspace_carryover(paths)
-                && let Ok(rollup) =
-                    catch_up_from(Some(owned_base(held.rollup.base)), paths, carryover, log)
             {
-                self.held = Some(CursorState {
-                    rollup: rollup.clone(),
-                    carryover: carryover_stamp,
-                });
-                return Ok(rollup);
+                warm =
+                    catch_up_from(Some(owned_base(held.rollup.base)), paths, carryover, log).ok();
             }
             // Identity changed, the offset regressed, or only the carryover
             // moved: the in-memory merge is stale, so reload from disk.
         }
-        let rollup = catch_up_rollup_layered(paths)?;
+        let rollup = match warm {
+            Some(rollup) => rollup,
+            None => catch_up_rollup_layered(paths)?,
+        };
         self.held = Some(CursorState {
             rollup: rollup.clone(),
             carryover: carryover_stamp,

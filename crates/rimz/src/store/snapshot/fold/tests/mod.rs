@@ -37,7 +37,11 @@ fn catch_up_rollup(
 }
 
 fn write_rollup_cache(paths: &StatePaths, cache: &RollupCache) -> Result<()> {
-    write_cache(paths, cache)
+    let rollup = Rollup {
+        base: Arc::new(cache.clone()),
+        ..Rollup::from_agents(Vec::new())
+    };
+    super::write_rollup_cache(paths, &rollup)
 }
 
 fn recent(secs_ago: u64) -> jiff::Timestamp {
