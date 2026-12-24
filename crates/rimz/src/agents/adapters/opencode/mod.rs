@@ -53,14 +53,15 @@ use super::definition::{
     TurnLifecycleReadiness,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
+use super::install_report::report_files;
 use super::lifecycle::LifecycleSignal;
-use super::managed_source::RIMZ_MANAGED_MARKER;
+use super::managed_source::file_is_rimz_managed;
 use super::observation::AgentUsageSummary;
 use super::pricing::PriceBook;
 use super::{
-    AgentContext, AgentErr, AgentLifecycleObservation, HookInstallFilePreview,
-    HookInstallFileReport, HookOutput, HookRouting, Result, SanitizedPrompt, SubagentIdentity,
-    optional_payload_string, read_optional_file, resolve_subagent_identity, sanitize_user_prompt,
+    AgentContext, AgentErr, AgentLifecycleObservation, HookInstallFilePreview, HookOutput,
+    HookRouting, Result, SanitizedPrompt, SubagentIdentity, optional_payload_string,
+    read_optional_file, resolve_subagent_identity, sanitize_user_prompt,
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
@@ -277,6 +278,7 @@ const OPENCODE_HOOKS: &[HookEventSpec] = &[
 
 const PLUGIN_SOURCE: &str = include_str!("index.ts");
 const TUI_SOURCE: &str = include_str!("tui.ts");
+const BUNDLE_FILES: &[(&str, &str)] = &[("index.ts", PLUGIN_SOURCE), ("tui.ts", TUI_SOURCE)];
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct OpencodeAdapter;
@@ -941,53 +943,42 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             }]),
             _ => None,
         });
+        let errored = payloads::errored(&parsed);
+        let awaiting = |kind, detail, native_key, permission_tool| LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind,
+            ask_id: None,
+            detail,
+            native_key,
+            granted_mode: None,
+            permission_tool,
+            plan_excerpt: None,
+        };
         let signal = match event_name {
             "session_created" | "client_idle" => Some(LifecycleSignal::Registered),
-            "permission_ask" => Some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind: AskKind::Permission,
-                ask_id: None,
-                detail: parsed.title.clone(),
-                native_key: parsed.request_id.clone(),
-                granted_mode: None,
-                permission_tool: crate::agent_activity::ToolUse::from_name_and_patterns(
+            "permission_ask" => Some(awaiting(
+                AskKind::Permission,
+                parsed.title.clone(),
+                parsed.request_id.clone(),
+                crate::agent_activity::ToolUse::from_name_and_patterns(
                     parsed.tool_name.as_deref(),
                     parsed.patterns.as_deref(),
                 ),
-                plan_excerpt: None,
-            }),
-            "question_ask" => Some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind: AskKind::Question,
-                ask_id: None,
-                detail: parsed.title.clone(),
-                native_key: parsed.request_id.clone(),
-                granted_mode: None,
-                permission_tool: None,
-                plan_excerpt: None,
-            }),
+            )),
+            "question_ask" => Some(awaiting(
+                AskKind::Question,
+                parsed.title.clone(),
+                parsed.request_id.clone(),
+                None,
+            )),
             "chat_message" | "client_running" => {
                 Some(LifecycleSignal::TurnStarted { turn_id: None })
             }
             "session_idle" if parsed.plan_proposed == Some(true) => {
-                Some(LifecycleSignal::AwaitingInput {
-                    extra_questions: 0,
-                    kind: AskKind::PlanApproval,
-                    ask_id: None,
-                    detail: None,
-                    native_key: None,
-                    granted_mode: None,
-                    permission_tool: None,
-                    plan_excerpt: None,
-                })
+                Some(awaiting(AskKind::PlanApproval, None, None, None))
             }
-            "session_idle" => Some(LifecycleSignal::TurnEnded {
-                errored: false,
-                parked_on_background: false,
-                turn_id: None,
-            }),
-            "session_error" => Some(LifecycleSignal::TurnEnded {
-                errored: true,
+            "session_idle" | "session_error" => Some(LifecycleSignal::TurnEnded {
+                errored: event_name == "session_error",
                 parked_on_background: false,
                 turn_id: None,
             }),
@@ -1005,13 +996,11 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             "session_compacting" => Some(LifecycleSignal::Compacting),
             "session_compacted" => Some(LifecycleSignal::CompactionEnded {
                 auto: None,
-                failed: payloads::errored(&parsed),
+                failed: errored,
                 echo: false,
             }),
             "SubagentStart" => Some(LifecycleSignal::SubagentStarted),
-            "SubagentStop" => Some(LifecycleSignal::SubagentStopped {
-                errored: payloads::errored(&parsed),
-            }),
+            "SubagentStop" => Some(LifecycleSignal::SubagentStopped { errored }),
             "session_ended" => Some(LifecycleSignal::Ended),
             _ => None,
         };
@@ -1045,7 +1034,6 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 database::newest_file(login_env).map(|path| path.to_string_lossy().into_owned())
             });
         observation.parent_agent_id = parent_agent_id;
-        let errored = payloads::errored(&parsed);
         if event_name == "SubagentStop" {
             observation.subagent_outcome = if errored {
                 Some(crate::agents::SubagentOutcome::Failed)
@@ -1128,19 +1116,25 @@ fn install_blocker_at(path: &Path) -> Option<String> {
 
 struct OpencodeManagedIntegration;
 
+impl OpencodeManagedIntegration {
+    fn preflight(&self, env: &BTreeMap<String, String>) -> Result<Vec<HookInstallFilePreview>> {
+        if let Some(reason) = super::ManagedIntegration::install_blocker(self, env) {
+            return Err(AgentErr::Install {
+                agent: "opencode",
+                reason,
+            });
+        }
+        OpencodeBundle::resolve()?.preflight()
+    }
+}
+
 impl super::ManagedIntegration for OpencodeManagedIntegration {
     fn install(
         &self,
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<super::HookInstallReport> {
-        if let Some(reason) = self.install_blocker(env) {
-            return Err(AgentErr::Install {
-                agent: "opencode",
-                reason,
-            });
-        }
-        let files = OpencodeBundle::resolve()?.preflight()?;
+        let files = self.preflight(env)?;
         for file in &files {
             if file.candidate.is_empty() {
                 std::fs::remove_file(&file.path).map_err(|source| AgentErr::InstallIo {
@@ -1155,13 +1149,7 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
         Ok(super::HookInstallReport {
             plugin_dir: None,
             agent: "opencode",
-            files: files
-                .into_iter()
-                .map(|file| HookInstallFileReport {
-                    path: file.path,
-                    existed: file.existed,
-                })
-                .collect(),
+            files: report_files(files.iter().map(|file| (file.path.as_path(), file.existed))),
             installed_events: opencode_event_names(),
         })
     }
@@ -1171,15 +1159,9 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<super::HookInstallPreview> {
-        if let Some(reason) = self.install_blocker(env) {
-            return Err(AgentErr::Install {
-                agent: "opencode",
-                reason,
-            });
-        }
         Ok(super::HookInstallPreview {
             agent: "opencode",
-            files: OpencodeBundle::resolve()?.preflight()?,
+            files: self.preflight(env)?,
             planned_events: opencode_event_names(),
             status_line_change: None,
             plugin_dir: None,
@@ -1188,13 +1170,9 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
 
     fn uninstall(&self, _env: &BTreeMap<String, String>) -> Result<super::HookUninstallReport> {
         let bundle = OpencodeBundle::resolve()?;
-        let mut files = Vec::new();
+        let mut removed = Vec::new();
         for file in bundle.inspect()? {
-            if !file
-                .original
-                .as_deref()
-                .is_some_and(opencode_managed_source)
-            {
+            if !file.original.as_deref().is_some_and(file_is_rimz_managed) {
                 continue;
             }
             std::fs::remove_file(&file.path).map_err(|source| AgentErr::InstallIo {
@@ -1202,10 +1180,7 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
                 path: file.path.clone(),
                 source,
             })?;
-            files.push(HookInstallFileReport {
-                path: file.path,
-                existed: true,
-            });
+            removed.push(file.path);
         }
         match std::fs::remove_dir(&bundle.directory) {
             Ok(()) => {}
@@ -1224,12 +1199,12 @@ impl super::ManagedIntegration for OpencodeManagedIntegration {
         }
         Ok(super::HookUninstallReport {
             agent: "opencode",
-            removed_events: if files.is_empty() {
+            removed_events: if removed.is_empty() {
                 Vec::new()
             } else {
                 opencode_event_names()
             },
-            files,
+            files: report_files(removed.iter().map(|path| (path.as_path(), true))),
         })
     }
 
@@ -1327,7 +1302,7 @@ impl OpencodeBundle {
     fn inspect(&self) -> Result<Vec<HookInstallFilePreview>> {
         self.check_directory()?;
         let mut files = Vec::new();
-        for (name, source) in [("index.ts", PLUGIN_SOURCE), ("tui.ts", TUI_SOURCE)] {
+        for &(name, source) in BUNDLE_FILES {
             let path = self.directory.join(name);
             let original = read_opencode_source(&path)?;
             files.push(HookInstallFilePreview {
@@ -1356,7 +1331,7 @@ impl OpencodeBundle {
             if file
                 .original
                 .as_deref()
-                .is_some_and(|text| !opencode_managed_source(text))
+                .is_some_and(|text| !file_is_rimz_managed(text))
             {
                 return Err(AgentErr::Install {
                     agent: "opencode",
@@ -1372,33 +1347,31 @@ impl OpencodeBundle {
 
     fn installed(&self) -> bool {
         self.inspect().is_ok_and(|files| {
-            files.len() == 2
-                && files.iter().all(|file| {
-                    file.original
-                        .as_deref()
-                        .is_some_and(opencode_managed_source)
-                })
+            files.len() == BUNDLE_FILES.len()
+                && files
+                    .iter()
+                    .all(|file| file.original.as_deref().is_some_and(file_is_rimz_managed))
         })
     }
 
     fn managed_artifacts_present(&self) -> bool {
         let bundle_owned = self.check_directory().is_ok()
-            && ["index.ts", "tui.ts"].iter().any(|name| {
+            && BUNDLE_FILES.iter().any(|(name, _)| {
                 read_opencode_source(&self.directory.join(name))
-                    .is_ok_and(|text| text.as_deref().is_some_and(opencode_managed_source))
+                    .is_ok_and(|text| text.as_deref().is_some_and(file_is_rimz_managed))
             });
         bundle_owned
             || self.legacy.as_ref().is_some_and(|path| {
                 read_opencode_source(path)
-                    .is_ok_and(|text| text.as_deref().is_some_and(opencode_managed_source))
+                    .is_ok_and(|text| text.as_deref().is_some_and(file_is_rimz_managed))
             })
     }
 
     fn wiring_input_paths(self) -> Vec<PathBuf> {
-        let mut paths = vec![
-            self.directory.join("index.ts"),
-            self.directory.join("tui.ts"),
-        ];
+        let mut paths: Vec<_> = BUNDLE_FILES
+            .iter()
+            .map(|(name, _)| self.directory.join(name))
+            .collect();
         paths.extend(self.legacy);
         paths.push(self.directory);
         paths
@@ -1427,12 +1400,6 @@ fn read_opencode_source(path: &Path) -> Result<Option<String>> {
         }
     }
     read_optional_file("opencode", path)
-}
-
-fn opencode_managed_source(text: &str) -> bool {
-    text.lines()
-        .next()
-        .is_some_and(|line| line.contains(RIMZ_MANAGED_MARKER))
 }
 
 fn opencode_event_names() -> Vec<String> {
