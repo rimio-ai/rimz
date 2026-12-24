@@ -498,6 +498,33 @@ fn reset_credit_selection_prefers_the_soonest_known_expiry() {
 }
 
 #[test]
+fn reset_credit_selection_skips_idless_credits() {
+    let dated = vec![
+        ResetCreditDetail {
+            id: None,
+            expires_at: Timestamp::from_second(100).ok(),
+        },
+        ResetCreditDetail {
+            id: Some("later".to_owned()),
+            expires_at: Timestamp::from_second(200).ok(),
+        },
+    ];
+    assert_eq!(select_reset_credit_id(&dated), Some("later"));
+
+    let undated = vec![
+        ResetCreditDetail {
+            id: None,
+            expires_at: None,
+        },
+        ResetCreditDetail {
+            id: Some("usable".to_owned()),
+            expires_at: None,
+        },
+    ];
+    assert_eq!(select_reset_credit_id(&undated), Some("usable"));
+}
+
+#[test]
 fn consume_reset_credit_sends_codex_oauth_contract() {
     let (origin, server) = serve_once(r#"{"code":"reset","windows_reset":2}"#);
     let credentials = CodexOauthCredentials {

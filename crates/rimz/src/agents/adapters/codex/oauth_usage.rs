@@ -457,11 +457,9 @@ fn summarize_reset_credits(
 fn select_reset_credit_id(details: &[ResetCreditDetail]) -> Option<&str> {
     details
         .iter()
-        .filter_map(|detail| detail.expires_at.map(|expiry| (expiry, detail)))
-        .min_by_key(|(expiry, _)| *expiry)
-        .map(|(_, detail)| detail)
-        .or_else(|| details.first())
-        .and_then(|detail| detail.id.as_deref())
+        .filter_map(|detail| Some((detail.id.as_deref()?, detail.expires_at)))
+        .min_by_key(|(_, expires_at)| (expires_at.is_none(), *expires_at))
+        .map(|(id, _)| id)
 }
 
 fn fetch_reset_credit_state(
