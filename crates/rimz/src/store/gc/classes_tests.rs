@@ -1183,3 +1183,160 @@ fn owned_sweep_reads_the_holder_not_a_late_end_of_a_replaced_session() {
         "the live agent keeps its unit"
     );
 }
+
+#[test]
+fn collect_state_reports_per_class_counts_and_wait_outputs_for_preview_and_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
+    let age = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+    fs::create_dir_all(&paths.events_archive_dir).unwrap();
+    let log_file = paths.events_archive_dir.join("events.old.jsonl");
+    fs::write(&log_file, b"log-entry").unwrap();
+    age(&log_file);
+
+    let notes_run = paths.team_notes_dir.join("old-run");
+    fs::create_dir_all(&notes_run).unwrap();
+    let notes_manifest = notes_run.join("run.json");
+    let manifest_json = serde_json::json!({
+        "version": 1,
+        "team": "forge",
+        "created_at": "2026-11-07T00:00:00Z",
+        "checkout": temp.path(),
+    });
+    fs::write(&notes_manifest, serde_json::to_vec(&manifest_json).unwrap()).unwrap();
+    age(&notes_manifest);
+    age(&notes_run);
+    let notes_bytes = crate::disk::usage::dir_size(&notes_run);
+
+    let owned_unit = paths.agents_dir.join("orphan");
+    fs::create_dir_all(&owned_unit).unwrap();
+    let owned_note = owned_unit.join("note");
+    fs::write(&owned_note, b"owned-note").unwrap();
+    age(&owned_note);
+    age(&owned_unit);
+    let owned_bytes = crate::disk::usage::dir_size(&owned_unit);
+
+    let tmp_unit = paths.temp_unit_dir(Some("orphan"));
+    fs::create_dir_all(&tmp_unit).unwrap();
+    let tmp_note = tmp_unit.join("note");
+    fs::write(&tmp_note, b"tmp-note").unwrap();
+    age(&tmp_note);
+    age(&tmp_unit);
+    let tmp_bytes = crate::disk::usage::dir_size(&tmp_unit);
+
+    let out_reader = paths.out_reader_dir(Some("armer"));
+    fs::create_dir_all(&out_reader).unwrap();
+    let wait_out = out_reader.join("wait-old.output");
+    fs::write(&wait_out, b"wait-out").unwrap();
+    age(&wait_out);
+    let out_bytes = b"wait-out".len() as u64 + fs::symlink_metadata(&out_reader).unwrap().len();
+
+    let stale_lock = paths.lock_path("stale.lock");
+    fs::create_dir_all(stale_lock.parent().unwrap()).unwrap();
+    fs::write(&stale_lock, b"lockdata").unwrap();
+    let held_lock_path = paths.lock_path("held.lock");
+    let _held_lock = crate::disk::lock::WorkspaceLock::acquire(&held_lock_path).unwrap();
+
+    let empty_dir = paths.empty_room_dir().join("gone");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let empty_file = empty_dir.join("report");
+    fs::write(&empty_file, b"empty-note").unwrap();
+    age(&empty_file);
+    age(&empty_dir);
+    let empty_bytes = crate::disk::usage::dir_size(&empty_dir);
+
+    let transcript_file = paths.transcript_dir.join("old.jsonl");
+    fs::create_dir_all(&paths.transcript_dir).unwrap();
+    fs::write(&transcript_file, b"transcript-row").unwrap();
+    age(&transcript_file);
+
+    let run = |dry_run| {
+        collect_state(
+            &paths,
+            GcPolicy {
+                older_than: retention::DEFAULT_OLDER_THAN,
+                tmp_grace: retention::DEFAULT_TMP_GRACE,
+                transcript_retention: HistoryRetention::Duration(Duration::from_secs(86_400)),
+                team_notes_retention: HistoryRetention::Duration(Duration::from_secs(86_400)),
+                team_notes_open: |_| false,
+            },
+            dry_run,
+            &|_| Ok(false),
+            &|_| temp_owner,
+        )
+        .unwrap()
+    };
+
+    let (preview, preview_waits) = run(true);
+    for path in [
+        &log_file,
+        &notes_run,
+        &owned_unit,
+        &tmp_unit,
+        &wait_out,
+        &stale_lock,
+        &held_lock_path,
+        &empty_dir,
+        &transcript_file,
+    ] {
+        assert!(path.exists(), "dry-run must preserve {}", path.display());
+    }
+
+    let (applied, applied_waits) = run(false);
+    assert_eq!((preview_waits, applied_waits), (1, 1));
+
+    let row = |rows: &[crate::store::gc::ClassReport], name: &str| {
+        let found = rows
+            .iter()
+            .find(|row| row.class == name)
+            .unwrap_or_else(|| panic!("missing class row `{name}`"));
+        (
+            found.files_removed,
+            found.bytes_removed,
+            found.locks_would_check,
+            found.bytes_retained,
+        )
+    };
+    let expected_shared = [
+        ("log", (1, b"log-entry".len() as u64, 0, None)),
+        ("team-notes", (1, notes_bytes, 0, Some(0))),
+        ("owned", (1, owned_bytes, 0, None)),
+        ("tmp", (1, tmp_bytes, 0, None)),
+        ("out", (1, out_bytes, 0, None)),
+        ("empty", (1, empty_bytes, 0, None)),
+        (
+            "transcript",
+            (1, b"transcript-row".len() as u64, 0, Some(0)),
+        ),
+    ];
+    for (class, expected) in expected_shared {
+        assert_eq!(row(&preview, class), expected, "preview `{class}`");
+        assert_eq!(row(&applied, class), expected, "applied `{class}`");
+    }
+    assert_eq!(row(&preview, "locks"), (0, 0, 3, None));
+    assert_eq!(
+        row(&applied, "locks"),
+        (2, b"lockdata".len() as u64, 0, None)
+    );
+
+    for path in [
+        &log_file,
+        &notes_run,
+        &owned_unit,
+        &tmp_unit,
+        &wait_out,
+        &stale_lock,
+        &empty_dir,
+        &transcript_file,
+    ] {
+        assert!(!path.exists(), "apply must remove {}", path.display());
+    }
+    assert!(held_lock_path.exists());
+}

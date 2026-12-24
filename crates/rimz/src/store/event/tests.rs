@@ -1063,3 +1063,205 @@ fn compaction_evidence_event_key_decodes_both_directions() {
     );
     assert_eq!(legacy_payload.observation.compaction_evidence, None);
 }
+
+#[test]
+fn malformed_params_on_typed_methods_decode_to_other_preserving_method_and_params() {
+    let malformed = json!({"malformed": true});
+    let methods = [
+        AGENT_LIFECYCLE_METHOD,
+        SIGNAL_METHOD,
+        "agent.launched",
+        "agent.attached",
+        "agent.launch_warnings",
+        "agent.tune",
+        SOFT_COMPACT_CLAIMED_METHOD,
+        "session.death",
+        "message.queued",
+        "message.edited",
+        "message.after_met",
+        "message.when_met",
+        "message.sent",
+        "message.delivered",
+        "message.timed_out",
+        "message.errored",
+        "message.canceled",
+        "message.removed",
+        "message.abandoned",
+        "message.expired",
+        "message.archived",
+    ];
+    for method in methods {
+        let event = EventEnvelope::new(
+            workspace(),
+            "session",
+            "claude",
+            "agent",
+            method,
+            malformed.clone(),
+        );
+        match event.kind() {
+            EventKind::Other {
+                method: decoded_method,
+                params,
+            } => {
+                assert_eq!(decoded_method, method);
+                assert_eq!(params.get(), event.params.get(), "{method}");
+            }
+            other => panic!("expected EventKind::Other for {method}, got {other:?}"),
+        }
+    }
+
+    let rebirth = EventEnvelope::new(
+        workspace(),
+        "session",
+        "rimz",
+        "runtime",
+        "session.rebirth",
+        malformed,
+    );
+    assert_eq!(rebirth.kind(), EventKind::SessionRebirth);
+}
+
+#[test]
+fn typed_constructors_write_params_with_sorted_keys() {
+    let kind = AgentKind::new_unchecked("codex");
+    let (observation, _) = rich_lifecycle_observation();
+    let message = message_record();
+    let events = [
+        (
+            "session_rebirth",
+            EventEnvelope::session_rebirth(workspace(), "session"),
+        ),
+        (
+            "session_death",
+            EventEnvelope::session_death(
+                workspace(),
+                "session",
+                SessionDeathCause::Crash,
+                vec![SessionDeathAgent {
+                    kind: kind.clone(),
+                    agent_id: AgentSessionId::from("sess-1"),
+                    name: Some("amber-atlas".to_owned()),
+                }],
+            ),
+        ),
+        (
+            "agent_launched",
+            EventEnvelope::agent_launched(
+                workspace(),
+                "session",
+                &kind,
+                AgentLaunchPayload {
+                    agent_id: AgentSessionId::from("launch-1"),
+                    launch_id: Some(AgentSessionId::from("launch-1")),
+                    system_prompt_digest: Some("deadbeef".to_owned()),
+                    agent_name: "swift-otter".to_owned(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams::default(),
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Tmux, "%1")),
+                    runtime_owner: Some(RuntimeOwner::new(
+                        RuntimeOwnerKind::Agent,
+                        "launch-1",
+                        42,
+                        Some("12345".to_owned()),
+                    )),
+                    worktree_path: Some("/tmp/project".to_owned()),
+                    worktree_branch: Some("main".to_owned()),
+                    prompt: Some("go".to_owned()),
+                    description: Some("desc".to_owned()),
+                },
+            ),
+        ),
+        (
+            "agent_attached",
+            EventEnvelope::agent_attached(
+                workspace(),
+                "session",
+                &kind,
+                AgentAttachPayload {
+                    record: None,
+                    tier: None,
+                    middleware: None,
+                    labels: ["b", "a"].into_iter().map(str::to_owned).collect(),
+                    mode: Some(crate::agents::PermissionMode::Auto),
+                    agent_id: AgentSessionId::from("sess-1"),
+                    isolation: Some(crate::config::Isolation::Scoped),
+                    effective_isolation: Some(crate::config::Isolation::Scoped),
+                    launch_id: Some(AgentSessionId::from("launch-1")),
+                    epoch: Some(1),
+                    login: Some(crate::ids::LoginName::default()),
+                    pane_id: PaneId::from_parts(MuxName::Tmux, "%4"),
+                    pane_pid: Some(84),
+                    runtime_owner: RuntimeOwner::new(
+                        RuntimeOwnerKind::Agent,
+                        "sess-1",
+                        84,
+                        Some("67890".to_owned()),
+                    ),
+                },
+            ),
+        ),
+        (
+            "agent_launch_warnings",
+            EventEnvelope::agent_launch_warnings(
+                workspace(),
+                "session",
+                &kind,
+                AgentLaunchWarningsPayload {
+                    agent_id: AgentSessionId::from("sess-1"),
+                    launch_id: Some(AgentSessionId::from("launch-1")),
+                    warnings: vec!["degraded".to_owned()],
+                },
+            ),
+        ),
+        (
+            "agent_soft_compact_claimed",
+            EventEnvelope::agent_soft_compact_claimed(
+                workspace(),
+                "session",
+                &kind,
+                &SoftCompactClaim {
+                    agent_id: AgentSessionId::from("sess-1"),
+                    compactions: 1,
+                    rung: 1,
+                    threshold: crate::store::message::AutoCompact::Tokens(50_000),
+                    label: Some("50k".to_owned()),
+                    occupied_tokens: Some(60_000),
+                },
+            ),
+        ),
+        (
+            "agent_lifecycle",
+            EventEnvelope::agent_lifecycle(workspace(), "session", "claude", "Stop", &observation),
+        ),
+        (
+            "message_event",
+            EventEnvelope::message_event(
+                &message,
+                "session",
+                MessageEventMethod::Delivered,
+                Some("confirmed"),
+            ),
+        ),
+        (
+            "unresolved_message_event",
+            EventEnvelope::unresolved_message_event(
+                workspace(),
+                "session",
+                "@missing".to_owned(),
+                Some(crate::ids::LaneName::dashed("docs")),
+                MessageSender::System,
+                12,
+                "receiver not found".to_owned(),
+            ),
+        ),
+    ];
+
+    for (name, event) in events {
+        let raw = event.params.get();
+        let sorted: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(raw, sorted.to_string(), "{name}");
+    }
+}

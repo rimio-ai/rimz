@@ -831,3 +831,21 @@ fn runtime_sweep_reaps_empty_legacy_room_trees() {
     assert_eq!(report.runtime_roots_scanned, 1);
     assert!(!runtime.join("old-abcd").exists());
 }
+
+#[test]
+fn remove_dir_if_empty_ignores_non_empty_dir_whose_entry_is_planned() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join("busy");
+    fs::create_dir(&dir).unwrap();
+    let child = dir.join("still-here");
+    fs::write(&child, b"data").unwrap();
+    let mut sweep = Sweep::new(false);
+    sweep.planned.insert(child);
+    let mut report = GcReport::default();
+
+    sweep.remove_dir_if_empty(&dir, &mut report).unwrap();
+
+    assert_eq!(report, GcReport::default());
+    assert!(dir.is_dir());
+    assert!(!sweep.planned.contains(&dir));
+}
