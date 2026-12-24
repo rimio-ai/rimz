@@ -1,16 +1,3 @@
-//! The record of a run of a workflow script and the files beside it, at
-//! `owned/workflow-runs/<id>/`: `record.json`, the only truth; `answers.<generation>.jsonl`, the
-//! answer log; `calls.<generation>.jsonl`, the display call log of closed `workflow` calls;
-//! `journal.jsonl`, evidence nothing routes on; `files/<generation>/`, the sealed copies of the
-//! scripts the run reads; `steps/<number>/`, a command step's directory; and `results/`, the
-//! results and inputs too large for a line.
-//!
-//! The record holds the length of the log and of the journal, so a line past it does not count:
-//! [`commit`] is the one writer of all three, under the workspace lock, and cuts a file back to the
-//! length the record holds before it appends. The module owns its wire types and imports nothing
-//! from `harness`: a block is stored by its name, and a call's object, a result, and a failure as
-//! the JSON the harness types serialize to. Transitions belong to the harness.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -27,7 +14,6 @@ use crate::disk::parse_cache::FileStamp;
 use crate::disk::paths::WorkflowRunPaths;
 use crate::ids::WorkflowRunId;
 
-/// The record's own shape version; [`load`] refuses a record of any other before decoding it.
 pub const VERSION: u32 = 1;
 
 const LINE_RESULT_CAP: usize = 64 * 1024;
@@ -82,7 +68,6 @@ fn json_err(path: &Path) -> impl FnOnce(serde_json::Error) -> WorkflowRunStoreEr
     }
 }
 
-/// What a run runs: an installed workflow's name, a directory or file, or a script's text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
@@ -92,7 +77,6 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// The origin as a reader names the run: the installed name, the path, or `(script)`.
     pub fn label(&self) -> String {
         match self {
             Self::Name(name) => name.clone(),
@@ -102,8 +86,6 @@ impl Origin {
     }
 }
 
-/// What every launch of a run's step carries, in its supervised run's record, so the run finds it
-/// again by it alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
     pub run: WorkflowRunId,
@@ -111,25 +93,17 @@ pub struct Pin {
     pub attempt: u32,
 }
 
-/// Who started a run, which decides its standing and, for a top-level run, who its ending is
-/// reported to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Starter {
-    /// A person, from a shell.
     #[default]
     Hand,
-    /// An agent, by its launch id; `detach` when it asked for no report.
     Agent {
         kind: crate::ids::AgentKind,
         launch: crate::ids::AgentSessionId,
         #[serde(default)]
         detach: bool,
     },
-    /// A loop task's fire: the task's name at the fire, the fire, the evidence line of the
-    /// trigger it served, what the fire sealed into the run for its report row, whether it was
-    /// fired by hand, the fire's booking chain, and the row's `on`, which the run's launches
-    /// carry beside the chain.
     Task {
         task: String,
         fire: crate::ids::FireId,
@@ -149,7 +123,6 @@ pub enum Starter {
 }
 
 impl Starter {
-    /// Whether the run's ending is owed to its starter: an agent that did not detach, or a task.
     pub(crate) fn owed(&self) -> bool {
         match self {
             Self::Hand => false,
@@ -158,15 +131,12 @@ impl Starter {
         }
     }
 
-    /// Whether `agent` is the agent that started the run, by its launch, as a team's launcher
-    /// is matched.
     pub(crate) fn is_agent(&self, agent: &crate::agents::AgentState) -> bool {
         matches!(self, Self::Agent { kind, launch, .. }
             if agent.launch_id.as_ref() == Some(launch)
                 || (agent.kind == *kind && agent.answers_to(launch)))
     }
 
-    /// The loop fire that started the run.
     pub(crate) fn fire(&self) -> Option<&crate::ids::FireId> {
         match self {
             Self::Task { fire, .. } => Some(fire),
@@ -184,26 +154,18 @@ impl Starter {
     }
 }
 
-/// How many times a step is started in one files generation before its work gone with no ending
-/// fails it `died`.
 pub(crate) const STARTS: u32 = 3;
 
-/// The attempt a step opens at under files generation `files`. Each generation's steps open past
-/// the last attempt the generation before could start, so a pin names one attempt for the run's
-/// life and a resume never reads a launch of an earlier copy as its own.
 pub const fn first_attempt(files: u32) -> u32 {
     files.saturating_sub(1).saturating_mul(STARTS)
 }
 
 impl Record {
-    /// Starts made on `step` in this run's current files generation, or `None` for a block that
-    /// never starts work (`watch`, `sleep`, `workflow`, `schedule`, `now`).
     pub fn step_attempts(&self, step: &OpenStep) -> Option<u32> {
         matches!(step.block.as_str(), "agent" | "team" | "shell")
             .then(|| step.attempt.saturating_sub(first_attempt(self.files)))
     }
 
-    /// The run's state word: `running` until it ends, then `done`, `failed`, or `canceled`.
     pub fn state(&self) -> &'static str {
         match self.ended.as_ref().map(|ended| &ended.ending) {
             None => "running",
@@ -213,7 +175,6 @@ impl Record {
         }
     }
 
-    /// The `give_up` of the nearest called workflow enclosing `step`, if one set it.
     pub fn give_up(&self, step: &OpenStep) -> Option<Timestamp> {
         let mut parent = step.parent;
         while let Some(number) = parent {
@@ -229,14 +190,10 @@ impl Record {
         None
     }
 
-    /// Whether the tick wakes this run: while it has not ended, since any wake it waits on may
-    /// be lost, and after while it owes a report or a stop.
     pub(crate) fn needs_tick(&self) -> bool {
         self.ended.is_none() || self.report || !self.owed.is_empty()
     }
 
-    /// The directory `step`'s body works in: the run's checkout joined with the `cwd` of each
-    /// enclosing `workflow` call, outermost first. The root's base is the checkout.
     pub(crate) fn base(&self, step: &OpenStep) -> PathBuf {
         let mut cwds = Vec::new();
         let mut parent = step.parent;
@@ -270,8 +227,6 @@ impl Record {
         ))
     }
 
-    /// Where step `step` reads and runs: its `cwd`, absolute or relative to its body's
-    /// [`base`](Self::base), else its base.
     pub(crate) fn place(&self, step: &OpenStep) -> PathBuf {
         let base = self.base(step);
         match step.object.get("cwd").and_then(Value::as_str) {
@@ -280,8 +235,6 @@ impl Record {
         }
     }
 
-    /// Whether the run still holds the step attempt `pin` names: the run is open, and the step
-    /// is open at that attempt, starting or waiting on its launches.
     pub(crate) fn holds(&self, pin: &Pin) -> bool {
         self.ended.is_none()
             && pin.run == self.id
@@ -291,8 +244,6 @@ impl Record {
             })
     }
 
-    /// Whether the run is a shell loop task's command: a task's fire starts a top-level script's
-    /// text only for its command, and an installed workflow by its name.
     pub(crate) fn runs_task_command(&self) -> bool {
         self.parent_run.is_none()
             && matches!(self.starter, Starter::Task { .. })
@@ -300,7 +251,6 @@ impl Record {
     }
 }
 
-/// The agents of a room's supervised runs, by run id: whom an open step's launches name.
 pub struct StepAgents<'a> {
     runs: &'a [crate::store::run::RunRecord],
     agents: &'a [crate::agents::AgentState],
@@ -314,9 +264,6 @@ impl<'a> StepAgents<'a> {
         Self { runs, agents }
     }
 
-    /// The agent of `launch`: a supervised run's, or a team seat's. When swaps leave multiple
-    /// rows sharing the launch, returns the current live holder row rather than an ended
-    /// predecessor.
     pub fn agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
         if is_seat_launch(launch) {
             return select_launch_holder(
@@ -346,9 +293,6 @@ impl<'a> StepAgents<'a> {
         })
     }
 
-    /// Whether the agent of `launch` asks or awaits the user: a live row whose native status is
-    /// `Waiting`, or that carries an open raised ask (`AgentState::raised_ask`, attached from
-    /// `store::raised`). Ended rows never count.
     pub(crate) fn asking(&self, launch: &str) -> bool {
         self.asking_agent(launch).is_some()
     }
@@ -375,21 +319,14 @@ fn select_launch_holder<'a>(
 
 const SEAT_LAUNCH_PREFIX: &str = "seat:";
 
-/// A team seat's launch as a team step's launches name it: a seat other than its team's leader
-/// carries no supervised run.
 pub(crate) fn seat_launch(seat: &crate::agents::AgentState) -> String {
     format!("{SEAT_LAUNCH_PREFIX}{}:{}", seat.kind, seat.launch_key())
 }
 
-/// Whether `launch` encodes a non-leader team seat (produced by `seat_launch`) rather than a
-/// supervised run id.
 pub fn is_seat_launch(launch: &str) -> bool {
     launch.starts_with(SEAT_LAUNCH_PREFIX)
 }
 
-/// The first open agent or team step of `record` that waits on the user: one whose launch
-/// `agents` reads as asking or awaiting the user. The one reading of "a step waits on the user"
-/// for the sidebar, attention, `rimz workflow list`, and `rimz workflow wait`.
 pub fn waits_on_user(record: &Record, agents: &StepAgents<'_>) -> Option<u64> {
     if record.ended.is_some() {
         return None;
@@ -402,7 +339,6 @@ pub fn waits_on_user(record: &Record, agents: &StepAgents<'_>) -> Option<u64> {
     })
 }
 
-/// A process, by its id and its start token where the platform has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Process {
     pub pid: u32,
@@ -410,8 +346,6 @@ pub struct Process {
     pub start: Option<String>,
 }
 
-/// A timer held while a covered agent or team step waits on the user: when the wait began and a
-/// covered step that waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paused {
     pub since: Timestamp,
@@ -420,24 +354,17 @@ pub struct Paused {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bounds {
-    /// How many launches the run may make, restarts included.
     pub launches: u32,
-    /// How many calls the script may make.
     pub steps: u64,
-    /// How many of the run's agent and team steps may hold a launch at once.
     pub parallel: u32,
-    /// The run's timeout duration as given at start or resume (e.g. `"3h"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
-    /// When the run fails `timeout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<Timestamp>,
-    /// Held while an open agent or team step waits on the user; absent when counting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
 }
 
-/// Where the answer log is: its generation, and the bytes and lines the record covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogCursor {
     pub generation: u32,
@@ -451,36 +378,27 @@ pub struct Record {
     pub id: WorkflowRunId,
     pub origin: Origin,
     pub checkout: PathBuf,
-    /// The run's `args`, a `null` kept apart from none.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
     pub args: Option<Value>,
-    /// The version of the engine that started the run.
     pub engine: u32,
     pub bounds: Bounds,
-    /// When the room's holds of a launch give up, for a step no `workflow` call sets its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub give_up: Option<Timestamp>,
     #[serde(default)]
     pub skip_capacity: bool,
-    /// Every published start of an agent or team step, restarts included.
     pub launches: u32,
-    /// The generation of the sealed copies.
     pub files: u32,
     pub log: LogCursor,
-    /// The display call log's length in bytes (`calls.<log.generation>.jsonl`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub display_log: u64,
-    /// The journal's length in bytes.
     pub journal: u64,
-    /// How many of the log's lines the last script pass covered; none before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<usize>,
     pub open: BTreeMap<u64, OpenStep>,
-    /// Work to stop, kept until a stop succeeds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owed: Vec<Stop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,17 +408,10 @@ pub struct Record {
     pub starter: Starter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub booked_tier: Option<crate::agents::WorkflowTier>,
-    /// The run whose step command started this run, when one did. A nested run carries the
-    /// calling run's starter for standing and reports its ending to nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run: Option<WorkflowRunId>,
-    /// How many nested workflow starts stand above this run: zero for a top-level hand or task
-    /// start, else one past the calling run (for a step command's start) or the run stamped on
-    /// the starting agent's launch (or the launch of an agent above it).
     #[serde(default)]
     pub depth: u32,
-    /// The ending is owed to the starter, until the report is delivered. Always `false` when
-    /// `parent_run` is set.
     #[serde(default)]
     pub report: bool,
 }
@@ -509,56 +420,45 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
-/// A field that is present, `null` included.
 fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
 }
 
-/// A call the log does not answer yet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenStep {
     pub number: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
     pub block: String,
-    /// The call's object as the script passed it.
     pub object: Value,
     pub digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     pub summary: String,
     pub opened: Timestamp,
-    /// How many times the step has been started.
     pub attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<Timestamp>,
-    /// Held while this step or a step under it waits on the user; absent when counting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
     pub work: Work,
-    /// The newest false look recorded for an open `watch` step, updated only when readings change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_look: Option<WatchLook>,
 }
 
-/// What an open step waits on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Work {
-    /// Nothing started: a first start, or a restart, is due.
     Due,
-    /// A start the run's parallel cap or the room holds.
     Held {
         since: Timestamp,
         hold: Hold,
     },
-    /// A start in progress by `starter`, which alone may start the work.
     Starting {
         starter: Process,
     },
-    /// A command under its host, in `dir`, given `files`.
     Command {
         host: Process,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -566,18 +466,15 @@ pub enum Work {
         dir: PathBuf,
         files: PathBuf,
     },
-    /// A launch, by its launch ids, and an agent's handle.
     Launch {
         launches: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handle: Option<String>,
     },
     Watch,
-    /// A durable sleep until `until`, answered `null` once that instant passes.
     Sleep {
         until: Timestamp,
     },
-    /// A called workflow's body, with the `give_up` and `skip_capacity` the call set.
     Workflow {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         give_up: Option<Timestamp>,
@@ -587,7 +484,6 @@ pub enum Work {
 }
 
 impl Work {
-    /// What an open step waits on, in a phrase.
     pub(crate) fn waits_on(&self) -> String {
         match self {
             Self::Due => "its start".into(),
@@ -619,10 +515,7 @@ impl Work {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Hold {
-    /// The run's own parallel cap.
     Parallel,
-    /// The room, for this reason; with the kind of the machine gate's hold when that gate held
-    /// it, or the middleware hold key when launch middleware held it.
     Room {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -632,7 +525,6 @@ pub enum Hold {
     },
 }
 
-/// Work a run owes a stop.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stop {
@@ -645,7 +537,6 @@ pub enum Stop {
 pub struct Ended {
     pub ending: Ending,
     pub at: Timestamp,
-    /// The steps open at the end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open: Vec<u64>,
 }
@@ -660,7 +551,6 @@ pub enum Ending {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<u64>,
-        /// The failure that ended the run, when one did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<Value>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -669,8 +559,6 @@ pub enum Ending {
     Canceled,
 }
 
-/// Facts about the agent (or team leader) that ran an `agent` or `team` step, recorded when the
-/// step settles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,7 +572,6 @@ pub struct StepAgent {
     pub transcript: Option<String>,
 }
 
-/// One seat of a `team` step's cohort, ended seats included, recorded when the step settles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -702,7 +589,6 @@ pub struct StepSeat {
     pub run: Option<String>,
 }
 
-/// What the step's agent (or team leader) was doing at the moment of a timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeoutAgentState {
@@ -713,8 +599,6 @@ pub enum TimeoutAgentState {
     Unknown,
 }
 
-/// The agent's state at a timeout, with its identity, turn/rest/ask clock, and open ask text when
-/// present.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeoutAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,7 +614,6 @@ pub struct TimeoutAgent {
     pub ask: Option<String>,
 }
 
-/// Whether a live child taken by a timeout's tree stop was launched as a subagent or an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeoutChildKind {
@@ -738,14 +621,12 @@ pub enum TimeoutChildKind {
     Agent,
 }
 
-/// How RimZ's owed stop acted on a child recorded at a timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeoutChildStop {
     WithParent,
 }
 
-/// A live RimZ-launched child that the parent's owed timeout tree stop selects.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeoutChild {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,11 +663,6 @@ impl TimeoutAgent {
         }
     }
 
-    /// Classify an agent's turn/waiting state from its projected state row.
-    ///
-    /// Used both for timeout snapshots (`WorkflowRoom::step_facts`) and live step state
-    /// (`cli::workflow_view`) so both paths agree on asking, mid-turn, at-rest (with one
-    /// at-rest `since`), and unknown states.
     pub fn from_agent(
         state: &crate::disk::paths::StatePaths,
         holder: Option<&crate::agents::AgentState>,
@@ -890,7 +766,6 @@ fn open_ask_text(
     non_empty_trimmed(row.open_ask.as_ref().and_then(|ask| ask.detail.as_deref()))
 }
 
-/// Snapshot of a timed-out agent or team step, read off-lock before the owed stop runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeoutSnapshot {
     pub agent: TimeoutAgent,
@@ -899,7 +774,6 @@ pub struct TimeoutSnapshot {
 }
 
 impl TimeoutSnapshot {
-    /// Snapshot for a step that timed out before any supervised run registered for its pin.
     pub fn not_registered() -> Self {
         Self {
             agent: TimeoutAgent::bare(TimeoutAgentState::NotRegistered),
@@ -908,14 +782,12 @@ impl TimeoutSnapshot {
     }
 }
 
-/// One false look's time and readings for a `watch` step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchLook {
     pub at: Timestamp,
     pub readings: BTreeMap<String, Option<String>>,
 }
 
-/// An open step dropped when its enclosing `workflow` call closed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DroppedStep {
     pub number: u64,
@@ -923,7 +795,6 @@ pub struct DroppedStep {
     pub summary: String,
 }
 
-/// How a call settled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Settled {
@@ -931,7 +802,6 @@ pub enum Settled {
     Failure(Value),
 }
 
-/// One line of the answer log or display call log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnswerLine {
     pub number: u64,
@@ -954,8 +824,6 @@ pub struct AnswerLine {
     pub settled: Settled,
 }
 
-/// One step of a workflow run as stored: an answered step from the answers log, a closed
-/// `workflow` call from the display call log, or an open step from the record.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Answered(AnswerLine),
@@ -1028,7 +896,6 @@ enum WireOutcome {
     Failure(Value),
 }
 
-/// One journal entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub at: Timestamp,
@@ -1039,32 +906,13 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// The script's stage from here, after `after` calls.
-    Phase {
-        after: u64,
-        title: String,
-    },
-    Log {
-        after: u64,
-        text: String,
-    },
-    /// A step's work started, at an attempt.
-    Start {
-        step: u64,
-        attempt: u32,
-    },
-    Stop {
-        stop: Stop,
-    },
-    End {
-        ending: Ending,
-    },
+    Phase { after: u64, title: String },
+    Log { after: u64, text: String },
+    Start { step: u64, attempt: u32 },
+    Stop { stop: Stop },
+    End { ending: Ending },
 }
 
-/// What a sealed copy is: the script's file name, the directory a relative path it names is read
-/// against, whether its origin was a directory, the sealed key under the generation directory and
-/// relative path inside that sealed root when the copy sits in a sealed repository workflow
-/// folder, its resolution tier, or the sentence that refused it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sealed {
     pub name: String,
@@ -1082,7 +930,6 @@ pub struct Sealed {
     pub refusal: Option<String>,
 }
 
-/// What a copy is sealed from.
 pub(crate) enum SealFrom<'a> {
     Dir(&'a Path),
     File(&'a Path),
@@ -1090,7 +937,6 @@ pub(crate) enum SealFrom<'a> {
     Refused,
 }
 
-/// The sealed outcome under `dir` and the directory of its copy.
 pub(crate) fn copy_dir(dir: &Path) -> PathBuf {
     dir.join("workflow")
 }
@@ -1327,7 +1173,6 @@ fn decode_record(path: &Path, bytes: &[u8]) -> Result<Record> {
     serde_json::from_value(value).map_err(json_err(path))
 }
 
-/// The record at `paths`, if the run has one.
 pub fn load(paths: &WorkflowRunPaths) -> Result<Option<Record>> {
     load_record(&paths.record)
 }
@@ -1371,8 +1216,6 @@ fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths, Re
     Ok(records)
 }
 
-/// Every run record of the room `state`, the newest first. A record this RimZ cannot read is
-/// skipped with a warning, so one broken home hides no other run.
 pub fn list(state: &crate::StatePaths) -> Result<Vec<Record>> {
     Ok(listing(state)?.to_vec())
 }
@@ -1394,8 +1237,6 @@ fn list_strict(state: &crate::StatePaths) -> Result<Vec<Record>> {
     Ok(records)
 }
 
-/// Publish a run's first record by one rename of a staged home `staged`, which holds its first
-/// copy; refused when a home of that id exists.
 pub(crate) fn create(
     staged: &Path,
     paths: &WorkflowRunPaths,
@@ -1410,11 +1251,6 @@ pub(crate) fn create(
     )?)
 }
 
-/// The one writer of a run's record, log, and journal. `on_disk` is the record read under
-/// `_guard`: the log of `next`'s generation and the journal are cut back to the lengths it holds
-/// (refused when shorter), `answers` and `entries` are appended and synced, and `next` replaces
-/// the record with the new lengths. A log of a generation other than `on_disk`'s was written
-/// whole by `write_log`, and `next` names its cursor.
 pub fn commit(
     paths: &WorkflowRunPaths,
     on_disk: &Record,
@@ -1448,9 +1284,6 @@ pub fn commit(
     Ok(next)
 }
 
-/// Write a whole new log of `generation` holding `lines` and display `calls`, replacing any file
-/// of that generation (one the record does not name yet), its large results and inputs included,
-/// and give its cursor and display-log length.
 pub(crate) fn write_log(
     paths: &WorkflowRunPaths,
     generation: u32,
@@ -1490,7 +1323,6 @@ pub(crate) fn write_log(
     ))
 }
 
-/// Remove every log, display call log, large sidecar, and files generation `record` does not name.
 pub(crate) fn remove_stale(
     paths: &WorkflowRunPaths,
     record: &Record,
@@ -1539,16 +1371,12 @@ fn read_dir(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
     }
 }
 
-/// The log's lines the record covers, in the order they arrived, each with its whole outcome.
 pub fn answers(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
     let path = paths.answers(record.log.generation);
     let bytes = covered(&path, record.log.length)?;
     decode_lines(&path, &bytes, false)
 }
 
-/// The closed `workflow` calls recorded in the display call log (`calls.<generation>.jsonl`)
-/// that `record` covers. Missing or short display logs return empty, and malformed lines are
-/// skipped with a warning rather than failing.
 pub(crate) fn display_calls(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
     if record.display_log == 0 {
         return Ok(Vec::new());
@@ -1568,14 +1396,10 @@ pub(crate) fn display_calls(paths: &WorkflowRunPaths, record: &Record) -> Result
         );
         return Ok(Vec::new());
     }
-    // The length fits in memory: the file it covers was just read whole.
     bytes.truncate(record.display_log as usize);
     decode_lines(&path, &bytes, true)
 }
 
-/// Every step of `record` in ascending number order: closed `workflow` calls from the display
-/// call log, open steps from the record (winning over any stale display row of the same number),
-/// and answered lines from the answers log (winning over both).
 pub fn steps(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<Step>> {
     let mut merged = BTreeMap::new();
     for call in display_calls(paths, record)? {
@@ -1667,7 +1491,6 @@ fn decode_lines(path: &Path, bytes: &[u8], display_only: bool) -> Result<Vec<Ans
     Ok(decoded)
 }
 
-/// The journal's entries the record covers.
 pub fn journal(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<Entry>> {
     let bytes = covered(&paths.journal, record.journal)?;
     bytes
@@ -1689,7 +1512,6 @@ fn covered(path: &Path, length: u64) -> Result<Vec<u8>> {
             found: bytes.len() as u64,
         });
     }
-    // The length fits in memory: the file it covers was just read whole.
     bytes.truncate(length as usize);
     Ok(bytes)
 }
@@ -1813,7 +1635,6 @@ fn append_fitted(path: &Path, recorded: u64, bytes: &[u8], on_short: ShortFile) 
     Ok(base + bytes.len() as u64)
 }
 
-/// The sealed outcome under `dir`, if one was published.
 pub fn sealed(dir: &Path) -> Result<Option<Sealed>> {
     let path = dir.join("read.json");
     match std::fs::read(&path) {
@@ -1825,9 +1646,6 @@ pub fn sealed(dir: &Path) -> Result<Option<Sealed>> {
     }
 }
 
-/// Seal `from` at `dir`, whole or not at all: `read.json` holds `outcome`, and `workflow/`
-/// the copy, `workflow.js` for a file or text. A copy published first by another process stands,
-/// and is what this answers.
 pub(crate) fn seal(dir: &Path, outcome: &Sealed, from: SealFrom<'_>) -> Result<Sealed> {
     let parent = dir.parent().unwrap_or(dir);
     crate::disk::atomic::create_dir_all_mode(parent, 0o700)?;
@@ -1881,8 +1699,6 @@ fn stage(staged: &Path, outcome: &Sealed, from: SealFrom<'_>) -> Result<()> {
     }
 }
 
-/// Copy `from` to `to`, following each link whose target resolves inside `root` and refusing
-/// one that resolves outside it; a directory reached twice on one path is copied once.
 fn copy_tree(root: &Path, from: &Path, to: &Path, seen: &mut Vec<PathBuf>) -> Result<()> {
     std::fs::create_dir_all(to).map_err(io_err(to))?;
     seen.push(from.to_path_buf());
@@ -1907,7 +1723,6 @@ fn copy_tree(root: &Path, from: &Path, to: &Path, seen: &mut Vec<PathBuf>) -> Re
 
 #[cfg(test)]
 impl Record {
-    /// A live hand-started run at `checkout` with no open step: a fixture for readers' tests.
     pub(crate) fn sample(id: WorkflowRunId, checkout: &Path) -> Self {
         Self {
             version: VERSION,
@@ -1948,7 +1763,6 @@ impl Record {
         }
     }
 
-    /// The run as fire `fire` of task `task` started it: a fixture for readers' tests.
     pub(crate) fn task_started(mut self, task: &str, fire: crate::ids::FireId) -> Self {
         self.starter = Starter::Task {
             task: task.to_owned(),
@@ -1963,7 +1777,6 @@ impl Record {
         self
     }
 
-    /// Opens step `number` waiting on `work`: a fixture for readers' tests.
     pub(crate) fn with_step(mut self, number: u64, summary: &str, work: Work) -> Self {
         self.open.insert(
             number,

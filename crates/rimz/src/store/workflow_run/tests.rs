@@ -48,7 +48,6 @@ fn line(number: u64, result: Value) -> AnswerLine {
     }
 }
 
-/// A published home holding `record`, and the lock its writes take.
 fn created(
     state: &crate::disk::paths::StatePaths,
     paths: &WorkflowRunPaths,
@@ -76,7 +75,6 @@ fn a_line_past_the_recorded_length_is_cut_before_the_next_append() {
         &guard,
     )
     .unwrap();
-    // A writer that died after its append and before its record.
     crate::disk::atomic::append_record_bytes(&paths.answers(1), b"{\"torn\":").unwrap();
     let two = commit(
         &paths,
@@ -558,7 +556,6 @@ fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
         );
     }
 
-    // An ended seat is never treated as asking the user even if its status still reads Waiting.
     seat.status = crate::agents::AgentStatus::Waiting;
     seat.ended_at = Some(Timestamp::UNIX_EPOCH);
     let ended_agents = [leader, seat];
@@ -860,7 +857,6 @@ fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
     )
     .unwrap();
 
-    // Every new field round-trips through our own readers.
     let decoded = answers(&paths, &committed).unwrap();
     assert_eq!(
         decoded,
@@ -871,7 +867,6 @@ fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
     assert!(loaded.display_log > 0);
     assert!(loaded.open[&9].last_look.is_some());
 
-    // An older binary decodes both record.json and every line of answers.1.jsonl cleanly.
     let raw_record = std::fs::read(&paths.record).unwrap();
     let old_record: OldRecord = serde_json::from_slice(&raw_record).unwrap();
     assert_eq!(old_record.version, VERSION);
@@ -962,7 +957,6 @@ fn display_calls_round_trip_cut_torn_tails_and_tolerate_a_missing_file() {
         std::slice::from_ref(&call_one)
     );
 
-    // Torn tail past record.display_log is ignored on read and cut on next commit.
     crate::disk::atomic::append_record_bytes(&paths.calls(1), b"{\"torn\":").unwrap();
     assert_eq!(
         display_calls(&paths, &one).unwrap(),
@@ -987,7 +981,6 @@ fn display_calls_round_trip_cut_torn_tails_and_tolerate_a_missing_file() {
     .unwrap();
     assert_eq!(display_calls(&paths, &two).unwrap(), [call_one, call_two]);
 
-    // Deleting the display log never breaks reads or later commits.
     std::fs::remove_file(paths.calls(1)).unwrap();
     assert!(display_calls(&paths, &two).unwrap().is_empty());
     let call_three = AnswerLine {
@@ -1036,7 +1029,6 @@ fn write_log_and_remove_stale_manage_display_logs_and_input_sidecars() {
     )
     .unwrap();
 
-    // Seed a leftover file in gen 2 before write_log overwrites gen 2.
     std::fs::write(paths.results().join("2.99.input.json"), "{}").unwrap();
     let (cursor, display_len) = write_log(
         &paths,
@@ -1131,7 +1123,7 @@ fn step_attempts_counts_starts_in_current_generation_and_none_for_non_starting_b
     assert_eq!(first_attempt(2), STARTS);
     assert_eq!(first_attempt(3), 2 * STARTS);
     let mut record = Record::sample(WorkflowRunId::new(), dir.path());
-    record.files = 2; // first_attempt(2) == STARTS
+    record.files = 2;
 
     let make_open = |block: &str, attempt: u32| OpenStep {
         number: 1,
@@ -1172,7 +1164,6 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     let t0 = Timestamp::from_second(1_700_000_000).unwrap();
     let ts = |s: i64| t0 + jiff::SignedDuration::from_secs(s);
 
-    // None or provisional -> Unknown with no last_activity, handle, or provider.
     let none = TimeoutAgent::from_agent(&state, None);
     assert_eq!(none.state, TimeoutAgentState::Unknown);
     assert_eq!(none.handle, None);
@@ -1187,7 +1178,6 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     assert_eq!(got_prov.handle, None);
     assert_eq!(got_prov.provider, None);
 
-    // Waiting -> AskingUser with ask detail, since, handle, and provider.
     let mut waiting = AgentState::stub("codex", "sess-wait", AgentStatus::Waiting);
     waiting.name = Some("steady-quill".to_owned());
     waiting.last_activity = ts(20);
@@ -1210,7 +1200,6 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     assert_eq!(got_wait.last_activity, Some(ts(20)));
     assert_eq!(got_wait.ask.as_deref(), Some("Proceed?"));
 
-    // MidTurn -> MidTurn with turn_started_at, handle, and provider.
     let mut mid = AgentState::stub("claude", "sess-mid", AgentStatus::Running);
     mid.name = Some("mid-oak".to_owned());
     mid.turn_started_at = Some(ts(30));
@@ -1222,8 +1211,6 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     assert_eq!(got_mid.since, Some(ts(30)));
     assert_eq!(got_mid.last_activity, Some(ts(35)));
 
-    // AtRest with rest certificate newer than turn_ended_at -> uses latest of
-    // finished/turn_ended/rest_marker.
     let mut rest = AgentState::stub("claude", "sess-rest", AgentStatus::Idle);
     rest.name = Some("glad-hazel".to_owned());
     rest.turn_ended_at = Some(ts(40));
@@ -1241,7 +1228,6 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     assert_eq!(got_rest.since, Some(ts(42)));
     assert_eq!(got_rest.last_activity, Some(ts(45)));
 
-    // Paused, Sleeping, Parked, budget-parked, never-started, and unknown provider -> Unknown.
     let mut paused = AgentState::stub("claude", "sess-paused", AgentStatus::Paused);
     paused.turn_ended_at = Some(ts(50));
     paused.last_activity = ts(55);
@@ -1311,12 +1297,10 @@ fn parent_run_round_trips_and_decodes_older_or_newer_records() {
     let mut raw = serde_json::to_value(&nested).unwrap();
     assert_eq!(raw["parent_run"], json!(parent.as_str()));
 
-    // A newer binary's extra optional field is ignored rather than rejected.
     raw["future_field"] = json!("ignored");
     let decoded: Record = serde_json::from_value(raw).unwrap();
     assert_eq!(decoded, nested);
 
-    // A top-level record omits `parent_run`, and an older record without it decodes as `None`.
     let top = record(WorkflowRunId::new());
     let top_json = serde_json::to_value(&top).unwrap();
     assert!(top_json.get("parent_run").is_none(), "{top_json:#}");
@@ -1485,7 +1469,6 @@ fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
     );
     assert_eq!(load(&paths).unwrap().unwrap(), paused);
 
-    // Clearing `paused` omits the field from JSON.
     let mut active = paused.clone();
     active.bounds.paused = None;
     active.open.get_mut(&1).unwrap().paused = None;
@@ -1494,7 +1477,6 @@ fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
     assert!(raw["bounds"].get("paused").is_none(), "{raw:#}");
     assert!(raw["open"]["1"].get("paused").is_none(), "{raw:#}");
 
-    // A pre-change record written without `paused` decodes with `paused: None`.
     let decoded: Record = serde_json::from_value(raw).unwrap();
     assert_eq!(decoded, active);
     assert_eq!(decoded.bounds.paused, None);
@@ -1621,8 +1603,6 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
         brief: None,
     };
 
-    // Case 1: supervised run with ended predecessor before live successor (same epoch) + raised
-    // ask.
     let mut old_row = AgentState::stub("claude", "sess-old", AgentStatus::Idle);
     old_row.launch_id = Some(launch_id.clone());
     old_row.ended_at = Some(ts(20));
@@ -1652,8 +1632,6 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
     );
     assert_eq!(waits_on_user(&wf, &step_agents), Some(1));
 
-    // Case 2: supervised run swapped to newer epoch with native Waiting while older epoch precedes
-    // it.
     let mut prior_epoch = AgentState::stub("claude", "sess-e0", AgentStatus::Idle);
     prior_epoch.launch_id = Some(launch_id.clone());
     prior_epoch.epoch = 0;
@@ -1674,7 +1652,6 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
     assert!(epoch_agents.asking(run.run_id.as_str()));
     assert_eq!(waits_on_user(&wf, &epoch_agents), Some(1));
 
-    // Case 3: team seat with ended predecessor before live swapped successor.
     let seat_id = seat_launch(&old_row);
     assert_eq!(seat_id, seat_launch(&new_row));
     assert_eq!(
@@ -2292,4 +2269,71 @@ fn answer_line_input_null_round_trips_apart_from_absent() {
             .collect::<Vec<_>>(),
         vec![Some(Value::Null), None]
     );
+}
+
+#[test]
+fn seal_returns_existing_copy_and_removes_staging_when_target_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Sealed {
+        name: "first.js".to_owned(),
+        origin_dir: None,
+        directory: false,
+        sealed_root: None,
+        sealed_rel: None,
+        tier: Some(crate::agents::WorkflowTier::Doorway),
+        refusal: None,
+    };
+    let second = Sealed {
+        name: "second.js".to_owned(),
+        ..first.clone()
+    };
+    let at = dir.path().join("files/1/root");
+    assert_eq!(seal(&at, &first, SealFrom::Text("first")).unwrap(), first);
+    assert_eq!(seal(&at, &second, SealFrom::Text("second")).unwrap(), first);
+    assert_eq!(
+        std::fs::read_to_string(copy_dir(&at).join("workflow.js")).unwrap(),
+        "first"
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("files/1"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_directory_symlink_cycle_inside_the_directory_is_copied_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("flow");
+    std::fs::create_dir_all(origin.join("sub")).unwrap();
+    std::fs::write(origin.join("workflow.js"), "return 1").unwrap();
+    std::fs::write(origin.join("sub/file.txt"), "ok").unwrap();
+    let loop_name = "l".repeat(240);
+    std::os::unix::fs::symlink("..", origin.join("sub").join(&loop_name)).unwrap();
+    std::os::unix::fs::symlink("sub", origin.join("sib_link")).unwrap();
+    let outcome = Sealed {
+        name: "workflow.js".to_owned(),
+        origin_dir: Some(origin.clone()),
+        directory: true,
+        sealed_root: None,
+        sealed_rel: None,
+        tier: Some(crate::agents::WorkflowTier::Doorway),
+        refusal: None,
+    };
+    let at = dir.path().join("files/1/root");
+    assert_eq!(
+        seal(&at, &outcome, SealFrom::Dir(&origin)).unwrap(),
+        outcome
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy_dir(&at).join("sub/file.txt")).unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy_dir(&at).join("sib_link/file.txt")).unwrap(),
+        "ok"
+    );
+    assert!(!copy_dir(&at).join("sub").join(&loop_name).exists());
+    assert!(!copy_dir(&at).join("sib_link").join(&loop_name).exists());
 }
