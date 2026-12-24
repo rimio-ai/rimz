@@ -1,9 +1,3 @@
-//! Runtime projection for durable store records.
-//!
-//! Expel is read-time filtering: default live views keep only records whose
-//! recorded owner process is still the same live process. Audit views bypass
-//! this filter and read durable history as written.
-
 use jiff::Timestamp;
 
 use crate::agents::state::LaunchHolders;
@@ -30,9 +24,6 @@ pub(crate) enum RuntimeDropReason {
     GhostTtl,
 }
 
-/// Shared durable rows, including ended sessions, without derived replaced marks.
-/// Role decisions require the replaced marks of [`RuntimeProjection`] in [`RuntimeScope::Audit`],
-/// not these raw rows.
 #[derive(Clone, Debug, Default)]
 pub struct AuditRows {
     agents: super::snapshot::AgentRollup,
@@ -55,7 +46,6 @@ impl AuditRows {
         self.agents.find(kind, agent_id)
     }
 
-    /// The snapshot exclusions the durable rows can explain for a missing open card.
     pub(crate) fn runtime_drop_reason(
         &self,
         row: &AgentState,
@@ -72,7 +62,6 @@ impl AuditRows {
         }
     }
 
-    /// Copy one row with the same replaced mark as the full Audit projection.
     pub(crate) fn marked_copy(&self, agent: &AgentState) -> AgentState {
         let replaced = self.replaced.get_or_init(|| {
             let holders = LaunchHolders::new(self.iter());
@@ -88,23 +77,11 @@ impl AuditRows {
     }
 }
 
-/// Read shared durable rows without a writer-capable [`crate::Store`].
 pub(crate) fn audit_rows(paths: &crate::StatePaths) -> crate::store::snapshot::Result<AuditRows> {
     let (_, agents, _) = super::snapshot::catch_up_rollup(paths)?;
     Ok(AuditRows::new(agents))
 }
 
-/// Process liveness for an agent session record relative to the observer's PID
-/// namespace.
-///
-/// - [`AgentLiveness::Live`]: the recorded non-daemon owner is verified live in the observer's PID
-///   namespace (same PID and compatible start token).
-/// - [`AgentLiveness::Dead`]: the recorded owner is proven dead in the observer's PID namespace.
-/// - [`AgentLiveness::Unknown`]: no owner is recorded, or the owner is a shared
-///   [`RuntimeOwnerKind::Daemon`] whose process is not proven dead.
-/// - [`AgentLiveness::ForeignNamespace`]: the recorded non-daemon owner carries a PID-namespace tag
-///   from a different Linux PID namespace, so this observer cannot prove whether the process is
-///   still running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLiveness {
     Live { pid: u32 },
@@ -113,18 +90,10 @@ pub enum AgentLiveness {
     ForeignNamespace,
 }
 
-/// Whether an ended, unreplaced agent session still has a live (or unverifiable
-/// foreign-namespace) process that no unended session has superseded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StragglerLiveness {
-    /// Not a straggler (unended, replaced, non-agent owner, dead/unknown owner, or
-    /// superseded by an unended row sharing the same OS process).
     None,
-    /// Ended, unreplaced `RuntimeOwnerKind::Agent` row whose process is verified live
-    /// in the observer's PID namespace and not held by any unended row.
     Live { pid: u32 },
-    /// Ended, unreplaced `RuntimeOwnerKind::Agent` row whose process lives in another
-    /// PID namespace and is not held by any unended row; resume paths fail closed.
     ForeignNamespace,
 }
 
@@ -133,13 +102,9 @@ pub struct RuntimeProjection {
     pub ended: BTreeSet<(AgentKind, AgentSessionId)>,
     pub(crate) expelled: BTreeSet<(AgentKind, AgentSessionId)>,
     pub agents: Vec<AgentState>,
-    /// Every terminal [`super::snapshot::ResumeOutcome`] within retention.
-    ///
-    /// Independent of liveness scope, for durable retry/demotion decisions.
     pub resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
 }
 
-/// Read the durable agent rollup without opening a writer-capable [`crate::Store`].
 pub(crate) fn audit_projection(
     paths: &crate::StatePaths,
 ) -> crate::store::snapshot::Result<RuntimeProjection> {
@@ -152,8 +117,6 @@ pub(crate) fn audit_projection(
 }
 
 impl RuntimeProjection {
-    /// Audit keeps every row, so it owns a copy of each; runtime owns only
-    /// the rows it keeps.
     pub(super) fn from_parts(
         agents: &super::snapshot::AgentRollup,
         scope: RuntimeScope,
@@ -204,12 +167,6 @@ impl RuntimeProjection {
         }
     }
 
-    /// Audit-scoped projection over borrowed rows that keeps every durable row
-    /// (with `replaced` marks intact) while computing the exact same `ended` and
-    /// runtime-`expelled` key sets as [`Self::runtime_from_refs`] in a single
-    /// pass. Used by single-pass Audit snapshot assembly so hosting reads get
-    /// both complete Audit rows and identical `fenced_sessions` without folding
-    /// the event log twice.
     pub(super) fn audit_with_fenced<'a>(
         agents: impl IntoIterator<Item = &'a AgentState>,
         resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
@@ -222,13 +179,6 @@ impl RuntimeProjection {
         })
     }
 
-    /// The runtime-scoped projection over borrowed rows, cloning only the
-    /// rows it keeps — a long-lived reader's rollup stays shared. A launched
-    /// child that is not visible on its own stays while its parent is visible
-    /// and has no parent of its own; an ended grandchild drops out. A row a
-    /// swap replaced drops out whatever its liveness, and a live one is
-    /// expelled so provider rediscovery cannot graft it back. A bound
-    /// replacement that failed stays under the handle when its owner is dead.
     pub(crate) fn runtime_from_refs<'a>(
         agents: impl IntoIterator<Item = &'a AgentState>,
         resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
@@ -378,15 +328,6 @@ fn ended_keys<'a>(
         .collect()
 }
 
-/// Runtime visibility for an agent. Liveness suppresses; it never gates an
-/// agent in. An unknown pid abstains (foreground/pane corroboration carries
-/// liveness — see `docs/internals/agents/model.md`); a known owner that is known-dead
-/// suppresses the stale overlay. A launched child's liveness follows its visible
-/// parent, matching a native child whose runtime owner is the parent's process.
-/// The runtime projection adds two terms to this rule: it drops a row a swap replaced and keeps a
-/// failed swap holder whose owner is dead. The point-of-use lookup (`sidebar::produce::hosting`)
-/// applies this rule alone, so a replaced session still answers its own pane and a dead owner
-/// never takes one.
 pub(crate) fn agent_is_runtime_visible(agent: &AgentState) -> bool {
     agent.ended_at.is_none()
         && agent
@@ -395,19 +336,12 @@ pub(crate) fn agent_is_runtime_visible(agent: &AgentState) -> bool {
             .is_none_or(|owner| owner_liveness(owner) != ProcessLiveness::Dead)
 }
 
-/// A row kept for display though it fails [`agent_is_runtime_visible`] (an
-/// ended or dead launched child, a failed swap holder) hands the pane binder
-/// no parent chain, so a process that has left the pane never proves it.
 fn drop_owner_ancestry(agent: &mut AgentState) {
     if let Some(owner) = agent.runtime_owner.as_mut() {
         owner.ancestors.clear();
     }
 }
 
-/// A swap's bound replacement that failed while it held its agent: its card
-/// stays under the handle after the wrapper that owned it exits, since no
-/// other session of the agent remains to show. The caller has ruled the row
-/// is not replaced.
 fn failed_swap_holder(agent: &AgentState) -> bool {
     agent.epoch > 0
         && agent.agent_id.is_provisional()
@@ -422,9 +356,6 @@ pub fn current_process_owner(
     process_owner(kind, subject_id, std::process::id())
 }
 
-/// The owner record for `pid`, with its parent chain when the walk was whole
-/// and the process's start token held across it, so a pid that changed hands
-/// mid-walk records no chain.
 pub fn process_owner(
     kind: RuntimeOwnerKind,
     subject_id: impl Into<String>,
@@ -446,8 +377,6 @@ pub fn process_owner(
     }
 }
 
-/// Tri-state liveness of `owner`'s process relative to the observer's PID
-/// namespace.
 pub(crate) fn owner_liveness(owner: &RuntimeOwner) -> ProcessLiveness {
     crate::proc::process_liveness(owner.pid, owner.process_start.as_deref())
 }
@@ -475,15 +404,6 @@ pub fn shares_owner_process(left: &AgentState, right: &AgentState) -> bool {
     )
 }
 
-/// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`,
-/// probing process liveness through `liveness`.
-///
-/// Provider-native subagents never classify as stragglers and never suppress
-/// their parent's straggler status, even while unended (a `SubagentStopped`
-/// subagent keeps `ended_at: None` while sharing its parent's `RuntimeOwner`).
-/// Replaced unended rows never suppress a straggler, and owners lacking
-/// `process_start` never classify as stragglers so bare PID reuse cannot prove
-/// an ended process is still alive.
 pub(crate) fn straggler_liveness_with(
     audit_rows: &[AgentState],
     holders: &LaunchHolders<'_>,
@@ -518,7 +438,6 @@ pub(crate) fn straggler_liveness_with(
     }
 }
 
-/// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`.
 pub fn straggler_liveness(
     audit_rows: &[AgentState],
     holders: &LaunchHolders<'_>,
@@ -527,7 +446,6 @@ pub fn straggler_liveness(
     straggler_liveness_with(audit_rows, holders, agent, agent_liveness)
 }
 
-/// Whether `agent` is a proven live straggler in the observer's PID namespace.
 pub fn is_live_straggler(
     audit_rows: &[AgentState],
     holders: &LaunchHolders<'_>,
@@ -554,9 +472,6 @@ pub fn live_stragglers(audit_rows: &[AgentState]) -> Vec<&AgentState> {
     stragglers
 }
 
-/// How long stops and boundary inspections wait for departing agent processes:
-/// an exec wrapper holds its provider through two signal graces after the
-/// pane's hangup, and the margin covers a loaded host.
 pub const OWNER_EXIT_BOUND: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
