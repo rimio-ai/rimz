@@ -643,16 +643,9 @@ fn file_mtime(path: &Path) -> Option<Timestamp> {
 
 fn project_directory_name(workspace: &Path) -> String {
     workspace
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() {
-                char::from(*byte)
-            } else {
-                '-'
-            }
-        })
+        .to_string_lossy()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect()
 }
 
