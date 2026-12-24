@@ -667,9 +667,15 @@ fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
     } else {
         None
     };
+    let remove_plugin = !account_only && owned_plugin_present(&plugin);
+    let foreign = if remove_plugin {
+        foreign_plugin_files(&plugin)?
+    } else {
+        Vec::new()
+    };
     let mut files = Vec::new();
     let mut removed_hooks = false;
-    if !account_only && owned_plugin_present(&plugin) {
+    if remove_plugin {
         removed_hooks = holds_owned_hook(&plugin.join(PLUGIN_HOOKS));
         std::fs::remove_dir_all(&plugin).map_err(|source| AgentErr::InstallIo {
             agent: AGENT,
@@ -677,6 +683,7 @@ fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
             source,
         })?;
         files.push((plugin, true));
+        files.extend(foreign.into_iter().map(|path| (path, true)));
     }
     if let Some(root) = global {
         settings_json::write_json(AGENT, &paths.hooks, &root)?;
@@ -704,6 +711,59 @@ fn uninstall(paths: &Paths, account_only: bool) -> Result<HookUninstallReport> {
             Vec::new()
         },
     })
+}
+
+fn is_owned_plugin_file(plugin: &Path, path: &Path, is_regular: bool) -> bool {
+    if !is_regular {
+        return false;
+    }
+    let Ok(rel) = path.strip_prefix(plugin) else {
+        return false;
+    };
+    let mut components = rel.components();
+    let Some(first) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+        return false;
+    };
+    match (first, components.next(), components.next()) {
+        (PLUGIN_HOOKS | PLUGIN_MCP | MANIFEST, None, None) => true,
+        ("agents", Some(name), None) => name
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.starts_with("rimz-") && name.ends_with(".md")),
+        _ => false,
+    }
+}
+
+fn foreign_plugin_files(plugin: &Path) -> Result<Vec<PathBuf>> {
+    let mut foreign = Vec::new();
+    let mut stack = vec![plugin.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|source| AgentErr::InstallIo {
+            agent: AGENT,
+            path: dir.clone(),
+            source,
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|source| AgentErr::InstallIo {
+                agent: AGENT,
+                path: dir.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|source| AgentErr::InstallIo {
+                agent: AGENT,
+                path: path.clone(),
+                source,
+            })?;
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else if !is_owned_plugin_file(plugin, &path, meta.file_type().is_file()) {
+                foreign.push(path);
+            }
+        }
+    }
+    foreign.sort();
+    Ok(foreign)
 }
 
 struct Settings {
