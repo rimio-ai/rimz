@@ -118,23 +118,54 @@ pub(super) fn refresh_transcript_context(
         } else {
             false
         };
-    if stat_unchanged && !needs_reprice && !needs_permission_proof {
-        return None;
+    if stat_unchanged {
+        let permission_settle = if needs_permission_proof {
+            let tail = read_transcript_tail(&path);
+            ctx.open_permission_since
+                .and_then(|since| permission_settle_from_tail(tail.as_deref()?, since))
+        } else {
+            None
+        };
+        if !needs_reprice && permission_settle.is_none() {
+            return None;
+        }
+        let (cost, spend_fold) = if needs_reprice {
+            let (prices, book_fingerprint) = cached_pricing.unwrap_or_else(|| {
+                pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path)
+            });
+            let (spend_fold, spend_read_error) = resume_live_fold(
+                &path,
+                prior_spend_fold,
+                stat.len,
+                &prices,
+                book_fingerprint.as_deref(),
+            );
+            if spend_read_error {
+                permission_settle?;
+                (FieldPatch::Keep, FieldPatch::Keep)
+            } else {
+                (live_cost_patch(&spend_fold), FieldPatch::Set(spend_fold))
+            }
+        } else {
+            (FieldPatch::Keep, FieldPatch::Keep)
+        };
+        return Some(LocalContextRefresh {
+            context: LocalContextPatch {
+                cost,
+                permission_settle: permission_settle.map_or(FieldPatch::Keep, FieldPatch::Set),
+                ..LocalContextPatch::default()
+            },
+            transcript_path: Some(path.to_string_lossy().into_owned()),
+            transcript_stat: Some(stat),
+            spend_fold,
+            model_context_limits_key: None,
+        });
     }
 
-    let (tail, permission_settle) = if stat_unchanged && !needs_permission_proof {
-        (None, None)
-    } else {
-        let tail = read_transcript_tail(&path);
-        let permission_settle = ctx
-            .open_permission_since
-            .and_then(|since| permission_settle_from_tail(tail.as_deref()?, since));
-        (tail, permission_settle)
-    };
-    let reprice_only = stat_unchanged && permission_settle.is_none();
-    if reprice_only && !needs_reprice {
-        return None;
-    }
+    let tail = read_transcript_tail(&path);
+    let permission_settle = ctx
+        .open_permission_since
+        .and_then(|since| permission_settle_from_tail(tail.as_deref()?, since));
     let (prices, book_fingerprint) = cached_pricing
         .unwrap_or_else(|| pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path));
     let (spend_fold, spend_read_error) = resume_live_fold(
@@ -144,21 +175,6 @@ pub(super) fn refresh_transcript_context(
         &prices,
         book_fingerprint.as_deref(),
     );
-    if reprice_only {
-        if spend_read_error {
-            return None;
-        }
-        return Some(LocalContextRefresh {
-            context: LocalContextPatch {
-                cost: live_cost_patch(&spend_fold),
-                ..LocalContextPatch::default()
-            },
-            transcript_path: Some(path.to_string_lossy().into_owned()),
-            transcript_stat: Some(stat),
-            spend_fold: FieldPatch::Set(spend_fold),
-            model_context_limits_key: None,
-        });
-    }
     let scan = tail
         .as_deref()
         .map(|tail| scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome))

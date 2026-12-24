@@ -171,7 +171,7 @@ A `configuration_update` that Codex wrote replaces the effort of the turn before
 
 Every refresh that returns a value writes the sidecar and wakes the sidebar. A pass that finds nothing new must therefore return `None` (`crates/rimz/src/agents/adapters/codex/transcript.rs::refresh_transcript_context`).
 
-A refresh that only reprices an old rollout patches cost and the spend fold, and leaves the tail alone. The stored turn error may already hold the reason read from the pane. Rebuilding it from the tail would lose that reason.
+A refresh on an unchanged rollout (for a reprice or a permission proof) patches only cost, the spend fold, and `permission_settle`, leaving the rest of the record untouched. The stored turn error may already hold the reason read from the pane, and rebuilding it from the tail would lose that reason.
 
 A session already priced keeps its rates when the price book changes, for as long as its sidecar keeps the fold. The new prices replay only a fold that met an unpriced model ([spending.md](./spending.md#token-pricing)).
 

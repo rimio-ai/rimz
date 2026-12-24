@@ -272,6 +272,51 @@ fn permission_refresh_rechecks_an_unanswered_ask_with_unchanged_stat() {
 }
 
 #[test]
+fn permission_refresh_on_unchanged_stat_preserves_stored_turn_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout.jsonl");
+    let since: jiff::Timestamp = PERMISSION_ASK.parse().unwrap();
+    std::fs::write(
+        &path,
+        permission_exec()
+            + &permission_output(PERMISSION_RESULT, "exec-1", "Script completed")
+            + "{\"timestamp\":\"2026-10-09T12:00:15Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn-1\",\"last_agent_message\":null}}\n",
+    )
+    .unwrap();
+    let pane_error = crate::agents::context::AgentTurnError {
+        class: crate::agents::context::TurnErrorClass::PausedRateLimit,
+        label: Some("usage limit reached".to_owned()),
+        at: since,
+        model: None,
+        ended_turn: true,
+        refill_at: None,
+    };
+    let mut prior = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "permission-session",
+        AgentContext {
+            turn_error: Some(pane_error.clone()),
+            ..AgentContext::default()
+        },
+    );
+    prior.transcript_path = Some(path.to_string_lossy().into_owned());
+    prior.transcript_stat = TranscriptStat::from_path(&path);
+
+    let refresh = permission_refresh(&path, Some(since), Some(&prior)).unwrap();
+    assert_eq!(
+        refresh.context.permission_settle,
+        FieldPatch::Set(crate::agents::context::PermissionSettle {
+            ask_since: since,
+            at: PERMISSION_RESULT.parse().unwrap(),
+        })
+    );
+    assert_eq!(refresh.context.turn_error, FieldPatch::Keep);
+    assert_eq!(refresh.context.settle, FieldPatch::Keep);
+    prior.apply_local_refresh(CodexAdapter.spec(), refresh, since);
+    assert_eq!(prior.context.turn_error, Some(pane_error));
+}
+
+#[test]
 fn permission_refresh_keeps_proof_without_the_ask_or_asking_call() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout.jsonl");
