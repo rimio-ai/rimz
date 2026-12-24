@@ -507,7 +507,7 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
 
 impl crate::agents::capabilities::InstallationCapability for KimiAdapter {
     fn managed_integration(&self) -> Option<&'static dyn super::ManagedIntegration> {
-        Some(&install::MANAGED_INTEGRATION)
+        Some(&KimiAdapter)
     }
 }
 
@@ -780,8 +780,7 @@ fn valid_main_wire(path: &Path, session_id: &str) -> bool {
 }
 
 fn configured_context_window(model_hint: Option<&str>) -> Option<u64> {
-    let path = install::config_path().ok()?;
-    configured_context_window_at(&path, model_hint)
+    configured_context_window_at(&install::config_path(), model_hint)
 }
 
 fn configured_context_window_at(path: &Path, model_hint: Option<&str>) -> Option<u64> {
