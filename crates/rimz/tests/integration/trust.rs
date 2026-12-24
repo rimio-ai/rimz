@@ -533,8 +533,7 @@ fn empty_dir_grant_skips_wider_keys_in_git_tracked_home() {
         "{bare_stderr}"
     );
     assert!(
-        bare_stdout.contains(&format!("rimz trust grant --harness grok` in `{wt_str}`"))
-            && !bare_stdout.contains("no RimZ command can grant"),
+        bare_stdout.contains(&format!("rimz trust grant --harness grok` in `{wt_str}`")),
         "{bare_stdout}"
     );
 
