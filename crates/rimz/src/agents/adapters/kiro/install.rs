@@ -119,25 +119,31 @@ fn refuse_old_cli(version: Option<CliVersion>) -> Result<()> {
 
 pub(super) fn install_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallReport> {
     refuse_old_cli(version)?;
-    let legacy = legacy_owned(path)?;
-    if legacy {
-        provider_file::remove_file(path)?;
+    if legacy_owned(path)?.is_none() {
+        return KIRO_MANAGED_SOURCE.install_into(path);
     }
-    let mut report = KIRO_MANAGED_SOURCE.install_into(path)?;
-    report.files[0].existed |= legacy;
-    Ok(report)
+    provider_file::write_bytes(path, super::HOOK_SOURCE.as_bytes())?;
+    Ok(HookInstallReport {
+        plugin_dir: None,
+        agent: AGENT,
+        files: vec![crate::agents::HookInstallFileReport {
+            path: path.to_path_buf(),
+            existed: true,
+        }],
+        installed_events: event_names(),
+    })
 }
 
 pub(super) fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {
     refuse_old_cli(version)?;
-    if !legacy_owned(path)? {
+    let Some(original) = legacy_owned(path)? else {
         return KIRO_MANAGED_SOURCE.preview_at(path);
-    }
+    };
     Ok(HookInstallPreview {
         agent: AGENT,
         files: vec![HookInstallFilePreview {
             path: path.to_path_buf(),
-            original: read_optional_file(AGENT, path)?,
+            original: Some(original),
             candidate: super::HOOK_SOURCE.to_owned(),
             existed: true,
         }],
@@ -148,7 +154,7 @@ pub(super) fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<Hoo
 }
 
 pub(super) fn uninstall_from(path: &Path) -> Result<HookUninstallReport> {
-    if !legacy_owned(path)? {
+    if legacy_owned(path)?.is_none() {
         return KIRO_MANAGED_SOURCE.uninstall_from(path);
     }
     provider_file::remove_file(path)?;
@@ -163,13 +169,13 @@ pub(super) fn uninstall_from(path: &Path) -> Result<HookUninstallReport> {
 }
 
 pub(super) fn managed_at(path: &Path) -> bool {
-    KIRO_MANAGED_SOURCE.managed_artifacts_at(path) || legacy_owned(path).unwrap_or(false)
+    KIRO_MANAGED_SOURCE.managed_artifacts_at(path) || legacy_owned(path).ok().flatten().is_some()
 }
 
-fn legacy_owned(path: &Path) -> Result<bool> {
-    Ok(read_optional_file(AGENT, path)?.is_some_and(|text| {
-        !file_is_rimz_managed(&text)
-            && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|config| {
+fn legacy_owned(path: &Path) -> Result<Option<String>> {
+    Ok(read_optional_file(AGENT, path)?.filter(|text| {
+        !file_is_rimz_managed(text)
+            && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|config| {
                 config
                     .get("hooks")
                     .and_then(serde_json::Value::as_array)
