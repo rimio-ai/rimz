@@ -13,7 +13,7 @@ use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 use crate::proc::ProcessLiveness;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::session_death;
 
@@ -131,7 +131,7 @@ pub enum StragglerLiveness {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuntimeProjection {
     pub ended: BTreeSet<(AgentKind, AgentSessionId)>,
-    pub expelled: BTreeSet<(AgentKind, AgentSessionId)>,
+    pub(crate) expelled: BTreeSet<(AgentKind, AgentSessionId)>,
     pub agents: Vec<AgentState>,
     /// Every terminal [`super::snapshot::ResumeOutcome`] within retention.
     ///
@@ -177,6 +177,33 @@ impl RuntimeProjection {
         }
     }
 
+    fn project_classified<'a>(
+        agents: impl IntoIterator<Item = &'a AgentState>,
+        resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
+        project: impl Fn(&ClassifiedRow<'a>) -> Option<AgentState>,
+    ) -> Self {
+        let agents = agents.into_iter().collect::<Vec<_>>();
+        let classified = classify_runtime_rows(&agents);
+        let mut ended = BTreeSet::new();
+        let mut expelled = BTreeSet::new();
+        let mut projected = Vec::new();
+        for row in classified {
+            if row.agent.ended_at.is_some() {
+                ended.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
+            } else if !row.visible {
+                expelled.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
+            }
+            projected.extend(project(&row));
+        }
+        super::snapshot::count_rows_materialized(projected.len() as u64);
+        Self {
+            ended,
+            expelled,
+            agents: projected,
+            resume_outcomes,
+        }
+    }
+
     /// Audit-scoped projection over borrowed rows that keeps every durable row
     /// (with `replaced` marks intact) while computing the exact same `ended` and
     /// runtime-`expelled` key sets as [`Self::runtime_from_refs`] in a single
@@ -187,28 +214,12 @@ impl RuntimeProjection {
         agents: impl IntoIterator<Item = &'a AgentState>,
         resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
     ) -> Self {
-        let agents = agents.into_iter().collect::<Vec<_>>();
-        let classified = classify_runtime_rows(&agents);
-        let mut ended = BTreeSet::new();
-        let mut expelled = BTreeSet::new();
-        let mut projected = Vec::with_capacity(classified.len());
-        for row in classified {
-            if row.agent.ended_at.is_some() {
-                ended.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
-            } else if !row.visible {
-                expelled.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
-            }
-            let mut copy = row.agent.clone();
-            copy.replaced = row.replaced;
-            projected.push(copy);
-        }
-        super::snapshot::count_rows_materialized(projected.len() as u64);
-        Self {
-            ended,
-            expelled,
-            agents: projected,
-            resume_outcomes,
-        }
+        Self::project_classified(agents, resume_outcomes, |row| {
+            Some(AgentState {
+                replaced: row.replaced,
+                ..row.agent.clone()
+            })
+        })
     }
 
     /// The runtime-scoped projection over borrowed rows, cloning only the
@@ -222,28 +233,10 @@ impl RuntimeProjection {
         agents: impl IntoIterator<Item = &'a AgentState>,
         resume_outcomes: Vec<super::snapshot::ResumeOutcome>,
     ) -> Self {
-        let agents = agents.into_iter().collect::<Vec<_>>();
-        let classified = classify_runtime_rows(&agents);
-        let mut ended = BTreeSet::new();
-        let mut expelled = BTreeSet::new();
-        let mut kept = Vec::new();
-        for row in classified {
-            if row.agent.ended_at.is_some() {
-                ended.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
-            } else if !row.visible {
-                expelled.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
-            }
-            if row.visible {
-                kept.push(project_visible_row(row.agent, row.runtime_visible));
-            }
-        }
-        super::snapshot::count_rows_materialized(kept.len() as u64);
-        Self {
-            ended,
-            expelled,
-            agents: kept,
-            resume_outcomes,
-        }
+        Self::project_classified(agents, resume_outcomes, |row| {
+            row.visible
+                .then(|| project_visible_row(row.agent, row.runtime_visible))
+        })
     }
 }
 
@@ -475,11 +468,11 @@ pub fn agent_liveness(agent: &AgentState) -> AgentLiveness {
     AgentLiveness::Unknown
 }
 
-/// Whether two owners refer to the same OS process: equal PIDs and compatible start
-/// tokens (matching bare `<ticks>` against `ns:<ino>:<ticks>` across a reload, or
-/// either side omitting `process_start`).
-pub fn same_owner_process(left: &RuntimeOwner, right: &RuntimeOwner) -> bool {
-    session_death::same_owner_process(left, right)
+pub fn shares_owner_process(left: &AgentState, right: &AgentState) -> bool {
+    matches!(
+        (&left.runtime_owner, &right.runtime_owner),
+        (Some(left), Some(right)) if session_death::same_owner_process(left, right)
+    )
 }
 
 /// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`,
@@ -514,7 +507,7 @@ pub(crate) fn straggler_liveness_with(
             && other
                 .runtime_owner
                 .as_ref()
-                .is_some_and(|other_owner| same_owner_process(owner, other_owner))
+                .is_some_and(|other_owner| session_death::same_owner_process(owner, other_owner))
     }) {
         return StragglerLiveness::None;
     }
@@ -546,28 +539,25 @@ pub fn is_live_straggler(
     )
 }
 
+pub fn live_stragglers(audit_rows: &[AgentState]) -> Vec<&AgentState> {
+    let holders = LaunchHolders::new(audit_rows);
+    let mut stragglers: Vec<&AgentState> = audit_rows
+        .iter()
+        .filter(|agent| is_live_straggler(audit_rows, &holders, agent))
+        .collect();
+    stragglers.sort_by(|left, right| {
+        right
+            .last_activity
+            .cmp(&left.last_activity)
+            .then_with(|| right.agent_id.cmp(&left.agent_id))
+    });
+    stragglers
+}
+
 /// How long stops and boundary inspections wait for departing agent processes:
 /// an exec wrapper holds its provider through two signal graces after the
 /// pane's hangup, and the margin covers a loaded host.
 pub const OWNER_EXIT_BOUND: Duration = Duration::from_secs(3);
-const OWNER_EXIT_POLL: Duration = Duration::from_millis(25);
-
-/// Wait until no supplied agent has a live owner, or `deadline` passes.
-///
-/// Reports whether it slept, so callers can refresh records written during the
-/// wait. Never signals owners; their wrappers own termination.
-pub fn await_owner_exits(agents: &[&AgentState], deadline: Instant) -> bool {
-    let mut slept = false;
-    while agents
-        .iter()
-        .any(|agent| matches!(agent_liveness(agent), AgentLiveness::Live { .. }))
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(OWNER_EXIT_POLL);
-        slept = true;
-    }
-    slept
-}
 
 #[cfg(test)]
 mod tests;
