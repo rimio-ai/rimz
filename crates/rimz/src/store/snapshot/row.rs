@@ -81,7 +81,7 @@ impl SidebarRow {
     pub fn lane_path(&self) -> Option<&str> {
         self.checkout.as_deref().or(self.worktree_path.as_deref())
     }
-    pub fn pane_ids(&self) -> impl Iterator<Item = &PaneId> {
+    pub(crate) fn pane_ids(&self) -> impl Iterator<Item = &PaneId> {
         self.pane
             .as_ref()
             .map(|pane| &pane.pane_id)
@@ -123,19 +123,19 @@ impl SidebarRow {
         }
     }
 
-    pub fn as_process_mut(&mut self) -> Option<&mut ProcessCard> {
+    pub(crate) fn as_process_mut(&mut self) -> Option<&mut ProcessCard> {
         match &mut self.card {
             RowCard::Agent(_) => None,
             RowCard::Process(card) => Some(card),
         }
     }
 
-    pub fn launch_cohort(&self) -> Option<&str> {
+    pub(crate) fn launch_cohort(&self) -> Option<&str> {
         let agent = self.as_agent()?;
         agent.team.as_deref().or(agent.launch_group.as_deref())
     }
 
-    pub fn team(&self) -> Option<&str> {
+    pub(crate) fn team(&self) -> Option<&str> {
         self.as_agent()?.team.as_deref()
     }
 
@@ -191,7 +191,7 @@ impl SidebarRow {
     /// time its children tick, and this is the real-work origin
     /// [`Self::idle_since`] raises by cache requests. Process rows have no
     /// delegated work, so they fall through to the row clock.
-    pub fn own_last_activity(&self) -> Timestamp {
+    pub(crate) fn own_last_activity(&self) -> Timestamp {
         self.as_agent()
             .and_then(|agent| agent.own_last_activity)
             .unwrap_or(self.last_activity)
@@ -247,7 +247,7 @@ impl SidebarRow {
         self.pane.as_ref().map(|pane| &pane.pane_id)
     }
 
-    pub fn phase(&self) -> TurnPhase {
+    pub(crate) fn phase(&self) -> TurnPhase {
         self.as_agent().map_or(TurnPhase::Idle, |agent| agent.phase)
     }
 
@@ -255,7 +255,7 @@ impl SidebarRow {
         self.as_agent().and_then(|agent| agent.task.as_deref())
     }
 
-    pub fn model(&self) -> Option<&str> {
+    pub(crate) fn model(&self) -> Option<&str> {
         self.as_agent().and_then(|agent| agent.model.as_deref())
     }
 
@@ -279,7 +279,7 @@ impl SidebarRow {
         self.as_process().map(|process| process.state)
     }
 
-    pub fn process_is_busy(&self) -> bool {
+    pub(crate) fn process_is_busy(&self) -> bool {
         self.as_process()
             .is_some_and(|process| process.state == ProcessState::Busy)
     }
@@ -337,7 +337,7 @@ impl SidebarRow {
             })
     }
 
-    pub(crate) fn has_empty_context_meter(&self, scale: ContextMeterScale) -> bool {
+    fn has_empty_context_meter(&self, scale: ContextMeterScale) -> bool {
         if self
             .as_agent()
             .is_some_and(|card| card.compacted_unmeasured)
@@ -496,7 +496,7 @@ pub struct PaneAgent {
 impl PaneAgent {
     /// A human handle: role, explicit name, profile, pet name, `kind-ordinal`,
     /// else kind.
-    pub fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         if let Some(role) = self.role.as_deref().filter(|role| !role.is_empty()) {
             return role.to_owned();
         }
@@ -523,13 +523,13 @@ impl PaneAgent {
 
     /// The pane's lane name, read as
     /// [`AgentState::lane_name`](crate::agents::AgentState::lane_name) reads it.
-    pub fn lane_name(&self) -> Option<LaneName> {
+    pub(crate) fn lane_name(&self) -> Option<LaneName> {
         self.lane.as_ref().map(Lane::routing_name)
     }
 
     /// Whether the pane is in trunk's own lane, read as
     /// [`AgentState::in_trunk`](crate::agents::AgentState::in_trunk) reads it.
-    pub fn in_trunk(&self) -> bool {
+    pub(crate) fn in_trunk(&self) -> bool {
         self.lane.as_ref().is_some_and(Lane::is_trunk)
     }
 }
@@ -583,7 +583,7 @@ pub struct AgentCard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_shells: Vec<BackgroundShell>,
     /// Scripts the session is running, oldest first, each as its label and
-    /// first sighting; [`AgentCard::shown_scripts`] picks the ones drawn.
+    /// first sighting; `AgentCard::shown_scripts` picks the ones drawn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_scripts: Vec<CardScript>,
     /// The running turn's shape, copied from the rollup: `reasoning` paints the
@@ -664,7 +664,7 @@ pub struct AgentCard {
     /// a child's, set only on a row that fold actually raised. A delegating
     /// parent blocked on its children makes no model call for the whole wait,
     /// so this is the clock its prompt cache ages on. Read it through
-    /// [`SidebarRow::own_last_activity`], never directly.
+    /// `SidebarRow::own_last_activity`, never directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_last_activity: Option<Timestamp>,
     /// The per-agent cache clock the card's age pin reads: the resolved lifetime,
@@ -938,12 +938,12 @@ pub struct SidebarLaunched {
 impl SidebarLaunched {
     /// Finished once nothing it launched is alive (and it is not starting), or once
     /// everything alive of it is at rest (carrying its rest instant in `finished_at`).
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         (self.live.is_none() && !self.starting) || self.finished_at.is_some()
     }
 
     /// The pane a click on the entry focuses: its live launch's.
-    pub fn live_pane(&self) -> Option<&PaneId> {
+    pub(crate) fn live_pane(&self) -> Option<&PaneId> {
         self.live.as_ref().and_then(|live| live.pane.as_ref())
     }
 }
@@ -1122,23 +1122,23 @@ impl SidebarBooking {
     }
 
     /// Fired, something it launched alive, and not finished: the `N running` count.
-    pub fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.fire()
             .is_some_and(|fire| fire.live.is_some() && !fire.finished)
     }
 
     /// Fired, nothing alive, and a probe proved no pull request: `ended, no PR`.
-    pub fn ended_without_pr(&self) -> bool {
+    pub(crate) fn ended_without_pr(&self) -> bool {
         self.fire()
             .is_some_and(|fire| fire.live.is_none() && !fire.starting && fire.pr == BookingPr::None)
     }
 
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.fire().is_some_and(|fire| fire.finished)
     }
 
     /// The pane a click on a fired entry focuses: its live launch's.
-    pub fn live_pane(&self) -> Option<&PaneId> {
+    pub(crate) fn live_pane(&self) -> Option<&PaneId> {
         self.fire()
             .and_then(|fire| fire.live.as_ref())
             .and_then(|live| live.pane.as_ref())
@@ -1158,7 +1158,7 @@ pub enum CardDescription {
 
 impl AgentCard {
     /// Project the base card before pane, child, and display-status enrichment.
-    pub fn from_agent(agent: &crate::agents::AgentState, now: Timestamp) -> Self {
+    pub(crate) fn from_agent(agent: &crate::agents::AgentState, now: Timestamp) -> Self {
         let (status, phase, ask) = if agent.is_reviewing_permission(now) {
             (AgentStatus::Running, TurnPhase::Reasoning, None)
         } else if agent.is_awaiting_input() {
@@ -1275,7 +1275,7 @@ impl AgentCard {
 
     /// The scripts that count as background work at the view's clock: those
     /// running at least [`crate::agents::BACKGROUND_SCRIPT_SHOWN_AFTER`].
-    pub fn shown_scripts(&self, now: Timestamp) -> impl Iterator<Item = &CardScript> {
+    pub(crate) fn shown_scripts(&self, now: Timestamp) -> impl Iterator<Item = &CardScript> {
         self.background_scripts.iter().filter(move |script| {
             now.duration_since(script.started_at) >= crate::agents::BACKGROUND_SCRIPT_SHOWN_AFTER
         })
@@ -1292,7 +1292,7 @@ impl AgentCard {
             .filter(|_| self.waiting_on_own_ask())
     }
 
-    pub fn permission_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
+    pub(crate) fn permission_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
         self.permission_tool
             .as_ref()
             .filter(|_| self.waiting_on_own_ask())
@@ -1310,7 +1310,7 @@ impl AgentCard {
             .filter(|_| matches!(self.status, AgentStatus::Running | AgentStatus::Waiting))
     }
 
-    pub fn current_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
+    pub(crate) fn current_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
         self.current_tool.as_ref().filter(|_| {
             self.status == AgentStatus::Running
                 && !self.stalled
@@ -1398,12 +1398,12 @@ impl AgentCard {
         CardDescription::None
     }
 
-    pub fn current_sub_agents(&self) -> impl Iterator<Item = &SidebarSubAgent> {
+    pub(crate) fn current_sub_agents(&self) -> impl Iterator<Item = &SidebarSubAgent> {
         self.sub_agents.iter().filter(|child| !child.prior_turn)
     }
 
     /// Session cost plus the cost of pane-backed children this session launched.
-    pub fn cost_usd(&self) -> Option<f64> {
+    pub(crate) fn cost_usd(&self) -> Option<f64> {
         crate::agents::spending::sum_optional_cost(
             self.context
                 .as_ref()
@@ -1416,7 +1416,7 @@ impl AgentCard {
     /// One-line activity label for CLI and sidebar rows: a rich session name
     /// that does not merely prefix the prompt, rich session preview, launch
     /// description, live task, first prompt, then latest prompt.
-    pub fn activity_description(&self) -> Option<&str> {
+    pub(crate) fn activity_description(&self) -> Option<&str> {
         select_activity_description(
             self.context.as_ref(),
             self.description.as_deref(),
@@ -1435,7 +1435,7 @@ impl AgentCard {
         )
     }
 
-    pub fn context_window(&self) -> Option<u64> {
+    pub(crate) fn context_window(&self) -> Option<u64> {
         self.context
             .as_ref()
             .and_then(|context| context.tokens.as_ref())
@@ -1444,10 +1444,7 @@ impl AgentCard {
             .or_else(|| self.usage.context_window.filter(|window| *window > 0))
     }
 
-    pub(super) fn context_fill_with_default(
-        &self,
-        default_window: Option<u64>,
-    ) -> Option<ContextFill> {
+    fn context_fill_with_default(&self, default_window: Option<u64>) -> Option<ContextFill> {
         let reading = self.context_reading()?;
         let sidecar_window = self
             .context
@@ -1462,7 +1459,7 @@ impl AgentCard {
         )
     }
 
-    pub fn context_fill(&self) -> Option<ContextFill> {
+    pub(crate) fn context_fill(&self) -> Option<ContextFill> {
         self.context_fill_with_default(None)
     }
 
@@ -1471,7 +1468,7 @@ impl AgentCard {
         self.context_reading().and_then(JoinedContextReading::call)
     }
 
-    pub fn has_session_history(&self) -> bool {
+    pub(crate) fn has_session_history(&self) -> bool {
         self.usage
             .reading()
             .is_some_and(crate::agents::context::reading::ContextReading::is_nonzero)
@@ -1537,11 +1534,11 @@ pub enum ProcessState {
 }
 
 impl ProcessState {
-    pub fn is_idle(&self) -> bool {
+    pub(crate) fn is_idle(&self) -> bool {
         *self == Self::Idle
     }
 
-    pub fn is_busy(&self) -> bool {
+    pub(crate) fn is_busy(&self) -> bool {
         *self == Self::Busy
     }
 
@@ -1691,7 +1688,7 @@ pub struct SidebarSubAgent {
     pub last_activity: Timestamp,
     /// When quietness began when later than `last_activity` (a recorded
     /// open-turn request or a hookless wait release). Absent otherwise; read
-    /// through [`Self::effective_quiet_since`].
+    /// through `Self::effective_quiet_since`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<Timestamp>,
     /// The child's registration instant, copied from `AgentState.registered_at`.
@@ -1708,7 +1705,7 @@ impl SidebarSubAgent {
 
     /// The instant this child's quiet clock counts from, matching
     /// `AgentState::quiet_since`.
-    pub fn effective_quiet_since(&self) -> Timestamp {
+    pub(crate) fn effective_quiet_since(&self) -> Timestamp {
         self.quiet_since
             .map_or(self.last_activity, |at| at.max(self.last_activity))
     }
@@ -1732,7 +1729,7 @@ impl SidebarSubAgent {
         self.effort.as_deref().filter(|effort| !effort.is_empty())
     }
 
-    pub fn reported_outcome(&self) -> Option<crate::agents::SubagentOutcome> {
+    pub(crate) fn reported_outcome(&self) -> Option<crate::agents::SubagentOutcome> {
         self.outcome
     }
 

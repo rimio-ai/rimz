@@ -272,7 +272,7 @@ impl SidebarSnapshot {
     /// Re-sort built groups after late attention stamps or group-inactivity
     /// inputs land. Unread affects group inactivity, not row rank. This preserves
     /// the producer's row cap and status counts.
-    pub fn sort_groups_for_presentation(&mut self) {
+    pub(crate) fn sort_groups_for_presentation(&mut self) {
         self.sort_groups_with_holds(&HashMap::new());
     }
 

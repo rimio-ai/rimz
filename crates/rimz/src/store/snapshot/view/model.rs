@@ -411,7 +411,7 @@ pub struct SidebarProviderPanel {
 
 impl SidebarProviderPanel {
     /// The brand plan label, preferring the provider's display name when known.
-    pub fn plan_label(&self) -> Option<String> {
+    pub(crate) fn plan_label(&self) -> Option<String> {
         self.plan
             .as_ref()
             .map(|plan| super::format_plan_label(&self.kind, &plan.tier, plan.name.as_deref()))
@@ -613,14 +613,14 @@ pub struct SidebarPipeline {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PipelinePosition {
+pub(crate) enum PipelinePosition {
     At(usize),
     Done,
     Undeclared,
 }
 
 impl SidebarPipeline {
-    pub fn position(&self) -> PipelinePosition {
+    pub(crate) fn position(&self) -> PipelinePosition {
         if self.stage == crate::config::DONE_STAGE {
             return PipelinePosition::Done;
         }
@@ -631,7 +631,7 @@ impl SidebarPipeline {
     }
 
     /// Accumulated time in the current stage; `None` without an open visit or at `Done`.
-    pub fn span_secs(&self, now: jiff::Timestamp) -> Option<u64> {
+    pub(crate) fn span_secs(&self, now: jiff::Timestamp) -> Option<u64> {
         if self.position() == PipelinePosition::Done {
             return None;
         }
@@ -642,7 +642,7 @@ impl SidebarPipeline {
         Some(self.stage_prior_secs + u64::try_from(now.duration_since(start).as_secs()).ok()?)
     }
 
-    pub fn total_secs(&self, now: jiff::Timestamp) -> Option<u64> {
+    pub(crate) fn total_secs(&self, now: jiff::Timestamp) -> Option<u64> {
         let start = self.started_at?;
         let end = if self.position() == PipelinePosition::Done {
             now.min(self.done_at?)
@@ -891,11 +891,11 @@ impl UnitStatus {
         }
     }
 
-    pub fn buckets(&self) -> &[AgentStatus] {
+    pub(crate) fn buckets(&self) -> &[AgentStatus] {
         &self.buckets
     }
 
-    pub fn carries(&self, row: &SidebarRow, bucket: AgentStatus) -> bool {
+    pub(crate) fn carries(&self, row: &SidebarRow, bucket: AgentStatus) -> bool {
         if !self.buckets.contains(&bucket) {
             return false;
         }
@@ -921,7 +921,7 @@ impl UnitStatus {
 
 impl SidebarWorktreeGroup {
     /// The branch the header draws beside the lane label: only one that differs.
-    pub fn header_branch(&self) -> Option<&str> {
+    pub(crate) fn header_branch(&self) -> Option<&str> {
         super::layout::shown_branch(self.branch.as_deref(), &self.label)
     }
 
@@ -931,7 +931,7 @@ impl SidebarWorktreeGroup {
     }
 
     /// The place whose git and PR facts this group carries.
-    pub fn git_checkout(&self) -> Option<&std::path::Path> {
+    pub(crate) fn git_checkout(&self) -> Option<&std::path::Path> {
         match self.kind {
             SidebarWorktreeKind::Worktree | SidebarWorktreeKind::Channel => {
                 self.place.as_ref().map(|place| place.path.as_path())
@@ -1004,7 +1004,7 @@ impl SidebarWorktreeGroup {
 
     /// An inactive roster with any agent collapses behind the two-line receipt.
     /// Process-only groups stay open.
-    pub fn collapses(&self) -> bool {
+    pub(crate) fn collapses(&self) -> bool {
         self.inactive.is_some() && self.rows.iter().any(SidebarRow::is_agent)
     }
 
@@ -1046,7 +1046,7 @@ impl SidebarWorktreeGroup {
         })
     }
 
-    pub fn trunk_marker(&self) -> Option<WorktreeMarker> {
+    pub(crate) fn trunk_marker(&self) -> Option<WorktreeMarker> {
         let fallback = match self.trunk_sync? {
             WorktreeTrunkSync::Reconciling => return Some(WorktreeMarker::Reconciling),
             WorktreeTrunkSync::Merged => WorktreeMarker::TrunkMerged,
@@ -1089,7 +1089,7 @@ pub struct SidebarStatusCount {
 /// the `␣` triage head (oldest actionable first). `None` when nothing unread
 /// needs an answer. The single home for the lead-unread rule; the renderer's
 /// `lead_unread` and the viewport's unread-focus snap both read it.
-pub fn lead_unread_row(groups: &[SidebarWorktreeGroup]) -> Option<&SidebarRow> {
+pub(crate) fn lead_unread_row(groups: &[SidebarWorktreeGroup]) -> Option<&SidebarRow> {
     groups
         .iter()
         .flat_map(|group| group.rows.iter())
@@ -1214,7 +1214,7 @@ impl SidebarPresence {
     /// Classify client presence from the producer's mux sample against the
     /// reader's clock. With no known input clock, an attached client on either
     /// backend reads active until input supplies a clock or the client detaches.
-    pub fn classify(sample: PresenceSample, now_ms: u64, idle_threshold_ms: u64) -> Self {
+    pub(crate) fn classify(sample: PresenceSample, now_ms: u64, idle_threshold_ms: u64) -> Self {
         if sample.human_clients == 0 {
             return Self::Detached;
         }
@@ -1231,7 +1231,7 @@ impl SidebarPresence {
         }
     }
 
-    pub fn shows_badge(self) -> bool {
+    pub(crate) fn shows_badge(self) -> bool {
         matches!(self, Self::Idle { .. } | Self::Detached)
     }
 }

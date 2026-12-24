@@ -12,10 +12,10 @@ use super::SidebarSnapshot;
 
 /// Inputs for the runtime-side session reaps. Every field is optional and an
 /// absent input keeps every session (the tri-state fail-safe).
-pub struct RuntimeReapInputs<'a> {
-    pub daemon_pids: &'a BTreeSet<u32>,
-    pub loaded: Option<&'a BTreeSet<String>>,
-    pub frame_panes: Option<&'a [PaneRef]>,
+pub(crate) struct RuntimeReapInputs<'a> {
+    pub(crate) daemon_pids: &'a BTreeSet<u32>,
+    pub(crate) loaded: Option<&'a BTreeSet<String>>,
+    pub(crate) frame_panes: Option<&'a [PaneRef]>,
 }
 
 impl SidebarSnapshot {
@@ -41,7 +41,7 @@ impl SidebarSnapshot {
     ///
     /// Callers run this before the live-pane fold, so a reaped session can
     /// neither render a row nor attach stale stats to a live pane.
-    pub fn reap_runtime(&mut self, inputs: RuntimeReapInputs<'_>) {
+    pub(crate) fn reap_runtime(&mut self, inputs: RuntimeReapInputs<'_>) {
         let daemon_reap = inputs.loaded.filter(|_| !inputs.daemon_pids.is_empty());
         let admitted_pane_ids = daemon_reap.and(inputs.frame_panes).map(|panes| {
             let bindings = PaneBindingIndex::new(&self.agents);
@@ -141,7 +141,7 @@ impl SidebarSnapshot {
     /// Ownerless sessions past `session_death::GHOST_SESSION_TTL_SECS` also
     /// leave: process liveness cannot reap them, yet they have not reported in
     /// hours. Recent ownerless sessions are kept.
-    pub fn reap_stale_sessions(&mut self) {
+    pub(crate) fn reap_stale_sessions(&mut self) {
         let now = self.now;
         retain_unsuperseded(Arc::make_mut(&mut self.agents));
         Arc::make_mut(&mut self.agents).retain(|agent| !session_death::runtime_ghost(now, agent));
@@ -159,7 +159,7 @@ impl SidebarSnapshot {
     /// Keys on `view_id` + `pane_is_host` (which reads the command marker or
     /// either background view name — both backends report the view name), so it
     /// behaves identically on Zellij and tmux.
-    pub fn only_daemon_view(panes: &[PaneRef]) -> bool {
+    pub(crate) fn only_daemon_view(panes: &[PaneRef]) -> bool {
         // Per view_id: (dashboard pane count, working pane count). Sidebar panes
         // are dropped but still register the view, so a sidebar-only view exists
         // as an entry with zero of each — counted as neither daemon nor working.
