@@ -97,8 +97,6 @@ impl RaisedRecord {
         ask.value.state == RaisedAskState::Open && !self.answered(ask)
     }
 
-    /// Whether `ask` still awaits the user: `Open`, or `Armed` for a clean turn end,
-    /// and not answered by a strictly later human turn.
     fn awaits_user(&self, ask: &Entry<RaisedAsk>) -> bool {
         matches!(
             ask.value.state,
@@ -115,11 +113,6 @@ impl RaisedRecord {
         )
     }
 
-    /// Return the agent's awaiting raised ask (`Open`, or `Armed` and unanswered), if any.
-    ///
-    /// When `at` is supplied (a hook ingress instant), an `Armed` ask only counts if
-    /// `at >= ask.raised_at`, matching [`observe`]'s promotion guard so a delayed earlier-turn
-    /// frame cannot park a run on a newer ask that `observe` leaves `Armed`.
     pub(crate) fn awaiting_ask(
         &self,
         kind: &AgentKind,
@@ -184,8 +177,6 @@ fn overlays(record: &RaisedRecord, agent: &AgentState) -> (Option<RaisedAsk>, Op
     (ask, alert)
 }
 
-/// Fill each row's raised ask and alert from the record, copying the shared
-/// rows only when some overlay changes, so a cached snapshot stays shared.
 pub(crate) fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
     let record = read(paths);
     if agents.iter().all(|agent| {
@@ -199,7 +190,6 @@ pub(crate) fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
     }
 }
 
-/// Fill each row's raised ask and alert from the record in place on a mutable slice.
 pub(crate) fn attach_slice(agents: &mut [AgentState], paths: &StatePaths) {
     let record = read(paths);
     for agent in agents {
@@ -337,9 +327,6 @@ pub fn withdraw(
     })
 }
 
-/// Withdraw a raised ask matching `(kind, agent_id)` (and `ask_id` when given), then append its
-/// `ask.withdrawn` event, naming `actor` when present; returns the withdrawn ask, or `None` when
-/// none matched.
 #[must_use = "durability barrier; check the result"]
 pub fn withdraw_audited(
     store: &super::Store,
@@ -478,7 +465,6 @@ pub(crate) fn observe(
     ) {
         return Ok(None);
     }
-    // Codex's async replies carry TurnStarted but no new task prompt.
     let question_reply = observation.prompt.is_none()
         && observation
             .ask_queue

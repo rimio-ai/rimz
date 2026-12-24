@@ -340,7 +340,6 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     let ask_id = first.value.ask_id.clone();
     raise(store.paths(), first.clone()).unwrap();
 
-    // Non-matching ask_id withdraws nothing and writes no audit event.
     let other_id = AskId::new();
     let none = withdraw_audited(
         &store,
@@ -355,7 +354,6 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     assert_eq!(read(store.paths()).asks.len(), 1);
     assert!(store.read_events().unwrap().is_empty());
 
-    // Matching ask_id withdraws the ask and appends `ask.withdrawn` with `ask_id` and `actor`.
     let removed = withdraw_audited(
         &store,
         "test",
@@ -375,7 +373,6 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     assert_eq!(params["ask_id"], serde_json::json!(ask_id));
     assert_eq!(params["actor"], serde_json::json!("@planner#root"));
 
-    // An audit failure surfaces as an error rather than reporting success.
     let second = ask("a", RaisedAskState::Armed);
     let second_id = second.value.ask_id.clone();
     raise(store.paths(), second.clone()).unwrap();
@@ -437,7 +434,6 @@ fn awaiting_ask_matches_armed_and_open_unanswered_asks_and_attach_slice_overlays
             .is_none()
     );
 
-    // `attach_slice` attaches only `Open` asks onto live rows, never `Armed` or ended rows.
     let mut rows = vec![
         AgentState::stub("claude", "a", AgentStatus::Running),
         AgentState::stub("claude", "b", AgentStatus::Success),
@@ -449,7 +445,6 @@ fn awaiting_ask_matches_armed_and_open_unanswered_asks_and_attach_slice_overlays
     attach_slice(&mut rows, &paths);
     assert!(rows[1].raised_ask.is_none(), "ended row clears overlay");
 
-    // Tie at basis_at still awaits; strictly later human turn answers it.
     let mut record = read(&paths);
     record.human_turns.push(Entry {
         kind: kind.clone(),

@@ -1,18 +1,3 @@
-//! Lost agents awaiting recovery, replacement, or the user's decline.
-//!
-//! A rebirth boundary parks the dead incarnation's live roster here before it
-//! deletes the roster. A settlement removes agents whose resumed or replacement
-//! tab is confirmed open, or whose ended stamp is durable, including automatic
-//! seat refills. A wrapper's durable pane attachment settles a parked
-//! session, but a seeded session stays pending until its tab is confirmed;
-//! an unconfirmed one returns to parked, so an explicit resume releases it
-//! on attach. Until then membership keeps an agent out of the dead and stale
-//! reap.
-//!
-//! Boundary and settlement are read-modify-write from separate CLI processes,
-//! so both take the workspace lock and publish durably. Readers stay
-//! lock-free; an absent or unreadable record reads as empty.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -57,7 +42,6 @@ fn read_record(path: &Path) -> PendingRecovery {
         })
 }
 
-/// Add `agents` to the record.
 pub(crate) fn park(
     paths: &StatePaths,
     agents: &BTreeSet<(AgentKind, AgentSessionId)>,
@@ -67,7 +51,6 @@ pub(crate) fn park(
     })
 }
 
-/// Remove `agents` from the record once a settlement has confirmed or ended them.
 pub(crate) fn settle(
     paths: &StatePaths,
     agents: &BTreeSet<(AgentKind, AgentSessionId)>,
@@ -77,7 +60,6 @@ pub(crate) fn settle(
     })
 }
 
-/// Settle ended keys and replace stale seeds with this settlement's resumed keys.
 pub(crate) fn seed(
     paths: &StatePaths,
     settled: &BTreeSet<(AgentKind, AgentSessionId)>,
@@ -89,7 +71,6 @@ pub(crate) fn seed(
     })
 }
 
-/// Release confirmed agents and return unconfirmed agents to parked.
 pub(crate) fn confirm(
     paths: &StatePaths,
     confirmed: &BTreeSet<(AgentKind, AgentSessionId)>,
@@ -101,7 +82,6 @@ pub(crate) fn confirm(
     })
 }
 
-/// Release a pane-bound agent unless its seeded tab still awaits confirmation.
 pub(super) fn attach(
     paths: &StatePaths,
     key: &(AgentKind, AgentSessionId),

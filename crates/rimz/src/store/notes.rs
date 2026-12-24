@@ -1,5 +1,3 @@
-//! Run-note manifests, dated allocation, and the shared dated/legacy archive reader.
-
 use std::{
     fs, io,
     path::{Path, PathBuf},

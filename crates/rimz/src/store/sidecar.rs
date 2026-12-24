@@ -1,13 +1,3 @@
-//! Shared latest-wins JSON sidecar store for display enrichment.
-//!
-//! Sidecars are cache-class files: writers publish by temp-file plus rename,
-//! with no fsync, because the payload is rebuilt from provider/session state
-//! and durable truth stays in the store. File names digest
-//! `(kind, agent_id)` so a path-hostile session id maps to a safe fixed-width
-//! name; readers still confirm the on-disk key on direct lookups. Long-lived
-//! consumers keep a per-thread full-file-stamp parse cache, capping steady-state
-//! scans at one stat per file per tick.
-
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -38,7 +28,6 @@ pub(crate) mod testkit {
         ENUMERATIONS.set(ENUMERATIONS.get() + 1);
     }
 
-    /// This thread's cumulative (stats, directory enumerations, parses).
     pub fn read_counts() -> (usize, usize, usize) {
         (STATS.get(), ENUMERATIONS.get(), PARSE_READS.get())
     }
@@ -91,8 +80,6 @@ pub(super) fn path(dir: &Path, prefix: &str, kind: &str, agent_id: &str) -> Path
     dir.join(format!("{prefix}.{}.json", digest(kind, agent_id)))
 }
 
-/// Per-record advisory lock shared by sidecar writers that need an atomic
-/// read-modify-write across independent CLI processes.
 struct RecordLock {
     file: File,
 }
@@ -235,9 +222,6 @@ pub(super) fn read_all<R: SidecarRecord>(dir: &Path, cache: &ParseCache<R>) -> V
     out
 }
 
-/// Read only requested live identities, deduplicating their canonical paths.
-/// Each unchanged file stamp serves the per-thread cached parse, including
-/// cached failures; dropped keys and vanished files leave no cache entry.
 pub(super) fn read_for_keys<'a, R: SidecarRecord>(
     dir: &Path,
     keys: impl IntoIterator<Item = (&'a str, &'a str)>,
