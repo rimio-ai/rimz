@@ -295,9 +295,9 @@ impl crate::agents::capabilities::LaunchCapability for AmpAdapter {
 impl crate::agents::capabilities::AccountCapability for AmpAdapter {
     fn probe_account(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> crate::agents::account::AccountProbe {
-        account::probe()
+        account::probe(login_env)
     }
 }
 
@@ -313,20 +313,19 @@ fn parse_amp_version(output: &str) -> Option<String> {
         .then(|| format!("{base}-g{hash}"))
 }
 
-fn amp_plugin_path(_login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    if let Some(raw) =
-        crate::utils::env::var_os("RIMZ_AMP_PLUGIN").filter(|value| !value.is_empty())
+fn amp_plugin_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    if let Some(raw) = login_env
+        .get("RIMZ_AMP_PLUGIN")
+        .filter(|value| !value.is_empty())
     {
         return Ok(PathBuf::from(raw));
     }
-    let config_home = amp_config_home(
-        crate::utils::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        crate::utils::env::var_os("HOME").as_deref(),
-    )
-    .ok_or_else(|| AgentErr::Install {
-        agent: "amp",
-        reason: "$HOME is not set; cannot resolve ~/.config/amp/plugins/rimz.ts".to_owned(),
-    })?;
+    let config_home = AmpAdapter
+        .config_home(login_env)
+        .ok_or_else(|| AgentErr::Install {
+            agent: "amp",
+            reason: "$HOME is not set; cannot resolve ~/.config/amp/plugins/rimz.ts".to_owned(),
+        })?;
     Ok(config_home.join("plugins/rimz.ts"))
 }
 

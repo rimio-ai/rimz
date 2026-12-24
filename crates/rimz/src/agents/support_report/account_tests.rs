@@ -20,7 +20,7 @@ use crate::proc::replay::CapturedSubprocess;
 use crate::proc::testkit::spawn_count;
 use crate::store::snapshot::SidebarSnapshot;
 
-const AMBIENT_ENV_ADAPTERS: &[&str] = &["amp", "copilot", "kimi"];
+const AMBIENT_ENV_ADAPTERS: &[&str] = &["copilot", "kimi"];
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ReplayProbeCapture {
@@ -945,7 +945,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
 fn ambient_env_adapters_are_refused_loudly_without_probing() {
     let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
     let before_spawns = spawn_count();
-    for kind in ["amp", "copilot", "kimi"] {
+    for kind in ["copilot", "kimi"] {
         let sample = Sample {
             adapter: kind.to_owned(),
             version: "1.0.0".to_owned(),

@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::agents::account::{AccountProbe, AccountProbeError};
 use crate::agents::context::AgentAccount;
 
-pub(super) fn probe() -> AccountProbe {
-    let api_key_present =
-        crate::utils::env::var_os("AMP_API_KEY").is_some_and(|value| !value.is_empty());
-    let secret_path = crate::utils::env::var_os("HOME")
+pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
+    let api_key_present = login_env
+        .get("AMP_API_KEY")
+        .is_some_and(|value| !value.is_empty());
+    let secret_path = login_env
+        .get("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .map(|home| home.join(".local/share/amp/secrets.json"));

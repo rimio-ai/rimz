@@ -26,9 +26,7 @@ Amp's tool set varies across modes, plugins, and MCP servers, so `crates/rimz/sr
 
 ### Install and runtime owner
 
-`crates/rimz/src/agents/adapters/amp/mod.rs::AMP_MANAGED_SOURCE` embeds `plugin.ts` as `PLUGIN_SOURCE` and checks drift by exact byte equality (`crates/rimz/src/agents/managed_source.rs::ManagedSource::outdated_files`), so any edit to `plugin.ts`, comments included, prompts a hook refresh on existing machines.
-
-`crates/rimz/src/agents/adapters/amp/mod.rs::amp_plugin_path` ignores the caller's `login_env` and reads process `RIMZ_AMP_PLUGIN`, `XDG_CONFIG_HOME`, and `HOME`, a known departure from the login-env rule in [agents/AGENTS.md](../../../crates/rimz/src/agents/AGENTS.md).
+`crates/rimz/src/agents/adapters/amp/mod.rs::AMP_MANAGED_SOURCE` embeds `plugin.ts` as `PLUGIN_SOURCE` and checks drift by exact byte equality (`crates/rimz/src/agents/managed_source.rs::ManagedSource::outdated_files`), so any edit to `plugin.ts`, comments included, prompts a hook refresh on existing machines. `crates/rimz/src/agents/adapters/amp/mod.rs::amp_plugin_path` resolves `RIMZ_AMP_PLUGIN` or `AmpAdapter::config_home` from the caller's `login_env`.
 
 Amp runs a system plugin in a child runtime process whose parent is the CLI owning the pane ([amp-reference.md, item 5](../../externals/agent-adapter/amp-reference.md#undocumented-behaviour)), and it can reload plugins while that CLI keeps running ([plugin runtime](../../externals/agent-adapter/amp-reference.md#runtime-and-execute-mode-readiness)). The plugin therefore sets `RIMZ_AGENT_PID` to `process.ppid` so `RuntimeOwner` binds to the pane CLI rather than the replaceable runtime ([session death](./instances.md#session-death)). `crates/rimz/src/agents/adapters/amp/mod.rs::AMP_DESCRIPTOR` also lists `node` in `process_names`, but no capture shows an Amp release running as `node`.
 
@@ -48,7 +46,7 @@ Amp's message keys rely on the unverified default fallback and have not been che
 
 ## Account and balance
 
-`crates/rimz/src/agents/adapters/amp/account.rs::probe` checks only `AMP_API_KEY` and the metadata of `secrets.json`, so RimZ never reads the stored secret. A present file is therefore not a validated login, and `metered: Some(false)` marks the account unmetered ([metered and unmetered](./providers.md#metered-and-unmetered)). Like `amp_plugin_path`, `crates/rimz/src/agents/adapters/amp/mod.rs::AmpAdapter::probe_account` ignores `login_env` and reads the process environment.
+`crates/rimz/src/agents/adapters/amp/account.rs::probe` checks only `AMP_API_KEY` and the metadata of `secrets.json` resolved from the caller's `login_env`, so RimZ never reads the stored secret. A present file is therefore not a validated login, and `metered: Some(false)` marks the account unmetered ([metered and unmetered](./providers.md#metered-and-unmetered)).
 
 ## Cost
 

@@ -318,3 +318,59 @@ fn plugin_source_pins_active_thread_observation_wire_and_pid() {
         assert!(PLUGIN_SOURCE.contains(event), "plugin missing {event}");
     }
 }
+
+#[test]
+fn amp_plugin_path_and_account_probe_read_login_env_only() {
+    use crate::agents::account::{AccountProbe, AccountProbeError};
+
+    let empty = BTreeMap::new();
+    assert!(amp_plugin_path(&empty).is_err());
+    assert!(matches!(
+        AmpAdapter.probe_account(&empty),
+        AccountProbe::Unavailable(AccountProbeError::SourceUnavailable)
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let xdg = dir.path().join("xdg");
+    let explicit = dir.path().join("custom/plugin.ts");
+
+    let home_env = BTreeMap::from([("HOME".into(), home.display().to_string())]);
+    assert_eq!(
+        amp_plugin_path(&home_env).unwrap(),
+        home.join(".config/amp/plugins/rimz.ts")
+    );
+    assert!(matches!(
+        AmpAdapter.probe_account(&home_env),
+        AccountProbe::LoggedOut
+    ));
+
+    let xdg_env = BTreeMap::from([
+        ("HOME".into(), home.display().to_string()),
+        ("XDG_CONFIG_HOME".into(), xdg.display().to_string()),
+    ]);
+    assert_eq!(
+        amp_plugin_path(&xdg_env).unwrap(),
+        xdg.join("amp/plugins/rimz.ts")
+    );
+
+    let explicit_env = BTreeMap::from([
+        ("HOME".into(), home.display().to_string()),
+        ("RIMZ_AMP_PLUGIN".into(), explicit.display().to_string()),
+    ]);
+    assert_eq!(amp_plugin_path(&explicit_env).unwrap(), explicit);
+
+    let secrets = home.join(".local/share/amp/secrets.json");
+    std::fs::create_dir_all(secrets.parent().unwrap()).unwrap();
+    std::fs::write(&secrets, "{}").unwrap();
+    assert!(matches!(
+        AmpAdapter.probe_account(&home_env),
+        AccountProbe::Found(_)
+    ));
+
+    let key_env = BTreeMap::from([("AMP_API_KEY".into(), "sgamp_test".into())]);
+    assert!(matches!(
+        AmpAdapter.probe_account(&key_env),
+        AccountProbe::Found(_)
+    ));
+}
