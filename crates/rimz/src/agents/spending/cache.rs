@@ -21,7 +21,7 @@ use super::aggregate::{
     within_raw_retain_age, within_widest_window_age,
 };
 
-pub(crate) const SPENDING_CACHE_VERSION: u32 = 39;
+pub(crate) const SPENDING_CACHE_VERSION: u32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseTiming {

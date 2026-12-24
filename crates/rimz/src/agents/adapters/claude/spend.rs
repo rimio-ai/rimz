@@ -613,6 +613,7 @@ pub(super) fn request_split(usage: &ClaudeUsage) -> TokenSplit {
                 breakdown.ephemeral_1h_input_tokens.unwrap_or(0),
             )
         })
+        .filter(|(c5, c1)| *c5 > 0 || *c1 > 0)
         .unwrap_or((usage.cache_creation_input_tokens.unwrap_or(0), 0));
     TokenSplit {
         input: usage.input_tokens.unwrap_or(0),

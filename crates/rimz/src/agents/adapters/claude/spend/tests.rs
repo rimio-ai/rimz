@@ -835,3 +835,47 @@ fn empty_home_and_xdg_never_resolve_relative_config_roots() {
     let bare_tilde_unset_home = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "~".to_owned())]);
     assert!(claude_config_roots(&bare_tilde_unset_home).is_empty());
 }
+
+#[test]
+fn zero_cache_creation_breakdown_falls_back_to_flat_tokens() {
+    let dir = TempDir::new().unwrap();
+    let prices = PriceBook::from_litellm_json(
+        r#"{"claude-sonnet-4-6":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375,"cache_read_input_token_cost":0.0000003}}"#,
+    );
+    let flat_path = write_jsonl(
+        dir.path(),
+        "flat.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:00.000Z","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"cache_creation_input_tokens":1000}}}"#,
+        ],
+    );
+    let empty_breakdown_path = write_jsonl(
+        dir.path(),
+        "empty-breakdown.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:00.000Z","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"cache_creation_input_tokens":1000,"cache_creation":{}}}}"#,
+        ],
+    );
+    let zero_breakdown_path = write_jsonl(
+        dir.path(),
+        "zero-breakdown.jsonl",
+        &[
+            r#"{"timestamp":"2026-01-01T10:00:00.000Z","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}}}"#,
+        ],
+    );
+
+    let flat = ClaudeAdapter.parse_spend(&flat_path, None, &prices).entries;
+    let empty_breakdown = ClaudeAdapter
+        .parse_spend(&empty_breakdown_path, None, &prices)
+        .entries;
+    let zero_breakdown = ClaudeAdapter
+        .parse_spend(&zero_breakdown_path, None, &prices)
+        .entries;
+    assert_eq!(flat.len(), 1);
+    assert_eq!(empty_breakdown.len(), 1);
+    assert_eq!(zero_breakdown.len(), 1);
+    assert_eq!(empty_breakdown[0].cache_write, 1000);
+    assert_eq!(zero_breakdown[0].cache_write, 1000);
+    assert_eq!(empty_breakdown[0].cost_usd, flat[0].cost_usd);
+    assert_eq!(zero_breakdown[0].cost_usd, flat[0].cost_usd);
+}
