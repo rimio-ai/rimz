@@ -31,20 +31,26 @@ pub(super) fn codex_resumed_session_id_from_cmdline(cmdline: &str) -> Option<Age
     if codex_process_role(cmdline) != CodexProcessRole::Interactive {
         return None;
     }
-    let mut tokens = cmdline.split_whitespace();
-    while let Some(token) = tokens.next() {
-        if !crate::agents::program_names_kind(
-            crate::proc::command::basename(token),
-            CODEX_BINARY_MARKER,
-        ) {
-            continue;
-        }
-        if tokens.next() != Some("resume") {
-            return None;
-        }
-        return tokens.next().map(AgentSessionId::from);
+    let info = crate::proc::command::effective_program_info(cmdline);
+    if info.from_exec_wrapper {
+        return None;
     }
-    None
+    let mut tokens = cmdline
+        .split_whitespace()
+        .skip_while(|token| {
+            !token
+                .as_bytes()
+                .as_ptr_range()
+                .contains(&info.program.as_ptr())
+        })
+        .skip(1);
+    if tokens.next() != Some("resume") {
+        return None;
+    }
+    tokens
+        .next()
+        .filter(|id| !id.starts_with('-'))
+        .map(AgentSessionId::from)
 }
 
 pub(super) fn is_interactive_process(cmdline: &str) -> bool {
@@ -140,6 +146,33 @@ mod tests {
         );
         assert_eq!(
             codex_resumed_session_id_from_cmdline("codex app-server resume sess"),
+            None
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline("env CODEX_HOME=/x/codex codex resume sess-3")
+                .as_deref(),
+            Some("sess-3")
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline("sudo -u codex codex resume sess-4").as_deref(),
+            Some("sess-4")
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline("codex resume --last"),
+            None
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline(
+                "codex resume --no-daemon -c tui.question_esc_back=false"
+            ),
+            None
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline("codex resume sess-1 -- it's broken").as_deref(),
+            Some("sess-1")
+        );
+        assert_eq!(
+            codex_resumed_session_id_from_cmdline("rimz agents exec codex resume sess-5"),
             None
         );
     }
