@@ -477,3 +477,107 @@ fn grok_grant_creates_0600_and_preserves_existing_mode_and_symlink() {
         Some(FolderTrust::Decided)
     );
 }
+
+#[test]
+fn wider_key_under_empty_dir_launch_fix_never_suggests_empty_dir() {
+    if std::env::var_os("RIMZ_TEST_WIDER_LAUNCH_FIX").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        let rimz_home = parent.join("home/.rimz");
+        std::fs::create_dir_all(rimz_home.join("empty/child")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agents::folder_trust::tests::wider_key_under_empty_dir_launch_fix_never_suggests_empty_dir",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_home)
+            .env("RIMZ_TEST_WIDER_LAUNCH_FIX", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let empty_root = crate::disk::paths::empty_dir_root();
+    let cwd = empty_root.join("child");
+    let wider = empty_root.parent().unwrap().parent().unwrap().to_path_buf();
+    let gap = FolderTrustGap {
+        path: "/config".into(),
+        key: wider.clone(),
+        grant: Ok(FolderTrustPreview::new(None, String::new())),
+    };
+    let fix = gap.launch_fix("claude", &cwd, true);
+    assert!(
+        !fix.contains("rimz trust grant --empty-dir")
+            && fix.contains("rimz trust grant --harness claude")
+            && fix.contains(&wider.display().to_string()),
+        "{fix}"
+    );
+}
+
+#[test]
+fn grok_under_git_tracked_home_names_prompt_for_subfolder_and_grant_for_linked_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let home = home.canonicalize().unwrap();
+    std::fs::create_dir_all(home.join(".git/worktrees/wt")).unwrap();
+    std::fs::write(home.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(home.join(".git/worktrees/wt/HEAD"), "ref: refs/heads/wt\n").unwrap();
+    std::fs::write(home.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+    let sub = home.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let wt = dir.path().join("wt");
+    std::fs::create_dir(&wt).unwrap();
+    let wt = wt.canonicalize().unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", home.join(".git/worktrees/wt").display()),
+    )
+    .unwrap();
+    let wt_sub = wt.join("nested");
+    std::fs::create_dir(&wt_sub).unwrap();
+    let grok_home = home.join(".grok");
+    let env = BTreeMap::from([
+        ("HOME".into(), home.display().to_string()),
+        ("GROK_HOME".into(), grok_home.display().to_string()),
+    ]);
+    let grok = crate::agents::definition_by_kind("grok").unwrap();
+
+    let Some(FolderTrust::Undecided(gap)) = grok.folder_trust(&sub, Some(&home), &env) else {
+        panic!("grok subfolder under git-tracked home must be undecided");
+    };
+    assert_eq!(gap.key, home);
+    assert_eq!(
+        gap.fix("grok"),
+        format!(
+            "answer grok's folder-trust prompt once in a subfolder of `{}`, or disable grok's folder trust for this account (a grant run in `{}` itself does nothing because grok always trusts it)",
+            home.display(),
+            home.display()
+        )
+    );
+    assert_eq!(
+        gap.launch_fix("grok", &sub, false),
+        format!(
+            "answer grok's folder-trust prompt once in `{}`, or disable grok's folder trust for this account (a grant run in `{}` itself does nothing because grok always trusts it)",
+            sub.display(),
+            home.display()
+        )
+    );
+
+    let Some(FolderTrust::Undecided(wt_gap)) = grok.folder_trust(&wt, Some(&home), &env) else {
+        panic!("grok linked worktree of git-tracked home must be undecided");
+    };
+    assert_eq!(wt_gap.key, home);
+    let expected_wt_fix = format!(
+        "run `rimz trust grant --harness grok` in `{}`, or answer grok's folder-trust prompt once there",
+        wt.display()
+    );
+    assert_eq!(wt_gap.fix("grok"), expected_wt_fix);
+    assert_eq!(wt_gap.launch_fix("grok", &wt_sub, false), expected_wt_fix);
+}

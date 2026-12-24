@@ -31,10 +31,18 @@ pub struct FolderTrustGap {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum CliGrantDir {
+    Key,
+    Dir(PathBuf),
+    NoneInKey,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct FolderTrustPreview {
     pub original: Option<String>,
     pub candidate: String,
     create_mode: Option<u32>,
+    cli_grant_dir: CliGrantDir,
 }
 
 impl FolderTrustPreview {
@@ -43,6 +51,7 @@ impl FolderTrustPreview {
             original,
             candidate,
             create_mode: None,
+            cli_grant_dir: CliGrantDir::Key,
         }
     }
 
@@ -50,6 +59,53 @@ impl FolderTrustPreview {
         self.create_mode = Some(mode);
         self
     }
+
+    pub(super) fn with_cli_grant_dir(mut self, dir: PathBuf) -> Self {
+        self.cli_grant_dir = CliGrantDir::Dir(dir);
+        self
+    }
+
+    pub(super) fn without_cli_grant(mut self) -> Self {
+        self.cli_grant_dir = CliGrantDir::NoneInKey;
+        self
+    }
+
+    pub(super) fn cli_grant_dir<'a>(&'a self, key: &'a Path) -> Option<&'a Path> {
+        match &self.cli_grant_dir {
+            CliGrantDir::Key => Some(key),
+            CliGrantDir::Dir(dir) => Some(dir.as_path()),
+            CliGrantDir::NoneInKey => None,
+        }
+    }
+}
+
+fn ungrantable_key_fix(
+    kind: &str,
+    key: &Path,
+    prompt_cwd: Option<&Path>,
+    account: Option<&LoginName>,
+) -> String {
+    let covers_children =
+        super::find_definition(kind).is_none_or(|adapter| adapter.folder_trust_covers_children());
+    let location = match prompt_cwd {
+        Some(cwd) if cwd != key => format!("`{}`", cwd.display()),
+        _ => format!("a subfolder of `{}`", key.display()),
+    };
+    let prompt = match account {
+        Some(login) => format!(
+            "answer {kind}'s folder-trust prompt once in {location} on account `{login}`: run `rimz agents {kind} --account {login}` there"
+        ),
+        None => format!("answer {kind}'s folder-trust prompt once in {location}"),
+    };
+    let disable = if covers_children {
+        String::new()
+    } else {
+        format!(", or disable {kind}'s folder trust for this account")
+    };
+    format!(
+        "{prompt}{disable} (a grant run in `{}` itself does nothing because {kind} always trusts it)",
+        key.display()
+    )
 }
 
 impl FolderTrustGap {
@@ -60,11 +116,36 @@ impl FolderTrustGap {
         }
     }
 
+    pub(super) fn wider_key_fix(
+        &self,
+        kind: &str,
+        login: &LoginName,
+        key_grant_covers_login: bool,
+    ) -> String {
+        if key_grant_covers_login {
+            return self.fix(kind);
+        }
+        match &self.grant {
+            Err(_) => self.fix(kind),
+            Ok(preview) => match preview.cli_grant_dir(&self.key) {
+                Some(dir) => format!(
+                    "answer {kind}'s folder-trust prompt once in `{}` on account `{login}`: run `rimz agents {kind} --account {login}` there",
+                    dir.display()
+                ),
+                None => ungrantable_key_fix(kind, &self.key, None, Some(login)),
+            },
+        }
+    }
+
     pub(crate) fn launch_fix(&self, kind: &str, cwd: &Path, covers_children: bool) -> String {
-        if crate::disk::paths::is_under_root(cwd, &crate::disk::paths::empty_dir_root())
+        let empty_root = crate::disk::paths::empty_dir_root();
+        if crate::disk::paths::is_under_root(cwd, &empty_root)
+            && crate::disk::paths::is_under_root(&self.key, &empty_root)
             && covers_children
         {
             self.empty_dir_fix(kind)
+        } else if matches!(&self.grant, Ok(preview) if preview.cli_grant_dir(&self.key).is_none()) {
+            ungrantable_key_fix(kind, &self.key, Some(cwd), None)
         } else {
             self.fix(kind)
         }
@@ -72,10 +153,13 @@ impl FolderTrustGap {
 
     pub fn fix(&self, kind: &str) -> String {
         match &self.grant {
-            Ok(_) => format!(
-                "run `rimz trust grant --harness {kind}` in `{}`, or answer {kind}'s folder-trust prompt once there",
-                self.key.display()
-            ),
+            Ok(preview) => match preview.cli_grant_dir(&self.key) {
+                Some(dir) => format!(
+                    "run `rimz trust grant --harness {kind}` in `{}`, or answer {kind}'s folder-trust prompt once there",
+                    dir.display()
+                ),
+                None => ungrantable_key_fix(kind, &self.key, None, None),
+            },
             Err(reason) => format!(
                 "{reason}; or answer {kind}'s folder-trust prompt once in `{}`",
                 self.key.display()

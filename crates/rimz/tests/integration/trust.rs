@@ -246,6 +246,589 @@ fn empty_dir_grant_skips_exact_key_provider_and_never_writes_empty_root() {
     assert_eq!(grok_row["state"], "decided");
 }
 
+#[cfg(unix)]
+fn link_git_into(bin: &std::path::Path) {
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH");
+    let link = bin.join("git");
+    if !link.exists() {
+        std::os::unix::fs::symlink(git, link).expect("symlink git");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_dir_grant_skips_wider_keys_in_git_tracked_home() {
+    if crate::common::git::git_missing() {
+        return;
+    }
+    let env = Env::new();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&env.home_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bin = write_env_dump_shim(&env, "codex");
+    write_env_dump_shim(&env, "grok");
+    write_env_dump_shim(&env, "claude");
+    write_env_dump_shim(&env, "qodercli");
+    link_git_into(&bin);
+    let home = env.home_root.canonicalize().unwrap();
+    let home_str = home.display().to_string();
+    let empty_root = env.rimz_home().join("empty");
+    let codex_config = env.home_root.join(".codex/config.toml");
+    let grok_trust = env.home_root.join(".grok/trusted_folders.toml");
+    let claude_config = env.home_root.join(".claude.json");
+    let qoder_settings = env.home_root.join(".qoder/settings.json");
+
+    let command = || {
+        let mut cmd = env.rimz();
+        crate::common::hermetic_providers(&env, &mut cmd)
+            .env_remove("GROK_HOME")
+            .env_remove("GROK_FOLDER_TRUST")
+            .env_remove("QODER_CONFIG_DIR")
+            .env_remove("RIMZ_ANTIGRAVITY_SETTINGS")
+            .env_remove("RIMZ_CLAUDE_GLOBAL_CONFIG")
+            .env_remove("RIMZ_CODEX_CONFIG")
+            .env("PATH", &bin);
+        cmd
+    };
+
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = |kind: &str| {
+        report["empty_dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind)
+            .unwrap_or_else(|| panic!("missing empty_dir row for {kind}: {report}"))
+            .clone()
+    };
+
+    let qoder_row = row("qoder");
+    assert_eq!(qoder_row["state"], "undecided");
+    assert_eq!(qoder_row["key"], empty_root.to_str().unwrap());
+    assert_eq!(qoder_row["fix"], "run `rimz trust grant --empty-dir`");
+
+    let codex_row = row("codex");
+    assert_eq!(codex_row["state"], "undecided");
+    assert_eq!(codex_row["key"], home_str);
+    let codex_fix = codex_row["fix"].as_str().unwrap();
+    assert!(
+        codex_fix.contains("rimz trust grant --harness codex")
+            && codex_fix.contains(&home_str)
+            && !codex_fix.contains("rimz trust grant --empty-dir"),
+        "{codex_fix}"
+    );
+
+    let grok_row = row("grok");
+    assert_eq!(grok_row["state"], "undecided");
+    assert_eq!(grok_row["key"], home_str);
+    let expected_grok_home_fix = format!(
+        "answer grok's folder-trust prompt once in a subfolder of `{home_str}`, or disable grok's folder trust for this account (a grant run in `{home_str}` itself does nothing because grok always trusts it)"
+    );
+    assert_eq!(grok_row["fix"], expected_grok_home_fix);
+
+    let claude_row = row("claude");
+    assert_eq!(claude_row["state"], "undecided");
+    assert_eq!(claude_row["key"], home_str);
+    assert!(
+        !claude_row["fix"]
+            .as_str()
+            .unwrap()
+            .contains("rimz trust grant --empty-dir")
+    );
+
+    for harness in ["codex", "grok", "claude", "codex,qoder"] {
+        let output = command()
+            .current_dir(&env.home_root)
+            .args(["trust", "grant", "--empty-dir", "--harness", harness])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "--harness {harness} must refuse wider key: {stderr}"
+        );
+        assert!(
+            stderr.contains("would also trust") && stderr.contains(&home_str),
+            "--harness {harness}: {stderr}"
+        );
+        assert!(
+            !codex_config.exists()
+                && !grok_trust.exists()
+                && !claude_config.exists()
+                && !qoder_settings.exists(),
+            "--harness {harness} must write nothing"
+        );
+    }
+
+    let output = command()
+        .current_dir(&env.home_root)
+        .args(["trust", "grant", "--empty-dir"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "bare --empty-dir must succeed when qoder exact-empty-root row is granted: {stderr}"
+    );
+    assert!(
+        stderr.contains("codex (default): skipped")
+            && stderr.contains("grok (default): skipped")
+            && stderr.contains("claude (default): skipped")
+            && stderr.contains(&home_str),
+        "{stderr}"
+    );
+    assert!(qoder_settings.exists());
+    assert!(!codex_config.exists() && !grok_trust.exists() && !claude_config.exists());
+
+    let output = command()
+        .current_dir(&env.home_root)
+        .args(["trust", "grant", "--empty-dir"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "bare --empty-dir must fail when every remaining candidate is wider: {stderr}"
+    );
+    assert!(!codex_config.exists() && !grok_trust.exists() && !claude_config.exists());
+
+    let output = command()
+        .current_dir(&env.home_root)
+        .args(["trust", "grant", "--harness", "codex"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "codex next step must work in home repo: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let after: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let after_state = |kind: &str| {
+        after["empty_dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind)
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(after_state("qoder"), "decided");
+    assert_eq!(after_state("codex"), "decided");
+    assert_eq!(after_state("grok"), "undecided");
+
+    for (name, kind) in [("codex-empty", "codex"), ("grok-empty", "grok")] {
+        crate::common::write_definition(
+            &env,
+            "subagents",
+            name,
+            &format!("description: Research\nharness: {kind}\ntools: [Read]\nempty-dir: true"),
+            "Research.",
+        );
+    }
+    let output = command().args(["doctor", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let doctor: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let doctor_grok = doctor["empty_dir"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("doctor grok row");
+    assert_eq!(doctor_grok["fix"], expected_grok_home_fix);
+
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-C",
+                &home_str,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_dir = wt_parent.path().join("home-wt");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-C",
+                &home_str,
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt",
+                wt_dir.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wt_canonical = wt_dir.canonicalize().unwrap();
+    let wt_str = wt_canonical.display().to_string();
+
+    let output = command()
+        .current_dir(&wt_canonical)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let wt_report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let wt_grok = wt_report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("linked worktree agents grok row");
+    assert_eq!(wt_grok["state"], "undecided");
+    assert_eq!(wt_grok["key"], home_str);
+    assert_eq!(
+        wt_grok["fix"],
+        format!(
+            "run `rimz trust grant --harness grok` in `{wt_str}`, or answer grok's folder-trust prompt once there"
+        )
+    );
+
+    let bare_grant = command()
+        .current_dir(&wt_canonical)
+        .args(["trust", "grant"])
+        .output()
+        .unwrap();
+    let bare_stderr = String::from_utf8_lossy(&bare_grant.stderr);
+    let bare_stdout = String::from_utf8_lossy(&bare_grant.stdout);
+    assert!(bare_grant.status.success(), "{bare_stderr}");
+    assert!(
+        bare_stderr.contains("trust: grok undecided; run `rimz trust grant --harness` to write it"),
+        "{bare_stderr}"
+    );
+    assert!(
+        bare_stdout.contains(&format!("rimz trust grant --harness grok` in `{wt_str}`"))
+            && !bare_stdout.contains("no RimZ command can grant"),
+        "{bare_stdout}"
+    );
+
+    let wt_grant = command()
+        .current_dir(&wt_canonical)
+        .args(["trust", "grant", "--harness", "grok"])
+        .output()
+        .unwrap();
+    assert!(
+        wt_grant.status.success(),
+        "grok grant in linked worktree must succeed: {}",
+        String::from_utf8_lossy(&wt_grant.stderr)
+    );
+    assert!(grok_trust.exists());
+    let output = command()
+        .current_dir(&wt_canonical)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let after_wt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let find_grok = |section: &str| {
+        after_wt[section]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "grok")
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(find_grok("agents"), "decided");
+    assert_eq!(find_grok("empty_dir"), "decided");
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_dir_grant_skips_wider_keys_in_parent_repo() {
+    if crate::common::git::git_missing() {
+        return;
+    }
+    let env = Env::new();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&env.home_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let parent = env.home_root.canonicalize().unwrap();
+    let parent_str = parent.display().to_string();
+    let child_home = parent.join("user-home");
+    let child_rimz_home = child_home.join(".rimz");
+    std::fs::create_dir_all(&child_home).unwrap();
+    let bin = write_env_dump_shim(&env, "claude");
+    write_env_dump_shim(&env, "codex");
+    write_env_dump_shim(&env, "grok");
+    write_env_dump_shim(&env, "qodercli");
+    link_git_into(&bin);
+
+    let claude_config = child_home.join(".claude.json");
+    let codex_config = child_home.join(".codex/config.toml");
+    let grok_trust = child_home.join(".grok/trusted_folders.toml");
+    let qoder_settings = child_home.join(".qoder/settings.json");
+    let empty_root = child_rimz_home.join("empty");
+
+    let command = || {
+        let mut cmd = env.rimz();
+        crate::common::hermetic_providers(&env, &mut cmd)
+            .env("HOME", &child_home)
+            .env("RIMZ_HOME", &child_rimz_home)
+            .env_remove("GROK_HOME")
+            .env_remove("GROK_FOLDER_TRUST")
+            .env_remove("QODER_CONFIG_DIR")
+            .env_remove("RIMZ_ANTIGRAVITY_SETTINGS")
+            .env_remove("RIMZ_CLAUDE_GLOBAL_CONFIG")
+            .env_remove("RIMZ_CODEX_CONFIG")
+            .env("PATH", &bin);
+        cmd
+    };
+
+    let add_work = command()
+        .current_dir(&child_home)
+        .args(["accounts", "add", "claude", "work"])
+        .output()
+        .unwrap();
+    assert!(
+        add_work.status.success(),
+        "adding claude work account: {}",
+        String::from_utf8_lossy(&add_work.stderr)
+    );
+
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row_for = |doc: &serde_json::Value, kind: &str, login: &str| {
+        doc["empty_dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind && row["login"] == login)
+            .unwrap_or_else(|| panic!("missing empty_dir row for {kind} ({login}): {doc}"))
+            .clone()
+    };
+
+    let qoder_row = row_for(&report, "qoder", "default");
+    assert_eq!(qoder_row["state"], "undecided");
+    assert_eq!(qoder_row["key"], empty_root.to_str().unwrap());
+    assert_eq!(qoder_row["fix"], "run `rimz trust grant --empty-dir`");
+
+    for kind in ["claude", "codex", "grok"] {
+        let entry = row_for(&report, kind, "default");
+        assert_eq!(entry["state"], "undecided", "{kind}: {entry}");
+        assert_eq!(entry["key"], parent_str, "{kind}: {entry}");
+        assert_eq!(
+            entry["fix"],
+            format!(
+                "run `rimz trust grant --harness {kind}` in `{parent_str}`, or answer {kind}'s folder-trust prompt once there"
+            ),
+            "{kind}: {entry}"
+        );
+    }
+
+    let claude_work = row_for(&report, "claude", "work");
+    assert_eq!(claude_work["state"], "undecided");
+    assert_eq!(claude_work["key"], parent_str);
+    assert_eq!(
+        claude_work["fix"],
+        format!(
+            "answer claude's folder-trust prompt once in `{parent_str}` on account `work`: run `rimz agents claude --account work` there"
+        )
+    );
+
+    for harness in ["claude", "codex", "grok", "claude,qoder"] {
+        let output = command()
+            .current_dir(&child_home)
+            .args(["trust", "grant", "--empty-dir", "--harness", harness])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "--harness {harness} must refuse parent-repo wider key: {stderr}"
+        );
+        assert!(
+            stderr.contains("would also trust") && stderr.contains(&parent_str),
+            "--harness {harness}: {stderr}"
+        );
+        assert!(
+            !claude_config.exists()
+                && !codex_config.exists()
+                && !grok_trust.exists()
+                && !qoder_settings.exists(),
+            "--harness {harness} must write nothing"
+        );
+    }
+
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "grant", "--empty-dir"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "bare --empty-dir must grant qoder and skip wider parent-repo rows: {stderr}"
+    );
+    assert!(
+        stderr.contains("claude (default): skipped")
+            && stderr.contains("codex (default): skipped")
+            && stderr.contains("grok (default): skipped")
+            && stderr.contains(&parent_str),
+        "{stderr}"
+    );
+    assert!(qoder_settings.exists());
+    assert!(!claude_config.exists() && !codex_config.exists() && !grok_trust.exists());
+
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "grant", "--empty-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "bare --empty-dir must fail when only wider parent-repo rows remain"
+    );
+    assert!(!claude_config.exists() && !codex_config.exists() && !grok_trust.exists());
+
+    let use_work = command()
+        .current_dir(&child_home)
+        .args(["accounts", "use", "--global", "claude", "work"])
+        .output()
+        .unwrap();
+    assert!(
+        use_work.status.success(),
+        "{}",
+        String::from_utf8_lossy(&use_work.stderr)
+    );
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let work_selected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        row_for(&work_selected, "claude", "work")["fix"],
+        format!(
+            "run `rimz trust grant --harness claude` in `{parent_str}`, or answer claude's folder-trust prompt once there"
+        )
+    );
+    assert_eq!(
+        row_for(&work_selected, "claude", "default")["fix"],
+        format!(
+            "answer claude's folder-trust prompt once in `{parent_str}` on account `default`: run `rimz agents claude --account default` there"
+        )
+    );
+
+    let grant_work = command()
+        .current_dir(&parent)
+        .args(["trust", "grant", "--harness", "claude"])
+        .output()
+        .unwrap();
+    assert!(
+        grant_work.status.success(),
+        "parent-repo claude grant for globally selected work account must succeed: {}",
+        String::from_utf8_lossy(&grant_work.stderr)
+    );
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let after_work_grant: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        row_for(&after_work_grant, "claude", "work")["state"],
+        "decided"
+    );
+    assert_eq!(
+        row_for(&after_work_grant, "claude", "default")["state"],
+        "undecided"
+    );
+
+    let use_default = command()
+        .current_dir(&child_home)
+        .args(["accounts", "use", "--global", "claude", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        use_default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&use_default.stderr)
+    );
+
+    let output = command()
+        .current_dir(&parent)
+        .args(["trust", "grant", "--harness", "claude,codex,grok"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "parent-repo next step must work for claude, codex, and grok: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = command()
+        .current_dir(&child_home)
+        .args(["trust", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let after: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (kind, login) in [
+        ("claude", "default"),
+        ("claude", "work"),
+        ("codex", "default"),
+        ("grok", "default"),
+        ("qoder", "default"),
+    ] {
+        let entry = row_for(&after, kind, login);
+        assert_eq!(entry["state"], "decided", "{kind} ({login}): {entry}");
+    }
+}
+
 fn exec_request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,

@@ -61,7 +61,8 @@ enum TrustSubcmd {
         /// Optional item selector (`<kind>:<name>`) to grant by itself.
         #[arg(value_name = "ITEM", conflicts_with = "empty_dir")]
         selector: Option<String>,
-        /// Grant only machine-wide empty-directory folder trust, not project trust.
+        /// Grant only machine-wide empty-directory folder trust at the empty root, skipping wider
+        /// keys and not changing project trust.
         #[arg(long)]
         empty_dir: bool,
         /// Also grant folder trust for detected harnesses (all, or selected).
@@ -361,7 +362,7 @@ fn collect_empty_dir() -> Result<Vec<rimz::agents::empty_dir::AccountRow>> {
         Some(rimz::agents::LoginCatalog::from_config(&machine.accounts)?),
         rimz::agents::ambient_env(),
     );
-    Ok(rimz::agents::empty_dir::rows(&logins))
+    Ok(rimz::agents::empty_dir::rows(&logins, &machine))
 }
 
 fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
@@ -378,7 +379,6 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
         }
     }
     anyhow::ensure!(!unknown, "one or more agent folder-trust grants failed");
-    let mut succeeded = true;
     let selected: Vec<_> = rows
         .iter()
         .filter(|entry| {
@@ -389,9 +389,28 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
             }
         })
         .collect();
-    folder_trust::preview_empty_dir(&selected)?;
-    succeeded &= folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
-    succeeded &= kinds.is_empty() || !selected.iter().any(|entry| entry.exact_key);
+    let is_wider = |entry: &&rimz::agents::empty_dir::AccountRow| {
+        matches!(
+            entry.scope,
+            rimz::agents::empty_dir::GrantScope::WiderKey { .. }
+        )
+    };
+    let has_wider = selected.iter().any(is_wider);
+    let mut succeeded = true;
+    if !kinds.is_empty() && has_wider {
+        folder_trust::write_empty_dir_refusals(&selected, "trust")?;
+        succeeded = false;
+    } else {
+        folder_trust::preview_empty_dir(&selected)?;
+        succeeded &=
+            folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
+        let all_wider = !selected.is_empty() && selected.iter().all(is_wider);
+        succeeded &= !all_wider;
+        succeeded &= kinds.is_empty()
+            || !selected
+                .iter()
+                .any(|entry| entry.scope == rimz::agents::empty_dir::GrantScope::ExactKey);
+    }
     let rows = collect_empty_dir()?;
     if json {
         #[derive(Serialize)]

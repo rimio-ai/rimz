@@ -289,23 +289,38 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
         profiles.sort();
         profiles.dedup();
         for login in logins.declared(kind.as_str()) {
-            let (trust, cause, exact_key) = match empty_dir::verdict(&kind, &logins.env(&login)) {
+            let (trust, cause, scope) = match empty_dir::verdict(&kind, &logins.env(&login)) {
                 empty_dir::Verdict::Applies | empty_dir::Verdict::Grant(_) => continue,
-                empty_dir::Verdict::ExactKey(gap) => {
-                    (FolderTrust::Undecided(gap), EmptyDirCause::ExactKey, true)
-                }
+                empty_dir::Verdict::ExactKey(gap) => (
+                    FolderTrust::Undecided(gap),
+                    EmptyDirCause::ExactKey,
+                    empty_dir::GrantScope::ExactKey,
+                ),
                 empty_dir::Verdict::Restricted { key } => (
                     FolderTrust::Restricted { key },
                     EmptyDirCause::Restricted,
-                    false,
+                    empty_dir::GrantScope::EmptyRoot,
                 ),
                 empty_dir::Verdict::Fallback(gap) => {
-                    let cause = if gap.grant.is_ok() {
-                        EmptyDirCause::WiderKey
+                    let (cause, scope) = if gap.grant.is_ok() {
+                        (
+                            EmptyDirCause::WiderKey,
+                            empty_dir::GrantScope::WiderKey {
+                                key_grant_covers_login: empty_dir::key_grant_covers_login(
+                                    &gap.key,
+                                    &kind,
+                                    login.name(),
+                                    &machine,
+                                ),
+                            },
+                        )
                     } else {
-                        EmptyDirCause::NotGrantable
+                        (
+                            EmptyDirCause::NotGrantable,
+                            empty_dir::GrantScope::EmptyRoot,
+                        )
                     };
-                    (FolderTrust::Undecided(gap), cause, false)
+                    (FolderTrust::Undecided(gap), cause, scope)
                 }
             };
             // resolve_profile rejects unknown terminal providers before grouping by kind.
@@ -318,7 +333,7 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
                     login: login.name().clone(),
                     trust,
                 },
-                exact_key,
+                scope,
             };
             rows.push(EmptyDirRow {
                 trust: crate::cli::folder_trust::Row::for_empty_dir(&entry),
