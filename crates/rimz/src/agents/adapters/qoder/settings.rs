@@ -5,10 +5,22 @@ use serde_json::Value;
 
 use crate::agents::capabilities::LaunchBlocker;
 
-fn read_layer(path: PathBuf) -> Option<(PathBuf, Value)> {
+fn read_layer(path: PathBuf) -> Option<(String, Value)> {
     let bytes = std::fs::read(&path).ok()?;
     let value: Value = crate::agents::jsonc::from_slice(&bytes).ok()?;
-    Some((path, value))
+    Some((path.display().to_string(), value))
+}
+
+fn read_settings_arg(cwd: &Path, raw: &str) -> Option<(String, Value)> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let value: Value = crate::agents::jsonc::from_slice(trimmed.as_bytes()).ok()?;
+        Some(("--settings".to_owned(), value))
+    } else if !raw.is_empty() {
+        read_layer(cwd.join(raw))
+    } else {
+        None
+    }
 }
 
 pub(super) fn hook_blocker(
@@ -23,6 +35,7 @@ pub(super) fn hook_blocker(
             )));
         }
     }
+    let mut settings_arg = None;
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -34,6 +47,12 @@ pub(super) fn hook_blocker(
             return Some(LaunchBlocker(String::from(
                 "Qoder's --config-dir selects a different hook home; remove --config-dir and use QODER_CONFIG_DIR instead",
             )));
+        } else if arg == "--settings" {
+            if let Some(value) = args.next() {
+                settings_arg = Some(value.as_str());
+            }
+        } else if let Some(value) = arg.strip_prefix("--settings=") {
+            settings_arg = Some(value);
         }
     }
     let user_layer = super::install::settings_path(env).ok().and_then(read_layer);
@@ -52,19 +71,21 @@ pub(super) fn hook_blocker(
             .filter_map(read_layer),
         );
     }
+    if let Some(layer) = settings_arg.and_then(|raw| read_settings_arg(cwd, raw)) {
+        layers.push(layer);
+    }
     for (pointer, setting, disabled, fix) in [
         ("/disableAllHooks", "disableAllHooks", true, "false"),
         ("/hooksConfig/enabled", "hooksConfig.enabled", false, "true"),
     ] {
-        if let Some((path, value)) = layers
+        if let Some((source, value)) = layers
             .iter()
             .rev()
             .find(|(_, value)| value.pointer(pointer).is_some())
             && value.pointer(pointer).and_then(Value::as_bool) == Some(disabled)
         {
             return Some(LaunchBlocker(format!(
-                "Qoder hooks are disabled by {setting} in {}; set {setting} to {fix} there so RimZ can track turns and prompts",
-                path.display()
+                "Qoder hooks are disabled by {setting} in {source}; set {setting} to {fix} there so RimZ can track turns and prompts"
             )));
         }
     }

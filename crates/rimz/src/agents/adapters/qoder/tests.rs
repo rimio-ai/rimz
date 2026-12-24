@@ -654,6 +654,72 @@ fn untrusted_folder_ignores_project_and_local_hook_settings() {
 }
 
 #[test]
+fn settings_flag_overrides_file_layers_and_respects_boundaries() {
+    let fixture = Fixture::new();
+
+    for args in [
+        vec!["--settings", r#"{"disableAllHooks":true}"#],
+        vec![r#"--settings={"disableAllHooks":true}"#],
+        vec!["--settings", r#"{"hooksConfig":{"enabled":false}}"#],
+    ] {
+        let blocker = fixture
+            .blocker(&args)
+            .unwrap_or_else(|| panic!("expected blocker for {args:?}"));
+        assert!(blocker.to_string().contains("--settings"), "{blocker}");
+    }
+
+    let rel_file = fixture.cwd.join("override.json");
+    fixture.write(&rel_file, &json!({"disableAllHooks": true}));
+    let rel_blocker = fixture
+        .blocker(&["--settings", "override.json"])
+        .expect("relative --settings file must block");
+    assert!(
+        rel_blocker
+            .to_string()
+            .contains(&rel_file.display().to_string()),
+        "{rel_blocker}"
+    );
+    let abs_flag = format!("--settings={}", rel_file.display());
+    let abs_blocker = fixture
+        .blocker(&[&abs_flag])
+        .expect("absolute --settings= file must block");
+    assert!(
+        abs_blocker
+            .to_string()
+            .contains(&rel_file.display().to_string()),
+        "{abs_blocker}"
+    );
+
+    fixture.write(&fixture.settings, &json!({"disableAllHooks": true}));
+    assert!(
+        fixture
+            .blocker(&["--settings", r#"{"disableAllHooks":false}"#])
+            .is_none(),
+        "--settings must override user disableAllHooks"
+    );
+    assert!(
+        fixture.blocker(&["--settings", "missing.json"]).is_some(),
+        "missing --settings file must be ignored so user layer stands"
+    );
+    assert!(
+        fixture.blocker(&["--settings", "{not json"]).is_some(),
+        "invalid inline --settings must be ignored so user layer stands"
+    );
+
+    fixture.write(&fixture.settings, &json!({}));
+    assert!(
+        fixture
+            .blocker(&["--", "--settings", r#"{"disableAllHooks":true}"#])
+            .is_none()
+    );
+    assert!(
+        fixture
+            .blocker(&["-i", "--settings", r#"{"disableAllHooks":true}"#])
+            .is_none()
+    );
+}
+
+#[test]
 fn config_dir_arg_refuses_both_forms_but_not_prompt_text() {
     let fixture = Fixture::new();
     for args in [
