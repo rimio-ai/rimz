@@ -150,11 +150,12 @@ pub(super) fn claude_config_dirs_from(login_env: &BTreeMap<String, String>) -> V
 }
 
 pub(super) fn claude_config_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    let roots = env_config_roots(login_env);
-    if roots.is_empty() {
+    if super::remote_consent::configured_dir(login_env.get("CLAUDE_CONFIG_DIR").map(String::as_str))
+        .is_none()
+    {
         return default_config_roots(login_env);
     }
-    roots
+    env_config_roots(login_env)
 }
 
 fn env_config_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
@@ -169,13 +170,21 @@ fn env_config_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
 fn default_config_roots(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let home = login_env
         .get("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"));
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     let xdg = login_env
         .get("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    vec![xdg.join("claude"), home.join(".claude")]
+        .or_else(|| home.as_ref().map(|home| home.join(".config")));
+    let mut roots = Vec::new();
+    if let Some(xdg) = xdg {
+        roots.push(xdg.join("claude"));
+    }
+    if let Some(home) = home {
+        roots.push(home.join(".claude"));
+    }
+    roots
 }
 
 fn env_config_dir(raw: &str, login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -183,11 +192,16 @@ fn env_config_dir(raw: &str, login_env: &BTreeMap<String, String>) -> Option<Pat
     if raw.is_empty() {
         return None;
     }
-    let home = login_env.get("HOME").map(String::as_str).unwrap_or("/");
+    let home = || {
+        login_env
+            .get("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
     let path = if raw == "~" {
-        PathBuf::from(home)
+        home()?
     } else if let Some(rest) = raw.strip_prefix("~/") {
-        PathBuf::from(home).join(rest)
+        home()?.join(rest)
     } else {
         PathBuf::from(raw)
     };
