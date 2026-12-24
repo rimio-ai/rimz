@@ -10,32 +10,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk::atomic;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
-    pub version: u32,
+    version: u32,
     pub created_at: Timestamp,
     pub checkout: PathBuf,
-    #[serde(flatten)]
-    pub kind: Kind,
+    pub team: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub(crate) enum Kind {
-    Team {
-        team: String,
-        #[serde(flatten)]
-        worktree: Option<Worktree>,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Worktree {
     pub name: String,
     pub branch: String,
     pub base_branch: Option<String>,
     pub from_pr: Option<u64>,
     pub repo_root: PathBuf,
+}
+
+#[derive(Serialize)]
+struct WrittenManifest<'a> {
+    version: u32,
+    created_at: Timestamp,
+    checkout: &'a Path,
+    kind: &'static str,
+    team: &'a str,
+    #[serde(flatten)]
+    worktree: Option<&'a Worktree>,
+}
+
+#[derive(Deserialize)]
+struct TeamOnly {
+    team: String,
 }
 
 #[derive(Debug, Default)]
@@ -57,36 +62,41 @@ impl Manifest {
     }
 }
 
-impl Kind {
-    pub(crate) fn read(run: &Path) -> io::Result<Self> {
-        read_manifest(run)
-    }
+pub(crate) fn read_team(run: &Path) -> io::Result<String> {
+    read_manifest::<TeamOnly>(run).map(|manifest| manifest.team)
 }
 
 fn read_manifest<T: serde::de::DeserializeOwned>(run: &Path) -> io::Result<T> {
     let bytes = fs::read(run.join("run.json"))?;
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let fields = value.as_object_mut().ok_or_else(|| {
+    let fields = value.as_object().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "notes manifest must be an object",
         )
     })?;
-    if !fields.contains_key("kind") && fields.get("version").is_none_or(|version| version == 1) {
-        fields.insert("kind".into(), "team".into());
+    let is_team = match fields.get("kind") {
+        Some(kind) => kind == "team",
+        None => fields.get("version").is_none_or(|version| version == 1),
+    };
+    if !is_team {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unknown notes manifest kind",
+        ));
     }
     serde_json::from_value(value).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub(crate) fn allocate(
     paths: &crate::StatePaths,
-    kind: Kind,
+    team: &str,
+    worktree: Option<&Worktree>,
     checkout: &Path,
     created_at: Timestamp,
 ) -> io::Result<PathBuf> {
     let lane = run_component(&checkout.file_name().unwrap_or_default().to_string_lossy());
-    let Kind::Team { team, .. } = &kind;
     let date = PathBuf::from(created_at.strftime("%Y%m%d").to_string());
     let base = format!(
         "{}-{}-{lane}",
@@ -96,11 +106,13 @@ pub(crate) fn allocate(
     let (relative, run) = claim_run(paths, &date, &base, |run| fs::create_dir(run))?;
     atomic::write_temp_then_rename(
         &run.join("run.json"),
-        &Manifest {
+        &WrittenManifest {
             version: 2,
             created_at,
-            checkout: checkout.to_owned(),
-            kind,
+            checkout,
+            kind: "team",
+            team,
+            worktree,
         },
     )
     .map_err(io::Error::other)?;
@@ -139,8 +151,10 @@ fn claim_run(
     base: &str,
     mut claim: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, PathBuf)> {
-    atomic::create_dir_all_mode(&paths.team_notes_dir.join(date), 0o700)
-        .map_err(io::Error::other)?;
+    let date_dir = paths.team_notes_dir.join(date);
+    let create_date_dir =
+        || atomic::create_dir_all_mode(&date_dir, 0o700).map_err(io::Error::other);
+    create_date_dir()?;
     let mut suffix = 1;
     let mut recreated_date = false;
     loop {
@@ -154,8 +168,7 @@ fn claim_run(
             Ok(()) => return Ok((relative, run)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !recreated_date => {
-                atomic::create_dir_all_mode(&paths.team_notes_dir.join(date), 0o700)
-                    .map_err(io::Error::other)?;
+                create_date_dir()?;
                 recreated_date = true;
             }
             Err(error) => return Err(error),
@@ -163,11 +176,16 @@ fn claim_run(
     }
 }
 
+pub(crate) fn is_date_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.len() == 8 && jiff::civil::Date::strptime("%Y%m%d", name).is_ok())
+}
+
 pub(crate) fn enumerate(root: &Path) -> io::Result<RunFolders> {
     let mut folders = RunFolders::default();
     for path in directories(root)? {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.len() == 8 && jiff::civil::Date::strptime("%Y%m%d", name.as_bytes()).is_ok() {
+        if is_date_dir(&path) {
             folders.runs.extend(directories(&path)?);
             folders.dates.push(path);
         } else {
