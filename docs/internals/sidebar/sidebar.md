@@ -50,7 +50,6 @@ The sidebar spans three module trees: the producer's view-model builder, the pan
 | [`view/score.rs`](../../../crates/rimz/src/store/snapshot/view/score.rs) | The fixed-point attention score. |
 | [`view/aggregate.rs`](../../../crates/rimz/src/store/snapshot/view/aggregate.rs) | Group assembly, status tallies, displayed-status projection, child attachment and activity folding. |
 | [`view/providers.rs`](../../../crates/rimz/src/store/snapshot/view/providers.rs) | The provider dashboard panels. |
-| [`view/rows.rs`](../../../crates/rimz/src/store/snapshot/view/rows.rs) | `row_from_agent`: one `AgentState` as a `SidebarRow`. |
 | [`assemble.rs`](../../../crates/rimz/src/store/snapshot/assemble.rs) | The read entry points, the persisted snapshot, and its lock-free fresh-latest fast path. |
 
 The contract types are in [`view.rs`](../../../crates/rimz/src/store/snapshot/view.rs) and [`view/model.rs`](../../../crates/rimz/src/store/snapshot/view/model.rs) (`SidebarSnapshot` and its `Sidebar*` members) and [`row.rs`](../../../crates/rimz/src/store/snapshot/row.rs) (`SidebarRow` with its `AgentCard` and `ProcessCard` payloads). `SNAPSHOT_VERSION` gates cross-version adoption.

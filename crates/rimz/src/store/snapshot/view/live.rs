@@ -24,6 +24,8 @@ use super::{SidebarRow, SidebarSnapshot};
 mod projection;
 
 #[cfg(test)]
+pub(in crate::store::snapshot) use projection::row_from_agent;
+#[cfg(test)]
 pub(crate) use projection::row_identity_violations;
 
 impl SidebarSnapshot {
@@ -62,10 +64,7 @@ impl SidebarSnapshot {
                 continue;
             };
             if seen.insert(&agent.agent_id) {
-                recorded.push(NamedSession {
-                    id: agent.agent_id.clone(),
-                    transcript_path: agent.transcript_path.as_ref().map(PathBuf::from),
-                });
+                recorded.push(named_session(agent));
             }
         }
         workspaces
@@ -91,7 +90,6 @@ impl SidebarSnapshot {
     /// Merge provider-owned local sessions only after strict one-to-one binding
     /// to the current pane incarnation. These agents are transient snapshot
     /// rows: the durable rollup and event log remain untouched.
-    #[doc(hidden)]
     pub(crate) fn with_local_sessions(
         self,
         panes: &[PaneRef],
@@ -269,21 +267,28 @@ impl SidebarSnapshot {
     /// Fold live multiplexer panes into the sidebar view-model. This reducer is
     /// pure: callers own pane discovery and pass the result in, so snapshot
     /// building stays independent of any backend command.
-    pub fn with_live_panes(mut self, panes: Vec<PaneRef>, exclude: Option<&PaneId>) -> Self {
-        self.fold_live_panes(&panes, exclude, None, &ParkDemotion::default(), None, &[]);
-        self
+    pub fn with_live_panes(self, panes: Vec<PaneRef>, exclude: Option<&PaneId>) -> Self {
+        self.with_live_panes_and_diagnostics(
+            &panes,
+            exclude,
+            None,
+            &ParkDemotion::default(),
+            None,
+            &[],
+        )
+        .0
     }
 
     #[cfg(test)]
     pub(crate) fn with_live_panes_and_provider_capacities(
-        mut self,
+        self,
         panes: Vec<PaneRef>,
         exclude: Option<&PaneId>,
         provider_capacities: &BTreeMap<crate::ids::LoginKey, ProviderCapacity>,
     ) -> Self {
         let demotion = ParkDemotion::new(provider_capacities, BTreeSet::new(), self.now);
-        self.fold_live_panes(&panes, exclude, None, &demotion, None, &[]);
-        self
+        self.with_live_panes_and_diagnostics(&panes, exclude, None, &demotion, None, &[])
+            .0
     }
 
     pub fn card_admitted_live_panes(
@@ -304,29 +309,9 @@ impl SidebarSnapshot {
         exclude: Option<&PaneId>,
         unread_row_ids: Option<&BTreeSet<String>>,
         demotion: &ParkDemotion,
-        workflows: &[super::SidebarWorkflow],
-        open_pr_roots: &[String],
-    ) -> (Self, Vec<DiagEvent>, Vec<LazyAgentPairingDiagnostic>) {
-        let (diagnostics, lazy_diagnostics) = self.fold_live_panes(
-            panes,
-            exclude,
-            unread_row_ids,
-            demotion,
-            Some(workflows),
-            open_pr_roots,
-        );
-        (self, diagnostics, lazy_diagnostics)
-    }
-
-    fn fold_live_panes(
-        &mut self,
-        panes: &[PaneRef],
-        exclude: Option<&PaneId>,
-        unread_row_ids: Option<&BTreeSet<String>>,
-        demotion: &ParkDemotion,
         workflows: Option<&[super::SidebarWorkflow]>,
         open_pr_roots: &[String],
-    ) -> (Vec<DiagEvent>, Vec<LazyAgentPairingDiagnostic>) {
+    ) -> (Self, Vec<DiagEvent>, Vec<LazyAgentPairingDiagnostic>) {
         let bindings = PaneBindingIndex::new(&self.agents);
         let admitted: Vec<&PaneRef> = panes
             .iter()
@@ -355,7 +340,7 @@ impl SidebarSnapshot {
             workflows,
             open_pr_roots,
         ));
-        (projection.diagnostics, projection.lazy_diagnostics)
+        (self, projection.diagnostics, projection.lazy_diagnostics)
     }
 
     pub(crate) fn remove_pane_rows(&mut self, pane_id: &PaneId) -> bool {
@@ -366,16 +351,7 @@ impl SidebarSnapshot {
                 row.pane
                     .as_ref()
                     .is_some_and(|pane| pane.pane_id == *pane_id)
-                    || row.as_agent().is_some_and(|agent| {
-                        agent
-                            .sub_agents
-                            .iter()
-                            .any(|child| child.pane.as_ref() == Some(pane_id))
-                            || agent
-                                .delegated_wait
-                                .as_ref()
-                                .is_some_and(|wait| wait.pane.as_ref() == Some(pane_id))
-                    })
+                    || row_hosts_child_pane(row, pane_id)
             }) {
                 continue;
             }
@@ -389,18 +365,7 @@ impl SidebarSnapshot {
             changed |= group.rows.len() != before;
             for agent in Arc::make_mut(&mut group.rows)
                 .iter_mut()
-                .filter(|row| {
-                    row.as_agent().is_some_and(|agent| {
-                        agent
-                            .sub_agents
-                            .iter()
-                            .any(|child| child.pane.as_ref() == Some(pane_id))
-                            || agent
-                                .delegated_wait
-                                .as_ref()
-                                .is_some_and(|wait| wait.pane.as_ref() == Some(pane_id))
-                    })
-                })
+                .filter(|row| row_hosts_child_pane(row, pane_id))
                 .filter_map(SidebarRow::as_agent_mut)
             {
                 for child in &mut agent.sub_agents {
@@ -556,6 +521,26 @@ impl SidebarSnapshot {
             agent.apply_activity(touch);
         }
         self
+    }
+}
+
+fn row_hosts_child_pane(row: &SidebarRow, pane_id: &PaneId) -> bool {
+    row.as_agent().is_some_and(|agent| {
+        agent
+            .sub_agents
+            .iter()
+            .any(|child| child.pane.as_ref() == Some(pane_id))
+            || agent
+                .delegated_wait
+                .as_ref()
+                .is_some_and(|wait| wait.pane.as_ref() == Some(pane_id))
+    })
+}
+
+fn named_session(agent: &AgentState) -> NamedSession {
+    NamedSession {
+        id: agent.agent_id.clone(),
+        transcript_path: agent.transcript_path.as_ref().map(PathBuf::from),
     }
 }
 
@@ -748,10 +733,6 @@ impl LocalPaneFacts {
         bindings: &PaneBindingIndex<'_>,
     ) -> PaneSessionNeed {
         let launch = LocalPaneLaunch::new(bindings, pane, kind);
-        let named_session = |agent: &AgentState| NamedSession {
-            id: agent.agent_id.clone(),
-            transcript_path: agent.transcript_path.as_ref().map(PathBuf::from),
-        };
         let mut own = self
             .stamped_owner(pane, bindings)
             .filter(|agent| !agent.agent_id.is_provisional())

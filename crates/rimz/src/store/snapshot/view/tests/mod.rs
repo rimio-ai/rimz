@@ -24,8 +24,9 @@ use std::path::PathBuf;
 
 use super::aggregate::{attach_sub_agents, sub_agent_from_state};
 use super::providers::fresh_windows;
-use super::rows::row_from_agent;
-use super::{SidebarSnapshot, SidebarWorktreeKind, WorktreePrState, row_identity_violations};
+use super::{
+    SidebarSnapshot, SidebarWorktreeKind, WorktreePrState, row_from_agent, row_identity_violations,
+};
 use crate::agent_activity::AgentActivity;
 use crate::agents::lifecycle::{LifecycleSignal, TurnPhase};
 use crate::agents::{

@@ -12,10 +12,9 @@ use crate::store::snapshot::panes::{
     compute_lazy_agent_pairings_with_index,
 };
 use crate::store::snapshot::process::row_from_process;
-use crate::store::snapshot::row::{PaneAgent, SidebarRow};
+use crate::store::snapshot::row::{AgentCard, PaneAgent, RowCard, SidebarRow};
 
 use super::super::SidebarSnapshot;
-use super::super::rows::row_from_agent;
 
 pub(super) struct RowProjection {
     pub(super) rows: Vec<SidebarRow>,
@@ -155,19 +154,6 @@ impl SidebarSnapshot {
             }
         }
 
-        for pane in &mut agent_panes {
-            if pane.role.is_none() {
-                continue;
-            }
-            let Some(agent) = self.agents.iter().find(|agent| {
-                agent.kind == pane.kind && pane.agent_id.as_ref() == Some(&agent.agent_id)
-            }) else {
-                continue;
-            };
-            if agent.replaced {
-                pane.role = None;
-            }
-        }
         RowProjection {
             rows,
             agent_panes,
@@ -213,26 +199,18 @@ fn push_agent_row(
     pane: &PaneRef,
     now: Timestamp,
 ) -> PaneAgent {
-    let worktree_path = agent.worktree_path.clone().or_else(|| pane.cwd.clone());
     if !pane.is_floating {
         let mut row = row_from_agent(agent, now);
-        row.worktree_path = row.worktree_path.or_else(|| worktree_path.clone());
+        if row.worktree_path.is_none() {
+            row.worktree_path.clone_from(&pane.cwd);
+        }
         row.pane = Some(pane.clone());
         rows.push(row);
     }
-    pane_agent_from_agent_with_worktree(agent, pane, worktree_path)
+    pane_agent_from_agent(agent, pane)
 }
 
 fn pane_agent_from_agent(agent: &AgentState, pane: &PaneRef) -> PaneAgent {
-    let worktree_path = agent.worktree_path.clone().or_else(|| pane.cwd.clone());
-    pane_agent_from_agent_with_worktree(agent, pane, worktree_path)
-}
-
-fn pane_agent_from_agent_with_worktree(
-    agent: &AgentState,
-    pane: &PaneRef,
-    worktree_path: Option<String>,
-) -> PaneAgent {
     PaneAgent {
         checkout: agent.lane_checkout().map(ToOwned::to_owned),
         root_lane: agent.in_trunk(),
@@ -242,12 +220,37 @@ fn pane_agent_from_agent_with_worktree(
         name: agent.name.clone(),
         name_explicit: agent.name_explicit,
         profile: agent.profile.clone(),
-        role: agent.role.clone(),
+        role: agent.role.clone().filter(|_| !agent.replaced),
         channel: agent.channel.clone(),
         agent_id: Some(agent.agent_id.clone()),
         pane_id: pane.pane_id.clone(),
         pane_pid: pane.pane_pid,
-        worktree_path,
+        worktree_path: agent.worktree_path.clone().or_else(|| pane.cwd.clone()),
         worktree_branch: agent.worktree_branch.clone(),
+    }
+}
+
+pub(in crate::store::snapshot) fn row_from_agent(agent: &AgentState, now: Timestamp) -> SidebarRow {
+    // `SidebarRow.status` is the *displayed* status. The seed hides permission
+    // review; `project_display_status` projects it once the row knows its
+    // subagents and its account's rate-limit budget (stall → `failed`,
+    // spent-budget → `paused`); native prompts already live on the rollup.
+    // The rollup in `snapshot.agents` always keeps the true status.
+    SidebarRow {
+        id: agent.agent_id.to_string(),
+        name: agent.kind.to_string(),
+        pane: agent.pane.clone(),
+        worktree_path: agent.worktree_path.clone(),
+        checkout: agent.lane_checkout().map(ToOwned::to_owned),
+        worktree_branch: agent.worktree_branch.clone(),
+        channel: agent.channel.clone(),
+        lane: agent.lane.clone(),
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: agent.effective_last_activity(),
+        card: RowCard::Agent(std::sync::Arc::new(AgentCard::from_agent(agent, now))),
     }
 }
