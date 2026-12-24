@@ -1,5 +1,6 @@
 //! Live message queue store backed by one JSONL file per workspace.
 
+use std::borrow::Borrow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,39 +35,36 @@ pub(crate) fn cached_messages(
     if !include_history {
         return messages;
     }
-    let Ok(mut files) = bucket_files(&paths.message_history_dir) else {
+    let Ok(files) = bucket_files(&paths.message_history_dir) else {
         return messages;
     };
+    let history = recent_history(files, |path, limit| match cached_file(path) {
+        Ok(Some(parsed)) => match parsed.as_ref() {
+            Ok(records) => Ok(records[records.len().saturating_sub(limit)..].to_vec()),
+            Err(_) => Err(()),
+        },
+        Ok(None) => Ok(Vec::new()),
+        Err(_) => Err(()),
+    });
+    messages.extend(history.into_iter().flatten());
+    messages
+}
+
+fn recent_history<T: Borrow<MessageRecord>, E>(
+    mut files: Vec<PathBuf>,
+    mut read: impl FnMut(&Path, usize) -> std::result::Result<Vec<T>, E>,
+) -> std::result::Result<Vec<T>, E> {
     files.sort();
     let mut history = Vec::new();
     for path in files.into_iter().rev() {
-        let parsed = match cached_file(&path) {
-            Ok(Some(parsed)) => parsed,
-            Ok(None) => continue,
-            Err(_) => {
-                history.clear();
-                break;
-            }
-        };
-        let Ok(records) = parsed.as_ref() else {
-            // Match list_history's all-or-nothing error handling.
-            history.clear();
-            break;
-        };
-        history.extend(
-            records
-                .iter()
-                .rev()
-                .take(HISTORY_READ_LIMIT - history.len())
-                .cloned(),
-        );
+        let remaining = HISTORY_READ_LIMIT - history.len();
+        history.extend(read(&path, remaining)?.into_iter().rev().take(remaining));
         if history.len() == HISTORY_READ_LIMIT {
             break;
         }
     }
-    history.sort_by(|a, b| a.message_id.as_str().cmp(b.message_id.as_str()));
-    messages.extend(history);
-    messages
+    sort_messages(&mut history);
+    Ok(history)
 }
 
 type ParsedMessages = Result<Vec<Arc<MessageRecord>>>;
@@ -100,7 +98,16 @@ pub enum MessageStoreErr {
     },
 }
 
-pub(super) type Result<T> = std::result::Result<T, MessageStoreErr>;
+type Result<T> = std::result::Result<T, MessageStoreErr>;
+
+fn push_jsonl_record(path: &Path, bytes: &mut Vec<u8>, message: &MessageRecord) -> Result<()> {
+    serde_json::to_writer(&mut *bytes, message).map_err(|source| MessageStoreErr::Json {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    bytes.push(b'\n');
+    Ok(())
+}
 
 pub(in crate::store) fn append_history_many(
     messages_dir: &Path,
@@ -110,11 +117,7 @@ pub(in crate::store) fn append_history_many(
     for message in messages {
         let path = messages_dir.join(bucket_file_name(message.updated_at, TRANSCRIPT_FILE_DAYS));
         let bytes = buckets.entry(path.clone()).or_default();
-        serde_json::to_writer(&mut *bytes, message).map_err(|source| MessageStoreErr::Json {
-            path: path.clone(),
-            source,
-        })?;
-        bytes.push(b'\n');
+        push_jsonl_record(&path, bytes, message)?;
     }
     for (path, bytes) in buckets {
         atomic::append_record_bytes(&path, &bytes)?;
@@ -123,25 +126,11 @@ pub(in crate::store) fn append_history_many(
 }
 
 pub(in crate::store) fn list_history(messages_dir: &Path) -> Result<Vec<MessageRecord>> {
-    let mut files = bucket_files(messages_dir).map_err(|source| MessageStoreErr::Io {
+    let files = bucket_files(messages_dir).map_err(|source| MessageStoreErr::Io {
         path: messages_dir.to_path_buf(),
         source,
     })?;
-    files.sort();
-    let mut messages = Vec::new();
-    for path in files.into_iter().rev() {
-        messages.extend(
-            read_queue_file(&path)?
-                .into_iter()
-                .rev()
-                .take(HISTORY_READ_LIMIT - messages.len()),
-        );
-        if messages.len() == HISTORY_READ_LIMIT {
-            break;
-        }
-    }
-    sort_messages(&mut messages);
-    Ok(messages)
+    recent_history(files, |path, _| read_queue_file(path))
 }
 
 pub(in crate::store) fn list_pending(messages_dir: &Path) -> Result<Vec<MessageRecord>> {
@@ -169,7 +158,7 @@ pub(in crate::store) fn read_status(
     )
 }
 
-pub(in crate::store) fn read_record(
+pub(super) fn read_record(
     messages_dir: &Path,
     history_dir: &Path,
     message_id: &crate::ids::MessageId,
@@ -298,11 +287,7 @@ fn write_messages_file(path: &Path, messages: &[MessageRecord]) -> Result<()> {
     sort_messages(&mut messages);
     let mut bytes = Vec::new();
     for message in &messages {
-        serde_json::to_writer(&mut bytes, message).map_err(|source| MessageStoreErr::Json {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        bytes.push(b'\n');
+        push_jsonl_record(path, &mut bytes, message)?;
     }
     atomic::write_bytes_atomically(path, &bytes)?;
     Ok(())
@@ -312,8 +297,11 @@ fn queue_path(messages_dir: &Path) -> PathBuf {
     messages_dir.join(QUEUE_FILE)
 }
 
-fn sort_messages(messages: &mut [MessageRecord]) {
-    messages.sort_by(|a, b| a.message_id.as_str().cmp(b.message_id.as_str()));
+fn sort_messages<T: Borrow<MessageRecord>>(messages: &mut [T]) {
+    messages.sort_by(|a, b| {
+        let (a, b): (&MessageRecord, &MessageRecord) = (a.borrow(), b.borrow());
+        a.message_id.as_str().cmp(b.message_id.as_str())
+    });
 }
 
 #[cfg(test)]

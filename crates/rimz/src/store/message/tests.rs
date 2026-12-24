@@ -292,7 +292,7 @@ fn soft_compact_wrap_up_never_enters_or_holds_the_boundary_fifo() {
                 now,
             )
             .is_some(),
-            older_ready_blocker(live.iter(), &live[1], now, |_| true).is_some(),
+            older_ready_blocker(live.iter(), &live[1], now).is_some(),
             delivery_batch_indices(&live, &live[1].message_id, AgentStatus::Idle, now),
             delivery_batch_indices(&live, &live[0].message_id, AgentStatus::Idle, now),
         )
@@ -1556,9 +1556,6 @@ fn delivery_policy_is_per_body_and_sent_time_survives_legacy_records() {
         MessageBody::Command.delivery_window(),
         env_ms(COMMAND_DELIVERY_WINDOW_ENV).unwrap_or(DEFAULT_COMMAND_DELIVERY_WINDOW)
     );
-    assert!(MessageBody::Prompt.resends_unconfirmed());
-    assert!(!MessageBody::Command.resends_unconfirmed());
-
     let updated_at = Timestamp::from_second(1_000).unwrap();
     let last_sent_at = updated_at + jiff::SignedDuration::from_secs(10);
     let mut sent = MessageRecord::new(
@@ -1566,6 +1563,13 @@ fn delivery_policy_is_per_body_and_sent_time_survives_legacy_records() {
         &agent("legacy", None),
         "next".to_owned(),
         DeliveryGate::Done,
+    );
+    assert!(sent.resends_unconfirmed());
+    assert!(
+        !sent
+            .clone()
+            .with_body(MessageBody::Command)
+            .resends_unconfirmed()
     );
     sent.status = MessageStatus::Sent;
     sent.updated_at = updated_at;
@@ -2055,9 +2059,7 @@ fn older_ready_blocker_names_claimed_and_sent_prompt_fifo_holds() {
         blocker.status = status;
         blocker.last_attempt_at = Some(now);
         assert_eq!(
-            older_ready_blocker([&queued, &head, &blocker], &head, now, |message| {
-                message.is_deliverable(now)
-            }),
+            older_ready_blocker([&queued, &head, &blocker], &head, now),
             Some(&blocker)
         );
         blocker.not_before = Some(now + Duration::from_secs(60));
@@ -2067,9 +2069,7 @@ fn older_ready_blocker_names_claimed_and_sent_prompt_fifo_holds() {
             _ => &queued,
         };
         assert_eq!(
-            older_ready_blocker([&blocker, &queued], &head, now, |message| {
-                message.is_deliverable(now)
-            }),
+            older_ready_blocker([&blocker, &queued], &head, now),
             Some(expected),
             "only an open hold yields the lane while unready"
         );
@@ -2077,7 +2077,7 @@ fn older_ready_blocker_names_claimed_and_sent_prompt_fifo_holds() {
     let mut command =
         delivery_message(1, &receiver, DeliveryGate::Done, None).with_body(MessageBody::Command);
     command.status = MessageStatus::Sent;
-    assert!(older_ready_blocker([&command], &head, now, |_| true).is_none());
+    assert!(older_ready_blocker([&command], &head, now).is_none());
 }
 
 #[test]
@@ -2093,13 +2093,12 @@ fn a_forced_keepalive_passes_queued_records_but_not_a_write_in_flight() {
     let queued = delivery_message(2, &receiver, DeliveryGate::Done, None);
     let ping = delivery_message(3, &receiver, DeliveryGate::Done, None);
     let follower = delivery_message(4, &receiver, DeliveryGate::Done, None);
-    let ready = |message: &MessageRecord| message.is_deliverable(now);
     let observed = [false, true].map(|forced_keepalive| {
         let mut live = [held.clone(), queued.clone(), ping.clone(), follower.clone()];
         live[2].forced_keepalive = forced_keepalive;
         (
             delivery_batch_indices(&live, &live[2].message_id, AgentStatus::Idle, now),
-            older_ready_blocker(&live, &live[2], now, ready).map(|m| m.message_id.clone()),
+            older_ready_blocker(&live, &live[2], now).map(|m| m.message_id.clone()),
         )
     });
     assert_eq!(
@@ -2117,7 +2116,7 @@ fn a_forced_keepalive_passes_queued_records_but_not_a_write_in_flight() {
         assert_eq!(
             (
                 delivery_batch_indices(&live, &forced.message_id, AgentStatus::Idle, now),
-                older_ready_blocker(&live, &forced, now, ready).map(|m| m.message_id.clone()),
+                older_ready_blocker(&live, &forced, now).map(|m| m.message_id.clone()),
             ),
             (None, Some(in_flight.message_id.clone())),
             "a {status:?} record ahead still holds the forced ping"
@@ -2130,7 +2129,6 @@ fn compaction_command_and_continue_order_across_all_rank_pairs() {
     let now = Timestamp::from_second(1_700_000_100).unwrap();
     let receiver = agent("receiver", Some("coder"));
     let card = AgentCardRef::new(&receiver.kind, &receiver.agent_id, Some("coder"));
-    let ready = |message: &MessageRecord| message.is_deliverable(now);
 
     let make = |kind: &str, id: u64, updated_at: Timestamp| {
         let mut record = delivery_message(id, &receiver, DeliveryGate::Done, None);
@@ -2174,12 +2172,12 @@ fn compaction_command_and_continue_order_across_all_rank_pairs() {
                     "{lo}({lo_id}) must be refused while {hi}({hi_id}) waits"
                 );
                 assert_eq!(
-                    older_ready_blocker(&live, &hi_rec, now, ready),
+                    older_ready_blocker(&live, &hi_rec, now),
                     None,
                     "{hi}({hi_id}) has no blocker against {lo}({lo_id})"
                 );
                 assert_eq!(
-                    older_ready_blocker(&live, &lo_rec, now, ready).map(|m| &m.message_id),
+                    older_ready_blocker(&live, &lo_rec, now).map(|m| &m.message_id),
                     Some(&hi_rec.message_id),
                     "{lo}({lo_id}) names {hi}({hi_id}) as blocker"
                 );
@@ -2199,7 +2197,7 @@ fn compaction_command_and_continue_order_across_all_rank_pairs() {
     let command = make("command", 3, now);
     let live = [prompt_a, prompt_b.clone(), command.clone()];
     assert_eq!(
-        older_ready_blocker(&live, &prompt_b, now, ready).map(|m| &m.message_id),
+        older_ready_blocker(&live, &prompt_b, now).map(|m| &m.message_id),
         Some(&command.message_id),
         "blocker must name the record typed next"
     );
@@ -2209,7 +2207,6 @@ fn compaction_command_and_continue_order_across_all_rank_pairs() {
 fn in_flight_records_hold_by_id_and_by_rank() {
     let now = Timestamp::from_second(1_700_000_100).unwrap();
     let receiver = agent("receiver", Some("coder"));
-    let ready = |message: &MessageRecord| message.is_deliverable(now);
 
     for status in [MessageStatus::Claimed, MessageStatus::Sent] {
         // Older in-flight prompt holds a newer compaction command.
@@ -2223,7 +2220,7 @@ fn in_flight_records_hold_by_id_and_by_rank() {
         assert_eq!(
             (
                 delivery_batch_indices(&live, &command.message_id, AgentStatus::Idle, now),
-                older_ready_blocker(&live, &command, now, ready).map(|m| m.message_id.clone()),
+                older_ready_blocker(&live, &command, now).map(|m| m.message_id.clone()),
             ),
             (None, Some(older_prompt.message_id.clone())),
             "older {status:?} prompt must hold newer compaction command"
@@ -2240,7 +2237,7 @@ fn in_flight_records_hold_by_id_and_by_rank() {
         assert_eq!(
             (
                 delivery_batch_indices(&live, &continuation.message_id, AgentStatus::Idle, now),
-                older_ready_blocker(&live, &continuation, now, ready).map(|m| m.message_id.clone()),
+                older_ready_blocker(&live, &continuation, now).map(|m| m.message_id.clone()),
             ),
             (None, Some(younger_prompt.message_id.clone())),
             "younger {status:?} prompt must hold older continue"
@@ -2257,7 +2254,7 @@ fn in_flight_records_hold_by_id_and_by_rank() {
         assert_eq!(
             (
                 delivery_batch_indices(&live, &newer_prompt.message_id, AgentStatus::Idle, now),
-                older_ready_blocker(&live, &newer_prompt, now, ready).map(|m| m.message_id.clone()),
+                older_ready_blocker(&live, &newer_prompt, now).map(|m| m.message_id.clone()),
             ),
             (None, Some(in_flight_continue.message_id.clone())),
             "older {status:?} continue must hold newer prompt"
@@ -2359,7 +2356,7 @@ fn overdue_sent_prompt_releases_older_ready_blocker_without_reconciliation() {
     let head = delivery_message(2, &receiver, DeliveryGate::Done, None);
     for (sent, held) in sent_hold_cases(now, &receiver) {
         assert_eq!(
-            older_ready_blocker([&sent], &head, now, |message| message.is_deliverable(now)),
+            older_ready_blocker([&sent], &head, now),
             held.then_some(&sent),
         );
     }
@@ -4269,12 +4266,7 @@ fn undeliverable_queued_blocker_does_not_hold_the_lane() {
     });
 
     for unready in [future, unmet_after] {
-        assert_eq!(
-            older_ready_blocker([&unready, &head], &head, now, |message| {
-                message.is_deliverable(now)
-            }),
-            None
-        );
+        assert_eq!(older_ready_blocker([&unready, &head], &head, now), None);
         assert_eq!(
             delivery_batch_indices(
                 &[unready, head.clone()],
@@ -4288,9 +4280,7 @@ fn undeliverable_queued_blocker_does_not_hold_the_lane() {
 
     let ready = delivery_message(1, &receiver, DeliveryGate::Done, None);
     assert_eq!(
-        older_ready_blocker([&ready, &head], &head, now, |message| {
-            message.is_deliverable(now)
-        }),
+        older_ready_blocker([&ready, &head], &head, now),
         Some(&ready)
     );
     assert_eq!(

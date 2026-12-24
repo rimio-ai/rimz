@@ -5,7 +5,7 @@
 | Code | Owns |
 | --- | --- |
 | [`transcript.rs`](../../../crates/rimz/src/transcript.rs) | The log: `TranscriptEntry`, the read-side `EntryOrigin` projection, the write-side `SectionOrigin` mapping, bucket I/O, read windows, the legacy filter |
-| [`store/message.rs`](../../../crates/rimz/src/store/message.rs) | `classify_submitted_prompt`, which splits a submitted prompt into authored sections |
+| [`store/message.rs`](../../../crates/rimz/src/store/message.rs) | `classify_submitted_prompt_with_pool`, which splits a submitted prompt into authored sections |
 | [`hook_drain/lifecycle/transcript.rs`](../../../crates/rimz/src/hook_drain/lifecycle/transcript.rs) | The hook writers: conversation entries, native answers, turn errors |
 | [`cli/transcript/`](../../../crates/rimz/src/cli/transcript) | The reader: scope (`scope.rs`), harness-turn hiding and thread assembly (`thread.rs`), rendering (`chat.rs`, `ask_card.rs`), follow mode (`follow.rs`) |
 | [`agents/open_ask.rs`](../../../crates/rimz/src/agents/open_ask.rs) | Ask materialization: questions, ask-time context, and the answer route |
@@ -58,7 +58,7 @@ Human answers record `from: "user"`, auto-approved answers record `from: "rimz"`
 
 ## Writing entries
 
-The write side has one classifier and one inverse. `classify_submitted_prompt` gives each section of a submitted prompt a `SectionOrigin`, and `SectionOrigin::entry_kind_and_from` turns it into the entry kind and `from` that `TranscriptEntry::origin` reads back. A round-trip unit test pins that only a human section reads back as the user. Human is the residue: text becomes the user's only when no header, record, or run accounts for it, so RimZ-introduced text never reads as the user's for lack of a sender.
+The write side has one classifier and one inverse. `classify_submitted_prompt_with_pool` gives each section of a submitted prompt a `SectionOrigin`, and `SectionOrigin::entry_kind_and_from` turns it into the entry kind and `from` that `TranscriptEntry::origin` reads back. A round-trip unit test pins that only a human section reads back as the user. Human is the residue: text becomes the user's only when no header, record, or run accounts for it, so RimZ-introduced text never reads as the user's for lack of a sender.
 
 ### Order in the turn-start hook
 

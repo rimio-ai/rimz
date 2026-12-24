@@ -50,9 +50,44 @@ fn receiver_label(record: &MessageRecord) -> String {
     })
 }
 
+pub(in crate::store) fn for_undelivered(
+    workspace_id: WorkspaceId,
+    record: &MessageRecord,
+    close_reason: Option<&str>,
+    agents: &[AgentState],
+) -> Option<MessageRecord> {
+    let sender = resolve_sender(&record.sender, agents)?;
+    Some(compose(
+        workspace_id,
+        sender,
+        HarnessNotice::MessageUndelivered,
+        undelivered(record, close_reason),
+        super::Premise::NONE,
+    ))
+}
+
+pub(crate) fn for_still_queued(
+    workspace_id: WorkspaceId,
+    record: &MessageRecord,
+    cause: &str,
+    waited: Duration,
+    agents: &[AgentState],
+) -> Option<MessageRecord> {
+    let sender = resolve_sender(&record.sender, agents)?;
+    Some(compose(
+        workspace_id,
+        sender,
+        HarnessNotice::MessageQueued,
+        still_queued(record, cause, waited),
+        vec![super::Premise::StillQueued {
+            message_id: record.message_id.clone(),
+        }],
+    ))
+}
+
 /// `close_reason` is the reason the closing transition gave; an `Archived` or `Expired` record
 /// already carries it as `last_error`.
-pub(crate) fn undelivered(record: &MessageRecord, close_reason: Option<&str>) -> String {
+fn undelivered(record: &MessageRecord, close_reason: Option<&str>) -> String {
     let receiver = receiver_label(record);
     let status = if record.status == super::MessageStatus::TimedOut {
         "timed out"
@@ -83,7 +118,7 @@ pub(crate) fn undelivered(record: &MessageRecord, close_reason: Option<&str>) ->
     )
 }
 
-pub(crate) fn still_queued(record: &MessageRecord, cause: &str, waited: Duration) -> String {
+fn still_queued(record: &MessageRecord, cause: &str, waited: Duration) -> String {
     let receiver = receiver_label(record);
     format!(
         "Message {shown} to {receiver} has waited {}: {cause}.\nIt stays queued and will deliver at the receiver's next boundary. Withdraw it with `rimz message cancel {shown}`.",
@@ -92,7 +127,7 @@ pub(crate) fn still_queued(record: &MessageRecord, cause: &str, waited: Duration
     )
 }
 
-pub(crate) fn compose(
+fn compose(
     workspace_id: WorkspaceId,
     sender_card: &AgentState,
     notice: HarnessNotice,
