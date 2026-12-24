@@ -405,7 +405,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 701
+surface-budget = 700
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -2538,3 +2538,8 @@ reason = "The claude and pi plan_questions plan keys for two different dialogs: 
 kind = "shape"
 key = "file_type+is_dir+is_file+kind+std::fs::read_dir+std::fs::symlink_metadata"
 reason = "Antigravity's check_plugin inspects a flat plugin directory (manifest, hooks, and MCP server files) while MiniMax's check_package inspects a three-directory package tree (root, hooks, and .minimax-plugin) with distinct ownership rules and error wording (pass r1-020)."
+
+[[verdict]]
+kind = "item"
+key = "store::snapshot::row::SidebarSubAgent::value_state"
+reason = "The per-value state readings on SidebarRow, SidebarSubAgent, SidebarProviderPanel and SidebarWorktreeGroup stay though only tests read most of them (ec6799e647): each names what counts as reported for its value and resolves it through agents::value_state_for_kind, the lookup the renderer's context gauge and tokens use, and docs/internals/sidebar/sidebar.md names them as the design; whether a surface draws the rest is an open ledger deferral (pass r1-029)."
