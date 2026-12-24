@@ -49,15 +49,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         else {
             return false;
         };
-        settings.get("schema_version") == Some(&json!(1))
-            && owns_settings(&settings, &home)
-            && settings
-                .get("managed_hooks_env_vars")
-                .and_then(Value::as_array)
-                .is_some_and(|names| {
-                    let names: BTreeSet<_> = names.iter().filter_map(Value::as_str).collect();
-                    passthrough_names().iter().all(|name| names.contains(name))
-                })
+        settings_installed(&settings, &home)
             && render_hooks().is_ok_and(|canonical| {
                 std::fs::read_to_string(home.join("rimz-hooks.json"))
                     .is_ok_and(|text| text == canonical)
@@ -83,7 +75,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         let Ok(home) = home(env) else {
             return Vec::new();
         };
-        let (Ok(settings), Ok((_, expected)), Ok(hooks)) = (
+        let (Ok(settings), Ok(_), Ok(hooks)) = (
             settings_json::read_json_object(AGENT, &home.join("settings.json")),
             settings_candidate(&home),
             render_hooks(),
@@ -97,14 +89,7 @@ impl ManagedIntegration for MuseManagedIntegration {
         {
             files.push(hooks_path);
         }
-        if [
-            "schema_version",
-            "managed_hooks_path",
-            "managed_hooks_env_vars",
-        ]
-        .iter()
-        .any(|key| settings.get(*key) != expected.get(*key))
-        {
+        if !settings_installed(&settings, &home) {
             files.push(home.join("settings.json"));
         }
         files
@@ -210,6 +195,22 @@ fn owns_settings(settings: &Map<String, Value>, home: &Path) -> bool {
         .is_some_and(|path| Path::new(path) == home.join("rimz-hooks.json"))
 }
 
+fn has_required_env_vars(settings: &Map<String, Value>) -> bool {
+    settings
+        .get("managed_hooks_env_vars")
+        .and_then(Value::as_array)
+        .is_some_and(|names| {
+            let names: BTreeSet<_> = names.iter().filter_map(Value::as_str).collect();
+            passthrough_names().iter().all(|name| names.contains(name))
+        })
+}
+
+fn settings_installed(settings: &Map<String, Value>, home: &Path) -> bool {
+    settings.get("schema_version") == Some(&json!(1))
+        && owns_settings(settings, home)
+        && has_required_env_vars(settings)
+}
+
 fn read_settings(path: &Path) -> Result<(Option<String>, Map<String, Value>)> {
     let original = read_optional_file(AGENT, path)?;
     let settings = match original.as_deref() {
@@ -245,6 +246,15 @@ fn settings_candidate(home: &Path) -> Result<(Option<String>, Map<String, Value>
             ),
         });
     }
+    let mut env_vars: BTreeSet<String> = settings
+        .get("managed_hooks_env_vars")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    env_vars.extend(passthrough_names().iter().map(|name| (*name).to_owned()));
     settings.insert("schema_version".to_owned(), json!(1));
     settings.insert(
         "managed_hooks_path".to_owned(),
@@ -252,7 +262,7 @@ fn settings_candidate(home: &Path) -> Result<(Option<String>, Map<String, Value>
     );
     settings.insert(
         "managed_hooks_env_vars".to_owned(),
-        json!(passthrough_names()),
+        json!(env_vars.into_iter().collect::<Vec<_>>()),
     );
     Ok((original, settings))
 }
