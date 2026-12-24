@@ -271,7 +271,7 @@ pub struct LimitFailure {
     /// Whether `refill_at` is the refill the provider's stop stated, not a spent window's reset:
     /// the parent's follow-up keeps refusing until a stated one even after a newer usage read
     /// shows quota available, since such a provider can read below 100% while its quota is spent.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refill_stated: bool,
 }
 
@@ -359,14 +359,14 @@ pub struct RunRecord {
     pub permission_mode: PermissionMode,
     /// Never reclaim this run's pane automatically, including when its parent
     /// agent exits.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
     /// The run's pane closes once the run completes (a `--stay false` run, an `agent` call
     /// with `stay: false`), so no later turn of its launch supersedes it.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub self_cleanup: bool,
     /// Pane-backed child launched through `rimz subagents`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subagent: bool,
     /// Report policy of the answer the launch prompt opened; absent means the launcher.
     #[serde(default, skip_serializing_if = "ReportTo::is_launcher")]
@@ -454,7 +454,7 @@ pub struct RunRecord {
     /// record). Written and cleared with `parked_on`. Keeps the run's deadline
     /// instead of rearming on unpark and distinguishes ask parks in
     /// `pending_result_reminder` and `StrandVerdict`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked_on_ask: bool,
     /// The answer text through the most recent park, sealed when an in-turn
     /// signal proves work resumed; each later turn's final message joins after
@@ -509,7 +509,7 @@ pub struct RunRecord {
 
 /// Who authored a run's first prompt: its launching agent, RimZ's loop, or a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunPromptOrigin {
+pub(crate) enum RunPromptOrigin {
     Parent,
     Harness,
     Human,
@@ -538,7 +538,7 @@ where
 impl RunRecord {
     /// The id of the reminder notice this run's open answer still waits on: issued, unspent, and
     /// holding the run's park.
-    pub fn pending_result_reminder(&self) -> Option<&crate::ids::MessageId> {
+    pub(crate) fn pending_result_reminder(&self) -> Option<&crate::ids::MessageId> {
         self.result_reminder
             .as_ref()
             .filter(|reminder| {
@@ -600,7 +600,7 @@ impl RunRecord {
             .map_or(self.started_at, |turn| turn.started_at)
     }
 
-    pub fn prompt_origin(&self) -> RunPromptOrigin {
+    pub(crate) fn prompt_origin(&self) -> RunPromptOrigin {
         // A fire's stamp, or a task-started workflow step's task, makes the prompt harness's;
         // past those, a run with a reader is an agent's launch, whose brief is its launcher's.
         match (
@@ -616,7 +616,7 @@ impl RunRecord {
 
     /// The launch this run's agent holds: the run's own stamp, else its peer's
     /// or team's launch id.
-    pub fn agent_launch_id(&self) -> Option<&AgentSessionId> {
+    pub(crate) fn agent_launch_id(&self) -> Option<&AgentSessionId> {
         self.launch_id
             .as_ref()
             .or(self.peer.as_ref().map(|peer| &peer.launch_id))
@@ -651,7 +651,7 @@ impl RunRecord {
 
     // A stamped run names its launch outright, so no registration bound is needed to tell a
     // namesake that took its name after it ended.
-    pub fn matches_stopped_agent(&self, agent: &crate::agents::AgentState) -> bool {
+    pub(crate) fn matches_stopped_agent(&self, agent: &crate::agents::AgentState) -> bool {
         self.matches_agent(agent)
             && (self.launch_id.is_some()
                 || self.agent_id.as_ref() == Some(&agent.agent_id)
@@ -753,10 +753,6 @@ impl RunRecord {
     }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
@@ -826,28 +822,7 @@ pub fn wake_run(rt: &RuntimePaths, record: &RunRecord) {
 
 type Result<T> = std::result::Result<T, RunStoreErr>;
 
-#[derive(Clone)]
-pub(crate) struct RunListing {
-    records: Arc<[RunRecord]>,
-    pub(crate) generation: u64,
-}
-
-impl Default for RunListing {
-    fn default() -> Self {
-        Self {
-            records: Arc::from([]),
-            generation: 0,
-        }
-    }
-}
-
-impl std::ops::Deref for RunListing {
-    type Target = [RunRecord];
-
-    fn deref(&self) -> &Self::Target {
-        &self.records
-    }
-}
+pub(crate) type RunListing = Arc<[RunRecord]>;
 
 /// `files` maps each record file to its stamp and its index in `listing`;
 /// the two are replaced together, so every index is in bounds.
@@ -913,10 +888,6 @@ pub(crate) fn load(runs_dir: &Path, run_id: &RunId) -> Result<RunRecord> {
     serde_json::from_slice(&bytes).map_err(|source| RunStoreErr::Json { path, source })
 }
 
-pub(crate) fn list(runs_dir: &Path) -> Result<Vec<RunRecord>> {
-    Ok(listing(runs_dir)?.to_vec())
-}
-
 /// The records whose status is not terminal, in [`listing`] order, without
 /// decoding a record file the terminal cache names under its current stamp.
 pub(crate) fn open_listing(runs_dir: &Path, terminal_cache: &Path) -> Result<Vec<RunRecord>> {
@@ -935,10 +906,45 @@ pub(crate) fn listing(runs_dir: &Path) -> Result<RunListing> {
     })
 }
 
+fn scan_run_files(
+    runs_dir: &Path,
+    mut visit: impl FnMut(PathBuf, FileStamp) -> Result<()>,
+) -> Result<()> {
+    for entry in read_runs_dir(runs_dir)?.into_iter().flatten() {
+        let entry = entry.map_err(|source| RunStoreErr::Io {
+            path: runs_dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(RunStoreErr::Io { path, source }),
+        };
+        visit(path, FileStamp::from_metadata(&metadata))?;
+    }
+    Ok(())
+}
+
+fn decode_listed_record(path: &Path, bytes: &[u8]) -> Result<RunRecord> {
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_read();
+    serde_json::from_slice(bytes).map_err(|source| RunStoreErr::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 impl RunListingCache {
     fn refresh(&mut self, runs_dir: &Path) -> Result<RunListing> {
         let scan_started = SystemTime::now();
-        let directory = directory_stamp(runs_dir)?;
+        let directory = directory_stamp(runs_dir).map_err(|source| RunStoreErr::Io {
+            path: runs_dir.to_path_buf(),
+            source,
+        })?;
         if directory_unchanged(self.directory, directory)
             && let Some(listing) = &self.listing
         {
@@ -946,50 +952,29 @@ impl RunListingCache {
         }
         #[cfg(test)]
         super::sidecar::testkit::record_enumeration();
-        let entries = read_runs_dir(runs_dir)?;
         let mut found = Vec::new();
         let mut changed = false;
-        for entry in entries.into_iter().flatten() {
-            let entry = entry.map_err(|source| RunStoreErr::Io {
-                path: runs_dir.to_path_buf(),
-                source,
-            })?;
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
-            }
+        scan_run_files(runs_dir, |path, stamp| {
             #[cfg(test)]
             super::sidecar::testkit::record_stat();
-            let metadata = match fs::metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(RunStoreErr::Io { path, source }),
-            };
-            let stamp = FileStamp::from_metadata(&metadata);
             if let Some((old_stamp, index)) = self.files.get(&path)
                 && *old_stamp == stamp
             {
                 found.push((path, stamp, ListedRecord::Cached(*index)));
-                continue;
+                return Ok(());
             }
             let bytes = match fs::read(&path) {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(source) => return Err(RunStoreErr::Io { path, source }),
             };
             #[cfg(test)]
             super::sidecar::testkit::record_parse_read();
-            #[cfg(any(test, feature = "testkit"))]
-            testkit::record_read();
-            let record = serde_json::from_slice::<RunRecord>(&bytes).map_err(|source| {
-                RunStoreErr::Json {
-                    path: path.clone(),
-                    source,
-                }
-            })?;
+            let record = decode_listed_record(&path, &bytes)?;
             found.push((path, stamp, ListedRecord::Parsed(Box::new(record))));
             changed = true;
-        }
+            Ok(())
+        })?;
         changed |= found.len() != self.files.len();
         self.directory = directory.map(|stamp| (stamp, scan_started));
         if !changed && let Some(listing) = &self.listing {
@@ -1016,13 +1001,7 @@ impl RunListingCache {
                 record
             })
             .collect();
-        let listing = RunListing {
-            records: records.into(),
-            generation: self
-                .listing
-                .as_ref()
-                .map_or(1, |listing| listing.generation + 1),
-        };
+        let listing: RunListing = records.into();
         self.files = files;
         self.listing = Some(listing.clone());
         Ok(listing)
@@ -1032,7 +1011,10 @@ impl RunListingCache {
 impl OpenRunsCache {
     fn refresh(&mut self, runs_dir: &Path, terminal_cache: &Path) -> Result<Vec<RunRecord>> {
         let scan_started = SystemTime::now();
-        let directory = directory_stamp(runs_dir)?;
+        let directory = directory_stamp(runs_dir).map_err(|source| RunStoreErr::Io {
+            path: runs_dir.to_path_buf(),
+            source,
+        })?;
         if directory_unchanged(self.directory, directory)
             && let Some(open) = &self.open
         {
@@ -1043,20 +1025,7 @@ impl OpenRunsCache {
             .get_or_insert_with(|| crate::disk::atomic::read_json_cache(terminal_cache));
         let mut terminal = TerminalRuns::default();
         let mut open = Vec::new();
-        for entry in read_runs_dir(runs_dir)?.into_iter().flatten() {
-            let entry = entry.map_err(|source| RunStoreErr::Io {
-                path: runs_dir.to_path_buf(),
-                source,
-            })?;
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
-            }
-            let stamp = match fs::metadata(&path) {
-                Ok(metadata) => FileStamp::from_metadata(&metadata),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(RunStoreErr::Io { path, source }),
-            };
+        scan_run_files(runs_dir, |path, stamp| {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -1065,24 +1034,17 @@ impl OpenRunsCache {
                 && persisted.files.get(name) == Some(&stamp)
             {
                 terminal.files.insert(name.clone(), stamp);
-                continue;
+                return Ok(());
             }
             // The path may be renamed over since the stat: the remembered stamp
             // comes from the handle the bytes are read from, so it names the
             // decoded inode.
             let (stamp, bytes) = match read_stamped_bytes(&path) {
                 Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(source) => return Err(RunStoreErr::Io { path, source }),
             };
-            #[cfg(any(test, feature = "testkit"))]
-            testkit::record_read();
-            let record = serde_json::from_slice::<RunRecord>(&bytes).map_err(|source| {
-                RunStoreErr::Json {
-                    path: path.clone(),
-                    source,
-                }
-            })?;
+            let record = decode_listed_record(&path, &bytes)?;
             match name {
                 Some(name) if record.status.is_terminal() => {
                     terminal.files.insert(name, stamp);
@@ -1090,7 +1052,8 @@ impl OpenRunsCache {
                 _ if record.status.is_terminal() => {}
                 _ => open.push(record),
             }
-        }
+            Ok(())
+        })?;
         self.directory = directory.map(|stamp| (stamp, scan_started));
         if *persisted != terminal {
             if let Err(error) =
@@ -1106,14 +1069,11 @@ impl OpenRunsCache {
     }
 }
 
-fn directory_stamp(runs_dir: &Path) -> Result<Option<FileStamp>> {
+pub(super) fn directory_stamp(runs_dir: &Path) -> io::Result<Option<FileStamp>> {
     match fs::metadata(runs_dir) {
         Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(RunStoreErr::Io {
-            path: runs_dir.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(source),
     }
 }
 

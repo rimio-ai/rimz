@@ -1170,14 +1170,6 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-fn directory_stamp(dir: &Path) -> Result<Option<FileStamp>> {
-    match std::fs::metadata(dir) {
-        Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(io_err(dir)(source)),
-    }
-}
-
 fn enumerate_homes(dir: &Path) -> Result<Option<Vec<(WorkflowRunId, PathBuf)>>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1240,7 +1232,7 @@ pub(crate) type StampedListing = (Arc<[Record]>, Arc<[FileStamp]>);
 impl WorkflowRunListingCache {
     fn refresh(&mut self, dir: &Path) -> Result<StampedListing> {
         let scan_started = SystemTime::now();
-        let directory = directory_stamp(dir)?;
+        let directory = super::run::directory_stamp(dir).map_err(io_err(dir))?;
         if directory.is_none() {
             self.homes.clear();
             self.directory = None;

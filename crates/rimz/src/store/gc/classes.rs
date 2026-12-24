@@ -401,7 +401,7 @@ fn collect_owned(
 ) -> Result<()> {
     collect_units(&paths.agents_dir, agents, sweep, report)?;
     let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-    for run in crate::store::run::list(&paths.runs_dir)? {
+    for run in crate::store::run::listing(&paths.runs_dir)?.iter() {
         let path = crate::store::run::run_path(&paths.runs_dir, &run.run_id);
         if run.status.is_terminal() && super::collect::is_older_than(&path, retention::OWNED_GRACE)?
         {
@@ -618,7 +618,7 @@ fn collect_out(
 ) -> Result<()> {
     let runs = {
         let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-        crate::store::run::list(&paths.runs_dir)?
+        crate::store::run::listing(&paths.runs_dir)?
     };
     let now = SystemTime::now();
     for (path, modified, _) in sweep.files_under(&paths.out_dir)? {

@@ -416,7 +416,7 @@ pub fn load(paths: &StatePaths, run_id: &RunId) -> Result<RunRecord> {
 }
 
 pub fn list(paths: &StatePaths) -> Result<Vec<RunRecord>> {
-    crate::store::run::list(&paths.runs_dir)
+    Ok(crate::store::run::listing(&paths.runs_dir)?.to_vec())
 }
 
 pub(crate) fn listing(paths: &StatePaths) -> Result<crate::store::run::RunListing> {
