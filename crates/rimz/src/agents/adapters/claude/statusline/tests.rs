@@ -650,6 +650,10 @@ fn turn_error_labels_are_capped_and_accept_flat_content() {
     let entry = r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-06-04T02:56:32.919Z","message":{"content":"API Error: Overloaded"}}"#;
     let error = detect_turn_error(entry).expect("detected");
     assert_eq!(error.label.as_deref(), Some("API Error: Overloaded"));
+
+    let leading_blank = r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-06-04T02:56:32.919Z","message":{"content":[{"type":"text","text":"   "},{"type":"text","text":"API Error: Overloaded"}]}}"#;
+    let error = detect_turn_error(leading_blank).expect("detected");
+    assert_eq!(error.label.as_deref(), Some("API Error: Overloaded"));
 }
 
 #[test]
