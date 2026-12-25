@@ -248,7 +248,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `pane` | holds; landed pass-24a; pass-r1-003 | `03a73e5a81` | 30 | owns `ClientPaneView`; `proc` cycle by intent; typing-attention clock lives in `mux/typing`. |
 | `proc` | holds; landed pass-25; pass-r1-004 | `bc5f5592f` | 30 | platform seams, shared procfs readers, bounded execution and pane-probe abstention hold. |
 | `reload` | holds; landed pass-23c | `1830bd0c6` | 30 | one durable staged-build path. |
-| `remote` | holds; landed pass-21a; pass-29d | `85448a2f5` | 30 | pure transitions here, drivers in `cli/remote`; recovery frame owns the panel's row model. |
+| `remote` | holds; landed pass-21a; pass-29d; pass-r1-035 | `1b86184587` | 30 | pure transitions here, drivers in `cli/remote`; `SshAttachPlan::attach` compiles every terminal attach from one plain record, two private builders own the argv of every `ssh -S` command, and the recovery frame owns the panel's stage rows. |
 | `remote_control` | holds; landed pass-15c | `944c8120e` | 30 | one enable preflight; typed snapshot and batch toggle. |
 | `room` | holds; landed pass-28f | `f4084e548` | 30 | owns live-tab admission and managed birth with source-specific ownership. |
 | `sandbox` | holds; landed pass-28f; pass-31d | `2f84d791a` | 30 | launch preflight admits skills before probing isolation; callers run `plan` then `apply`. |
@@ -336,13 +336,13 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `workspace` | holds; landed pass-22b; pass-r1-003 | `03a73e5a81` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
-| `osc` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | one escape writer. |
+| `osc` | holds; landed pass-8; pass-24c | `1b86184587` | 30 | one escape writer. |
 | `build_id` | holds; landed pass-8; pass-24c; pass-34a | `ccd385fc2` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
 | `channel` | holds; landed pass-24c | `e083557ba` | 30 | record types named by `cli/channel.rs`. |
 | `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | stats supervisor and Claude host wrapper. |
 | `lane` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `WorkLane` and crate-internal counters are the observability lane's vocabulary. |
-| `observability` | holds; landed pass-24c | `e083557ba` | 30 | entry points reached from `main.rs`. |
+| `observability` | holds; landed pass-24c | `1b86184587` | 30 | `main.rs` and `cli` reach the entry points, and other modules name only the two event targets. |
 | `sock` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `SocketPathTooLong` is a `disk::paths` error variant; `SockBudget` checks AF_UNIX path bounds and `SocketGuard` removes the socket on drop. |
 | `tui` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `TuiLogWriter` built in `main.rs`; `TerminalModeGuard` holds its four exits behind one mouse-mode writer and private `restore_terminal`. |
 | `uninstall` | holds; landed pass-24c | `e083557ba` | 30 | machine-wide entry points `pub` for the CLI. |
@@ -436,7 +436,8 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `mux/(root)` ↔ callers: merge single-purpose `crates/rimz/src/mux/mod.rs::MuxBackend` methods into request types (attach mode, pane input, focus route, reconcile request) and move tmux-only lagging and fit methods off the trait; blocked because it is unverified against both backend implementations and edits call sites in eight subsystems.
 - `mux/tmux` ↔ `mux/zellij` ↔ `sidebar_pane/app`: unify `crates/rimz/src/mux/tmux.rs::WidthMemo` and `crates/rimz/src/mux/zellij/raw_pane.rs::WidthMemo`; blocked because it edits `crates/rimz/src/sidebar_pane/app/plane.rs`, `crates/rimz/src/sidebar_pane/app/loop_state.rs` and `crates/rimz/src/sidebar_pane/app/width_control.rs` in another area.
 - `mux/focus_anchor`: delete the `rimz.focus-anchor.v3` legacy reader in `crates/rimz/src/mux/focus_anchor.rs::load`; blocked until the next release ships.
-- `mux/selection` ↔ `osc`: unify enclosing-mux environment detection between `crates/rimz/src/osc.rs::detect_local_mux` and `crates/rimz/src/mux/selection.rs::enclosing_mux` (reversed precedence); blocked because it edits `crates/rimz/src/osc.rs` in another area.
+- `mux/selection` ↔ `osc`: unify enclosing-mux environment detection between `crates/rimz/src/osc.rs::detect_local_mux` and `crates/rimz/src/mux/selection.rs::enclosing_mux` (with both multiplexers in the environment the first picks tmux and the second Zellij, and only the second skips empty values and reads `ZELLIJ_PANE_ID` and `TMUX_PANE`); blocked because one detector changes which notification bytes a nested multiplexer gets and needs a product ruling.
+- `remote` ↔ `disk/paths`: the browser helper's file name `rimz-browser` is written in both `crates/rimz/src/remote/browser.rs::is_helper` (through its private file-name constant) and `crates/rimz/src/disk/paths.rs::StatePaths` (field `browser_helper`); blocked because one constant edits `disk/paths` in another area.
 - `mux` ↔ `sidebar`: delete the `crates/rimz/src/sidebar/mod.rs::SidebarMux` forwarding trait (kept for `crates/rimz/src/sidebar/tests/launch.rs`); blocked because it edits `crates/rimz/src/sidebar/mod.rs` and `crates/rimz/src/sidebar/tests/launch.rs` in another area.
 - `mux/(root)` ↔ callers: split single-backend methods (17 single-backend methods plus `crates/rimz/src/mux/mod.rs::MuxBackend::session_accepts_agent_close`) off `crates/rimz/src/mux/mod.rs::MuxBackend`; blocked because it edits call sites in eight subsystems outside `mux`.
 - `mux/tmux` ↔ `cli/doctor`: add `has_ignore_size_client` in `crates/rimz/src/mux/tmux.rs` for `crates/rimz/src/cli/doctor/runtime.rs::tmux_watch_client_attached`; blocked because it edits `crates/rimz/src/cli/doctor/runtime.rs` and doctor mocks in another area.
