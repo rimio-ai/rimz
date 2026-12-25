@@ -27,7 +27,7 @@ Routine reads use a 30-day floor, `transcript::recent_floor`. `read_since` selec
 | `rimz agents wait`, for a turn's final message (`latest_assistant`) | Buckets from the turn's start |
 | `rimz agents history`, for each turn's sender (`crates/rimz/src/agents/turns.rs::turn_openers`) | Buckets spanning `crates/rimz/src/agents/turns.rs::OPENER_LEAD` before the first turn's start through `crates/rimz/src/agents/turns.rs::OPENER_LAG` after the last turn's start |
 | Workflow run and step views (`crates/rimz/src/cli/workflow_view/model.rs::RoomCache::transcript`) | Buckets from the earliest step `opened` timestamp (`read_since`), or every bucket (`read_all`) when no step has opened or a legacy step lacks `opened` |
-| Raised attention, for the reply it quotes (`latest_assistant` in `crates/rimz/src/store/raised.rs::prepare_raise` and `observe`) | Buckets from the agent's last prompt (else its registration) when raised, and from the raise time when the ask opens |
+| Raised attention, for the reply it quotes (`latest_assistant` in `crates/rimz/src/store/raised.rs::prepare_raise` and `observe`) | Buckets from the agent's last prompt (else its registration, else its turn start) when raised, and from the raise time when the ask opens |
 | Hook redo and replay deduplication | Buckets from the ingress frame's timestamp |
 | `rimz agents attribution` | Every bucket |
 

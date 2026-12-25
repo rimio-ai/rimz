@@ -513,3 +513,72 @@ fn ask_closed_audit_params_match_exact_shape_with_and_without_actor() {
         .collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn prepare_raise_without_text_uses_turn_started_at_as_transcript_floor() {
+    let ts = |s: i64| Timestamp::from_second(1_700_000_000 + s).unwrap();
+
+    let dir_only_turn = tempfile::tempdir().unwrap();
+    let paths_only_turn = paths(&dir_only_turn);
+    let mut only_turn = AgentState::stub("claude", "turn-only", AgentStatus::Idle);
+    only_turn.registered_at = None;
+    only_turn.last_prompt_at = None;
+    only_turn.turn_started_at = Some(ts(20));
+    only_turn.last_activity = ts(25);
+    crate::transcript::append(
+        &paths_only_turn,
+        &crate::transcript::TranscriptEntry::new(
+            ts(15),
+            only_turn.kind.clone(),
+            only_turn.agent_id.clone(),
+            crate::transcript::TranscriptKind::Assistant,
+            "Before turn start".into(),
+        ),
+    )
+    .unwrap();
+    let err = prepare_raise(&paths_only_turn, &only_turn, false, None, None, ts(30)).unwrap_err();
+    assert!(
+        matches!(err, RaisedErr::NoReply),
+        "a reply older than turn_started_at must not satisfy a turn-only raise: {err:?}"
+    );
+    crate::transcript::append(
+        &paths_only_turn,
+        &crate::transcript::TranscriptEntry::new(
+            ts(25),
+            only_turn.kind.clone(),
+            only_turn.agent_id.clone(),
+            crate::transcript::TranscriptKind::Assistant,
+            "Ready to proceed?".into(),
+        ),
+    )
+    .unwrap();
+    let raised = prepare_raise(&paths_only_turn, &only_turn, false, None, None, ts(30))
+        .expect("turn_started_at provides the transcript floor when registered_at is absent");
+    assert_eq!(raised.value.basis_at, ts(20));
+    assert_eq!(raised.value.text.as_deref(), Some("Ready to proceed?"));
+
+    let dir_compacted = tempfile::tempdir().unwrap();
+    let paths_compacted = paths(&dir_compacted);
+    let mut after_compact = AgentState::stub("claude", "after-compact", AgentStatus::Idle);
+    after_compact.registered_at = Some(ts(10));
+    after_compact.last_prompt_at = Some(ts(12));
+    after_compact.turn_started_at = Some(ts(20));
+    after_compact.last_activity = ts(25);
+    crate::transcript::append(
+        &paths_compacted,
+        &crate::transcript::TranscriptEntry::new(
+            ts(15),
+            after_compact.kind.clone(),
+            after_compact.agent_id.clone(),
+            crate::transcript::TranscriptKind::Assistant,
+            "Reply before compaction".into(),
+        ),
+    )
+    .unwrap();
+    let raised = prepare_raise(&paths_compacted, &after_compact, false, None, None, ts(30))
+        .expect("later turn_started_at from compaction must not hide the current reply");
+    assert_eq!(
+        raised.value.text.as_deref(),
+        Some("Reply before compaction")
+    );
+}
