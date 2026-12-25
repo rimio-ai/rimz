@@ -47,13 +47,7 @@ struct Connection {
 }
 
 pub(super) fn run(shared: Arc<Shared>, events: mpsc::Receiver<RouterEvent>) {
-    let server = shared
-        .model
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry
-        .server
-        .clone();
+    let server = shared.model().entry.server.clone();
     let mut router = Router {
         clients: Clients::new(server),
         connections: BTreeMap::new(),
@@ -132,7 +126,7 @@ impl Router {
                     return Ok(());
                 }
                 if frame["method"] == "$/progress" {
-                    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut model = shared.model();
                     model.readiness.progress(&frame["params"], shared.elapsed());
                     shared.changed.notify_all();
                 }
@@ -150,11 +144,7 @@ impl Router {
                 Event::ServerReply(id, original, frame)
             }
             RouterEvent::Started(transport, initialize_result, replayed, initial_check_on_save) => {
-                let current = shared
-                    .settings
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .editor_check_on_save;
+                let current = shared.settings().editor_check_on_save;
                 if current != initial_check_on_save {
                     transport.notify(
                         "workspace/didChangeConfiguration",
@@ -197,7 +187,7 @@ impl Router {
         if !self.connections.contains_key(&id) {
             return Ok(());
         }
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         if model.forced_retire.is_some() {
             return Ok(());
         }
@@ -239,7 +229,7 @@ impl Router {
         pid: u32,
         start_token: String,
     ) -> Result<ClientId> {
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         let refusal = if let Some(reason) = model.forced_retire {
             Some(reason.to_string())
         } else if model.request_phase == RequestPhase::Closing {
@@ -315,7 +305,7 @@ impl Router {
                 .values()
                 .any(|other| other.pid == connection.pid)
             {
-                let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+                let mut model = shared.model();
                 let model = &mut *model;
                 model
                     .lifecycle
@@ -357,8 +347,7 @@ impl Router {
                 }
                 Action::Publish => {
                     let (check_on_save, changed) = {
-                        let mut settings =
-                            shared.settings.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut settings = shared.settings();
                         let next = settings
                             .editor_check_on_save
                             .map(|_| !self.connections.is_empty());
@@ -372,7 +361,7 @@ impl Router {
                             serde_json::json!({"settings":null}),
                         )?;
                     }
-                    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut model = shared.model();
                     if model.request_phase == RequestPhase::Closing {
                         continue;
                     }
@@ -386,7 +375,7 @@ impl Router {
                     }
                 }
                 Action::RequestStart => {
-                    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut model = shared.model();
                     if matches!(model.entry.state, State::Dormant { .. })
                         && model.forced_retire.is_none()
                         && model.request_phase == RequestPhase::Serving
@@ -438,46 +427,10 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsp::broker::{Lifecycle, Model, Readiness};
     use std::io::{BufReader, Read};
-    use std::sync::{Condvar, Mutex};
 
     fn shared(router: mpsc::Sender<RouterEvent>) -> Arc<Shared> {
-        let entry = serde_json::from_value(serde_json::json!({"root": "/checkout", "server": "rust", "nonce": "n", "broker_pid": 1, "broker_start_token": "t", "server_pid": null, "server_start_token": null, "state": "ready", "started_at_ms": 0, "ready_at_ms": null, "estimate_bytes": 0, "settings_hash": "s", "request_count": 0, "last_request_at_ms": null, "peak_rss_kb": 0, "leases": []})).unwrap();
-        Arc::new(Shared {
-            policy: Default::default(),
-            settings: Arc::new(Mutex::new(crate::lsp::broker::Settings {
-                kind: crate::config::LspServerKind::Generic,
-                options: Value::Null,
-                editor_check_on_save: None,
-            })),
-            router: router.clone(),
-            model: Mutex::new(Model {
-                entry,
-                lifecycle: Lifecycle::default(),
-                readiness: Readiness::default(),
-                not_ready_since_ms: 0,
-                transport: None,
-                request_phase: RequestPhase::Serving,
-                start_requested: false,
-                retiring: false,
-                forced_retire: None,
-                refusal_epoch: 0,
-                stop_epoch: 0,
-                refusal: None,
-                lifetime_peak_kb: 0,
-                ready_footprint_kb: None,
-                dormant_ms: None,
-                watch_due: None,
-            }),
-            changed: Condvar::new(),
-            started: std::time::Instant::now(),
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
-            editor_forwarding: AtomicUsize::new(0),
-            requests: Default::default(),
-            #[cfg(feature = "testkit")]
-            ticks: Mutex::new(None),
-        })
+        Arc::new(super::super::test_shared(State::Ready, router))
     }
 
     #[test]
