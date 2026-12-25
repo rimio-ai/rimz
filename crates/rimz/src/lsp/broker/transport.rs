@@ -13,6 +13,14 @@ use std::time::{Duration, Instant};
 // watch batches, concurrent agent queries, and server-request replies without stalling.
 const WRITER_QUEUE_CAPACITY: usize = 4096;
 
+pub(super) const FANOUT_SERVER_REQUESTS: [&str; 5] = [
+    "window/workDoneProgress/create",
+    "workspace/semanticTokens/refresh",
+    "workspace/codeLens/refresh",
+    "workspace/inlayHint/refresh",
+    "workspace/diagnostic/refresh",
+];
+
 type Reply = Box<dyn FnOnce(Result<Value>) + Send>;
 
 enum WriteItem {
@@ -304,14 +312,7 @@ impl TransportInner {
                         }
                     }
                     self.send(reply)?;
-                    if matches!(
-                        method,
-                        "window/workDoneProgress/create"
-                            | "workspace/semanticTokens/refresh"
-                            | "workspace/codeLens/refresh"
-                            | "workspace/inlayHint/refresh"
-                            | "workspace/diagnostic/refresh"
-                    ) {
+                    if FANOUT_SERVER_REQUESTS.contains(&method) {
                         on_message(message);
                     }
                 } else {
@@ -407,13 +408,8 @@ fn server_response(
             )
         }
         "workspace/workspaceFolders" => settings.folders.clone(),
-        "client/registerCapability"
-        | "client/unregisterCapability"
-        | "window/workDoneProgress/create"
-        | "workspace/semanticTokens/refresh"
-        | "workspace/codeLens/refresh"
-        | "workspace/inlayHint/refresh"
-        | "workspace/diagnostic/refresh" => Value::Null,
+        "client/registerCapability" | "client/unregisterCapability" => Value::Null,
+        method if FANOUT_SERVER_REQUESTS.contains(&method) => Value::Null,
         _ => return Err(()),
     })
 }

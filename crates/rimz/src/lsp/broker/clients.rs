@@ -19,7 +19,6 @@ pub(super) enum Event {
     Attach {
         id: ClientId,
         pid: u32,
-        name: Option<String>,
         since_ms: u64,
     },
     Detach(ClientId),
@@ -142,17 +141,12 @@ impl Clients {
     pub(super) fn event(&mut self, event: Event) -> Vec<Action> {
         let mut out = Vec::new();
         match event {
-            Event::Attach {
-                id,
-                pid,
-                name,
-                since_ms,
-            } => {
+            Event::Attach { id, pid, since_ms } => {
                 self.clients.insert(
                     id,
                     Client {
                         pid,
-                        name,
+                        name: None,
                         since_ms,
                         ready: false,
                         shutdown: false,
@@ -567,11 +561,7 @@ impl Clients {
                 }
             }
             "window/showMessage" | "window/logMessage" => {}
-            "window/workDoneProgress/create"
-            | "workspace/semanticTokens/refresh"
-            | "workspace/codeLens/refresh"
-            | "workspace/inlayHint/refresh"
-            | "workspace/diagnostic/refresh" => {
+            method if super::transport::FANOUT_SERVER_REQUESTS.contains(&method) => {
                 if method == "window/workDoneProgress/create" {
                     let token = &frame["params"]["token"];
                     if !self

@@ -1,6 +1,6 @@
 //! Bounded local requests; no query reaches stdio before readiness.
 
-use super::{RequestPhase, Shared, clients::Event, registry, router::RouterEvent};
+use super::{RequestPhase, Shared, registry, router::RouterEvent};
 use crate::lsp::{
     LspErr, Result,
     protocol::{CallHierarchyItem, Position},
@@ -251,7 +251,7 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
             while let Ok(frame) = crate::lsp::protocol::read_frame(&mut reader) {
                 if shared
                     .router
-                    .send(RouterEvent::Client(Event::ClientFrame(id, frame)))
+                    .send(RouterEvent::ClientFrame(id, frame))
                     .is_err()
                 {
                     break;
@@ -261,7 +261,7 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
         Ok(())
     })();
     if let Some(id) = attached {
-        let _ = shared.router.send(RouterEvent::Client(Event::Detach(id)));
+        let _ = shared.router.send(RouterEvent::Detach(id));
     }
     result
 }

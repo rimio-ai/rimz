@@ -9,7 +9,6 @@ fn attach(c: &mut Clients, id: ClientId, ready: bool) {
     c.event(Event::Attach {
         id,
         pid: id.0 as u32,
-        name: None,
         since_ms: 42,
     });
     if ready {

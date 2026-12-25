@@ -23,9 +23,10 @@ pub(super) enum RouterEvent {
         start_token: String,
         reply: mpsc::Sender<Result<ClientId>>,
     },
-    Client(Event),
+    ClientFrame(ClientId, Value),
+    Detach(ClientId),
     Message(u64, Value),
-    Reply(u64, ClientId, Value, Result<Value>),
+    Reply(u64, ClientId, Value, Value),
     Starting(u64),
     Started(
         Arc<Transport>,
@@ -57,27 +58,13 @@ pub(super) fn run(shared: Arc<Shared>, events: mpsc::Receiver<RouterEvent>) {
         next_client: 0,
     };
     for event in events {
-        if let RouterEvent::Close(reason) = event {
-            let stopped = serde_json::json!({"jsonrpc": "2.0", "method": protocol::STOPPED, "params": {"reason": reason}});
-            for connection in std::mem::take(&mut router.connections).into_values() {
-                if connection
-                    .stream
-                    .set_write_timeout(Some(std::time::Duration::from_secs(1)))
-                    .is_err()
-                {
-                    let _ = connection.stream.shutdown(Shutdown::Both);
-                }
-                // The timeout bounds this send: a stalled writer fails and drops its queue.
-                let _ = connection.outbound.send(stopped.clone());
-                drop(connection.outbound);
-                let _ = connection.writer.join();
-                let _ = connection.stream.shutdown(Shutdown::Both);
-            }
-            break;
-        }
+        let closing = matches!(event, RouterEvent::Close(_));
         if let Err(error) = router.event(&shared, event) {
             tracing::warn!(%error, "editor router failed");
             shared.stop(StopReason::Crashed);
+        }
+        if closing {
+            break;
         }
     }
 }
@@ -104,14 +91,13 @@ impl Router {
                 let _ = reply.send(self.attach(shared, stream, pid, start_token));
                 return Ok(());
             }
-            RouterEvent::Client(Event::Detach(id)) => {
+            RouterEvent::Detach(id) => {
                 self.detach(shared, id);
                 Event::Detach(id)
             }
-            RouterEvent::Client(Event::ClientFrame(id, frame)) => {
+            RouterEvent::ClientFrame(id, frame) => {
                 return self.client_frame(shared, id, frame);
             }
-            RouterEvent::Client(event) => event,
             RouterEvent::Message(epoch, frame) => {
                 if epoch != self.epoch {
                     return Ok(());
@@ -127,9 +113,6 @@ impl Router {
                 if epoch != self.epoch {
                     return Ok(());
                 }
-                let Ok(frame) = frame else {
-                    return Ok(());
-                };
                 self.pending
                     .retain(|(client, request, _)| *client != id || *request != original);
                 Event::ServerReply(id, original, frame)
@@ -137,10 +120,7 @@ impl Router {
             RouterEvent::Started(transport, initialize_result, replayed, initial_check_on_save) => {
                 let current = shared.settings().editor_check_on_save;
                 if current != initial_check_on_save {
-                    transport.notify(
-                        "workspace/didChangeConfiguration",
-                        serde_json::json!({"settings":null}),
-                    )?;
+                    notify_configuration_changed(&transport)?;
                 }
                 self.transport = Some(transport.clone());
                 let actions = self
@@ -149,8 +129,7 @@ impl Router {
                 self.actions(shared, actions)?;
                 // Defer the replay ack until the writer flushes `initialized` and replayed frames
                 // to stdin without blocking the router thread.
-                transport.enqueue_flush(replayed)?;
-                return Ok(());
+                return transport.enqueue_flush(replayed);
             }
             RouterEvent::Starting(epoch) => {
                 self.epoch = epoch;
@@ -168,7 +147,24 @@ impl Router {
                 return Ok(());
             }
             RouterEvent::Refused(shortfall) => Event::Refused(shortfall),
-            RouterEvent::Close(_) => return Ok(()),
+            RouterEvent::Close(reason) => {
+                let stopped = serde_json::json!({"jsonrpc": "2.0", "method": protocol::STOPPED, "params": {"reason": reason}});
+                for connection in std::mem::take(&mut self.connections).into_values() {
+                    if connection
+                        .stream
+                        .set_write_timeout(Some(std::time::Duration::from_secs(1)))
+                        .is_err()
+                    {
+                        let _ = connection.stream.shutdown(Shutdown::Both);
+                    }
+                    // The timeout bounds this send: a stalled writer fails and drops its queue.
+                    let _ = connection.outbound.send(stopped.clone());
+                    drop(connection.outbound);
+                    let _ = connection.writer.join();
+                    let _ = connection.stream.shutdown(Shutdown::Both);
+                }
+                return Ok(());
+            }
         };
         let actions = self.clients.event(event);
         self.actions(shared, actions)
@@ -249,7 +245,7 @@ impl Router {
                     break;
                 }
             }
-            let _ = sender.send(RouterEvent::Client(Event::Detach(id)));
+            let _ = sender.send(RouterEvent::Detach(id));
         })?;
         let since_ms = crate::utils::time::unix_now_ms();
         let model_ref = &mut *model;
@@ -272,12 +268,7 @@ impl Router {
                 pid,
             },
         );
-        let actions = self.clients.event(Event::Attach {
-            id,
-            pid,
-            name: None,
-            since_ms,
-        });
+        let actions = self.clients.event(Event::Attach { id, pid, since_ms });
         model.entry.attached = self.clients.attached();
         drop(model);
         self.actions(shared, actions)?;
@@ -330,7 +321,6 @@ impl Router {
                 }
                 Action::Detach(id) => {
                     self.detach(shared, id);
-                    actions.extend(self.clients.event(Event::Detach(id)));
                     actions.push_back(Action::Publish);
                 }
                 Action::Publish => {
@@ -344,10 +334,7 @@ impl Router {
                         (next, changed)
                     };
                     if changed && let Some(transport) = &self.transport {
-                        transport.notify(
-                            "workspace/didChangeConfiguration",
-                            serde_json::json!({"settings":null}),
-                        )?;
+                        notify_configuration_changed(transport)?;
                     }
                     let mut model = shared.model();
                     if model.request_phase == RequestPhase::Closing {
@@ -393,7 +380,9 @@ impl Router {
                 method,
                 frame["params"].clone(),
                 Box::new(move |reply| {
-                    let _ = sender.send(RouterEvent::Reply(epoch, client, reply_id, reply));
+                    if let Ok(frame) = reply {
+                        let _ = sender.send(RouterEvent::Reply(epoch, client, reply_id, frame));
+                    }
                 }),
             )?;
             self.pending.push((client, original, id));
@@ -410,6 +399,13 @@ impl Router {
         }
         Ok(())
     }
+}
+
+fn notify_configuration_changed(transport: &Transport) -> Result<()> {
+    transport.notify(
+        "workspace/didChangeConfiguration",
+        serde_json::json!({"settings": null}),
+    )
 }
 
 #[cfg(test)]
@@ -461,7 +457,6 @@ mod tests {
                     router.clients.event(Event::Attach {
                         id,
                         pid: 1,
-                        name: None,
                         since_ms: 0,
                     });
                     router.clients.event(Event::ClientFrame(
@@ -480,14 +475,14 @@ mod tests {
                         )
                         .unwrap();
                     shared.stop(reason);
-                    router.event(&shared, RouterEvent::Client(Event::ClientFrame(id, serde_json::json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///u", "languageId": "rust", "version": 1, "text": "old"}}})))).unwrap();
+                    router.event(&shared, RouterEvent::ClientFrame(id, serde_json::json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///u", "languageId": "rust", "version": 1, "text": "old"}}}))).unwrap();
                     if restarting {
                         let mut model = shared.model.lock().unwrap();
                         model.entry.state = State::Starting;
                         model.transport = None;
                     }
-                    router.event(&shared, RouterEvent::Client(Event::ClientFrame(id, serde_json::json!({"id": 7, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///u"}}})))).unwrap();
-                    router.event(&shared, RouterEvent::Client(Event::ClientFrame(id, serde_json::json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///u", "version": 2}, "contentChanges": [{"text": "new"}]}})))).unwrap();
+                    router.event(&shared, RouterEvent::ClientFrame(id, serde_json::json!({"id": 7, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///u"}}}))).unwrap();
+                    router.event(&shared, RouterEvent::ClientFrame(id, serde_json::json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///u", "version": 2}, "contentChanges": [{"text": "new"}]}}))).unwrap();
                     assert_eq!(
                         server.read(&mut [0]).unwrap_err().kind(),
                         std::io::ErrorKind::WouldBlock,
@@ -499,9 +494,7 @@ mod tests {
                         "frames must wait until Clients is inactive"
                     );
                     if detached {
-                        router
-                            .event(&shared, RouterEvent::Client(Event::Detach(id)))
-                            .unwrap();
+                        router.event(&shared, RouterEvent::Detach(id)).unwrap();
                     }
                     router.event(&shared, RouterEvent::Ended(reason)).unwrap();
                     assert_eq!(
@@ -638,17 +631,13 @@ mod tests {
         assert_eq!(entry.leases.len(), 1);
         assert_eq!(entry.editor_check_on_save, Some(true));
 
-        router
-            .event(&shared, RouterEvent::Client(Event::Detach(first)))
-            .unwrap();
+        router.event(&shared, RouterEvent::Detach(first)).unwrap();
         let entry = published();
         assert_eq!(entry.attached.len(), 1);
         assert_eq!(entry.leases.len(), 1);
         assert_eq!(entry.editor_check_on_save, Some(true));
 
-        router
-            .event(&shared, RouterEvent::Client(Event::Detach(second)))
-            .unwrap();
+        router.event(&shared, RouterEvent::Detach(second)).unwrap();
         let entry = published();
         assert!(entry.attached.is_empty());
         assert!(entry.leases.is_empty());
@@ -667,10 +656,7 @@ mod tests {
         router
             .event(
                 &shared,
-                RouterEvent::Client(Event::ClientFrame(
-                    exiting,
-                    serde_json::json!({"method": "exit"}),
-                )),
+                RouterEvent::ClientFrame(exiting, serde_json::json!({"method": "exit"})),
             )
             .unwrap();
         let entry = published();
@@ -682,9 +668,7 @@ mod tests {
             Some(false)
         );
 
-        router
-            .event(&shared, RouterEvent::Client(Event::Detach(exiting)))
-            .unwrap();
+        router.event(&shared, RouterEvent::Detach(exiting)).unwrap();
         let entry = published();
         assert!(entry.attached.is_empty());
         assert!(entry.leases.is_empty());
