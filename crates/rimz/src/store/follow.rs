@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::path::Path;
 
 use crate::agents::lifecycle::{
@@ -17,6 +16,7 @@ use serde_json::{Map, Value};
 
 type AgentKey = (AgentKind, AgentSessionId);
 const ENDED_STATES_RETAINED: usize = 256;
+const MAX_POLL_RETRIES: usize = 8;
 
 pub(crate) struct LaunchTail {
     paths: StatePaths,
@@ -32,71 +32,110 @@ impl LaunchTail {
         &mut self,
         visit: impl FnMut(crate::store::event::EventEnvelope),
     ) -> Result<Vec<String>, EventFollowErr> {
-        self.poll_with(visit, |archive, end| {
-            let length = fs::metadata(archive)
-                .map_err(event_log::EventLogErr::io(archive))?
-                .len();
-            Ok((end != length).then(|| {
-                format!(
-                    "lifecycle event-log archive tail could not be read: {}",
-                    archive.display()
-                )
-            }))
-        })
+        self.poll_with(
+            visit,
+            |archive, end, length| {
+                (end != length).then(|| {
+                    format!(
+                        "lifecycle event-log archive tail could not be read: {}",
+                        archive.display()
+                    )
+                })
+            },
+            || {},
+        )
     }
 
     fn poll_with(
         &mut self,
         mut visit: impl FnMut(crate::store::event::EventEnvelope),
-        mut after_archive: impl FnMut(&Path, u64) -> Result<Option<String>, EventFollowErr>,
+        mut after_archive: impl FnMut(&Path, u64, u64) -> Option<String>,
+        mut before_active_read: impl FnMut(),
     ) -> Result<Vec<String>, EventFollowErr> {
-        let generation = snapshot::lifecycle_log_generation(&self.paths);
         let mut warnings = Vec::new();
-        if generation > self.cursor.generation {
-            let needed = usize::try_from(generation - self.cursor.generation).unwrap_or(usize::MAX);
-            let archives = event_log::newest_archives(&self.paths.events_archive_dir, needed)?;
-            let complete = archives.len() == needed;
-            if !complete {
-                warnings.push(format!(
-                    "lifecycle event-log archive gap: needed {needed} generation(s), found {}",
-                    archives.len()
-                ));
-            }
-            for (index, archive) in archives.iter().enumerate() {
-                if !archive.is_file() {
-                    warnings.push(format!(
-                        "lifecycle event-log archive disappeared before it could be read: {}",
-                        archive.display()
-                    ));
+        for _ in 0..MAX_POLL_RETRIES {
+            let generation = snapshot::lifecycle_log_generation(&self.paths);
+            if generation > self.cursor.generation {
+                let needed =
+                    usize::try_from(generation - self.cursor.generation).unwrap_or(usize::MAX);
+                let archives = event_log::newest_archives(&self.paths.events_archive_dir, needed)?;
+                if snapshot::lifecycle_log_generation(&self.paths) != generation {
                     continue;
                 }
-                let start = if complete && index == 0 {
-                    self.cursor.offset
-                } else {
-                    0
-                };
-                let end = event_log::visit_from_offset(archive, start, &mut visit)?;
-                if let Some(warning) = after_archive(archive, end)? {
-                    warnings.push(warning);
+                let complete = archives.len() == needed;
+                if !complete {
+                    warnings.push(format!(
+                        "lifecycle event-log archive gap: needed {needed} generation(s), found {}",
+                        archives.len()
+                    ));
                 }
+                for (index, archive) in archives.iter().enumerate() {
+                    let start = if complete && index == 0 {
+                        self.cursor.offset
+                    } else {
+                        0
+                    };
+                    let Some((end, length)) =
+                        event_log::visit_existing_from_offset(archive, start, &mut visit)?
+                    else {
+                        warnings.push(format!(
+                            "lifecycle event-log archive disappeared before it could be read: {}",
+                            archive.display()
+                        ));
+                        continue;
+                    };
+                    if let Some(warning) = after_archive(archive, end, length) {
+                        warnings.push(warning);
+                    }
+                }
+                self.cursor = event_log::LogExtent {
+                    generation,
+                    offset: 0,
+                };
+                if snapshot::lifecycle_log_generation(&self.paths) != generation {
+                    continue;
+                }
+            } else if generation < self.cursor.generation {
+                warnings.push(format!(
+                    "lifecycle event-log generation moved backward from {} to {}; resuming at the active log",
+                    self.cursor.generation, generation
+                ));
+                self.cursor = event_log::LogExtent {
+                    generation,
+                    offset: 0,
+                };
             }
-            self.cursor = event_log::LogExtent {
-                generation,
-                offset: 0,
-            };
-        } else if generation < self.cursor.generation {
-            warnings.push(format!(
-                "lifecycle event-log generation moved backward from {} to {}; resuming at the active log",
-                self.cursor.generation, generation
-            ));
-            self.cursor = event_log::LogExtent {
-                generation,
-                offset: 0,
-            };
-        }
-        if event_log::log_len(&self.paths.events_log)? >= self.cursor.offset {
-            self.cursor.offset =
-                event_log::visit_from_offset(&self.paths.events_log, self.cursor.offset, visit)?;
+            before_active_read();
+            if event_log::log_len(&self.paths.events_log)? < self.cursor.offset {
+                if snapshot::lifecycle_log_generation(&self.paths) != generation {
+                    continue;
+                }
+                break;
+            }
+            let mut pending = Vec::new();
+            match event_log::visit_from_offset(
+                &self.paths.events_log,
+                self.cursor.offset,
+                |event| pending.push(event),
+            ) {
+                Ok(end) => {
+                    if snapshot::lifecycle_log_generation(&self.paths) != generation {
+                        continue;
+                    }
+                    for event in pending {
+                        visit(event);
+                    }
+                    self.cursor.offset = end;
+                    break;
+                }
+                Err(err) if err.is_corruption() => {
+                    if snapshot::lifecycle_log_generation(&self.paths) != generation {
+                        continue;
+                    }
+                    return Err(err.into());
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
         Ok(warnings)
     }
@@ -190,7 +229,8 @@ impl EventFollower {
         let mut events = Vec::new();
         let warnings = self.tail.poll_with(
             |envelope| events.extend(self.agents.fold(&envelope)),
-            |_, _| Ok(None),
+            |_, _, _| None,
+            || {},
         )?;
         Ok(EventFollowBatch { events, warnings })
     }

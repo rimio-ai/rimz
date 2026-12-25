@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 use crate::agents::ToolEffect;
 use crate::disk::paths::RuntimePaths;
@@ -791,4 +793,243 @@ fn unterminated_rotated_archive_warns_launch_tail_only_and_delivers_prior_frames
         })
         .collect();
     assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Success]);
+}
+
+#[test]
+fn archive_deleted_during_and_before_read_is_handled_without_failing_poll() {
+    let (_dir, store, paths) = fixture();
+    append(&store, LifecycleSignal::Registered);
+    let follower = EventFollower::open(paths.clone(), false).unwrap();
+    let mut tail = LaunchTail::from_cursor(paths, follower.tail.cursor);
+
+    append(&store, LifecycleSignal::TurnStarted { turn_id: None });
+    let event_log::RotationOutcome::Rotated {
+        archive_path: first_archive,
+        ..
+    } = store.rotate_event_log(1, None).unwrap().rotation
+    else {
+        panic!("expected first archive");
+    };
+    append(
+        &store,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    let event_log::RotationOutcome::Rotated {
+        archive_path: second_archive,
+        ..
+    } = store.rotate_event_log(1, None).unwrap().rotation
+    else {
+        panic!("expected second archive");
+    };
+    append(&store, LifecycleSignal::Ended);
+
+    let mut removed = false;
+    let mut signals = Vec::new();
+    let warnings = tail
+        .poll(|event| {
+            if !removed {
+                fs::remove_file(&first_archive).unwrap();
+                fs::remove_file(&second_archive).unwrap();
+                removed = true;
+            }
+            if let EventKind::AgentLifecycle(payload) = event.kind() {
+                signals.push(payload.observation.signal);
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        warnings,
+        vec![format!(
+            "lifecycle event-log archive disappeared before it could be read: {}",
+            second_archive.display()
+        )]
+    );
+    assert_eq!(
+        signals,
+        vec![
+            LifecycleSignal::TurnStarted { turn_id: None },
+            LifecycleSignal::Ended,
+        ]
+    );
+}
+
+#[test]
+fn rotation_during_archive_scan_drains_all_generations_without_duplication_or_loss() {
+    let (_dir, store, paths) = fixture();
+    append(&store, LifecycleSignal::Registered);
+    let follower = EventFollower::open(paths.clone(), false).unwrap();
+    let mut tail = LaunchTail::from_cursor(paths, follower.tail.cursor);
+
+    append(&store, LifecycleSignal::TurnStarted { turn_id: None });
+    store.rotate_event_log(1, None).unwrap();
+    append(
+        &store,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+
+    let mut rotated_mid_poll = false;
+    let mut signals = Vec::new();
+    let warnings_first = tail
+        .poll(|event| {
+            if !rotated_mid_poll {
+                rotated_mid_poll = true;
+                store.rotate_event_log(1, None).unwrap();
+                append(&store, LifecycleSignal::Ended);
+                append(&store, LifecycleSignal::Registered);
+            }
+            if let EventKind::AgentLifecycle(payload) = event.kind() {
+                signals.push(payload.observation.signal);
+            }
+        })
+        .unwrap();
+    let warnings_second = tail
+        .poll(|event| {
+            if let EventKind::AgentLifecycle(payload) = event.kind() {
+                signals.push(payload.observation.signal);
+            }
+        })
+        .unwrap();
+    assert!(warnings_first.is_empty(), "{warnings_first:?}");
+    assert!(warnings_second.is_empty(), "{warnings_second:?}");
+    assert_eq!(
+        signals,
+        vec![
+            LifecycleSignal::TurnStarted { turn_id: None },
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+            LifecycleSignal::Ended,
+            LifecycleSignal::Registered,
+        ]
+    );
+}
+
+#[test]
+fn rotation_before_active_read_retries_after_boundary_and_mid_record_regrowth() {
+    let (_dir, store, paths) = fixture();
+    let boundary_seed = crate::store::event::EventEnvelope::agent_lifecycle(
+        paths.workspace_id.clone(),
+        "room",
+        "claude",
+        "test",
+        &crate::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("session-1")),
+            LifecycleSignal::Registered,
+        ),
+    );
+    event_log::append(&paths.events_log, &boundary_seed).unwrap();
+    let offset0 = event_log::log_len(&paths.events_log).unwrap();
+    let mut tail = LaunchTail::from_cursor(
+        paths.clone(),
+        event_log::LogExtent {
+            generation: 0,
+            offset: offset0,
+        },
+    );
+
+    let mut boundary_rotated = false;
+    let mut boundary_signals = Vec::new();
+    let warnings = tail
+        .poll_with(
+            |event| {
+                if let EventKind::AgentLifecycle(payload) = event.kind() {
+                    boundary_signals.push(payload.observation.signal);
+                }
+            },
+            |_, _, _| None,
+            || {
+                if !boundary_rotated {
+                    boundary_rotated = true;
+                    append(&store, LifecycleSignal::TurnStarted { turn_id: None });
+                    store.rotate_event_log(1, None).unwrap();
+                    event_log::append(&paths.events_log, &boundary_seed).unwrap();
+                    assert_eq!(event_log::log_len(&paths.events_log).unwrap(), offset0);
+                    append(&store, LifecycleSignal::Ended);
+                    assert!(
+                        event_log::visit_from_offset(&paths.events_log, offset0, |_| {}).is_ok()
+                    );
+                }
+            },
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        boundary_signals,
+        vec![
+            LifecycleSignal::TurnStarted { turn_id: None },
+            LifecycleSignal::Registered,
+            LifecycleSignal::Ended,
+        ]
+    );
+    let mut extra = Vec::new();
+    let second_warnings = tail.poll(|event| extra.push(event)).unwrap();
+    assert!(second_warnings.is_empty(), "{second_warnings:?}");
+    assert!(extra.is_empty());
+
+    let (_dir2, store2, paths2) = fixture();
+    append(&store2, LifecycleSignal::Registered);
+    let offset_mid = event_log::log_len(&paths2.events_log).unwrap();
+    let mut tail2 = LaunchTail::from_cursor(
+        paths2.clone(),
+        event_log::LogExtent {
+            generation: 0,
+            offset: offset_mid,
+        },
+    );
+    let long_turn = "t".repeat(offset_mid as usize);
+    let long_signal = LifecycleSignal::TurnEnded {
+        errored: false,
+        parked_on_background: false,
+        turn_id: Some(long_turn),
+    };
+    let mut mid_rotated = false;
+    let mut mid_signals = Vec::new();
+    let mid_warnings = tail2
+        .poll_with(
+            |event| {
+                if let EventKind::AgentLifecycle(payload) = event.kind() {
+                    mid_signals.push(payload.observation.signal);
+                }
+            },
+            |_, _, _| None,
+            || {
+                if !mid_rotated {
+                    mid_rotated = true;
+                    append(&store2, LifecycleSignal::TurnStarted { turn_id: None });
+                    store2.rotate_event_log(1, None).unwrap();
+                    append(&store2, long_signal.clone());
+                    append(&store2, LifecycleSignal::Ended);
+                    assert!(event_log::log_len(&paths2.events_log).unwrap() > offset_mid);
+                    assert!(
+                        event_log::visit_from_offset(&paths2.events_log, offset_mid, |_| {})
+                            .unwrap_err()
+                            .is_corruption()
+                    );
+                }
+            },
+        )
+        .unwrap();
+    assert!(mid_warnings.is_empty(), "{mid_warnings:?}");
+    assert_eq!(
+        mid_signals,
+        vec![
+            LifecycleSignal::TurnStarted { turn_id: None },
+            long_signal,
+            LifecycleSignal::Ended,
+        ]
+    );
+    let mut extra2 = Vec::new();
+    let mid_second_warnings = tail2.poll(|event| extra2.push(event)).unwrap();
+    assert!(mid_second_warnings.is_empty(), "{mid_second_warnings:?}");
+    assert!(extra2.is_empty());
 }
