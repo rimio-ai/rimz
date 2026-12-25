@@ -621,7 +621,7 @@ Content:
 
 | `Type` | Sent for | `From` |
 | --- | --- | --- |
-| `AGENT_MESSAGE` | A send from an identified agent caller | Stable reply address, followed by the display profile name (`crates/rimz/src/config/agents.rs::display_profile_name`, else kind) in parentheses via `crates/rimz/src/agents/petname.rs::sender_label` unless it or its team-profile role (split at the first dot, matching `crates/rimz/src/config/agents.rs::TeamsConfig::role_spec` without requiring live team config because team names cannot contain dots) repeats the handle base, then `, wants a reply` when the record's `reply_wanted` is set |
+| `AGENT_MESSAGE` | A send from an identified agent caller | Stable reply address, followed by the display profile name (`crates/rimz/src/config/agents.rs::display_profile_name`, else kind) in parentheses via `crates/rimz/src/address.rs::sender_label` unless it or its team-profile role (split at the first dot, matching `crates/rimz/src/config/agents.rs::TeamsConfig::role_spec` without requiring live team config because team names cannot contain dots) repeats the handle base, then `, wants a reply` when the record's `reply_wanted` is set |
 | `SUBAGENT_REPORT` | The status-only fleet digest when every row is a `rimz subagents` run | `@rimz` |
 | `AGENT_REPORT` | The status-only fleet digest containing any reporting solo agent row (`--stay false` runs without `--report=false`, launcher-opened turns of peers launched with `--report`, and booked loop fires) | `@rimz` |
 | `TEAM_REPORT` | A reporting agent-launched team's leader (launched with `--report`, or through a booked loop fire), reported when the board flips to `Done` or the cohort ends before `Done`, followed by `Memory: <absolute board path>` as seen by the launcher | `@rimz` |
