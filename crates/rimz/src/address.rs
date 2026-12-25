@@ -338,10 +338,6 @@ trait Candidate<'a>: Copy {
     fn session_id(self) -> Option<&'a str>;
     fn pane_id(self) -> Option<&'a PaneId>;
 
-    fn role_matches(candidates: Vec<Self>) -> Vec<Self> {
-        prefer_claimed(candidates)
-    }
-
     /// The lane name as text.
     fn lane_label(self) -> Option<String> {
         self.lane_name().map(String::from)
@@ -359,12 +355,6 @@ trait Candidate<'a>: Copy {
 }
 
 impl<'a> Candidate<'a> for &'a AgentState {
-    fn role_matches(candidates: Vec<Self>) -> Vec<Self> {
-        let Some(&first) = candidates.first() else {
-            return candidates;
-        };
-        role_holders(candidates, first.role.as_deref().unwrap_or_default())
-    }
     fn address(self, peers: &[Self]) -> String {
         agent_handle(self, peers, true)
     }
@@ -1099,7 +1089,6 @@ fn leader_holders<'a>(
             .iter()
             .copied()
             .filter(|member| seat.matches_member(member.role.as_deref(), member.launch_ordinal))
-            .filter(|member| !member.replaced)
             .collect(),
     )
 }
@@ -1280,7 +1269,7 @@ fn select_at_tier<'a, C: Candidate<'a>>(
         matches.retain(|candidate| !candidate.replaced());
     }
     if tier == SelectorTier::Role {
-        matches = C::role_matches(matches);
+        matches = prefer_claimed(matches);
     }
     matches
 }
@@ -1388,24 +1377,20 @@ fn is_claimed<'a, C: Candidate<'a>>(candidate: C) -> bool {
 /// lane-mate likewise stands, keeping a lone starting card addressable through
 /// the park-then-fold path. Inert on the live-pane source, where every candidate
 /// carries a pane.
-fn prefer_claimed<'a, C: Candidate<'a>>(candidates: Vec<C>) -> Vec<C> {
+fn prefer_claimed<'a, C: Candidate<'a>>(mut candidates: Vec<C>) -> Vec<C> {
+    candidates.retain(|candidate| !candidate.replaced());
     let claimed_lanes: Vec<String> = candidates
         .iter()
         .copied()
         .filter(|candidate| is_claimed(*candidate))
         .map(|candidate| candidate.channel_label())
         .collect();
+    candidates.retain(|candidate| {
+        is_claimed(*candidate) || !claimed_lanes.contains(&candidate.channel_label())
+    });
     candidates
-        .into_iter()
-        .filter(|candidate| {
-            is_claimed(*candidate) || !claimed_lanes.contains(&candidate.channel_label())
-        })
-        .collect()
 }
 
-/// The current holders of `role`: standing molt successors replace their
-/// predecessors before the claimed-wins rule. The Role tier delegates here,
-/// so harness lookups and `@role` addresses agree.
 pub fn role_holders<'a>(
     members: impl IntoIterator<Item = &'a AgentState>,
     role: &str,
@@ -1414,7 +1399,6 @@ pub fn role_holders<'a>(
         members
             .into_iter()
             .filter(|member| member.role.as_deref() == Some(role))
-            .filter(|member| !member.replaced)
             .collect(),
     )
 }
