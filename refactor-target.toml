@@ -2129,7 +2129,7 @@ reason = "Broker already depends on query error vocabulary, so keeping document 
 [[verdict]]
 kind = "item"
 key = "lsp::query::file_path"
-reason = "Broker already depends on query error vocabulary, so keeping URI conversion here adds no edge (pass 26a)."
+reason = "Private to lsp::query and called only by query and its child query::alias to turn file URIs into paths with LspErr::Protocol; broker does not call it (pass 26a; reworded pass r1-032)."
 
 [[verdict]]
 kind = "item"
@@ -2605,3 +2605,18 @@ reason = "One byte-state machine: the plain-text branch, the escape grammar and 
 kind = "guard"
 key = "$0Some($1)=$2.forced_retire"
 reason = "One pending forced retirement answered three ways: lsp::broker::Model::exit ends the broker with its reason, lsp::broker::router::Router::attach refuses the editor before the connection is upgraded, and lsp::broker::socket::query_with_answer_timeout refuses the query. Each ranks it differently: exit puts a stopped entry first, while attach and query put the forced retirement ahead of the closing and stopped checks, so one helper would hide that order (pass r1-031)."
+
+[[verdict]]
+kind = "item"
+key = "lsp::query::outline_node"
+reason = "Stays off lsp::protocol::walk_symbols: outline_node pushes top-level nodes and children in forward order onto pending and pops from the end, visiting later siblings first before find and min_by_key break ties on selection_range.start, whereas walk_symbols reverses nodes and children for pre-order traversal and would change which container wins when two nodes share one selection start (pass r1-032)."
+
+[[verdict]]
+kind = "item"
+key = "lsp::query::client::bounded_map"
+reason = "Stays separate from utils::parallel::bounded_map: this pool is fallible, stops claiming further items after an error via an AtomicBool flag, and collects the first error in input order, whereas utils::parallel::bounded_map is infallible, runs every item to completion, and takes a WorkLane while propagating the current env frame (pass r1-032)."
+
+[[verdict]]
+kind = "item"
+key = "lsp::query::name_segments"
+reason = "Stays separate from lsp::query::file_qualified instead of behind one parsed-name type: prefer_exact, narrow_candidates, match_symbols, client::recovery_files and client::recover_outline strip a file head first so only symbol qualifiers enter name_segments, whereas client::execute, rank_candidates and render_outcome pass the raw name so a file head counts as a segment (gating container enrichment, qualifier scoring and the bare-name crowded hint); unifying them needs a mode flag or a behaviour change (pass r1-032)."
