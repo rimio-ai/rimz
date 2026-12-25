@@ -329,15 +329,10 @@ fn select_server(
     let mut matched = servers
         .iter()
         .filter(|(_, config)| config.matches_root(root));
-    match (matched.next(), matched.next()) {
-        (Some((name, _)), None) => Ok(name.clone()),
-        (None, _) => match held_matching_root {
-            Some(refusal) => Err(LspErr::Held(refusal.clone())),
-            None => Err(LspErr::Configuration(
-                "expected one matching language server; choose --server NAME".into(),
-            )),
-        },
-        (Some(_), Some(_)) => Err(LspErr::Configuration(
+    match (matched.next(), matched.next(), held_matching_root) {
+        (Some((name, _)), None, _) => Ok(name.clone()),
+        (None, _, Some(refusal)) => Err(LspErr::Held(refusal.clone())),
+        _ => Err(LspErr::Configuration(
             "expected one matching language server; choose --server NAME".into(),
         )),
     }
