@@ -184,7 +184,7 @@ mod tests {
         let spec = upload_stream_spec(&target, Path::new("/tmp/rimz-ctl"));
         let args = spec.args.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(
-            args[..7],
+            args,
             [
                 "-S",
                 "/tmp/rimz-ctl",
@@ -192,13 +192,12 @@ mod tests {
                 "BatchMode=yes",
                 "-T",
                 "--",
-                "dev-box"
+                "dev-box",
+                concat!(
+                    "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; ",
+                    "exec rimz remote upload --dir '/srv/app'",
+                ),
             ]
-        );
-        assert!(
-            args[7].contains("; exec rimz remote upload --dir ") && args[7].contains("/srv/app"),
-            "{}",
-            args[7]
         );
     }
 

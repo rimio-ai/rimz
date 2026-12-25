@@ -354,4 +354,24 @@ mod tests {
         );
         assert_eq!(pacer.footer(later, true), FooterPhase::Connecting);
     }
+
+    #[test]
+    fn network_stays_up_while_another_configured_probe_is_unknown() {
+        let started = Instant::now();
+        let mut internet_down = AttemptPacer::new(ReconnectPolicy::default(), started, true, true);
+        internet_down.note_internet(false, started);
+        assert!(internet_down.network_up());
+        assert_ne!(
+            internet_down.footer(started, false),
+            FooterPhase::WaitingForNetwork
+        );
+
+        let mut server_down = AttemptPacer::new(ReconnectPolicy::default(), started, true, true);
+        server_down.note_server(false, started);
+        assert!(server_down.network_up());
+        assert_ne!(
+            server_down.footer(started, false),
+            FooterPhase::WaitingForNetwork
+        );
+    }
 }

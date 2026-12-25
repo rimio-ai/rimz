@@ -752,4 +752,33 @@ mod tests {
         assert_eq!(parse_endpoint("0"), None);
         assert_eq!(parse_endpoint("dev:443"), None);
     }
+
+    #[test]
+    fn frame_row_labels_preserve_stage_order() {
+        let server = plan("dev-box");
+        let both = panel(Some(&server));
+        let labels = |panel: &RecoveryPanel| {
+            panel
+                .frame(Duration::ZERO, FooterPhase::Connecting)
+                .rows
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&both),
+            ["Internet", "Server", "SSH session", "Multiplexer"]
+        );
+
+        let neither = RecoveryPanel::with_timing(
+            ConnectStage::Recovery,
+            HandoffStage::Multiplexer,
+            "dev-box",
+            None,
+            None,
+            Duration::from_millis(500),
+            Duration::from_millis(1_500),
+        );
+        assert_eq!(labels(&neither), ["SSH session", "Multiplexer"]);
+    }
 }
