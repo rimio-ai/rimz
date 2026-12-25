@@ -1,5 +1,3 @@
-//! Memory accounting and serialized launch admission.
-
 use super::{LspErr, Result, history, memory, registry};
 use crate::config::LspPolicy;
 use crate::utils::size::decimal_bytes;
@@ -147,7 +145,6 @@ pub struct Admitted {
     pub wait_for_required: Vec<Wait>,
 }
 
-/// Keep this guard across five-second polls; dropping a launch removes its queue file.
 #[derive(Default)]
 pub struct WaitQueue {
     ticket: Option<Ticket>,
@@ -172,8 +169,6 @@ struct QueueRecord {
     start_token: String,
 }
 
-/// Upper bound on keeping a queue ticket owned by a process in another PID namespace.
-/// Cross-namespace observers cannot verify whether that PID exited, so age bounds cleanup.
 const FOREIGN_QUEUE_MAX_AGE_MS: u64 = 15 * 60 * 1_000;
 
 fn queue_paths() -> Result<Vec<PathBuf>> {
@@ -377,7 +372,6 @@ fn eviction_candidates(
     entries
 }
 
-/// The broker owns admission.lock until it publishes its new Starting entry.
 pub(super) fn admit_query(
     request: &ServeRequest,
     estimate_bytes: u64,
@@ -544,9 +538,6 @@ fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
         .map_or(0, |totals| totals.rss_kb.saturating_mul(1024))
 }
 
-/// What other starting or indexing servers have left to grow toward their admitted estimate.
-/// MemAvailable already excludes what they have made resident, so only the remainder is owed.
-/// Their resident size is the one `shortfall` read for its holders.
 fn pending_growth(entries: &[registry::Entry], shortfall: &Shortfall) -> u64 {
     let rss_bytes = |entry: &registry::Entry| {
         shortfall
@@ -568,7 +559,6 @@ fn pending_growth(entries: &[registry::Entry], shortfall: &Shortfall) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// Whether a warm server starts at launch. A deferral is recorded, never refused.
 fn warm_start(
     root: &Path,
     server: &str,
@@ -599,7 +589,6 @@ fn warm_deferral(
     warm_verdict(&shortfall, entries)
 }
 
-/// The deferral record for a warm start that does not fit beside other servers' pending growth.
 fn warm_verdict(
     shortfall: &Shortfall,
     entries: &[registry::Entry],
@@ -662,7 +651,6 @@ fn validate_options(server: &str, config: &crate::config::LspServerConfig) -> Re
     Ok(())
 }
 
-/// Validate one configuration and select it when a checkout marker exists.
 pub(super) fn select_server(
     root: &Path,
     server: &str,
@@ -696,7 +684,6 @@ pub(super) fn select_server(
     Ok(true)
 }
 
-/// One bounded admission pass. The CLI prints outcomes and polls required waits every five seconds.
 pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Result<Admitted> {
     let root = std::fs::canonicalize(request.root)?;
     let mut result = Admitted::default();
@@ -851,9 +838,6 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
     Ok(result)
 }
 
-/// Respawn a dormant broker for each lost row at the checkout, so a query starts it through
-/// memory admission and `rimz lsp status` reports it dormant. Returns whether the caller's
-/// entries are stale.
 pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
     if crate::workspace::record::workspace_id_is_foreign_pid_ns(&request.runtime.workspace_id) {
         return Ok(false);

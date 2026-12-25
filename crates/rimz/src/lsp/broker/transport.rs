@@ -1,5 +1,3 @@
-//! Multiplexed JSON-RPC requests over the server's single stdio connection.
-
 use super::super::{LspErr, Result, protocol};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -8,9 +6,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-// Sized above the router's 1024-frame client cap to absorb an 8-editor restart replay
-// (up to 8 * 256 queued requests plus open-buffer `didOpen` notifications), saved-file
-// watch batches, concurrent agent queries, and server-request replies without stalling.
 const WRITER_QUEUE_CAPACITY: usize = 4096;
 
 pub(super) const FANOUT_SERVER_REQUESTS: [&str; 5] = [
@@ -49,8 +44,6 @@ pub(super) struct Transport {
 
 impl Drop for Transport {
     fn drop(&mut self) {
-        // Drop outbound and drain pending without invoking `on_close`, because
-        // `serve_inner` clears `model.transport` while holding the model lock.
         self.inner.close("server transport closed", CloseMode::Drop);
     }
 }
@@ -190,7 +183,6 @@ impl Transport {
             .remove(&id);
     }
 
-    /// Sends a best-effort upstream `$/cancelRequest` notification, then drops the local callback.
     pub(super) fn cancel_request(&self, id: u64) {
         let _ = self.notify("$/cancelRequest", json!({"id": id}));
         self.cancel(id);
@@ -390,8 +382,6 @@ fn server_response(
                         };
                         let rust_analyzer =
                             settings.kind == crate::config::LspServerKind::RustAnalyzer;
-                        // rust-analyzer's initialization options are already scoped to its own
-                        // section.
                         let section = match section.strip_prefix("rust-analyzer.") {
                             Some(stripped) if rust_analyzer => stripped,
                             _ => section,

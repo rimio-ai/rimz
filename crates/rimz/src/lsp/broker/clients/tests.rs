@@ -724,7 +724,6 @@ fn replies_adapt_links_per_method_and_editor() {
             json!([link])
         );
     }
-    // rust-analyzer's module navigation answers like a definition, keyed on its linkSupport.
     for method in ["experimental/parentModule", "experimental/childModules"] {
         frame(
             &mut c,
@@ -790,6 +789,23 @@ fn replies_strip_snippets_in_completion_and_workspace_edits() {
             reply(&mut c, B, "textDocument/codeAction", edit.clone()),
             edit
         );
+    }
+}
+
+#[test]
+fn replies_strip_snippet_transforms_to_empty_text() {
+    let mut c = ready();
+    for (snippet, plain) in [
+        ("prefix-${1/foo/bar/}-suffix", "prefix--suffix"),
+        ("${TM_FILENAME/(.*)\\..+$/$1/}", ""),
+        (r"a${1/\}/x/}b", "ab"),
+        ("a${1/foo/${2:bar}/g}b", "ab"),
+    ] {
+        let item = json!({"label":"item", "insertTextFormat":2, "insertText":snippet,"textEdit":{"newText":snippet,"range":{}}});
+        let adapted = reply(&mut c, A, "completionItem/resolve", item);
+        assert_eq!(adapted["insertTextFormat"], json!(1));
+        assert_eq!(adapted["insertText"], json!(plain), "{snippet}");
+        assert_eq!(adapted["textEdit"]["newText"], json!(plain), "{snippet}");
     }
 }
 
@@ -863,7 +879,6 @@ fn progress_replays_open_tokens_in_creation_order_and_resets() {
             "stop" => {
                 c.event(Event::LifetimeEnded(StopReason::Idle));
             }
-            // A server's first progress can reach the router before its lifetime's start event.
             "start" => {
                 start(&mut c);
             }

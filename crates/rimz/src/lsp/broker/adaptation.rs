@@ -1,9 +1,6 @@
-//! Pure reply-shape negotiation and URI spelling adaptation.
-
 use serde_json::{Value, json};
 
 pub(super) fn reply(value: &mut Value, method: &str, capabilities: &Value) {
-    // rust-analyzer answers its module navigation through its definition response builder.
     let links = match method {
         "experimental/parentModule" | "experimental/childModules" => Some("definition"),
         _ => method.strip_prefix("textDocument/").filter(|name| {
@@ -151,7 +148,6 @@ fn plain(value: &mut Value) {
                         }
                     }
                     Some('/') => {
-                        // Transforms have no variable/tabstop value in a plain-text insertion.
                         let mut braces = 1;
                         while let Some(ch) = chars.next() {
                             match ch {

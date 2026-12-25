@@ -1,5 +1,3 @@
-//! Bounded local requests; no query reaches stdio before readiness.
-
 use super::{RequestPhase, Shared, registry, router::RouterEvent};
 use crate::lsp::{
     LspErr, Result,
@@ -100,7 +98,6 @@ enum Operation {
     },
 }
 
-/// Accepted connections that still owe a reply, so terminal shutdown can wait for them.
 #[derive(Default)]
 pub(super) struct Requests {
     open: Mutex<Open>,
@@ -119,7 +116,6 @@ struct Owed<'a> {
 }
 
 impl Requests {
-    /// Refuses a connection once the drain has begun: nothing is read that cannot be answered.
     fn enroll(&self, stream: &Arc<UnixStream>) -> Option<Owed<'_>> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if open.closing {
@@ -132,8 +128,6 @@ impl Requests {
         })
     }
 
-    /// Ends reads still waiting for a request line, waits up to `bound` for
-    /// every owed reply, and returns how many it abandoned.
     pub(super) fn drain(&self, bound: Duration) -> usize {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.closing = true;
@@ -238,7 +232,6 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
         let mut reply = serde_json::to_vec(&response)?;
         reply.push(b'\n');
         let written = (&*stream).write_all(&reply);
-        // An attached editor's end belongs to the router's `Close` from here on.
         drop(owed);
         written?;
         if let Some(id) = attached {
@@ -279,8 +272,6 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
         return query(shared, &method, params, wait_ms);
     }
     if let Operation::Stop { reason } = operation {
-        // Publish under the stop's lock, before notifying: no waiter sees the stop ahead of the
-        // registry.
         let mut model = shared.model();
         model.stop(reason);
         let published = if model.request_phase == RequestPhase::Serving {
@@ -602,7 +593,6 @@ mod tests {
         );
         assert_eq!(cancel["params"], json!({"id": request_id}), "{cancel}");
 
-        // Verify Transport::cancel remains local-only and emits no $/cancelRequest.
         let (local_id, _rx) = transport
             .request("workspace/symbol", json!({"query": "local"}))
             .unwrap();
@@ -769,7 +759,6 @@ mod tests {
                 ref message,
             }) if message == "checkout removed"
         ));
-        // An accepted socket can outlive the router during terminal shutdown.
         let (mut client, server) = UnixStream::pair().unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -891,7 +880,6 @@ mod tests {
         );
         assert!(asked.elapsed() < Duration::from_secs(2));
 
-        // A connection that has sent nothing is owed nothing: the drain ends its read.
         let (client, server) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| handle(server, &shared).unwrap());

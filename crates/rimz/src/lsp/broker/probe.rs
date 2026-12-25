@@ -1,5 +1,3 @@
-//! Ephemeral startup checks using the broker's process and protocol paths.
-
 use crate::config::LspServerConfig;
 use crate::lsp::registry::{CrashCause, Entry, State};
 use crate::lsp::{LspErr, admission, registry, server};
@@ -203,7 +201,6 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
             }
         }
     };
-    // Kill and reap before returning; dropping `transport` never joins a blocked writer.
     drop(server);
     outcome
 }

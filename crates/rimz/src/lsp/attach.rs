@@ -1,5 +1,3 @@
-//! Editor stdio bridge to the checkout's shared language server.
-
 use super::{LspErr, Result, admission, protocol, registry};
 use crate::config::LspServerConfig;
 use serde_json::Value;
@@ -69,7 +67,6 @@ impl Target {
         })
     }
 
-    /// One admission pass; the handler prints returned waits before polling again.
     pub fn admit(&self, queue: &mut admission::WaitQueue) -> Result<admission::Admitted> {
         if crate::workspace::record::workspace_id_is_foreign_pid_ns(&self.runtime.workspace_id) {
             return Err(LspErr::Protocol(
@@ -137,7 +134,6 @@ pub enum Outcome {
     Refused(String),
 }
 
-/// The losing pump may still be blocked on editor I/O; the CLI exits on return.
 pub fn bridge(
     entry: &registry::Entry,
     input: impl Read + Send + 'static,
@@ -210,11 +206,8 @@ pub fn bridge(
                     Err(error) => break Outcome::EditorFailed(error.to_string()),
                 };
                 let exit = frame["method"] == "exit";
-                // Serialize the completed exit write with the output pump's close decision.
                 let mut forwarded = editor_exit.lock().unwrap_or_else(|e| e.into_inner());
                 if protocol::write_frame(&mut writer, &frame).is_err() {
-                    // The broker closed the socket, so the output pump reaches EOF
-                    // too; its outcome carries the stop reason, which this one lacks.
                     return;
                 }
                 if exit {
@@ -249,8 +242,6 @@ fn read_next_frame(reader: &mut impl BufRead) -> Result<Option<Value>> {
     protocol::read_frame(reader).map(Some)
 }
 
-/// Copies broker frames to the editor until one side fails. A terminal stop
-/// sends its reason as the connection's last frame, before the broker closes it.
 fn relay(reader: &mut impl BufRead, output: &mut impl Write) -> Outcome {
     let mut stopped = None;
     loop {
@@ -421,6 +412,121 @@ mod tests {
         let mut forwarded = output.as_slice();
         assert_eq!(protocol::read_frame(&mut forwarded).unwrap(), reply);
         assert!(forwarded.is_empty(), "the stop frame stays with attach");
+    }
+
+    #[test]
+    fn bridge_input_write_error_defers_to_output_pump_stop_reason() {
+        use std::os::unix::net::UnixListener;
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct GatedInput {
+            bytes: std::io::Cursor<Vec<u8>>,
+            ready: Option<mpsc::Receiver<()>>,
+            delivered: Option<mpsc::Sender<()>>,
+        }
+
+        impl Read for GatedInput {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if let Some(ready) = self.ready.take() {
+                    let _ = ready.recv_timeout(Duration::from_secs(5));
+                }
+                let n = self.bytes.read(buf)?;
+                if self.bytes.position() as usize >= self.bytes.get_ref().len()
+                    && let Some(delivered) = self.delivered.take()
+                {
+                    let _ = delivered.send(());
+                }
+                Ok(n)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = registry::directory(root.path(), "rust").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let listener = UnixListener::bind(dir.join("sock")).unwrap();
+
+        let (read_closed_tx, read_closed_rx) = mpsc::channel();
+        let (frame_fed_tx, frame_fed_rx) = mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            writeln!(
+                stream,
+                r#"{{"ok":true,"nonce":"test-nonce","client_id":1}}"#
+            )
+            .unwrap();
+            let _init = protocol::read_frame(&mut reader).unwrap();
+            stream.shutdown(Shutdown::Read).unwrap();
+            read_closed_tx.send(()).unwrap();
+            frame_fed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = protocol::write_frame(
+                &mut stream,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": protocol::STOPPED,
+                    "params": {"reason": "checkout removed"}
+                }),
+            );
+        });
+
+        let mut second_frame = Vec::new();
+        protocol::write_frame(
+            &mut second_frame,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {}}),
+        )
+        .unwrap();
+        let entry: registry::Entry = serde_json::from_value(json!({
+            "root": root.path(),
+            "server": "rust",
+            "nonce": "test-nonce",
+            "broker_pid": std::process::id(),
+            "broker_start_token": "tok",
+            "server_pid": null,
+            "server_start_token": null,
+            "state": "ready",
+            "started_at_ms": 0,
+            "ready_at_ms": 0,
+            "estimate_bytes": 1,
+            "settings_hash": "s",
+            "request_count": 0,
+            "last_request_at_ms": null,
+            "peak_rss_kb": 0,
+            "leases": []
+        }))
+        .unwrap();
+        let input = GatedInput {
+            bytes: std::io::Cursor::new(second_frame),
+            ready: Some(read_closed_rx),
+            delivered: Some(frame_fed_tx),
+        };
+        let outcome = bridge(
+            &entry,
+            input,
+            Vec::<u8>::new(),
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        )
+        .unwrap();
+        broker.join().unwrap();
+        assert!(
+            matches!(&outcome, Outcome::BrokerClosed(reason) if reason == "stopped: checkout removed"),
+            "expected stopped reason from output pump, got {:?}",
+            match outcome {
+                Outcome::EditorClosed => "EditorClosed".to_owned(),
+                Outcome::EditorFailed(e) => format!("EditorFailed({e})"),
+                Outcome::BrokerClosed(r) => format!("BrokerClosed({r})"),
+                Outcome::Refused(r) => format!("Refused({r})"),
+            }
+        );
     }
 
     #[test]

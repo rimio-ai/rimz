@@ -1,5 +1,3 @@
-//! One checkout's language server, shared through a nonce-checked local socket.
-
 mod adaptation;
 mod clients;
 mod lifecycle;
@@ -275,8 +273,6 @@ impl Model {
             && self.entry.attached.is_empty()
     }
 
-    /// Force the broker to stop its server, drop attached editors with `reason`, and exit
-    /// without deleting its row or leases. Returns whether the entry state changed.
     fn force_retire(&mut self, reason: StopReason) -> bool {
         self.retiring = true;
         self.start_requested = false;
@@ -297,10 +293,6 @@ impl Model {
     }
 
     fn stop(&mut self, reason: StopReason) {
-        // A hand stop acknowledges an alarm once serve has recorded the
-        // lifetime's end (it clears the transport under the lock it reads the
-        // reason with): only the reason changes, and nothing waiting on a stop
-        // is woken. During teardown it is a no-op, as for any dormant entry.
         if self.entry.state.is_alarm()
             && reason == StopReason::StoppedByHand
             && self.transport.is_none()
@@ -331,7 +323,6 @@ impl Model {
     }
 }
 
-/// Run the detached broker. Initial publication deliberately does not take admission.lock.
 pub fn serve(mut request: ServeRequest) -> Result<()> {
     let mut shared: Option<Arc<Shared>> = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -471,7 +462,6 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             let mut model = shared.model();
             if let Some(exit) = model.exit() {
                 model.request_phase = RequestPhase::Closing;
-                // A stop that landed between lifetimes has not been published yet.
                 if matches!(exit, Exit::Stopped(_))
                     && let Err(error) = registry::publish(&model.entry)
                 {
@@ -540,7 +530,6 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         registry::publish(&model.entry)?;
         shared.changed.notify_all();
     };
-    // Graceful retirement has no attached editors; forced retirement carries its stop reason.
     let close_reason = match reason {
         Exit::Stopped(reason) | Exit::Retired(Some(reason)) => reason,
         Exit::Retired(None) => StopReason::Released,
@@ -556,7 +545,6 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             }
         }
     }
-    // Before the registry lock: the main thread holds no lock while it waits on a socket.
     let abandoned = shared.requests.drain(Duration::from_secs(5));
     if abandoned > 0 {
         tracing::warn!(abandoned, "broker exits with requests unanswered");
@@ -632,7 +620,6 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
     Ok(true)
 }
 
-/// `Ok(false)`: a stop landed before the spawn, so no lifetime ran.
 fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<bool> {
     let mut model = shared.model();
     if model.entry.state != State::Starting {
@@ -687,15 +674,13 @@ fn initialize_and_run(
     server: &mut Server,
 ) -> Result<()> {
     memory::raise_oom_score(server.child.id())?;
-    // Initialize from the broker's settings, the same state the transport answers configuration
-    // from.
     let (params, initial_check_on_save) = {
         let settings = shared.settings();
         (initialize_params(&settings), settings.editor_check_on_save)
     };
-    // Piped handles were requested on this child and have not yet been taken.
     let sender = shared.router.clone();
     let wake = Arc::downgrade(shared);
+    // Piped handles were requested on this child and have not yet been taken.
     let transport = Transport::start(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
@@ -705,8 +690,7 @@ fn initialize_and_run(
         },
         move || {
             if let Some(wake) = wake.upgrade() {
-                // Pair transport closure with the supervisor's pre-wait model lock.
-                let _model = wake.model();
+                let _sync_with_wait = wake.model();
                 wake.changed.notify_all();
             }
         },
@@ -871,8 +855,6 @@ fn run(
         #[cfg(feature = "testkit")]
         shared.tick(b'W');
     }
-    // Bound graceful shutdown without joining the writer thread before `Server::drop` kills
-    // a server that stopped draining stdin.
     transport.shutdown(Duration::from_secs(1));
     Ok(())
 }
@@ -1265,10 +1247,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let init_reply = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#;
         let server_req = r#"{"jsonrpc":"2.0","id":99,"method":"window/workDoneProgress/create","params":{"token":"t"}}"#;
-        // Read `initialize`, close stdin, then send the `initialize` reply and a server request in
-        // one write. The reader delivers the `initialize` reply and enqueues the response to the
-        // server request; the writer hits EPIPE and records `write_error`, so `run` then fails in
-        // `transport.notify("initialized", ...)` with the generic "server transport closed" error.
         let script = format!(
             "IFS=: read -r _ len; len=$(printf '%s' \"$len\" | tr -dc '0-9'); \
              read -r _; dd bs=1 count=\"$len\" >/dev/null 2>&1; \
@@ -1376,7 +1354,6 @@ mod tests {
                 "dead foreign broker socket must be unlinked so a host broker can bind"
             );
 
-            // Live foreign broker answering `hello` must NOT have its socket unlinked.
             dead.root = root.path().join("live-repo");
             let dir = registry::directory(&dead.root, &dead.server).unwrap();
             std::fs::create_dir_all(&dir).unwrap();
