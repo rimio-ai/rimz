@@ -1114,8 +1114,7 @@ pub trait ContextCapability: CoreCapability {
         _payload: &Value,
         _child_id: &str,
         _prior: Option<&SubagentUsageCursor>,
-        _prices: &PriceBook,
-        _book_fingerprint: Option<&str>,
+        _prices: &dyn Fn() -> (std::sync::Arc<PriceBook>, Option<String>),
     ) -> Option<SubagentUsageCursor> {
         None
     }

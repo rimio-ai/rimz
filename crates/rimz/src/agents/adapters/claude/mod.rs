@@ -1388,13 +1388,15 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
         payload: &Value,
         child_id: &str,
         prior: Option<&super::SubagentUsageCursor>,
-        prices: &PriceBook,
-        book_fingerprint: Option<&str>,
+        prices: &dyn Fn() -> (std::sync::Arc<PriceBook>, Option<String>),
     ) -> Option<super::SubagentUsageCursor> {
         let parent = optional_payload_string(payload, &["transcript_path"])?;
-        let (prices, managed_fp) = managed_pricing::overlay_with_fingerprint(prices);
-        let book_fingerprint =
-            managed_pricing::combine_fingerprint(book_fingerprint, managed_fp.as_deref());
+        let (prices, book_fingerprint) = prices();
+        let (prices, managed_fp) = managed_pricing::overlay_with_fingerprint(&prices);
+        let book_fingerprint = managed_pricing::combine_fingerprint(
+            book_fingerprint.as_deref(),
+            managed_fp.as_deref(),
+        );
         subagent_cost::advance_cursor(
             Path::new(&parent),
             child_id,

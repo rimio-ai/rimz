@@ -58,19 +58,21 @@ pub fn write_observations(
     payload: &serde_json::Value,
     observations: &[SubagentObservation],
 ) -> Result<(), atomic::AtomicErr> {
-    let (prices, book_fingerprint) =
-        pricing::cached_book_with_fingerprint(&runtime.shared_pricing_table_path());
+    if observations.is_empty() {
+        return Ok(());
+    }
+    let cached_prices = std::cell::OnceCell::new();
+    let prices = || {
+        let (book, fingerprint) = cached_prices.get_or_init(|| {
+            pricing::cached_book_with_fingerprint(&runtime.shared_pricing_table_path())
+        });
+        (std::sync::Arc::clone(book), fingerprint.clone())
+    };
     for observation in observations {
         update(runtime, agent.spec().kind, &observation.agent_id, |prior| {
             let prior_cursor = prior.and_then(|record| record.usage_cursor.as_ref());
             let cursor = agent
-                .subagent_cost_cursor(
-                    payload,
-                    &observation.agent_id,
-                    prior_cursor,
-                    &prices,
-                    book_fingerprint.as_deref(),
-                )
+                .subagent_cost_cursor(payload, &observation.agent_id, prior_cursor, &prices)
                 .or_else(|| prior_cursor.cloned());
             let context = observation.context.with_cursor(cursor.as_ref());
             (context, cursor)
@@ -429,5 +431,106 @@ mod tests {
         let retained = read_all(&runtime).into_iter().next().unwrap();
         assert!((retained.context.cost_usd.unwrap() - 0.009).abs() < 1e-12);
         assert_eq!(retained.usage_cursor, second.usage_cursor);
+    }
+
+    #[test]
+    fn write_observations_loads_pricing_book_only_when_cursor_needs_it() {
+        let (_dir, runtime) = runtime();
+        let prices_json = r#"{
+            "test-subagent-model": {
+                "input_cost_per_token": 0.000003,
+                "output_cost_per_token": 0.000015
+            }
+        }"#;
+        pricing::testkit::seed_cache_at(&runtime.shared_pricing_table_path(), prices_json);
+
+        let transcript_dir = tempfile::tempdir().unwrap();
+        let parent = transcript_dir.path().join("session.jsonl");
+        let subagents = transcript_dir.path().join("session").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(&parent, "").unwrap();
+        for child_id in ["child-a", "child-b"] {
+            let row = serde_json::json!({
+                "type": "assistant",
+                "agentId": child_id,
+                "requestId": format!("req-{child_id}"),
+                "message": {
+                    "id": format!("msg-{child_id}"),
+                    "model": "test-subagent-model",
+                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                }
+            });
+            std::fs::write(
+                subagents.join(format!("agent-{child_id}.jsonl")),
+                format!("{row}\n"),
+            )
+            .unwrap();
+        }
+
+        let claude = crate::agents::definition_by_kind("claude").unwrap();
+        let codex = crate::agents::definition_by_kind("codex").unwrap();
+        let now = Timestamp::from_second(1_760_000_000).unwrap();
+        let make_obs = |agent_id: &str| SubagentObservation {
+            agent_id: agent_id.to_owned(),
+            context: SubagentContext {
+                usage: None,
+                agent_type: Some("Explore".to_owned()),
+                model: None,
+                effort: None,
+                description: None,
+                cost_usd: None,
+                started_at: Some(now),
+                observed_at: now,
+            },
+        };
+        let payload = serde_json::json!({
+            "transcript_path": parent.to_string_lossy()
+        });
+        let obs_a = make_obs("child-a");
+        let obs_b = make_obs("child-b");
+
+        pricing::testkit::reset_cached_book();
+        let before = pricing::testkit::book_loads();
+
+        write_observations(&runtime, claude, &payload, &[]).unwrap();
+        assert_eq!(
+            pricing::testkit::book_loads(),
+            before,
+            "empty observations must not load the pricing book"
+        );
+
+        write_observations(&runtime, codex, &payload, std::slice::from_ref(&obs_a)).unwrap();
+        assert_eq!(
+            pricing::testkit::book_loads(),
+            before,
+            "providers without subagent_cost_cursor must not load the pricing book"
+        );
+
+        write_observations(
+            &runtime,
+            claude,
+            &serde_json::json!({}),
+            std::slice::from_ref(&obs_a),
+        )
+        .unwrap();
+        assert_eq!(
+            pricing::testkit::book_loads(),
+            before,
+            "claude payload without transcript_path must not load the pricing book"
+        );
+
+        write_observations(&runtime, claude, &payload, &[obs_a, obs_b]).unwrap();
+        assert_eq!(
+            pricing::testkit::book_loads(),
+            before + 1,
+            "pricing book should load once across multiple claude observations with transcript_path"
+        );
+
+        let all = read_all(&runtime);
+        let claude_rows: Vec<_> = all.iter().filter(|r| r.kind == "claude").collect();
+        assert_eq!(claude_rows.len(), 2);
+        for row in claude_rows {
+            assert!((row.context.cost_usd.unwrap() - 0.006).abs() < 1e-12);
+        }
     }
 }
