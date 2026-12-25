@@ -445,7 +445,6 @@ mod tests {
                         wire.try_clone().unwrap(),
                         wire,
                         shared.settings.clone(),
-                        Value::Null,
                         mpsc::channel().0,
                     );
                     shared.model.lock().unwrap().transport = Some(transport.clone());

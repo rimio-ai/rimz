@@ -51,17 +51,12 @@ fn client_capabilities(kind: LspServerKind) -> Value {
             "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"]}, "symbol": {}
         },
         "window": {"workDoneProgress": true, "showMessage": {}},
-        "experimental": {
+    });
+    if kind == LspServerKind::RustAnalyzer {
+        capabilities["experimental"] = json!({
             "serverStatusNotification": true, "hoverActions": true, "codeActionGroup": true, "snippetTextEdit": true,
             "commands": {"commands": ["rust-analyzer.runSingle", "rust-analyzer.debugSingle", "rust-analyzer.showReferences", "rust-analyzer.gotoLocation", "rust-analyzer.triggerParameterHints", "rust-analyzer.rename"]}
-        }
-    });
-    if kind != LspServerKind::RustAnalyzer {
-        // The capability object above is always an object.
-        capabilities
-            .as_object_mut()
-            .expect("capability object")
-            .remove("experimental");
+        });
     }
     capabilities
 }
@@ -70,9 +65,24 @@ struct Settings {
     kind: LspServerKind,
     options: Value,
     editor_check_on_save: Option<bool>,
+    folders: Value,
 }
 
 impl Settings {
+    fn new(root: &std::path::Path, config: &crate::config::LspServerConfig) -> Result<Self> {
+        let uri = url::Url::from_directory_path(root)
+            .map_err(|()| LspErr::Protocol("invalid checkout URI".into()))?;
+        Ok(Self {
+            kind: config.resolved_kind(),
+            options: config.init_options.clone().unwrap_or(Value::Null),
+            editor_check_on_save: config.editor_check_on_save.then_some(false),
+            folders: json!([{
+                "uri": uri.as_str(),
+                "name": root.file_name().unwrap_or_default().to_string_lossy(),
+            }]),
+        })
+    }
+
     fn options(&self) -> Value {
         let mut options = self.options.clone();
         if self.editor_check_on_save == Some(true) {
@@ -343,10 +353,10 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
     };
     nix::unistd::setsid().map_err(std::io::Error::from)?;
     let pid = std::process::id();
-    let kind = request.config.resolved_kind();
+    let settings = Settings::new(&root, &request.config)?;
     let mut entry = Entry {
-        kind: Some(kind),
-        editor_check_on_save: request.config.editor_check_on_save.then_some(false),
+        kind: Some(settings.kind),
+        editor_check_on_save: settings.editor_check_on_save,
         root: root.clone(),
         project: Some(request.project.clone()),
         server: request.server.clone(),
@@ -413,16 +423,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
     let _socket = crate::sock::SocketGuard::new(path.clone());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let (router_tx, router_rx) = mpsc::channel();
-    let shared = Arc::new(Shared::new(
-        entry,
-        policy,
-        Settings {
-            kind,
-            options: request.config.init_options.clone().unwrap_or(Value::Null),
-            editor_check_on_save: request.config.editor_check_on_save.then_some(false),
-        },
-        router_tx,
-    ));
+    let shared = Arc::new(Shared::new(entry, policy, settings, router_tx));
     #[cfg(feature = "testkit")]
     {
         *shared.ticks.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -647,18 +648,14 @@ fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<
     result.map(|()| true)
 }
 
-fn initialize_params(
-    root: &std::path::Path,
-    config: &crate::config::LspServerConfig,
-) -> Result<Value> {
-    let uri = url::Url::from_directory_path(root)
-        .map_err(|()| LspErr::Protocol("invalid checkout URI".into()))?;
-    Ok(json!({
-        "processId": std::process::id(), "rootUri": uri.as_str(),
-        "workspaceFolders": [{"uri": uri.as_str(), "name": root.file_name().unwrap_or_default().to_string_lossy()}],
-        "initializationOptions": config.init_options.clone().unwrap_or(Value::Null),
-        "capabilities": client_capabilities(config.resolved_kind())
-    }))
+fn initialize_params(settings: &Settings) -> Value {
+    json!({
+        "processId": std::process::id(),
+        "rootUri": settings.folders[0]["uri"],
+        "workspaceFolders": settings.folders,
+        "initializationOptions": settings.options(),
+        "capabilities": client_capabilities(settings.kind)
+    })
 }
 
 fn initialize_and_run(
@@ -668,7 +665,12 @@ fn initialize_and_run(
     server: &mut Server,
 ) -> Result<()> {
     memory::raise_oom_score(server.child.id())?;
-    let mut params = initialize_params(&request.root, &request.config)?;
+    // Initialize from the broker's settings, the same state the transport answers configuration
+    // from.
+    let (params, initial_check_on_save) = {
+        let settings = shared.settings();
+        (initialize_params(&settings), settings.editor_check_on_save)
+    };
     let (messages_tx, messages) = mpsc::channel();
     let sender = shared.router.clone();
     std::thread::spawn(move || {
@@ -687,7 +689,6 @@ fn initialize_and_run(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
         shared.settings.clone(),
-        params["workspaceFolders"].clone(),
         messages_tx,
         move || {
             if let Some(wake) = wake.upgrade() {
@@ -697,13 +698,6 @@ fn initialize_and_run(
             }
         },
     );
-    // Initialize from the broker's settings, the same state the transport answers configuration
-    // from.
-    let settings = shared.settings();
-    params["initializationOptions"] = settings.options();
-    params["capabilities"] = client_capabilities(settings.kind);
-    let initial_check_on_save = settings.editor_check_on_save;
-    drop(settings);
     let (_, initialized) = transport.request("initialize", params)?;
     shared.model().transport = Some(transport.clone());
     let (watch_tx, events) = mpsc::channel();
@@ -1031,6 +1025,7 @@ fn test_shared(state: State, router: mpsc::Sender<router::RouterEvent>) -> Share
             kind: LspServerKind::Generic,
             options: Value::Null,
             editor_check_on_save: None,
+            folders: Value::Null,
         },
         router,
     )
@@ -1263,8 +1258,8 @@ mod tests {
                 kind: LspServerKind::RustAnalyzer,
                 options: Value::Null,
                 editor_check_on_save: None,
+                folders: Value::Null,
             })),
-            Value::Null,
             mpsc::channel().0,
         ));
         tearing_down.stop(StopReason::StoppedByHand);

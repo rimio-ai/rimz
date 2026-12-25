@@ -539,7 +539,6 @@ mod tests {
             reader,
             Vec::<u8>::new(),
             shared.settings.clone(),
-            Value::Null,
             std::sync::mpsc::channel().0,
         );
         shared.model.lock().unwrap().transport = Some(transport.clone());
@@ -583,7 +582,6 @@ mod tests {
             client.try_clone().unwrap(),
             client,
             shared.settings.clone(),
-            Value::Null,
             std::sync::mpsc::channel().0,
         );
         shared.model.lock().unwrap().transport = Some(transport.clone());
@@ -644,7 +642,6 @@ mod tests {
             client.try_clone().unwrap(),
             client,
             shared.settings.clone(),
-            Value::Null,
             std::sync::mpsc::channel().0,
         );
         shared.model.lock().unwrap().transport = Some(transport);
