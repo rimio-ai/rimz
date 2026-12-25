@@ -531,6 +531,10 @@ Pane CSI private set requests map `?1000` to `MODE_MOUSE_STANDARD`, `?1002` to `
 
 On the outer terminal side, Ghostty's alternate screen has no scrollback and falls back to sending Up and Down arrow keys on wheel scroll when the running application has not requested mouse reporting and mode 1007 (`mouse_alternate_scroll`, default on) is set ([Surface.zig](https://github.com/ghostty-org/ghostty/blob/v1.3.1/src/Surface.zig#L3483-L3485) and [modes.zig](https://github.com/ghostty-org/ghostty/blob/v1.3.1/src/terminal/modes.zig#L218) at v1.3.1, [Ghostty discussion #4617](https://github.com/ghostty-org/ghostty/discussions/4617), [Ghostty discussion #7630](https://github.com/ghostty-org/ghostty/discussions/7630), read 2026-12-10).
 
+### Outer terminal queries
+
+On a terminal tmux treats as VT100-like, a client start queries the outer terminal for its theme (`CSI ? 996 n`, `tty_start_tty`), DA1, DA2, `XTVERSION`, synchronized output (`CSI ? 2026 $ p`), and the `OSC 10` and `OSC 11` colors (`tty_send_requests`, all in [tty.c](https://github.com/tmux/tmux/blob/7f2a35ad3321f9ba57a1062ca73b1f3ff26aca53/tty.c)). tmux writes no DSR 5 (`CSI 5 n`) of its own to the outer terminal, and answers a pane's DSR 5 itself (`input_csi_dispatch`, [input.c](https://github.com/tmux/tmux/blob/7f2a35ad3321f9ba57a1062ca73b1f3ff26aca53/input.c)). With `allow-passthrough` on, a pane program can still send one through the passthrough escape, which reaches the outer terminal unfiltered (`tty_cmd_rawstring`).
+
 ## Global and session environment
 
 The server copies the environment it starts with into the **global environment**, and each session keeps a **session environment**. A new pane's process receives the global environment merged with the session environment (session wins), plus `TMUX`, `TMUX_PANE`, and `TERM` from `default-terminal`. The merge happens when the pane is created, so environment changes never reach running processes.

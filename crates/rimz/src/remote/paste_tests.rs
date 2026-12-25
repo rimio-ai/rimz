@@ -188,7 +188,7 @@ fn a_lone_escape_is_released_after_its_pause() {
 
 #[test]
 fn every_escaped_character_round_trips_through_the_drop_format() {
-    let names: Vec<String> = DROP_ESCAPED
+    let names: Vec<String> = GHOSTTY_1_4_0_DROP_ESCAPED
         .iter()
         .map(|byte| format!("/tmp/a{}b", char::from(*byte)))
         .chain(["/tmp/plain".to_owned(), "/tmp/ünï code".to_owned()])

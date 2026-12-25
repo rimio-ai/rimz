@@ -1,5 +1,3 @@
-//! Pure recovery-panel timing and checkpoint state.
-
 use std::time::Duration;
 
 use super::{
@@ -13,7 +11,6 @@ pub const INTERNET_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 const INTERNET_PROBE: &str = "http://cp.cloudflare.com/generate_204";
 
-/// End-to-end HTTP checkpoint used by the recovery panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InternetProbe {
     url: String,
@@ -40,14 +37,12 @@ pub enum StageStatus {
     Suspect,
 }
 
-/// Which connection transition the panel presents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectStage {
     Initial,
     Recovery,
 }
 
-/// The action that takes over after the SSH master is ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoffStage {
     Multiplexer,
@@ -138,7 +133,6 @@ fn countdown_seconds(duration: Duration) -> u64 {
     duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
 }
 
-/// Checkpoint state for one transport outage.
 pub struct RecoveryPanel {
     connect_stage: ConnectStage,
     handoff_stage: HandoffStage,
@@ -200,7 +194,6 @@ impl RecoveryPanel {
         }
     }
 
-    /// Reset per-wait presentation while preserving outage checkpoint results.
     pub fn begin_wait(&mut self) {
         self.grace_this_wait = !self.wait_started;
         self.wait_started = true;
@@ -241,24 +234,20 @@ impl RecoveryPanel {
         self.last_error = error;
     }
 
-    /// Whether the recovery canvas owns the terminal at this elapsed age.
     pub fn visible(&self, elapsed: Duration) -> bool {
         !self.grace_this_wait || elapsed >= self.grace
     }
 
-    /// Record the instant at which the renderer successfully opened the canvas.
     pub fn note_shown(&mut self, elapsed: Duration) {
         self.shown_at.get_or_insert(elapsed);
     }
 
-    /// Earliest release time after the checkpoints say the next attach may start.
     pub fn release_at(&self, ready_elapsed: Duration) -> Duration {
         self.shown_at.map_or(ready_elapsed, |shown_at| {
             ready_elapsed.max(shown_at.saturating_add(self.min_display))
         })
     }
 
-    /// Most recent SSH error retained for final interrupt and failure output.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
@@ -340,8 +329,6 @@ impl RecoveryPanel {
     }
 }
 
-/// Internet checkpoint URL. Empty, `0`, or an invalid HTTP URL disables the
-/// checkpoint.
 pub fn internet_probe_from_env() -> Option<InternetProbe> {
     match crate::utils::env::var("RIMZ_REMOTE_INTERNET_PROBE") {
         Ok(value) => parse_endpoint(&value),

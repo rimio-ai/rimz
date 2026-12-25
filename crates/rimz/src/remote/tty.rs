@@ -1,21 +1,9 @@
-//! Pure terminal-state hygiene for remote SSH attaches.
-
 use nix::sys::termios::{InputFlags, LocalFlags, OutputFlags};
 
-/// Marks the host's handoff to its multiplexer client on a supervised attach.
 pub const ROOM_OPEN_SENTINEL: &str = "\x1b]7717;rimz-room-open\x07";
 
-/// Device Status Report query used to fence replies from an earlier client.
 pub const STATUS_QUERY: &str = "\x1b[5n";
 
-/// Recognizes a Device Status Report reply one byte at a time.
-///
-/// DA1 cannot be the fence because an attaching tmux client's own outstanding
-/// DA1 reply is indistinguishable from the fence reply. DSR 5 is not sent by
-/// the client, and its reply shares no shape with DA1, DA2, XTVERSION, or a
-/// terminfo key sequence. Both ready (`ESC[0n`) and malfunction (`ESC[3n`)
-/// replies match; private-parameter forms such as `ESC[?6n` do not. A reply
-/// arriving after the settle cap remains the documented bounded residual.
 #[derive(Debug, Default)]
 pub struct StatusReplyScanner {
     state: StatusReplyState,
@@ -31,7 +19,6 @@ enum StatusReplyState {
 }
 
 impl StatusReplyScanner {
-    /// Returns `true` only for the byte completing a status reply.
     pub fn feed(&mut self, byte: u8) -> bool {
         use StatusReplyState::{Csi, Escape, Ground, Parameters};
 
@@ -50,29 +37,20 @@ impl StatusReplyScanner {
     }
 }
 
-/// A significant boundary in a supervised host's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayEvent {
-    /// Ordinary output, or an incomplete escape sequence.
     None,
-    /// The first pre-room text, including an overflowing escape hold.
     Speech,
-    /// The host is about to run its multiplexer client.
     RoomOpen,
 }
 
-/// The host stream's current screen, independent of the local panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamScreen {
-    /// The main screen is known to be active.
     Main,
-    /// An alternate screen is active.
     Alternate,
-    /// A non-saving alternate-screen exit or output failure lost the state.
     Unknown,
 }
 
-/// Bounded, byte-stream parser for supervised SSH output.
 #[derive(Debug)]
 pub struct RelayScanner {
     state: EscapeState,
@@ -153,7 +131,6 @@ impl Default for RelayScanner {
 }
 
 impl RelayScanner {
-    /// Appends terminal bytes, stripping the room sentinel and holding pre-room escapes.
     pub fn feed(&mut self, byte: u8, output: &mut Vec<u8>) -> RelayEvent {
         use EscapeState::{Csi, Escape, Ground, Intermediate, String, StringEscape};
 
@@ -255,7 +232,6 @@ impl RelayScanner {
         RelayEvent::None
     }
 
-    /// Releases any incomplete escape and pre-room hold at the end of the stream.
     pub fn finish(&mut self, output: &mut Vec<u8>) {
         self.watching = false;
         self.release(output, RelayEvent::None);
@@ -303,27 +279,22 @@ impl RelayScanner {
         };
     }
 
-    /// The last screen selected by the host.
     pub fn screen(&self) -> StreamScreen {
         self.screen
     }
 
-    /// Whether the host ever selected an alternate screen.
     pub fn entered_alternate(&self) -> bool {
         self.entered_alternate
     }
 
-    /// Whether the sentinel or a first alternate-screen entry ended the pre-room watch.
     pub fn room_opened(&self) -> bool {
         self.room_opened || self.entered_alternate
     }
 
-    /// Whether the main screen's cursor is known to be at column zero.
     pub fn at_line_start(&self) -> bool {
         self.column_zero == Some(true)
     }
 
-    /// Text after the sentinel, discarded as soon as a multiplexer paints.
     pub fn unpainted_tail(&self) -> &[u8] {
         &self.tail
     }
@@ -345,7 +316,6 @@ pub const EMULATOR_RESET: &str = concat!(
     "\x1b>",
 );
 
-/// Reports the raw-mode damage that cannot be present at a shell prompt.
 pub fn termios_damaged(input: InputFlags, output: OutputFlags, local: LocalFlags) -> bool {
     !input.contains(InputFlags::ICRNL)
         || !output.contains(OutputFlags::OPOST)
@@ -354,7 +324,6 @@ pub fn termios_damaged(input: InputFlags, output: OutputFlags, local: LocalFlags
         || !local.contains(LocalFlags::ECHO)
 }
 
-/// Repairs shell-critical flags while preserving every other terminal setting.
 pub fn sanitize_flags(
     input: InputFlags,
     output: OutputFlags,

@@ -1,13 +1,3 @@
-//! The laptop browser relay: the room's `BROWSER` helper, the URL rule, and the wire
-//! between that helper and the host end of a supervised link.
-//!
-//! Every room pane carries the room's helper (`StatePaths::browser_helper`) as
-//! `BROWSER`, a shim that runs `rimz remote open-url -- <url>`. That helper offers the
-//! URL to the live links of its room (one socket per capable `rimz remote link-stats
-//! ingest`, see [`socket_path`]), most recently active laptop first, and falls back to
-//! the user's own browser, the platform opener, then the clipboard.
-//! This module only decides; `cli/remote/` owns the sockets, spawns, and terminal writes.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,20 +9,14 @@ use crate::disk::paths::RuntimePaths;
 use crate::sock;
 
 const OPEN_SCHEMA_VERSION: &str = "rimz.open.v1";
-/// The helper's file name, which `StatePaths::browser_helper` spells.
 const HELPER_FILE: &str = "rimz-browser";
 const HELPER_MARKER: &str = "# rimz browser helper";
 const SOCKET_PREFIX: &str = "link-open-";
 const SOCKET_SUFFIX: &str = ".sock";
 
-/// The user's own `BROWSER` from the environment the room was born in, kept beside
-/// the helper the room sets. Present and empty means the user had none.
 pub const USER_BROWSER_ENV: &str = "RIMZ_USER_BROWSER";
-/// The variable browsers are opened through.
 pub(crate) const BROWSER_ENV: &str = "BROWSER";
 
-/// The helper's script: one `exec` of `rimz_bin`, so a `BROWSER` reader gets a plain
-/// program path. `None` when the binary path cannot be quoted for `sh`.
 pub(crate) fn helper_script(rimz_bin: &Path) -> Option<String> {
     let quoted = shlex::try_quote(rimz_bin.to_str()?).ok()?;
     Some(format!(
@@ -40,22 +24,15 @@ pub(crate) fn helper_script(rimz_bin: &Path) -> Option<String> {
     ))
 }
 
-/// The `BROWSER` value for the helper: one absolute path with no `:` or `%`, the
-/// one form Claude Code, the `webbrowser` crate, and `xdg-open` read alike.
 pub(crate) fn browser_value(helper: &Path) -> Option<String> {
     let value = helper.to_str()?;
     (helper.is_absolute() && !value.contains([':', '%'])).then(|| value.to_owned())
 }
 
-/// Whether a `BROWSER` value is a room's helper, such as the one a room born from
-/// inside another room inherits.
 fn is_helper(browser: &str) -> bool {
     Path::new(browser).file_name() == Some(HELPER_FILE.as_ref())
 }
 
-/// The room environment for the helper: `BROWSER` set to it and the user's own value
-/// saved in [`USER_BROWSER_ENV`]. A birth environment whose `BROWSER` is already a
-/// helper carries its saved value forward instead of saving the helper as the user's browser.
 pub(crate) fn room_env(
     helper: &str,
     ambient_browser: Option<&str>,
@@ -72,19 +49,13 @@ pub(crate) fn room_env(
     ])
 }
 
-/// What a child spawned to open a page gets as `BROWSER`, so the helper never runs
-/// itself again through `xdg-open`.
 #[derive(Debug, PartialEq, Eq)]
 enum BrowserRestore<'a> {
-    /// Not a room process: leave the child's environment alone.
     Keep,
-    /// Set `BROWSER` to the user's value and drop the save variable.
     Set(&'a str),
-    /// Remove `BROWSER` and the save variable.
     Remove,
 }
 
-/// Decide [`BrowserRestore`] from this process's `BROWSER` and [`USER_BROWSER_ENV`].
 fn browser_restore<'a>(browser: Option<&str>, saved: Option<&'a str>) -> BrowserRestore<'a> {
     match saved {
         Some("") => BrowserRestore::Remove,
@@ -95,9 +66,6 @@ fn browser_restore<'a>(browser: Option<&str>, saved: Option<&'a str>) -> Browser
     }
 }
 
-/// Give `cmd` the user's own `BROWSER` in place of the room's helper, as
-/// `browser_restore` decides from this process's environment, so a page opener
-/// a room process spawns never runs the helper again.
 pub fn restore_user_browser_env(cmd: &mut std::process::Command) {
     let browser = crate::utils::env::var(BROWSER_ENV).ok();
     let saved = crate::utils::env::var(USER_BROWSER_ENV).ok();
@@ -112,10 +80,6 @@ pub fn restore_user_browser_env(cmd: &mut std::process::Command) {
     }
 }
 
-/// How long after its last probe a link still takes a URL: three probe intervals,
-/// the laptop's own when its probe names one. A laptop that slept or lost its
-/// network leaves the host's stream open with nobody reading it, so a link this
-/// quiet is skipped rather than trusted.
 pub fn open_fresh_for(interval_ms: Option<u64>) -> Duration {
     interval_ms
         .filter(|ms| *ms > 0)
@@ -123,10 +87,6 @@ pub fn open_fresh_for(interval_ms: Option<u64>) -> Duration {
         .saturating_mul(3)
 }
 
-/// The argvs that open `url` with the user's saved `BROWSER`, in the order to try
-/// them: each `:` entry in turn, an entry naming a program path first as that one
-/// program (spaces included), then split as a shell word list with a `%s` word
-/// replaced by the URL or the URL appended. The helper itself is never among them.
 pub fn user_browser_argvs(saved: &str, url: &str) -> Vec<Vec<String>> {
     let mut argvs = Vec::new();
     for entry in saved.split(':').filter(|entry| !entry.trim().is_empty()) {
@@ -156,17 +116,13 @@ fn with_url(mut argv: Vec<String>, url: &str) -> Vec<String> {
     argv
 }
 
-/// An http(s) URL the relay and the clipboard may carry, with what an assist
-/// record may name of it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WebUrl<'a> {
     pub url: &'a str,
     pub scheme: String,
-    /// The host only: a sign-in link's path and query carry secrets.
     pub host: String,
 }
 
-/// Why a URL may not cross the link or reach the clipboard.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UrlRefusal {
     #[error("the URL carries a control character or whitespace")]
@@ -179,8 +135,6 @@ pub enum UrlRefusal {
     NoHost,
 }
 
-/// Accept `url` only as an http(s) URL with a host and no control character or
-/// whitespace, checked before parsing because the parser silently strips tabs and newlines.
 pub fn web_url(url: &str) -> Result<WebUrl<'_>, UrlRefusal> {
     if url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
         return Err(UrlRefusal::Control);
@@ -198,14 +152,11 @@ pub fn web_url(url: &str) -> Result<WebUrl<'_>, UrlRefusal> {
     })
 }
 
-/// The OSC 52 sequence that puts `url` on the clipboard of the terminal that shows it.
-/// The URL travels base64-encoded, so none of its bytes reach the terminal raw.
 pub fn clipboard_sequence(url: &WebUrl<'_>) -> Vec<u8> {
     let payload = base64::engine::general_purpose::STANDARD.encode(url.url);
     format!("\x1b]52;c;{payload}\x07").into_bytes()
 }
 
-/// The socket a capable ingest with process id `pid` listens on.
 pub fn socket_path(
     runtime: &RuntimePaths,
     pid: u32,
@@ -217,8 +168,6 @@ pub fn socket_path(
     Ok(path)
 }
 
-/// The ingest process id a socket file name belongs to, for every file
-/// [`socket_path`] names.
 pub fn socket_pid(file_name: &str) -> Option<u32> {
     file_name
         .strip_prefix(SOCKET_PREFIX)?
@@ -227,20 +176,15 @@ pub fn socket_pid(file_name: &str) -> Option<u32> {
         .ok()
 }
 
-/// The order the helper offers a URL to its room's links in: the laptop whose
-/// terminal took input most recently first, links with no activity reading last.
 pub fn relay_order<T>(mut links: Vec<(T, Option<u64>)>) -> Vec<T> {
     links.sort_by_key(|(_, active_at_ms)| std::cmp::Reverse(*active_at_ms));
     links.into_iter().map(|(link, _)| link).collect()
 }
 
-/// When the laptop's terminal last took input on the host's clock: the probe's
-/// receipt less the idle time it reported.
 pub fn active_at_ms(received_at_ms: u64, idle_ms: Option<u64>) -> Option<u64> {
     idle_ms.map(|idle| received_at_ms.saturating_sub(idle))
 }
 
-/// The ingest's first line to a helper that connects: when its laptop last took input.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenStatus {
     pub v: String,
@@ -261,7 +205,6 @@ impl OpenStatus {
     }
 }
 
-/// The helper's request: open this URL on your laptop.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenRequest {
     pub v: String,
@@ -281,7 +224,6 @@ impl OpenRequest {
     }
 }
 
-/// The ingest's answer, sent once the URL is on the probe stream or refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenReply {
     pub v: String,

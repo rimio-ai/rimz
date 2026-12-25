@@ -1,5 +1,3 @@
-//! Pure SSH endpoint discovery and reachability-gated reconnect-wait state.
-
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -12,13 +10,10 @@ pub const DIAL_TIMEOUT: Duration = Duration::from_secs(2);
 
 const DIAL_INTERVAL_ENV: &str = "RIMZ_REMOTE_DIAL_MS";
 
-/// The configured reachability-check cadence. A zero value disables endpoint
-/// discovery and all TCP dials.
 pub fn dial_interval_from_env() -> Option<Duration> {
     super::env_interval_ms(DIAL_INTERVAL_ENV, DIAL_INTERVAL)
 }
 
-/// Ask OpenSSH for its effective destination after applying user config.
 pub fn ssh_config_query_spec(destination: &str) -> CommandSpec {
     CommandSpec::new(super::ssh_program()).args([
         "-G".to_owned(),
@@ -27,14 +22,12 @@ pub fn ssh_config_query_spec(destination: &str) -> CommandSpec {
     ])
 }
 
-/// The direct TCP endpoint OpenSSH would connect to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialPlan {
     pub host: String,
     pub port: u16,
 }
 
-/// Whether a route interface bypasses reliable direct TCP reachability checks.
 pub fn is_tun_interface(name: &str, point_to_point: bool) -> bool {
     point_to_point
         || ["tun", "utun", "wg", "tailscale"]
@@ -42,10 +35,6 @@ pub fn is_tun_interface(name: &str, point_to_point: bool) -> bool {
             .any(|prefix| name.starts_with(prefix))
 }
 
-/// Parse the relevant subset of lowercase `ssh -G` output.
-///
-/// Proxy-based connections opt out because their reachable endpoint differs
-/// from the final SSH hostname and port.
 pub fn parse_dial_plan(stdout: &str) -> Option<DialPlan> {
     let mut host = None;
     let mut port = None;
@@ -71,7 +60,6 @@ pub fn parse_dial_plan(stdout: &str) -> Option<DialPlan> {
     })
 }
 
-/// What the recovery footer communicates at one supervisor tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FooterPhase {
     WaitingForNetwork,
@@ -79,11 +67,6 @@ pub enum FooterPhase {
     NextAttemptIn(Duration),
 }
 
-/// Pure reconnect pacing fused from the configured reachability probes.
-///
-/// Unknown probe results remain optimistic. The network is down only after
-/// every configured probe has reported down, and any positive result keeps it
-/// up. The supervisor owns the clock and supplies every observation instant.
 #[derive(Clone, Copy, Debug)]
 pub struct AttemptPacer {
     policy: ReconnectPolicy,
@@ -129,8 +112,6 @@ impl AttemptPacer {
         self.note_network_edge(before, now);
     }
 
-    /// Record the local route address. The first sample establishes a
-    /// baseline; every later edge resets pacing and schedules immediately.
     pub fn note_fingerprint(&mut self, fingerprint: Option<IpAddr>, now: Instant) {
         if self
             .fingerprint
@@ -141,8 +122,6 @@ impl AttemptPacer {
         self.fingerprint = Some(fingerprint);
     }
 
-    /// Schedule the next attempt after a failed foreground or background SSH
-    /// process.
     pub fn note_attempt_failed(&mut self, now: Instant) {
         let delay = if self.network_up() {
             self.policy
@@ -358,5 +337,25 @@ mod tests {
             server_down.footer(started, false),
             FooterPhase::WaitingForNetwork
         );
+    }
+
+    #[test]
+    fn first_fingerprint_sets_baseline_without_resetting_pacing() {
+        let started = Instant::now();
+        let mut pacer = AttemptPacer::new(ReconnectPolicy::default(), started, false, false);
+        pacer.note_attempt_failed(started);
+        assert!(!pacer.may_attempt(started));
+
+        let ip = Some("192.0.2.2".parse().unwrap());
+        pacer.note_fingerprint(ip, started);
+        assert!(!pacer.may_attempt(started));
+        assert!(!pacer.may_attempt(started + Duration::from_secs(1)));
+
+        pacer.note_fingerprint(ip, started + Duration::from_secs(1));
+        assert!(!pacer.may_attempt(started + Duration::from_secs(1)));
+
+        let changed = started + Duration::from_millis(1_100);
+        pacer.note_fingerprint(None, changed);
+        assert!(pacer.may_attempt(changed));
     }
 }

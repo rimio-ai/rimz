@@ -1,14 +1,3 @@
-//! SSH remote attach: the `[user@]host:<session-or-path>` target grammar, the
-//! guarded `ssh` command it compiles to, and the autossh-style reconnect
-//! policy with reachability-gated retry waits.
-//!
-//! `rimz remote connect` makes the local rimz a thin SSH launcher and link
-//! supervisor: everything room-shaped — workspace resolution, session birth,
-//! sidebar, health gate — runs on the remote host's own `rimz`, and the room
-//! renders here because `ssh -t` carries and provisions the terminal. This
-//! module is pure: it parses targets, builds `CommandSpec`s, and decides
-//! reconnects; the cli owns process I/O.
-
 pub mod aliases;
 pub mod browser;
 pub mod forward;
@@ -39,61 +28,38 @@ pub use crate::mux::{
 const SSH_KEEPALIVE_ARGS: [&str; 4] =
     ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
 
-/// Binary override for tests (`tests/fixtures/ssh-trace`), mirroring
-/// `RIMZ_ZELLIJ_BIN` — the single chokepoint every ssh invocation resolves
-/// through.
 const SSH_BIN_ENV: &str = "RIMZ_SSH_BIN";
 
-/// Binary override for tests, mirroring `RIMZ_SSH_BIN`.
 const INFOCMP_BIN_ENV: &str = "RIMZ_INFOCMP_BIN";
 
-/// OpenSSH's transport, usage, and missing-exit-status code. A session closed
-/// without a status over a live ControlMaster (as `~.` does) also returns it.
 pub const SSH_TRANSPORT_EXIT: i32 = 255;
 
-/// The exit code the guarded snippet returns when the remote host has no
-/// `rimz` on a repaired PATH; the snippet has already printed the install fix.
 pub const REMOTE_RIMZ_MISSING_EXIT: i32 = 127;
 
-/// The remote host refused a bypassable minor version mismatch.
 pub const REMOTE_VERSION_SKEW_EXIT: i32 = 65;
 
-/// The remote host refused a hard major version mismatch.
 pub const REMOTE_VERSION_INCOMPATIBLE_EXIT: i32 = 66;
 
-/// The guarded snippet refused a remote workspace path that does not exist.
 pub const REMOTE_PATH_MISSING_EXIT: i32 = 67;
 
-/// A supervised remote room no longer has a live work pane.
 pub const REMOTE_SESSION_LOST_EXIT: i32 = 68;
 
-/// What the part after the `:` names on the remote host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RemoteSpec {
-    /// Contains `/` or starts with `~` — a directory the remote `rimz start`
-    /// resolves (and births a room for, if absent). Relative paths resolve
-    /// against the remote `$HOME`, scp-style; a leading `~` is normalized to
-    /// `$HOME` so it expands remotely despite quoting.
     Path(String),
-    /// An explicit `session:<name>` target, independent of directories.
     Session(String),
-    /// A home-relative directory if it exists remotely, otherwise a session.
     Auto(String),
 }
 
-/// A parsed `[user@]host:<session-or-path>` SSH attach target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteTarget {
     destination: SshDestination,
     spec: RemoteSpec,
 }
 
-/// A plain SSH destination with no room/session suffix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshDestination {
-    /// `[user@]host` exactly as ssh wants it (IPv6 keeps its brackets).
     destination: String,
-    /// The host alone, for human-facing hints.
     host: String,
 }
 
@@ -108,8 +74,6 @@ struct ParsedDestination<'a> {
     suffix: Option<&'a str>,
 }
 
-/// How a remote target string can fail to parse. Every message carries the
-/// expected shape and the fix.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteTargetError {
     #[error("remote target is empty; expected `[user@]host:<session-or-path>`")]
@@ -146,7 +110,6 @@ pub enum RemoteTargetError {
 }
 
 impl RemoteTarget {
-    /// Parse an scp-flavored `[user@]host:<session-or-path>` target.
     pub fn parse(input: &str) -> Result<Self, RemoteTargetError> {
         let parsed = parse_destination(input, DestinationSuffix::Required)?;
         let target = parsed
@@ -155,9 +118,6 @@ impl RemoteTarget {
         if target.is_empty() {
             return Err(RemoteTargetError::EmptyTarget(input.to_owned()));
         }
-        // `~user` would ride the snippet single-quoted — literal, never
-        // expanded — so it fails here with the fix instead of resolving a
-        // junk path remotely.
         if target.starts_with('~') && target != "~" && !target.starts_with("~/") {
             return Err(RemoteTargetError::TildeUser(input.to_owned()));
         }
@@ -177,17 +137,14 @@ impl RemoteTarget {
         })
     }
 
-    /// The host alone (no user, no brackets), for human-facing hints.
     pub fn host_display(&self) -> &str {
         &self.destination.host
     }
 
-    /// The SSH destination part of this target.
     pub fn ssh_destination(&self) -> &SshDestination {
         &self.destination
     }
 
-    /// An explicit remote workspace path; bare targets resolve on the host.
     pub fn remote_path(&self) -> Option<&str> {
         match &self.spec {
             RemoteSpec::Path(path) => Some(path),
@@ -212,7 +169,6 @@ impl RemoteTarget {
 }
 
 impl SshDestination {
-    /// Parse a colon-less `[user@]host` SSH destination.
     pub fn parse(input: &str) -> Result<Self, RemoteTargetError> {
         Ok(parse_destination(input, DestinationSuffix::Forbidden)?.destination)
     }
@@ -233,9 +189,6 @@ fn parse_destination(
     if input.is_empty() {
         return Err(RemoteTargetError::Empty);
     }
-    // A bracketed IPv6 host opens the string or follows the `@` that ends the
-    // user prefix. In a room target, `@[` after the first `:` belongs to the
-    // suffix rather than the host.
     let bracket = if input.starts_with('[') {
         Some(0)
     } else {
@@ -289,7 +242,6 @@ fn parse_destination(
         }
         DestinationSuffix::Forbidden => (input, None),
     };
-    // ssh splits user from host at the last `@`; usernames may contain `@`.
     let host = match destination.rfind('@') {
         Some(at) => &destination[at + 1..],
         None => destination,
@@ -306,19 +258,14 @@ fn parse_destination(
     })
 }
 
-/// The ssh program, honoring the `RIMZ_SSH_BIN` test-shim override.
 pub fn ssh_program() -> String {
     crate::utils::env::var(SSH_BIN_ENV).unwrap_or_else(|_| "ssh".to_owned())
 }
 
-/// The `infocmp` program, honoring the `RIMZ_INFOCMP_BIN` test-shim override.
 pub fn infocmp_program() -> String {
     crate::utils::env::var(INFOCMP_BIN_ENV).unwrap_or_else(|_| "infocmp".to_owned())
 }
 
-/// Derive the stable, non-secret identity one local device uses for one remote
-/// room. Length-prefixing keeps the hash projection unambiguous when fields
-/// contain separators.
 pub fn remote_lineage(target: &RemoteTarget, local_hostname: &str, local_user: &str) -> String {
     let (spec_kind, spec) = match &target.spec {
         RemoteSpec::Path(path) => ("path", path.as_str()),
@@ -361,9 +308,6 @@ pub struct SshAttempt<'a> {
 }
 
 impl SshAttachPlan {
-    /// Compile one full SSH invocation. Keepalive options make transport loss
-    /// observable; `-t` carries the terminal; `--` fences the destination; the
-    /// guarded snippet remains one argument for the remote login shell.
     pub fn attach(&self, attempt: SshAttempt<'_>) -> CommandSpec {
         CommandSpec::new(ssh_program())
             .args(SSH_KEEPALIVE_ARGS)
@@ -374,10 +318,6 @@ impl SshAttachPlan {
             .arg(guarded_snippet(self, attempt))
     }
 
-    /// Compile the unattended ControlMaster used to prove transport and auth
-    /// behind the recovery panel before the tty attach begins. The lifecycle
-    /// and attempt options preserve the supervisor's child-alive iff
-    /// master-alive invariant despite inherited SSH configuration.
     pub fn master(&self, control_path: &Path, connect_timeout: Duration) -> CommandSpec {
         let connect_timeout_secs = connect_timeout.as_millis().div_ceil(1000).max(1);
         CommandSpec::new(ssh_program())
@@ -403,8 +343,6 @@ impl SshAttachPlan {
             .args(["--", self.target.ssh_destination().as_str()])
     }
 
-    /// Probe an explicit path before tty attach; sessions need no directory and automatic targets
-    /// retain their session fallback.
     pub fn path_preflight(&self, control_path: &Path) -> Option<(CommandSpec, &str)> {
         let path = self.target.remote_path()?;
         let spec = CommandSpec::new(ssh_program())
@@ -416,9 +354,6 @@ impl SshAttachPlan {
     }
 }
 
-/// Compile the interactive attach's control options. The attach can create the
-/// master, so its lifetime stays tied to the supervised child rather than an
-/// inherited `ControlPersist` background process holding RimZ's socket.
 fn control_options(path: &Path) -> Vec<String> {
     vec![
         "-o".to_owned(),
@@ -467,22 +402,14 @@ fn control_helper(
         .arg(snippet)
 }
 
-/// How the remote session resolves the local terminal. `-t` carries the local
-/// `$TERM` across; on hosts that lack its terminfo entry the remote tmux/zellij
-/// client aborts, so RimZ provisions it before `exec`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TermPlan {
-    /// `$TERM` is universally present remotely — emit nothing.
     Keep,
-    /// `$TERM` is non-portable and no local `infocmp` source is available.
     Downgrade,
-    /// Ship the local terminfo source and `tic` it on the remote.
     Copy { name: String, source: String },
 }
 
 impl TermPlan {
-    /// The shell that sets `TERM` for the remote `rimz`, terminated with `; `
-    /// so it slots in front of `exec` (empty for `Keep`).
     fn remote_setup(&self) -> String {
         match self {
             TermPlan::Keep => String::new(),
@@ -497,8 +424,6 @@ impl TermPlan {
     }
 }
 
-/// Names the remote host can be trusted to resolve; everything else needs
-/// provisioning.
 fn term_needs_terminfo_copy(name: &str) -> bool {
     const UNIVERSAL: &[&str] = &[
         "xterm",
@@ -519,8 +444,6 @@ fn term_needs_terminfo_copy(name: &str) -> bool {
     !UNIVERSAL.contains(&name)
 }
 
-/// Decide how the remote session should resolve the local terminal. Pure: the
-/// caller supplies the `infocmp` reader because process I/O lives in the cli.
 pub fn term_plan_from(
     term: Option<&str>,
     infocmp: impl FnOnce(&str) -> Option<String>,
@@ -540,9 +463,6 @@ pub fn term_plan_from(
     }
 }
 
-/// The single remote shell command: repair the non-login-shell PATH, fail
-/// with the install fix when the host has no `rimz`, provision the carried
-/// terminal when needed, then exec into the room.
 fn guarded_snippet(plan: &SshAttachPlan, attempt: SshAttempt<'_>) -> String {
     let mut flags = String::from("--attach");
     if !plan.resume {
@@ -628,8 +548,6 @@ fn remote_path_prefix() -> &'static str {
     "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\""
 }
 
-/// POSIX single-quote: wrap in `'…'`, escaping each embedded `'` with the
-/// classic `'\''` close-reopen. Safe for any string a shell word can hold.
 fn sh_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -644,9 +562,6 @@ fn sh_quote(s: &str) -> String {
     out
 }
 
-/// Normalize a leading `~` to `$HOME` so the path expands on the remote even
-/// though the snippet quotes it. `~user` homes are rejected at parse time —
-/// quoting would keep them literal.
 fn normalize_tilde(target: &str) -> String {
     if target == "~" {
         "$HOME".to_owned()
@@ -657,9 +572,6 @@ fn normalize_tilde(target: &str) -> String {
     }
 }
 
-/// Quote a normalized remote path, keeping a leading `$HOME` outside the
-/// single quotes (double-quoted) so the remote shell expands it while the
-/// tail stays literal. Relative paths start at the remote home, not its shell's cwd.
 fn quote_remote_path(path: &str) -> String {
     match path.strip_prefix("$HOME") {
         Some("") => "\"$HOME\"".to_owned(),
@@ -669,9 +581,6 @@ fn quote_remote_path(path: &str) -> String {
     }
 }
 
-/// Render a spec as one pasteable shell line, quoting any argv element a
-/// shell would split or expand. [`CommandSpec::display_line`] joins with bare
-/// spaces, which is fine for mux specs but garbles the snippet argument.
 pub fn display_ssh_command(spec: &CommandSpec) -> String {
     let mut out = display_word(&spec.program);
     for arg in &spec.args {
@@ -682,8 +591,6 @@ pub fn display_ssh_command(spec: &CommandSpec) -> String {
 }
 
 fn display_word(word: &str) -> String {
-    // `[`/`]` stay out of the bare set: a bracketed IPv6 destination is a
-    // glob pattern to the shell, so it must be quoted to paste safely.
     let bare = !word.is_empty()
         && word
             .chars()
@@ -695,29 +602,14 @@ fn display_word(word: &str) -> String {
     }
 }
 
-/// Reconnect tuning. A session must confirm its transport or live past the
-/// gatetime to count as established; retry pacing follows network state and
-/// the time since the current wait began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
-    /// How long a session must live to count as established when no probe ack
-    /// confirms the transport first (autossh's `AUTOSSH_GATETIME`). A failed
-    /// foreground interactive fallback before establishment remains fatal so
-    /// RimZ never loops a password prompt.
     pub gatetime: Duration,
-    /// Backoff ceiling.
     pub backoff_cap: Duration,
-    /// Retry delay while the SSH endpoint remains reachable.
     pub reachable_retry: Duration,
-    /// Window, from the start of the current wait, that keeps reachable-endpoint
-    /// retries flat and fast.
     pub flat_window: Duration,
-    /// Maximum wait for one background master's TCP connect and SSH banner
-    /// exchange. The visible attach retains its ten-second connect budget.
     pub master_connect_timeout: Duration,
-    /// Maximum lifetime of one background ControlMaster connection attempt.
     pub master_deadline: Duration,
-    /// Timeout for each `ssh -O check` ControlMaster liveness probe.
     pub control_check_timeout: Duration,
 }
 
@@ -736,11 +628,6 @@ impl Default for ReconnectPolicy {
 }
 
 impl ReconnectPolicy {
-    /// Resolve the policy, honoring the hidden test seams
-    /// (`RIMZ_REMOTE_GATETIME_MS`, `RIMZ_REMOTE_BACKOFF_CAP_MS`,
-    /// `RIMZ_REMOTE_REACHABLE_RETRY_MS`, `RIMZ_REMOTE_FLAT_WINDOW_MS`,
-    /// `RIMZ_REMOTE_MASTER_CONNECT_MS`, `RIMZ_REMOTE_MASTER_TIMEOUT_MS`,
-    /// `RIMZ_REMOTE_CONTROL_CHECK_MS`).
     pub fn from_env() -> Self {
         Self::from_env_with(|key| crate::utils::env::var(key).ok())
     }
@@ -763,8 +650,6 @@ impl ReconnectPolicy {
         }
     }
 
-    /// Pace SSH retries from the time since the current wait began when direct
-    /// TCP dials prove the endpoint remains reachable.
     fn reachable_delay(&self, wait_age: Duration) -> Duration {
         if wait_age < self.flat_window {
             return self.reachable_retry.min(self.backoff_cap);
@@ -776,8 +661,6 @@ impl ReconnectPolicy {
         backoff(exponent, self.reachable_retry, self.backoff_cap)
     }
 
-    /// Pace hidden safety attempts while every configured network checkpoint
-    /// is down: 1s through 10s, then 20s, then the 30s ceiling.
     fn unreachable_delay(&self, failures: u32) -> Duration {
         let seconds = match failures {
             0..=9 => u64::from(failures) + 1,
@@ -788,10 +671,6 @@ impl ReconnectPolicy {
     }
 }
 
-/// Whether an OpenSSH error summary describes a transport failure.
-///
-/// Unknown initial-connect errors fall back to interactive SSH so the user
-/// can see and answer the real authentication or host-key prompt.
 pub fn transport_failure(summary: &str) -> bool {
     let summary = summary.to_ascii_lowercase();
     [
@@ -807,13 +686,11 @@ pub fn transport_failure(summary: &str) -> bool {
     .any(|needle| summary.contains(needle))
 }
 
-/// Extract the useful tail of OpenSSH stderr for the recovery panel.
 pub fn ssh_error_summary(stderr: &str) -> Option<String> {
     let line = stderr.lines().rev().find(|line| !line.trim().is_empty())?;
     Some(summarize_ssh_line(line))
 }
 
-/// Extract the useful tail of a confirmed ControlMaster attach's stderr.
 pub fn attach_error_summary(stderr: &str) -> Option<String> {
     let line = stderr.lines().rev().find(|line| {
         let line = line.trim();
@@ -829,10 +706,6 @@ pub fn attach_error_summary(stderr: &str) -> Option<String> {
     Some(summarize_ssh_line(line))
 }
 
-/// Whether OpenSSH reports that Ctrl-C interrupted the remote command.
-///
-/// SSH maps a remote `SIGINT` to its generic status 255, so recognize the
-/// diagnostic before transport classification.
 pub fn attach_interrupted(exit_code: Option<i32>, stderr: &str) -> bool {
     exit_code == Some(SSH_TRANSPORT_EXIT)
         && stderr
@@ -889,23 +762,11 @@ fn env_interval_ms(key: &str, default: Duration) -> Option<Duration> {
     }
 }
 
-/// What the supervisor does with a finished ssh session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The attach ended cleanly: ssh exited 0, the remote room ended
-    /// ([`REMOTE_SESSION_LOST_EXIT`]), or a session closed with status 255 over
-    /// a live ControlMaster (as `~.` does).
     CleanExit,
-    /// Not worth retrying — auth failure, missing remote rimz, a stuck remote
-    /// room, or a deliberate kill. Surface the exit and stop.
-    Fatal {
-        /// The exit code to report.
-        code: i32,
-    },
-    /// The link dropped on an established session — enter background recovery.
+    Fatal { code: i32 },
     Retry,
-    /// SSH is still healthy, but an established multiplexer client ended
-    /// abnormally — attach a replacement over the existing connection.
     Reattach,
 }
 
@@ -915,10 +776,6 @@ pub struct ReconnectState {
 }
 
 impl ReconnectState {
-    /// Settle one finished ssh process. Terminal attaches supply ControlMaster
-    /// liveness (the owned master process is running and a bounded `ssh -O check`
-    /// succeeds) and whether the foreground client lived past the gatetime;
-    /// callers without a multiplexer client pass `None`.
     pub fn settle(
         &mut self,
         exit_code: Option<i32>,
@@ -955,19 +812,15 @@ impl ReconnectState {
                 Verdict::Reattach
             }
             Some(code) => Verdict::Fatal { code },
-            // Signal-death: something killed ssh deliberately; don't fight it.
             None => Verdict::Fatal { code: 1 },
         }
     }
 
-    /// Settle an intentional zombie-transport kill without classifying its
-    /// signal exit as fatal.
     pub fn settle_zombie_kill(&mut self) {
         self.established = true;
     }
 }
 
-/// Capped exponential backoff shared by ssh reconnects and probe respawns.
 pub fn backoff(failures: u32, base: Duration, cap: Duration) -> Duration {
     let factor = 2u32.saturating_pow(failures.min(16));
     base.saturating_mul(factor).min(cap)

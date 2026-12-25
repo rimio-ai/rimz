@@ -1,8 +1,3 @@
-//! SSH argv builders for remote browser access.
-//!
-//! The CLI owns process I/O and supervision. This module keeps shell quoting
-//! and argv construction testable beside the existing remote attach builders.
-
 use std::io;
 use std::net::TcpListener;
 use std::ops::RangeInclusive;
@@ -121,9 +116,6 @@ pub fn web_tunnel_spec(target: &RemoteTarget, local_port: u16, remote_port: u16)
         .args(["--", target.ssh_destination().as_str()])
 }
 
-/// Add the browser forward to an established ControlMaster. The control
-/// command exits after the master confirms the listener; the master owns the
-/// forward for the rest of its lifetime.
 pub fn web_control_forward_spec(
     target: &RemoteTarget,
     local_port: u16,
