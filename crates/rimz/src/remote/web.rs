@@ -89,14 +89,9 @@ pub fn web_prep_spec(
 
 pub fn web_tunnel_spec(target: &RemoteTarget, local_port: u16, remote_port: u16) -> CommandSpec {
     CommandSpec::new(ssh_program())
+        .args(["-N", "-o", "ExitOnForwardFailure=yes"])
+        .args(super::SSH_KEEPALIVE_ARGS)
         .args([
-            "-N",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=5",
-            "-o",
-            "ServerAliveCountMax=3",
             "-o",
             "ConnectTimeout=10",
             "-o",
@@ -122,20 +117,12 @@ pub fn web_control_forward_spec(
     remote_port: u16,
     control: &Path,
 ) -> CommandSpec {
-    CommandSpec::new(ssh_program()).args([
-        "-S".to_owned(),
-        control.display().to_string(),
-        "-O".to_owned(),
-        "forward".to_owned(),
-        "-o".to_owned(),
-        "ExitOnForwardFailure=yes".to_owned(),
-        "-L".to_owned(),
-        format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "--".to_owned(),
-        target.ssh_destination().as_str().to_owned(),
-    ])
+    let forward = format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}");
+    super::control_command(
+        target,
+        control,
+        &["forward", "-o", "ExitOnForwardFailure=yes", "-L", &forward],
+    )
 }
 
 fn one_shot_spec(

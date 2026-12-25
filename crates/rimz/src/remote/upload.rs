@@ -155,23 +155,9 @@ pub fn lane_path(runtime: &crate::RuntimePaths) -> PathBuf {
 /// The upload channel: the host's receiver for the room the attach targets,
 /// as a second exec over the attach's control socket.
 pub fn upload_stream_spec(target: &RemoteTarget, control_path: &Path) -> CommandSpec {
-    CommandSpec::new(super::ssh_program())
-        .args([
-            "-S".to_owned(),
-            control_path.display().to_string(),
-            "-o".to_owned(),
-            "BatchMode=yes".to_owned(),
-            // A remote tty would rewrite the binary stream, whatever the
-            // user's `RequestTTY` says.
-            "-T".to_owned(),
-            "--".to_owned(),
-        ])
-        .arg(target.ssh_destination().as_str())
-        .arg(format!(
-            "{}; {}",
-            super::remote_path_prefix(),
-            target.exec_snippet("rimz remote upload --dir", "rimz remote upload --session"),
-        ))
+    // A remote tty would rewrite the binary stream, whatever the
+    // user's `RequestTTY` says.
+    super::control_helper(target, control_path, &["-T"], "upload")
 }
 
 #[cfg(test)]

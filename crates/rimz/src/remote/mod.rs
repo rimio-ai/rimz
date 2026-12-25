@@ -36,6 +36,9 @@ pub use crate::mux::{
     REMOTE_RECONNECT_ENV, REMOTE_SUPERVISED_ENV,
 };
 
+const SSH_KEEPALIVE_ARGS: [&str; 4] =
+    ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
+
 /// Binary override for tests (`tests/fixtures/ssh-trace`), mirroring
 /// `RIMZ_ZELLIJ_BIN` — the single chokepoint every ssh invocation resolves
 /// through.
@@ -407,13 +410,8 @@ impl SshAttachPlan {
     pub fn master(&self, control_path: &Path, connect_timeout: Duration) -> CommandSpec {
         let connect_timeout_secs = connect_timeout.as_millis().div_ceil(1000).max(1);
         CommandSpec::new(ssh_program())
-            .args([
-                "-o",
-                "ServerAliveInterval=5",
-                "-o",
-                "ServerAliveCountMax=3",
-                "-o",
-            ])
+            .args(SSH_KEEPALIVE_ARGS)
+            .arg("-o")
             .arg(format!("ConnectTimeout={connect_timeout_secs}"))
             .args([
                 "-o",
@@ -471,16 +469,8 @@ impl SshAttachAttempt<'_> {
             ControlMode::Master(path) => Some(path),
         };
         CommandSpec::new(ssh_program())
-            .args([
-                "-o",
-                "ServerAliveInterval=5",
-                "-o",
-                "ServerAliveCountMax=3",
-                "-o",
-                "ConnectTimeout=10",
-                "-o",
-                "Compression=yes",
-            ])
+            .args(SSH_KEEPALIVE_ARGS)
+            .args(["-o", "ConnectTimeout=10", "-o", "Compression=yes"])
             .args(control_path.into_iter().flat_map(control_options))
             .args(["-t", "--"])
             .arg(options.target.ssh_destination().as_str())
@@ -504,6 +494,43 @@ fn control_options(path: &Path) -> Vec<String> {
         "-o".to_owned(),
         "ControlPersist=no".to_owned(),
     ]
+}
+
+fn control_command(target: &RemoteTarget, control_path: &Path, operation: &[&str]) -> CommandSpec {
+    CommandSpec::new(ssh_program())
+        .arg("-S")
+        .arg(control_path.display().to_string())
+        .arg("-O")
+        .args(operation.iter().copied())
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "--",
+            target.ssh_destination().as_str(),
+        ])
+}
+
+fn control_helper(
+    target: &RemoteTarget,
+    control_path: &Path,
+    ssh_flags: &[&str],
+    helper: &str,
+) -> CommandSpec {
+    let snippet = format!(
+        "{}; {}",
+        remote_path_prefix(),
+        target.exec_snippet(
+            &format!("rimz remote {helper} --dir"),
+            &format!("rimz remote {helper} --session"),
+        ),
+    );
+    CommandSpec::new(ssh_program())
+        .arg("-S")
+        .arg(control_path.display().to_string())
+        .args(["-o", "BatchMode=yes"])
+        .args(ssh_flags.iter().copied())
+        .args(["--", target.ssh_destination().as_str()])
+        .arg(snippet)
 }
 
 /// How the remote session resolves the local terminal. `-t` carries the local
