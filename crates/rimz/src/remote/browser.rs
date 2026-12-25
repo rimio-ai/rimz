@@ -49,7 +49,7 @@ pub(crate) fn browser_value(helper: &Path) -> Option<String> {
 
 /// Whether a `BROWSER` value is a room's helper, such as the one a room born from
 /// inside another room inherits.
-pub(crate) fn is_helper(browser: &str) -> bool {
+fn is_helper(browser: &str) -> bool {
     Path::new(browser).file_name() == Some(HELPER_FILE.as_ref())
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn room_env(
 /// What a child spawned to open a page gets as `BROWSER`, so the helper never runs
 /// itself again through `xdg-open`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum BrowserRestore<'a> {
+enum BrowserRestore<'a> {
     /// Not a room process: leave the child's environment alone.
     Keep,
     /// Set `BROWSER` to the user's value and drop the save variable.
@@ -85,10 +85,7 @@ pub(crate) enum BrowserRestore<'a> {
 }
 
 /// Decide [`BrowserRestore`] from this process's `BROWSER` and [`USER_BROWSER_ENV`].
-pub(crate) fn browser_restore<'a>(
-    browser: Option<&str>,
-    saved: Option<&'a str>,
-) -> BrowserRestore<'a> {
+fn browser_restore<'a>(browser: Option<&str>, saved: Option<&'a str>) -> BrowserRestore<'a> {
     match saved {
         Some("") => BrowserRestore::Remove,
         Some(saved) if saved.split(':').any(is_helper) => BrowserRestore::Remove,

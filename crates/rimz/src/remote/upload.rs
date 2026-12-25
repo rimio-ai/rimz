@@ -18,7 +18,7 @@ const UPLOAD_SCHEMA_VERSION: &str = "rimz.upload.v1";
 const UPLOAD_LANE_VERSION: &str = "rimz.upload-lane.v1";
 const UPLOAD_LANE_FILE: &str = "upload.json";
 /// A running record older than this belongs to a receiver that died.
-pub const UPLOAD_RUNNING_STALE: Duration = Duration::from_secs(10);
+const UPLOAD_RUNNING_STALE: Duration = Duration::from_secs(10);
 /// A failure stays on the sidebar this long: the unwatched pull is at least
 /// five seconds, plus one pass.
 pub const UPLOAD_FAILED_HOLD: Duration = Duration::from_secs(8);
@@ -137,7 +137,7 @@ impl UploadLane {
     }
 
     /// Whether the sidebar shows this record at `now_ms`, on the host's clock.
-    pub fn live_at(&self, now_ms: u64) -> bool {
+    pub(crate) fn live_at(&self, now_ms: u64) -> bool {
         let window = match self.state {
             UploadState::Running => UPLOAD_RUNNING_STALE,
             UploadState::Failed => UPLOAD_FAILED_HOLD,
