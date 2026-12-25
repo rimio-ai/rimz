@@ -221,7 +221,6 @@ pub struct SessionLinkState {
     gatetime: Duration,
     zombie_interval: Option<Duration>,
     established: bool,
-    transport_confirmed: bool,
     gatetime_observed: bool,
     zombie_watch: bool,
     next_zombie_verification: Duration,
@@ -235,7 +234,6 @@ impl SessionLinkState {
             gatetime,
             zombie_interval,
             established: false,
-            transport_confirmed: false,
             gatetime_observed: false,
             zombie_watch: false,
             next_zombie_verification: Duration::ZERO,
@@ -246,7 +244,6 @@ impl SessionLinkState {
 
     pub fn begin_session(&mut self) -> SessionLinkUpdate {
         self.established = false;
-        self.transport_confirmed = false;
         self.gatetime_observed = false;
         self.zombie_watch = false;
         self.next_zombie_verification = Duration::ZERO;
@@ -284,7 +281,6 @@ impl SessionLinkState {
     ) -> (bool, bool) {
         for event in events {
             if matches!(event, LinkEvent::FirstAck) {
-                self.transport_confirmed = true;
                 self.established = true;
             }
         }
@@ -304,10 +300,6 @@ impl SessionLinkState {
         }
     }
 
-    fn established(&self, elapsed: Duration) -> bool {
-        self.established || elapsed >= self.gatetime
-    }
-
     fn observe_gatetime(&mut self, elapsed: Duration, actions: &mut Vec<SessionLinkAction>) {
         if self.gatetime_observed || elapsed < self.gatetime {
             return;
@@ -322,7 +314,6 @@ impl SessionLinkState {
     fn observe_event(&mut self, event: LinkEvent, actions: &mut Vec<SessionLinkAction>) {
         match event {
             LinkEvent::FirstAck => {
-                self.transport_confirmed = true;
                 self.established = true;
                 self.zombie_watch = false;
                 self.restore(actions);
@@ -357,10 +348,7 @@ impl SessionLinkState {
         let Some(interval) = self.zombie_interval else {
             return;
         };
-        if self.zombie_watch
-            && self.established(elapsed)
-            && elapsed >= self.next_zombie_verification
-        {
+        if self.zombie_watch && self.established && elapsed >= self.next_zombie_verification {
             self.next_zombie_verification = elapsed + interval;
             actions.push(SessionLinkAction::VerifyZombie);
         }
@@ -495,12 +483,6 @@ struct ProbeWindow {
     timeout: Duration,
 }
 
-impl Default for ProbeWindow {
-    fn default() -> Self {
-        Self::with_timeout(LINK_PROBE_TIMEOUT)
-    }
-}
-
 impl ProbeWindow {
     fn with_timeout(timeout: Duration) -> Self {
         Self {
@@ -532,21 +514,21 @@ impl ProbeWindow {
     }
 
     fn record_ack(&mut self, seq: u64, at_ms: u64) -> bool {
-        let Some(index) = self
-            .outcomes
-            .iter()
-            .position(|outcome| matches!(outcome, ProbeOutcome::Pending { seq: pending, .. } if *pending == seq))
-        else {
+        let Some(sent_at_ms) = self.outcomes.iter_mut().find_map(|outcome| match *outcome {
+            ProbeOutcome::Pending {
+                seq: pending,
+                sent_at_ms,
+            } if pending == seq => {
+                *outcome = ProbeOutcome::Ack { sent_at_ms };
+                Some(sent_at_ms)
+            }
+            _ => None,
+        }) else {
             return false;
-        };
-        let sent_at_ms = match self.outcomes[index] {
-            ProbeOutcome::Pending { sent_at_ms, .. } => sent_at_ms,
-            ProbeOutcome::Ack { .. } | ProbeOutcome::Miss { .. } => return false,
         };
         let rtt = at_ms.saturating_sub(sent_at_ms);
         self.update_rtt(rtt.min(u64::from(u32::MAX)) as u32);
         self.last_ack_at_ms = Some(at_ms);
-        self.outcomes[index] = ProbeOutcome::Ack { sent_at_ms };
         true
     }
 
@@ -584,10 +566,6 @@ impl ProbeWindow {
             miss_pct,
             window: settled,
         }
-    }
-
-    fn reported_rtt_ms(&self) -> Option<u32> {
-        self.reported_ms
     }
 
     fn blackout_ms(&self, now_ms: u64) -> u64 {
@@ -691,7 +669,7 @@ impl LinkMonitor {
     }
 
     pub fn record_ack(&mut self, seq: u64, now_ms: u64) -> AckOutcome {
-        let before_rtt = self.window.reported_rtt_ms();
+        let before_rtt = self.window.reported_ms;
         if !self.window.record_ack(seq, now_ms) {
             return AckOutcome::default();
         }
@@ -708,7 +686,7 @@ impl LinkMonitor {
 
         AckOutcome {
             accepted: true,
-            reported_rtt_changed: before_rtt != self.window.reported_rtt_ms(),
+            reported_rtt_changed: before_rtt != self.window.reported_ms,
             events,
         }
     }
@@ -768,7 +746,7 @@ mod tests {
 
         let update = state.advance(Duration::from_secs(5), [LinkEvent::FirstAck]);
 
-        assert!(state.established(Duration::from_secs(5)));
+        assert!(state.established);
         assert!(update.actions.is_empty());
         assert_eq!(update.next_deadline, Some(Duration::from_secs(30)));
     }
@@ -784,7 +762,7 @@ mod tests {
 
         let update = state.advance(Duration::from_secs(30), []);
 
-        assert!(state.established(Duration::from_secs(30)));
+        assert!(state.established);
         assert_eq!(update.actions, [SessionLinkAction::Restore]);
         assert_eq!(update.next_deadline, None);
     }

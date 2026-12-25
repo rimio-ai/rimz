@@ -83,13 +83,6 @@ pub enum FooterPhase {
     NextAttemptIn(Duration),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProbeState {
-    Unknown,
-    Up,
-    Down,
-}
-
 /// Pure reconnect pacing fused from the configured reachability probes.
 ///
 /// Unknown probe results remain optimistic. The network is down only after
@@ -100,8 +93,8 @@ pub struct AttemptPacer {
     policy: ReconnectPolicy,
     pace_started: Instant,
     next_attempt: Option<Instant>,
-    internet: Option<ProbeState>,
-    server: Option<ProbeState>,
+    internet: Option<bool>,
+    server: Option<bool>,
     fingerprint: Option<Option<IpAddr>>,
     failures_since_reset: u32,
 }
@@ -117,8 +110,8 @@ impl AttemptPacer {
             policy,
             pace_started: started,
             next_attempt: None,
-            internet: internet_configured.then_some(ProbeState::Unknown),
-            server: server_configured.then_some(ProbeState::Unknown),
+            internet: internet_configured.then_some(true),
+            server: server_configured.then_some(true),
             fingerprint: None,
             failures_since_reset: 0,
         }
@@ -127,7 +120,7 @@ impl AttemptPacer {
     pub fn note_internet(&mut self, up: bool, now: Instant) {
         let before = self.network_up();
         if let Some(state) = &mut self.internet {
-            *state = probe_state(up);
+            *state = up;
         }
         self.note_network_edge(before, now);
     }
@@ -135,7 +128,7 @@ impl AttemptPacer {
     pub fn note_server(&mut self, up: bool, now: Instant) {
         let before = self.network_up();
         if let Some(state) = &mut self.server {
-            *state = probe_state(up);
+            *state = up;
         }
         self.note_network_edge(before, now);
     }
@@ -166,7 +159,7 @@ impl AttemptPacer {
         self.next_attempt = Some(now + delay);
     }
 
-    pub fn begin_attempt(&mut self, _now: Instant) {
+    pub fn begin_attempt(&mut self) {
         self.next_attempt = None;
     }
 
@@ -178,7 +171,7 @@ impl AttemptPacer {
         [self.internet, self.server]
             .into_iter()
             .flatten()
-            .any(|state| state != ProbeState::Down)
+            .any(|up| up)
             || self.internet.is_none() && self.server.is_none()
     }
 
@@ -212,10 +205,6 @@ impl AttemptPacer {
         self.failures_since_reset = 0;
         self.next_attempt = Some(now);
     }
-}
-
-fn probe_state(up: bool) -> ProbeState {
-    if up { ProbeState::Up } else { ProbeState::Down }
 }
 
 #[cfg(test)]
@@ -279,7 +268,7 @@ mod tests {
         for seconds in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30, 30] {
             due += Duration::from_secs(seconds);
             assert!(pacer.may_attempt(due), "attempt after {seconds}s");
-            pacer.begin_attempt(due);
+            pacer.begin_attempt();
             pacer.note_attempt_failed(due);
         }
     }
@@ -305,7 +294,7 @@ mod tests {
                 "attempt {attempt} must wait for the cap"
             );
             assert!(pacer.may_attempt(due), "attempt {attempt} due at the cap");
-            pacer.begin_attempt(due);
+            pacer.begin_attempt();
             pacer.note_attempt_failed(due);
         }
     }
@@ -321,7 +310,7 @@ mod tests {
         let restored = started + Duration::from_millis(100);
         pacer.note_server(true, restored);
         assert!(pacer.may_attempt(restored));
-        pacer.begin_attempt(restored);
+        pacer.begin_attempt();
         pacer.note_attempt_failed(restored);
         assert!(pacer.may_attempt(restored + Duration::from_secs(2)));
 
