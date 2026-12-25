@@ -290,16 +290,7 @@ impl<'a> Context<'a> {
         );
         self.outline_with(
             path,
-            || {
-                query::select(
-                    checkout,
-                    entries.to_vec(),
-                    servers,
-                    server,
-                    Some(path),
-                    server_hint,
-                )
-            },
+            || query::select(checkout, entries, servers, server, Some(path), server_hint),
             |server, path| {
                 query::execute(
                     server,
@@ -314,7 +305,7 @@ impl<'a> Context<'a> {
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
         let entry = query::select(
             self.checkout,
-            self.entries.to_vec(),
+            self.entries,
             self.servers,
             self.server,
             None,
@@ -336,17 +327,7 @@ impl<'a> Context<'a> {
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-        let covered = match self.server {
-            Some(name) => self
-                .servers
-                .get(name)
-                .is_some_and(|config| config.extensions.iter().any(|ext| ext == extension)),
-            None => self.servers.values().any(|config| {
-                config.resolved_kind().supports_navigation()
-                    && config.extensions.iter().any(|ext| ext == extension)
-            }),
-        };
-        if !covered {
+        if !query::covers_extension(self.servers, self.server, extension) {
             return Ok(None);
         }
         let dirty = self.is_dirty(path)?;
@@ -354,14 +335,13 @@ impl<'a> Context<'a> {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 // Selection probes broker liveness, so check the memo before selecting again.
-                let mut candidates = self.entries.iter().filter(|entry| {
-                    entry.root == self.checkout
-                        && self.server.is_none_or(|server| entry.server == server)
-                        && (self.server.is_some() || query::entry_navigates(entry, self.servers))
-                        && self.servers.get(&entry.server).is_some_and(|config| {
-                            config.extensions.iter().any(|ext| ext == extension)
-                        })
-                });
+                let mut candidates = query::matching_entries(
+                    self.checkout,
+                    self.entries,
+                    self.servers,
+                    self.server,
+                    Some(extension),
+                );
                 let server = candidates.next().filter(|_| candidates.next().is_none());
                 if let Some(server) = server
                     && let Some(error) = replay_failure(&self.failures, self.usage, server)

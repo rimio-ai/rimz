@@ -318,7 +318,7 @@ pub fn query(
                     let path = query::typed_path(root, folder, &path)?;
                     let outline = query::select(
                         root,
-                        context.entries.clone(),
+                        &context.entries,
                         &context.servers,
                         server,
                         Some(&path),
@@ -346,7 +346,7 @@ pub fn query(
             };
             let entry = query::select(
                 root,
-                context.entries.clone(),
+                &context.entries,
                 &context.servers,
                 server,
                 target.path(),

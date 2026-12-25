@@ -16,7 +16,7 @@ fn failed_liveness_checks_command_sandbox() {
     for denied in [true, false] {
         let error = select_with_probe(
             root,
-            vec![entry(root)],
+            &[entry(root)],
             &BTreeMap::new(),
             Some("rust"),
             None,
@@ -46,7 +46,7 @@ fn failed_liveness_checks_command_sandbox() {
     }
     let error = select_with_probe(
         root,
-        Vec::new(),
+        &[],
         &BTreeMap::new(),
         None,
         None,
@@ -70,7 +70,7 @@ fn failed_liveness_checks_command_sandbox() {
     };
     let error = select_with_probe(
         root,
-        vec![stopped],
+        &[stopped],
         &BTreeMap::new(),
         None,
         None,
@@ -88,7 +88,7 @@ fn failed_liveness_checks_command_sandbox() {
 }
 
 fn query_reply(response: Value) -> QueryErr {
-    query_reply_with_wait(Some(response), 110_000)
+    query_reply_with_wait(Some(response), QUERY_WAIT_MS)
 }
 
 fn query_reply_with_wait(response: Option<Value>, wait_ms: u64) -> QueryErr {
@@ -147,7 +147,7 @@ fn unsupported_methods_and_other_protocol_errors_propagate() {
             json!({"error":{"code":-32603,"message":"internal error"}}),
         ),
     ] {
-        let error = query_response(method, Some(response), 110_000).unwrap_err();
+        let error = query_response(method, Some(response), QUERY_WAIT_MS).unwrap_err();
         assert!(
             matches!(error, QueryErr::Failed(LspErr::Protocol(_))),
             "{error}"
