@@ -4,7 +4,6 @@ use super::{memory, registry};
 use crate::lsp::Result;
 use crate::proc::memory::{Memory, Pressure};
 use registry::StopReason;
-use std::time::Duration;
 
 fn pressured(sample: Memory, floor: u64) -> bool {
     memory::free_bytes(sample.available_bytes, sample.swap_free_bytes) < floor
@@ -35,7 +34,7 @@ pub(super) fn check(policy: &crate::config::LspConfig) -> Result<()> {
         if !crate::lsp::installed::may_stop() {
             return Ok(());
         }
-        stop_victim(&entry, StopReason::MemoryPressure, true)?;
+        crate::lsp::admission::stop_victim(&entry, StopReason::MemoryPressure, true)?;
         crate::lsp::record_event(
             &entry.root,
             &entry.server,
@@ -51,57 +50,6 @@ pub(super) fn check(policy: &crate::config::LspConfig) -> Result<()> {
         );
     }
     Ok(())
-}
-
-pub(in crate::lsp) fn stop_victim(
-    entry: &registry::Entry,
-    reason: StopReason,
-    kill_fallback: bool,
-) -> Result<bool> {
-    let started = std::time::Instant::now();
-    let response = registry::request(
-        entry,
-        &serde_json::json!({"op": "stop", "reason": reason}),
-        Duration::from_secs(2),
-    );
-    let acknowledged = response.is_ok_and(|response| response["ok"] == true);
-    let (Some(pid), Some(token)) = (entry.server_pid, entry.server_start_token.as_deref()) else {
-        return Ok(acknowledged);
-    };
-    if acknowledged && entry.broker_pid != std::process::id() {
-        let grace = if kill_fallback {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_secs(3)
-        };
-        while started.elapsed() < grace
-            && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    if kill_fallback
-        && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
-        && crate::lsp::installed::may_stop()
-    {
-        match nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pid as i32),
-            nix::sys::signal::Signal::SIGKILL,
-        ) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        }
-        while started.elapsed() < Duration::from_secs(3)
-            && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    Ok(match crate::proc::process_liveness(pid, Some(token)) {
-        crate::proc::ProcessLiveness::Dead => true,
-        crate::proc::ProcessLiveness::Live => false,
-        crate::proc::ProcessLiveness::ForeignNamespace => acknowledged,
-    })
 }
 
 fn kill_details(
