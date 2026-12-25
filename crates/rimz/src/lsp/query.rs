@@ -1445,16 +1445,18 @@ fn locations_with_spans(result: Value) -> Result<Vec<(Location, Option<Range>)>>
         .collect()
 }
 
-/// The `path:line:col` of each definition location, in the order `def` prints them.
-pub(super) fn definition_targets(root: &Path, result: Value) -> Result<Vec<String>> {
-    sorted_definitions(root, result)?
+pub(super) fn definition_targets(root: &Path, result: Value) -> Result<Vec<(String, Position)>> {
+    Ok(sorted_definitions(root, result)?
         .into_iter()
-        .map(|(location, _)| position_text(root, &location.uri, location.range.start))
-        .collect()
+        .map(|(path, location, _)| (path, location.range.start))
+        .collect())
 }
 
 /// Definition locations by displayed path and start, one per position.
-fn sorted_definitions(root: &Path, result: Value) -> Result<Vec<(Location, Option<Range>)>> {
+fn sorted_definitions(
+    root: &Path,
+    result: Value,
+) -> Result<Vec<(String, Location, Option<Range>)>> {
     let mut sorted = BTreeMap::new();
     for (location, span) in locations_with_spans(result)? {
         sorted.insert(
@@ -1462,7 +1464,10 @@ fn sorted_definitions(root: &Path, result: Value) -> Result<Vec<(Location, Optio
             (location, span),
         );
     }
-    Ok(sorted.into_values().collect())
+    Ok(sorted
+        .into_iter()
+        .map(|((path, _), (location, span))| (path, location, span))
+        .collect())
 }
 
 fn finish(lines: Vec<String>) -> String {
@@ -1931,8 +1936,8 @@ fn render_with_source(
     match verb {
         Verb::Def => {
             let mut lines = Vec::new();
-            for (location, span) in sorted_definitions(root, result)? {
-                let mut line = position_text(root, &location.uri, location.range.start)?;
+            for (path, location, span) in sorted_definitions(root, result)? {
+                let mut line = format_position(&path, location.range.start);
                 if let Some(span) = span.filter(|span| span.start != span.end) {
                     let [start, end] = span_lines(span);
                     if start != end {

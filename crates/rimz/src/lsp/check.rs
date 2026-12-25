@@ -58,14 +58,14 @@ fn check_file(
     let mut lengths = BTreeMap::new();
     let mut verdicts = Vec::new();
     for anchor in extract(&source) {
-        let (anchor, path, matched) = match context.resolve(anchor) {
+        let (anchor, path, short) = match context.resolve(anchor) {
             Ok(resolved) => resolved,
             Err(result) => {
                 verdicts.push(*result);
                 continue;
             }
         };
-        if matches!(matched, PathMatch::Suffix(_)) && anchor_path(&path).is_some() {
+        if short && anchor_path(&path).is_some() {
             let mut result = verdict(anchor, Some(path.clone()), Status::ShortPath);
             result.detail = format!("resolves to {}", path.display());
             verdicts.push(result);
@@ -159,43 +159,41 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn resolve(&self, mut anchor: Anchor) -> Result<(Anchor, PathBuf, PathMatch), Box<Verdict>> {
+    fn resolve(&self, mut anchor: Anchor) -> Result<(Anchor, PathBuf, bool), Box<Verdict>> {
         if let Some(qualifier) = anchor.qualifier.take() {
             let mut result = verdict(anchor, None, Status::External);
             result.detail = qualifier;
             return Err(Box::new(result));
         }
-        let matched = resolve(&self.query.root, &self.files, &anchor.path);
-        let matches = match &matched {
-            PathMatch::Exact(path) => std::slice::from_ref(path),
-            PathMatch::Suffix(paths) => paths.as_slice(),
+        let matches = match resolve(&self.query.root, &self.files, &anchor.path) {
+            PathMatch::Exact(path) => return Ok((anchor, path, false)),
+            PathMatch::Suffix(mut paths) if paths.len() == 1 => {
+                return Ok((anchor, paths.remove(0), true));
+            }
+            PathMatch::Suffix(paths) => paths,
         };
-        if matches.len() != 1 {
-            let status = if matches.is_empty() {
-                Status::MissingPath
+        let (status, detail) = if matches.is_empty() {
+            (Status::MissingPath, "no matching checkout file".into())
+        } else {
+            let names: Vec<_> = matches
+                .iter()
+                .take(5)
+                .map(|path| path.display().to_string())
+                .collect();
+            let more = if matches.len() > 5 {
+                format!(", +{} more", matches.len() - 5)
             } else {
-                Status::AmbiguousPath
+                String::new()
             };
-            let mut result = verdict(anchor, None, status);
-            result.detail = if matches.is_empty() {
-                "no matching checkout file".into()
-            } else {
-                let names: Vec<_> = matches
-                    .iter()
-                    .take(5)
-                    .map(|path| path.display().to_string())
-                    .collect();
-                let more = if matches.len() > 5 {
-                    format!(", +{} more", matches.len() - 5)
-                } else {
-                    String::new()
-                };
-                format!("{} files: {}{more}", matches.len(), names.join(", "))
-            };
-            result.files = matches.to_vec();
-            return Err(Box::new(result));
-        }
-        Ok((anchor, matches[0].clone(), matched))
+            (
+                Status::AmbiguousPath,
+                format!("{} files: {}{more}", matches.len(), names.join(", ")),
+            )
+        };
+        let mut result = verdict(anchor, None, status);
+        result.detail = detail;
+        result.files = matches;
+        Err(Box::new(result))
     }
 
     fn is_dirty(&self, path: &Path) -> Result<bool, LspErr> {
@@ -244,26 +242,25 @@ impl<'a> Context<'a> {
         if !query::covers_extension(&self.query.servers, self.query.server.as_deref(), extension) {
             return Ok(None);
         }
-        let dirty = self.is_dirty(path)?;
-        let file = match self.outlines.entry(path.to_owned()) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                let result = self
-                    .asker
-                    .ask_file(extension, select, |selected| request(selected, path));
-                let query::Output::Answer { result, .. } = result? else {
-                    return Err(LspErr::Protocol(
-                        "document symbols returned a lookup outcome".into(),
-                    )
-                    .into());
-                };
-                entry.insert(FileOutline {
+        if !self.outlines.contains_key(path) {
+            let dirty = self.is_dirty(path)?;
+            let result = self
+                .asker
+                .ask_file(extension, select, |selected| request(selected, path));
+            let query::Output::Answer { result, .. } = result? else {
+                return Err(
+                    LspErr::Protocol("document symbols returned a lookup outcome".into()).into(),
+                );
+            };
+            self.outlines.insert(
+                path.to_owned(),
+                FileOutline {
                     nodes: outline(result)?,
                     dirty,
-                })
-            }
-        };
-        Ok(Some(file))
+                },
+            );
+        }
+        Ok(self.outlines.get(path))
     }
 }
 
@@ -272,7 +269,7 @@ fn unchecked_detail(path: &Path) -> String {
     format!("no navigating server configured for .{extension}")
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Anchor {
     qualifier: Option<String>,
     line: usize,

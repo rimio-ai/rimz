@@ -17,28 +17,6 @@ pub(super) struct Record {
     pub reason: super::registry::StopReason,
 }
 
-fn estimate_records(
-    records: &[Record],
-    project: &Path,
-    server: &str,
-    settings: &str,
-    fallback: u64,
-) -> u64 {
-    records
-        .iter()
-        .rev()
-        .filter(|record| {
-            record.project.as_deref() == Some(project)
-                && record.server == server
-                && record.settings_hash == settings
-                && record.ready_ms.is_some()
-        })
-        .take(5)
-        .map(|record| record.peak_rss_kb.saturating_mul(1024))
-        .max()
-        .unwrap_or(fallback)
-}
-
 pub(super) fn estimate(project: &Path, server: &str, settings: &str, fallback: u64) -> u64 {
     Needs::read().estimate(project, server, settings, fallback)
 }
@@ -60,7 +38,19 @@ impl Needs {
 
     /// Largest of the last five matching peaks, or the caller's fallback.
     fn estimate(&self, project: &Path, server: &str, settings: &str, fallback: u64) -> u64 {
-        estimate_records(&self.0, project, server, settings, fallback)
+        self.0
+            .iter()
+            .rev()
+            .filter(|record| {
+                record.project.as_deref() == Some(project)
+                    && record.server == server
+                    && record.settings_hash == settings
+                    && record.ready_ms.is_some()
+            })
+            .take(5)
+            .map(|record| record.peak_rss_kb.saturating_mul(1024))
+            .max()
+            .unwrap_or(fallback)
     }
 
     /// What the row's next start needs: its project's learned peak, else the
@@ -216,8 +206,9 @@ mod tests {
                 reason: crate::lsp::registry::StopReason::Released,
             })
             .collect();
-        assert_eq!(estimate_records(&records, root, "rust", "a", 99), 5 * 1024);
-        assert_eq!(estimate_records(&records, root, "rust", "b", 99), 99);
+        let needs = Needs(records);
+        assert_eq!(needs.estimate(root, "rust", "a", 99), 5 * 1024);
+        assert_eq!(needs.estimate(root, "rust", "b", 99), 99);
     }
 
     #[test]
@@ -227,22 +218,17 @@ mod tests {
             {"at_ms": 1, "root": "/checkout-b", "project": "/project", "server": "rust", "settings_hash": "a", "peak_rss_kb": 7, "ready_ms": 1, "reason": "released"},
             {"at_ms": 2, "root": "/checkout-c", "project": "/other", "server": "rust", "settings_hash": "a", "peak_rss_kb": 100, "ready_ms": 1, "reason": "released"}
         ])).unwrap();
+        let needs = Needs(records);
         assert_eq!(
-            estimate_records(&records, Path::new("/project"), "rust", "a", 99),
+            needs.estimate(Path::new("/project"), "rust", "a", 99),
             7 * 1024
         );
         assert_eq!(
-            estimate_records(&records, Path::new("/other"), "rust", "a", 99),
+            needs.estimate(Path::new("/other"), "rust", "a", 99),
             100 * 1024
         );
-        assert_eq!(
-            estimate_records(&records, Path::new("/new"), "rust", "a", 99),
-            99
-        );
-        assert_eq!(
-            estimate_records(&records, Path::new("/project"), "other", "a", 99),
-            99
-        );
+        assert_eq!(needs.estimate(Path::new("/new"), "rust", "a", 99), 99);
+        assert_eq!(needs.estimate(Path::new("/project"), "other", "a", 99), 99);
     }
 
     #[test]
@@ -251,7 +237,7 @@ mod tests {
             {"at_ms": 0, "root": "/project", "server": "rust", "settings_hash": "a", "peak_rss_kb": 100, "ready_ms": 1, "reason": "released"}
         ])).unwrap();
         assert_eq!(
-            estimate_records(&records, Path::new("/project"), "rust", "a", 99),
+            Needs(records).estimate(Path::new("/project"), "rust", "a", 99),
             99
         );
     }
@@ -274,10 +260,7 @@ mod tests {
                 reason: crate::lsp::registry::StopReason::MemoryPressure,
             })
             .collect();
-        assert_eq!(
-            estimate_records(&records, project, "rust", "a", 99),
-            9 * 1024
-        );
+        assert_eq!(Needs(records).estimate(project, "rust", "a", 99), 9 * 1024);
     }
 
     #[test]
@@ -287,7 +270,7 @@ mod tests {
             {"at_ms": 1, "root": "/project", "project": "/project", "server": "rust", "settings_hash": "a", "peak_rss_kb": 200, "reason": "released"}
         ])).unwrap();
         assert_eq!(
-            estimate_records(&records, Path::new("/project"), "rust", "a", 99),
+            Needs(records).estimate(Path::new("/project"), "rust", "a", 99),
             99
         );
     }

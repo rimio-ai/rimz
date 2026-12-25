@@ -9,7 +9,7 @@ use crate::proc::ProcessLiveness;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
@@ -81,49 +81,45 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-enum CanonicalScope<'a> {
-    Checkout { checkout: PathBuf, project: PathBuf },
-    Server { root: PathBuf, server: &'a str },
-    Project { project: PathBuf, checkout: PathBuf },
+struct Filter<'a> {
+    root: PathBuf,
+    project: Option<PathBuf>,
+    server: Option<&'a str>,
+    include_stale: bool,
 }
 
-fn matches_project(entry: &Entry, project: &Path, checkout: &Path) -> bool {
-    entry.project.as_deref() == Some(project)
-        || entry.root == checkout
-        || (entry.project.is_none() && entry.root == project)
-}
-
-impl<'a> CanonicalScope<'a> {
+impl<'a> Filter<'a> {
     fn from(scope: Scope<'a>) -> Self {
+        let include_stale = !matches!(scope, Scope::Project { .. });
         match scope {
-            Scope::Checkout { checkout, project } => Self::Checkout {
-                checkout: canonical_or_owned(checkout),
-                project: canonical_or_owned(project),
+            Scope::Checkout { checkout, project } | Scope::Project { project, checkout } => Self {
+                root: canonical_or_owned(checkout),
+                project: Some(canonical_or_owned(project)),
+                server: None,
+                include_stale,
             },
-            Scope::Server { root, server } => Self::Server {
+            Scope::Server { root, server } => Self {
                 root: canonical_or_owned(root),
-                server,
-            },
-            Scope::Project { project, checkout } => Self::Project {
-                project: canonical_or_owned(project),
-                checkout: canonical_or_owned(checkout),
+                project: None,
+                server: Some(server),
+                include_stale,
             },
         }
     }
 
     fn acts_on(&self, entry: &Entry, disposition: Disposition) -> bool {
-        match (self, disposition) {
-            (_, Disposition::Current) => false,
-            (Self::Checkout { checkout, .. }, Disposition::Stale) => entry.root == *checkout,
-            (Self::Checkout { checkout, project }, Disposition::Untrusted) => {
-                matches_project(entry, project, checkout)
-            }
-            (Self::Server { root, server }, Disposition::Stale | Disposition::Untrusted) => {
-                entry.server == *server && entry.root == *root
-            }
-            (Self::Project { .. }, Disposition::Stale) => false,
-            (Self::Project { project, checkout }, Disposition::Untrusted) => {
-                matches_project(entry, project, checkout)
+        if self.server.is_some_and(|server| entry.server != server) {
+            return false;
+        }
+        match disposition {
+            Disposition::Current => false,
+            Disposition::Stale => self.include_stale && entry.root == self.root,
+            Disposition::Untrusted => {
+                entry.root == self.root
+                    || self.project.as_deref().is_some_and(|project| {
+                        entry.project.as_deref() == Some(project)
+                            || (entry.project.is_none() && entry.root == project)
+                    })
             }
         }
     }
@@ -140,9 +136,9 @@ fn broker_is_gone(entry: &Entry, liveness: ProcessLiveness) -> bool {
             if !directory.join("sock").exists() {
                 return true;
             }
-            std::fs::read(directory.join("entry.json"))
+            registry::read_entry(&directory)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
+                .flatten()
                 .is_some_and(|current| current.nonce != entry.nonce)
         }
     }
@@ -165,7 +161,7 @@ pub fn run(
     held_servers: &BTreeMap<String, crate::trust::HeldItemRefusal>,
 ) -> Result<Report> {
     let mut report = Report::default();
-    let scope = CanonicalScope::from(scope);
+    let scope = Filter::from(scope);
     for entry in registry::read_entries()? {
         let disposition = classify(&entry, servers, held_servers);
         if !scope.acts_on(&entry, disposition) {
@@ -214,90 +210,65 @@ fn reconcile_entry(entry: &Entry, disposition: Disposition, report: &mut Report)
             Some(StopReason::Untrusted),
         ),
     };
-    let reply = registry::request(entry, &body, RPC_TIMEOUT);
-    let outcome = match reply {
-        Ok(reply) if reply["ok"] == true => {
-            let exiting = reply["exiting"] == true;
-            if exiting {
-                if wait_for_exit(entry) {
-                    report.stopped.push(ReconciledBroker {
-                        root: entry.root.clone(),
-                        server: entry.server.clone(),
-                    });
-                    if reason.is_some() {
-                        "stopped"
-                    } else {
-                        "exiting"
-                    }
+    let server = &entry.server;
+    let root = entry.root.display();
+    let (outcome, warning, error) = match registry::request(entry, &body, RPC_TIMEOUT) {
+        Ok(reply) if reply["ok"] == true && reply["exiting"] == true => {
+            if wait_for_exit(entry) {
+                report.stopped.push(ReconciledBroker {
+                    root: entry.root.clone(),
+                    server: entry.server.clone(),
+                });
+                let outcome = if reason.is_some() {
+                    "stopped"
                 } else {
-                    report.warnings.push(format!(
-                        "{} for {} did not exit within {}s",
-                        entry.server,
-                        entry.root.display(),
-                        EXIT_WAIT.as_secs()
-                    ));
-                    "timed_out"
-                }
-            } else if reason.is_some() {
-                let message = "broker ignored forced stop; run `rimz lsp stop` to end it";
-                report.warnings.push(format!(
-                    "{} for {}: {message}",
-                    entry.server,
-                    entry.root.display()
-                ));
-                record_reconciled(entry, disposition_label, reason, "failed", Some(message));
-                return;
+                    "exiting"
+                };
+                (outcome, None, None)
             } else {
-                "marked"
+                let secs = EXIT_WAIT.as_secs();
+                (
+                    "timed_out",
+                    Some(format!("{server} for {root} did not exit within {secs}s")),
+                    None,
+                )
             }
         }
+        Ok(reply) if reply["ok"] == true && reason.is_some() => {
+            let message = "broker ignored forced stop; run `rimz lsp stop` to end it";
+            (
+                "failed",
+                Some(format!("{server} for {root}: {message}")),
+                Some(message.into()),
+            )
+        }
+        Ok(reply) if reply["ok"] == true => ("marked", None, None),
         Ok(reply) => {
             let message = reply["error"]["message"]
                 .as_str()
                 .unwrap_or("unexpected broker reply");
-            report.warnings.push(format!(
-                "cannot reconcile {} for {}: {message}",
-                entry.server,
-                entry.root.display()
-            ));
-            record_reconciled(entry, disposition_label, reason, "failed", Some(message));
-            return;
+            (
+                "failed",
+                Some(format!("cannot reconcile {server} for {root}: {message}")),
+                Some(message.into()),
+            )
         }
+        Err(_) if broker_is_gone(entry, entry.broker_liveness()) => ("gone", None, None),
         Err(error) => {
-            if broker_is_gone(entry, entry.broker_liveness()) {
-                "gone"
-            } else {
-                let message = error.to_string();
-                report.warnings.push(format!(
-                    "cannot reach {} for {}: {message}",
-                    entry.server,
-                    entry.root.display()
-                ));
-                record_reconciled(
-                    entry,
-                    disposition_label,
-                    reason,
-                    "unreachable",
-                    Some(&message),
-                );
-                return;
-            }
+            let message = error.to_string();
+            (
+                "unreachable",
+                Some(format!("cannot reach {server} for {root}: {message}")),
+                Some(message),
+            )
         }
     };
-    record_reconciled(entry, disposition_label, reason, outcome, None);
+    report.warnings.extend(warning);
+    record_reconciled(entry, disposition_label, reason, outcome, error.as_deref());
 }
 
 fn wait_for_exit(entry: &Entry) -> bool {
-    let started = Instant::now();
-    loop {
-        if broker_is_gone(entry, entry.broker_liveness()) {
-            return true;
-        }
-        if started.elapsed() >= EXIT_WAIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    registry::wait_until(EXIT_WAIT, || broker_is_gone(entry, entry.broker_liveness()))
 }
 
 fn record_reconciled(
@@ -332,6 +303,7 @@ mod tests {
     use super::*;
     use crate::lsp::history;
     use serde_json::json;
+    use std::time::Instant;
 
     fn server_config(value: serde_json::Value) -> LspServerConfig {
         serde_json::from_value(value).unwrap()
@@ -471,7 +443,7 @@ mod tests {
         let legacy_row = sample_entry("/repo-wt", None, "legacy", "h");
         let other_repo = sample_entry("/other", Some("/other"), "rust", "h");
 
-        let checkout_scope = CanonicalScope::from(Scope::Checkout {
+        let checkout_scope = Filter::from(Scope::Checkout {
             checkout: Path::new("/repo"),
             project: Path::new("/repo"),
         });
@@ -484,7 +456,7 @@ mod tests {
             .map(|entry| checkout_scope.acts_on(entry, Disposition::Untrusted))
             .collect();
 
-        let server_scope = CanonicalScope::from(Scope::Server {
+        let server_scope = Filter::from(Scope::Server {
             root: Path::new("/repo"),
             server: "rust",
         });
@@ -497,7 +469,7 @@ mod tests {
             .map(|entry| server_scope.acts_on(entry, Disposition::Untrusted))
             .collect();
 
-        let project_scope = CanonicalScope::from(Scope::Project {
+        let project_scope = Filter::from(Scope::Project {
             project: Path::new("/repo"),
             checkout: Path::new("/repo-wt"),
         });

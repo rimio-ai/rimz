@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -331,17 +331,23 @@ fn read_entries_at(base: &Path) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+pub(super) fn read_entry(directory: &Path) -> Result<Option<Entry>> {
+    let bytes = match std::fs::read(directory.join("entry.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 /// One row's failure stays that row's: a newer build's entry must not break this build's reads.
 fn read_row(directory: &std::fs::DirEntry) -> Result<Option<Entry>> {
     if !directory.file_type()?.is_dir() || directory.file_name() == "queue" {
         return Ok(None);
     }
-    let bytes = match std::fs::read(directory.path().join("entry.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let Some(entry) = read_entry(&directory.path())? else {
+        return Ok(None);
     };
-    let entry: Entry = serde_json::from_slice(&bytes)?;
     if directory.file_name() != std::ffi::OsStr::new(&key(&entry.root, &entry.server)?) {
         return Err(LspErr::Protocol("registry key does not match entry".into()));
     }
@@ -404,6 +410,17 @@ fn request_at(
         return Err(LspErr::Protocol("broker nonce changed".into()));
     }
     Ok(response)
+}
+
+pub(super) fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ready()
 }
 
 pub(super) fn is_live(entry: &Entry) -> bool {

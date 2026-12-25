@@ -108,12 +108,25 @@ fn read_definitions(
         Err(error) => return vec![failure(name, "error", &error.to_string(), 1)],
     };
     targets
-        .iter()
-        .map(|target| match parse_argument(target) {
+        .into_iter()
+        .map(|(path, position)| {
+            let target = query::format_position(&path, position);
             // A printed target is checkout-relative or absolute, never relative to the caller's
             // folder, so it is read from the checkout root.
-            Ok(parsed) => read(context, sources, target, parsed, Path::new(""), full),
-            Err(error) => failure(target, "error", &error.to_string(), 1),
+            let anchor = Anchor {
+                line: 1,
+                text: target.clone(),
+                path,
+                ..Anchor::default()
+            };
+            read(
+                context,
+                sources,
+                &target,
+                (anchor, Some(position)),
+                Path::new(""),
+                full,
+            )
         })
         .collect()
 }
@@ -207,15 +220,10 @@ fn parse_argument(argument: &str) -> super::super::Result<(Anchor, Option<Positi
     {
         return Ok((
             Anchor {
-                qualifier: None,
                 line: 1,
                 text: argument.into(),
                 path: path.display().to_string(),
-                symbol: None,
-                hint: None,
-                hint_text: None,
-                hint_source: None,
-                path_source: None,
+                ..Anchor::default()
             },
             Some(position),
         ));

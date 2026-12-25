@@ -2,7 +2,7 @@
 
 use super::registry::{self, Entry, State};
 use super::{Result, installed};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Outcome {
@@ -21,7 +21,7 @@ pub(crate) fn run() -> Outcome {
             return outcome;
         }
     };
-    entries.retain(|entry| entry.broker_liveness() == crate::proc::ProcessLiveness::Live);
+    entries.retain(Entry::broker_is_alive);
     if entries.is_empty() {
         return outcome;
     }
@@ -36,7 +36,7 @@ pub(crate) fn run() -> Outcome {
         ))) else {
             continue;
         };
-        if build == installed || entry.broker_liveness() != crate::proc::ProcessLiveness::Live {
+        if build == installed || !entry.broker_is_alive() {
             continue;
         }
         let exiting = registry::request(
@@ -85,19 +85,11 @@ pub(crate) fn run() -> Outcome {
 fn kill_legacy(previous: &Entry) -> Result<Fallback> {
     let _lock = registry::lock()?;
     let directory = registry::directory(&previous.root, &previous.server)?;
-    let bytes = match std::fs::read(directory.join("entry.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Fallback::Gone),
-        Err(error) => return Err(error.into()),
+    let Some(current) = registry::read_entry(&directory)? else {
+        return Ok(Fallback::Gone);
     };
-    let current: Entry = serde_json::from_slice(&bytes)?;
     let children = crate::proc::children(current.broker_pid);
-    let decision = fallback_decision(
-        previous,
-        &current,
-        previous.broker_liveness() == crate::proc::ProcessLiveness::Live,
-        &children,
-    );
+    let decision = fallback_decision(previous, &current, previous.broker_is_alive(), &children);
     if decision != Fallback::Killed {
         return Ok(decision);
     }
@@ -109,13 +101,7 @@ fn kill_legacy(previous: &Entry) -> Result<Fallback> {
         Err(nix::errno::Errno::ESRCH) => return Ok(Fallback::Gone),
         Err(error) => return Err(std::io::Error::from(error).into()),
     }
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(3)
-        && current.broker_liveness() == crate::proc::ProcessLiveness::Live
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if current.broker_liveness() == crate::proc::ProcessLiveness::Live {
+    if !registry::wait_until(Duration::from_secs(3), || !current.broker_is_alive()) {
         return Ok(Fallback::Kept);
     }
     match std::fs::remove_file(directory.join("sock")) {
