@@ -13,6 +13,7 @@ use crate::disk::retention::TRANSCRIPT_FILE_DAYS;
 
 const QUEUE_FILE: &str = "messages.jsonl";
 const HISTORY_READ_LIMIT: usize = 500;
+const TAIL_SCAN_CHUNK_BYTES: usize = 8192;
 
 thread_local! {
     static PARSED_MESSAGES: crate::disk::parse_cache::KeyedParseCache<ParsedMessages> =
@@ -116,10 +117,75 @@ pub(in crate::store) fn append_history_many(
         let bytes = buckets.entry(path.clone()).or_default();
         push_jsonl_record(&path, bytes, message)?;
     }
-    for (path, bytes) in buckets {
+    for (path, mut bytes) in buckets {
+        if repair_history_tail(&path)? {
+            bytes.insert(0, b'\n');
+        }
         atomic::append_record_bytes(&path, &bytes)?;
     }
     Ok(())
+}
+
+fn repair_history_tail(path: &Path) -> Result<bool> {
+    use io::{Read as _, Seek as _};
+
+    let map_io = |source| MessageStoreErr::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let (len, tail_start, tail) = {
+        let mut file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(map_io(source)),
+        };
+        let len = file.seek(io::SeekFrom::End(0)).map_err(map_io)?;
+        if len == 0 {
+            return Ok(false);
+        }
+        file.seek(io::SeekFrom::Start(len - 1)).map_err(map_io)?;
+        let mut last = [0u8; 1];
+        file.read_exact(&mut last).map_err(map_io)?;
+        if last[0] == b'\n' {
+            return Ok(false);
+        }
+
+        let mut pos = len;
+        let mut chunk = [0u8; TAIL_SCAN_CHUNK_BYTES];
+        let tail_start = loop {
+            let chunk_len = usize::try_from(pos).unwrap_or(chunk.len()).min(chunk.len());
+            let start = pos - chunk_len as u64;
+            file.seek(io::SeekFrom::Start(start)).map_err(map_io)?;
+            file.read_exact(&mut chunk[..chunk_len]).map_err(map_io)?;
+            if let Some(rel) = chunk[..chunk_len].iter().rposition(|&byte| byte == b'\n') {
+                break start + rel as u64 + 1;
+            }
+            if start == 0 {
+                break 0;
+            }
+            pos = start;
+        };
+
+        file.seek(io::SeekFrom::Start(tail_start)).map_err(map_io)?;
+        let mut tail = Vec::with_capacity(usize::try_from(len - tail_start).unwrap_or(0));
+        file.read_to_end(&mut tail).map_err(map_io)?;
+        (len, tail_start, tail)
+    };
+
+    match serde_json::from_slice::<MessageRecord>(tail.trim_ascii()) {
+        Ok(_) => Ok(true),
+        Err(source) => {
+            warn!(
+                path = %path.display(),
+                previous_len = len,
+                truncated_to = tail_start,
+                error = %source,
+                "truncating torn trailing message history record"
+            );
+            atomic::truncate_file(path, tail_start)?;
+            Ok(false)
+        }
+    }
 }
 
 pub(in crate::store) fn list_history(messages_dir: &Path) -> Result<Vec<MessageRecord>> {
@@ -195,6 +261,8 @@ fn row_in_file<T: serde::de::DeserializeOwned>(
     message_id: &crate::ids::MessageId,
     id: fn(&T) -> &crate::ids::MessageId,
 ) -> Result<Option<T>> {
+    use io::BufRead as _;
+
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -205,13 +273,47 @@ fn row_in_file<T: serde::de::DeserializeOwned>(
             });
         }
     };
-    for row in serde_json::Deserializer::from_reader(io::BufReader::new(file)).into_iter::<T>() {
-        let row = row.map_err(|source| MessageStoreErr::Json {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if id(&row) == message_id {
-            return Ok(Some(row));
+    let mut reader = io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut line_number = 0usize;
+    loop {
+        buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|source| MessageStoreErr::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if read == 0 {
+            break;
+        }
+        line_number += 1;
+        let terminated = buf.ends_with(b"\n");
+        let line = buf.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<T>(line) {
+            Ok(row) => {
+                if id(&row) == message_id {
+                    return Ok(Some(row));
+                }
+            }
+            Err(source) if !terminated => {
+                warn!(
+                    path = %path.display(),
+                    line = line_number,
+                    error = %source,
+                    "skipping torn trailing message queue record"
+                );
+                break;
+            }
+            Err(source) => {
+                return Err(MessageStoreErr::Json {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
         }
     }
     Ok(None)
@@ -625,6 +727,75 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![&live.message_id]
         );
+    }
+
+    #[test]
+    fn row_lookups_skip_torn_trailing_line_and_fail_on_terminated_corrupt_line() {
+        let dir = tempdir().unwrap();
+        let messages_dir = dir.path().join("messages");
+        let history_dir = dir.path().join("history");
+        let agent = agent();
+
+        let mut queued = MessageRecord::new(
+            WorkspaceId::from_project_root(dir.path()),
+            &agent,
+            "queued".to_owned(),
+            DeliveryGate::Done,
+        );
+        queued.message_id = fixed_message_id(1);
+        write_queue(&messages_dir, std::slice::from_ref(&queued)).unwrap();
+        let mut queue_bytes = fs::read(queue_path(&messages_dir)).unwrap();
+        queue_bytes.extend_from_slice(b"{\"message_id\"");
+        fs::write(queue_path(&messages_dir), &queue_bytes).unwrap();
+
+        let mut archived = MessageRecord::new(
+            WorkspaceId::from_project_root(dir.path()),
+            &agent,
+            "archived".to_owned(),
+            DeliveryGate::Done,
+        );
+        archived.message_id = fixed_message_id(2);
+        archived.status = MessageStatus::Delivered;
+        append_history_many(&history_dir, std::slice::from_ref(&archived)).unwrap();
+        let bucket = history_dir.join(bucket_file_name(archived.updated_at, TRANSCRIPT_FILE_DAYS));
+        let mut bucket_bytes = fs::read(&bucket).unwrap();
+        bucket_bytes.extend_from_slice(b"{\"message_id\"");
+        fs::write(&bucket, &bucket_bytes).unwrap();
+
+        let absent = fixed_message_id(99);
+        assert_eq!(
+            read_status(&messages_dir, &history_dir, &queued.message_id).unwrap(),
+            Some(MessageStatus::Queued)
+        );
+        assert_eq!(
+            read_record(&messages_dir, &history_dir, &queued.message_id)
+                .unwrap()
+                .map(|row| row.message_id),
+            Some(queued.message_id.clone())
+        );
+        assert_eq!(
+            read_status(&messages_dir, &history_dir, &archived.message_id).unwrap(),
+            Some(MessageStatus::Delivered)
+        );
+        assert_eq!(
+            read_record(&messages_dir, &history_dir, &archived.message_id)
+                .unwrap()
+                .map(|row| row.message_id),
+            Some(archived.message_id.clone())
+        );
+        assert_eq!(
+            read_status(&messages_dir, &history_dir, &absent).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_record(&messages_dir, &history_dir, &absent).unwrap(),
+            None
+        );
+
+        queue_bytes.push(b'\n');
+        fs::write(queue_path(&messages_dir), &queue_bytes).unwrap();
+        let err = read_status(&messages_dir, &history_dir, &absent).unwrap_err();
+        assert!(matches!(err, MessageStoreErr::Json { .. }), "{err:?}");
     }
 
     fn fixed_message_id(value: u64) -> MessageId {
