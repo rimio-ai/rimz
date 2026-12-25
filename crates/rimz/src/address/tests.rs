@@ -953,7 +953,7 @@ fn an_explicit_trunk_miss_uses_the_root_header_and_an_old_spelling_its_own() {
             &[],
             "@fox",
             &AgentSelector::NameOrSession("fox".to_owned()),
-            Some(&LaneSelector::trunk()),
+            Some(&LaneSelector::Trunk),
             origin,
             false,
         );
