@@ -874,7 +874,7 @@ fn wait_for_master(
                 .map_err(|err| format!("preparing SSH control socket: {err}"))
                 .and_then(|()| {
                     outage.begin_attempt();
-                    reachability.begin_attempt(now);
+                    reachability.begin_attempt();
                     MasterAttempt::spawn(
                         plan.master(control_path, policy.master_connect_timeout),
                         control_path.to_path_buf(),
@@ -1128,8 +1128,8 @@ impl ReachabilityDriver {
         self.next_dial = now + interval;
     }
 
-    fn begin_attempt(&mut self, now: Instant) {
-        self.pacer.begin_attempt(now);
+    fn begin_attempt(&mut self) {
+        self.pacer.begin_attempt();
     }
 
     fn note_attempt_failed(&mut self, now: Instant) {

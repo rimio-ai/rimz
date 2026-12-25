@@ -40,14 +40,6 @@ pub enum StageStatus {
     Suspect,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecoveryStage {
-    Internet,
-    Server,
-    Session,
-    Multiplexer,
-}
-
 /// Which connection transition the panel presents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectStage {
@@ -80,7 +72,6 @@ impl HandoffStage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageFrame {
-    pub stage: RecoveryStage,
     pub status: StageStatus,
     pub label: String,
     pub detail: String,
@@ -104,13 +95,15 @@ struct Checkpoint {
 }
 
 impl Checkpoint {
-    fn frame(
-        &self,
-        stage: RecoveryStage,
-        label: &str,
-        attaching: bool,
-        suspect: bool,
-    ) -> StageFrame {
+    fn new(endpoint_label: String) -> Self {
+        Self {
+            endpoint_label,
+            result: None,
+            tun: None,
+        }
+    }
+
+    fn frame(&self, label: &str, attaching: bool, suspect: bool) -> StageFrame {
         let mut status = if attaching {
             StageStatus::Ok
         } else {
@@ -134,7 +127,6 @@ impl Checkpoint {
             }
         }
         StageFrame {
-            stage,
             status,
             label: label.to_owned(),
             detail,
@@ -200,12 +192,8 @@ impl RecoveryPanel {
             wait_started: false,
             grace_this_wait: true,
             shown_at: None,
-            internet: internet.map(|probe| Checkpoint {
-                endpoint_label: probe.host().to_owned(),
-                result: None,
-                tun: None,
-            }),
-            server: server.map(checkpoint),
+            internet: internet.map(|probe| Checkpoint::new(probe.host().to_owned())),
+            server: server.map(|plan| Checkpoint::new(endpoint_label(plan))),
             master_ready: false,
             attempt: 0,
             last_error: None,
@@ -278,12 +266,7 @@ impl RecoveryPanel {
     pub fn frame(&self, outage_for: Duration, phase: FooterPhase) -> RecoveryFrame {
         let mut rows = Vec::with_capacity(4);
         if let Some(checkpoint) = &self.internet {
-            let mut row = checkpoint.frame(
-                RecoveryStage::Internet,
-                "Internet",
-                self.master_ready,
-                false,
-            );
+            let mut row = checkpoint.frame("Internet", self.master_ready, false);
             if !self.master_ready && phase == FooterPhase::WaitingForNetwork {
                 row.status = StageStatus::Active;
                 row.detail.push_str(" · waiting for network");
@@ -291,16 +274,10 @@ impl RecoveryPanel {
             rows.push(row);
         }
         if let Some(checkpoint) = &self.server {
-            rows.push(checkpoint.frame(
-                RecoveryStage::Server,
-                "Server",
-                self.master_ready,
-                self.attempt >= 2,
-            ));
+            rows.push(checkpoint.frame("Server", self.master_ready, self.attempt >= 2));
         }
         rows.push(self.session_frame(phase));
         rows.push(StageFrame {
-            stage: RecoveryStage::Multiplexer,
             status: if self.master_ready {
                 StageStatus::Active
             } else {
@@ -356,7 +333,6 @@ impl RecoveryPanel {
             (status, detail)
         };
         StageFrame {
-            stage: RecoveryStage::Session,
             status,
             label: "SSH session".to_owned(),
             detail,
@@ -395,14 +371,6 @@ fn endpoint_label(plan: &DialPlan) -> String {
     }
 }
 
-fn checkpoint(plan: &DialPlan) -> Checkpoint {
-    Checkpoint {
-        endpoint_label: endpoint_label(plan),
-        result: None,
-        tun: None,
-    }
-}
-
 fn checkpoint_status(reachable: bool) -> StageStatus {
     if reachable {
         StageStatus::Ok
@@ -438,11 +406,11 @@ mod tests {
         )
     }
 
-    fn row(frame: &RecoveryFrame, stage: RecoveryStage) -> &StageFrame {
+    fn row<'a>(frame: &'a RecoveryFrame, label: &str) -> &'a StageFrame {
         frame
             .rows
             .iter()
-            .find(|row| row.stage == stage)
+            .find(|row| row.label == label)
             .expect("stage row")
     }
 
@@ -540,13 +508,9 @@ mod tests {
                 .frame(Duration::ZERO, FooterPhase::Connecting)
                 .rows
                 .iter()
-                .map(|row| row.stage)
+                .map(|row| row.label.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                RecoveryStage::Internet,
-                RecoveryStage::Session,
-                RecoveryStage::Multiplexer,
-            ]
+            vec!["Internet", "SSH session", "Multiplexer"]
         );
     }
 
@@ -632,30 +596,21 @@ mod tests {
         assert_eq!(frame.outage_for, Duration::from_secs(133));
         assert_eq!(frame.attempt, 7);
         assert_eq!(
-            row(&frame, RecoveryStage::Session).detail,
+            row(&frame, "SSH session").detail,
             "Permission denied (publickey). · retry in 12s"
         );
-        assert_eq!(
-            row(&frame, RecoveryStage::Session).status,
-            StageStatus::Active
-        );
+        assert_eq!(row(&frame, "SSH session").status, StageStatus::Active);
 
         let connecting = panel.frame(Duration::from_secs(133), FooterPhase::Connecting);
         assert_eq!(
-            row(&connecting, RecoveryStage::Session).detail,
+            row(&connecting, "SSH session").detail,
             "Permission denied (publickey)."
         );
-        assert_eq!(
-            row(&connecting, RecoveryStage::Session).status,
-            StageStatus::Active
-        );
+        assert_eq!(row(&connecting, "SSH session").status, StageStatus::Active);
         assert_eq!(panel.last_error(), Some("Permission denied (publickey)."));
         panel.note_ssh_error(None);
         let connecting = panel.frame(Duration::from_secs(134), FooterPhase::Connecting);
-        assert_eq!(
-            row(&connecting, RecoveryStage::Session).detail,
-            "reconnecting…"
-        );
+        assert_eq!(row(&connecting, "SSH session").detail, "reconnecting…");
     }
 
     #[test]
@@ -665,7 +620,7 @@ mod tests {
             let frame = panel.frame(Duration::ZERO, FooterPhase::Connecting);
             let multiplexer = frame.rows.last().expect("multiplexer row");
 
-            assert_eq!(multiplexer.stage, RecoveryStage::Multiplexer);
+            assert_eq!(multiplexer.label, "Multiplexer");
             assert_eq!(multiplexer.status, StageStatus::Waiting);
             assert_eq!(multiplexer.detail, "waiting");
         }
@@ -679,13 +634,10 @@ mod tests {
 
         let frame = panel.frame(Duration::ZERO, FooterPhase::Connecting);
         assert!(frame.attaching);
-        assert_eq!(row(&frame, RecoveryStage::Session).status, StageStatus::Ok);
-        assert_eq!(row(&frame, RecoveryStage::Session).detail, "connected");
-        assert_eq!(
-            row(&frame, RecoveryStage::Multiplexer).status,
-            StageStatus::Active
-        );
-        assert_eq!(row(&frame, RecoveryStage::Multiplexer).detail, "attaching…");
+        assert_eq!(row(&frame, "SSH session").status, StageStatus::Ok);
+        assert_eq!(row(&frame, "SSH session").detail, "connected");
+        assert_eq!(row(&frame, "Multiplexer").status, StageStatus::Active);
+        assert_eq!(row(&frame, "Multiplexer").detail, "attaching…");
     }
 
     #[test]
@@ -702,7 +654,7 @@ mod tests {
         panel.note_master_ready();
 
         let frame = panel.frame(Duration::ZERO, FooterPhase::Connecting);
-        let handoff = row(&frame, RecoveryStage::Multiplexer);
+        let handoff = frame.rows.last().expect("handoff row");
 
         assert_eq!(handoff.label, "Web tunnel");
         assert_eq!(handoff.detail, "opening…");
@@ -717,10 +669,7 @@ mod tests {
 
         let frame = panel.frame(Duration::ZERO, FooterPhase::Connecting);
         assert!(!frame.attaching);
-        assert_eq!(
-            row(&frame, RecoveryStage::Multiplexer).status,
-            StageStatus::Waiting
-        );
+        assert_eq!(row(&frame, "Multiplexer").status, StageStatus::Waiting);
     }
 
     #[test]
@@ -732,14 +681,8 @@ mod tests {
 
         let frame = panel.frame(Duration::ZERO, FooterPhase::Connecting);
         assert!(!frame.attaching);
-        assert_eq!(
-            row(&frame, RecoveryStage::Session).status,
-            StageStatus::Active
-        );
-        assert_eq!(
-            row(&frame, RecoveryStage::Multiplexer).status,
-            StageStatus::Waiting
-        );
+        assert_eq!(row(&frame, "SSH session").status, StageStatus::Active);
+        assert_eq!(row(&frame, "Multiplexer").status, StageStatus::Waiting);
     }
 
     #[test]
