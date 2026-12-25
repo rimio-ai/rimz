@@ -89,19 +89,23 @@ fn seven_days() -> Duration {
 #[test]
 fn reopen_argv_shapes_match_resume_command_contract() {
     assert_eq!(
-        Reopen::Session {
-            reference: "@sess-1".to_owned(),
-        }
-        .argv(),
+        reopen_argv("@sess-1", None, None),
         vec!["agents", "resume", "@sess-1"]
     );
     assert_eq!(
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        }
-        .argv(),
+        reopen_argv("@sess-1", None, Some("palette-seams")),
+        vec!["agents", "resume", "@sess-1"]
+    );
+    assert_eq!(
+        reopen_argv("@sess-1", Some(("forge", "reviewer")), None),
+        vec!["agents", "resume", "@sess-1"]
+    );
+    assert_eq!(
+        reopen_argv(
+            "@sess-1",
+            Some(("forge", "reviewer")),
+            Some("palette-seams")
+        ),
         vec![
             "agents",
             "forge.reviewer",
@@ -109,36 +113,6 @@ fn reopen_argv_shapes_match_resume_command_contract() {
             "-w",
             "palette-seams"
         ]
-    );
-    assert_eq!(
-        Reopen::for_row("@sess-1", None, None),
-        Reopen::Session {
-            reference: "@sess-1".to_owned(),
-        }
-    );
-    assert_eq!(
-        Reopen::for_row("@sess-1", None, Some("palette-seams")),
-        Reopen::Session {
-            reference: "@sess-1".to_owned(),
-        }
-    );
-    assert_eq!(
-        Reopen::for_row("@sess-1", Some(("forge", "reviewer")), None),
-        Reopen::Session {
-            reference: "@sess-1".to_owned(),
-        }
-    );
-    assert_eq!(
-        Reopen::for_row(
-            "@sess-1",
-            Some(("forge", "reviewer")),
-            Some("palette-seams")
-        ),
-        Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        }
     );
 }
 
@@ -242,28 +216,11 @@ fn filter_membership_excludes_live_replaced_native_and_non_resumable() {
     assert_eq!(solo.closed, ClosedClock::Ended(ago(120)));
     assert_eq!(solo.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(solo.effort.as_deref(), Some("high"));
-    assert_eq!(
-        solo.reopen,
-        Reopen::Session {
-            reference: "@solo-sess-42".to_owned(),
-        }
-    );
-    assert_eq!(
-        solo.reopen.argv(),
-        vec!["agents", "resume", "@solo-sess-42"]
-    );
     assert_eq!(solo.blocked, None);
 
     let kid = &rows[1];
     assert_eq!(kid.parent.as_deref(), Some("@parent-oak"));
     assert_eq!(kid.description.as_deref(), Some("map sidebar consumers"));
-    assert_eq!(
-        kid.reopen,
-        Reopen::Session {
-            reference: "@old-kid".to_owned(),
-        }
-    );
-    assert_eq!(kid.reopen.argv(), vec!["agents", "resume", "@old-kid"]);
     assert_eq!(kid.blocked, Some(ClosedBlock::ParentEnded));
 }
 
@@ -384,25 +341,8 @@ fn filter_includes_paneless_launched_children_from_live_and_deduplicates_audit()
     assert_eq!(ids, vec!["both-kid", "ended-live-only-kid"]);
     assert_eq!(rows[0].parent.as_deref(), Some("@level-kernel"));
     assert_eq!(rows[0].closed, ClosedClock::Ended(ago(100)));
-    assert_eq!(
-        rows[0].reopen,
-        Reopen::Session {
-            reference: "@both-kid".to_owned(),
-        }
-    );
-    assert_eq!(rows[0].reopen.argv(), vec!["agents", "resume", "@both-kid"]);
     assert_eq!(rows[1].parent.as_deref(), Some("@level-kernel"));
     assert_eq!(rows[1].closed, ClosedClock::Ended(ago(200)));
-    assert_eq!(
-        rows[1].reopen,
-        Reopen::Session {
-            reference: "@ended-live-only-kid".to_owned(),
-        }
-    );
-    assert_eq!(
-        rows[1].reopen.argv(),
-        vec!["agents", "resume", "@ended-live-only-kid"]
-    );
 }
 
 #[test]
@@ -544,37 +484,7 @@ fn filter_drops_live_again_team_seats_and_reopens_every_seat_by_session() {
         ]
     );
     assert_eq!(rows[0].worktree.as_deref(), Some("wt"));
-    assert_eq!(
-        rows[0].reopen,
-        Reopen::Session {
-            reference: "@closed-coder".to_owned(),
-        }
-    );
-    assert_eq!(
-        rows[0].reopen.argv(),
-        vec!["agents", "resume", "@closed-coder"]
-    );
     assert_eq!(rows[1].worktree.as_deref(), Some("wt"));
-    assert_eq!(
-        rows[1].reopen,
-        Reopen::Session {
-            reference: "@closed-review-coder".to_owned(),
-        }
-    );
-    assert_eq!(
-        rows[1].reopen.argv(),
-        vec!["agents", "resume", "@closed-review-coder"]
-    );
-    assert_eq!(
-        rows[3].reopen,
-        Reopen::Session {
-            reference: "@closed-room-seat".to_owned(),
-        }
-    );
-    assert_eq!(
-        rows[3].reopen.argv(),
-        vec!["agents", "resume", "@closed-room-seat"]
-    );
     assert_eq!(rows[3].worktree, None);
 }
 
@@ -701,16 +611,6 @@ fn filter_marks_worktree_gone_when_saved_directory_is_missing() {
     assert_eq!(rows[1].blocked, None);
     assert_eq!(rows[2].session.as_str(), "gone-sess");
     assert_eq!(rows[2].blocked, Some(ClosedBlock::WorktreeGone));
-    assert_eq!(
-        rows[2].reopen,
-        Reopen::Session {
-            reference: "@gone-sess".to_owned(),
-        }
-    );
-    assert_eq!(
-        rows[2].reopen.argv(),
-        vec!["agents", "resume", "@gone-sess"]
-    );
 }
 
 #[test]

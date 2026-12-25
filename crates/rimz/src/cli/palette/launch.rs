@@ -1351,29 +1351,18 @@ impl ContinueSeatStep {
     }
 
     pub(super) fn for_reopen(row: &ClosedRow, label: &str) -> Self {
-        let seat_info = match &row.agent.reopen {
-            rimz::address::closed::Reopen::TeamSeat {
-                team,
-                role,
-                worktree,
-            } => Some(TeamSeatKey {
-                team: team.clone(),
-                role: role.clone(),
-                lane: worktree.clone(),
-            }),
-            rimz::address::closed::Reopen::Session { .. } => row
-                .agent
-                .team
-                .as_ref()
-                .zip(row.agent.role.as_ref())
-                .and_then(|(team, role)| {
-                    row.agent.worktree.as_ref().map(|lane| TeamSeatKey {
-                        team: team.clone(),
-                        role: role.clone(),
-                        lane: lane.clone(),
-                    })
-                }),
-        };
+        let seat_info = row
+            .agent
+            .team
+            .as_ref()
+            .zip(row.agent.role.as_ref())
+            .and_then(|(team, role)| {
+                row.agent.worktree.as_ref().map(|lane| TeamSeatKey {
+                    team: team.clone(),
+                    role: role.clone(),
+                    lane: lane.clone(),
+                })
+            });
         Self {
             seat: label.to_owned(),
             focus_target: ContinueFocusTarget::Session {

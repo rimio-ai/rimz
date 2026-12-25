@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock, Reopen};
+use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock, reopen_argv};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
@@ -579,10 +579,8 @@ impl ClosedRow {
     }
 
     pub(super) fn reopen_args(&self) -> Vec<String> {
-        let mut args = self.agent.reopen.argv();
-        if !args.iter().any(|arg| arg == "--bg") {
-            args.push("--bg".to_owned());
-        }
+        let mut args = reopen_argv(&format!("@{}", self.agent.session), None, None);
+        args.push("--bg".to_owned());
         args
     }
 
@@ -7081,15 +7079,9 @@ impl PaletteState {
     }
 
     fn live_card_for_closed_row(&self, row: &ClosedRow) -> Option<&Candidate> {
-        self.cards.iter().find(|card| {
-            card.pane.is_some()
-                && (card.id == row.agent.session.as_str()
-                    || matches!(
-                        &row.agent.reopen,
-                        Reopen::TeamSeat { team, role, worktree }
-                            if card_matches_seat(card, team, role, worktree)
-                    ))
-        })
+        self.cards
+            .iter()
+            .find(|card| card.pane.is_some() && card.id == row.agent.session.as_str())
     }
 
     pub(super) fn visible_closed_rows(&self) -> Vec<&ClosedRow> {
@@ -7108,27 +7100,8 @@ impl PaletteState {
             .filter(|card| card.pane.is_some())
             .map(|card| card.id.as_str())
             .collect();
-        let live_team_cards: Vec<&Candidate> = self
-            .cards
-            .iter()
-            .filter(|card| card.pane.is_some() && (card.cohort.is_some() || card.team.is_some()))
-            .collect();
         rows.iter()
-            .filter(|row| {
-                if live_ids.contains(row.agent.session.as_str()) {
-                    return false;
-                }
-                match &row.agent.reopen {
-                    Reopen::TeamSeat {
-                        team,
-                        role,
-                        worktree,
-                    } => !live_team_cards
-                        .iter()
-                        .any(|card| card_matches_seat(card, team, role, worktree)),
-                    Reopen::Session { .. } => true,
-                }
-            })
+            .filter(|row| !live_ids.contains(row.agent.session.as_str()))
             .collect()
     }
 

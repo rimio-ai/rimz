@@ -19449,12 +19449,8 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
         .expect("Continue must yield ContinueSeats plan");
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].seat, "forge.reviewer");
-    let mut hint_resume = rimz::address::closed::Reopen::for_row(
-        "",
-        Some(("forge", "reviewer")),
-        Some("palette-seams"),
-    )
-    .argv();
+    let mut hint_resume =
+        rimz::address::closed::reopen_argv("", Some(("forge", "reviewer")), Some("palette-seams"));
     hint_resume.push("--bg".to_owned());
     assert_eq!(steps[0].resume_args, hint_resume);
     assert_eq!(
@@ -19641,12 +19637,8 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
     assert_eq!(steps.len(), 2);
     for (step, role) in steps.iter().zip(["scout", "reviewer"]) {
         assert_eq!(step.seat, format!("forge.{role}"));
-        let mut hint_resume = rimz::address::closed::Reopen::for_row(
-            "",
-            Some(("forge", role)),
-            Some("palette-seams"),
-        )
-        .argv();
+        let mut hint_resume =
+            rimz::address::closed::reopen_argv("", Some(("forge", role)), Some("palette-seams"));
         hint_resume.push("--bg".to_owned());
         assert_eq!(step.resume_args, hint_resume);
         assert_eq!(
@@ -29514,9 +29506,6 @@ impl ClosedRowBuilder {
                 end_reason: None,
                 model: Some("Opus 5.5".to_owned()),
                 effort: Some("high".to_owned()),
-                reopen: rimz::address::closed::Reopen::Session {
-                    reference: format!("@{session}"),
-                },
                 blocked: None,
             },
             session_backed: true,
@@ -29557,11 +29546,6 @@ impl ClosedRowBuilder {
 
     fn parent(mut self, parent: &str) -> Self {
         self.agent.parent = Some(parent.to_owned());
-        self
-    }
-
-    fn reopen(mut self, reopen: rimz::address::closed::Reopen) -> Self {
-        self.agent.reopen = reopen;
         self
     }
 
@@ -29649,46 +29633,6 @@ fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
     assert!(
         !empty_frame.contains("CLOSED"),
         "empty CLOSED roster must omit header:\n{empty_frame}"
-    );
-}
-
-#[test]
-fn visible_closed_rows_drops_team_seat_when_seat_returns_with_new_session() {
-    use rimz::address::closed::{ClosedClock, Reopen};
-
-    let now = closed_test_now();
-    let mut live_scout =
-        closed_test_live_card("sess-new", 4, "@scout", "claude", "running", "fresh scout");
-    live_scout.worktree = "palette-seams".to_owned();
-    live_scout.group_key = "palette-seams".to_owned();
-    live_scout.team = Some("forge".to_owned());
-    live_scout.role = Some("scout".to_owned());
-
-    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
-    state.refresh_room_at(RoomRoster::from_cards(vec![live_scout]), true, now);
-
-    let closed_seat = ClosedRowBuilder::new(
-        "sess-old",
-        "@scout",
-        "claude",
-        ClosedClock::Ended(now - Duration::from_secs(1800)),
-    )
-    .description("old scout")
-    .worktree("palette-seams")
-    .branch("palette-seams")
-    .team_role("forge", "scout")
-    .reopen(Reopen::TeamSeat {
-        team: "forge".to_owned(),
-        role: "scout".to_owned(),
-        worktree: "palette-seams".to_owned(),
-    })
-    .build();
-    state.set_closed_state(ClosedState::Ready(vec![closed_seat]));
-
-    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
-    assert!(
-        ids.iter().all(|id| id != "closed:sess-old"),
-        "CLOSED TeamSeat row must disappear once the same seat is live under a new session: {ids:?}"
     );
 }
 
@@ -30079,7 +30023,7 @@ fn closed_loader_starts_immediately_after_first_frame_and_shortens_poll_timeout(
 
 #[test]
 fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
-    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
 
     let now = closed_test_now();
     let rows = vec![
@@ -30124,11 +30068,6 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
         .worktree("palette-seams")
         .branch("palette-seams")
         .team_role("forge", "scout")
-        .reopen(Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "scout".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        })
         .session_backed(false)
         .build(),
     ];
@@ -30257,9 +30196,8 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
     let unbacked_frame =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        unbacked_frame.contains("no resumable session")
-            && !unbacked_frame.contains("agents resume @"),
-        "TeamSeat muted row must show no resumable session and never advise agents resume @:\n{unbacked_frame}"
+        unbacked_frame.contains("no resumable session"),
+        "unbacked muted row must show no resumable session:\n{unbacked_frame}"
     );
 }
 
@@ -30731,7 +30669,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
 
 #[test]
 fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let solo = ClosedRowBuilder::new(
@@ -30765,14 +30703,13 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
     .worktree("palette-seams")
     .branch("palette-seams")
     .team_role("forge", "reviewer")
-    .reopen(Reopen::TeamSeat {
-        team: "forge".to_owned(),
-        role: "reviewer".to_owned(),
-        worktree: "palette-seams".to_owned(),
-    })
     .build();
 
-    for row in [&solo, &child, &team_seat] {
+    for (row, expected_session) in [
+        (&solo, "@3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90"),
+        (&child, "@0a1b2c3d-4c1f-9d2e-6a8f1c2b3d4e"),
+        (&team_seat, "@sess-seat-1"),
+    ] {
         let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
         state.refresh_room_at(RoomRoster::default(), true, now);
         state.set_closed_state(ClosedState::Ready(vec![row.clone()]));
@@ -30787,9 +30724,10 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
             .continue_steps()
             .expect("reopen must run through ContinueSeats");
         assert_eq!(steps.len(), 1);
-        let mut expected = row.agent.reopen.argv();
-        expected.push("--bg".to_owned());
-        assert_eq!(steps[0].resume_args, expected);
+        assert_eq!(
+            steps[0].resume_args,
+            vec!["agents", "resume", expected_session, "--bg"]
+        );
         assert_eq!(
             steps[0].fresh_args, None,
             "reopen must never fall back to a fresh launch"
@@ -31138,7 +31076,7 @@ fn published_target_card_matches_provisional_launch_id_by_handle() {
 
 #[test]
 fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let error_cases = [
@@ -31274,11 +31212,6 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
     .worktree("palette-seams")
     .branch("palette-seams")
     .team_role("forge", "reviewer")
-    .reopen(Reopen::TeamSeat {
-        team: "forge".to_owned(),
-        role: "reviewer".to_owned(),
-        worktree: "palette-seams".to_owned(),
-    })
     .build();
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
     state.refresh_room_at(RoomRoster::default(), true, now);
@@ -34981,7 +34914,7 @@ fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_chang
 
 #[test]
 fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() {
-    use rimz::address::closed::{ClosedClock, Reopen};
+    use rimz::address::closed::ClosedClock;
 
     let now = closed_test_now();
     let live_solo = actions_test_card(
@@ -35025,23 +34958,6 @@ fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() 
         .description("shadowed by live session id")
         .build(),
     );
-    closed.push(
-        ClosedRowBuilder::new(
-            "sess-seat-shadowed",
-            "@reviewer",
-            "claude",
-            ClosedClock::Ended(now - Duration::from_secs(120)),
-        )
-        .description("shadowed by live team seat")
-        .worktree("palette-seams")
-        .team_role("forge", "reviewer")
-        .reopen(Reopen::TeamSeat {
-            team: "forge".to_owned(),
-            role: "reviewer".to_owned(),
-            worktree: "palette-seams".to_owned(),
-        })
-        .build(),
-    );
     for idx in 2..200 {
         closed.push(
             ClosedRowBuilder::new(
@@ -35065,7 +34981,6 @@ fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() 
     state.set_closed_state(ClosedState::Ready(closed));
 
     assert!(state.closed_by_session("sess-0000").is_none());
-    assert!(state.closed_by_session("sess-seat-shadowed").is_none());
     assert!(state.closed_by_session("sess-0199").is_some());
     assert_eq!(state.visible_closed_rows().len(), 198);
 
@@ -35588,11 +35503,6 @@ fn commands_for_fit_order_matches_every_card_state_and_never_puts_destructive_or
     )
     .worktree("palette-seams")
     .team_role("forge", "reviewer")
-    .reopen(rimz::address::closed::Reopen::TeamSeat {
-        team: "forge".to_owned(),
-        role: "reviewer".to_owned(),
-        worktree: "palette-seams".to_owned(),
-    })
     .build();
     muted_closed.config_mute = Some(ClosedMute::ProfileUnresolved);
     let closed_target = ActionTarget::Closed {

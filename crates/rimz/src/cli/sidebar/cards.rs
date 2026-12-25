@@ -616,7 +616,7 @@ pub(super) fn reopen(globals: &GlobalFlags, session: Option<String>) -> Result<(
         return Ok(());
     };
     let entry = &entries[index];
-    let reopen = rimz::address::closed::Reopen::for_row(
+    let args = rimz::address::closed::reopen_argv(
         &format!("@{}", entry.agent_id),
         entry.team.as_deref().zip(entry.role.as_deref()),
         entry.worktree.as_deref(),
@@ -626,7 +626,7 @@ pub(super) fn reopen(globals: &GlobalFlags, session: Option<String>) -> Result<(
         .arg("--root")
         .arg(&ctx.workspace.project_root)
         .args(["--mux", mux.as_str()])
-        .args(reopen.argv())
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

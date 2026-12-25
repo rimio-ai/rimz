@@ -104,14 +104,6 @@ pub(super) fn team_seat_command(team: &str, role: &str, worktree: Option<&str>) 
     args
 }
 
-fn resume_command(
-    reference: &str,
-    team_role: Option<(&str, &str)>,
-    worktree: Option<&str>,
-) -> Vec<String> {
-    rimz::address::closed::Reopen::for_row(reference, team_role, worktree).argv()
-}
-
 pub(super) fn stop_agent(
     reference: Option<String>,
     filters: Vec<String>,
@@ -254,7 +246,7 @@ fn finish_single_stop(
     let mut receipt = format!("stopped {label} ({})", agent.kind);
     if offers_resume(agent) {
         let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
-        let args = resume_command(
+        let args = rimz::address::closed::reopen_argv(
             &format!("@{name}"),
             agent.team.as_deref().zip(agent.role.as_deref()),
             resume_worktree_name(workspace, agent),
