@@ -487,18 +487,17 @@ impl Store {
     ) -> Result<()> {
         self.commit(|txn| {
             let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut publish = prior.is_none();
+            let mut record = rebuild_workspace_record(prior, workspace);
             record.remote_control_off = off;
             record.agent_shell = agent_shell;
             if !crate::config::Isolation::process_in_mount_view()
                 && let Some(current_ns) = crate::proc::pid_namespace_id()
             {
+                publish |= record.host_pid_ns.as_deref() != Some(current_ns);
                 record.host_pid_ns = Some(current_ns.to_owned());
             }
-            if prior.as_ref().is_none_or(|prior| {
-                record.host_pid_ns.is_some() && prior.host_pid_ns != record.host_pid_ns
-            }) {
+            if publish {
                 txn.force_publish();
             }
             record::write(txn.paths, &record)?;
@@ -514,9 +513,7 @@ impl Store {
         terminal_path: Option<String>,
     ) -> Result<()> {
         self.commit(|txn| {
-            let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut record = load_workspace_record(txn.paths, workspace)?;
             record.terminal_path = terminal_path;
             record::write(txn.paths, &record)?;
             Ok(())
@@ -531,9 +528,7 @@ impl Store {
         skipped: Vec<record::SkippedSetting>,
     ) -> Result<()> {
         self.commit(|txn| {
-            let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut record = load_workspace_record(txn.paths, workspace)?;
             record.skipped = skipped;
             record::write(txn.paths, &record)?;
             Ok(())
@@ -549,9 +544,7 @@ impl Store {
         name: &crate::ids::LoginName,
     ) -> Result<Option<crate::ids::LoginName>> {
         self.commit(|txn| {
-            let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut record = load_workspace_record(txn.paths, workspace)?;
             let prior = record.pins.insert(kind.clone(), name.clone());
             record::write(txn.paths, &record)?;
             Ok(prior)
@@ -566,9 +559,7 @@ impl Store {
         kinds: impl IntoIterator<Item = &'a AgentKind>,
     ) -> Result<crate::ids::RoomLogins> {
         self.commit(|txn| {
-            let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut record = load_workspace_record(txn.paths, workspace)?;
             let mut removed = crate::ids::RoomLogins::new();
             for kind in kinds {
                 if let Some(name) = record.pins.remove(kind) {
@@ -592,9 +583,7 @@ impl Store {
             return Ok(());
         }
         self.commit(|txn| {
-            let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let mut record =
-                workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let mut record = load_workspace_record(txn.paths, workspace)?;
             for (kind, name) in requested {
                 if let Some(current) = record.pins.get(kind)
                     && current != name
@@ -645,8 +634,7 @@ impl Store {
             }
             event_log::replace_all(&paths.events_log, &events)?;
 
-            let prior = record::read_optional(&paths.workspace_record)?;
-            let record = workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
+            let record = load_workspace_record(paths, workspace)?;
             record::write(paths, &record)?;
             Ok((
                 (messages_rewritten, events_rewritten),
@@ -1364,54 +1352,55 @@ fn write_workspace_record(
     rimz_target: Option<(PathBuf, String, bool)>,
 ) -> Result<()> {
     let prior = record::read_optional(&txn.paths.workspace_record)?;
-    let record = workspace_record_preserving_room_state(prior.as_ref(), workspace, rimz_target);
-    if prior.as_ref().is_none_or(|prior| {
-        prior.project_root != record.project_root
-            || prior.session_name != record.session_name
-            || prior.root_class != record.root_class
-            || (record.host_pid_ns.is_some() && prior.host_pid_ns != record.host_pid_ns)
-    }) {
+    let mut publish = prior.as_ref().is_none_or(|prior| {
+        prior.project_root != workspace.project_root
+            || prior.session_name != workspace.session_name
+            || prior.root_class != workspace.root_class
+    });
+    let mut record = rebuild_workspace_record(prior, workspace);
+    if let Some((rimz_bin, rimz_build, stamp_host_ns)) = rimz_target {
+        record.rimz_bin = Some(rimz_bin);
+        record.rimz_build = Some(rimz_build);
+        if stamp_host_ns && !crate::config::Isolation::process_in_mount_view() {
+            let next_ns = crate::proc::pid_namespace_id().map(ToOwned::to_owned);
+            publish |= next_ns.is_some() && record.host_pid_ns != next_ns;
+            record.host_pid_ns = next_ns;
+        }
+    }
+    if publish {
         txn.force_publish();
     }
     record::write(txn.paths, &record)?;
     Ok(())
 }
 
+fn load_workspace_record(
+    paths: &StatePaths,
+    workspace: &ResolvedWorkspace,
+) -> Result<record::WorkspaceRecord> {
+    Ok(rebuild_workspace_record(
+        record::read_optional(&paths.workspace_record)?,
+        workspace,
+    ))
+}
+
 /// A re-record keeps the room state only the owner flows set: the room-owning
 /// binary, its host PID namespace, the account launch defaults, and the hosts
 /// the user ran without. Everything else is rebuilt from the resolved workspace.
-fn workspace_record_preserving_room_state(
-    prior: Option<&record::WorkspaceRecord>,
+fn rebuild_workspace_record(
+    prior: Option<record::WorkspaceRecord>,
     workspace: &ResolvedWorkspace,
-    rimz_target: Option<(PathBuf, String, bool)>,
 ) -> record::WorkspaceRecord {
     let mut record = record::WorkspaceRecord::from_resolved(workspace);
     if let Some(prior) = prior {
-        record.pins.clone_from(&prior.pins);
-        record.skipped.clone_from(&prior.skipped);
-        record.agent_shell.clone_from(&prior.agent_shell);
-        record.terminal_path.clone_from(&prior.terminal_path);
-        record
-            .remote_control_off
-            .clone_from(&prior.remote_control_off);
-    }
-    match rimz_target {
-        Some((rimz_bin, rimz_build, stamp_host_ns)) => {
-            record.rimz_bin = Some(rimz_bin);
-            record.rimz_build = Some(rimz_build);
-            if stamp_host_ns && !crate::config::Isolation::process_in_mount_view() {
-                record.host_pid_ns = crate::proc::pid_namespace_id().map(ToOwned::to_owned);
-            } else if let Some(prior) = prior {
-                record.host_pid_ns.clone_from(&prior.host_pid_ns);
-            }
-        }
-        None => {
-            if let Some(prior) = prior {
-                record.rimz_bin.clone_from(&prior.rimz_bin);
-                record.rimz_build.clone_from(&prior.rimz_build);
-                record.host_pid_ns.clone_from(&prior.host_pid_ns);
-            }
-        }
+        record.rimz_bin = prior.rimz_bin;
+        record.rimz_build = prior.rimz_build;
+        record.host_pid_ns = prior.host_pid_ns;
+        record.pins = prior.pins;
+        record.skipped = prior.skipped;
+        record.agent_shell = prior.agent_shell;
+        record.terminal_path = prior.terminal_path;
+        record.remote_control_off = prior.remote_control_off;
     }
     record
 }
