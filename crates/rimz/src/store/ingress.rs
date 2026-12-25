@@ -43,10 +43,11 @@ pub(crate) fn stop_drainer(runtime: &RuntimePaths) -> Result<DrainerStop, EventL
             }));
         }
         let socket_path = runtime.hook_drainer_socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&socket_path) {
-            stream
+        if let Ok(mut stream) = UnixStream::connect(&socket_path)
+            && stream
                 .set_write_timeout(Some(Duration::from_millis(200)))
-                .map_err(EventLogErr::io(&socket_path))?;
+                .is_ok()
+        {
             let request = serde_json::json!({"through": 0, "reply_for": null, "stop": true});
             let _ = writeln!(stream, "{request}");
         }
