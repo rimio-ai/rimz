@@ -5638,11 +5638,9 @@ fn lsp_server_selection_batch_failures_and_mcp_hints() {
         json!({"verb": "def", "targets": ["app.py:1:5"], "server": "nope", "cwd": cwd}),
     );
     assert!(is_error, "unknown server must fail: {unknown_server}");
-    assert!(
-        unknown_server["error"]
-            .as_str()
-            .unwrap()
-            .contains("no language server named nope"),
+    assert_eq!(
+        unknown_server["error"],
+        json!("no language server named nope; configured: ruff, rust, ty"),
         "{unknown_server}"
     );
 

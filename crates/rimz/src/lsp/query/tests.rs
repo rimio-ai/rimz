@@ -1878,6 +1878,56 @@ fn callers_put_production_before_inline_and_path_tests() {
 }
 
 #[test]
+fn callers_keep_distinct_names_at_one_position_and_refs_deduplicate_locations() {
+    let root = Path::new("/checkout");
+    let uri = "file:///checkout/a.rs";
+    let start = json!({"line": 1, "character": 2});
+    let first = json!({"start": start, "end": {"line": 1, "character": 4}});
+    let second = json!({"start": start, "end": {"line": 1, "character": 6}});
+    let call = |name| {
+        json!({
+            "from": {
+                "name": name,
+                "kind": 12,
+                "uri": uri,
+                "range": first,
+                "selectionRange": first,
+            }
+        })
+    };
+    let callers = render_with_source(
+        Surface::Cli,
+        Verb::Callers,
+        root,
+        None,
+        json!([call("beta"), call("alpha")]),
+        Scope::Checkout.into(),
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!(null)),
+    )
+    .unwrap();
+    assert_eq!(callers, "a.rs\n  2:3  alpha\n  2:3  beta\n");
+
+    let refs = render_with_source(
+        Surface::Cli,
+        Verb::Refs,
+        root,
+        None,
+        json!([
+            {"uri": uri, "range": first},
+            {"uri": uri, "range": second},
+        ]),
+        Scope::Checkout.into(),
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!(null)),
+    )
+    .unwrap();
+    assert_eq!(refs, "a.rs\n  2:3  source\n");
+}
+
+#[test]
 fn find_names_reuse_outlines_per_symbol_and_remain_reusable() {
     let root = Path::new("/checkout");
     let node = |name, kind, start, end, children| {

@@ -755,6 +755,21 @@ fn fix_leaves_a_short_path_no_one_file_settles() {
 }
 
 #[test]
+fn fix_stops_outlining_short_path_candidates_at_the_second_definer() {
+    let source = "`lib.rs::Type::method`";
+    let (updated, fixes) = rewrite_in(
+        source,
+        vec![
+            ("one/lib.rs", Some(fixed_symbols()), false),
+            ("two/lib.rs", Some(fixed_symbols()), false),
+            ("three/lib.rs", None, false),
+        ],
+    );
+    assert_eq!(updated, source);
+    assert!(fixes.is_empty());
+}
+
+#[test]
 fn fix_preserves_hint_forms_and_every_other_byte() {
     for old in [1, 12] {
         for (before, after) in [
