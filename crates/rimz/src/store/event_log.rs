@@ -15,7 +15,7 @@ mod rotation;
 pub use recovery::RepairOutcome;
 pub(super) use recovery::repair;
 pub use rotation::{PruneOutcome, RotationOutcome};
-pub(super) use rotation::{newest_archives, prune_archive, rotate};
+pub(super) use rotation::{is_archive_name, newest_archives, prune_archive, rotate};
 
 pub use crate::disk::retention::{DEFAULT_RETENTION, DEFAULT_RETENTION_ARG};
 

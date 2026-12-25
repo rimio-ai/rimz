@@ -660,6 +660,8 @@ allowed-dependencies = [
     "proc",
     # A call record outlives the owned grace while its deadline has still to stop its launch.
     "store::call",
+    # Log-class archive GC shares the 32-hex archive filename predicate with event_log::rotation.
+    "store::event_log",
     "store::notes",
     "store::run",
     "store::runtime",
