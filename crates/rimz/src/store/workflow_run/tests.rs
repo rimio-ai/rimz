@@ -2337,3 +2337,90 @@ fn a_directory_symlink_cycle_inside_the_directory_is_copied_once() {
     assert!(!copy_dir(&at).join("sub").join(&loop_name).exists());
     assert!(!copy_dir(&at).join("sib_link").join(&loop_name).exists());
 }
+
+#[test]
+fn timeout_agent_treats_ended_waiting_row_as_at_rest() {
+    use crate::agents::{AgentState, AgentStatus, AskKind, OpenAsk};
+
+    let (_dir, state, _paths) = home();
+    let ts = |s: i64| Timestamp::from_second(1_700_000_000 + s).unwrap();
+    let mut row = AgentState::stub("claude", "ended-wait", AgentStatus::Waiting);
+    row.turn_started_at = Some(ts(5));
+    row.waiting_since = Some(ts(10));
+    row.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Question,
+        detail: Some("Still waiting?".to_owned()),
+        native_key: None,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+        since: ts(10),
+    });
+    row.finished_at = Some(ts(20));
+    row.ended_at = Some(ts(20));
+    row.last_activity = ts(20);
+
+    let agent = TimeoutAgent::from_agent(&state, Some(&row));
+    assert_eq!(agent.state, TimeoutAgentState::AtRest);
+    assert_eq!(agent.since, Some(ts(20)));
+    assert_eq!(agent.ask, None);
+}
+
+#[test]
+fn timeout_agent_pairs_since_and_text_from_the_same_actionable_ask() {
+    use crate::agents::context::PermissionSettle;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::agents::{AgentContext, AgentState, AgentStatus, AskKind, OpenAsk, PermissionMode};
+
+    let (_dir, state, _paths) = home();
+    let ts = |s: i64| Timestamp::from_second(1_700_000_000 + s).unwrap();
+    let mut row = AgentState::stub("codex", "settled-native", AgentStatus::Waiting);
+    row.mode = Some(PermissionMode::Auto);
+    row.waiting_since = Some(ts(18));
+    row.last_activity = ts(19);
+    row.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("Allow rm -rf?".to_owned()),
+        native_key: None,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+        since: ts(18),
+    });
+    row.context = Some(AgentContext {
+        permission_settle: Some(PermissionSettle {
+            ask_since: ts(18),
+            at: ts(19),
+        }),
+        ..AgentContext::new("codex", ts(19))
+    });
+    row.raised_ask = Some(RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ts(5),
+        basis_at: ts(5),
+        opened_at: Some(ts(5)),
+        raised_by: None,
+        text: Some("Ship release?".to_owned()),
+        brief: None,
+    });
+    assert!(row.permission_settled());
+
+    let with_text = TimeoutAgent::from_agent(&state, Some(&row));
+    assert_eq!(with_text.state, TimeoutAgentState::AskingUser);
+    assert_eq!(with_text.since, Some(ts(5)));
+    assert_eq!(with_text.ask.as_deref(), Some("Ship release?"));
+
+    row.raised_ask.as_mut().unwrap().text = None;
+    let without_text = TimeoutAgent::from_agent(&state, Some(&row));
+    assert_eq!(without_text.state, TimeoutAgentState::AskingUser);
+    assert_eq!(without_text.since, Some(ts(5)));
+    assert_eq!(
+        without_text.ask, None,
+        "a settled native ask detail must not bleed onto a textless raised ask"
+    );
+}
