@@ -447,8 +447,15 @@ fn composed_preflight_refuses_partial_recipes_before_any_press() {
     let running = AgentState::stub("partial", "sess", AgentStatus::Running);
     let idle = AgentState::stub("partial", "sess", AgentStatus::Idle);
     let interrupt = |body, missing| {
-        let (first, follow_up) = interrupt_requests(body, &running);
-        preflight_requests(&kind, first, Some(follow_up), without(missing))
+        let follow_up = submit_request(
+            body,
+            DeliveryKind::Interrupt,
+            false,
+            false,
+            false,
+            Some(&running),
+        );
+        preflight_requests(&kind, Interrupt, Some(follow_up), without(missing))
     };
     let compact_first = |delivery, missing| {
         let (command, prompts) = compact_first_requests(delivery, false, Some(&idle));

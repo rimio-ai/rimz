@@ -1204,43 +1204,25 @@ fn bare_harness_target_loads_kind_base_smart_compact_and_no_agent_skips_machine_
 }
 
 #[test]
-fn fallback_delivery_policy_preserves_original_urgency_and_force() {
-    let make = |kind: DeliveryKind, force: bool| PreparedMode {
-        kind,
-        resuming: false,
-        draft: MessageDraft {
-            about_run: None,
-            premises: crate::store::message::Premise::NONE,
-            body: MessageBody::Prompt,
-            gate: DeliveryGate::Done,
-            sender: MessageSender::Human,
-            automated: false,
-            force,
-            auto_compact: None,
-            not_before: None,
-            after: Vec::new(),
-            when: Vec::new(),
-            reply_wanted: false,
-        },
-    };
+fn delivery_policy_preserves_original_urgency_and_force() {
     assert_eq!(
-        fallback_delivery_policy(&make(DeliveryKind::Boundary, false)),
+        deliver::DeliveryPolicy::new(DeliveryKind::Boundary, false),
         deliver::DeliveryPolicy::Boundary
     );
     assert_eq!(
-        fallback_delivery_policy(&make(DeliveryKind::Steer, false)),
+        deliver::DeliveryPolicy::new(DeliveryKind::Steer, false),
         deliver::DeliveryPolicy::Steer { force: false }
     );
     assert_eq!(
-        fallback_delivery_policy(&make(DeliveryKind::Steer, true)),
+        deliver::DeliveryPolicy::new(DeliveryKind::Steer, true),
         deliver::DeliveryPolicy::Steer { force: true }
     );
     assert_eq!(
-        fallback_delivery_policy(&make(DeliveryKind::Interrupt, false)),
+        deliver::DeliveryPolicy::new(DeliveryKind::Interrupt, false),
         deliver::DeliveryPolicy::Interrupt { force: false }
     );
     assert_eq!(
-        fallback_delivery_policy(&make(DeliveryKind::Interrupt, true)),
+        deliver::DeliveryPolicy::new(DeliveryKind::Interrupt, true),
         deliver::DeliveryPolicy::Interrupt { force: true }
     );
 }

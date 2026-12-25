@@ -363,15 +363,20 @@ fn require_deliver_plan<R>(
     })
 }
 
-/// Resolve the submit key sequence for a live write, substituting [`prompt_chord`] when
-/// `allow_chord` holds and `receiver` is awaiting input.
+fn steers_compact_command(kind: &AgentKind) -> bool {
+    crate::agents::plan_compact(kind, crate::agents::CompactRequest::Plain)
+        .recipe()
+        .is_some_and(|recipe| recipe.mid_turn == crate::agents::CompactMidTurn::Steer)
+}
+
 fn resolve_submit_keys(
     kind: &crate::ids::AgentKind,
     request: crate::agents::DeliverRequest,
-    allow_chord: bool,
+    delivery: DeliveryKind,
     receiver: Option<&crate::agents::AgentState>,
 ) -> Result<&'static [crate::pane::keys::KeyStep], send::SendErr> {
-    if allow_chord
+    if request == crate::agents::DeliverRequest::SendNow
+        && delivery == DeliveryKind::Steer
         && receiver.is_some_and(crate::agents::AgentState::is_awaiting_input)
         && let Some(chord) = prompt_chord(kind)
     {

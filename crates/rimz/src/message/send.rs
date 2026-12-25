@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use crate::Store;
-use crate::agents::{AgentState, AgentStatus, CompactMidTurn, CompactRequest, DeliverRequest};
+use crate::agents::{AgentState, AgentStatus, CompactRequest, DeliverRequest};
 use crate::harness::auto_continue::CardStatus;
 use crate::launcher::agent_pane::AgentPane;
 use crate::message::{
@@ -249,10 +249,17 @@ impl LiveTarget<'_> {
                 pressed: false,
             });
         }
-        let (first, follow_up) = interrupt_requests(head.body, running);
+        let follow_up = submit_request(
+            head.body,
+            DeliveryKind::Interrupt,
+            false,
+            false,
+            false,
+            Some(running),
+        );
         let interrupt_keys = preflight_requests(
             &running.kind,
-            first,
+            DeliverRequest::Interrupt,
             Some(follow_up),
             crate::agents::plan_deliver,
         )?;
@@ -375,11 +382,11 @@ impl LiveTarget<'_> {
         };
         let receiver = fresh.as_ref().or(fallback.as_ref());
         let receiver_kind = receiver.map_or(&command.kind, |row| &row.kind);
-        let steers_command = crate::agents::plan_compact(receiver_kind, CompactRequest::Plain)
-            .recipe()
-            .is_some_and(|recipe| recipe.mid_turn == CompactMidTurn::Steer);
-        let (command_request, prompt_request) =
-            compact_first_requests(send.kind, steers_command, receiver);
+        let (command_request, prompt_request) = compact_first_requests(
+            send.kind,
+            super::steers_compact_command(receiver_kind),
+            receiver,
+        );
         preflight_requests(
             receiver_kind,
             command_request,
@@ -737,10 +744,9 @@ impl LiveTarget<'_> {
                         || (batch.len() == 2
                             && batch[1].follows_command.as_ref() == Some(&head.message_id))
                 );
-                let compact = crate::agents::plan_compact(kind, CompactRequest::Plain).recipe();
-                let declared = compact.map(|recipe| recipe.token);
-                let steers_command =
-                    compact.is_some_and(|recipe| recipe.mid_turn == CompactMidTurn::Steer);
+                let declared = crate::agents::plan_compact(kind, CompactRequest::Plain)
+                    .recipe()
+                    .map(|recipe| recipe.token);
                 let cmd_text =
                     compaction_for_receiver(head, receiver).unwrap_or_else(|| head.text.clone());
                 let line = if let Some(tail) = batch.get(1) {
@@ -752,15 +758,15 @@ impl LiveTarget<'_> {
                     cmd_text.clone()
                 };
                 let folded = folded_tail.as_deref().is_some_and(|text| !text.is_empty());
-                let (request, allow_chord) = submit_request(
+                let request = submit_request(
                     head.body,
                     send.kind,
                     folded,
-                    steers_command,
+                    super::steers_compact_command(kind),
                     false,
                     receiver,
                 );
-                let submit_keys = super::resolve_submit_keys(kind, request, allow_chord, receiver)?;
+                let submit_keys = super::resolve_submit_keys(kind, request, send.kind, receiver)?;
                 typed = Some(cmd_text);
                 (PreparedWrite::Command { line, declared }, submit_keys)
             }
@@ -773,9 +779,9 @@ impl LiveTarget<'_> {
                 let peers = crate::address::addressable_agents(self.snapshot);
                 let payload = prompt_payload(batch, &peers);
                 let slash_led = crate::store::message::opens_slash_command(&payload);
-                let (request, allow_chord) =
+                let request =
                     submit_request(head.body, send.kind, false, false, slash_led, receiver);
-                let submit_keys = super::resolve_submit_keys(kind, request, allow_chord, receiver)?;
+                let submit_keys = super::resolve_submit_keys(kind, request, send.kind, receiver)?;
                 (PreparedWrite::Prompt(payload), submit_keys)
             }
         };
@@ -1004,24 +1010,12 @@ enum PreparedWrite {
     Prompt(String),
 }
 
-fn interrupt_requests(body: MessageBody, running: &AgentState) -> (DeliverRequest, DeliverRequest) {
-    let (follow_up, _) = submit_request(
-        body,
-        DeliveryKind::Interrupt,
-        false,
-        false,
-        false,
-        Some(running),
-    );
-    (DeliverRequest::Interrupt, follow_up)
-}
-
 fn compact_first_requests(
     delivery: DeliveryKind,
     steers_command: bool,
     receiver: Option<&AgentState>,
 ) -> (DeliverRequest, Option<DeliverRequest>) {
-    let (command, _) = submit_request(
+    let command = submit_request(
         MessageBody::Command,
         delivery,
         false,
@@ -1030,7 +1024,7 @@ fn compact_first_requests(
         receiver,
     );
     let prompts = (delivery != DeliveryKind::Boundary)
-        .then(|| submit_request(MessageBody::Prompt, delivery, false, false, false, receiver).0);
+        .then(|| submit_request(MessageBody::Prompt, delivery, false, false, false, receiver));
     (command, prompts)
 }
 
@@ -1057,20 +1051,19 @@ fn submit_request(
     steers_command: bool,
     slash_led: bool,
     receiver: Option<&AgentState>,
-) -> (DeliverRequest, bool) {
+) -> DeliverRequest {
     match (body, delivery) {
         (MessageBody::Command, DeliveryKind::Steer)
             if (folded || steers_command) && receiver.is_some_and(AgentState::holds_open_turn) =>
         {
-            (DeliverRequest::SendNow, true)
+            DeliverRequest::SendNow
         }
-        (MessageBody::Command, _) => (DeliverRequest::SlashCommand, false),
-        (MessageBody::Prompt, DeliveryKind::Boundary) if slash_led => {
-            (DeliverRequest::SlashCommand, false)
+        (MessageBody::Command, _) => DeliverRequest::SlashCommand,
+        (MessageBody::Prompt, DeliveryKind::Boundary) if slash_led => DeliverRequest::SlashCommand,
+        (MessageBody::Prompt, DeliveryKind::Boundary) => DeliverRequest::Queue,
+        (MessageBody::Prompt, DeliveryKind::Steer | DeliveryKind::Interrupt) => {
+            DeliverRequest::SendNow
         }
-        (MessageBody::Prompt, DeliveryKind::Boundary) => (DeliverRequest::Queue, false),
-        (MessageBody::Prompt, DeliveryKind::Steer) => (DeliverRequest::SendNow, true),
-        (MessageBody::Prompt, DeliveryKind::Interrupt) => (DeliverRequest::SendNow, false),
     }
 }
 
