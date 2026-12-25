@@ -70,9 +70,10 @@ surface-budget = 2
 
 [[module]]
 path = "crates/rimz/src/address.rs"
-surface-budget = 68
+surface-budget = 66
 # config: handles show a workflow-embedded or repository profile by its bare name through
-# config::display_profile_name, the one reading of the stored `<workflow>~<name>` and `~<name>` forms.
+# config::display_profile_name, the one reading of the stored `<workflow>~<name>` and `~<name>` forms,
+# and `@leader` loads its team's leader seat through config::effective::load_team_leader_seat.
 allowed-dependencies = ["agents", "config", "ids", "store", "utils::path"]
 
 [[module]]
@@ -2584,6 +2585,11 @@ reason = "Keeps the url parameter and Error::UntrustedUsageUrl although probe_us
 kind = "item"
 key = "agents::adapters::kimi::payloads::KimiHookPayload"
 reason = "Keeps the unread pub(super) response field (0022abeca3) because its Option<String> type check decides whether malformed payloads with a non-string response decode or fall back to Default under decode_or_default (pass r1-024)."
+
+[[verdict]]
+kind = "item"
+key = "address::Pool"
+reason = "Its lanes field keeps each lane's candidates and launch occupants between lookups, so one Roster can address many rows: listing closed sessions took about two minutes on a room with some 900 rows when every row filtered the whole room again for each form it tried (d537584a05) (pass r1-033)."
 
 [[verdict]]
 kind = "item"
