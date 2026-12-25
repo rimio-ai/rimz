@@ -10,7 +10,6 @@ use crate::disk::atomic;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
-    version: u32,
     pub created_at: Timestamp,
     pub checkout: PathBuf,
     pub team: String,
@@ -49,22 +48,18 @@ pub(crate) struct RunFolders {
 
 impl Manifest {
     pub(crate) fn read(run: &Path) -> io::Result<Self> {
-        let manifest: Self = read_manifest(run)?;
-        if !matches!(manifest.version, 1 | 2) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unknown notes manifest version",
-            ));
-        }
-        Ok(manifest)
+        read_manifest(run, true)
     }
 }
 
 pub(crate) fn read_team(run: &Path) -> io::Result<String> {
-    read_manifest::<TeamOnly>(run).map(|manifest| manifest.team)
+    read_manifest::<TeamOnly>(run, false).map(|manifest| manifest.team)
 }
 
-fn read_manifest<T: serde::de::DeserializeOwned>(run: &Path) -> io::Result<T> {
+fn read_manifest<T: serde::de::DeserializeOwned>(
+    run: &Path,
+    require_version: bool,
+) -> io::Result<T> {
     let bytes = fs::read(run.join("run.json"))?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -74,6 +69,22 @@ fn read_manifest<T: serde::de::DeserializeOwned>(run: &Path) -> io::Result<T> {
             "notes manifest must be an object",
         )
     })?;
+    match fields.get("version") {
+        Some(version) if matches!(version.as_u64(), Some(1 | 2)) => {}
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown notes manifest version",
+            ));
+        }
+        None if require_version => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing notes manifest version",
+            ));
+        }
+        None => {}
+    }
     let is_team = match fields.get("kind") {
         Some(kind) => kind == "team",
         None => fields.get("version").is_none_or(|version| version == 1),

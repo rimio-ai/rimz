@@ -210,3 +210,38 @@ fn read_subdirectories_treats_vanished_root_as_empty() {
         Vec::<PathBuf>::new()
     );
 }
+
+#[test]
+fn manifest_and_team_reads_reject_unknown_or_invalid_versions() {
+    for raw in [
+        br#"{"version":0,"kind":"team","team":"forge","created_at":"2026-11-07T00:23:36Z","checkout":"/repo"}"#.as_slice(),
+        br#"{"version":3,"kind":"team","team":"forge","created_at":"2026-11-07T00:23:36Z","checkout":"/repo"}"#.as_slice(),
+        br#"{"version":"2","kind":"team","team":"forge","created_at":"2026-11-07T00:23:36Z","checkout":"/repo"}"#.as_slice(),
+        br#"{"version":null,"kind":"team","team":"forge","created_at":"2026-11-07T00:23:36Z","checkout":"/repo"}"#.as_slice(),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("run.json"), raw).unwrap();
+        let manifest_err = Manifest::read(temp.path()).unwrap_err();
+        assert_eq!(manifest_err.kind(), io::ErrorKind::InvalidData);
+        let team_err = read_team(temp.path()).unwrap_err();
+        assert_eq!(
+            team_err.kind(),
+            io::ErrorKind::InvalidData,
+            "read_team must reject invalid manifest version: {}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("run.json"),
+        br#"{"team":"forge","created_at":"2026-11-07T00:23:36Z","checkout":"/repo"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        Manifest::read(temp.path()).unwrap_err().kind(),
+        io::ErrorKind::InvalidData,
+        "Manifest::read still requires a version field"
+    );
+    assert_eq!(read_team(temp.path()).unwrap(), "forge");
+}
