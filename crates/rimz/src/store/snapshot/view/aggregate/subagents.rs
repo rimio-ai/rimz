@@ -178,7 +178,13 @@ fn launched_child_park(
     if !class.pauses_turn() {
         return None;
     }
+    if child.budget_park.is_none() && demotion.left_model(child, now) {
+        return None;
+    }
     let (status, _, label) = child.rowless_card(demotion, now);
+    if !matches!(status, AgentStatus::Paused | AgentStatus::Failed) {
+        return None;
+    }
     let label = label
         .or_else(|| error.label.clone())
         .unwrap_or_else(|| class.words().to_owned());

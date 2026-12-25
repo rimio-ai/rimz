@@ -960,6 +960,93 @@ fn reset_child_login_demotes_entry_and_parent() {
 }
 
 #[test]
+fn left_model_child_does_not_park_working_parent_or_block_sibling_park() {
+    let parent = agent("claude", "root", AgentStatus::Running, 0).worktree("/repo/main");
+    let mut left = launched_parked_child("left", "rate limit on model-a");
+    left.model = Some("model-b".to_owned());
+    left.context
+        .as_mut()
+        .unwrap()
+        .turn_error
+        .as_mut()
+        .unwrap()
+        .model = Some("model-a".to_owned());
+
+    let capacities = BTreeMap::from([(
+        left.login_key(),
+        crate::agents::ProviderCapacity::default().with_refusal(
+            "model-a",
+            epoch(),
+            "model-a refused",
+        ),
+    )]);
+
+    let snapshot = room_with_agent_panes_and_capacities(
+        vec![parent.clone(), left.clone()],
+        capacities.clone(),
+    );
+    let parent_row = row(&snapshot, "root");
+    assert_eq!(parent_row.status(), Some(AgentStatus::Running));
+    assert_eq!(parent_row.turn_error_label(), None);
+    assert_eq!(parent_row.sub_agents()[0].status, AgentStatus::Idle);
+    assert_eq!(parent_row.sub_agents()[0].turn_error_label, None);
+
+    let mut sibling = launched_parked_child("sibling", "usage limit reached");
+    sibling.registered_at = Some(ago(50));
+    sibling.model = Some("model-b".to_owned());
+    sibling
+        .context
+        .as_mut()
+        .unwrap()
+        .turn_error
+        .as_mut()
+        .unwrap()
+        .model = Some("model-b".to_owned());
+    let with_sibling = room_with_agent_panes_and_capacities(
+        vec![parent.clone(), left.clone(), sibling],
+        capacities.clone(),
+    );
+    let sibling_parent = row(&with_sibling, "root");
+    assert_eq!(sibling_parent.status(), Some(AgentStatus::Paused));
+    assert_eq!(
+        sibling_parent.turn_error_label(),
+        Some("@sibling: usage limit reached")
+    );
+
+    let capacities_both = BTreeMap::from([(
+        left.login_key(),
+        crate::agents::ProviderCapacity::default()
+            .with_refusal("model-a", epoch(), "model-a refused")
+            .with_refusal("model-b", epoch(), "model-b refused"),
+    )]);
+    let both_refused =
+        room_with_agent_panes_and_capacities(vec![parent.clone(), left.clone()], capacities_both);
+    let both_parent = row(&both_refused, "root");
+    assert_eq!(both_parent.status(), Some(AgentStatus::Running));
+    assert_eq!(both_parent.turn_error_label(), None);
+
+    let mut budgeted = left;
+    budgeted.budget_park = Some(crate::agents::state::BudgetPark {
+        cap_usd: 5.0,
+        spend_usd: 5.0,
+        window: crate::agents::state::BudgetWindow::Session,
+        at: epoch(),
+        scope: crate::agents::state::BudgetScope::Agent,
+        account_kind: None,
+        resets_at: None,
+        reset_window: None,
+    });
+    let expected_budget = budgeted.budget_park.as_ref().unwrap().label();
+    let with_budget = room_with_agent_panes_and_capacities(vec![parent, budgeted], capacities);
+    let budget_parent = row(&with_budget, "root");
+    assert_eq!(budget_parent.status(), Some(AgentStatus::Paused));
+    assert_eq!(
+        budget_parent.turn_error_label(),
+        Some(format!("@left: {expected_budget}").as_str())
+    );
+}
+
+#[test]
 fn displayed_errors_and_ended_children_keep_raw_projection() {
     let mut child = child_state("root", "child", AgentStatus::Running, 5)
         .paused_turn_error(0, "usage limit reached");
