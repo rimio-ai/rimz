@@ -215,14 +215,16 @@ fn kimi_ask_kind(event_name: &str, parsed: &payloads::KimiHookPayload) -> Option
 }
 
 fn kimi_questions(event_name: &str, parsed: &payloads::KimiHookPayload) -> Vec<AskQuestion> {
-    (event_name == "PreToolUse" && parsed.tool_name.as_deref() == Some("AskUserQuestion"))
-        .then(|| {
-            parsed.tool_input.as_ref().and_then(|input| {
-                super::question::questions(input, super::question::PreviewPolicy::None)
-            })
+    (event_name == "PreToolUse"
+        && parsed.tool_name.as_deref() == Some("AskUserQuestion")
+        && !parsed.question_background())
+    .then(|| {
+        parsed.tool_input.as_ref().and_then(|input| {
+            super::question::questions(input, super::question::PreviewPolicy::None)
         })
-        .flatten()
-        .unwrap_or_default()
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
 fn kimi_turn_error(event_name: &str, parsed: &payloads::KimiHookPayload) -> Option<AgentTurnError> {
@@ -643,14 +645,21 @@ fn refresh_wire_path(
     let snapshot = wire::WireSnapshot::read(path)?;
     let records = snapshot.tail_records();
     let attribution = wire::effective_attribution(records);
-    let model_id = attribution
-        .display_model()
-        .or_else(|| ctx.model_hint.map(wire::normalize_model_alias))
-        .or_else(|| {
-            spend::configured_model(ctx.login_env).map(|model| wire::normalize_model_alias(&model))
-        });
+    let (model_id, config_model_hint) = if let Some(display) = attribution.display_model() {
+        (
+            Some(display),
+            attribution.config_model_alias().map(str::to_owned),
+        )
+    } else if let Some(display) = ctx.model_hint.and_then(wire::normalize_model_alias) {
+        (Some(display), ctx.model_hint.and_then(non_empty_trimmed))
+    } else if let Some(configured) = spend::configured_model(ctx.login_env) {
+        (wire::normalize_model_alias(&configured), Some(configured))
+    } else {
+        (None, None)
+    };
     let context_window_size =
-        configured_context_window(model_id.as_deref()).or(KIMI_DESCRIPTOR.default_context_window);
+        configured_context_window(ctx.login_env, config_model_hint.as_deref())
+            .or(KIMI_DESCRIPTOR.default_context_window);
     let occupancy = |tokens, observed_at: Option<Timestamp>| {
         AgentTokenUsage::from_reading(ContextReading::occupancy_only(
             Occupancy::tokens(tokens),
@@ -718,8 +727,12 @@ fn valid_main_wire(path: &Path, session_id: &str) -> bool {
             == Some(session_id)
 }
 
-fn configured_context_window(model_hint: Option<&str>) -> Option<u64> {
-    configured_context_window_at(&install::config_path(), model_hint)
+fn configured_context_window(
+    login_env: &BTreeMap<String, String>,
+    model_hint: Option<&str>,
+) -> Option<u64> {
+    let path = install::config_path_in(login_env)?;
+    configured_context_window_at(&path, model_hint)
 }
 
 fn configured_context_window_at(path: &Path, model_hint: Option<&str>) -> Option<u64> {
@@ -728,11 +741,25 @@ fn configured_context_window_at(path: &Path, model_hint: Option<&str>) -> Option
     let alias = model_hint
         .map(str::trim)
         .filter(|model| !model.is_empty())
-        .or_else(|| root.get("default_model").and_then(toml::Value::as_str))?;
-    let model = root
-        .get("models")
-        .and_then(toml::Value::as_table)?
-        .get(alias)?
+        .or_else(|| {
+            root.get("default_model")
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+        })?;
+    let models = root.get("models").and_then(toml::Value::as_table)?;
+    let model = models
+        .get(alias)
+        .or_else(|| {
+            alias
+                .strip_prefix("kimi-code/")
+                .and_then(|stripped| models.get(stripped))
+        })
+        .or_else(|| {
+            (!alias.starts_with("kimi-code/"))
+                .then(|| format!("kimi-code/{alias}"))
+                .and_then(|prefixed| models.get(&prefixed))
+        })?
         .as_table()?;
     model
         .get("overrides")

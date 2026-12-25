@@ -407,10 +407,10 @@ fn failed_tools_clear_waits_and_background_questions_do_not_open_them() {
         "tool_name":"AskUserQuestion",
         "tool_input":{"background":true,"questions":[{"question":"Ship it?"}]}
     });
-    assert_eq!(
-        hook_output(&KimiAdapter, "PreToolUse", &background).class(),
-        AgentHookClass::Lifecycle
-    );
+    let background_output = hook_output(&KimiAdapter, "PreToolUse", &background);
+    assert_eq!(background_output.class(), AgentHookClass::Lifecycle);
+    assert!(background_output.questions().is_empty());
+    assert_eq!(background_output.ask_detail(), None);
     assert!(hook_observation(&KimiAdapter, "PreToolUse", &background).is_none());
 }
 
@@ -1837,4 +1837,218 @@ fn child_fired_reread_gives_up_after_its_bound_when_main_step_stays_open() {
         waited >= CHILD_FIRED_REREAD_BOUND,
         "gave up after {waited:?}"
     );
+}
+
+#[test]
+fn context_window_reads_login_env_and_resolves_prefixed_model_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let kimi_home = dir.path().join("kimi-home");
+    let config = kimi_home.join("config.toml");
+    let wire_path = kimi_home.join("sessions/bucket/s1/agents/main/wire.jsonl");
+    std::fs::create_dir_all(wire_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        concat!(
+            "[models.\"kimi-code/kimi-for-coding\"]\n",
+            "max_context_size = 512000\n",
+            "[models.plain-alias]\n",
+            "max_context_size = 384000\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        configured_context_window_at(&config, Some("kimi-code/kimi-for-coding")),
+        Some(512_000)
+    );
+    assert_eq!(
+        configured_context_window_at(&config, Some("kimi-for-coding")),
+        Some(512_000)
+    );
+    assert_eq!(
+        configured_context_window_at(&config, Some("kimi-code/plain-alias")),
+        Some(384_000)
+    );
+
+    std::fs::write(
+        &wire_path,
+        concat!(
+            "{\"type\":\"llm.request\",\"time\":1770000000000,\"model\":\"kimi-k2.5\",\"modelAlias\":\"kimi-code/kimi-for-coding\"}\n",
+            "{\"type\":\"context.append_loop_event\",\"time\":1770000001000,\"event\":{\"type\":\"step.end\",\"uuid\":\"a\",\"usage\":{\"inputOther\":1000}}}\n",
+        ),
+    )
+    .unwrap();
+    let process_home = dir.path().join("process-kimi-home");
+    std::fs::create_dir_all(&process_home).unwrap();
+    std::fs::write(
+        process_home.join("config.toml"),
+        concat!(
+            "[models.\"kimi-code/kimi-for-coding\"]\n",
+            "max_context_size = 64000\n",
+        ),
+    )
+    .unwrap();
+    let process_frame = BTreeMap::from([(
+        "KIMI_CODE_HOME".to_owned(),
+        process_home.to_string_lossy().into_owned(),
+    )]);
+
+    let cache = dir.path().join("prices.json");
+    crate::agents::PriceBook::write_fixture_cache(&cache);
+    let wire_str = wire_path.to_string_lossy().into_owned();
+    let login_env = BTreeMap::from([(
+        "KIMI_CODE_HOME".to_owned(),
+        kimi_home.to_string_lossy().into_owned(),
+    )]);
+    let ctx = LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &login_env,
+        agent_id: "s1",
+        model_hint: None,
+        prior_session_name: None,
+        prior_model_display_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: Some(&wire_str),
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &cache,
+    };
+    let refreshed =
+        crate::utils::env::with_frame(process_frame.clone(), dir.path().to_path_buf(), || {
+            KimiAdapter
+                .local_context_refresh(RefreshTrigger::Hook("PostToolUse"), &ctx)
+                .unwrap()
+        });
+    assert_eq!(
+        refreshed.context.model_id.as_set().map(String::as_str),
+        Some("kimi-for-coding")
+    );
+    assert_eq!(
+        refreshed
+            .context
+            .tokens
+            .into_value()
+            .and_then(|tokens| tokens.context_window_size),
+        Some(512_000)
+    );
+
+    let hint_only_wire = kimi_home.join("sessions/bucket/s2/agents/main/wire.jsonl");
+    std::fs::create_dir_all(hint_only_wire.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hint_only_wire,
+        "{\"type\":\"context.append_loop_event\",\"time\":1770000001000,\"event\":{\"type\":\"step.end\",\"uuid\":\"a\",\"usage\":{\"inputOther\":1000}}}\n",
+    )
+    .unwrap();
+    let hint_wire_str = hint_only_wire.to_string_lossy().into_owned();
+    let hint_ctx = LocalContextRefreshCtx {
+        agent_id: "s2",
+        model_hint: Some("kimi-for-coding"),
+        prior_transcript_path: Some(&hint_wire_str),
+        ..ctx
+    };
+    let hint_refreshed =
+        crate::utils::env::with_frame(process_frame, dir.path().to_path_buf(), || {
+            KimiAdapter
+                .local_context_refresh(RefreshTrigger::Hook("PostToolUse"), &hint_ctx)
+                .unwrap()
+        });
+    assert_eq!(
+        hint_refreshed
+            .context
+            .tokens
+            .into_value()
+            .and_then(|tokens| tokens.context_window_size),
+        Some(512_000)
+    );
+}
+
+#[test]
+fn spend_drops_blank_aliases_and_out_of_range_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let wire = dir.path().join("sessions/bucket/s1/agents/main/wire.jsonl");
+    std::fs::create_dir_all(wire.parent().unwrap()).unwrap();
+    std::fs::write(
+        &wire,
+        concat!(
+            "{\"type\":\"llm.request\",\"time\":1770000000000,\"modelAlias\":\"kimi-code/\"}\n",
+            "{\"type\":\"usage.record\",\"time\":1770000001000,\"model\":\"moonshot/unpriced-x\",\"usage\":{\"inputOther\":10,\"output\":5}}\n",
+            "{\"type\":\"llm.request\",\"time\":1770000002000,\"modelAlias\":\"   \"}\n",
+            "{\"type\":\"usage.record\",\"time\":1770000003000,\"model\":\"\",\"usage\":{\"inputOther\":10,\"output\":5}}\n",
+            "{\"type\":\"usage.record\",\"time\":1e300,\"model\":\"moonshot/kimi-k2.5\",\"usage\":{\"inputOther\":10,\"output\":5}}\n",
+            "{\"type\":\"usage.record\",\"time\":-1000,\"model\":\"moonshot/kimi-k2.5\",\"usage\":{\"inputOther\":10,\"output\":5}}\n",
+        ),
+    )
+    .unwrap();
+    let prices = crate::agents::PriceBook::from_litellm_json("{}");
+    let parsed = KimiAdapter.parse_spend(&wire, None, &prices);
+    assert_eq!(parsed.entries.len(), 1);
+    assert_eq!(
+        parsed.entries[0].model.as_deref(),
+        Some("moonshot/unpriced-x")
+    );
+    assert_eq!(parsed.entries[0].ts_secs, 1_770_000_001);
+    assert_eq!(
+        parsed.unknown_models.keys().collect::<Vec<_>>(),
+        vec!["moonshot/unpriced-x"]
+    );
+}
+
+#[test]
+fn token_usage_total_saturates_and_empty_home_resolves_none() {
+    let huge = wire::TokenUsage {
+        input_other: Some(u64::MAX),
+        output: Some(3),
+        input_cache_read: Some(10),
+        input_cache_creation: Some(5),
+    };
+    assert_eq!(huge.total(), u64::MAX);
+
+    let empty_home = BTreeMap::from([("HOME".to_owned(), String::new())]);
+    assert_eq!(KimiAdapter.config_home(&empty_home), None);
+    let both_empty = BTreeMap::from([
+        ("KIMI_CODE_HOME".to_owned(), String::new()),
+        ("HOME".to_owned(), String::new()),
+    ]);
+    assert_eq!(KimiAdapter.config_home(&both_empty), None);
+}
+
+#[test]
+fn subagent_derive_normalizes_spawn_model_and_falls_back_on_blank_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("sessions/bucket/parent-1");
+    let main_wire = session.join("agents/main/wire.jsonl");
+    let child_blank = session.join("agents/child-blank/wire.jsonl");
+    let child_prefix = session.join("agents/child-prefix/wire.jsonl");
+    for path in [&main_wire, &child_blank, &child_prefix] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    std::fs::write(
+        &main_wire,
+        concat!(
+            "{\"type\":\"subagent.spawned\",\"time\":1,\"subagentId\":\"child-named\",\"subagentName\":\"worker\",\"model\":\"kimi-code/kimi-for-coding\",\"thinkingEffort\":\"  high  \"}\n",
+            "{\"type\":\"subagent.spawned\",\"time\":2,\"subagentId\":\"child-blank\",\"subagentName\":\"worker\",\"model\":\"   \",\"thinkingEffort\":\"  \"}\n",
+            "{\"type\":\"subagent.spawned\",\"time\":3,\"subagentId\":\"child-prefix\",\"subagentName\":\"worker\",\"model\":\"kimi-code/\",\"thinkingEffort\":\"\"}\n",
+        ),
+    )
+    .unwrap();
+    let child_attribution = "{\"type\":\"llm.request\",\"time\":10,\"modelAlias\":\"kimi-code/child-model\",\"thinkingEffort\":\"medium\"}\n";
+    std::fs::write(&child_blank, child_attribution).unwrap();
+    std::fs::write(&child_prefix, child_attribution).unwrap();
+
+    let derived = subagents::derive_at(&session, &AgentSessionId::from("parent-1"));
+    let by_id: BTreeMap<_, _> = derived
+        .into_iter()
+        .map(|obs| (obs.agent_id.clone().unwrap(), obs))
+        .collect();
+
+    let named = &by_id[&AgentSessionId::from("parent-1:child-named")];
+    assert_eq!(named.launch.model.as_deref(), Some("kimi-for-coding"));
+    assert_eq!(named.launch.effort.as_deref(), Some("high"));
+
+    for id in ["parent-1:child-blank", "parent-1:child-prefix"] {
+        let obs = &by_id[&AgentSessionId::from(id)];
+        assert_eq!(obs.launch.model.as_deref(), Some("child-model"), "{id}");
+        assert_eq!(obs.launch.effort.as_deref(), Some("medium"), "{id}");
+    }
 }
