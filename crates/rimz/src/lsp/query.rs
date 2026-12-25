@@ -6,6 +6,7 @@ pub(super) use client::{covers_extension, matching_entries};
 
 use super::protocol::{
     CallHierarchyItem, DocumentSymbol, Location, Position, Range, SymbolInformation, Symbols,
+    walk_symbols,
 };
 use super::{LspErr, NamedItem, Result};
 use crate::utils::path::normalize_path_lexical;
@@ -405,18 +406,19 @@ pub fn missing_column(root: &Path, path: &Path, line: u32, outline: Option<Value
         .and_then(|value| serde_json::from_value::<Symbols>(value).ok())
         .and_then(|outline| match outline {
             Symbols::Tree(symbols) => {
-                let mut pending: Vec<_> = symbols.into_iter().rev().collect();
-                while let Some(symbol) = pending.pop() {
-                    if u64::from(symbol.selection_range.start.line) + 1 == u64::from(line) {
-                        return Some(NamedItem {
+                let mut found = None;
+                walk_symbols(&symbols, |symbol, _| {
+                    if found.is_none()
+                        && u64::from(symbol.selection_range.start.line) + 1 == u64::from(line)
+                    {
+                        found = Some(NamedItem {
                             kind: kind_name(symbol.kind),
-                            name: symbol.name,
+                            name: symbol.name.clone(),
                             column: u64::from(symbol.selection_range.start.character) + 1,
                         });
                     }
-                    pending.extend(symbol.children.into_iter().rev());
-                }
-                None
+                });
+                found
             }
             Symbols::Flat(symbols) => {
                 let symbol = symbols.iter().find(|symbol| {
@@ -638,9 +640,7 @@ fn outline_node<'a>(
         .or_else(|| {
             all.iter()
                 .filter(|(node, _)| {
-                    node.name == symbol.name
-                        && range.start <= node.selection_range.start
-                        && node.selection_range.start < range.end
+                    node.name == symbol.name && range.contains(node.selection_range.start)
                 })
                 .min_by_key(|(node, _)| node.selection_range.start)
         })
@@ -683,11 +683,7 @@ fn outline_container(ancestors: &[&str]) -> Option<Option<String>> {
             let is_path = !self_type.contains('+')
                 && !self_type.contains("->")
                 && last.split("::").all(|identifier| {
-                    let mut chars = identifier.strip_prefix("r#").unwrap_or(identifier).chars();
-                    chars
-                        .next()
-                        .is_some_and(|first| first == '_' || first.is_alphabetic())
-                        && chars.all(|character| character == '_' || character.is_alphanumeric())
+                    is_identifier(identifier.strip_prefix("r#").unwrap_or(identifier))
                 });
             if is_path { last } else { self_type }
         } else {
@@ -710,10 +706,9 @@ fn outline_candidates(uri: &str, name: &str, outline: &Symbols) -> Vec<SymbolInf
         Symbols::Tree(nodes) => nodes,
     };
     let mut candidates = Vec::new();
-    let mut pending: Vec<_> = nodes.iter().rev().map(|node| (node, Vec::new())).collect();
-    while let Some((node, ancestors)) = pending.pop() {
+    walk_symbols(nodes, |node, ancestors| {
         if node.name == name
-            && let Some(container_name) = outline_container(&ancestors)
+            && let Some(container_name) = outline_container(ancestors)
         {
             candidates.push(SymbolInformation {
                 name: node.name.clone(),
@@ -725,15 +720,7 @@ fn outline_candidates(uri: &str, name: &str, outline: &Symbols) -> Vec<SymbolInf
                 container_name,
             });
         }
-        let mut path = ancestors;
-        path.push(node.name.as_str());
-        pending.extend(
-            node.children
-                .iter()
-                .rev()
-                .map(|child| (child, path.clone())),
-        );
-    }
+    });
     candidates
 }
 
@@ -1036,13 +1023,16 @@ fn displayed_path(root: &Path, uri: &str) -> Result<String> {
         .to_string())
 }
 
-fn position_text(root: &Path, uri: &str, position: Position) -> Result<String> {
-    Ok(format!(
-        "{}:{}:{}",
-        displayed_path(root, uri)?,
+pub(super) fn format_position(path: &str, position: Position) -> String {
+    format!(
+        "{path}:{}:{}",
         u64::from(position.line) + 1,
         u64::from(position.character) + 1
-    ))
+    )
+}
+
+fn position_text(root: &Path, uri: &str, position: Position) -> Result<String> {
+    Ok(format_position(&displayed_path(root, uri)?, position))
 }
 
 pub(super) fn kind_name(kind: u32) -> &'static str {
@@ -1727,14 +1717,13 @@ fn test_ranges(uri: &str, result: Value) -> Result<Vec<Range>> {
             })
             .map(|symbol| symbol.location.range)
             .collect()),
-        Symbols::Tree(mut pending) => {
+        Symbols::Tree(symbols) => {
             let mut ranges = Vec::new();
-            while let Some(symbol) = pending.pop() {
+            walk_symbols(&symbols, |symbol, _| {
                 if symbol.kind == 2 && is_test_name(&symbol.name) {
                     ranges.push(symbol.range);
                 }
-                pending.extend(symbol.children);
-            }
+            });
             Ok(ranges)
         }
     }
@@ -1790,7 +1779,7 @@ fn partition_tests<T>(
                         }
                     })
                     .iter()
-                    .any(|range| range.start <= position && position < range.end));
+                    .any(|range| range.contains(position)));
         if is_test {
             test_count += 1;
             if !options.no_tests {
@@ -2014,16 +2003,17 @@ fn render_with_source(
                 let uri = document_uri
                     .ok_or_else(|| LspErr::Protocol("document symbols need a file URI".into()))?;
                 let mut lines = Vec::new();
-                let mut pending: Vec<_> = symbols.iter().rev().map(|symbol| (symbol, 0)).collect();
-                while let Some((symbol, depth)) = pending.pop() {
-                    lines.push(format!(
-                        "{}{} {}  {}",
-                        "  ".repeat(depth),
-                        kind_name(symbol.kind),
-                        symbol.name,
-                        position_text(root, uri, symbol.selection_range.start)?
-                    ));
-                    pending.extend(symbol.children.iter().rev().map(|child| (child, depth + 1)));
+                if !symbols.is_empty() {
+                    let path = displayed_path(root, uri)?;
+                    walk_symbols(&symbols, |symbol, ancestors| {
+                        lines.push(format!(
+                            "{}{} {}  {}",
+                            "  ".repeat(ancestors.len()),
+                            kind_name(symbol.kind),
+                            symbol.name,
+                            format_position(&path, symbol.selection_range.start),
+                        ));
+                    });
                 }
                 Ok(finish(lines))
             }

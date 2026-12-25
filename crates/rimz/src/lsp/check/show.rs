@@ -1,6 +1,6 @@
 //! Batched source reads using the notes anchor grammar, symbol names, and outline.
 
-use super::super::protocol::{Position, Range};
+use super::super::protocol::Position;
 use super::*;
 
 pub(in crate::lsp) fn show(
@@ -244,10 +244,6 @@ fn failure(argument: &str, status: &str, detail: &str, code: i32) -> (String, i3
     (format!("{argument}  {status}  {detail}\n"), code)
 }
 
-fn contains(range: Range, position: Position) -> bool {
-    range.start <= position && position < range.end
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "item rendering receives resolved source, outline, flags, and caller surface"
@@ -266,12 +262,12 @@ fn render_item(
     let selected = if let Some(position) = position {
         nodes
             .iter()
-            .filter(|node| contains(node.selection, position))
+            .filter(|node| node.selection.contains(position))
             .min_by_key(|node| (std::cmp::Reverse(node.extent.start), node.extent.end))
             .or_else(|| {
                 nodes
                     .iter()
-                    .filter(|node| contains(node.extent, position))
+                    .filter(|node| node.extent.contains(position))
                     .min_by_key(|node| (std::cmp::Reverse(node.extent.start), node.extent.end))
             })
     } else if let Some(chain) = &anchor.symbol {

@@ -119,9 +119,7 @@ pub(super) fn incoming_calls(
 
 /// The innermost function or method whose range holds `position`.
 fn enclosing_function(nodes: &[DocumentSymbol], position: Position) -> Option<&DocumentSymbol> {
-    let node = nodes
-        .iter()
-        .find(|node| node.range.start <= position && position < node.range.end)?;
+    let node = nodes.iter().find(|node| node.range.contains(position))?;
     enclosing_function(&node.children, position).or(matches!(node.kind, 6 | 12).then_some(node))
 }
 

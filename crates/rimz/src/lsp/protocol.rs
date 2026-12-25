@@ -19,6 +19,12 @@ pub struct Range {
     pub end: Position,
 }
 
+impl Range {
+    pub(super) fn contains(self, position: Position) -> bool {
+        self.start <= position && position < self.end
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Location {
     pub uri: String,
@@ -43,6 +49,20 @@ pub(super) struct DocumentSymbol {
     pub selection_range: Range,
     #[serde(default)]
     pub children: Vec<DocumentSymbol>,
+}
+
+pub(super) fn walk_symbols<'a>(
+    nodes: &'a [DocumentSymbol],
+    mut visit: impl FnMut(&'a DocumentSymbol, &[&'a str]),
+) {
+    let mut stack: Vec<_> = nodes.iter().rev().map(|node| (node, 0)).collect();
+    let mut ancestors = Vec::new();
+    while let Some((node, depth)) = stack.pop() {
+        ancestors.truncate(depth);
+        visit(node, &ancestors);
+        ancestors.push(node.name.as_str());
+        stack.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
+    }
 }
 
 #[derive(Deserialize)]
