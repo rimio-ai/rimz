@@ -1422,7 +1422,7 @@ fn command_spawn_receives_unread_env_for_reminders() {
 }
 
 #[test]
-fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_notify() {
+fn raised_ask_after_left_model_child_clears_delegated_park_and_notifies_ask() {
     use crate::agents::state::{RaisedAsk, RaisedAskState};
     use crate::agents::{
         AgentContext, AgentTurnError, AskKind, ParkDemotion, ProviderCapacity, TurnErrorClass,
@@ -1435,12 +1435,13 @@ fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_
     let t1 = Timestamp::from_second(1_010).unwrap();
     let now = Timestamp::from_second(1_020).unwrap();
 
+    let ask_id = AskId::new();
     let mut parent = agent("parent", AgentStatus::Success, false);
     parent.name = Some("parent".to_owned());
     parent.name_explicit = true;
     parent.last_activity = t0;
     parent.raised_ask = Some(RaisedAsk {
-        ask_id: AskId::new(),
+        ask_id: ask_id.clone(),
         state: RaisedAskState::Open,
         raised_at: t1,
         basis_at: t0,
@@ -1490,10 +1491,7 @@ fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_
     assert_eq!(parent_card.status, AgentStatus::Waiting);
     assert_eq!(parent_card.overlay_raised_at, Some(t1));
     assert_eq!(parent_card.ask_detail.as_deref(), Some("Which option?"));
-    assert_eq!(
-        parent_card.turn_error_label.as_deref(),
-        Some("@child: rate limit on model-a")
-    );
+    assert_eq!(parent_card.turn_error_label, None);
 
     let parent_state = find_agent(
         &snap.agents,
@@ -1521,11 +1519,8 @@ fn raised_ask_after_left_model_delegated_park_reports_raised_needs_you_and_base_
         notes[0].title,
         format!("RimZ: {} needs you", opened[0].label)
     );
-    assert_eq!(
-        notes[0].body,
-        format!("{} is waiting for input.", opened[0].label)
-    );
-    assert_eq!(notes[0].agents[0].ask_id, None);
+    assert_eq!(notes[0].body, "Which option?");
+    assert_eq!(notes[0].agents[0].ask_id, Some(ask_id));
 }
 
 fn sh_quote(path: &std::path::Path) -> String {
