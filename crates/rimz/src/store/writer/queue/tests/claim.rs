@@ -375,6 +375,7 @@ fn release_batch_resets_every_claim_field() {
             .unwrap()
             .expect("batch claimed");
 
+        let events_before = q.events().len();
         let released = q
             .release_message_claims(&claimed, "waiting for compaction", compacted, "session")
             .unwrap();
@@ -400,6 +401,21 @@ fn release_batch_resets_every_claim_field() {
                 Some("waiting for compaction")
             );
         }
+        assert_eq!(
+            q.message_event_log()[events_before..],
+            [
+                (
+                    "message.queued".to_owned(),
+                    first.message_id.to_string(),
+                    Some("waiting for compaction".to_owned()),
+                ),
+                (
+                    "message.queued".to_owned(),
+                    second.message_id.to_string(),
+                    Some("waiting for compaction".to_owned()),
+                ),
+            ]
+        );
     }
 }
 
@@ -423,6 +439,11 @@ fn typing_hold_requeues_owned_claims_without_spending_attempts() {
             replay: None,
             force: false,
         };
+        let expected_note = format!(
+            "someone is using the receiver's pane; retry at {}",
+            hold.until
+        );
+        let events_before = q.events().len();
         let held = q
             .hold_message_claims(&claimed, hold, compacted, "session")
             .unwrap();
@@ -446,6 +467,25 @@ fn typing_hold_requeues_owned_claims_without_spending_attempts() {
             Some(hold.until),
             (!compacted).then_some(AutoCompact::Percent(70)),
         ));
+        assert_eq!(
+            held[0].last_error.as_deref(),
+            Some(expected_note.as_str()),
+            "compacted={compacted}"
+        );
+        assert_eq!(
+            q.by_id(&record.message_id).last_error.as_deref(),
+            Some(expected_note.as_str()),
+            "compacted={compacted}"
+        );
+        assert_eq!(
+            q.message_event_log()[events_before..],
+            [(
+                "message.queued".to_owned(),
+                record.message_id.to_string(),
+                Some(expected_note),
+            )],
+            "compacted={compacted}"
+        );
         let before = q.live();
         let stale = q
             .hold_message_claims(&claimed, hold, compacted, "session")
@@ -1162,8 +1202,20 @@ fn soft_compact_continue_gets_a_tail_id_without_claiming_the_boundary() {
         "a locked tail id sorts after every live record"
     );
     assert_eq!(queued.status, MessageStatus::Queued);
+    let earlier_id = earlier.message_id.to_string();
     assert_eq!(q.live(), vec![earlier, queued.clone()]);
     assert_eq!(q.count("message.queued"), 2);
+    assert_eq!(
+        q.message_event_log(),
+        vec![
+            ("message.queued".to_owned(), earlier_id, None),
+            (
+                "message.queued".to_owned(),
+                queued.message_id.to_string(),
+                None,
+            ),
+        ]
+    );
 }
 
 /// After a molt to another kind the agent's queue still spans its old-kind records: a fresh

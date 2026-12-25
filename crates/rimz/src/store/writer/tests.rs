@@ -1158,6 +1158,127 @@ fn birth_pins_refuse_a_differing_pin_without_partial_writes() {
         .pin_room_logins(&workspace, &crate::ids::RoomLogins::new())
         .unwrap();
     assert_eq!(std::fs::read(&paths.workspace_record).unwrap(), before);
+
+    let mut seeded = record::read(&paths.workspace_record).unwrap();
+    seeded.updated_at = jiff::Timestamp::UNIX_EPOCH;
+    record::write(&paths, &seeded).unwrap();
+    let before_equal = std::fs::read(&paths.workspace_record).unwrap();
+    let same = crate::ids::RoomLogins::from([(
+        AgentKind::new_unchecked("claude"),
+        "work".parse().unwrap(),
+    )]);
+    store.pin_room_logins(&workspace, &same).unwrap();
+    assert_eq!(
+        std::fs::read(&paths.workspace_record).unwrap(),
+        before_equal,
+        "pinning already-equal room logins must leave workspace.json bytes untouched"
+    );
+}
+
+#[test]
+fn workspace_record_setters_update_only_their_own_fields() {
+    let claude = AgentKind::new_unchecked("claude");
+    let codex = AgentKind::new_unchecked("codex");
+    let pi = AgentKind::new_unchecked("pi");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let personal: crate::ids::LoginName = "personal".parse().unwrap();
+    let team: crate::ids::LoginName = "team".parse().unwrap();
+    let ops: crate::ids::LoginName = "ops".parse().unwrap();
+    let bash = record::AgentShell {
+        name: "bash".into(),
+        path: "/bin/bash".into(),
+    };
+    let new_skipped = vec![record::SkippedSetting {
+        setting: "agents.mode".to_owned(),
+        message: "replaced skip".to_owned(),
+    }];
+
+    for case in [
+        "set_terminal_path",
+        "set_skipped_settings",
+        "switch_room_login",
+        "unpin_room_logins",
+        "pin_room_logins",
+        "set_room_birth_settings",
+        "rewrite_workspace_identity",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let workspace = WorkspaceResolver::resolve(&project, None).unwrap();
+        let paths = StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+        let runtime = RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+        let store = Store::open(paths.clone(), runtime).unwrap();
+
+        let mut seeded = record::WorkspaceRecord::from_resolved(&workspace);
+        seeded.rimz_bin = Some(PathBuf::from("/opt/rimz/bin/rimz"));
+        seeded.rimz_build = Some("build-seed".to_owned());
+        seeded.host_pid_ns = crate::proc::pid_namespace_id()
+            .map(ToOwned::to_owned)
+            .or_else(|| Some("pid-ns-seed".to_owned()));
+        seeded.pins = crate::ids::RoomLogins::from([
+            (claude.clone(), work.clone()),
+            (codex.clone(), personal.clone()),
+        ]);
+        seeded.remote_control_off = BTreeSet::from([claude.clone()]);
+        seeded.agent_shell = Some(record::AgentShell {
+            name: "zsh".into(),
+            path: "/usr/bin/zsh".into(),
+        });
+        seeded.terminal_path = Some("/seed/bin:/usr/bin".to_owned());
+        seeded.skipped = vec![record::SkippedSetting {
+            setting: "agents.shell".to_owned(),
+            message: "seeded skip".to_owned(),
+        }];
+        record::write(&paths, &seeded).unwrap();
+
+        let mut expected = seeded.clone();
+        match case {
+            "set_terminal_path" => {
+                store
+                    .set_terminal_path(&workspace, Some("/new/bin".to_owned()))
+                    .unwrap();
+                expected.terminal_path = Some("/new/bin".to_owned());
+            }
+            "set_skipped_settings" => {
+                store
+                    .set_skipped_settings(&workspace, new_skipped.clone())
+                    .unwrap();
+                expected.skipped = new_skipped.clone();
+            }
+            "switch_room_login" => {
+                store.switch_room_login(&workspace, &claude, &team).unwrap();
+                expected.pins.insert(claude.clone(), team.clone());
+            }
+            "unpin_room_logins" => {
+                store.unpin_room_logins(&workspace, [&codex]).unwrap();
+                expected.pins.remove(&codex);
+            }
+            "pin_room_logins" => {
+                let extra = crate::ids::RoomLogins::from([(pi.clone(), ops.clone())]);
+                store.pin_room_logins(&workspace, &extra).unwrap();
+                expected.pins.insert(pi.clone(), ops.clone());
+            }
+            "set_room_birth_settings" => {
+                let off = BTreeSet::from([codex.clone()]);
+                store
+                    .set_room_birth_settings(&workspace, off.clone(), Some(bash.clone()))
+                    .unwrap();
+                expected.remote_control_off = off;
+                expected.agent_shell = Some(bash.clone());
+            }
+            "rewrite_workspace_identity" => {
+                seeded.session_name = "stale-session".to_owned();
+                record::write(&paths, &seeded).unwrap();
+                store.rewrite_workspace_identity(&workspace).unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let actual = record::read(&paths.workspace_record).unwrap();
+        expected.updated_at = actual.updated_at;
+        assert_eq!(actual, expected, "{case}");
+    }
 }
 
 #[test]
@@ -2636,4 +2757,240 @@ fn append_truncates_unterminated_tail_before_writing_next_event() {
             "with_prefix={with_prefix}: partial tail must not fuse with later appends"
         );
     }
+}
+
+#[test]
+fn swap_and_cancel_failure_events_keep_only_their_scoped_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let store = Store::open(
+        StatePaths::under(id.clone(), dir.path()).unwrap(),
+        RuntimePaths::under(id, dir.path()).unwrap(),
+    )
+    .unwrap();
+    let scope = AgentLaunchScope {
+        session_name: "session".into(),
+        cwd: dir.path().into(),
+        branch: Some("feat/swap".into()),
+        description: Some("swap description".into()),
+    };
+    let audit_row = |key: &str| {
+        store
+            .runtime_projection(crate::store::runtime::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == key)
+            .unwrap_or_else(|| panic!("row {key}"))
+    };
+    let failed_metadata = |agent_id: &str| {
+        store
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find_map(|event| {
+                let crate::store::event::EventKind::AgentLaunch(payload) = event.kind() else {
+                    return None;
+                };
+                (payload.agent_id.as_str() == agent_id && payload.state == AgentLaunchState::Failed)
+                    .then_some((payload.worktree_branch, payload.description))
+            })
+            .unwrap_or_else(|| panic!("missing Failed launch event for {agent_id}"))
+    };
+
+    let unbound = store
+        .begin_agent_launch_batch(
+            &[launch_request("launch_unbound", AgentLaunchName::Mint)],
+            scope.clone(),
+        )
+        .unwrap();
+    let unbound_id = unbound.single_identity().unwrap();
+    assert!(
+        store
+            .cancel_unbound_agent_launch(
+                &unbound_id.kind,
+                &unbound_id.agent_id,
+                "session",
+                dir.path(),
+            )
+            .unwrap()
+    );
+    assert_eq!(failed_metadata("launch_unbound"), (None, None));
+
+    let first = store
+        .begin_agent_launch_batch(
+            &[launch_request(
+                "launch_holder",
+                AgentLaunchName::Explicit("coder".into()),
+            )],
+            scope.clone(),
+        )
+        .unwrap();
+    store
+        .bind_agent_launch(
+            first.single_identity().unwrap(),
+            "session",
+            dir.path(),
+            &crate::ids::PaneId::parse("tmux:%1").unwrap(),
+            None,
+        )
+        .unwrap();
+    let source = audit_row("launch_holder");
+
+    let aborted_swap = store
+        .begin_agent_swap(
+            &source,
+            &launch_request("launch_abort", AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .abort_agent_swap(aborted_swap.single_identity().unwrap(), &scope)
+            .unwrap(),
+        SwapAbort::Aborted
+    );
+    assert_eq!(
+        failed_metadata("launch_abort"),
+        (Some("feat/swap".to_owned()), None)
+    );
+
+    let _cancelled_swap = store
+        .begin_agent_swap(
+            &source,
+            &launch_request("launch_cancel_swap", AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    assert!(
+        store
+            .cancel_unbound_swap(&audit_row("launch_cancel_swap"), "session", dir.path())
+            .unwrap()
+    );
+    assert_eq!(failed_metadata("launch_cancel_swap"), (None, None));
+
+    let _abandoned_swap = store
+        .begin_agent_swap(
+            &source,
+            &launch_request("launch_abandoned", AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    let later = jiff::Timestamp::now() + SWAP_RESERVATION_OPEN + Duration::from_secs(1);
+    store
+        .begin_agent_swap_with(
+            &source,
+            &launch_request("launch_next", AgentLaunchName::Mint),
+            scope,
+            || later,
+        )
+        .unwrap();
+    assert_eq!(failed_metadata("launch_abandoned"), (None, None));
+}
+
+#[test]
+fn commit_and_hook_transaction_wake_once_per_event() {
+    use std::os::unix::net::UnixDatagram;
+
+    use crate::agents::{AgentLifecycleObservation, LifecycleSignal};
+    use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
+
+    let dir = tempfile::Builder::new()
+        .prefix("sw")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
+    let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).expect("runtime paths");
+    let store = Store::open(paths, runtime).expect("open store");
+    std::fs::create_dir_all(&store.runtime_paths().sock_dir).expect("sock_dir");
+    let wake_path = store
+        .runtime_paths()
+        .sidebar_host_wake_socket_path(crate::ids::MuxName::Tmux, "rimz-test");
+    let recv = UnixDatagram::bind(&wake_path).expect("bind host wake socket");
+    recv.set_nonblocking(true).expect("nonblocking");
+
+    let drain_wakes = || {
+        let mut buf = [0u8; 4096];
+        let mut wakes = Vec::new();
+        loop {
+            match recv.recv(&mut buf) {
+                Ok(n) => {
+                    let envelope: SidebarEventEnvelope =
+                        serde_json::from_slice(&buf[..n]).expect("decode wake");
+                    wakes.push(envelope.event);
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) => panic!("unexpected wake recv error: {err}"),
+            }
+        }
+        wakes
+    };
+
+    let msg = MessageRecord::new(
+        workspace_id,
+        &agent_state("claude", "sess-1", Some("coder")),
+        "hello".to_owned(),
+        DeliveryGate::Done,
+    );
+    store
+        .record_argv_prompt(&msg, "rimz-test")
+        .expect("record argv prompt");
+    assert_eq!(
+        drain_wakes(),
+        vec![
+            SidebarEvent::StoreDelta {
+                event_method: Some("message.queued".to_owned()),
+                agent_signal: None,
+            },
+            SidebarEvent::StoreDelta {
+                event_method: Some("message.sent".to_owned()),
+                agent_signal: None,
+            },
+        ]
+    );
+
+    let scoped = store.for_hook_ingress(EventId::new(), jiff::Timestamp::now());
+    scoped
+        .with_hook_transaction::<_, StoreErr>(|scoped| {
+            for signal in [
+                LifecycleSignal::Registered,
+                LifecycleSignal::TurnStarted { turn_id: None },
+            ] {
+                scoped.append_agent_lifecycle(AgentLifecycleIntent {
+                    session_name: "rimz-test",
+                    agent_kind: AgentKind::new_unchecked("claude"),
+                    event_name: "fixture",
+                    observation: &AgentLifecycleObservation::new(
+                        Some(AgentSessionId::from("sess-wake")),
+                        signal,
+                    ),
+                    spawned_subagents: &[],
+                })?;
+                assert!(
+                    drain_wakes().is_empty(),
+                    "staged hook transaction must not wake before commit"
+                );
+            }
+            Ok(())
+        })
+        .expect("hook transaction");
+    assert_eq!(
+        drain_wakes(),
+        vec![
+            SidebarEvent::StoreDelta {
+                event_method: Some("agent.lifecycle".to_owned()),
+                agent_signal: Some(LifecycleSignal::Registered.tag().to_owned()),
+            },
+            SidebarEvent::StoreDelta {
+                event_method: Some("agent.lifecycle".to_owned()),
+                agent_signal: Some(
+                    LifecycleSignal::TurnStarted { turn_id: None }
+                        .tag()
+                        .to_owned()
+                ),
+            },
+        ]
+    );
 }

@@ -398,7 +398,231 @@ fn archive_messages_watching_card_expires_only_unmet_conditions() {
         .unwrap(),
         1
     );
+    assert_eq!(q.live(), vec![met.clone()]);
+
+    let both = q.queue_with(4, |record| {
+        record.when = vec![WhenCondition {
+            kind: watched.kind.clone(),
+            agent_id: watched.agent_id.clone(),
+            agent_name: Some("planner".to_owned()),
+            launch_id: None,
+            address: "@planner".to_owned(),
+            status: AgentStatus::Running,
+            dwell_secs: 7_200,
+            met_at: None,
+        }];
+        record.after = vec![AfterCondition {
+            kind: watched.kind.clone(),
+            agent_id: watched.agent_id.clone(),
+            agent_name: Some("planner".to_owned()),
+            launch_id: None,
+            address: "@planner".to_owned(),
+            met_at: None,
+        }];
+    });
+    assert_eq!(
+        q.archive_messages_watching_card(
+            AgentCardRef::new(&watched.kind, &watched.agent_id, Some("planner")),
+            None,
+            "session"
+        )
+        .unwrap(),
+        1
+    );
     assert_eq!(q.live(), vec![met]);
+    let both_archived = q
+        .history()
+        .into_iter()
+        .find(|message| message.message_id == both.message_id)
+        .expect("both-unmet archived");
+    assert_eq!(
+        both_archived.last_error.as_deref(),
+        Some("watched agent @planner ended before 'running 2h' was met")
+    );
+    assert_eq!(
+        q.reason("message.archived"),
+        "watched agent @planner ended before 'running 2h' was met"
+    );
+}
+
+#[test]
+fn archive_orphan_messages_expires_gone_watched_conditions_and_forces_publish() {
+    let register_receiver = |q: &Queue| {
+        q.append_event(&EventEnvelope::agent_lifecycle(
+            q.workspace_id.clone(),
+            "session",
+            "claude",
+            "SessionStart",
+            &AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("sess-1")),
+                LifecycleSignal::Registered,
+            ),
+        ))
+        .unwrap();
+    };
+    let when_cond = |met_at| WhenCondition {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: AgentSessionId::from("sess-planner"),
+        agent_name: Some("planner".to_owned()),
+        launch_id: None,
+        address: "@planner".to_owned(),
+        status: AgentStatus::Running,
+        dwell_secs: 7_200,
+        met_at,
+    };
+    let after_cond = || AfterCondition {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: AgentSessionId::from("sess-planner"),
+        agent_name: Some("planner".to_owned()),
+        launch_id: None,
+        address: "@planner".to_owned(),
+        met_at: None,
+    };
+    let cases = [
+        (
+            "unmet when",
+            Some(when_cond(None)),
+            None,
+            "watched agent @planner ended before 'running 2h' was met",
+        ),
+        (
+            "unmet after",
+            None,
+            Some(after_cond()),
+            "watched agent @planner ended before it finished its queued work",
+        ),
+        (
+            "both unmet prefers when",
+            Some(when_cond(None)),
+            Some(after_cond()),
+            "watched agent @planner ended before 'running 2h' was met",
+        ),
+        (
+            "met when falls through to unmet after",
+            Some(when_cond(Some(Timestamp::now()))),
+            Some(after_cond()),
+            "watched agent @planner ended before it finished its queued work",
+        ),
+    ];
+
+    for (case, when, after, expected_reason) in cases {
+        let q = Queue::new();
+        register_receiver(&q);
+        let record = q.queue_with(1, |record| {
+            record.when = when.into_iter().collect();
+            record.after = after.into_iter().collect();
+        });
+        let latest = q.paths().latest_snapshot().expect("latest snapshot path");
+        std::fs::remove_file(&latest).unwrap();
+        let stamp = q
+            .paths()
+            .checkpoint_publish_stamp()
+            .expect("publish stamp path");
+        std::fs::File::options()
+            .write(true)
+            .open(&stamp)
+            .expect("publish stamp exists")
+            .set_modified(std::time::SystemTime::now())
+            .expect("pin publish stamp fresh");
+
+        assert_eq!(q.archive_orphan_messages("session").unwrap(), 1, "{case}");
+        assert!(q.live().is_empty(), "{case}");
+        let archived = q
+            .history()
+            .into_iter()
+            .find(|message| message.message_id == record.message_id)
+            .expect("archived history");
+        assert_eq!(archived.status, MessageStatus::Archived, "{case}");
+        assert_eq!(
+            archived.last_error.as_deref(),
+            Some(expected_reason),
+            "{case}"
+        );
+        assert_eq!(q.reason("message.archived"), expected_reason, "{case}");
+
+        let log_len = std::fs::metadata(&q.paths().events_log).unwrap().len();
+        let fresh = crate::store::snapshot::read_fresh_latest(q.paths())
+            .unwrap_or_else(|| panic!("{case}: orphan archive must force a publish"));
+        assert_eq!(
+            fresh.reflects_log.map(|extent| extent.offset),
+            Some(log_len),
+            "{case}"
+        );
+    }
+
+    let q = Queue::new();
+    register_receiver(&q);
+    q.queue(1);
+    let latest = q.paths().latest_snapshot().expect("latest snapshot path");
+    std::fs::remove_file(&latest).unwrap();
+    assert_eq!(q.archive_orphan_messages("session").unwrap(), 0);
+    assert!(
+        !latest.exists(),
+        "no-op orphan archive must not force a publish"
+    );
+}
+
+#[test]
+fn archive_failed_resume_requires_pending_follow_up_and_archives_cards_sent_records() {
+    let q = Queue::new();
+    let follow_up = q.queue(1);
+    let sibling = q.queue(2);
+    q.settle(&follow_up.message_id, MessageStatus::Delivered, None);
+    assert_eq!(
+        q.archive_failed_resume(
+            follow_up.card_ref(),
+            "claude",
+            &follow_up.message_id,
+            "exited with status 1",
+            "session",
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(q.live(), vec![sibling]);
+    assert_eq!(q.count("message.archived"), 0);
+
+    let q = Queue::new();
+    let follow_up = q.queue(1);
+    let claimed = q.queue(2);
+    q.claim_message_for_steer(&claimed.message_id, Timestamp::now())
+        .unwrap()
+        .unwrap();
+    let sent = q.sent(3);
+    let other = q.queue_with(4, |record| {
+        record.agent_id = AgentSessionId::from("sess-2");
+    });
+
+    let archived = q
+        .archive_failed_resume(
+            follow_up.card_ref(),
+            "claude",
+            &follow_up.message_id,
+            "exited with status 1",
+            "session",
+        )
+        .unwrap();
+
+    assert_eq!(archived, 3);
+    assert_eq!(q.live(), vec![other]);
+    let history = q.history();
+    assert_eq!(history.len(), 3, "{history:?}");
+    for expected in [&follow_up, &claimed, &sent] {
+        let entry = history
+            .iter()
+            .find(|record| record.message_id == expected.message_id)
+            .unwrap_or_else(|| panic!("missing archived record {}", expected.message_id));
+        assert_eq!(entry.status, MessageStatus::Archived);
+        assert_eq!(
+            entry.last_error.as_deref(),
+            Some(
+                expected
+                    .failed_resume_reason("claude", "exited with status 1")
+                    .as_str()
+            )
+        );
+    }
+    assert_eq!(q.count("message.archived"), 3);
 }
 
 #[test]

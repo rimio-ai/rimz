@@ -910,12 +910,45 @@ fn a_fork_on_a_resumed_cards_instance_ends_only_that_card() {
         Some("old"),
     );
     assert!(!ended(&store, "old"), "a child of the card is no fork");
+    let before_fork = store.read_events().unwrap().len();
     append(
         &store,
         "forked",
         LifecycleSignal::Registered,
         provider,
         None,
+    );
+    let fork_events: Vec<_> = store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .skip(before_fork)
+        .map(|event| match event.kind() {
+            EventKind::AgentLifecycle(payload) => (
+                event.method,
+                payload.event_name,
+                payload
+                    .observation
+                    .agent_id
+                    .map(|id| id.as_str().to_owned()),
+            ),
+            _ => (event.method, None, None),
+        })
+        .collect();
+    assert_eq!(
+        fork_events,
+        vec![
+            (
+                "agent.lifecycle".to_owned(),
+                Some("SessionStart".to_owned()),
+                Some("forked".to_owned()),
+            ),
+            (
+                "agent.lifecycle".to_owned(),
+                Some("ReapedSuperseded".to_owned()),
+                Some("old".to_owned()),
+            ),
+        ]
     );
     assert!(
         ended(&store, "old"),
@@ -973,7 +1006,41 @@ fn a_fork_on_a_resumed_cards_instance_ends_only_that_card() {
         !ended(&store, "old"),
         "the card still names the wrapper's process"
     );
+    let before_attach = store.read_events().unwrap().len();
     attach(&store, provider);
+    let attach_events: Vec<_> = store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .skip(before_attach)
+        .map(|event| match event.kind() {
+            EventKind::AgentAttach(payload) => (
+                event.method,
+                None,
+                Some(payload.agent_id.as_str().to_owned()),
+            ),
+            EventKind::AgentLifecycle(payload) => (
+                event.method,
+                payload.event_name,
+                payload
+                    .observation
+                    .agent_id
+                    .map(|id| id.as_str().to_owned()),
+            ),
+            _ => (event.method, None, None),
+        })
+        .collect();
+    assert_eq!(
+        attach_events,
+        vec![
+            ("agent.attached".to_owned(), None, Some("old".to_owned())),
+            (
+                "agent.lifecycle".to_owned(),
+                Some("ReapedSuperseded".to_owned()),
+                Some("old".to_owned()),
+            ),
+        ]
+    );
     assert!(
         ended(&store, "old"),
         "attaching the forked provider's process ends the card"
@@ -1877,6 +1944,35 @@ fn a_native_child_row_takes_its_parents_lane_on_either_creating_path() {
 }
 
 #[test]
+fn a_root_row_created_by_turn_start_keeps_its_observed_lane() {
+    let (_dir, store) = test_store();
+    let lane = crate::ids::Lane::own(crate::ids::LaneHome::Trunk, "/repo")
+        .named("design".parse().unwrap());
+    let mut observation = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("root")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    observation.launch.lane = Some(lane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "rimz-test",
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "UserPromptSubmit",
+            observation: &observation,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let snapshot = store.snapshot().unwrap();
+    let root = snapshot
+        .agents
+        .iter()
+        .find(|state| state.agent_id == "root")
+        .expect("root row");
+    assert_eq!(root.lane.as_ref(), Some(&lane));
+}
+
+#[test]
 fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
     use crate::store::writer::{
         AgentLaunchIdentity, AgentLaunchName, AgentLaunchRequest, AgentLaunchScope,
@@ -2083,6 +2179,71 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
         receipt.rotation_due,
         "the holder's own frame claims rotation"
     );
+
+    let ask_id = crate::ids::AskId::new();
+    let waiting_receipt = append(
+        "s2",
+        2,
+        "tmux:%3",
+        LifecycleSignal::AwaitingInput {
+            kind: lifecycle::AskKind::Permission,
+            ask_id: Some(ask_id.clone()),
+            detail: Some("approve?".into()),
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: None,
+            permission_tool: None,
+            plan_excerpt: None,
+        },
+    );
+    assert!(!waiting_receipt.stale, "{waiting_receipt:?}");
+    assert_eq!(audit_row("s2").status, AgentStatus::Waiting);
+    assert_eq!(
+        audit_row("s2").open_ask.as_ref().map(|ask| &ask.id),
+        Some(&ask_id)
+    );
+    let mut stale_clear = AgentLifecycleObservation::new(Some(AgentSessionId::from("s2")), turn());
+    stale_clear.pane_id = Some(PaneId::parse("tmux:%2").unwrap());
+    stale_clear.agent_name = Some("coder".into());
+    stale_clear.launch_id = Some(AgentSessionId::from("launch_a"));
+    stale_clear.launch.epoch = Some(1);
+    let stale_receipt = store
+        .for_hook_ingress(EventId::new(), jiff::Timestamp::now())
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "rimz-test",
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "hook",
+            observation: &stale_clear,
+            spawned_subagents: &[],
+        })
+        .expect("append stale wait-clearing frame");
+    assert!(stale_receipt.stale, "{stale_receipt:?}");
+    assert!(
+        stale_receipt.transition.is_none() && stale_receipt.events.is_empty(),
+        "{stale_receipt:?}"
+    );
+    assert!(!stale_receipt.waiting_cleared, "{stale_receipt:?}");
+    assert_eq!(stale_receipt.cleared_ask_id, None, "{stale_receipt:?}");
+
+    let stale_envelope = store.read_events().unwrap().pop().expect("stale envelope");
+    let EventKind::AgentLifecycle(payload) = stale_envelope.kind() else {
+        panic!("expected lifecycle envelope");
+    };
+    let replay = payload.replay.expect("ingress replay stamped");
+    assert!(replay.waiting_cleared, "{replay:?}");
+    assert_eq!(replay.cleared_ask_id, Some(ask_id), "{replay:?}");
+
+    let recovered = store
+        .recover_hook_lifecycle(&stale_envelope)
+        .unwrap()
+        .expect("recovered stale receipt");
+    assert!(recovered.stale, "{recovered:?}");
+    assert!(
+        recovered.transition.is_none() && recovered.events.is_empty(),
+        "{recovered:?}"
+    );
+    assert!(!recovered.waiting_cleared, "{recovered:?}");
+    assert_eq!(recovered.cleared_ask_id, None, "{recovered:?}");
 }
 
 #[test]

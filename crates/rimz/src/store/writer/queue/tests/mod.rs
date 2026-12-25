@@ -152,6 +152,20 @@ impl Queue {
             .expect("reason string")
             .to_owned()
     }
+
+    fn message_event_log(&self) -> Vec<(String, String, Option<String>)> {
+        self.events()
+            .into_iter()
+            .map(|event| {
+                let params = event.params_value();
+                (
+                    event.method,
+                    params["message_id"].as_str().unwrap_or_default().to_owned(),
+                    params["reason"].as_str().map(ToOwned::to_owned),
+                )
+            })
+            .collect()
+    }
 }
 
 fn message_id(value: u64) -> MessageId {

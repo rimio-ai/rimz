@@ -526,21 +526,56 @@ mod tests {
                 .sum();
 
             let late = RefCell::new(Vec::new());
+            let order = RefCell::new(Vec::new());
             let outcome = store
-                .reset_records_counting_with(hard, true, event_log::rotate, |tree| {
-                    // Force a writer into the window: it addresses the directory
-                    // by its canonical path while the reset is removing it.
-                    let canonical = removed_dirs
-                        .iter()
-                        .find(|dir| *dir == tree || reset_sibling(dir) == tree)
-                        .unwrap_or_else(|| panic!("unexpected removal of {}", tree.display()));
-                    fs::create_dir_all(canonical).unwrap();
-                    let file = canonical.join("late");
-                    fs::write(&file, b"late").unwrap();
-                    late.borrow_mut().push(file);
-                    count_dir_entries_recursive(tree)
-                })
+                .reset_records_counting_with(
+                    hard,
+                    true,
+                    |events_log, archive_dir, min_bytes| {
+                        order.borrow_mut().push("rotate");
+                        event_log::rotate(events_log, archive_dir, min_bytes)
+                    },
+                    |tree| {
+                        // Force a writer into the window: it addresses the directory
+                        // by its canonical path while the reset is removing it.
+                        let canonical = removed_dirs
+                            .iter()
+                            .find(|dir| *dir == tree || reset_sibling(dir) == tree)
+                            .unwrap_or_else(|| panic!("unexpected removal of {}", tree.display()));
+                        order.borrow_mut().push(if *canonical == paths.cache_dir {
+                            "cache"
+                        } else {
+                            "hard"
+                        });
+                        fs::create_dir_all(canonical).unwrap();
+                        let file = canonical.join("late");
+                        fs::write(&file, b"late").unwrap();
+                        late.borrow_mut().push(file);
+                        count_dir_entries_recursive(tree)
+                    },
+                )
                 .unwrap_or_else(|err| panic!("hard={hard}: reset failed on a late writer: {err}"));
+
+            let order = order.into_inner();
+            assert_eq!(
+                order.first().copied(),
+                Some("cache"),
+                "hard={hard}: {order:?}"
+            );
+            assert_eq!(
+                order.get(1).copied(),
+                Some("rotate"),
+                "hard={hard}: {order:?}"
+            );
+            assert_eq!(
+                order.len(),
+                1 + removed_dirs.len(),
+                "hard={hard}: {order:?}"
+            );
+            assert!(
+                order[2..].iter().all(|step| *step == "hard"),
+                "hard={hard}: {order:?}"
+            );
 
             let late = late.into_inner();
             assert_eq!(late.len(), removed_dirs.len(), "hard={hard}");
