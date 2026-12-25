@@ -532,6 +532,29 @@ mod tests {
         assert!(!project_scope.acts_on(&main_row, Disposition::Current));
     }
 
+    struct Cleanup(Vec<PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    fn reconciled_records(entry: &Entry) -> Vec<serde_json::Value> {
+        let log_path = crate::disk::paths::rimz_home().join("logs/lsp.log.jsonl");
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|record| {
+                record["event"] == "reconciled"
+                    && record["root"] == json!(entry.root)
+                    && record["server"] == entry.server
+            })
+            .collect()
+    }
+
     #[test]
     fn forced_retire_without_exiting_true_records_failed_and_skips_exit_wait() {
         use std::io::{BufRead, BufReader, Write};
@@ -547,13 +570,7 @@ mod tests {
 
         let dir = registry::directory(&entry.root, &entry.server).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(dir.clone());
+        let _cleanup = Cleanup(vec![dir.clone()]);
         let listener = UnixListener::bind(dir.join("sock")).unwrap();
         let broker_thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -598,17 +615,7 @@ mod tests {
             "warning must tell the operator the broker ignored the forced stop and `rimz lsp stop` ends it: {}",
             report.warnings[0]
         );
-        let log_path = crate::disk::paths::rimz_home().join("logs/lsp.log.jsonl");
-        let records: Vec<serde_json::Value> = std::fs::read_to_string(&log_path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|record| {
-                record["event"] == "reconciled"
-                    && record["root"] == json!(entry.root)
-                    && record["server"] == "rust"
-            })
-            .collect();
+        let records = reconciled_records(&entry);
         assert_eq!(
             records.len(),
             1,
@@ -618,6 +625,81 @@ mod tests {
             records[0]["details"]["outcome"], "failed",
             "ignored forced stop must record outcome `failed`: {records:?}"
         );
+    }
+
+    #[test]
+    fn reconcile_entry_records_unreachable_gone_and_error_reply_outcomes() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let pid = std::process::id();
+        let token = crate::proc::process_start_token(pid).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let make = |name: &str, broker_pid: u32, nonce: &str| {
+            let mut entry =
+                sample_entry(&temp.path().join(name).to_string_lossy(), None, "rust", "h");
+            entry.broker_pid = broker_pid;
+            entry.broker_start_token = token.clone();
+            entry.nonce = nonce.into();
+            entry
+        };
+
+        let live = make("live", pid, "n");
+        let mut live_report = Report::default();
+        reconcile_entry(&live, Disposition::Stale, &mut live_report);
+        assert!(live_report.stopped.is_empty() && live_report.warnings.len() == 1);
+        assert!(
+            live_report.warnings[0]
+                .starts_with(&format!("cannot reach rust for {}: ", live.root.display())),
+            "{}",
+            live_report.warnings[0]
+        );
+        let live_records = reconciled_records(&live);
+        assert_eq!(live_records.len(), 1, "{live_records:?}");
+        assert_eq!(live_records[0]["details"]["outcome"], "unreachable");
+        assert!(live_records[0]["details"]["error"].is_string());
+
+        let dead = make("dead", 0, "n");
+        let mut dead_report = Report::default();
+        reconcile_entry(&dead, Disposition::Stale, &mut dead_report);
+        assert!(dead_report.stopped.is_empty() && dead_report.warnings.is_empty());
+        let dead_records = reconciled_records(&dead);
+        assert_eq!(dead_records.len(), 1, "{dead_records:?}");
+        assert_eq!(dead_records[0]["details"]["outcome"], "gone");
+        assert!(dead_records[0]["details"].get("error").is_none());
+
+        let err_entry = make("err", pid, "err-broker");
+        let dir = registry::directory(&err_entry.root, &err_entry.server).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(vec![dir.clone()]);
+        let listener = UnixListener::bind(dir.join("sock")).unwrap();
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            writeln!(
+                stream,
+                r#"{{"ok":false,"error":{{"message":"busy refusing"}},"nonce":"err-broker"}}"#
+            )
+            .unwrap();
+        });
+        let mut err_report = Report::default();
+        reconcile_entry(&err_entry, Disposition::Stale, &mut err_report);
+        broker.join().unwrap();
+        assert!(err_report.stopped.is_empty());
+        assert_eq!(
+            err_report.warnings,
+            vec![format!(
+                "cannot reconcile rust for {}: busy refusing",
+                err_entry.root.display()
+            )]
+        );
+        let err_records = reconciled_records(&err_entry);
+        assert_eq!(err_records.len(), 1, "{err_records:?}");
+        assert_eq!(err_records[0]["details"]["outcome"], "failed");
+        assert_eq!(err_records[0]["details"]["error"], "busy refusing");
     }
 
     #[cfg(target_os = "linux")]
@@ -635,14 +717,6 @@ mod tests {
         let unlinked_root = std::fs::canonicalize(&unlinked_root).unwrap();
         let replaced_root = std::fs::canonicalize(&replaced_root).unwrap();
 
-        struct Cleanup(Vec<PathBuf>);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                for dir in &self.0 {
-                    let _ = std::fs::remove_dir_all(dir);
-                }
-            }
-        }
         let unlinked_dir = registry::directory(&unlinked_root, "rust").unwrap();
         let replaced_dir = registry::directory(&replaced_root, "rust").unwrap();
         let _cleanup = Cleanup(vec![unlinked_dir.clone(), replaced_dir.clone()]);

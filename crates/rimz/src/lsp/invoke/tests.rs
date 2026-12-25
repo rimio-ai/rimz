@@ -517,6 +517,145 @@ fn show_lone_anchor_with_multiple_failing_blocks_stays_text() {
     );
 }
 
+#[test]
+fn columnless_outline_server_error_records_no_usage_and_next_target_replays_it() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    struct RemoveDir(PathBuf);
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("a.rs"), "fn work() {}\n").unwrap();
+
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None).unwrap();
+    let paths =
+        crate::disk::paths::StatePaths::for_project_root_under(&root, &root.join("home")).unwrap();
+    crate::workspace::record::write(
+        &paths,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+    )
+    .unwrap();
+
+    let directory = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let _cleanup = RemoveDir(directory.clone());
+    let listener = UnixListener::bind(directory.join("sock")).unwrap();
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = stop.clone();
+    let methods = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server_methods = methods.clone();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !server_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = match (req["op"].as_str(), req["method"].as_str()) {
+                (Some("hello"), _) => serde_json::json!({"ok": true, "nonce": "test"}),
+                (Some("query"), Some(method)) => {
+                    server_methods.lock().unwrap().push(method.to_owned());
+                    serde_json::json!({"nonce": "test", "indexing": {"elapsed_ms": 12_000}})
+                }
+                other => panic!("unexpected broker request: {other:?}"),
+            };
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
+        "command": ["stub"], "extensions": ["rs"], "root-markers": []
+    }))
+    .unwrap();
+    let pid = std::process::id();
+    let mut live = entry(&root.display().to_string(), "rust", State::Ready);
+    live.nonce = "test".into();
+    live.broker_pid = pid;
+    live.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    let context = QueryContext {
+        root: root.clone(),
+        folder: PathBuf::new(),
+        dir: root,
+        entries: vec![live],
+        servers: BTreeMap::from([("rust".into(), rust_cfg)]),
+        held_servers: BTreeMap::new(),
+        usage: Some(usage::Log::new(&paths)),
+        surface: query::Surface::Cli,
+    };
+
+    let ask = |targets: &[String]| {
+        let mut text = String::new();
+        let answered = query(
+            &context,
+            Verb::Def,
+            targets,
+            None,
+            false,
+            query::Scope::Checkout.into(),
+            |chunk| {
+                text.push_str(chunk);
+                Ok(())
+            },
+        )
+        .unwrap();
+        (answered, text)
+    };
+    ask(&["a.rs:1".into()]);
+    assert_eq!(
+        usage::Log::new(&paths).read().total,
+        usage::Counts::default()
+    );
+    let (answered, text) = ask(&["a.rs:1".into(), "a.rs:1:1".into()]);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+
+    assert_eq!(
+        *methods.lock().unwrap(),
+        vec!["textDocument/documentSymbol"; 2]
+    );
+    assert_eq!(answered.code, 4, "{text}");
+    assert!(
+        text.contains("==> a.rs:1 <==\nerror: ")
+            && text.contains("==> a.rs:1:1 <==\nerror: rust still indexing after 12s"),
+        "{text}"
+    );
+    let snapshot = usage::Log::new(&paths).read();
+    assert_eq!(
+        snapshot.total,
+        usage::Counts {
+            answered: 0,
+            failed: 1
+        }
+    );
+    let (usage_path, _) = paths.lsp_usage_paths();
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(usage_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "def");
+    assert_eq!(rows[0]["outcome"], "indexing");
+}
+
 fn entry(root: &str, server: &str, state: State) -> registry::Entry {
     registry::Entry {
         kind: None,
