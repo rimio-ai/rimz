@@ -982,7 +982,6 @@ fn resolve_after(
                 now,
                 &resolution.card_status,
             )
-            .check
             .met
             {
                 condition.met_at = Some(now);
@@ -997,7 +996,6 @@ fn resolve_when(
     requests: &[WhenRequest],
 ) -> Result<Vec<WhenCondition>> {
     let now = Timestamp::now();
-    let delivery_window = MessageBody::Prompt.delivery_window();
     requests
         .iter()
         .map(|request| {
@@ -1018,15 +1016,7 @@ fn resolve_when(
                 dwell_secs: request.dwell_secs,
                 met_at: None,
             };
-            if deliver::evaluate_when_condition(
-                &condition,
-                resolution.snapshot,
-                now,
-                delivery_window,
-            )
-            .check
-            .met
-            {
+            if deliver::evaluate_when_condition(&condition, resolution.snapshot, now).met {
                 condition.met_at = Some(now);
             }
             Ok(condition)

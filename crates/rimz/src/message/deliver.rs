@@ -386,16 +386,15 @@ pub fn deliver_one_report(
     if let Ok(runtime) = RuntimePaths::for_project_root(&workspace.project_root) {
         snapshot = snapshot.with_agent_context(crate::store::agent_context::read_all(&runtime));
     }
-    if !live
-        .iter()
-        .any(|message| &message.message_id == message_id && message.status == MessageStatus::Queued)
-    {
+    let Some(message) = live.iter().find(|message| {
+        &message.message_id == message_id && message.status == MessageStatus::Queued
+    }) else {
         return Ok(DeliveryReport::Stopped);
-    }
+    };
     attempt_delivery(
         workspace,
         store,
-        message_id,
+        message,
         policy,
         &live,
         &snapshot,
@@ -406,38 +405,34 @@ pub fn deliver_one_report(
 fn attempt_delivery(
     workspace: &ResolvedWorkspace,
     store: &Store,
-    message_id: &MessageId,
+    message: &MessageRecord,
     policy: DeliveryPolicy,
     pending: &[MessageRecord],
     snapshot: &SidebarSnapshot,
     card_status: &CardStatus,
 ) -> Result<DeliveryReport> {
-    if let Some(message) = pending
-        .iter()
-        .find(|message| &message.message_id == message_id)
-    {
-        match super::premise::withdraw_before_candidacy(workspace, store, message) {
-            Ok(false) => {}
-            Ok(true) => return Ok(DeliveryReport::Stopped),
-            Err(error) => {
-                tracing::warn!(
-                    %message_id,
-                    %error,
-                    "deferring message: cannot check whether its premises hold"
-                );
-                return Ok(DeliveryReport::Stopped);
-            }
+    let message_id = &message.message_id;
+    match super::premise::withdraw_before_candidacy(workspace, store, message) {
+        Ok(false) => {}
+        Ok(true) => return Ok(DeliveryReport::Stopped),
+        Err(error) => {
+            tracing::warn!(
+                %message_id,
+                %error,
+                "deferring message: cannot check whether its premises hold"
+            );
+            return Ok(DeliveryReport::Stopped);
         }
     }
     let now = Timestamp::now();
-    let candidate =
-        match delivery_candidate(pending, snapshot, message_id, policy, now, card_status) {
-            Candidacy::Ready(candidate) => candidate,
-            Candidacy::Refused(verdict) => {
+    let (status, binding) =
+        match delivery_candidate(message, pending, snapshot, policy, now, card_status) {
+            Candidacy::Ready { status, binding } => (status, binding),
+            Candidacy::Refused { verdict, binding } => {
                 if verdict == DeliveryVerdict::ProviderStarting
-                    && let Some((target, bound)) =
-                        wake_target_for_provider_start(pending, snapshot, message_id)
-                    && let Some(wait) = wake_before_claim(workspace, store, target, bound)?
+                    && let Some(binding) = binding
+                    && let Some(wait) =
+                        wake_before_claim(workspace, store, binding.pane, binding.exact_agent)?
                 {
                     return Ok(DeliveryReport::Refused(wait));
                 }
@@ -460,29 +455,23 @@ fn attempt_delivery(
                 }
                 return Ok(DeliveryReport::Refused(verdict));
             }
-            Candidacy::Gone => return Ok(DeliveryReport::Stopped),
         };
-    if let Some(wait) = wake_before_claim(workspace, store, candidate.target, candidate.bound)? {
+    if let Some(wait) = wake_before_claim(workspace, store, binding.pane, binding.exact_agent)? {
         return Ok(DeliveryReport::Refused(wait));
     }
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_DELIVERY_BEFORE_CLAIM");
     let claimed = match policy {
-        DeliveryPolicy::Boundary => {
-            store.claim_delivery_batch(&candidate.message.message_id, candidate.status, now)?
-        }
+        DeliveryPolicy::Boundary => store.claim_delivery_batch(message_id, status, now)?,
         // A retry is a boundary send, whose keys could answer a prompt the steer's chord spares.
         DeliveryPolicy::Steer { .. } => {
-            let spend_force = super::prompt_chord(
-                candidate
-                    .bound
-                    .map_or(&candidate.message.kind, |row| &row.kind),
-            )
-            .is_some();
-            store.claim_steer_batch(&candidate.message.message_id, now, spend_force)?
+            let spend_force =
+                super::prompt_chord(binding.exact_agent.map_or(&message.kind, |row| &row.kind))
+                    .is_some();
+            store.claim_steer_batch(message_id, now, spend_force)?
         }
         DeliveryPolicy::Interrupt { .. } => store
-            .claim_message_for_steer(&candidate.message.message_id, now)?
+            .claim_message_for_steer(message_id, now)?
             .map(|message| vec![message]),
     };
     let Some(claimed) = claimed else {
@@ -492,11 +481,7 @@ fn attempt_delivery(
     crate::testkit::rendezvous("RIMZ_TEST_DELIVERY_AFTER_CLAIM");
     let mut send_messages = claimed
         .iter()
-        .map(|message| {
-            message
-                .clone()
-                .with_pane_id(candidate.target.pane_id.clone())
-        })
+        .map(|message| message.clone().with_pane_id(binding.pane.pane_id.clone()))
         .collect::<Vec<_>>();
     let Some(first) = send_messages.first() else {
         return Ok(DeliveryReport::Stopped);
@@ -521,9 +506,9 @@ fn attempt_delivery(
         Attempt {
             workspace,
             store,
-            snapshot: candidate.snapshot,
-            target: candidate.target,
-            bound: candidate.bound,
+            snapshot,
+            target: binding.pane,
+            bound: binding.exact_agent,
             card_status,
             records: &send_messages,
             source: AttemptSource::Claimed,
@@ -998,7 +983,7 @@ pub fn sweep(
                 attempt_delivery(
                     workspace,
                     store,
-                    &head.message_id,
+                    head,
                     policy,
                     &pending,
                     snapshot,
@@ -1099,19 +1084,19 @@ fn evaluate_delivery_conditions(
     now: Timestamp,
     card_status: &CardStatus,
 ) -> Result<()> {
+    let delivery_window = MessageBody::Prompt.delivery_window();
     let mut updates = Vec::new();
     for message in pending
         .iter()
         .filter(|message| message.status == MessageStatus::Queued && !message.conditions_met())
     {
         let evaluation = evaluate_delivery(message, pending, snapshot, now, card_status);
-        updates.push(crate::store::writer::DeliverySweepUpdate {
-            message_id: message.message_id.clone(),
-            after_indices: evaluation.after_stamps,
-            when_indices: evaluation.when_stamps,
-            retry_after: evaluation.retry_at,
-            archive_reason: evaluation.archive_reason,
-        });
+        updates.push(condition_sweep_update(
+            message,
+            &evaluation.check,
+            now,
+            delivery_window,
+        ));
     }
     if !updates.is_empty() {
         store.apply_delivery_sweep(&updates, now, &workspace.session_name)?;
@@ -1119,18 +1104,62 @@ fn evaluate_delivery_conditions(
     Ok(())
 }
 
+pub(super) fn condition_sweep_update(
+    message: &MessageRecord,
+    check: &DeliveryCheck,
+    now: Timestamp,
+    delivery_window: Duration,
+) -> crate::store::writer::DeliverySweepUpdate {
+    let after_indices = check
+        .after
+        .iter()
+        .enumerate()
+        .filter_map(|(index, check)| (check.met && check.met_at.is_none()).then_some(index))
+        .collect();
+    let when_indices = check
+        .when
+        .iter()
+        .enumerate()
+        .filter_map(|(index, check)| (check.met && check.met_at.is_none()).then_some(index))
+        .collect();
+    let retry_after = message
+        .typing_hold
+        .filter(|hold| hold.until > now)
+        .map(|hold| hold.until)
+        .or_else(|| {
+            check
+                .after
+                .iter()
+                .filter_map(|check| (!check.met).then_some(now + delivery_window))
+                .chain(
+                    check
+                        .when
+                        .iter()
+                        .filter(|check| !check.met && check.agent_present)
+                        .map(|check| check.trip_at.unwrap_or(now + delivery_window)),
+                )
+                .min()
+        });
+    let archive_reason = message
+        .when
+        .iter()
+        .zip(&check.when)
+        .find_map(|(condition, check)| {
+            (check.met_at.is_none() && !check.agent_present).then(|| condition.expiry_reason())
+        });
+    crate::store::writer::DeliverySweepUpdate {
+        message_id: message.message_id.clone(),
+        after_indices,
+        when_indices,
+        retry_after,
+        archive_reason,
+    }
+}
+
 fn try_start_sweep(runtime: &RuntimePaths) -> Result<Option<crate::disk::lock::WorkspaceLock>> {
     Ok(crate::disk::lock::WorkspaceLock::try_acquire(
         &runtime.lock_path("message-sweep.lock"),
     )?)
-}
-
-struct DeliveryCandidate<'a> {
-    message: MessageRecord,
-    status: AgentStatus,
-    snapshot: &'a SidebarSnapshot,
-    target: &'a PaneAgent,
-    bound: Option<&'a AgentState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1336,26 +1365,10 @@ pub struct PaneCheck {
     pub pane_id: Option<PaneId>,
 }
 
-pub(super) struct AfterEvaluation {
-    pub check: AfterConditionCheck,
-    pub stamp_needed: bool,
-}
-
-pub(super) struct WhenEvaluation {
-    pub check: WhenConditionCheck,
-    pub stamp_needed: bool,
-    retry_at: Option<Timestamp>,
-    pub(crate) archive_reason: Option<String>,
-}
-
 struct DeliveryEvaluation<'a> {
     check: DeliveryCheck,
     binding: Option<crate::address::PaneBinding<'a, 'a>>,
     agent: Option<&'a AgentState>,
-    after_stamps: Vec<usize>,
-    when_stamps: Vec<usize>,
-    retry_at: Option<Timestamp>,
-    archive_reason: Option<String>,
 }
 
 pub fn explain(
@@ -1397,7 +1410,6 @@ fn evaluate_delivery<'a>(
     now: Timestamp,
     card_status: &CardStatus,
 ) -> DeliveryEvaluation<'a> {
-    let delivery_window = MessageBody::Prompt.delivery_window();
     let schedule = ScheduleCheck {
         ready: message.is_ready(now),
         not_before: message.not_before,
@@ -1410,31 +1422,22 @@ fn evaluate_delivery<'a>(
             evaluate_after_condition(condition, message.gate, pending, snapshot, now, card_status)
         })
         .collect::<Vec<_>>();
-    let after_ready = after.iter().all(|condition| condition.check.met);
+    let after_ready = after.iter().all(|condition| condition.met);
     let when = message
         .when
         .iter()
-        .map(|condition| evaluate_when_condition(condition, snapshot, now, delivery_window))
+        .map(|condition| evaluate_when_condition(condition, snapshot, now))
         .collect::<Vec<_>>();
-    let when_ready = when.iter().all(|condition| condition.check.met);
-    let fifo =
-        if message.status == MessageStatus::Queued && schedule.ready && after_ready && when_ready {
-            match older_ready_blocker(pending, message, now) {
-                Some(head) => FifoCheck {
-                    head: false,
-                    blocker: Some(head.message_id.clone()),
-                },
-                None => FifoCheck {
-                    head: true,
-                    blocker: None,
-                },
-            }
-        } else {
-            FifoCheck {
-                head: true,
-                blocker: None,
-            }
-        };
+    let when_ready = when.iter().all(|condition| condition.met);
+    let blocker =
+        (message.status == MessageStatus::Queued && schedule.ready && after_ready && when_ready)
+            .then(|| older_ready_blocker(pending, message, now))
+            .flatten()
+            .map(|head| head.message_id.clone());
+    let fifo = FifoCheck {
+        head: blocker.is_none(),
+        blocker,
+    };
     let agent = snapshot
         .agents
         .iter()
@@ -1470,30 +1473,6 @@ fn evaluate_delivery<'a>(
         .is_some_and(|readiness| readiness.waiting);
     let hold = readiness.and_then(|readiness| readiness.held);
     let binding = agent.and_then(|agent| crate::address::bind_agent(snapshot, agent));
-    let retry_at = message
-        .typing_hold
-        .filter(|hold| hold.until > now)
-        .map(|hold| hold.until)
-        .or_else(|| {
-            after
-                .iter()
-                .filter_map(|evaluation| (!evaluation.check.met).then_some(now + delivery_window))
-                .chain(when.iter().filter_map(|evaluation| evaluation.retry_at))
-                .min()
-        });
-    let archive_reason = when
-        .iter()
-        .find_map(|evaluation| evaluation.archive_reason.clone());
-    let after_stamps = after
-        .iter()
-        .enumerate()
-        .filter_map(|(index, evaluation)| evaluation.stamp_needed.then_some(index))
-        .collect();
-    let when_stamps = when
-        .iter()
-        .enumerate()
-        .filter_map(|(index, evaluation)| evaluation.stamp_needed.then_some(index))
-        .collect();
     let check = DeliveryCheck {
         typing_hold: message.typing_hold.filter(|hold| hold.until > now),
         register_by: message
@@ -1504,14 +1483,8 @@ fn evaluate_delivery<'a>(
             expires_at: message.expires_at(),
         },
         schedule,
-        after: after
-            .into_iter()
-            .map(|evaluation| evaluation.check)
-            .collect(),
-        when: when
-            .into_iter()
-            .map(|evaluation| evaluation.check)
-            .collect(),
+        after,
+        when,
         fifo,
         agent: AgentCheck {
             present: agent.is_some(),
@@ -1552,10 +1525,6 @@ fn evaluate_delivery<'a>(
         check,
         binding,
         agent,
-        after_stamps,
-        when_stamps,
-        retry_at,
-        archive_reason,
     }
 }
 
@@ -1563,8 +1532,7 @@ pub(super) fn evaluate_when_condition(
     condition: &WhenCondition,
     snapshot: &SidebarSnapshot,
     now: Timestamp,
-    delivery_window: Duration,
-) -> WhenEvaluation {
+) -> WhenConditionCheck {
     let agent = snapshot
         .agents
         .iter()
@@ -1604,22 +1572,16 @@ pub(super) fn evaluate_when_condition(
         });
     let met = condition.met_at.is_some()
         || dwell_so_far_secs.is_some_and(|elapsed| elapsed >= condition.dwell_secs);
-    let agent_gone = condition.met_at.is_none() && agent.is_none();
-    WhenEvaluation {
-        check: WhenConditionCheck {
-            address: condition.address.clone(),
-            expected: condition.status,
-            dwell_secs: condition.dwell_secs,
-            met,
-            met_at: condition.met_at,
-            agent_present: agent.is_some(),
-            status,
-            dwell_so_far_secs,
-            trip_at,
-        },
-        stamp_needed: condition.met_at.is_none() && met,
-        retry_at: (!met && !agent_gone).then(|| trip_at.unwrap_or(now + delivery_window)),
-        archive_reason: agent_gone.then(|| condition.expiry_reason()),
+    WhenConditionCheck {
+        address: condition.address.clone(),
+        expected: condition.status,
+        dwell_secs: condition.dwell_secs,
+        met,
+        met_at: condition.met_at,
+        agent_present: agent.is_some(),
+        status,
+        dwell_so_far_secs,
+        trip_at,
     }
 }
 
@@ -1630,7 +1592,7 @@ pub(super) fn evaluate_after_condition(
     snapshot: &SidebarSnapshot,
     now: Timestamp,
     card_status: &CardStatus,
-) -> AfterEvaluation {
+) -> AfterConditionCheck {
     let agent = snapshot
         .agents
         .iter()
@@ -1644,15 +1606,12 @@ pub(super) fn evaluate_after_condition(
                         && message.same_card(condition.card_ref())
                 })
         });
-    AfterEvaluation {
-        check: AfterConditionCheck {
-            address: condition.address.clone(),
-            met,
-            met_at: condition.met_at,
-            agent_present: agent.is_some(),
-            status: agent.map(|agent| super::gate_status(gate, agent, now, snapshot, card_status)),
-        },
-        stamp_needed: condition.met_at.is_none() && met,
+    AfterConditionCheck {
+        address: condition.address.clone(),
+        met,
+        met_at: condition.met_at,
+        agent_present: agent.is_some(),
+        status: agent.map(|agent| super::gate_status(gate, agent, now, snapshot, card_status)),
     }
 }
 
@@ -1679,56 +1638,40 @@ fn wake_before_claim(
     }
 }
 
-fn wake_target_for_provider_start<'a>(
-    pending: &[MessageRecord],
-    snapshot: &'a SidebarSnapshot,
-    message_id: &MessageId,
-) -> Option<(&'a PaneAgent, Option<&'a AgentState>)> {
-    let message = pending
-        .iter()
-        .find(|message| message.message_id == *message_id)?;
-    let agent = snapshot
-        .agents
-        .iter()
-        .find(|agent| message.same_agent_card(agent))?;
-    let binding = crate::address::bind_agent(snapshot, agent)?;
-    Some((binding.pane, binding.exact_agent))
-}
-
 enum Candidacy<'a> {
-    Ready(Box<DeliveryCandidate<'a>>),
-    Refused(DeliveryVerdict),
-    Gone,
+    Ready {
+        status: AgentStatus,
+        binding: crate::address::PaneBinding<'a, 'a>,
+    },
+    Refused {
+        verdict: DeliveryVerdict,
+        binding: Option<crate::address::PaneBinding<'a, 'a>>,
+    },
 }
 
 fn delivery_candidate<'a>(
+    message: &MessageRecord,
     pending: &[MessageRecord],
     snapshot: &'a SidebarSnapshot,
-    message_id: &MessageId,
     policy: DeliveryPolicy,
     now: Timestamp,
     card_status: &CardStatus,
 ) -> Candidacy<'a> {
-    let Some(message) = pending
-        .iter()
-        .find(|message| message.message_id == *message_id)
-        .cloned()
-    else {
-        return Candidacy::Gone;
-    };
-    let mut evaluation = evaluate_delivery(&message, pending, snapshot, now, card_status);
+    let mut evaluation = evaluate_delivery(message, pending, snapshot, now, card_status);
     if matches!(policy, DeliveryPolicy::Interrupt { force: true }) || message.forced_keepalive {
         evaluation.check.typing_hold = None;
     }
     let check = &evaluation.check;
+    let binding = evaluation.binding;
+    let refused = |verdict| Candidacy::Refused { verdict, binding };
     if check.typing_hold.is_some() {
-        return Candidacy::Refused(check.verdict());
+        return refused(check.verdict());
     }
     if message.expired(now)
         || (matches!(policy, DeliveryPolicy::Boundary)
             && (!message.is_deliverable(now) || !check.passes()))
     {
-        return Candidacy::Refused(check.verdict());
+        return refused(check.verdict());
     }
     if !matches!(policy, DeliveryPolicy::Boundary)
         && !check.agent.ended
@@ -1736,7 +1679,7 @@ fn delivery_candidate<'a>(
             .agent
             .is_some_and(|agent| super::provider_start_pending(agent, policy.kind(), false, now))
     {
-        return Candidacy::Refused(check.gate.provider_wait());
+        return refused(check.gate.provider_wait());
     }
     if (check.ask.waiting || check.register_by.is_some())
         && !matches!(
@@ -1744,20 +1687,12 @@ fn delivery_candidate<'a>(
             DeliveryPolicy::Steer { force: true } | DeliveryPolicy::Interrupt { force: true }
         )
     {
-        return Candidacy::Refused(check.verdict());
+        return refused(check.verdict());
     }
-    let (Some(status), Some(binding)) = (check.gate.status, evaluation.binding) else {
-        return Candidacy::Refused(check.verdict());
+    let (Some(status), Some(binding)) = (check.gate.status, binding) else {
+        return refused(check.verdict());
     };
-    let target = binding.pane;
-    let bound = binding.exact_agent;
-    Candidacy::Ready(Box::new(DeliveryCandidate {
-        message,
-        status,
-        snapshot,
-        target,
-        bound,
-    }))
+    Candidacy::Ready { status, binding }
 }
 
 #[cfg(test)]
