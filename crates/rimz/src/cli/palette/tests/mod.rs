@@ -30835,6 +30835,58 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
 }
 
 #[test]
+fn closed_team_seat_row_reopens_by_session_with_agents_resume_label() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let row = ClosedRowBuilder::new(
+        "sess-seat-1",
+        "@reviewer",
+        "claude",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+    )
+    .description("review palette-seams")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "reviewer")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![row.clone()]));
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) = outcome else {
+        panic!("Enter on closed team seat must yield ResumeLaunch, got {outcome:?}");
+    };
+    let steps = pending
+        .continue_steps()
+        .expect("reopen must run through ContinueSeats");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        steps[0].resume_args,
+        vec![
+            "agents".to_owned(),
+            "resume".to_owned(),
+            "@sess-seat-1".to_owned(),
+            "--bg".to_owned(),
+        ]
+    );
+    assert_eq!(steps[0].fresh_args, None);
+
+    let mut actions_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    actions_state.refresh_room_at(RoomRoster::default(), true, now);
+    actions_state.set_closed_state(ClosedState::Ready(vec![row]));
+    actions_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    actions_state.set_query(">".to_owned());
+    let first_target = actions_state
+        .entries()
+        .into_iter()
+        .find(|entry| entry.group == Some(CommandGroup::Target))
+        .expect("closed team seat must expose a target Reopen action");
+    assert_eq!(first_target.label, "agents resume");
+}
+
+#[test]
 fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recording_repeat() {
     use rimz::address::closed::ClosedClock;
 

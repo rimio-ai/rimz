@@ -880,4 +880,48 @@ mod tests {
             .collect();
         assert_eq!(ids, ["sess-newer"]);
     }
+
+    #[test]
+    fn select_straggler_one_returns_pane_unbound_error_and_none_on_no_match() {
+        let mut alpha = rimz::testkit::agent_state("claude", "sess-a", jiff::Timestamp::UNIX_EPOCH);
+        alpha.name = Some("alpha".into());
+        alpha.pane = Some(rimz::pane::PaneRef::from_id(rimz::ids::PaneId::from_parts(
+            rimz::ids::MuxName::Tmux,
+            "%1",
+        )));
+        alpha.worktree_path = Some("/repo/feat".to_owned());
+        alpha.worktree_branch = Some("feat".to_owned());
+        rimz::testkit::set_own_lane(&mut alpha);
+        let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            rimz::ids::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap(),
+            vec![alpha],
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        let feat = crate::cli::CurrentChannel::Named(rimz::ids::LaneName::dashed("feat"))
+            .address_context();
+        let other = crate::cli::CurrentChannel::Named(rimz::ids::LaneName::dashed("other"))
+            .address_context();
+
+        let unbound = select_straggler_one(&snapshot, "tmux:%99", &feat, None)
+            .expect_err("unbound pane id must error with PaneUnbound");
+        assert_eq!(
+            unbound.to_string(),
+            "pane `tmux:%99` is not bound to a known agent"
+        );
+        assert!(matches!(
+            unbound.downcast_ref::<rimz::address::TargetErr>(),
+            Some(rimz::address::TargetErr::PaneUnbound { .. })
+        ));
+
+        assert!(
+            select_straggler_one(&snapshot, "@missing", &feat, None)
+                .unwrap()
+                .is_none()
+        );
+
+        let fallback = select_straggler_one(&snapshot, "@alpha", &other, None)
+            .unwrap()
+            .expect("NoMatchInChannel must retry unscoped");
+        assert_eq!(fallback.agent_id.as_str(), "sess-a");
+    }
 }
