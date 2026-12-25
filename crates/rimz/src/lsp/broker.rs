@@ -22,6 +22,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 use transport::Transport;
 
+fn unavailable(message: impl std::fmt::Display) -> LspErr {
+    LspErr::Server {
+        code: -32003,
+        message: message.to_string(),
+    }
+}
+
 fn client_capabilities(kind: LspServerKind) -> Value {
     let text_document = json!({
         "synchronization": {"didSave": true, "willSave": true, "willSaveWaitUntil": true},

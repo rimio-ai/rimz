@@ -5,7 +5,7 @@ use super::{
     clients::{Action, ClientId, Clients, Event},
 };
 use crate::lsp::{
-    LspErr, Result,
+    Result,
     admission::Shortfall,
     protocol,
     registry::{self, Lease, State, StopReason},
@@ -230,10 +230,7 @@ impl Router {
             None
         };
         if let Some(message) = refusal {
-            return Err(LspErr::Server {
-                code: -32003,
-                message,
-            });
+            return Err(super::unavailable(message));
         }
         let mut writer = stream.try_clone()?;
         let id = ClientId(self.next_client + 1);
