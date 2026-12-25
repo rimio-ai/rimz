@@ -242,8 +242,13 @@ fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
 #[test]
 fn raw_replies_preserve_errors_and_report_closure() {
     let (server, reader) = mpsc::channel();
-    let (sink, _) = mpsc::channel();
-    let transport = Transport::start(ChannelReader(reader), Vec::<u8>::new(), settings(), sink);
+    let transport = Transport::start(
+        ChannelReader(reader),
+        Vec::<u8>::new(),
+        settings(),
+        |_| {},
+        || {},
+    );
     let (sender, replies) = mpsc::channel();
     let first = sender.clone();
     let id = transport
@@ -333,7 +338,9 @@ fn server_sink_receives_notifications_and_acknowledged_refreshes() {
     let (sender, sink) = mpsc::channel();
     assert!(
         transport
-            .read(&mut bytes.as_slice(), &settings(), &sender)
+            .read(&mut bytes.as_slice(), &settings(), &|frame| {
+                let _ = sender.send(frame);
+            })
             .is_err()
     );
     assert_eq!(sink.try_iter().collect::<Vec<_>>(), frames);
@@ -354,10 +361,9 @@ fn responses_match_ids_not_arrival_order() {
         &json!({"id": 3, "error": {"code": -32602, "message": "bad position"}}),
     )
     .unwrap();
-    let (sender, _) = mpsc::channel();
     assert!(
         transport
-            .read(&mut bytes.as_slice(), &settings(), &sender)
+            .read(&mut bytes.as_slice(), &settings(), &|_| {})
             .is_err()
     );
     assert_eq!(first.recv().unwrap().unwrap(), "first");
@@ -379,7 +385,7 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
     let (dropped_tx, dropped_rx) = mpsc::channel();
     let (closed_tx, closed_rx) = mpsc::channel();
     let written = Arc::new(Mutex::new(Vec::new()));
-    let transport = Transport::start_with_on_close(
+    let transport = Transport::start(
         ChannelReader(reader),
         BlockingWriter {
             entered: Some(entered_tx),
@@ -388,7 +394,7 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        mpsc::channel().0,
+        |_| {},
         move || {
             let _ = closed_tx.send(());
         },
@@ -499,7 +505,7 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
 fn write_error_closes_transport_and_wakes_on_close() {
     let (server, reader) = mpsc::channel();
     let (closed_tx, closed_rx) = mpsc::channel();
-    let transport = Transport::start_with_on_close(
+    let transport = Transport::start(
         ChannelReader(reader),
         FailingWriter {
             fail_after_frames: 1,
@@ -507,7 +513,7 @@ fn write_error_closes_transport_and_wakes_on_close() {
             dirty: false,
         },
         settings(),
-        mpsc::channel().0,
+        |_| {},
         move || {
             let _ = closed_tx.send(());
         },
@@ -560,7 +566,8 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
         client.try_clone().unwrap(),
         client,
         settings(),
-        mpsc::channel().0,
+        |_| {},
+        || {},
     );
     for seq in 0..9_u64 {
         match seq % 3 {
@@ -617,7 +624,8 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
             dropped: None,
         },
         settings(),
-        mpsc::channel().0,
+        |_| {},
+        || {},
     );
     let (sent_tx, sent_rx) = mpsc::channel();
     let first_transport = transport.clone();
@@ -673,7 +681,8 @@ fn writer_is_released_after_drop_and_after_child_death() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        mpsc::channel().0,
+        |_| {},
+        || {},
     );
     transport.notify("ping", Value::Null).unwrap();
     transport.flush(Duration::from_secs(1)).unwrap();
@@ -694,7 +703,8 @@ fn writer_is_released_after_drop_and_after_child_death() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        mpsc::channel().0,
+        |_| {},
+        || {},
     );
     transport.notify("ping", Value::Null).unwrap();
     transport.flush(Duration::from_secs(1)).unwrap();

@@ -5,7 +5,6 @@ use crate::lsp::registry::{CrashCause, Entry, State};
 use crate::lsp::{LspErr, admission, registry, server};
 use crate::trust::{HeldItemRefusal, ItemState};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -161,13 +160,13 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
         }
     };
     let params = super::initialize_params(&settings);
-    let (messages, _) = mpsc::channel();
     // The shared spawn always pipes these handles, and neither has been taken.
     let transport = super::transport::Transport::start(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
         std::sync::Arc::new(std::sync::Mutex::new(settings)),
-        messages,
+        |_| {},
+        || {},
     );
     let result = match transport.request("initialize", params) {
         Ok((id, receiver)) => {
@@ -179,18 +178,7 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
     };
     let outcome = match result {
         Ok(Ok(value)) => {
-            let shutdown_deadline = Instant::now() + Duration::from_millis(100);
-            if let Ok((id, receiver)) = transport.request("shutdown", Value::Null) {
-                let _ = receiver
-                    .recv_timeout(shutdown_deadline.saturating_duration_since(Instant::now()));
-                transport.cancel(id);
-            }
-            if transport.notify("exit", Value::Null).is_ok() {
-                let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
-                if !remaining.is_zero() {
-                    let _ = transport.flush(remaining);
-                }
-            }
+            transport.shutdown(Duration::from_millis(100));
             Outcome::Started {
                 version: value["serverInfo"]["version"].as_str().map(str::to_owned),
             }

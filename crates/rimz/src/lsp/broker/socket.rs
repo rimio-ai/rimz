@@ -539,7 +539,8 @@ mod tests {
             reader,
             Vec::<u8>::new(),
             shared.settings.clone(),
-            std::sync::mpsc::channel().0,
+            |_| {},
+            || {},
         );
         shared.model.lock().unwrap().transport = Some(transport.clone());
         let response = query_with_answer_timeout(
@@ -582,7 +583,8 @@ mod tests {
             client.try_clone().unwrap(),
             client,
             shared.settings.clone(),
-            std::sync::mpsc::channel().0,
+            |_| {},
+            || {},
         );
         shared.model.lock().unwrap().transport = Some(transport.clone());
         let response = query_with_answer_timeout(
@@ -621,7 +623,12 @@ mod tests {
             .unwrap();
         transport.cancel(local_id);
         transport.notify("after/local-cancel", Value::Null).unwrap();
-        transport.flush(Duration::from_secs(1)).unwrap();
+        let (done, flushed) = std::sync::mpsc::channel();
+        transport.enqueue_flush(done).unwrap();
+        flushed
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
         let second = crate::lsp::protocol::read_frame(&mut reader).unwrap();
         assert_eq!(second["id"], local_id);
         let sentinel = crate::lsp::protocol::read_frame(&mut reader).unwrap();
@@ -642,7 +649,8 @@ mod tests {
             client.try_clone().unwrap(),
             client,
             shared.settings.clone(),
-            std::sync::mpsc::channel().0,
+            |_| {},
+            || {},
         );
         shared.model.lock().unwrap().transport = Some(transport);
         let (sent, response) = std::thread::scope(|scope| {

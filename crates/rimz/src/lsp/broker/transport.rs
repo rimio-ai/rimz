@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Sized above the router's 1024-frame client cap to absorb an 8-editor restart replay
 // (up to 8 * 256 queued requests plus open-buffer `didOpen` notifications), saved-file
@@ -73,23 +73,14 @@ impl Transport {
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         settings: Arc<Mutex<super::Settings>>,
-        sink: mpsc::Sender<Value>,
-    ) -> Arc<Self> {
-        Self::start_with_on_close(reader, writer, settings, sink, || {})
-    }
-
-    pub(super) fn start_with_on_close(
-        reader: impl Read + Send + 'static,
-        writer: impl Write + Send + 'static,
-        settings: Arc<Mutex<super::Settings>>,
-        sink: mpsc::Sender<Value>,
+        on_message: impl Fn(Value) + Send + 'static,
         on_close: impl FnOnce() + Send + 'static,
     ) -> Arc<Self> {
         let inner = TransportInner::new(writer, Some(Box::new(on_close)));
         let reader_inner = inner.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(reader);
-            let result = reader_inner.read(&mut reader, &settings, &sink);
+            let result = reader_inner.read(&mut reader, &settings, &on_message);
             let message = result
                 .err()
                 .map_or_else(|| "server closed".into(), |e| e.to_string());
@@ -98,11 +89,25 @@ impl Transport {
         Arc::new(Self { inner })
     }
 
+    pub(super) fn shutdown(&self, cap: Duration) {
+        let deadline = Instant::now() + cap;
+        if let Ok((id, response)) = self.request("shutdown", Value::Null) {
+            let _ = response.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            self.cancel(id);
+            if self.notify("exit", Value::Null).is_ok() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    let _ = self.flush(remaining);
+                }
+            }
+        }
+    }
+
     pub(super) fn enqueue_flush(&self, done: mpsc::Sender<Result<()>>) -> Result<()> {
         self.inner.enqueue(WriteItem::Flush(done))
     }
 
-    pub(super) fn flush(&self, timeout: Duration) -> Result<()> {
+    fn flush(&self, timeout: Duration) -> Result<()> {
         let (done, receiver) = mpsc::channel();
         self.enqueue_flush(done)?;
         match receiver.recv_timeout(timeout) {
@@ -195,9 +200,9 @@ impl Transport {
         &self,
         reader: &mut impl std::io::BufRead,
         settings: &Mutex<super::Settings>,
-        sink: &mpsc::Sender<Value>,
+        on_message: &impl Fn(Value),
     ) -> Result<()> {
-        self.inner.read(reader, settings, sink)
+        self.inner.read(reader, settings, on_message)
     }
 }
 
@@ -280,7 +285,7 @@ impl TransportInner {
         &self,
         reader: &mut impl std::io::BufRead,
         settings: &Mutex<super::Settings>,
-        sink: &mpsc::Sender<Value>,
+        on_message: &impl Fn(Value),
     ) -> Result<()> {
         loop {
             let message = protocol::read_frame(reader)?;
@@ -307,10 +312,10 @@ impl TransportInner {
                             | "workspace/inlayHint/refresh"
                             | "workspace/diagnostic/refresh"
                     ) {
-                        let _ = sink.send(message);
+                        on_message(message);
                     }
                 } else {
-                    let _ = sink.send(message);
+                    on_message(message);
                 }
                 continue;
             }
