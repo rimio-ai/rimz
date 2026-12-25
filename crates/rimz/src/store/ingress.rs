@@ -131,6 +131,7 @@ pub fn read_from_offset(
         &paths.hook_ingress_log,
         start,
         through,
+        false,
         |frame, end| {
             frames.push((frame, end));
         },
@@ -150,7 +151,9 @@ pub(crate) fn repair_and_read(
     let _ingress = WorkspaceLock::acquire_with_timeout(&paths.hook_ingress_lock, wait)
         .map_err(lock_error(&paths.hook_ingress_lock))?;
     let mut records = Vec::new();
-    for (at, terminated, bytes) in event_log::frame::read_rows(&paths.hook_ingress_log, start)? {
+    for (at, terminated, bytes) in
+        event_log::frame::read_rows(&paths.hook_ingress_log, start, false)?
+    {
         let end = at + bytes.len() as u64 + u64::from(terminated);
         if !terminated {
             atomic::truncate_file(&paths.hook_ingress_log, at)?;
@@ -250,6 +253,7 @@ pub(crate) fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, Event
         &paths.hook_ingress_log,
         start,
         event_log::log_len(&paths.hook_ingress_log)?,
+        false,
         |frame, _| frames.push(frame),
     )?;
     Ok(frames)

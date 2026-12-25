@@ -658,3 +658,64 @@ fn sampler_enforces_window_per_class_and_clears_session() {
         window,
     ));
 }
+
+#[test]
+fn ingress_reads_do_not_charge_event_log_fold_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let first = frame();
+    let first_end = seed(&paths, &first);
+    let second = frame();
+    seed(&paths, &second);
+    let lock = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
+    write_cursor(&paths, &cursor_at(first_end, &first, Some(1)), &lock).unwrap();
+
+    let lane = crate::lane::WorkLane::Other;
+    crate::lane::set(lane);
+    let log_dir = paths.hook_ingress_log.parent().unwrap();
+    let lane_before = crate::lane::event_log_bytes_read(lane);
+    let global_before = event_log::testkit::bytes_read();
+    let dir_before = event_log::testkit::bytes_read_under(log_dir);
+
+    assert_eq!(read_cursor(&paths).unwrap().applied, first_end);
+    assert!(drain_lag(&paths).unwrap().is_some());
+    assert_eq!(peek_pending(&paths).unwrap(), vec![second]);
+    assert_eq!(read_from_offset(&paths, 0).unwrap().0.len(), 2);
+    let diag = crate::diag::DiagSink::disabled();
+    assert_eq!(
+        repair_and_read(&paths, 0, &lock, std::time::Duration::from_secs(1), &diag)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_eq!(
+        crate::lane::event_log_bytes_read(lane) - lane_before,
+        0,
+        "hook ingress reads must not charge sidebar fold_bytes"
+    );
+    assert_eq!(
+        event_log::testkit::bytes_read() - global_before,
+        0,
+        "hook ingress reads must not charge event_log_bytes_read"
+    );
+    assert!(
+        event_log::testkit::bytes_read_under(log_dir) > dir_before,
+        "path-scoped byte counter still tracks ingress reads"
+    );
+
+    let event = crate::store::event::EventEnvelope::agent_lifecycle(
+        paths.workspace_id.clone(),
+        "room",
+        "claude",
+        "SessionStart",
+        &crate::agents::AgentLifecycleObservation::new(
+            Some(crate::ids::AgentSessionId::from("s1")),
+            crate::agents::LifecycleSignal::Registered,
+        ),
+    );
+    event_log::append(&paths.events_log, &event).unwrap();
+    assert_eq!(event_log::read_all(&paths.events_log).unwrap().len(), 1);
+    assert!(crate::lane::event_log_bytes_read(lane) > lane_before);
+    assert!(event_log::testkit::bytes_read() > global_before);
+}

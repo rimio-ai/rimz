@@ -17,7 +17,11 @@ pub(super) fn encode_frame(payload: &[u8]) -> Vec<u8> {
     line
 }
 
-pub(in crate::store) fn read_rows(path: &Path, start: u64) -> Result<Vec<(u64, bool, Vec<u8>)>> {
+pub(in crate::store) fn read_rows(
+    path: &Path,
+    start: u64,
+    count_event_log: bool,
+) -> Result<Vec<(u64, bool, Vec<u8>)>> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -43,7 +47,9 @@ pub(in crate::store) fn read_rows(path: &Path, start: u64) -> Result<Vec<(u64, b
         rows.push((offset, terminated, buf));
         offset += read as u64;
     }
-    testkit::count_bytes_read(offset - start);
+    if count_event_log {
+        testkit::count_bytes_read(offset - start);
+    }
     testkit::count_path_bytes_read(path, offset - start);
     Ok(rows)
 }
@@ -84,7 +90,6 @@ pub(in crate::store) fn read_row_ending_at(
         row.reverse();
         Ok(Some((at, row)))
     })();
-    testkit::count_bytes_read(read);
     testkit::count_path_bytes_read(path, read);
     match result {
         Err(source)
@@ -106,7 +111,6 @@ pub(in crate::store) fn read_row_starting_at(path: &Path, start: u64) -> Result<
         file.seek(SeekFrom::Start(start))?;
         BufReader::new(file).read_until(b'\n', &mut row)
     })();
-    testkit::count_bytes_read(row.len() as u64);
     testkit::count_path_bytes_read(path, row.len() as u64);
     match result {
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),

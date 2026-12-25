@@ -96,6 +96,7 @@ fn growing_tail_stops_at_the_committed_prefix_without_reading_again() {
         0,
         &mut reader,
         &mut scanned,
+        true,
         |event, _| events.push(event),
     );
 
@@ -124,7 +125,7 @@ fn through_offset_stops_before_every_partial_second_frame() {
     for through in first_end..=full_len {
         let before = testkit::bytes_read_under(dir.path());
         let mut events = Vec::new();
-        let end = visit_records_through_offset(&path, 0, through, |event, _| {
+        let end = visit_records_through_offset(&path, 0, through, true, |event, _| {
             events.push(event);
         })
         .unwrap();
