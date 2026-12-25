@@ -372,6 +372,175 @@ fn status_lookup_reads_live_and_all_retained_history_without_a_fold() {
 }
 
 #[test]
+fn append_history_many_truncates_torn_tail_before_appending() {
+    use crate::disk::buckets::bucket_file_name;
+    use crate::disk::retention::TRANSCRIPT_FILE_DAYS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("state"),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let target = agent("child", None);
+    let make_row = |id: u64, secs: i64| {
+        let mut row = delivery_message(id, &target, DeliveryGate::Done, None);
+        row.status = MessageStatus::Delivered;
+        row.updated_at = jiff::Timestamp::from_second(secs).unwrap();
+        row
+    };
+    let absent = message_id(99);
+
+    let row_a = make_row(1, 604_800);
+    let row_b = make_row(2, 604_800);
+    codec::append_history_many(&paths.message_history_dir, std::slice::from_ref(&row_a)).unwrap();
+    let bucket = paths
+        .message_history_dir
+        .join(bucket_file_name(row_a.updated_at, TRANSCRIPT_FILE_DAYS));
+    let mut bytes = std::fs::read(&bucket).unwrap();
+    bytes.extend_from_slice(b"{\"message_id\"");
+    std::fs::write(&bucket, &bytes).unwrap();
+
+    codec::append_history_many(&paths.message_history_dir, std::slice::from_ref(&row_b)).unwrap();
+    assert_eq!(read_status(&paths, &absent).unwrap(), None);
+    assert_eq!(read_record(&paths, &absent).unwrap(), None);
+    assert_eq!(
+        read_status(&paths, &row_a.message_id).unwrap(),
+        Some(MessageStatus::Delivered)
+    );
+    assert_eq!(
+        read_record(&paths, &row_b.message_id).unwrap(),
+        Some(row_b.clone())
+    );
+    assert_eq!(
+        codec::list_history(&paths.message_history_dir).unwrap(),
+        vec![row_a.clone(), row_b.clone()]
+    );
+    assert_eq!(
+        cached_messages(&paths, true)
+            .into_iter()
+            .map(|row| row.message_id.clone())
+            .collect::<Vec<_>>(),
+        vec![row_a.message_id.clone(), row_b.message_id.clone()]
+    );
+
+    let mut large_torn = std::fs::read(&bucket).unwrap();
+    large_torn.extend_from_slice(b"{\"message_id\":\"torn\",\"text\":\"");
+    large_torn.extend(std::iter::repeat_n(b'x', 9_000));
+    std::fs::write(&bucket, &large_torn).unwrap();
+    let row_c = make_row(3, 604_800);
+    codec::append_history_many(&paths.message_history_dir, std::slice::from_ref(&row_c)).unwrap();
+    assert_eq!(read_status(&paths, &absent).unwrap(), None);
+    assert_eq!(
+        codec::list_history(&paths.message_history_dir).unwrap(),
+        vec![row_a, row_b, row_c]
+    );
+
+    let solo_paths = crate::StatePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("solo-state"),
+    )
+    .unwrap();
+    solo_paths.ensure_dirs().unwrap();
+    std::fs::create_dir_all(&solo_paths.message_history_dir).unwrap();
+    let row_d = make_row(4, 1_209_600);
+    let solo_bucket = solo_paths
+        .message_history_dir
+        .join(bucket_file_name(row_d.updated_at, TRANSCRIPT_FILE_DAYS));
+    std::fs::write(&solo_bucket, b"{\"message_id\"").unwrap();
+    codec::append_history_many(
+        &solo_paths.message_history_dir,
+        std::slice::from_ref(&row_d),
+    )
+    .unwrap();
+    assert_eq!(read_status(&solo_paths, &absent).unwrap(), None);
+    assert_eq!(
+        codec::list_history(&solo_paths.message_history_dir).unwrap(),
+        vec![row_d]
+    );
+}
+
+#[test]
+fn append_history_many_terminates_unterminated_whole_row_before_appending() {
+    use crate::disk::buckets::bucket_file_name;
+    use crate::disk::retention::TRANSCRIPT_FILE_DAYS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("state"),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let target = agent("child", None);
+    let make_row = |id: u64, secs: i64| {
+        let mut row = delivery_message(id, &target, DeliveryGate::Done, None);
+        row.status = MessageStatus::Delivered;
+        row.updated_at = jiff::Timestamp::from_second(secs).unwrap();
+        row
+    };
+    let absent = message_id(99);
+
+    let row_a = make_row(1, 604_800);
+    let row_b = make_row(2, 604_800);
+    let row_c = make_row(3, 604_800);
+    codec::append_history_many(&paths.message_history_dir, std::slice::from_ref(&row_a)).unwrap();
+    let bucket = paths
+        .message_history_dir
+        .join(bucket_file_name(row_a.updated_at, TRANSCRIPT_FILE_DAYS));
+    let mut bytes = std::fs::read(&bucket).unwrap();
+    serde_json::to_writer(&mut bytes, &row_b).unwrap();
+    std::fs::write(&bucket, &bytes).unwrap();
+
+    codec::append_history_many(&paths.message_history_dir, std::slice::from_ref(&row_c)).unwrap();
+    assert_eq!(read_status(&paths, &absent).unwrap(), None);
+    assert_eq!(
+        read_record(&paths, &row_b.message_id).unwrap(),
+        Some(row_b.clone())
+    );
+    assert_eq!(
+        read_record(&paths, &row_c.message_id).unwrap(),
+        Some(row_c.clone())
+    );
+    assert_eq!(
+        codec::list_history(&paths.message_history_dir).unwrap(),
+        vec![row_a.clone(), row_b.clone(), row_c.clone()]
+    );
+    assert_eq!(
+        cached_messages(&paths, true)
+            .into_iter()
+            .map(|row| row.message_id.clone())
+            .collect::<Vec<_>>(),
+        vec![row_a.message_id, row_b.message_id, row_c.message_id]
+    );
+
+    let solo_paths = crate::StatePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("solo-state"),
+    )
+    .unwrap();
+    solo_paths.ensure_dirs().unwrap();
+    std::fs::create_dir_all(&solo_paths.message_history_dir).unwrap();
+    let first = make_row(4, 1_209_600);
+    let second = make_row(5, 1_209_600);
+    let solo_bucket = solo_paths
+        .message_history_dir
+        .join(bucket_file_name(first.updated_at, TRANSCRIPT_FILE_DAYS));
+    std::fs::write(&solo_bucket, serde_json::to_vec(&first).unwrap()).unwrap();
+    codec::append_history_many(
+        &solo_paths.message_history_dir,
+        std::slice::from_ref(&second),
+    )
+    .unwrap();
+    assert_eq!(read_status(&solo_paths, &absent).unwrap(), None);
+    assert_eq!(
+        codec::list_history(&solo_paths.message_history_dir).unwrap(),
+        vec![first, second]
+    );
+}
+
+#[test]
 fn agent_sender_codec_preserves_optional_identity_without_changing_headers() {
     let legacy = serde_json::json!({"origin": "agent", "kind": "claude", "name": "launcher"});
     let sender: MessageSender = serde_json::from_value(legacy.clone()).unwrap();
