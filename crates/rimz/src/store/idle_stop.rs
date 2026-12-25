@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agents::state::IdleStop;
@@ -14,6 +16,11 @@ pub enum IdleStopErr {
     Lock(#[from] lock::LockErr),
     #[error(transparent)]
     Atomic(#[from] atomic::AtomicErr),
+    #[error(
+        "the idle-stop record {} exists but cannot be read, so it was left unchanged",
+        path.display()
+    )]
+    Unreadable { path: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +38,18 @@ struct IdleStopRecord {
 }
 
 pub fn read(paths: &StatePaths) -> Vec<IdleStopRequest> {
-    std::fs::read(&paths.idle_stop_requests)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<IdleStopRecord>(&bytes).ok())
-        .filter(|record| record.version == IDLE_STOP_VERSION)
-        .map(|record| record.requests)
-        .unwrap_or_default()
+    read_checked(paths).unwrap_or_default()
+}
+
+fn read_checked(paths: &StatePaths) -> Option<Vec<IdleStopRequest>> {
+    match std::fs::read(&paths.idle_stop_requests) {
+        Ok(bytes) => serde_json::from_slice::<IdleStopRecord>(&bytes)
+            .ok()
+            .filter(|record| record.version == IDLE_STOP_VERSION)
+            .map(|record| record.requests),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
 }
 
 pub fn arm(paths: &StatePaths, request: IdleStopRequest) -> Result<(), IdleStopErr> {
@@ -112,7 +125,9 @@ fn edit<T>(
     mutate: impl FnOnce(&mut Vec<IdleStopRequest>) -> (bool, T),
 ) -> Result<T, IdleStopErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut requests = read(paths);
+    let mut requests = read_checked(paths).ok_or_else(|| IdleStopErr::Unreadable {
+        path: paths.idle_stop_requests.clone(),
+    })?;
     let (changed, output) = mutate(&mut requests);
     if changed {
         atomic::write_temp_then_rename(
@@ -253,5 +268,44 @@ mod tests {
 
         assert!(arm_unless_pending(&paths, request("b", 60)).expect("arm second session"));
         assert_eq!(read(&paths), [request("a", 180), request("b", 60)]);
+    }
+
+    #[test]
+    fn arm_and_arm_unless_pending_refuse_unreadable_or_unknown_version_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
+            .expect("paths");
+        arm(&paths, request("a", 180)).expect("seed record");
+
+        for payload in [
+            b"not json".as_slice(),
+            br#"{"version":999,"requests":[{"kind":"claude","agent_id":"a"}]}"#.as_slice(),
+        ] {
+            std::fs::write(&paths.idle_stop_requests, payload).expect("write unreadable");
+            assert!(matches!(
+                arm(&paths, request("b", 60)),
+                Err(IdleStopErr::Unreadable { ref path }) if path == &paths.idle_stop_requests
+            ));
+            assert_eq!(
+                std::fs::read(&paths.idle_stop_requests).expect("bytes after arm"),
+                payload
+            );
+            assert!(matches!(
+                arm_unless_pending(&paths, request("b", 60)),
+                Err(IdleStopErr::Unreadable { ref path }) if path == &paths.idle_stop_requests
+            ));
+            assert_eq!(
+                std::fs::read(&paths.idle_stop_requests).expect("bytes after arm_unless_pending"),
+                payload
+            );
+        }
+
+        std::fs::remove_file(&paths.idle_stop_requests).expect("remove file");
+        std::fs::create_dir(&paths.idle_stop_requests).expect("create dir at record path");
+        assert!(matches!(
+            arm(&paths, request("b", 60)),
+            Err(IdleStopErr::Unreadable { ref path }) if path == &paths.idle_stop_requests
+        ));
+        assert!(paths.idle_stop_requests.is_dir());
     }
 }
