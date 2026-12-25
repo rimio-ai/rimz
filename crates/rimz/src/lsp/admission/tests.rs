@@ -768,3 +768,45 @@ fn admit_launch_warns_with_state_reason_and_remedy_from_refusal() {
         ]
     );
 }
+
+#[test]
+fn killed_record_carries_pressure_samples_and_victim_rss() {
+    let before = Headroom {
+        available_bytes: 100,
+        swap_free_bytes: 7,
+        reserve_bytes: 150,
+    };
+    let after = crate::proc::memory::Memory {
+        total_bytes: 1000,
+        available_bytes: 200,
+        swap_total_bytes: 1000,
+        swap_free_bytes: 9,
+    };
+    let pressure = crate::proc::memory::Pressure {
+        some_avg10: 1.5,
+        full_avg10: 0.25,
+    };
+    let details = relief_details(
+        registry::StopReason::MemoryPressure,
+        500,
+        400,
+        before,
+        after,
+        Some(pressure),
+    );
+    assert_eq!(
+        details,
+        serde_json::json!({"reason": "memory pressure", "peak_rss_kb": 500, "free_before_bytes": 100, "free_after_bytes": 200, "swap_free_before_bytes": 7, "swap_free_after_bytes": 9, "victim_rss_kb": 400, "reserve_bytes": 150, "pressure_some_avg10": 1.5, "pressure_full_avg10": 0.25})
+    );
+    let details = relief_details(
+        registry::StopReason::MemoryPressure,
+        500,
+        400,
+        before,
+        after,
+        None,
+    );
+    assert!(details["pressure_some_avg10"].is_null());
+    assert!(details["pressure_full_avg10"].is_null());
+    assert_eq!(details.as_object().unwrap().len(), 10);
+}

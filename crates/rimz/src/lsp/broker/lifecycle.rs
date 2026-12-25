@@ -3,24 +3,21 @@
 use crate::lsp::registry::{Lease, State, StopReason};
 use serde_json::Value;
 
-pub(super) fn recycle_ceiling(ready_footprint: u64, factor: u64, minimum: u64) -> u64 {
-    ready_footprint.saturating_mul(factor).max(minimum)
-}
-
 pub(super) fn recycle_due(
     footprint: u64,
     ready_footprint: Option<u64>,
-    factor: u64,
-    minimum: u64,
+    policy: &super::HousekeepingPolicy,
     in_flight: usize,
     forwarding: usize,
     outstanding: bool,
-) -> bool {
-    factor != 0
-        && in_flight == 0
-        && forwarding == 0
-        && !outstanding
-        && ready_footprint.is_some_and(|ready| footprint > recycle_ceiling(ready, factor, minimum))
+) -> Option<u64> {
+    if policy.recycle_factor == 0 || in_flight != 0 || forwarding != 0 || outstanding {
+        return None;
+    }
+    let ceiling = ready_footprint?
+        .saturating_mul(policy.recycle_factor)
+        .max(policy.recycle_min_kb);
+    (footprint > ceiling).then_some(ceiling)
 }
 
 pub(super) fn idle_expired(
@@ -129,17 +126,49 @@ mod tests {
 
     #[test]
     fn recycling_requires_growth_past_the_ceiling_and_no_requests() {
-        assert!(recycle_due(201, Some(100), 2, 0, 0, 0, false));
-        assert!(!recycle_due(200, Some(100), 2, 0, 0, 0, false));
-        assert!(!recycle_due(201, Some(100), 2, 300, 0, 0, false));
-        assert!(recycle_due(301, Some(100), 2, 300, 0, 0, false));
-        assert!(!recycle_due(301, Some(100), 0, 0, 0, 0, false));
-        assert!(!recycle_due(301, None, 2, 0, 0, 0, false));
-        assert!(!recycle_due(201, Some(100), 2, 0, 1, 0, false));
-        assert!(!recycle_due(201, Some(100), 2, 0, 0, 0, true));
-        assert!(recycle_due(101, Some(100), 1, 0, 0, 0, false));
-        assert!(!recycle_due(u64::MAX, Some(u64::MAX), 2, 0, 0, 0, false));
-        assert!(!recycle_due(201, Some(100), 2, 0, 0, 1, false));
+        let policy = |recycle_factor, recycle_min_kb| super::super::HousekeepingPolicy {
+            idle_timeout_ms: 0,
+            recycle_factor,
+            recycle_min_kb,
+        };
+        assert_eq!(
+            recycle_due(201, Some(100), &policy(2, 0), 0, 0, false),
+            Some(200)
+        );
+        assert_eq!(
+            recycle_due(200, Some(100), &policy(2, 0), 0, 0, false),
+            None
+        );
+        assert_eq!(
+            recycle_due(201, Some(100), &policy(2, 300), 0, 0, false),
+            None
+        );
+        assert_eq!(
+            recycle_due(301, Some(100), &policy(2, 300), 0, 0, false),
+            Some(300)
+        );
+        assert_eq!(
+            recycle_due(301, Some(100), &policy(0, 0), 0, 0, false),
+            None
+        );
+        assert_eq!(recycle_due(301, None, &policy(2, 0), 0, 0, false), None);
+        assert_eq!(
+            recycle_due(201, Some(100), &policy(2, 0), 1, 0, false),
+            None
+        );
+        assert_eq!(recycle_due(201, Some(100), &policy(2, 0), 0, 0, true), None);
+        assert_eq!(
+            recycle_due(101, Some(100), &policy(1, 0), 0, 0, false),
+            Some(100)
+        );
+        assert_eq!(
+            recycle_due(u64::MAX, Some(u64::MAX), &policy(2, 0), 0, 0, false),
+            None
+        );
+        assert_eq!(
+            recycle_due(201, Some(100), &policy(2, 0), 0, 1, false),
+            None
+        );
     }
 
     #[test]

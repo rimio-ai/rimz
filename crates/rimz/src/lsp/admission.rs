@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(super) fn reserve_bytes(policy: &crate::config::LspConfig, total: u64) -> Result<u64> {
+fn reserve_bytes(policy: &crate::config::LspConfig, total: u64) -> Result<u64> {
     let minimum =
         crate::utils::size::parse_byte_size(&policy.reserve_min).map_err(LspErr::Configuration)?;
     Ok(
@@ -475,19 +475,17 @@ pub(super) fn admit_query(
             .and_then(crate::proc::tree_totals)
             .map_or(0, |totals| totals.rss_kb);
         if stop_victim(&victim, registry::StopReason::Evicted, false)? {
-            let after = memory::sample()?;
-            let pressure = crate::proc::memory::pressure();
-            super::record_event(
-                &victim.root,
-                &victim.server,
-                "evicted",
-                serde_json::json!({"reason": registry::StopReason::Evicted, "peak_rss_kb": victim.peak_rss_kb,
-                    "estimate_bytes": shortfall.estimate_bytes, "reserve_bytes": shortfall.reserve_bytes,
-                    "free_before_bytes": shortfall.available_bytes, "free_after_bytes": after.available_bytes,
-                    "swap_free_before_bytes": shortfall.swap_free_bytes, "swap_free_after_bytes": after.swap_free_bytes,
-                    "pressure_some_avg10": pressure.map(|p| p.some_avg10), "pressure_full_avg10": pressure.map(|p| p.full_avg10),
-                    "victim_rss_kb": rss, "for": {"root": request.root, "server": request.server}}),
+            let mut details = relief_details(
+                registry::StopReason::Evicted,
+                victim.peak_rss_kb,
+                rss,
+                shortfall.headroom(),
+                memory::sample()?,
+                crate::proc::memory::pressure(),
             );
+            details["estimate_bytes"] = shortfall.estimate_bytes.into();
+            details["for"] = serde_json::json!({"root": request.root, "server": request.server});
+            super::record_event(&victim.root, &victim.server, "evicted", details);
         }
     }
 }
@@ -500,6 +498,28 @@ fn record_shortfall(event: &str, shortfall: &Shortfall) -> Result<()> {
         serde_json::to_value(shortfall)?,
     );
     Ok(())
+}
+
+pub(super) fn relief_details(
+    reason: registry::StopReason,
+    peak_rss_kb: u64,
+    victim_rss_kb: u64,
+    before: Headroom,
+    after: crate::proc::memory::Memory,
+    pressure: Option<crate::proc::memory::Pressure>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "reason": reason,
+        "peak_rss_kb": peak_rss_kb,
+        "free_before_bytes": before.available_bytes,
+        "free_after_bytes": after.available_bytes,
+        "swap_free_before_bytes": before.swap_free_bytes,
+        "swap_free_after_bytes": after.swap_free_bytes,
+        "victim_rss_kb": victim_rss_kb,
+        "reserve_bytes": before.reserve_bytes,
+        "pressure_some_avg10": pressure.map(|p| p.some_avg10),
+        "pressure_full_avg10": pressure.map(|p| p.full_avg10),
+    })
 }
 
 pub(super) fn stop_victim(
