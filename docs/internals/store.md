@@ -618,7 +618,7 @@ The write tail's debounced reap (`writer/reap.rs`) scans the audit rollup and ap
 
 | Event name | Condition |
 | --- | --- |
-| `ReapedSuperseded` | A different session took the same slot (`session_death::supersedes`): same-instance on-screen evidence for a non-asking `FollowLatest` owner, or the fallback proofs (relaunch, fresh replacement, in-place switch, forked retry, compaction continuation). A swap's later epoch bound in the same pane also takes the row it replaced (`session_death::replaced_in_place`). On-screen evidence uses its own stamp, not newer activity, and never retires an open ask. |
+| `ReapedSuperseded` | A different session took the same slot (`session_death::supersedes`): same-instance on-screen evidence for a non-asking `FollowLatest` owner, or the fallback proofs (relaunch, fresh replacement, in-place switch, forked retry, compaction continuation). A swap's later unended epoch bound in the same pane also takes the row it replaced (`session_death::replaced_in_place`). On-screen evidence uses its own stamp, not newer activity, and never retires an open ask. |
 | `ReapedDead` | The recorded owner process is provably dead. |
 | `ReapedStale` | The session has no recorded owner, or one of kind `Daemon`, and it has been quiet past `GHOST_SESSION_TTL_SECS` (3 hours). |
 
