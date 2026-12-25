@@ -1,5 +1,3 @@
-//! Reconcile live language-server brokers against current effective configuration and trust.
-
 use super::{
     Result, history,
     registry::{self, Entry, StopReason},
@@ -14,41 +12,34 @@ use std::time::Duration;
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
-/// Which live registry entries and dispositions a reconcile pass acts on.
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
-    /// Stale and untrusted rows at `checkout`, plus untrusted rows in every other checkout of
-    /// `project` (`Entry.project == Some(project)`, or legacy `project: None` at `project`).
     Checkout {
         checkout: &'a Path,
         project: &'a Path,
     },
-    /// Stale and untrusted rows for one server at `root` (used by `attach`, which narrows its
-    /// config map).
-    Server { root: &'a Path, server: &'a str },
-    /// Untrusted rows only across `project` (`Entry.project == Some(project)`), plus `checkout`
-    /// so legacy `project: None` rows are covered. Leaves stale machine-only servers running.
+    Server {
+        root: &'a Path,
+        server: &'a str,
+    },
     Project {
         project: &'a Path,
         checkout: &'a Path,
     },
 }
 
-/// One broker that reconciliation stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconciledBroker {
     pub root: PathBuf,
     pub server: String,
 }
 
-/// Summary of one reconcile pass; warnings are returned as values for callers to present or log.
 #[derive(Default, Debug)]
 pub struct Report {
     pub stopped: Vec<ReconciledBroker>,
     pub warnings: Vec<String>,
 }
 
-/// How one registry row compares with current effective config and trust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Disposition {
     Current,
@@ -56,9 +47,6 @@ pub(super) enum Disposition {
     Untrusted,
 }
 
-/// Classify a live row as current when its server is present in effective config with the same
-/// `settings_hash`, untrusted when it is absent or its hash differs and its name is in
-/// `held_servers`, and stale otherwise.
 pub(super) fn classify(
     entry: &Entry,
     servers: &BTreeMap<String, LspServerConfig>,
@@ -151,10 +139,6 @@ fn is_foreign_pid_ns(entry: &Entry, liveness: ProcessLiveness) -> bool {
         )
 }
 
-/// Reconcile live brokers whose row and disposition fall in `scope` against current effective
-/// config and untrusted names. Never acquires `registry::lock`; broker RPCs and exit waits stay
-/// bounded. A caller in a private PID namespace skips graceful retirement of stale brokers (since
-/// it cannot spawn a host replacement), while still force-stopping trust-affected brokers.
 pub fn run(
     scope: Scope<'_>,
     servers: &BTreeMap<String, LspServerConfig>,
@@ -179,7 +163,6 @@ pub fn run(
     Ok(report)
 }
 
-/// Run reconciliation and log per-broker warnings or a registry-read error via `tracing`.
 pub(crate) fn run_logging(
     scope: Scope<'_>,
     servers: &BTreeMap<String, LspServerConfig>,
@@ -552,7 +535,6 @@ mod tests {
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["op"], "retire");
             assert_eq!(request["reason"], "untrusted");
-            // Older broker ignores `reason` and answers exiting: false.
             writeln!(
                 stream,
                 r#"{{"ok":true,"exiting":false,"nonce":"old-broker"}}"#
@@ -721,8 +703,6 @@ mod tests {
         replaced_old.leases = vec![live_lease];
         let mut replaced_new = replaced_old.clone();
         replaced_new.nonce = "new-nonce".into();
-        // Bind then drop so `sock` stays on disk (ECONNREFUSED immediately) while `entry.json`
-        // carries the replacement nonce.
         let listener = UnixListener::bind(replaced_dir.join("sock")).unwrap();
         drop(listener);
         std::fs::write(
@@ -765,8 +745,6 @@ mod tests {
                 "foreign-ns row with live socket path and matching nonce is not gone"
             );
 
-            // A stale snapshot whose socket was taken over by a replacement nonce is also gone
-            // if the request fails mid-flight or during exit wait.
             let mut replaced_report = Report::default();
             reconcile_entry(&replaced_old, Disposition::Untrusted, &mut replaced_report);
             assert!(

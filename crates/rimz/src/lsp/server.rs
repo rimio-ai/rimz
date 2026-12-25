@@ -1,5 +1,3 @@
-//! Server process ownership and bounded stderr capture.
-
 use super::{Result, registry::CrashCause};
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
@@ -17,9 +15,7 @@ use nix::unistd::Pid;
 
 use crate::child_process::StderrTail;
 
-// A default 64 KiB pipe's worth. A writer outside the killed group cannot
-// hold the crash read past this bound.
-const DRAIN_READS: usize = 8;
+const MAX_CRASH_DRAIN_READS: usize = 8;
 
 pub(super) struct Server {
     pub(super) child: Child,
@@ -54,7 +50,6 @@ pub(super) fn spawn(root: &Path, config: &crate::config::LspServerConfig) -> Res
 }
 
 impl Server {
-    /// Reap the server, retaining spontaneous status and draining stderr without an EOF wait.
     pub(super) fn crash(&mut self, error: Option<String>) -> CrashCause {
         let deadline = Instant::now() + Duration::from_millis(100);
         let status = loop {
@@ -120,7 +115,7 @@ impl StderrCapture {
 
     fn drained_text(&self) -> String {
         let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
-        for _ in 0..DRAIN_READS {
+        for _ in 0..MAX_CRASH_DRAIN_READS {
             match self.read_pipe(&mut tail) {
                 Ok(0) => break,
                 Ok(_) => {}
@@ -164,6 +159,39 @@ mod tests {
         capture.tail.lock().unwrap().append(b"before\n");
         writer.write_all(INCIDENT.as_bytes()).unwrap();
         assert_eq!(capture.drained_text(), format!("before\n{INCIDENT}"));
+        drop(writer);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn crash_drain_stops_at_read_bound_when_pipe_holds_more_data() {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        fcntl(&pipe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        fcntl(
+            &pipe,
+            FcntlArg::F_SETPIPE_SZ((MAX_CRASH_DRAIN_READS as i32 + 2) * 8192),
+        )
+        .unwrap();
+        let capture = StderrCapture {
+            pipe,
+            tail: Mutex::new(StderrTail::default()),
+        };
+        let mut chunk = [b'a'; 8192];
+        chunk[4095] = b'\n';
+        chunk[8191] = b'\n';
+        for _ in 0..MAX_CRASH_DRAIN_READS {
+            writer.write_all(&chunk).unwrap();
+        }
+        writer.write_all(b"past-bound\n").unwrap();
+        let drained = capture.drained_text();
+        assert!(!drained.is_empty());
+        assert!(
+            !drained.contains("past-bound"),
+            "drained past bound: {drained}"
+        );
+        let mut rest = [0; 64];
+        let count = (&capture.pipe).read(&mut rest).unwrap();
+        assert_eq!(&rest[..count], b"past-bound\n");
         drop(writer);
     }
 

@@ -259,7 +259,6 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
     }))
     .unwrap();
 
-    // Ruff alone: implicit check returns Ok(None) (unchecked) without calling select.
     let ruff_only_servers = BTreeMap::from([("ruff".into(), ruff_cfg.clone())]);
     let ruff_only_entries = [py_entry("ruff", Some(crate::config::LspServerKind::Ruff))];
     let ruff_only_query = test_query_context(
@@ -279,7 +278,6 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
         .unwrap()
         .is_none();
 
-    // Named ruff (e.g. `show --server ruff`): honored even though Ruff does not navigate.
     let named_query = test_query_context(
         Path::new("/checkout"),
         ruff_only_entries.to_vec(),
@@ -303,8 +301,6 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
         .unwrap()
         .is_some();
 
-    // Ruff (including legacy row with kind: None) beside ty: ty is the sole navigating candidate,
-    // so ty's server failure is memoized and replayed across files without re-selecting.
     let both_servers = BTreeMap::from([("ruff".into(), ruff_cfg), ("ty".into(), ty_cfg)]);
     let mut replay_counts = Vec::new();
     for ruff_kind in [Some(crate::config::LspServerKind::Ruff), None] {
@@ -470,7 +466,6 @@ fn fix_leaves_the_notes_alone_when_judging_fails() {
     let context = || {
         Context::for_test(
             &query,
-            // `gone.txt` is listed but absent, so judging its line anchor fails.
             vec!["a.rs".into(), "gone.txt".into()],
             BTreeMap::from([(
                 "a.rs".into(),
@@ -613,8 +608,6 @@ fn rewrite_in(
     rewritten
 }
 
-/// Three `lib.rs` files: `two/` defines `Type::method` at 11-16, `three/`
-/// (when `twice`) defines it at 201-206, and `one/` never does.
 fn complete(source: &str, dirty: [bool; 3], twice: bool) -> (String, Vec<fix::Fix>) {
     let other = || outline(json!([node("Other", 23, 0, 2, json!([]))])).unwrap();
     let elsewhere = outline(json!([node(
@@ -749,17 +742,12 @@ fn fix_completes_unique_short_paths_without_a_saved_outline() {
 fn fix_leaves_a_short_path_no_one_file_settles() {
     let clean = [false; 3];
     for (source, dirty, twice) in [
-        // Two defining files, even when the hint overlaps only one of them.
         ("`lib.rs::Type::method`", clean, true),
         ("`lib.rs::Type::method ~11`", clean, true),
-        // No defining file.
         ("`lib.rs::absent`", clean, false),
-        // No symbol to decide by.
         ("`lib.rs:~10`", clean, false),
-        // An unsaved candidate, defining or not.
         ("`lib.rs::Type::method`", [false, true, false], false),
         ("`lib.rs::Type::method`", [true, false, false], false),
-        // Qualified and unmappable spans.
         ("`o/r@v1:lib.rs::Type::method`", clean, false),
         ("`lib.rs::Type::method\n`", clean, false),
     ] {
@@ -1000,9 +988,7 @@ fn fix_uses_the_single_hit_selected_by_a_hint() {
         ("`a.rs::load ~93`", "`a.rs::load ~91`"),
         ("`a.rs::load ~98`", "`a.rs::load ~91`"),
         ("`a.rs::load ~200`", "`a.rs::load ~91`"),
-        // A type hint that drifted past every item returns to the type itself.
         ("`a.rs::Type (200-210)`", "`a.rs::Type (1-3)`"),
-        // A hint on one impl block keeps naming that block.
         ("`a.rs::Type ~12`", "`a.rs::Type ~10`"),
     ] {
         assert_eq!(rewrite_hints(source, false), expected);

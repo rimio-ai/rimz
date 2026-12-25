@@ -1,5 +1,3 @@
-//! Room-scoped query counts that survive broker restarts and log compaction.
-
 use super::{
     Result,
     query::{Output, QueryErr, ServerErr},
@@ -55,21 +53,18 @@ fn is_one(count: &u64) -> bool {
     *count == 1
 }
 
-/// A room's usage log and its shared-append/exclusive-compaction lock.
 pub struct Log {
     path: PathBuf,
     lock: PathBuf,
     workspace_record: PathBuf,
 }
 
-/// Answered and failed query targets, independent of broker lifetimes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Counts {
     pub answered: u64,
     pub failed: u64,
 }
 
-/// One read of the room log, including counts without a current registry row.
 #[derive(Default)]
 pub struct Snapshot {
     counts: BTreeMap<(PathBuf, String), Counts>,
@@ -77,7 +72,6 @@ pub struct Snapshot {
 }
 
 impl Log {
-    /// Construct a handle without creating any files or directories.
     pub fn new(paths: &StatePaths) -> Self {
         let (path, lock) = paths.lsp_usage_paths();
         Self {
@@ -87,7 +81,6 @@ impl Log {
         }
     }
 
-    /// Record one selected target without changing the query's result on a write failure.
     pub(super) fn record(
         &self,
         entry: &registry::Entry,
@@ -106,7 +99,6 @@ impl Log {
         }
     }
 
-    /// Read the log once, skipping malformed rows and unknown outcome classes.
     pub fn read(&self) -> Snapshot {
         let mut snapshot = Snapshot::default();
         if let Err(error) = self.visit(|record| {
@@ -208,7 +200,6 @@ impl Counts {
 }
 
 impl Snapshot {
-    /// Counts for this checkout and server, or zero when it has no records.
     pub fn for_entry(&self, entry: &registry::Entry) -> Counts {
         self.counts
             .get(&(entry.root.clone(), entry.server.clone()))

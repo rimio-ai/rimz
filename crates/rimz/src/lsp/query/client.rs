@@ -1,5 +1,3 @@
-//! Checkout selection and semantic query composition over the broker protocol.
-
 use super::*;
 use crate::lsp::registry::{self, Entry, State};
 use serde_json::json;
@@ -8,8 +6,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Outline recovery skips qualifiers above this cap and keeps at most this many files.
-/// Each container costs a definition and implementation request; each file costs an outline.
 const MEMBER_CONTAINER_CAP: usize = 20;
 
 const QUERY_WORKERS: usize = 4;
@@ -26,8 +22,6 @@ fn bounded_map<T: Sync, R: Send, E: Send>(
     std::thread::scope(|scope| {
         for _ in 0..QUERY_WORKERS.min(items.len()) {
             scope.spawn(|| {
-                // After an error, claim nothing new: every lower index is already claimed, so the
-                // first error in input order still completes and wins.
                 while !failed.load(Ordering::Relaxed) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(index) else {
@@ -106,9 +100,6 @@ pub(in crate::lsp) fn select(
     )
 }
 
-/// Whether a registry row belongs to a server kind that answers semantic navigation and outline
-/// queries, preferring effective configuration so `kind` edits take effect without broker
-/// reconciliation and falling back to the row's recorded kind when the server is not in config.
 fn entry_navigates(
     entry: &Entry,
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
@@ -229,7 +220,6 @@ fn request(entry: &Entry, method: &str, params: Value) -> std::result::Result<Va
     request_with_wait(entry, method, params, QUERY_WAIT_MS)
 }
 
-/// `request`, except that a server without `method` (MethodNotFound) answers `None`.
 fn request_if_supported(
     entry: &Entry,
     method: &str,
@@ -252,15 +242,12 @@ fn request_with_wait(
         .map_err(|error| LspErr::Protocol(error.to_string()).into())
 }
 
-/// The server's result, or the JSON-RPC error object it answered with.
 fn reply(
     entry: &Entry,
     method: &str,
     params: Value,
     wait_ms: u64,
 ) -> std::result::Result<std::result::Result<Value, Value>, QueryErr> {
-    // Outlast readiness by 5s; each main query request still reports before a 120s agent shell
-    // timeout.
     let socket_timeout = Duration::from_millis(wait_ms) + Duration::from_secs(5);
     let response = registry::request(
         entry,
@@ -322,7 +309,6 @@ fn uri(root: &Path, path: &Path) -> Result<String> {
         .map_err(|()| LspErr::Protocol("invalid file URI".into()))
 }
 
-/// Fetch an outline for test classification and find names with a short readiness wait.
 pub(in crate::lsp) fn classification_outline(
     entry: &Entry,
     path: &Path,
@@ -535,7 +521,6 @@ pub(in crate::lsp) fn execute(
                     enriched = true;
                 }
             }
-            // At most COLLAPSE_CAP ranked candidates, or one unique match.
             let definition = |symbols: &[SymbolInformation]| {
                 bounded_map(symbols, |symbol| {
                     Ok::<_, QueryErr>(locations(request(
@@ -613,7 +598,6 @@ pub(in crate::lsp) fn execute(
         }
     };
     let mut result = request(entry, method, params)?;
-    // rust-analyzer lists no alias-spelled use; the alias pass adds them.
     let rust_analyzer = entry.kind == Some(crate::config::LspServerKind::RustAnalyzer);
     if verb == Verb::Refs && rust_analyzer {
         result = alias::references(entry, &uri, position, result)?;
@@ -625,7 +609,6 @@ pub(in crate::lsp) fn execute(
             "callHierarchy/outgoingCalls"
         };
         let mut calls = Vec::new();
-        // One request per prepared item (normally one); four in flight, no item-count cap.
         let results = bounded_map(
             result.as_array().map(Vec::as_slice).unwrap_or_default(),
             |item| request(entry, method, json!({"item": item})),

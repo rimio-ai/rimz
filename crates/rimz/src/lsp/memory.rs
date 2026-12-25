@@ -1,6 +1,3 @@
-//! Memory accounting for admission and the watchdog: server process trees and
-//! the host reading from `proc::memory`.
-
 use super::Result;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -45,9 +42,6 @@ fn tree_with(
     }
 }
 
-/// What a server can draw on: available memory plus free swap, both from one `proc::memory`
-/// sample and so already clamped to cgroup headroom. Admission and the watchdog compare this
-/// figure, never `available_bytes` alone, against the reserve.
 pub(super) fn free_bytes(available_bytes: u64, swap_free_bytes: u64) -> u64 {
     available_bytes.saturating_add(swap_free_bytes)
 }
