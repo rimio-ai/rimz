@@ -505,14 +505,14 @@ fn live_for_checkout(root: &Path) -> Result<Vec<Entry>> {
         .collect())
 }
 
-pub fn live_server_names(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn live_server_names(root: &Path) -> Result<Vec<String>> {
     Ok(live_for_checkout(root)?
         .into_iter()
         .map(|entry| entry.server)
         .collect())
 }
 
-pub fn stop_checkout(root: &Path, reason: StopReason) -> Result<()> {
+pub(crate) fn stop_checkout(root: &Path, reason: StopReason) -> Result<()> {
     acknowledge_all(
         checkout_entries(root)?,
         &serde_json::json!({"op": "stop", "reason": reason}),

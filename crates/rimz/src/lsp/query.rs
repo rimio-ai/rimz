@@ -1,8 +1,9 @@
 //! Position and symbol resolution plus compact, provider-neutral query output.
 
 mod client;
-pub use client::{Output, classification_outline, execute, select};
-pub(super) use client::{covers_extension, matching_entries};
+pub(super) use client::{
+    Output, classification_outline, covers_extension, execute, matching_entries, select,
+};
 
 use super::protocol::{
     CallHierarchyItem, DocumentSymbol, Location, Position, Range, SymbolInformation, Symbols,
@@ -17,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
+pub(super) enum Target {
     Position { path: PathBuf, position: Position },
     Symbol(String),
     File(PathBuf),
@@ -25,7 +26,7 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn parse(verb: Verb, raw: &str) -> Result<Self> {
+    pub(super) fn parse(verb: Verb, raw: &str) -> Result<Self> {
         match verb {
             Verb::Symbols => return Ok(Self::File(raw.into())),
             Verb::Find => return Ok(Self::Find(raw.into())),
@@ -88,7 +89,7 @@ impl Target {
         })
     }
 
-    pub fn path(&self) -> Option<&Path> {
+    pub(super) fn path(&self) -> Option<&Path> {
         match self {
             Self::Position { path, .. } | Self::File(path) => Some(path),
             Self::Symbol(name) => file_qualified(name).map(|(file, _)| Path::new(file)),
@@ -98,7 +99,7 @@ impl Target {
 
     /// Parse a typed target and resolve its path before server selection. A position-taking
     /// verb also reads `path:line:name`, the one whole-identifier `name` on that saved line.
-    pub fn locate(verb: Verb, raw: &str, root: &Path, folder: &Path) -> Result<Self> {
+    pub(super) fn locate(verb: Verb, raw: &str, root: &Path, folder: &Path) -> Result<Self> {
         if !matches!(verb, Verb::Symbols | Verb::Find)
             && let Some((path, line, name)) = line_name(raw)
         {
@@ -234,7 +235,7 @@ fn locate_line_name(root: &Path, path: &Path, line: u32, name: &str) -> Result<T
 
 /// Read a typed path from a checkout-relative folder, then the checkout root.
 /// Absolute paths retain their absolute reading, including outside the checkout.
-pub fn typed_path(root: &Path, folder: &Path, path: &Path) -> Result<PathBuf> {
+pub(super) fn typed_path(root: &Path, folder: &Path, path: &Path) -> Result<PathBuf> {
     if path.is_absolute() {
         if path.is_file() {
             return Ok(path.to_owned());
@@ -370,7 +371,7 @@ impl QueryErr {
         }
     }
 
-    pub fn server_error(&self) -> Option<&ServerErr> {
+    pub(super) fn server_error(&self) -> Option<&ServerErr> {
         match self {
             Self::Server(error) => Some(error),
             Self::UncoveredExtension { .. }
@@ -401,7 +402,12 @@ impl QueryErr {
     }
 }
 
-pub fn missing_column(root: &Path, path: &Path, line: u32, outline: Option<Value>) -> QueryErr {
+pub(super) fn missing_column(
+    root: &Path,
+    path: &Path,
+    line: u32,
+    outline: Option<Value>,
+) -> QueryErr {
     let item = outline
         .and_then(|value| serde_json::from_value::<Symbols>(value).ok())
         .and_then(|outline| match outline {
@@ -1255,7 +1261,7 @@ fn outcome_candidates<'a>(
     Ok((name, candidates, *unresolved))
 }
 
-pub fn outcome_json(root: &Path, output: &Output) -> Result<Value> {
+pub(super) fn outcome_json(root: &Path, output: &Output) -> Result<Value> {
     if let Output::Answer { result, .. } = output {
         return Ok(serde_json::json!({"outcome": "answer", "result": result}));
     }
@@ -1269,7 +1275,7 @@ pub fn outcome_json(root: &Path, output: &Output) -> Result<Value> {
 }
 
 /// Add a 1-based `target` beside every position the text output prints for `verb`'s answer.
-pub fn json_targets(
+pub(super) fn json_targets(
     verb: Verb,
     root: &Path,
     document_uri: Option<&str>,
@@ -1343,7 +1349,7 @@ fn add_target(root: &Path, item: &mut Value, uri: &str, range: &str) -> Result<(
 /// Render a not-found or ambiguous name lookup. The query verbs and `show` both print this
 /// text, so a next step in it names only target forms both accept: a symbol name or a
 /// position.
-pub fn render_outcome(root: &Path, output: &Output, json: bool) -> Result<String> {
+pub(super) fn render_outcome(root: &Path, output: &Output, json: bool) -> Result<String> {
     if json {
         return Ok(format!(
             "{}\n",
@@ -1618,7 +1624,7 @@ impl ListOptions {
     clippy::too_many_arguments,
     reason = "caller surface rides alongside the existing render inputs"
 )]
-pub fn render(
+pub(super) fn render(
     surface: Surface,
     verb: Verb,
     root: &Path,
@@ -1664,7 +1670,7 @@ pub(super) fn snippet(text: &str) -> String {
     text.chars().take(SNIPPET_WIDTH - 1).chain(['…']).collect()
 }
 
-pub fn dirty_documents(entry: &super::registry::Entry) -> BTreeSet<String> {
+pub(super) fn dirty_documents(entry: &super::registry::Entry) -> BTreeSet<String> {
     entry
         .attached
         .iter()

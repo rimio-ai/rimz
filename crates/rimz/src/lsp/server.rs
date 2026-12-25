@@ -21,13 +21,13 @@ use crate::child_process::StderrTail;
 // hold the crash read past this bound.
 const DRAIN_READS: usize = 8;
 
-pub(crate) struct Server {
-    pub(crate) child: Child,
+pub(super) struct Server {
+    pub(super) child: Child,
     capture: Arc<StderrCapture>,
     group: Option<Pid>,
 }
 
-pub(crate) fn spawn(root: &Path, config: &crate::config::LspServerConfig) -> Result<Server> {
+pub(super) fn spawn(root: &Path, config: &crate::config::LspServerConfig) -> Result<Server> {
     let mut child = crate::child_process::command(&config.command[0])
         .args(&config.command[1..])
         .current_dir(root)
@@ -55,7 +55,7 @@ pub(crate) fn spawn(root: &Path, config: &crate::config::LspServerConfig) -> Res
 
 impl Server {
     /// Reap the server, retaining spontaneous status and draining stderr without an EOF wait.
-    pub(crate) fn crash(&mut self, error: Option<String>) -> CrashCause {
+    pub(super) fn crash(&mut self, error: Option<String>) -> CrashCause {
         let deadline = Instant::now() + Duration::from_millis(100);
         let status = loop {
             match self.child.try_wait() {
