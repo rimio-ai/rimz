@@ -23,7 +23,12 @@ pub(super) fn collect_runtime_under(
     for entry in read_dir_entries(runtime_root)? {
         let entry = entry?;
         let root = entry.path();
-        if !root.is_dir() || pruned.contains(entry.file_name().to_string_lossy().as_ref()) {
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(GcErr::io(&root)(source)),
+        };
+        if !file_type.is_dir() || pruned.contains(entry.file_name().to_string_lossy().as_ref()) {
             continue;
         }
         let known = crate::disk::paths::check_workspace_layout(&state_root.join(entry.file_name()))

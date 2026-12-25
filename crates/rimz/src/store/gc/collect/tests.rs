@@ -842,3 +842,33 @@ fn remove_dir_if_empty_ignores_non_empty_dir_whose_entry_is_planned() {
     assert!(dir.is_dir());
     assert!(!sweep.planned.contains(&dir));
 }
+
+#[cfg(unix)]
+#[test]
+fn collect_runtime_under_does_not_follow_symlinks_under_ws() {
+    let temp = tempdir().unwrap();
+    let state = temp.path().join("state");
+    let runtime = temp.path().join("runtime");
+    let target = temp.path().join("target-room");
+    let live = target.join("live");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    fs::create_dir_all(&live).unwrap();
+    let file = live.join("stale.json");
+    fs::write(&file, b"keep").unwrap();
+    let link = runtime.join("linked-abcd");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let report = collect_runtime_under(
+        &state,
+        &runtime,
+        &temp.path().join("shared"),
+        Duration::ZERO,
+        false,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(report.runtime_roots_scanned, 0);
+    assert!(file.exists(), "runtime gc must not follow symlinks");
+    assert!(fs::symlink_metadata(&link).is_ok());
+}
