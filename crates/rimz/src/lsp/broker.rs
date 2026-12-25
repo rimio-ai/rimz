@@ -893,6 +893,7 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
             .map_or_else(memory::Reading::default, memory::tree);
         model.lifetime_peak_kb = model.lifetime_peak_kb.max(reading.peak_kb);
         model.entry.peak_rss_kb = model.entry.peak_rss_kb.max(model.lifetime_peak_kb);
+        let mut recycle_ceiling = None;
         let reason = if model.forced_retire.is_some() {
             None
         } else if !request.root.exists() {
@@ -913,11 +914,10 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
         {
             Some(StopReason::Idle)
         } else if model.entry.state == State::Ready
-            && lifecycle::recycle_due(
+            && let Some(ceiling) = lifecycle::recycle_due(
                 reading.rss_kb.saturating_add(reading.swap_kb),
                 model.ready_footprint_kb,
-                shared.policy.recycle_factor,
-                shared.policy.recycle_min_kb,
+                &shared.policy,
                 shared.in_flight.load(std::sync::atomic::Ordering::SeqCst),
                 shared
                     .editor_forwarding
@@ -928,6 +928,7 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
                     .is_some_and(|transport| transport.has_outstanding()),
             )
         {
+            recycle_ceiling = Some(ceiling);
             Some(StopReason::Recycled)
         } else {
             None
@@ -936,16 +937,12 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
             model.stop(reason);
             shared.changed.notify_all();
         }
-        let recycled = (reason == Some(StopReason::Recycled)).then(|| {
+        let recycled = recycle_ceiling.map(|ceiling| {
             json!({
                 "rss_kb": reading.rss_kb,
                 "swap_kb": reading.swap_kb,
                 "ready_footprint_kb": model.ready_footprint_kb,
-                "ceiling_kb": model.ready_footprint_kb.map(|ready| lifecycle::recycle_ceiling(
-                    ready,
-                    shared.policy.recycle_factor,
-                    shared.policy.recycle_min_kb,
-                )),
+                "ceiling_kb": ceiling,
             })
         });
         registry::publish(&model.entry)?;
