@@ -14,7 +14,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 pub(super) enum RouterEvent {
@@ -91,14 +90,6 @@ struct Router {
     held: Vec<(ClientId, Value)>,
     epoch: u64,
     next_client: u64,
-}
-
-struct EditorForward<'a>(&'a AtomicUsize);
-
-impl Drop for EditorForward<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl Router {
@@ -214,10 +205,7 @@ impl Router {
         let _forward = actions
             .iter()
             .any(|action| matches!(action, Action::ToServer(..)))
-            .then(|| {
-                shared.editor_forwarding.fetch_add(1, Ordering::SeqCst);
-                EditorForward(&shared.editor_forwarding)
-            });
+            .then(|| super::InFlight::enter(&shared.editor_forwarding));
         drop(model);
         self.actions(shared, actions)
     }

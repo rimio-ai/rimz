@@ -397,10 +397,7 @@ fn query_with_answer_timeout(
     }
     let refusal_epoch = model.refusal_epoch;
     let stop_epoch = model.stop_epoch;
-    shared
-        .in_flight
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let _in_flight = QueryFlight(&shared.in_flight);
+    let _in_flight = super::InFlight::enter(&shared.in_flight);
     if matches!(model.entry.state, State::Dormant { .. }) {
         model.start_requested = true;
         shared.changed.notify_all();
@@ -471,14 +468,6 @@ fn query_with_answer_timeout(
             Ok(json!({"unanswered": {"after_ms": answer_timeout.as_millis() as u64}}))
         }
         Err(error) => Err(LspErr::Protocol(format!("query did not answer: {error}"))),
-    }
-}
-
-struct QueryFlight<'a>(&'a std::sync::atomic::AtomicUsize);
-
-impl Drop for QueryFlight<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
