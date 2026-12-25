@@ -105,6 +105,16 @@ pub(crate) fn allocate(
     checkout: &Path,
     created_at: Timestamp,
 ) -> io::Result<PathBuf> {
+    let mut manifest = serde_json::to_vec_pretty(&WrittenManifest {
+        version: 2,
+        created_at,
+        checkout,
+        kind: "team",
+        team,
+        worktree,
+    })
+    .map_err(|error| io::Error::other(atomic::AtomicErr::Json(error)))?;
+    manifest.push(b'\n');
     let lane = run_component(&checkout.file_name().unwrap_or_default().to_string_lossy());
     let date = PathBuf::from(created_at.strftime("%Y%m%d").to_string());
     let base = format!(
@@ -113,19 +123,12 @@ pub(crate) fn allocate(
         run_component(team)
     );
     let (relative, run) = claim_run(paths, &date, &base, |run| fs::create_dir(run))?;
-    atomic::write_temp_then_rename(
-        &run.join("run.json"),
-        &WrittenManifest {
-            version: 2,
-            created_at,
-            checkout,
-            kind: "team",
-            team,
-            worktree,
-        },
-    )
-    .map_err(io::Error::other)?;
-    atomic::sync_dir(&paths.team_notes_dir.join(&date)).map_err(io::Error::other)?;
+    let write = atomic::write_bytes_atomically(&run.join("run.json"), &manifest)
+        .and_then(|()| atomic::sync_dir(&paths.team_notes_dir.join(&date)));
+    if let Err(error) = write {
+        let _ = fs::remove_dir_all(&run);
+        return Err(io::Error::other(error));
+    }
     Ok(relative)
 }
 
