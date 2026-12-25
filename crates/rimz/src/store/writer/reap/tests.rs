@@ -1292,6 +1292,85 @@ fn a_row_ends_once_a_fresh_session_registers_in_its_pane_at_a_later_epoch() {
     assert_eq!(ends(1, "%3", None), [] as [String; 0]);
 }
 
+#[test]
+fn reap_keeps_open_row_when_higher_epoch_in_same_pane_already_ended() {
+    let (_dir, store, workspace_id) = store();
+    let pane = PaneId::from_parts(MuxName::Tmux, "%3");
+    let live_owner =
+        crate::store::runtime::current_process_owner(RuntimeOwnerKind::Agent, "coder-live");
+
+    for (reservation, session, epoch, owner) in [
+        ("launch_a", "old", 0, Some(live_owner)),
+        ("launch_b", "fresh", 1, None),
+    ] {
+        let launch = LaunchParams {
+            epoch: Some(epoch),
+            ..LaunchParams::default()
+        };
+        let reserved = EventEnvelope::agent_launched(
+            workspace_id.clone(),
+            "rimz-test",
+            &AgentKind::new_unchecked("claude"),
+            crate::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: reservation.into(),
+                launch_id: Some("launch_a".into()),
+                agent_name: "coder".to_owned(),
+                agent_name_explicit: false,
+                launch: launch.clone(),
+                state: crate::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(pane.clone()),
+                runtime_owner: owner.clone(),
+                worktree_path: None,
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        );
+        event_log::append(&store.paths().events_log, &reserved).expect("append reservation");
+
+        let mut observation = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(session)),
+            LifecycleSignal::Registered,
+        );
+        observation.launch_id = Some("launch_a".into());
+        observation.launch = launch;
+        observation.pane_id = Some(pane.clone());
+        observation.runtime_owner = owner;
+        let registered = EventEnvelope::agent_lifecycle(
+            workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &observation,
+        );
+        event_log::append(&store.paths().events_log, &registered).expect("append lifecycle");
+    }
+
+    let ended = EventEnvelope::agent_lifecycle(
+        workspace_id,
+        "rimz-test",
+        "claude",
+        "SessionEnd",
+        &AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("fresh")),
+            LifecycleSignal::Ended,
+        ),
+    );
+    event_log::append(&store.paths().events_log, &ended).expect("append session end");
+
+    assert_eq!(store.reap_dead_sessions().expect("reap dead sessions"), 0);
+    let audit = store.audit_rows().expect("audit rows");
+    let old = audit
+        .find("claude", &AgentSessionId::from("old"))
+        .expect("old row");
+    assert!(
+        old.ended_at.is_none(),
+        "an ended higher-epoch row must not reap an open older row"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn retire_worktree_sessions_preserves_foreign_namespace_agent() {

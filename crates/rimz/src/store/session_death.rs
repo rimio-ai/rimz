@@ -68,6 +68,9 @@ pub(super) fn supersedes(older: &AgentState, newer: &AgentState) -> bool {
 }
 
 pub(super) fn replaced_in_place(older: &AgentState, newer: &AgentState) -> bool {
+    if older.ended_at.is_none() && newer.ended_at.is_some() {
+        return false;
+    }
     newer.launch_key() == older.launch_key()
         && newer.epoch > older.epoch
         && !newer.agent_id.is_provisional()
@@ -547,5 +550,29 @@ mod tests {
         newer.runtime_owner.as_mut().unwrap().process_start =
             Some("ns:4026539999:12345".to_owned());
         assert!(!supersedes(&older, &newer));
+    }
+
+    #[test]
+    fn replaced_in_place_never_lets_an_ended_row_displace_an_open_one() {
+        let (mut older, mut newer) =
+            conversation_pair("claude", AgentStatus::Running, Some(SessionOrigin::Fresh));
+        older.launch_id = Some("launch_a".into());
+        older.epoch = 0;
+        newer.launch_id = Some("launch_a".into());
+        newer.epoch = 1;
+
+        assert!(replaced_in_place(&older, &newer));
+
+        newer.ended_at = Some(newer.last_activity);
+        assert!(
+            !replaced_in_place(&older, &newer),
+            "an ended higher-epoch row must not displace an open older row"
+        );
+
+        older.ended_at = Some(older.last_activity);
+        assert!(
+            replaced_in_place(&older, &newer),
+            "an ended higher-epoch row still replaces an ended older row"
+        );
     }
 }
