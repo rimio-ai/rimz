@@ -676,7 +676,8 @@ impl TimeoutAgent {
             .filter(|name| !name.is_empty())
             .map(|name| format!("@{name}"));
         let provider = Some(row.kind.to_string());
-        let native_waiting = row.status == crate::agents::AgentStatus::Waiting;
+        let native_waiting =
+            row.ended_at.is_none() && row.status == crate::agents::AgentStatus::Waiting;
         let raised_ask = row
             .ended_at
             .is_none()
@@ -691,27 +692,15 @@ impl TimeoutAgent {
             ask,
         };
         if native_waiting || raised_ask.is_some() {
-            let since = if native_waiting {
-                row.open_ask
-                    .as_ref()
-                    .map(|ask| ask.since)
-                    .or(row.waiting_since)
-                    .or_else(|| row.actionable_asks().next().map(|(ask, _)| ask.since))
-            } else {
-                raised_ask.map(|ask| ask.since())
-            };
-            return classified(
-                TimeoutAgentState::AskingUser,
-                since,
-                open_ask_text(state, row),
-            );
+            let (since, ask) = open_ask_summary(state, row);
+            return classified(TimeoutAgentState::AskingUser, since, ask);
         }
         let turn_lifecycle_supported = crate::agents::find_definition(row.kind.as_str())
             .is_some_and(|def| def.spec().capabilities.turn_lifecycle.is_ready());
         if !turn_lifecycle_supported {
             return classified(TimeoutAgentState::Unknown, None, None);
         }
-        if row.holds_open_turn() {
+        if row.ended_at.is_none() && row.holds_open_turn() {
             return classified(TimeoutAgentState::MidTurn, row.turn_started_at, None);
         }
         let rest_marker = row
@@ -749,21 +738,29 @@ fn non_empty_trimmed(text: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn open_ask_text(
+fn open_ask_summary(
     state: &crate::disk::paths::StatePaths,
     row: &crate::agents::AgentState,
-) -> Option<String> {
-    if let Ok(Some(detail)) = crate::agents::read_open_ask(state, row, None)
-        && let Some(text) = detail
+) -> (Option<Timestamp>, Option<String>) {
+    if let Ok(Some(detail)) = crate::agents::read_open_ask(state, row, None) {
+        let ask = detail
             .questions
             .iter()
             .find_map(|item| non_empty_trimmed(Some(&item.question)))
             .or_else(|| non_empty_trimmed(detail.open.detail.as_deref()))
-            .or_else(|| non_empty_trimmed(detail.context.as_deref()))
-    {
-        return Some(text);
+            .or_else(|| non_empty_trimmed(detail.context.as_deref()));
+        return (Some(detail.open.since), ask);
     }
-    non_empty_trimmed(row.open_ask.as_ref().and_then(|ask| ask.detail.as_deref()))
+    if let Some((open, _)) = row.actionable_asks().next() {
+        return (Some(open.since), non_empty_trimmed(open.detail.as_deref()));
+    }
+    let since = row
+        .open_ask
+        .as_ref()
+        .map(|ask| ask.since)
+        .or(row.waiting_since);
+    let ask = non_empty_trimmed(row.open_ask.as_ref().and_then(|ask| ask.detail.as_deref()));
+    (since, ask)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
