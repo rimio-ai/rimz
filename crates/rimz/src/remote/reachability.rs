@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::mux::CommandSpec;
 
-use super::{ReconnectPolicy, env_ms};
+use super::ReconnectPolicy;
 
 const DIAL_INTERVAL: Duration = Duration::from_secs(1);
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -15,11 +15,7 @@ const DIAL_INTERVAL_ENV: &str = "RIMZ_REMOTE_DIAL_MS";
 /// The configured reachability-check cadence. A zero value disables endpoint
 /// discovery and all TCP dials.
 pub fn dial_interval_from_env() -> Option<Duration> {
-    match env_ms(DIAL_INTERVAL_ENV) {
-        Some(ms) if ms.is_zero() => None,
-        Some(ms) => Some(ms),
-        None => Some(DIAL_INTERVAL),
-    }
+    super::env_interval_ms(DIAL_INTERVAL_ENV, DIAL_INTERVAL)
 }
 
 /// Ask OpenSSH for its effective destination after applying user config.

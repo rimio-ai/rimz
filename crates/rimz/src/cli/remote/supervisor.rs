@@ -15,8 +15,7 @@ use rimz::child_process::StderrTail;
 use rimz::remote::forward::{PortAction, cancel_spec, open_spec};
 use rimz::remote::link::{
     HostLine, LinkEvent, LinkMonitor, LinkProbe, PortsScope, SessionLinkAction, SessionLinkState,
-    blackout_after_from_env, control_check_spec, parse_host_line, probe_interval_from_env,
-    probe_stream_spec, probe_timeout_from_env,
+    control_check_spec, parse_host_line, probe_interval_from_env, probe_stream_spec,
 };
 use rimz::remote::reachability::{
     AttemptPacer, DIAL_TIMEOUT, DialPlan, FooterPhase, dial_interval_from_env, is_tun_interface,
@@ -1830,8 +1829,7 @@ fn probe_loop(
         control_path,
         check_timeout,
     } = control;
-    let mut monitor =
-        LinkMonitor::with_timeout(probe_timeout_from_env(), blackout_after_from_env());
+    let mut monitor = LinkMonitor::from_env();
     let mut failures = 0u32;
     let mut reopened = false;
     while !stop.load(Ordering::Relaxed) {

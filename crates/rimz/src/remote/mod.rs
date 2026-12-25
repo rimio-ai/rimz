@@ -747,29 +747,20 @@ impl ReconnectPolicy {
 
     fn from_env_with(get: impl Fn(&str) -> Option<String>) -> Self {
         let env_ms = |key: &str| parse_ms(&get(key)?);
-        let mut policy = Self::default();
-        if let Some(gatetime) = env_ms("RIMZ_REMOTE_GATETIME_MS") {
-            policy.gatetime = gatetime;
+        let defaults = Self::default();
+        Self {
+            gatetime: env_ms("RIMZ_REMOTE_GATETIME_MS").unwrap_or(defaults.gatetime),
+            backoff_cap: env_ms("RIMZ_REMOTE_BACKOFF_CAP_MS").unwrap_or(defaults.backoff_cap),
+            reachable_retry: env_ms("RIMZ_REMOTE_REACHABLE_RETRY_MS")
+                .unwrap_or(defaults.reachable_retry),
+            flat_window: env_ms("RIMZ_REMOTE_FLAT_WINDOW_MS").unwrap_or(defaults.flat_window),
+            master_connect_timeout: env_ms("RIMZ_REMOTE_MASTER_CONNECT_MS")
+                .unwrap_or(defaults.master_connect_timeout),
+            master_deadline: env_ms("RIMZ_REMOTE_MASTER_TIMEOUT_MS")
+                .unwrap_or(defaults.master_deadline),
+            control_check_timeout: env_ms("RIMZ_REMOTE_CONTROL_CHECK_MS")
+                .unwrap_or(defaults.control_check_timeout),
         }
-        if let Some(cap) = env_ms("RIMZ_REMOTE_BACKOFF_CAP_MS") {
-            policy.backoff_cap = cap;
-        }
-        if let Some(retry) = env_ms("RIMZ_REMOTE_REACHABLE_RETRY_MS") {
-            policy.reachable_retry = retry;
-        }
-        if let Some(window) = env_ms("RIMZ_REMOTE_FLAT_WINDOW_MS") {
-            policy.flat_window = window;
-        }
-        if let Some(connect_timeout) = env_ms("RIMZ_REMOTE_MASTER_CONNECT_MS") {
-            policy.master_connect_timeout = connect_timeout;
-        }
-        if let Some(deadline) = env_ms("RIMZ_REMOTE_MASTER_TIMEOUT_MS") {
-            policy.master_deadline = deadline;
-        }
-        if let Some(check_timeout) = env_ms("RIMZ_REMOTE_CONTROL_CHECK_MS") {
-            policy.control_check_timeout = check_timeout;
-        }
-        policy
     }
 
     /// Pace SSH retries from the time since the current wait began when direct
@@ -888,6 +879,14 @@ fn parse_ms(raw: &str) -> Option<Duration> {
 
 fn env_ms(key: &str) -> Option<Duration> {
     parse_ms(&crate::utils::env::var(key).ok()?)
+}
+
+fn env_interval_ms(key: &str, default: Duration) -> Option<Duration> {
+    match env_ms(key) {
+        Some(ms) if ms.is_zero() => None,
+        Some(ms) => Some(ms),
+        None => Some(default),
+    }
 }
 
 /// What the supervisor does with a finished ssh session.

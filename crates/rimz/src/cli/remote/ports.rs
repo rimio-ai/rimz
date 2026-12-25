@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use crate::cli::{GlobalFlags, ctx::Ctx, render};
 use rimz::disk::{atomic::write_temp_then_rename_cache, lock::WorkspaceLock, paths};
-use rimz::remote::forward::{ForwardEntry, ForwardRecord, ForwardState, PortSync};
+use rimz::remote::forward::{
+    ForwardEntry, ForwardRecord, ForwardState, MAX_ACTIVE_FORWARDS, PortSync,
+};
 use rimz::remote::link::{LINK_STATS_EXPIRE, LinkStatsFile, stats_path};
 use rimz::utils::time::unix_now_ms;
 
@@ -296,7 +298,10 @@ fn write_human(
                 }
                 ForwardState::Forwarded => ("forwarded", String::new()),
                 ForwardState::Reopening => ("reopening", "link reconnecting".into()),
-                ForwardState::Limit => ("not forwarded", "over the 16-forward limit".into()),
+                ForwardState::Limit => (
+                    "not forwarded",
+                    format!("over the {MAX_ACTIVE_FORWARDS}-forward limit"),
+                ),
                 ForwardState::Refused { error } => {
                     ("not forwarded", format!("ssh refused: {error}"))
                 }
