@@ -98,7 +98,7 @@ pub(super) fn run(request: LifecycleRefreshRequest) -> Result<()> {
 
     if let Some(observed) = refresh.observed {
         let observed_at = observed.observed_at;
-        rimz::store::agent_context::update_record(
+        wrote |= rimz::store::agent_context::update_record(
             &runtime,
             kind,
             session_id,
@@ -106,7 +106,6 @@ pub(super) fn run(request: LifecycleRefreshRequest) -> Result<()> {
             |record, _| definition.merge_session_context(record, &observed),
         )
         .context("writing rich agent-context sidecar")?;
-        wrote = true;
     }
 
     if wrote {
