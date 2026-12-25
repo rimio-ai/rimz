@@ -336,10 +336,12 @@ impl LaunchCapability for DeepSeekAdapter {
 
     fn rejected_extra_arg(&self, extra_args: &[String]) -> Option<RejectedLaunchArg> {
         let args: Vec<&str> = extra_args.iter().map(String::as_str).collect();
-        (classify_tui_args(&args) == ParsedTuiArgs::ForeignBackend).then_some(RejectedLaunchArg {
-            flag: "--backend",
-            reason: "DeepSeek runs on the native dsh backend only; remove --backend or pass --backend dsh",
-        })
+        (classify_tui_args(&args, false) == ParsedTuiArgs::ForeignBackend).then_some(
+            RejectedLaunchArg {
+                flag: "--backend",
+                reason: "DeepSeek runs on the native dsh backend only; remove --backend or pass --backend dsh",
+            },
+        )
     }
 
     fn is_interactive_process(&self, command: &str) -> bool {
@@ -348,7 +350,10 @@ impl LaunchCapability for DeepSeekAdapter {
         }
         let argv = crate::proc::command::effective_argv(command);
         let args = argv.words.get(1..).unwrap_or(&[]);
-        matches!(classify_tui_args(args), ParsedTuiArgs::Interactive { .. })
+        matches!(
+            classify_tui_args(args, true),
+            ParsedTuiArgs::Interactive { .. }
+        )
     }
 }
 
@@ -402,7 +407,7 @@ enum ParsedTuiArgs {
     ForeignBackend,
 }
 
-fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
+fn classify_tui_args(args: &[&str], allow_workspace_target: bool) -> ParsedTuiArgs {
     if let Some(&first) = args.first()
         && matches!(
             first,
@@ -433,6 +438,7 @@ fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
     }
 
     let mut seen_app_arg = false;
+    let mut workspace_target_seen = !allow_workspace_target;
     let mut backend: Option<&str> = None;
     let mut last_resume: Option<Option<&str>> = None;
     let mut idx = 0;
@@ -493,6 +499,11 @@ fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
             idx += 1;
             continue;
         }
+        if !workspace_target_seen && is_workspace_target_token(arg) {
+            workspace_target_seen = true;
+            idx += 1;
+            continue;
+        }
         seen_app_arg = true;
         idx += 1;
     }
@@ -503,6 +514,22 @@ fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
     ParsedTuiArgs::Interactive {
         resume_id: last_resume.flatten().map(AgentSessionId::from),
     }
+}
+
+fn is_workspace_target_token(arg: &str) -> bool {
+    if arg.is_empty() || arg.starts_with('-') {
+        return false;
+    }
+    Path::new(arg).is_absolute() || matches!(arg, "." | ".." | "./" | "../") || has_url_scheme(arg)
+}
+
+fn has_url_scheme(arg: &str) -> bool {
+    let Some((scheme, _)) = arg.split_once("://") else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
 }
 
 impl SessionCapability for DeepSeekAdapter {
@@ -541,7 +568,7 @@ impl SessionCapability for DeepSeekAdapter {
         if !DEEPSEEK_SPEC.launches_as(base) {
             return None;
         }
-        match classify_tui_args(argv.words.get(1..).unwrap_or(&[])) {
+        match classify_tui_args(argv.words.get(1..).unwrap_or(&[]), true) {
             ParsedTuiArgs::Interactive { resume_id } => resume_id,
             ParsedTuiArgs::NonInteractive | ParsedTuiArgs::ForeignBackend => None,
         }
@@ -749,15 +776,13 @@ impl HookCapability for DeepSeekAdapter {
         let worktree = optional_payload_string(payload, &["worktree_path", "cwd"]);
 
         if matches!(event_name, "subagent_start" | "subagent_end") {
-            let parent_hint = parsed
-                .parent_session_id
-                .as_deref()
-                .or(parsed.session_id.as_deref());
+            let parent_hint =
+                trimmed(&parsed.parent_session_id).or_else(|| trimmed(&parsed.session_id));
             match resolve_subagent_identity(
                 self.spec().kind,
                 event_name,
                 parsed.child_id.as_deref(),
-                parent_hint,
+                parent_hint.as_deref(),
                 payload,
             ) {
                 SubagentIdentity::Resolved {
@@ -796,12 +821,8 @@ impl HookCapability for DeepSeekAdapter {
                 }
                 SubagentIdentity::Quarantined => {
                     decoded.set_routing(
-                        HookRouting::session(
-                            parent_hint
-                                .and_then(non_empty_trimmed)
-                                .map(AgentSessionId::from),
-                        )
-                        .with_worktree(worktree),
+                        HookRouting::session(parent_hint.map(AgentSessionId::from))
+                            .with_worktree(worktree),
                     );
                 }
             }

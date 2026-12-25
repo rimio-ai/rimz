@@ -921,6 +921,24 @@ fn interactive_process_claims_dsh_tui_and_refuses_non_interactive_and_foreign_ba
         ("dsh-tui --backend=", false),
         ("node /home/u/.local/bin/dsh-tui --backend claude", false),
         ("node /home/u/.local/bin/dst doctor", false),
+        ("dsh-tui /work/app", true),
+        ("dsh-tui /work/app /other --dump-config", true),
+        ("dsh-tui hello --dump-config", true),
+        ("dsh-tui . -- --dump-config", true),
+        ("dsh-tui ://bad --dump-config", true),
+        ("dsh-tui 1bad://host --dump-config", true),
+        ("dsh-tui . --dump-config", false),
+        ("dsh-tui .. --dump-default-config", false),
+        ("dsh-tui ./ -V", false),
+        ("dsh-tui ../ --version", false),
+        ("dsh-tui /work/app --dump-config", false),
+        ("dsh-tui https://example.com/repo --dump-config", false),
+        ("dsh-tui SSH+GIT://host/repo --dump-config", false),
+        ("dsh-tui /work/app --patch custom.yml --dump-config", false),
+        ("dsh-tui --profile dev /work/app --dump-config", false),
+        ("dsh-tui --patch /work/app /other --dump-config", false),
+        ("dsh-tui --resume sess-1 /work/app --dump-config", false),
+        ("dsh-tui /work/app --backend claude", false),
     ];
 
     let actual: Vec<_> = cases
@@ -1195,6 +1213,9 @@ fn resumed_session_id_from_cmdline_parses_real_forms_and_rejects_bare_and_foreig
         ("dsh-tui --resume sess-1 --backend claude", None),
         ("dsh-tui --backend=codex --resume sess-1", None),
         ("dsh-tui --resume sess-1 --dump-config", None),
+        ("dsh-tui /work/app --resume sess-1", Some("sess-1")),
+        ("dsh-tui /work/app --resume sess-1 --dump-config", None),
+        ("dsh-tui --resume /work/app --dump-config", None),
         ("dsh-tui run -p hi --resume sess-1", None),
         ("claude --resume sess-1", None),
         ("dsh-tui.js --resume sess-1", None),
@@ -3720,6 +3741,7 @@ fn launch_and_resume_reject_foreign_backend_extra_args_and_allow_dsh() {
         &["--backend="],
         &["--backend", "--"],
         &["--backend", "dsh", "--backend", "codex"],
+        &["/work/app", "--dump-config", "--backend", "claude"],
     ];
     for raw in rejected_cases {
         let extra_args: Vec<String> = raw.iter().map(|arg| (*arg).to_owned()).collect();
@@ -4460,6 +4482,53 @@ fn hook_subagents_resolve_distinct_child_and_quarantine_bad_ids() {
         )
         .unwrap();
     assert!(quarantined.lifecycle().is_none());
+
+    for blank_parent in ["", "   "] {
+        let mut fallback = DeepSeekAdapter
+            .decode_hook(
+                "subagent_start",
+                &json!({
+                    "session_id": "parent-1",
+                    "parent_session_id": blank_parent,
+                    "child_id": "child-1",
+                    "agent_version": "0.2.2-rc.5"
+                }),
+                &empty,
+            )
+            .unwrap();
+        assert_eq!(
+            fallback.routing().context_agent_id(),
+            Some(&AgentSessionId::from("parent-1")),
+            "blank_parent={blank_parent:?}"
+        );
+        let obs = fallback
+            .take_lifecycle()
+            .expect("blank parent_session_id falls back to session_id");
+        assert_eq!(obs.agent_id, Some(AgentSessionId::from("child-1")));
+        assert_eq!(obs.parent_agent_id, Some(AgentSessionId::from("parent-1")));
+        assert_eq!(obs.signal, LifecycleSignal::SubagentStarted);
+        let ctx = fallback
+            .take_observed_context()
+            .expect("parent context on fallback");
+        assert_eq!(ctx.agent_id, AgentSessionId::from("parent-1"));
+
+        let quarantined_blank = DeepSeekAdapter
+            .decode_hook(
+                "subagent_start",
+                &json!({
+                    "session_id": "same-id",
+                    "parent_session_id": blank_parent,
+                    "child_id": "same-id"
+                }),
+                &empty,
+            )
+            .unwrap();
+        assert!(quarantined_blank.lifecycle().is_none());
+        assert_eq!(
+            quarantined_blank.routing().context_agent_id(),
+            Some(&AgentSessionId::from("same-id"))
+        );
+    }
 }
 
 #[test]
