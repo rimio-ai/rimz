@@ -131,7 +131,7 @@ fn agent_panes_is_empty(panes: &Arc<Vec<PaneAgent>>) -> bool {
     panes.is_empty()
 }
 
-pub const SNAPSHOT_VERSION: u32 = 156;
+pub const SNAPSHOT_VERSION: u32 = 157;
 
 pub fn find_agent<'a>(
     agents: &'a [AgentState],

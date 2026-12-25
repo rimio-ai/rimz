@@ -672,8 +672,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_card_wake_error_contract_is_version_156() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 156);
+fn snapshot_keepalive_ping_task_contract_is_version_157() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 157);
+}
+
+#[test]
+fn pre_157_keepalive_ping_task_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(156);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before keepalive pings preserved task must refold"
+    );
 }
 
 #[test]
