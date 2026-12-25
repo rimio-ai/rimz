@@ -435,10 +435,7 @@ pub(super) fn resolve_audit_agent(
             .into());
         }
         Ok(matches) => matches,
-        Err(
-            rimz::address::TargetErr::NoMatch { .. }
-            | rimz::address::TargetErr::NoMatchInChannel { .. },
-        ) => {
+        Err(err) if err.is_no_match() => {
             if context.channel.is_none() {
                 return Ok(None);
             }

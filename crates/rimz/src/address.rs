@@ -249,6 +249,14 @@ impl TargetErr {
         }
     }
 
+    pub fn is_no_match(&self) -> bool {
+        matches!(self, Self::NoMatch { .. } | Self::NoMatchInChannel { .. })
+    }
+
+    pub fn is_unresolved(&self) -> bool {
+        self.is_no_match() || matches!(self, Self::PaneUnbound { .. })
+    }
+
     /// Whether this error is a typed refusal from resolving `@leader`.
     pub fn is_leader_refusal(&self) -> bool {
         matches!(

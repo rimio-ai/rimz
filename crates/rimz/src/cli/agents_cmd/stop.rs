@@ -163,16 +163,7 @@ pub(super) fn stop_agent(
                     agent: Some((agent.kind.clone(), agent.agent_id.clone())),
                 })
                 .collect::<Vec<_>>(),
-            Err(err)
-                if matches!(
-                    err,
-                    rimz::address::TargetErr::NoMatch { .. }
-                        | rimz::address::TargetErr::NoMatchInChannel { .. }
-                        | rimz::address::TargetErr::PaneUnbound { .. }
-                ) && !straggler_matches.is_empty() =>
-            {
-                Vec::new()
-            }
+            Err(err) if err.is_unresolved() && !straggler_matches.is_empty() => Vec::new(),
             Err(err) => return Err(err.into()),
         };
         let mut seen: HashSet<_> = selected
@@ -345,20 +336,14 @@ fn select_straggler_one(
 ) -> Result<Option<AgentState>> {
     let matches = match rimz::address::resolve_many(snapshot, reference, None, context) {
         Ok(matches) => matches,
-        Err(
-            rimz::address::TargetErr::NoMatch { .. }
-            | rimz::address::TargetErr::NoMatchInChannel { .. },
-        ) => {
+        Err(err) if err.is_no_match() => {
             if context.channel.is_none() {
                 return Ok(None);
             }
             let unscoped = crate::cli::CurrentChannel::Unscoped.address_context();
             match rimz::address::resolve_many(snapshot, reference, None, &unscoped) {
                 Ok(matches) => matches,
-                Err(
-                    rimz::address::TargetErr::NoMatch { .. }
-                    | rimz::address::TargetErr::NoMatchInChannel { .. },
-                ) => return Ok(None),
+                Err(err) if err.is_no_match() => return Ok(None),
                 Err(err) => return Err(err.into()),
             }
         }
@@ -429,11 +414,7 @@ fn resolve_stragglers_many(
     .with_agent_context(rimz::store::agent_context::read_all(ctx.runtime()));
     match rimz::address::resolve_many(&snapshot, reference, None, context) {
         Ok(matches) => Ok(matches.into_iter().cloned().collect()),
-        Err(
-            rimz::address::TargetErr::NoMatch { .. }
-            | rimz::address::TargetErr::NoMatchInChannel { .. }
-            | rimz::address::TargetErr::PaneUnbound { .. },
-        ) => Ok(Vec::new()),
+        Err(err) if err.is_unresolved() => Ok(Vec::new()),
         Err(err) => Err(err.into()),
     }
 }
