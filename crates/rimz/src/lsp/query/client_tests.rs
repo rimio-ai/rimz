@@ -35,10 +35,10 @@ fn failed_liveness_checks_command_sandbox() {
         assert!(
             matches!(
                 &error,
-                QueryErr::Unavailable {
+                QueryErr::Server(ServerErr::Unavailable {
                     reason: UnavailableReason::Crashed,
                     ..
-                }
+                })
             ),
             "{error}"
         );
@@ -56,10 +56,10 @@ fn failed_liveness_checks_command_sandbox() {
     .unwrap_err();
     assert!(matches!(
         error,
-        QueryErr::Unavailable {
+        QueryErr::Server(ServerErr::Unavailable {
             reason: UnavailableReason::NoneConfigured,
             ..
-        }
+        })
     ));
     let stopped = Entry {
         state: State::Stopped {
@@ -80,10 +80,10 @@ fn failed_liveness_checks_command_sandbox() {
     .unwrap_err();
     assert!(matches!(
         error,
-        QueryErr::Unavailable {
+        QueryErr::Server(ServerErr::Unavailable {
             reason: UnavailableReason::Stopped(registry::StopReason::Released),
             ..
-        }
+        })
     ));
 }
 
@@ -167,7 +167,7 @@ fn unanswered_replies_preserve_the_answer_bound() {
         .map(|(reply, _)| {
             let error = query_reply(json!({"unanswered":reply}));
             let seconds = match &error {
-                QueryErr::Unanswered { seconds, .. } => Some(*seconds),
+                QueryErr::Server(ServerErr::Unanswered { seconds, .. }) => Some(*seconds),
                 _ => None,
             };
             (error.exit_code(), seconds, error.to_string())
@@ -186,7 +186,10 @@ fn socket_timeouts_are_unanswered() {
     let error = query_reply_with_wait(None, 0);
     assert_eq!(error.exit_code(), 4, "{error}");
     assert!(
-        matches!(error, QueryErr::Unanswered { seconds: 5, .. }),
+        matches!(
+            error,
+            QueryErr::Server(ServerErr::Unanswered { seconds: 5, .. })
+        ),
         "{error}"
     );
     assert_eq!(
@@ -295,22 +298,24 @@ fn pool_returns_the_first_input_error_with_its_type_intact() {
                 )
                 .unwrap();
             assert!(!timeout.timed_out(), "later error must finish first");
-            QueryErr::Indexing {
+            ServerErr::Indexing {
                 server: "rust".into(),
                 seconds: 30,
             }
+            .into()
         } else {
             *finished.lock().unwrap() = true;
             ready.notify_all();
-            QueryErr::Unavailable {
+            ServerErr::Unavailable {
                 root: "/checkout".into(),
                 reason: UnavailableReason::Crashed,
             }
+            .into()
         })
     });
     assert!(matches!(
         result,
-        Err(QueryErr::Indexing { seconds: 30, .. })
+        Err(QueryErr::Server(ServerErr::Indexing { seconds: 30, .. }))
     ));
 }
 

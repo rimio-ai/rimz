@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[test]
 fn outcomes_classify_raw_answers_lookup_results_and_failures() {
-    use crate::lsp::query::{Output, QueryErr};
+    use crate::lsp::query::{Output, ServerErr};
     let answer = |result| {
         Ok(Output::Answer {
             result,
@@ -34,32 +34,36 @@ fn outcomes_classify_raw_answers_lookup_results_and_failures() {
             "empty",
         ),
         (
-            Err(QueryErr::Unanswered {
+            Err(ServerErr::Unanswered {
                 server: "rust".into(),
                 seconds: 60,
-            }),
+            }
+            .into()),
             "unanswered",
         ),
         (
-            Err(QueryErr::Indexing {
+            Err(ServerErr::Indexing {
                 server: "rust".into(),
                 seconds: 1,
-            }),
+            }
+            .into()),
             "indexing",
         ),
         (
-            Err(QueryErr::MemoryShort {
+            Err(ServerErr::MemoryShort {
                 root: "/checkout".into(),
                 server: "rust".into(),
                 shortfall: None,
-            }),
+            }
+            .into()),
             "memory",
         ),
         (
-            Err(QueryErr::MemoryPressure {
+            Err(ServerErr::MemoryPressure {
                 root: "/checkout".into(),
                 server: "rust".into(),
-            }),
+            }
+            .into()),
             "memory",
         ),
         (
@@ -67,10 +71,11 @@ fn outcomes_classify_raw_answers_lookup_results_and_failures() {
             "error",
         ),
         (
-            Err(QueryErr::Unavailable {
+            Err(ServerErr::Unavailable {
                 root: "/checkout".into(),
                 reason: crate::lsp::query::UnavailableReason::Crashed,
-            }),
+            }
+            .into()),
             "error",
         ),
     ] {
