@@ -486,22 +486,18 @@ pub fn send_compact(
             None
         }
     };
-    let withdraw_continue = |reason: String| -> Result<()> {
-        if let Some(tail) = &continuation {
-            store.withdraw_messages(&workspace.session_name, |live| {
-                (live.message_id == tail.message_id).then(|| reason.clone())
-            })?;
-        }
-        Ok(())
-    };
     // A command typed at once ran at a boundary, unless it ended the turn to run, when the
     // continue stays owed past that stop.
     let sent = || -> Result<CompactOutcome> {
-        if !request.hard {
-            withdraw_continue(format!(
-                "compaction {} was typed at once",
-                message.message_id
-            ))?;
+        if !request.hard
+            && let Some(tail) = &continuation
+        {
+            super::premise::withdraw(
+                workspace,
+                store,
+                &tail.message_id,
+                &format!("compaction {} was typed at once", message.message_id),
+            )?;
         }
         Ok(CompactOutcome::Sent {
             continues: request.hard && continuation.is_some(),
@@ -595,9 +591,7 @@ fn untyped_fate(
         .find(|live| live.follows_command.as_ref() == Some(command_id))
         && let Some(reason) = super::premise::unsent_command(store, tail)?
     {
-        store.withdraw_messages(&workspace.session_name, |live| {
-            (live.message_id == tail.message_id).then(|| reason.clone())
-        })?;
+        super::premise::withdraw(workspace, store, &tail.message_id, &reason)?;
     }
     let reason = settled.map_or_else(
         || "outcome is no longer in the message history".to_owned(),

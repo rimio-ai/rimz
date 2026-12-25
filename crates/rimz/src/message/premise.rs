@@ -15,6 +15,18 @@ use crate::store::message::{HarnessNotice, MessageRecord, MessageSender, Message
 use crate::store::run::RunStoreErr;
 use crate::workspace::ResolvedWorkspace;
 
+pub(super) fn withdraw(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    message_id: &crate::ids::MessageId,
+    reason: &str,
+) -> crate::store::Result<bool> {
+    let withdrawn = store.withdraw_messages(&workspace.session_name, |live| {
+        (live.message_id == *message_id).then(|| reason.to_owned())
+    })?;
+    Ok(!withdrawn.is_empty())
+}
+
 /// Withdraw `message` before a delivery attempt claims it when a premise already broke, judged
 /// against its card's live row; whether it was withdrawn. A record without premises reads nothing.
 pub(super) fn withdraw_before_candidacy(
@@ -26,24 +38,15 @@ pub(super) fn withdraw_before_candidacy(
         return Ok(false);
     }
     let rows = store.audit_rows()?;
-    let holders = crate::agents::state::LaunchHolders::new(rows.iter());
-    // With its context, activity heartbeat, sign-in, and budget park, as the write check reads it:
-    // the hand-off premise reads occupancy, rest status, and cache warmth.
     let now = Timestamp::now();
-    let row = store
-        .rows_with_live_context(rows.iter().find(|agent| {
-            message.same_agent_card(agent) && agent.ended_at.is_none() && !holders.replaced(agent)
-        }))
-        .into_iter()
-        .next()
-        .map(|row| super::delivery_row(workspace, store, row.into_owned(), now));
+    let row = super::live_holder_row(store, message, rows.iter()).map(|mut row| {
+        super::attach_delivery_judgments(workspace, store, &mut row, now);
+        row
+    });
     let Some(reason) = broken(store, message, row.as_ref(), now)? else {
         return Ok(false);
     };
-    let withdrawn = store.withdraw_messages(&workspace.session_name, |live| {
-        (live.message_id == message.message_id).then(|| reason.clone())
-    })?;
-    Ok(!withdrawn.is_empty())
+    withdraw(workspace, store, &message.message_id, &reason)
 }
 
 /// The first premise of `message` that no longer holds, as its withdrawal reason. `row` is the
