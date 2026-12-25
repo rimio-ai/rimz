@@ -589,8 +589,6 @@ fn deepseek_resume_follow_up_uses_hook_preflight_and_reported_resume_start() {
     receiver.kind = AgentKind::new_unchecked("deepseek");
     assert_eq!(ResumeStart::of(&receiver.kind), ResumeStart::Reported);
 
-    // Without DeepSeek plugin hooks in the disposable test home, queued resume
-    // follow-up refuses with `HooksMissing` rather than an unacknowledged-kind error.
     let result = dispatch(
         &workspace,
         &store,
@@ -624,7 +622,6 @@ fn deepseek_resume_follow_up_uses_hook_preflight_and_reported_resume_start() {
         Err(DispatchErr::HooksMissing { kind }) if kind == "deepseek"
     ));
 
-    // Once the DeepSeek plugin is installed under its login env, queue preflight passes.
     let login_env = std::collections::BTreeMap::from([
         ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
         ("PATH".to_owned(), String::new()),
@@ -805,8 +802,6 @@ fn durable_fallback_drops_shadowed_co_resident_session() {
         resident("sess-older", "terminal_1"),
         resident("sess-owner", "terminal_1"),
     ];
-    // The live pane deliberately lacks the role so resolution falls back
-    // to the audit-scope durable candidates.
     let snapshot = snapshot_with_panes(Vec::new(), vec![owner_pane("sess-owner", None)]);
 
     for rollup_only in [false, true] {
@@ -1029,8 +1024,6 @@ fn agent(id: &str, status: AgentStatus) -> AgentState {
     agent
 }
 
-/// Put `agent` in the named lane `channel` at its checkout, as a launch
-/// with `--channel` stamps it.
 fn set_lane(agent: &mut AgentState, channel: &str) {
     let own = agent.lane.take().expect("fixture lane").own_lane();
     agent.lane = Some(own.named(channel.parse().expect("lane name")));
@@ -1166,8 +1159,6 @@ fn bare_harness_target_loads_kind_base_smart_compact_and_no_agent_skips_machine_
         pane: None,
     };
 
-    // Bare-harness agent targets load seat tables through the machine config and resolve the
-    // harness base.
     let mut loaded_machine = false;
     let defaults = CompactDefaults::load_with(
         home.path(),
@@ -1185,7 +1176,6 @@ fn bare_harness_target_loads_kind_base_smart_compact_and_no_agent_skips_machine_
         Some(AutoCompact::Tokens(60_000))
     );
 
-    // No-agent targets skip the full machine-config read and keep only the smart-compact default.
     let unbound = ResolvedTarget {
         agent: None,
         pane: None,
@@ -1313,8 +1303,6 @@ fn hibernating_wake_target(id: &str, name: &str, pane: &str) -> ResolvedTarget {
     }
 }
 
-/// Queue preflight reads the receiver's account from the process env, so the DeepSeek wake
-/// targets need its plugin installed under a `DSH_HOME` this test process owns.
 fn install_deepseek_hooks_for_this_process(dir: &Path) {
     let dsh_home = dir.join("dsh");
     let login_env = std::collections::BTreeMap::from([
@@ -1710,7 +1698,6 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
     let channel = context(Some("pair"));
     let view = resolution(&snapshot, &[], &channel, false);
 
-    // 1. Resolution binds the concrete leader and its live pane, rendering the real handle.
     let (targets, recorded) = view
         .resolve("@leader")
         .expect("@leader resolves peer claude");
@@ -1723,7 +1710,6 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
     assert!(targets[0].pane.is_some());
     assert!(!targets[0].label(&snapshot).contains("@leader"));
 
-    // 2. --after and --when bind the concrete leader identity.
     let after = view
         .condition_target(ConditionKind::After, "@leader", "@leader")
         .expect("--after @leader resolves");
@@ -1739,8 +1725,6 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
         Some("sess-leader")
     );
 
-    // 3. Durable fallback must NOT swallow a @leader refusal even when a durable agent named
-    //    `leader` exists in the channel.
     let mut durable_leader = agent("sess-durable-leader", AgentStatus::Idle);
     durable_leader.name = Some("leader".to_owned());
     durable_leader.name_explicit = true;
@@ -1756,7 +1740,6 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
         "expected LeaderNotLive, got {err:?}"
     );
 
-    // 4. Full dispatch parks to the concrete leader agent_id with its real handle in receipts.
     let dir = tempfile::tempdir().unwrap();
     let claude_config = dir.path().join("claude");
     let claude_env = std::collections::BTreeMap::from([

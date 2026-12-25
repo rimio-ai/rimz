@@ -218,8 +218,6 @@ fn turn_wait_reason_projects_each_open_status() {
     assert_eq!(view.reason(&agent), None);
 }
 
-/// A child that ended its turn on a raised ask reads as done to its launcher's join and report,
-/// though its card shows the ask as waiting.
 #[test]
 fn a_raised_ask_ends_the_turn_for_join_and_report() {
     use crate::agents::state::{RaisedAsk, RaisedAskState};

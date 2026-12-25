@@ -1,5 +1,3 @@
-//! Receiver readiness, shared delivery-attempt recovery, queued sweeps, and wake maintenance.
-
 use std::time::Duration;
 
 use super::{DeliveryKind, InterruptConfirmation};
@@ -94,7 +92,6 @@ pub(super) struct ReceiverReadiness {
     pub compacting: bool,
     pub gate_open: bool,
     pub waiting: bool,
-    /// Why no message of any kind or gate, forced or not, goes in.
     pub held: Option<ModelHold>,
 }
 
@@ -153,8 +150,6 @@ pub(super) enum AttemptOutcome {
     TypingHeld {
         until: Timestamp,
     },
-    /// An interrupt wrote no text: its receiver left the claim's pane, before the key or after
-    /// it (`pressed`). The records are queued.
     InterruptWithheld {
         cause: &'static str,
         pressed: bool,
@@ -206,8 +201,6 @@ pub enum DeliveryVerdict {
     AskWaiting,
     PaneHeld,
     NoPane,
-    /// The hosting lookup answers another pane for the receiver than the one it is bound to,
-    /// or cannot be read; `blocker` says which, and waits as [`Self::NoPane`] does.
     NotHosted {
         blocker: String,
     },
@@ -326,27 +319,17 @@ impl DeliveryVerdict {
     }
 }
 
-/// The blocker sentence for a `NoPane` verdict, without the receiver; the sweep records it as
-/// `last_error` and the CLI appends the target.
 pub const NO_LIVE_PANE: &str = "stuck: no live pane";
-/// The blocker a record pinned to its enqueue-time pane once recorded; records on disk may still
-/// carry it.
 const PINNED_PANE_PREFIX: &str = "stuck: pinned pane ";
 const PINNED_PANE_SUFFIX: &str = " is not live";
-/// The start of a `NotHosted` blocker, which the sweep clears as it clears its no-pane one.
 const NOT_HOSTED_PREFIX: &str = "stuck: receiver ";
 
-/// Whether a recorded `last_error` is one this sweep wrote, so a defer on any other verdict clears
-/// it and leaves a real send failure alone.
 fn is_no_pane_blocker(blocker: &str) -> bool {
     blocker == NO_LIVE_PANE
         || blocker.starts_with(NOT_HOSTED_PREFIX)
         || (blocker.starts_with(PINNED_PANE_PREFIX) && blocker.ends_with(PINNED_PANE_SUFFIX))
 }
 
-/// The wait delivery puts a record bound to `to` in before its claim, when the hosting
-/// lookup does not answer that pane for the receiver; `None` when it does, or has no answer
-/// for a sessionless pane. Delivery, the fresh send, and `message show` all ask here.
 pub(super) fn hosting_wait(to: &send::LiveTarget<'_>) -> Option<DeliveryVerdict> {
     let miss = to.lookup_miss()?;
     let bound = &to.pane.pane_id;
@@ -362,20 +345,10 @@ pub(super) fn hosting_wait(to: &send::LiveTarget<'_>) -> Option<DeliveryVerdict>
 }
 
 pub enum DeliveryReport {
-    Sent {
-        interrupt: InterruptConfirmation,
-    },
+    Sent { interrupt: InterruptConfirmation },
     Refused(DeliveryVerdict),
-    /// An interrupt wrote no text: its receiver left the claim's pane, before the key or after
-    /// it (`pressed`), and the record is queued.
-    InterruptWithheld {
-        cause: &'static str,
-        pressed: bool,
-    },
+    InterruptWithheld { cause: &'static str, pressed: bool },
     Stopped,
-    /// An interrupt pressed its receiver's key and then wrote no text: a decision made again
-    /// after the stop wait stopped the write, or the write failed. The record is queued unless
-    /// that decision ended it.
     StoppedAfterKey,
 }
 
@@ -507,7 +480,6 @@ fn attempt_delivery(
     crate::testkit::rendezvous("RIMZ_TEST_DELIVERY_BEFORE_CLAIM");
     let claimed = match policy {
         DeliveryPolicy::Boundary => store.claim_delivery_batch(message_id, status, now)?,
-        // A retry is a boundary send, whose keys could answer a prompt the steer's chord spares.
         DeliveryPolicy::Steer { .. } => {
             let spend_force =
                 super::prompt_chord(to.bound.map_or(&message.kind, |row| &row.kind)).is_some();
@@ -529,8 +501,6 @@ fn attempt_delivery(
     let Some(first) = send_messages.first() else {
         return Ok(DeliveryReport::Stopped);
     };
-    // Hook delivery handles one claimed batch; the caller's settle owns any pre-delivery spacing,
-    // so this pacer's first tick stays a no-op.
     let mut live_send = send::LiveSend::new(first.force || policy.force(), policy.kind());
     live_send.past_typing_hold = first.forced_keepalive;
     let batch_id = (send_messages.len() > 1 && first.body == MessageBody::Prompt)
@@ -647,8 +617,6 @@ pub(super) fn execute_attempt(
             Ok(AttemptOutcome::InterruptWithheld { cause, pressed })
         }
         Ok(send::Receipt::CacheCold) => {
-            // The cold check reads the ping at the head; whatever was batched behind it waits for
-            // the next attempt rather than failing with the ping.
             let (pings, batched): (Vec<_>, Vec<_>) = records.iter().cloned().partition(|record| {
                 matches!(
                     record.sender,
@@ -733,7 +701,6 @@ pub(super) fn execute_attempt(
                     },
                 );
             }
-            // A busy receiver is no failure: the release nets out this attempt.
             to.store.release_message_claims(
                 records,
                 &format!("deferred: {deferral}"),
@@ -777,9 +744,6 @@ pub(super) fn execute_attempt(
     }
 }
 
-/// Archive reason for the open messages of an ended receiver: a launched
-/// child's names the `rimz message` that resumes it, addressed as `address`
-/// when the sender gave one.
 fn ended_receiver_reason(
     receiver: &AgentState,
     address: Option<&str>,
@@ -795,10 +759,6 @@ fn ended_receiver_reason(
     format!("receiver ended; rimz message {target} resumes it")
 }
 
-/// Archive the queue's debt to the agent whose session `(kind, agent_id)` is,
-/// once that agent has ended: the conditions watching it and the messages
-/// parked for it, archived with the ended-receiver reason. An agent still live
-/// in another session archives nothing. Returns whether it archived.
 pub fn archive_for_ended_agent(
     store: &Store,
     session_name: &str,
@@ -813,7 +773,6 @@ pub fn archive_for_ended_agent(
         return Ok(false);
     }
     let receiver = rows.find(kind, agent_id);
-    // The row's launch reaches the records of every session of the agent, of any kind.
     let card = receiver.map_or_else(
         || crate::agents::AgentCardRef::new(kind, agent_id, agent_name),
         AgentState::card_ref,
@@ -833,10 +792,6 @@ pub fn archive_for_ended_agent(
     Ok(true)
 }
 
-/// Archive the follow-ups of a resumed child whose provider exited before it took
-/// `follow_up`, the message its resume was opened for, saying `what` happened, so the
-/// sender is told to launch a fresh child rather than resend into the same failed resume.
-/// Returns how many it archived.
 pub fn archive_failed_resume(
     store: &Store,
     session_name: &str,
@@ -854,8 +809,6 @@ pub fn archive_failed_resume(
     store.archive_failed_resume(card, kind.as_str(), follow_up, what, session_name)
 }
 
-/// Tells each agent sender, once per message, that its condition-met record on `head`'s card has
-/// stayed queued past the delay of the class `verdict` puts the receiver in.
 fn notify_long_queued(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -895,8 +848,6 @@ fn notify_long_queued(
     Ok(())
 }
 
-/// Run a sweep, asking the caller to wake hook processing immediately after any ingress hold
-/// commits.
 pub fn sweep(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -917,13 +868,9 @@ pub fn sweep(
     if reconcile.held_on_ingress > 0 {
         on_ingress_hold();
     }
-    // An acknowledgement after this queue read must not free a card in a snapshot that still has it
-    // idle.
     let live = store.list_messages()?;
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_SWEEP_AFTER_SNAPSHOT");
-    // Built on first need, after the first queue read: a record enqueued between
-    // the two reads can be a deliverable head the first read never showed.
     let mut built = None;
     let card_status = CardStatus::new(store);
     if live
@@ -1178,7 +1125,6 @@ impl DeliveryCheck {
             && self.gate.resume_recovered != Some(false)
     }
 
-    /// Derived from [`Self::verdict`] so the gate ordering has one home.
     pub fn passes(&self) -> bool {
         self.verdict() == DeliveryVerdict::Ready
     }
@@ -1364,8 +1310,6 @@ pub fn explain(
     evaluate_delivery(message, pending, snapshot, now, card_status).check
 }
 
-/// [`explain`], with the verdict delivery reaches before its claim: when the snapshot's
-/// conditions pass, the hosting lookup is asked once, as delivery asks it.
 pub fn explain_before_claim(
     workspace: &ResolvedWorkspace,
     store: &Store,

@@ -1,6 +1,3 @@
-//! Standalone native compaction through the durable, boundary-only command queue, and the
-//! continue a busy agent's own compaction request owes it afterward.
-
 use jiff::Timestamp;
 
 use crate::Store;
@@ -63,10 +60,7 @@ impl CompactErr {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompactOutcome {
-    /// The command was typed at once; `continues` when its continue stays queued behind it or,
-    /// on a kind whose command takes the continue as its next prompt, was steered on its line.
     Sent { continues: bool },
-    /// The command waits for a turn boundary; `continues` when a continue is queued behind it.
     Queued { continues: bool },
 }
 
@@ -78,16 +72,8 @@ pub struct CompactRequest<'a> {
     pub sender: MessageSender,
     pub automated: bool,
     pub idle: bool,
-    /// What must still hold for the compaction to be worth sending, beside the idle tag.
     pub premises: Vec<crate::store::message::Premise>,
-    /// The continue owed once the compaction ends, queued behind the command when `agent`
-    /// holds an open turn and the command queues; `None` owes none.
     pub continue_text: Option<String>,
-    /// End `agent`'s open turn now for the compaction instead of waiting for its end: the
-    /// continue is owed past the stop, and stays queued when the command is typed at once, unless
-    /// the command takes it as its next prompt and carries it on the same line. An `automated`
-    /// request's attempt that types nothing and pressed no key withdraws both, since its caller
-    /// tries again on its next pass.
     pub hard: bool,
 }
 
@@ -132,12 +118,8 @@ fn refuse_repeat(store: &Store, agent: &AgentState, now: Timestamp) -> Result<()
     Ok(())
 }
 
-/// What compacting an agent on request did: the command's record and whether it was sent now,
-/// waits for a turn boundary, or was already waiting there and the request joined it, and why a
-/// request to end the turn now waits for its boundary instead.
 #[derive(Debug, serde::Serialize)]
 pub struct CompactReceipt {
-    /// Serialized only as the `self_compact` answer, so in the shown form an agent types back.
     #[serde(serialize_with = "serialize_shown")]
     pub message_id: MessageId,
     #[serde(flatten)]
@@ -153,34 +135,22 @@ fn serialize_shown<S: serde::Serializer>(
     serializer.serialize_str(&id.shown())
 }
 
-/// What a request to compact an agent asks for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CompactAsk {
-    /// The agent asked for its own compaction.
     pub own: bool,
-    /// Owe no continue after the agent's own compaction.
     pub no_continue: bool,
-    /// End a busy agent's turn now for the compaction rather than at the turn's end.
     pub hard: bool,
 }
 
-/// Why a request to end a busy agent's turn now compacts it at the turn's end instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftBecause {
-    /// The agent asked for itself while it holds an open turn, and its own request never ends it.
     OwnRequest,
-    /// The agent waits on a person's answer.
     AwaitingAnswer,
-    /// No continue text is configured, and a compaction that ends the turn must owe one.
     NoContinueText,
-    /// The compaction the request joins carries premises, which can withdraw it once the turn
-    /// ends and leave the agent stopped for nothing.
     PremisedCommand,
 }
 
-/// A request's [`CompactOutcome`], or `Joined` when the agent's command was already queued:
-/// `continues` when a continue follows that command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum ReceiptOutcome {
@@ -205,14 +175,6 @@ impl From<CompactOutcome> for ReceiptOutcome {
     }
 }
 
-/// Send `agent` its native compaction command, with `instruction` in place of the configured
-/// brief, from `sender`, as `ask` asks. When `agent` holds an open turn and the continue is
-/// owed (its own request, unless `no_continue`, or an effective hard one), the configured continue
-/// is queued behind the command (or added when joining a queued command that has none yet). A
-/// hard request that joins a queued command carrying premises is not effective. A hard attempt
-/// that does not type the command leaves what the request without `hard` leaves, unless it
-/// pressed the kind's stop key first (`untyped_fate`).
-/// `handle` names the agent in a delivery refusal.
 pub fn compact_agent(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -294,8 +256,6 @@ pub fn compact_agent(
         .map(str::to_owned);
     let refused =
         |err: CompactErr| anyhow::anyhow!("{handle}: {}", err.live_message(Timestamp::now()));
-    // One compaction waits per agent: a request joins a queued command, and one that the join
-    // finds no longer queued goes on to `send_compact`, which refuses the state it finds now.
     match pending {
         Ok(()) => {}
         Err(CompactErr::Pending {
@@ -353,10 +313,6 @@ pub fn compact_agent(
     })
 }
 
-/// Join `agent`'s compaction `command_id`, waiting `Queued`, as `join_waiting` does, and when
-/// `hard` attempt it into the open turn now; a miss that pressed no key leaves what a join
-/// without `hard` leaves, the continue it replaced included. `None` when the command left
-/// `Queued` before the join's commit.
 fn join(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -402,11 +358,6 @@ fn join(
     ))
 }
 
-/// Hard-compact `agent` at the auto-compact ceiling RimZ enforces on it, as `request` (automated
-/// and hard) asks: join the agent's own compaction when one waits for its turn end free of
-/// premises, as a person's `--hard` joins one, else queue `request`'s and attempt it. Returns the
-/// command attempted and whether it was typed now (`ReceiptOutcome::Sent`). A queued compaction
-/// that carries premises (an idle or hand-off compaction) refuses, as `refuse_repeat` does.
 pub fn compact_at_ceiling(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -438,10 +389,6 @@ pub fn compact_at_ceiling(
     Ok((message_id, send_compact(workspace, store, request)?.into()))
 }
 
-/// Join `agent`'s compaction `command_id`, waiting `Queued`: queue `continue_text` behind it
-/// when the agent holds an open turn and nothing follows the command yet, or, owed past the stop
-/// when `hard`, in place of a follower that is not. `None` when the command left `Queued`
-/// before the join's commit, else whether a continue follows it and the follower it replaced.
 fn join_waiting(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -499,8 +446,6 @@ pub fn send_compact(
             None
         }
     };
-    // A command typed at once ran at a boundary, unless it ended the turn to run, when the
-    // continue stays owed past that stop.
     let sent = || -> Result<CompactOutcome> {
         if !request.hard
             && let Some(tail) = &continuation
@@ -548,8 +493,6 @@ pub fn send_compact(
         pressed,
         None,
     )? {
-        // A hard request owes no continue unless its key stopped the turn or it typed the
-        // command: it is never the agent's own, so the same request without `--hard` queues none.
         Untyped::Waiting => Ok(CompactOutcome::Queued {
             continues: (!request.hard || pressed) && continuation.is_some(),
         }),
@@ -557,20 +500,11 @@ pub fn send_compact(
     }
 }
 
-/// Where a compaction command stands after an attempt that did not type it.
 enum Untyped {
-    /// It waits for the turn boundary.
     Waiting,
-    /// It was delivered after all.
     Delivered,
 }
 
-/// Read what became of the compaction `command_id` after an attempt that did not type it,
-/// `pressed` when it pressed the kind's stop key first. One still waiting is left, when `hard`,
-/// to wait for the turn boundary (`Store::soften_untyped_command`): as the same request without
-/// `--hard` leaves it, queuing `restore` again, unless `pressed`, when the continue stays owed
-/// past the stop the key made. One that ended untyped withdraws the continue behind it and is
-/// the error.
 fn untyped_fate(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -620,11 +554,6 @@ fn untyped_fate(
     })
 }
 
-/// Attempt the queued compaction `command_id` now: at the boundary, or, when `hard`, into
-/// `agent`'s open turn, ending it, as a steer where the kind's compact recipe plans
-/// [`crate::agents::CompactMidTurn::Steer`], carrying its continue on the same line where the
-/// recipe plans [`crate::agents::CompactContinuation::InlineNextPrompt`] (`steer_batch_indices`),
-/// and an interrupt elsewhere. A miss leaves it queued.
 fn attempt(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -649,9 +578,6 @@ fn attempt(
     )?)
 }
 
-/// The continue for the compaction command `command_id` on `agent`'s card: a system prompt at
-/// the `Done` gate, which the fold marks owed (`SoftCompactMark::continue_owed`) once queued and
-/// delivery withdraws once that mark clears or the command ends unsent.
 fn continue_record(
     workspace: &ResolvedWorkspace,
     agent: &AgentState,
@@ -860,10 +786,6 @@ mod tests {
         assert_eq!((live(&bare).len(), live(&resting).len()), (1, 1));
     }
 
-    /// What a hard attempt that typed nothing leaves: a command still queued keeps no continue owed
-    /// past its stop and gets back the one owed before the request, unless the attempt pressed
-    /// the stop key, when the continue owed past that stop stays; one that ended untyped
-    /// withdraws the continue behind it and is the error.
     #[test]
     fn an_untyped_hard_command_keeps_its_past_stop_continue_only_after_its_key() {
         let dir = tempfile::tempdir().unwrap();

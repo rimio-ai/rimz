@@ -673,7 +673,6 @@ fn pane(
     }
 }
 
-/// A Codex sidecar whose resting marker postdates `after` by one second.
 fn settle_context(after: Option<Timestamp>, outcome: TurnSettleOutcome) -> AgentContext {
     AgentContext {
         settle: after.map(|at| TurnSettle::new(at + jiff::SignedDuration::from_secs(1), outcome)),
