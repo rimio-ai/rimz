@@ -85,14 +85,17 @@ fn write_record(paths: &StatePaths, state: AutoApproveState) -> Result<(), AutoA
     Ok(())
 }
 
-fn prune_restarts(
-    restarts: &mut BTreeMap<AskId, Timestamp>,
-    restart_viewers: &mut BTreeMap<AskId, BTreeSet<MuxClientId>>,
-    now: Timestamp,
-) {
+fn prune_expired(state: &mut AutoApproveState, now: Timestamp) {
     let retention_secs = CLAIM_RETENTION.as_secs() as i64;
-    restarts.retain(|_, at| now.duration_since(*at).as_secs() < retention_secs);
-    restart_viewers.retain(|ask_id, _| restarts.contains_key(ask_id));
+    state
+        .claims
+        .retain(|existing| now.duration_since(existing.claimed_at).as_secs() < retention_secs);
+    state
+        .restarts
+        .retain(|_, at| now.duration_since(*at).as_secs() < retention_secs);
+    state
+        .restart_viewers
+        .retain(|ask_id, _| state.restarts.contains_key(ask_id));
 }
 
 pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveStoreErr> {
@@ -156,12 +159,11 @@ pub fn release(
     {
         return Ok(false);
     }
-    let before = state.claims.len();
+    let before = state.clone();
     state.claims.retain(|claim| claim.ask_id != *ask_id);
-    let dropped = state.claims.len() != before;
     if let Some(restart) = restart {
         let at = restart.at;
-        prune_restarts(&mut state.restarts, &mut state.restart_viewers, at);
+        prune_expired(&mut state, at);
         state
             .restarts
             .entry(ask_id.clone())
@@ -170,10 +172,12 @@ pub fn release(
         if let Some(viewers) = restart.viewers {
             state.restart_viewers.insert(ask_id.clone(), viewers);
         }
-        write_record(paths, state)?;
+        if state != before {
+            write_record(paths, state)?;
+        }
         return Ok(true);
     }
-    if !dropped {
+    if state == before {
         return Ok(false);
     }
     write_record(paths, state)?;
@@ -233,19 +237,7 @@ pub fn claim(paths: &StatePaths, claim: AutoApproveClaim) -> Result<bool, AutoAp
     {
         return Ok(false);
     }
-    let retention_secs = CLAIM_RETENTION.as_secs() as i64;
-    state.claims.retain(|existing| {
-        claim
-            .claimed_at
-            .duration_since(existing.claimed_at)
-            .as_secs()
-            < retention_secs
-    });
-    prune_restarts(
-        &mut state.restarts,
-        &mut state.restart_viewers,
-        claim.claimed_at,
-    );
+    prune_expired(&mut state, claim.claimed_at);
     if !claim.provisional {
         state.restarts.remove(&claim.ask_id);
         state.restart_viewers.remove(&claim.ask_id);
@@ -669,5 +661,67 @@ mod tests {
         let legacy = read_strict(&paths).expect("read legacy");
         assert_eq!(legacy.restarts.get(&ask_prune), Some(&fresh));
         assert!(legacy.restart_viewers.is_empty());
+    }
+
+    #[test]
+    fn release_with_restart_prunes_expired_claims_and_skips_no_op_rewrite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (paths, _) = test_paths(dir.path());
+        let old = Timestamp::from_second(1_700_000_000).expect("old");
+        let fresh = old + Duration::from_secs(31 * 24 * 60 * 60);
+        let ask_restart = ask_id("00000000000000d1");
+
+        assert!(claim(&paths, make_claim("00000000000000d0", old)).expect("claim old"));
+        assert!(release(&paths, &ask_restart, Some(restart_at(fresh))).expect("release fresh"));
+        let state = read_strict(&paths).expect("read after fresh release");
+        assert!(
+            state.claims.is_empty(),
+            "release with restart must prune expired claims"
+        );
+        assert_eq!(state.restarts.get(&ask_restart), Some(&fresh));
+
+        let mut padded = std::fs::read(&paths.auto_approve_claims).expect("read bytes");
+        padded.extend_from_slice(b"\n \n");
+        std::fs::write(&paths.auto_approve_claims, &padded).expect("write padded layout");
+
+        let older = fresh - Duration::from_secs(60);
+        assert!(release(&paths, &ask_restart, Some(restart_at(older))).expect("no-op release"));
+        assert_eq!(
+            std::fs::read(&paths.auto_approve_claims).expect("bytes unchanged"),
+            padded,
+            "release must skip rewriting when nothing changed"
+        );
+
+        let viewer_set: BTreeSet<_> = [MuxClientId::Tmux("c1".to_owned())].into_iter().collect();
+        assert!(
+            release(
+                &paths,
+                &ask_restart,
+                Some(AutoApproveRestart {
+                    at: fresh,
+                    viewers: Some(viewer_set.clone()),
+                }),
+            )
+            .expect("release sets viewers")
+        );
+        let mut padded_viewers = std::fs::read(&paths.auto_approve_claims).expect("read bytes");
+        padded_viewers.extend_from_slice(b"\n \n");
+        std::fs::write(&paths.auto_approve_claims, &padded_viewers).expect("write padded viewers");
+
+        assert!(
+            release(
+                &paths,
+                &ask_restart,
+                Some(AutoApproveRestart {
+                    at: fresh,
+                    viewers: Some(viewer_set),
+                }),
+            )
+            .expect("identical viewer release")
+        );
+        assert_eq!(
+            std::fs::read(&paths.auto_approve_claims).expect("bytes unchanged with same viewers"),
+            padded_viewers
+        );
     }
 }
