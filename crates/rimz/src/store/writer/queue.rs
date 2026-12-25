@@ -406,15 +406,13 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
         &mut self,
         status: MessageStatus,
         session_name: &str,
-        reason: &str,
-        mut select: impl FnMut(&MessageRecord) -> bool,
+        mut reason: impl FnMut(&MessageRecord) -> Option<String>,
     ) -> Vec<MessageRecord> {
         debug_assert!(status.is_terminal());
         self.apply_all(session_name, Timestamp::now(), |message| {
-            if !select(message) {
-                return MessageUpdate::Keep;
-            }
-            MessageUpdate::finalize(status, reason)
+            reason(message).map_or(MessageUpdate::Keep, |reason| {
+                MessageUpdate::finalize(status, reason)
+            })
         })
     }
 
@@ -2003,15 +2001,7 @@ impl Store {
         card: AgentCardRef<'_>,
         session_name: &str,
     ) -> Result<Vec<MessageRecord>> {
-        self.commit_queue(|queue| {
-            let cleared = queue.finalize_matching(
-                MessageStatus::Canceled,
-                session_name,
-                "clear",
-                |message| message.status.is_open() && message.same_card(card),
-            );
-            Ok(cleared)
-        })
+        self.clear_messages_matching(|message| message.same_card(card), session_name)
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -2035,60 +2025,44 @@ impl Store {
         session_name: &str,
     ) -> Result<Vec<MessageRecord>> {
         self.commit_queue(|queue| {
-            let cleared = queue.finalize_matching(
-                MessageStatus::Canceled,
-                session_name,
-                "clear",
-                |message| message.status.is_open() && select(message),
-            );
-            Ok(cleared)
+            Ok(
+                queue.finalize_matching(MessageStatus::Canceled, session_name, |message| {
+                    (message.status.is_open() && select(message)).then(|| "clear".to_owned())
+                }),
+            )
         })
     }
 
     #[must_use = "durability barrier; check the result"]
     pub fn archive_orphan_messages(&self, session_name: &str) -> Result<usize> {
-        let snapshot = self.snapshot()?;
-        let live_agents = snapshot.agents;
-        let archived = self.commit_queue(|queue| {
-            let archived = queue.apply_all(session_name, Timestamp::now(), |message| {
-                if !message.status.is_open() {
-                    return MessageUpdate::Keep;
-                }
-                let reason =
+        let live_agents = self.snapshot()?.agents;
+        self.commit_queue(|queue| {
+            let archived = queue
+                .finalize_matching(MessageStatus::Archived, session_name, |message| {
+                    if !message.status.is_open() {
+                        return None;
+                    }
                     if !live_agents
                         .iter()
                         .any(|agent| message.same_agent_card(agent))
                     {
                         Some("receiver ended".to_owned())
                     } else if message.status == MessageStatus::Queued {
-                        let gone = |card: AgentCardRef<'_>| {
+                        unmet_watch_expiry(message, |card| {
                             !live_agents
                                 .iter()
                                 .any(|agent| card.matches(agent.card_ref()))
-                        };
-                        let unmet_when = message.when.iter().find(|condition| {
-                            condition.met_at.is_none() && gone(condition.card_ref())
-                        });
-                        let unmet_after = message.after.iter().find(|condition| {
-                            condition.met_at.is_none() && gone(condition.card_ref())
-                        });
-                        unmet_when
-                            .map(message::WhenCondition::expiry_reason)
-                            .or_else(|| unmet_after.map(message::AfterCondition::expiry_reason))
+                        })
                     } else {
                         None
-                    };
-                let Some(reason) = reason else {
-                    return MessageUpdate::Keep;
-                };
-                MessageUpdate::finalize(MessageStatus::Archived, reason)
-            });
-            if !archived.is_empty() {
+                    }
+                })
+                .len();
+            if archived > 0 {
                 queue.force_publish();
             }
             Ok(archived)
-        })?;
-        Ok(archived.len())
+        })
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -2099,16 +2073,16 @@ impl Store {
         reason: &str,
         session_name: &str,
     ) -> Result<usize> {
-        let archived = self.commit_queue(|queue| {
-            let archived =
-                queue.finalize_matching(MessageStatus::Archived, session_name, reason, |message| {
-                    message.status.is_open()
+        self.commit_queue(|queue| {
+            Ok(queue
+                .finalize_matching(MessageStatus::Archived, session_name, |message| {
+                    (message.status.is_open()
                         && message.same_card(card)
-                        && enqueued_through.is_none_or(|end| message.enqueued_at <= end)
-                });
-            Ok(archived)
-        })?;
-        Ok(archived.len())
+                        && enqueued_through.is_none_or(|end| message.enqueued_at <= end))
+                    .then(|| reason.to_owned())
+                })
+                .len())
+        })
     }
 
     /// Archive what a resumed child was owed once its provider exited, unless the provider took
@@ -2124,7 +2098,7 @@ impl Store {
         what: &str,
         session_name: &str,
     ) -> Result<usize> {
-        let archived = self.commit_queue(|queue| {
+        self.commit_queue(|queue| {
             let pending = |message: &MessageRecord| {
                 matches!(
                     message.status,
@@ -2136,19 +2110,15 @@ impl Store {
                 .iter()
                 .any(|message| &message.message_id == follow_up && pending(message))
             {
-                return Ok(Vec::new());
+                return Ok(0);
             }
-            Ok(queue.apply_all(session_name, Timestamp::now(), |message| {
-                if !pending(message) || !message.same_card(card) {
-                    return MessageUpdate::Keep;
-                }
-                MessageUpdate::finalize(
-                    MessageStatus::Archived,
-                    message.failed_resume_reason(kind, what),
-                )
-            }))
-        })?;
-        Ok(archived.len())
+            Ok(queue
+                .finalize_matching(MessageStatus::Archived, session_name, |message| {
+                    (pending(message) && message.same_card(card))
+                        .then(|| message.failed_resume_reason(kind, what))
+                })
+                .len())
+        })
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -2158,30 +2128,18 @@ impl Store {
         enqueued_through: Option<Timestamp>,
         session_name: &str,
     ) -> Result<usize> {
-        let archived = self.commit_queue(|queue| {
-            let archived = queue.apply_all(session_name, Timestamp::now(), |message| {
-                if message.status != MessageStatus::Queued
-                    || enqueued_through.is_some_and(|end| message.enqueued_at > end)
-                {
-                    return MessageUpdate::Keep;
-                }
-                let unmet_when = message.when.iter().find(|condition| {
-                    condition.met_at.is_none() && condition.card_ref().matches(card)
-                });
-                let unmet_after = message.after.iter().find(|condition| {
-                    condition.met_at.is_none() && condition.card_ref().matches(card)
-                });
-                let Some(reason) = unmet_when
-                    .map(message::WhenCondition::expiry_reason)
-                    .or_else(|| unmet_after.map(message::AfterCondition::expiry_reason))
-                else {
-                    return MessageUpdate::Keep;
-                };
-                MessageUpdate::finalize(MessageStatus::Archived, reason)
-            });
-            Ok(archived)
-        })?;
-        Ok(archived.len())
+        self.commit_queue(|queue| {
+            Ok(queue
+                .finalize_matching(MessageStatus::Archived, session_name, |message| {
+                    if message.status != MessageStatus::Queued
+                        || enqueued_through.is_some_and(|end| message.enqueued_at > end)
+                    {
+                        return None;
+                    }
+                    unmet_watch_expiry(message, |watched| watched.matches(card))
+                })
+                .len())
+        })
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -2191,15 +2149,33 @@ impl Store {
         reason: &str,
         session_name: &str,
     ) -> Result<usize> {
-        let archived = self.commit_queue(|queue| {
-            let archived =
-                queue.finalize_matching(MessageStatus::Archived, session_name, reason, |message| {
-                    message.status.is_open() && message.channel.as_ref() == Some(channel)
-                });
-            Ok(archived)
-        })?;
-        Ok(archived.len())
+        self.commit_queue(|queue| {
+            Ok(queue
+                .finalize_matching(MessageStatus::Archived, session_name, |message| {
+                    (message.status.is_open() && message.channel.as_ref() == Some(channel))
+                        .then(|| reason.to_owned())
+                })
+                .len())
+        })
     }
+}
+
+fn unmet_watch_expiry(
+    message: &MessageRecord,
+    mut matches: impl FnMut(AgentCardRef<'_>) -> bool,
+) -> Option<String> {
+    message
+        .when
+        .iter()
+        .find(|condition| condition.met_at.is_none() && matches(condition.card_ref()))
+        .map(message::WhenCondition::expiry_reason)
+        .or_else(|| {
+            message
+                .after
+                .iter()
+                .find(|condition| condition.met_at.is_none() && matches(condition.card_ref()))
+                .map(message::AfterCondition::expiry_reason)
+        })
 }
 
 fn settle_wrap_up(
