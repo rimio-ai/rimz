@@ -21,6 +21,7 @@ use super::swap;
 const OLD_HOLD_WAKES_WITHIN: Duration = Duration::from_secs(3);
 const UNPROVED_START_SETTLES: Duration = Duration::from_secs(1);
 const AWAIT_POLL: Duration = Duration::from_millis(50);
+const PRE_RESTART_DRAIN_WAIT: Duration = Duration::from_millis(500);
 
 pub struct Restart<'a> {
     pub workspace: &'a ResolvedWorkspace,
@@ -48,12 +49,13 @@ impl Restart<'_> {
         report: &mut dyn FnMut(String),
     ) -> Result<RestartOutcome> {
         self.refuse_open_swap()?;
-        let pane = self.order(order, report)?;
-        if let Some(outcome) = self.wait(order, &pane)? {
+        let mut order = order.clone();
+        let pane = self.order(&mut order, report)?;
+        if let Some(outcome) = self.wait(&mut order, &pane)? {
             return Ok(outcome);
         }
-        let pane = self.replace_unwrapped(order, report)?;
-        self.wait(order, &pane)?.with_context(|| {
+        let pane = self.replace_unwrapped(&order, report)?;
+        self.wait(&mut order, &pane)?.with_context(|| {
             format!(
                 "the wake of {} in pane {pane} did not carry the restart out",
                 swap::handle(self.agent)
@@ -81,7 +83,13 @@ impl Restart<'_> {
         Ok(())
     }
 
-    fn order(&self, order: &RestartOrder, report: &mut dyn FnMut(String)) -> Result<PaneId> {
+    fn drain_ingress(&self) {
+        if !crate::config::Isolation::process_in_mount_view() {
+            let _ = crate::hook_drain::drain_through(self.store, 0, None, PRE_RESTART_DRAIN_WAIT);
+        }
+    }
+
+    fn order(&self, order: &mut RestartOrder, report: &mut dyn FnMut(String)) -> Result<PaneId> {
         if self.focus.takes_focus() {
             crate::mux::focus_anchor::execute_action(
                 crate::mux::backend_for(self.pane.mux()).as_ref(),
@@ -91,7 +99,9 @@ impl Restart<'_> {
             )
             .context("focusing the agent pane for restart")?;
         }
+        self.drain_ingress();
         if !order_restart(self.store, self.agent, self.pane, order)? {
+            order.ordered_at = jiff::Timestamp::now();
             return self.replace_unwrapped(order, report);
         }
         if let Err(err) = crate::harness::schedule::arm::release_replaced_session(
@@ -194,7 +204,7 @@ impl Restart<'_> {
         Ok(pane)
     }
 
-    fn wait(&self, order: &RestartOrder, pane: &PaneId) -> Result<Option<RestartOutcome>> {
+    fn wait(&self, order: &mut RestartOrder, pane: &PaneId) -> Result<Option<RestartOutcome>> {
         let runtime = self.store.runtime_paths();
         let kind = &self.agent.kind;
         let started = Instant::now();
@@ -202,9 +212,12 @@ impl Restart<'_> {
         let mut waking: Option<Instant> = None;
         let mut unproved: Option<Instant> = None;
         let mut given_again = false;
-        let mut give_again = || -> Result<bool> {
-            Ok(!std::mem::replace(&mut given_again, true)
-                && order_restart(self.store, self.agent, pane, order)?)
+        let mut give_again = |order: &mut RestartOrder| -> Result<bool> {
+            if std::mem::replace(&mut given_again, true) {
+                return Ok(false);
+            }
+            self.drain_ingress();
+            Ok(order_restart(self.store, self.agent, pane, order)?)
         };
         loop {
             let (entries, pending) = read_rest_and_wake(self.store.paths(), runtime, pane);
@@ -227,7 +240,7 @@ impl Restart<'_> {
                         swap::handle(self.agent)
                     ),
                     (Stage::Hibernating, None) => {
-                        if !give_again()? {
+                        if !give_again(order)? {
                             return Ok(None);
                         }
                     }
@@ -267,7 +280,7 @@ impl Restart<'_> {
                     .as_ref()
                     .is_some_and(|standing| standing.ordered_at == order.ordered_at);
                 if pending.stamped_at.is_some() && !carried {
-                    if !give_again()? {
+                    if !give_again(order)? {
                         return Ok(None);
                     }
                     continue;

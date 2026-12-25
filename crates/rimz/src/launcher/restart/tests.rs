@@ -270,8 +270,8 @@ fn a_restart_goes_ahead_over_a_plain_wake_and_a_first_restart_that_ran_unreporte
         let room = Room::new(kind);
         let _wrapper = room.wrapper();
         room.wake(first, started);
-        let second = order(None);
-        room.restart().order(&second, &mut |_| {}).unwrap();
+        let mut second = order(None);
+        room.restart().order(&mut second, &mut |_| {}).unwrap();
         let entries = crate::store::hibernate::read(room.store.paths());
         assert_eq!(
             entries.first().and_then(|entry| entry.restart.as_ref()),
@@ -287,7 +287,7 @@ fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
     let _wrapper = room.wrapper();
     let (store, pane) = (&room.store, &room.pane);
     crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, None)).unwrap();
-    let order = order(None);
+    let mut order = order(None);
     let (outcome, carried) = std::thread::scope(|scope| {
         let provider = scope.spawn(|| {
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -300,7 +300,10 @@ fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
             }
             None
         });
-        (room.restart().wait(&order, pane), provider.join().unwrap())
+        (
+            room.restart().wait(&mut order, pane),
+            provider.join().unwrap(),
+        )
     });
     assert!(
         matches!(outcome, Ok(Some(RestartOutcome::Started))),
@@ -317,7 +320,7 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
         .set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
     let (store, pane) = (&room.store, &room.pane);
-    let order = order(None);
+    let mut order = order(None);
     let rest = |restart| {
         crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, restart))
             .unwrap();
@@ -337,7 +340,10 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
             drop_the_order();
             (nudge, entries)
         });
-        (room.restart().wait(&order, pane), wrapper.join().unwrap())
+        (
+            room.restart().wait(&mut order, pane),
+            wrapper.join().unwrap(),
+        )
     });
     let (nudge, entries) = stopped_again;
     assert_eq!(&nudge, b"u");
@@ -354,7 +360,7 @@ fn an_older_hold_that_fails_to_wake_is_tried_again_and_then_given_up() {
     let room = Room::new("claude");
     let _wrapper = room.wrapper();
     let (store, pane) = (&room.store, &room.pane);
-    let order = order(None);
+    let mut order = order(None);
     let rest = |restart| {
         crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, restart))
             .unwrap();
@@ -375,8 +381,176 @@ fn an_older_hold_that_fails_to_wake_is_tried_again_and_then_given_up() {
             }
             tries
         });
-        (room.restart().wait(&order, pane), hold.join().unwrap())
+        (room.restart().wait(&mut order, pane), hold.join().unwrap())
     });
     assert!(matches!(outcome, Ok(None)), "{outcome:?}");
     assert_eq!(tries, 2);
+}
+
+fn run_drainer_probe<R>(
+    store: &Store,
+    before_reply: impl FnOnce() + Send,
+    body: impl FnOnce() -> R,
+) -> (R, Option<jiff::Timestamp>) {
+    use std::io::{BufRead as _, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    std::fs::create_dir_all(store.paths().hook_ingress_log.parent().unwrap()).unwrap();
+    std::fs::write(&store.paths().hook_ingress_log, b"queued-frame\n").unwrap();
+    let socket = store.runtime_paths().hook_drainer_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let drainer = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let mut reader = std::io::BufReader::new(stream);
+                        let mut request = String::new();
+                        reader.read_line(&mut request).unwrap();
+                        before_reply();
+                        let drained_at = jiff::Timestamp::now();
+                        let mut stream = reader.into_inner();
+                        stream
+                            .write_all(b"{\"applied\":1,\"reply\":null}\n")
+                            .unwrap();
+                        stream.flush().unwrap();
+                        return Some(drained_at);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if finished.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("drainer probe accept failed: {err}"),
+                }
+            }
+            None
+        });
+        let result = body();
+        finished.store(true, Ordering::Release);
+        let drained_at = drainer.join().unwrap();
+        let _ = std::fs::remove_file(&socket);
+        (result, drained_at)
+    })
+}
+
+#[test]
+fn restart_order_drains_ingress_before_recording_and_restamps_cutoff() {
+    let room = Room::new("claude");
+    let _wrapper = room.wrapper();
+    let mut initial = order(None);
+    initial.ordered_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+    let captured_mid_restart = initial.ordered_at + jiff::SignedDuration::from_secs(10);
+
+    let (result, drained_at) = run_drainer_probe(
+        &room.store,
+        || {
+            assert!(
+                crate::store::hibernate::read(room.store.paths()).is_empty(),
+                "drain_ingress must run before order_restart records the hibernation entry"
+            );
+        },
+        || room.restart().order(&mut initial, &mut |_| {}),
+    );
+    result.unwrap();
+    let drained_at = drained_at.expect("Restart::order must drain pending hook ingress");
+    let [entry] = &crate::store::hibernate::read(room.store.paths())[..] else {
+        panic!("expected one recorded Stopping entry");
+    };
+    let recorded_order = entry.restart.as_ref().expect("recorded restart order");
+    assert!(
+        recorded_order.ordered_at >= drained_at,
+        "restart order cutoff must be restamped after drain: ordered_at={}, drained_at={}",
+        recorded_order.ordered_at,
+        drained_at
+    );
+    assert_eq!(recorded_order.ordered_at, entry.since);
+    assert_eq!(initial.ordered_at, entry.since);
+
+    let mut stop_obs = crate::agents::AgentLifecycleObservation::new(
+        Some(room.agent.agent_id.clone()),
+        crate::agents::LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    stop_obs.pane_id = Some(room.pane.clone());
+    let receipt = room
+        .store
+        .for_hook_ingress(crate::ids::EventId::new(), captured_mid_restart)
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: room.agent.kind.clone(),
+            event_name: "Stop",
+            observation: &stop_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        !receipt.fenced && !receipt.events.is_empty(),
+        "hook captured before order_restart recorded the entry must not be fenced"
+    );
+}
+
+#[test]
+fn restart_wait_give_again_drains_ingress_and_restamps_order() {
+    let room = Room::new("claude");
+    let _wrapper = room.wrapper();
+    let (store, pane) = (&room.store, &room.pane);
+    crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, None)).unwrap();
+    let mut initial = order(None);
+    initial.ordered_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+
+    let ((outcome, carried), drained_at) = run_drainer_probe(
+        store,
+        || {
+            let entries = crate::store::hibernate::read(store.paths());
+            assert!(
+                entries.iter().all(|entry| entry.restart.is_none()),
+                "give_again must drain ingress before recording the restart order"
+            );
+        },
+        || {
+            std::thread::scope(|scope| {
+                let provider = scope.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while Instant::now() < deadline {
+                        if let Some(pending) = read_wake_pending(store.runtime_paths(), pane) {
+                            crate::harness::hibernate::clear_wake_pending(
+                                store.runtime_paths(),
+                                pane,
+                            );
+                            return pending.restart;
+                        }
+                        std::thread::sleep(AWAIT_POLL);
+                    }
+                    None
+                });
+                (
+                    room.restart().wait(&mut initial, pane),
+                    provider.join().unwrap(),
+                )
+            })
+        },
+    );
+    assert!(
+        matches!(outcome, Ok(Some(RestartOutcome::Started))),
+        "{outcome:?}"
+    );
+    let drained_at = drained_at.expect("Restart::wait give_again must drain pending hook ingress");
+    let carried = carried.expect("wake must carry the re-given restart order");
+    assert!(
+        carried.ordered_at >= drained_at,
+        "give_again must restamp ordered_at after drain: ordered_at={}, drained_at={}",
+        carried.ordered_at,
+        drained_at
+    );
 }

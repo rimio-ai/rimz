@@ -219,6 +219,7 @@ impl Store {
                 .as_ref()
                 .is_some_and(|agent_id| rollup.is_side_session(agent_id));
             let mut staged = Vec::new();
+            let event_at = txn.ingress.map(|(_, at)| *at);
             let mut receipt = stage_lifecycle_events(
                 &self.inner.paths.workspace_id,
                 &intent,
@@ -228,7 +229,14 @@ impl Store {
                     crate::store::hibernate::read(txn.paths)
                         .iter()
                         .any(|entry| {
-                            entry.kind == intent.agent_kind && &entry.agent_id == agent_id
+                            entry.kind == intent.agent_kind
+                                && &entry.agent_id == agent_id
+                                && match (event_at, &entry.restart) {
+                                    (Some(at), Some(order)) => {
+                                        at >= entry.since.min(order.ordered_at)
+                                    }
+                                    _ => true,
+                                }
                         })
                 },
                 || {

@@ -4420,3 +4420,201 @@ fn hibernation_fence_bypasses_parse_cache_under_workspace_lock() {
         "writer fence must bypass parse cache and read hibernation record from disk"
     );
 }
+
+#[test]
+fn restart_hibernation_fence_allows_pre_order_ingress_and_fences_post_order_and_plain_entries() {
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("sess-restart-fence");
+    let pane = PaneId::parse("tmux:%21").unwrap();
+    let t0 = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let t_prompt = jiff::Timestamp::from_second(1_700_000_010).unwrap();
+    let t_order = jiff::Timestamp::from_second(1_700_000_020).unwrap();
+    let t_stop = jiff::Timestamp::from_second(1_700_000_015).unwrap();
+    let t_end = jiff::Timestamp::from_second(1_700_000_025).unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(pane.clone());
+    store
+        .for_hook_ingress(EventId::new(), t0)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let restart_entry = |stage, since| crate::store::hibernate::Entry {
+        kind: kind.clone(),
+        agent_id: agent_id.clone(),
+        pane_id: pane.clone(),
+        since,
+        reclaimed_bytes: 0,
+        wake_error: None,
+        wake_retry: None,
+        restart: Some(crate::agents::state::RestartOrder {
+            ordered_at: t_order,
+            tried: false,
+            account: None,
+            continue_session: false,
+            no_continue: false,
+            run: None,
+            abandons_run: None,
+            unbriefed: false,
+        }),
+        stage,
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: None,
+    };
+
+    crate::store::hibernate::record(
+        store.paths(),
+        restart_entry(crate::store::hibernate::Stage::Stopping, t_order),
+    )
+    .unwrap();
+
+    let mut start_obs = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    start_obs.pane_id = Some(pane.clone());
+    let pre_order_stopping = store
+        .for_hook_ingress(EventId::new(), t_prompt)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "UserPromptSubmit",
+            observation: &start_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        !pre_order_stopping.fenced && !pre_order_stopping.events.is_empty(),
+        "pre-order hook must not be fenced under Stopping"
+    );
+
+    crate::store::hibernate::record(
+        store.paths(),
+        restart_entry(crate::store::hibernate::Stage::Hibernating, t_end),
+    )
+    .unwrap();
+
+    let mut stop_obs = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    stop_obs.pane_id = Some(pane.clone());
+    let pre_order_hibernating = store
+        .for_hook_ingress(EventId::new(), t_stop)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "Stop",
+            observation: &stop_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        !pre_order_hibernating.fenced && !pre_order_hibernating.events.is_empty(),
+        "pre-order hook must not be fenced after transition to Hibernating"
+    );
+
+    let mut end_obs =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Ended);
+    end_obs.pane_id = Some(pane.clone());
+    let t_between = jiff::Timestamp::from_second(1_700_000_022).unwrap();
+    let between_order_and_hibernating_since = store
+        .for_hook_ingress(EventId::new(), t_between)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionEnd",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        between_order_and_hibernating_since.fenced
+            && between_order_and_hibernating_since.events.is_empty(),
+        "hook captured between ordered_at and a later Hibernating since must remain fenced"
+    );
+    let post_order = store
+        .for_hook_ingress(EventId::new(), t_end)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionEnd",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        post_order.fenced && post_order.events.is_empty(),
+        "post-order shutdown hook must remain fenced"
+    );
+
+    let direct_no_ingress = store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionEnd",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        direct_no_ingress.fenced && direct_no_ingress.events.is_empty(),
+        "direct non-ingress lifecycle append must remain fenced"
+    );
+
+    let t_earlier_sleep = jiff::Timestamp::from_second(1_700_000_005).unwrap();
+    crate::store::hibernate::record(
+        store.paths(),
+        restart_entry(crate::store::hibernate::Stage::Hibernating, t_earlier_sleep),
+    )
+    .unwrap();
+    let during_prior_sleep = store
+        .for_hook_ingress(EventId::new(), t_prompt)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "UserPromptSubmit",
+            observation: &start_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        during_prior_sleep.fenced && during_prior_sleep.events.is_empty(),
+        "restarting an already-hibernating entry must keep fencing from entry.since"
+    );
+
+    crate::store::hibernate::record(
+        store.paths(),
+        crate::store::hibernate::Entry {
+            restart: None,
+            ..restart_entry(crate::store::hibernate::Stage::Hibernating, t_order)
+        },
+    )
+    .unwrap();
+    let plain_hibernation = store
+        .for_hook_ingress(EventId::new(), t_prompt)
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind,
+            event_name: "UserPromptSubmit",
+            observation: &start_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        plain_hibernation.fenced && plain_hibernation.events.is_empty(),
+        "plain hibernation without restart order must stay unconditionally fenced"
+    );
+}
