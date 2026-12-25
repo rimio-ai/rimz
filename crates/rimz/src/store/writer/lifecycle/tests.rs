@@ -1455,19 +1455,17 @@ fn adoption_inherits_immediate_parent_before_flattening_cross_kind_lineage() {
         observation: &child,
         spawned_subagents: &[],
     };
-    let mut staged = Vec::new();
-    append_adoption(
-        &WorkspaceId::from_project_root(std::path::Path::new("/repo")),
-        &intent,
-        &vec![root, parent.clone()].into(),
+    let workspace_id = WorkspaceId::from_project_root(std::path::Path::new("/repo"));
+    let agents = vec![root, parent.clone()].into();
+    let mut staging = LifecycleStaging::new(&workspace_id, &intent, &agents);
+    staging.login = Some("personal".parse().unwrap());
+    staging.append_adoption(
         &parent.agent_id,
         child.clone(),
         LifecycleSignal::SubagentStarted,
         None,
-        Some(&"personal".parse().unwrap()),
-        &mut staged,
     );
-    let EventKind::AgentLifecycle(payload) = staged[0].envelope.kind() else {
+    let EventKind::AgentLifecycle(payload) = staging.staged[0].envelope.kind() else {
         panic!("lifecycle")
     };
     assert_eq!(payload.observation.launch.login, parent.login);
