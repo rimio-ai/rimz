@@ -187,12 +187,28 @@ enum MessageUpdate {
     SilentRewrite,
     Rewrite {
         method: MessageEventMethod,
-        reason: Option<String>,
+        reason: String,
     },
     Finalize {
         status: MessageStatus,
         reason: Option<String>,
     },
+}
+
+impl MessageUpdate {
+    fn rewrite(method: MessageEventMethod, reason: impl Into<String>) -> Self {
+        Self::Rewrite {
+            method,
+            reason: reason.into(),
+        }
+    }
+
+    fn finalize(status: MessageStatus, reason: impl Into<String>) -> Self {
+        Self::Finalize {
+            status,
+            reason: Some(reason.into()),
+        }
+    }
 }
 
 struct QueueTxn<'txn, 'paths> {
@@ -237,26 +253,37 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
             .cloned()
     }
 
-    fn upsert(&mut self, message: MessageRecord) {
+    fn upsert(&mut self, message: MessageRecord) -> usize {
+        self.live_changed = true;
         match self
             .live
-            .iter_mut()
-            .find(|existing| existing.message_id == message.message_id)
+            .iter()
+            .position(|existing| existing.message_id == message.message_id)
         {
-            Some(existing) => *existing = message,
-            None => self.live.push(message),
+            Some(index) => {
+                self.live[index] = message;
+                index
+            }
+            None => {
+                self.live.push(message);
+                self.live.len() - 1
+            }
         }
-        self.live_changed = true;
     }
 
-    fn upsert_claimed(&mut self, message: &MessageRecord, now: Timestamp) -> MessageRecord {
-        self.upsert(message.clone());
-        // Upsert guarantees the id exists, and one index produces one claim.
-        let index = self
-            .live
-            .iter()
-            .position(|live| live.message_id == message.message_id)
-            .expect("upserted record has a claim index");
+    fn enqueue(&mut self, message: MessageRecord, session_name: &str) -> usize {
+        self.stage_event(&message, session_name, MessageEventMethod::Queued, None);
+        self.upsert(message)
+    }
+
+    fn upsert_claimed(
+        &mut self,
+        message: MessageRecord,
+        session_name: &str,
+        now: Timestamp,
+    ) -> MessageRecord {
+        let index = self.enqueue(message, session_name);
+        // One index produces one claim.
         self.claim_indices(std::slice::from_ref(&index), now)
             .pop()
             .expect("one claim index returns one message")
@@ -277,11 +304,22 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
         queued
     }
 
-    fn stage_event(&mut self, event: EventEnvelope) {
+    fn stage_event(
+        &mut self,
+        message: &MessageRecord,
+        session_name: &str,
+        method: MessageEventMethod,
+        reason: Option<&str>,
+    ) {
         if self.session_name.is_none() {
-            self.session_name = Some(event.session_name.clone());
+            self.session_name = Some(session_name.to_owned());
         }
-        self.events.push(event);
+        self.events.push(EventEnvelope::message_event(
+            message,
+            session_name,
+            method,
+            reason,
+        ));
     }
 
     fn force_publish(&mut self) {
@@ -327,12 +365,7 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
         let method = MessageEventMethod::for_terminal_status(status)
             .expect("terminal message statuses have an event method");
         self.history.push(message.clone());
-        self.events.push(EventEnvelope::message_event(
-            &message,
-            session_name,
-            method,
-            reason,
-        ));
+        self.stage_event(&message, session_name, method, reason);
         message
     }
 
@@ -355,12 +388,7 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
                 }
                 MessageUpdate::Rewrite { method, reason } => {
                     self.live_changed = true;
-                    self.events.push(EventEnvelope::message_event(
-                        &message,
-                        session_name,
-                        method,
-                        reason.as_deref(),
-                    ));
+                    self.stage_event(&message, session_name, method, Some(&reason));
                     updated.push(message.clone());
                     live.push(message);
                 }
@@ -386,10 +414,7 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
             if !select(message) {
                 return MessageUpdate::Keep;
             }
-            MessageUpdate::Finalize {
-                status,
-                reason: Some(reason.to_owned()),
-            }
+            MessageUpdate::finalize(status, reason)
         })
     }
 
@@ -514,10 +539,7 @@ fn withdraw_if(
     };
     message.last_error = Some(reason.clone());
     message.withdrawn = true;
-    MessageUpdate::Finalize {
-        status: MessageStatus::Canceled,
-        reason: Some(reason),
-    }
+    MessageUpdate::finalize(MessageStatus::Canceled, reason)
 }
 
 /// The record a sender was handed holds the live record when the ids match, the live record is
@@ -547,15 +569,9 @@ fn fail_delivery(
         message.last_attempt_at = None;
     }
     if disposition == DeliveryFailureDisposition::Terminal {
-        MessageUpdate::Finalize {
-            status: MessageStatus::Errored,
-            reason: Some(error.to_owned()),
-        }
+        MessageUpdate::finalize(MessageStatus::Errored, error)
     } else if message.attempts >= MAX_DELIVERY_ATTEMPTS {
-        MessageUpdate::Finalize {
-            status: MessageStatus::Abandoned,
-            reason: Some(error.to_owned()),
-        }
+        MessageUpdate::finalize(MessageStatus::Abandoned, error)
     } else {
         MessageUpdate::SilentRewrite
     }
@@ -567,10 +583,7 @@ fn apply_sweep_update(
     now: Timestamp,
 ) -> MessageUpdate {
     if let Some(reason) = update.archive_reason.as_ref() {
-        return MessageUpdate::Finalize {
-            status: MessageStatus::Archived,
-            reason: Some(reason.clone()),
-        };
+        return MessageUpdate::finalize(MessageStatus::Archived, reason);
     }
     let after = stamp_after_conditions(message, &update.after_indices, now);
     let when = stamp_when_conditions(message, &update.when_indices, now);
@@ -586,14 +599,14 @@ fn apply_sweep_update(
         };
     }
     message.updated_at = now;
-    MessageUpdate::Rewrite {
-        method: if when.is_empty() {
+    MessageUpdate::rewrite(
+        if when.is_empty() {
             MessageEventMethod::AfterMet
         } else {
             MessageEventMethod::WhenMet
         },
-        reason: Some(condition_stamp_reason(&after, &when)),
-    }
+        condition_stamp_reason(&after, &when),
+    )
 }
 
 fn stamp_after_conditions(
@@ -682,13 +695,7 @@ impl Store {
                     ) else {
                         continue;
                     };
-                    queue.stage_event(EventEnvelope::message_event(
-                        &notice,
-                        session_name,
-                        MessageEventMethod::Queued,
-                        None,
-                    ));
-                    queue.upsert(notice);
+                    queue.enqueue(notice, &session_name);
                 }
             }
             queue.finish(self)?;
@@ -729,11 +736,8 @@ impl Store {
 
     #[must_use = "durability barrier; check the result"]
     pub fn queue_message(&self, message: &MessageRecord, session_name: &str) -> Result<()> {
-        let event =
-            EventEnvelope::message_event(message, session_name, MessageEventMethod::Queued, None);
         self.commit_queue(|queue| {
-            queue.upsert(message.clone());
-            queue.stage_event(event);
+            queue.enqueue(message.clone(), session_name);
             Ok(())
         })
     }
@@ -755,21 +759,18 @@ impl Store {
         message.last_attempt_at = Some(now);
         message.last_sent_at = Some(now);
         message.updated_at = now;
-        let queued = EventEnvelope::message_event(
-            &MessageRecord {
-                status: MessageStatus::Queued,
-                ..message.clone()
-            },
-            session_name,
-            MessageEventMethod::Queued,
-            None,
-        );
-        let sent =
-            EventEnvelope::message_event(&message, session_name, MessageEventMethod::Sent, None);
         self.commit_queue(|queue| {
+            queue.stage_event(
+                &MessageRecord {
+                    status: MessageStatus::Queued,
+                    ..message.clone()
+                },
+                session_name,
+                MessageEventMethod::Queued,
+                None,
+            );
+            queue.stage_event(&message, session_name, MessageEventMethod::Sent, None);
             queue.upsert(message);
-            queue.stage_event(queued);
-            queue.stage_event(sent);
             Ok(())
         })
     }
@@ -786,13 +787,7 @@ impl Store {
             {
                 return Ok(());
             }
-            queue.upsert(message.clone());
-            queue.stage_event(EventEnvelope::message_event(
-                message,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
+            queue.enqueue(message.clone(), session_name);
             Ok(())
         })
     }
@@ -815,10 +810,10 @@ impl Store {
             message.agent_id = successor.clone();
             message.agent_name = None;
             message.updated_at = now;
-            MessageUpdate::Rewrite {
-                method: MessageEventMethod::Edited,
-                reason: Some("compaction continuation changed session".to_owned()),
-            }
+            MessageUpdate::rewrite(
+                MessageEventMethod::Edited,
+                "compaction continuation changed session",
+            )
         });
         queue.finish(self)
     }
@@ -864,13 +859,7 @@ impl Store {
             } else {
                 ResumeAttempt::Started
             };
-            queue.upsert(stored.clone());
-            queue.stage_event(EventEnvelope::message_event(
-                &stored,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
+            queue.enqueue(stored.clone(), session_name);
             Ok(Some((stored, attempt)))
         })
     }
@@ -897,13 +886,7 @@ impl Store {
             if stamped.is_empty() {
                 return Ok(false);
             }
-            queue.upsert(notice.clone());
-            queue.stage_event(EventEnvelope::message_event(
-                notice,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
+            queue.enqueue(notice.clone(), session_name);
             Ok(true)
         })
     }
@@ -949,13 +932,7 @@ impl Store {
         session_name: &str,
         now: Timestamp,
     ) -> Result<MessageRecord> {
-        let event =
-            EventEnvelope::message_event(message, session_name, MessageEventMethod::Queued, None);
-        self.commit_queue(|queue| {
-            let claimed = queue.upsert_claimed(message, now);
-            queue.stage_event(event);
-            Ok(claimed)
-        })
+        self.commit_queue(|queue| Ok(queue.upsert_claimed(message.clone(), session_name, now)))
     }
 
     /// Queue `message` and `tail` in one commit, `tail` at its card's FIFO tail behind
@@ -968,21 +945,9 @@ impl Store {
         session_name: &str,
     ) -> Result<MessageRecord> {
         self.commit_queue(|queue| {
-            queue.upsert(message.clone());
-            queue.stage_event(EventEnvelope::message_event(
-                message,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
+            queue.enqueue(message.clone(), session_name);
             let queued = queue.at_tail(tail);
-            queue.upsert(queued.clone());
-            queue.stage_event(EventEnvelope::message_event(
-                &queued,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
+            queue.enqueue(queued.clone(), session_name);
             Ok(queued)
         })
     }
@@ -1029,13 +994,7 @@ impl Store {
                 return Ok(Some((false, None)));
             };
             let queued = queue.at_tail(tail);
-            queue.stage_event(EventEnvelope::message_event(
-                &queued,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            ));
-            queue.upsert(queued);
+            queue.enqueue(queued, session_name);
             Ok(Some((true, replaced)))
         })
     }
@@ -1071,14 +1030,13 @@ impl Store {
                     ..hold
                 });
                 command.updated_at = now;
-                let event = EventEnvelope::message_event(
+                queue.stage_event(
                     &command,
                     session_name,
                     MessageEventMethod::Queued,
                     Some("not typed at once; waits for the turn boundary"),
                 );
                 queue.upsert(command);
-                queue.stage_event(event);
             }
             let reason = format!("compaction {command_id} was not typed at once");
             queue.apply_all(session_name, now, |live| {
@@ -1092,13 +1050,7 @@ impl Store {
             });
             if let Some(restore) = restore {
                 let queued = queue.at_tail(restore);
-                queue.stage_event(EventEnvelope::message_event(
-                    &queued,
-                    session_name,
-                    MessageEventMethod::Queued,
-                    None,
-                ));
-                queue.upsert(queued);
+                queue.enqueue(queued, session_name);
             }
             Ok(true)
         })
@@ -1148,27 +1100,19 @@ impl Store {
                 // The pane was read for this claim; parked, the record waits for the card.
                 queued.pane_id = None;
             }
-            let event = EventEnvelope::message_event(
-                &queued,
-                session_name,
-                MessageEventMethod::Queued,
-                None,
-            );
             queue
                 .live
                 .retain(|live| live.message_id != message.message_id);
-            let outcome = match blocker {
+            Ok(match blocker {
                 Some(blocker) => {
-                    queue.upsert(queued.clone());
+                    queue.enqueue(queued.clone(), session_name);
                     BoundaryClaim::Parked {
                         message: queued,
                         blocker,
                     }
                 }
-                None => BoundaryClaim::Claimed(queue.upsert_claimed(&queued, now)),
-            };
-            queue.stage_event(event);
-            Ok(outcome)
+                None => BoundaryClaim::Claimed(queue.upsert_claimed(queued, session_name, now)),
+            })
         })
     }
 
@@ -1223,15 +1167,14 @@ impl Store {
             edit.apply(&mut message);
             message.retry_after = None;
             message.updated_at = Timestamp::now();
-            queue.upsert(message.clone());
             let reason = fields.join(", ");
-            let event = EventEnvelope::message_event(
+            queue.stage_event(
                 &message,
                 session_name,
                 MessageEventMethod::Edited,
                 Some(&reason),
             );
-            queue.stage_event(event);
+            queue.upsert(message.clone());
             Ok(EditOutcome::Edited(Box::new(message)))
         })
     }
@@ -1268,13 +1211,8 @@ impl Store {
                 message.updated_at = now;
                 message.last_error = None;
                 message.typing_hold = None;
+                queue.stage_event(&message, session_name, MessageEventMethod::Sent, None);
                 queue.upsert(message.clone());
-                queue.stage_event(EventEnvelope::message_event(
-                    &message,
-                    session_name,
-                    MessageEventMethod::Sent,
-                    None,
-                ));
                 sent.push(message);
             }
             Ok(sent)
@@ -1388,10 +1326,7 @@ impl Store {
                     message.auto_compact = None;
                 }
                 message.requeue(now, note);
-                MessageUpdate::Rewrite {
-                    method: MessageEventMethod::Queued,
-                    reason: Some(note.to_owned()),
-                }
+                MessageUpdate::rewrite(MessageEventMethod::Queued, note)
             });
             Ok(updated)
         })
@@ -1425,10 +1360,7 @@ impl Store {
                 if compacted {
                     message.auto_compact = None;
                 }
-                MessageUpdate::Rewrite {
-                    method: MessageEventMethod::Queued,
-                    reason: Some(note.clone()),
-                }
+                MessageUpdate::rewrite(MessageEventMethod::Queued, note.as_str())
             }))
         })
     }
@@ -1457,14 +1389,13 @@ impl Store {
             }
             message.typing_hold = Some(replayed);
             message.updated_at = Timestamp::now();
-            let event = EventEnvelope::message_event(
+            queue.stage_event(
                 &message,
                 session_name,
                 MessageEventMethod::Queued,
                 Some("live delivery requested while someone is using the receiver's pane"),
             );
             queue.upsert(message);
-            queue.stage_event(event);
             Ok(())
         })
     }
@@ -1781,10 +1712,10 @@ impl Store {
                         .find(|(follow_up, ..)| message.same_card(follow_up.card_ref()))
                 {
                     report.expired += 1;
-                    return MessageUpdate::Finalize {
-                        status: MessageStatus::Expired,
-                        reason: Some(message.failed_resume_reason(kind, what)),
-                    };
+                    return MessageUpdate::finalize(
+                        MessageStatus::Expired,
+                        message.failed_resume_reason(kind, what),
+                    );
                 }
                 if message.soft_compact == Some(SoftCompactStep::WrapUp)
                     && message.status.is_open()
@@ -1797,20 +1728,20 @@ impl Store {
                     if !claim_expired(lease_start, now) {
                         return MessageUpdate::Keep;
                     }
-                    return MessageUpdate::Finalize {
-                        status: MessageStatus::Canceled,
-                        reason: Some("smart-compaction reminder was not sent; not retried".to_owned()),
-                    };
+                    return MessageUpdate::finalize(
+                        MessageStatus::Canceled,
+                        "smart-compaction reminder was not sent; not retried",
+                    );
                 }
                 if message.expired(now) {
                     report.expired += 1;
-                    return MessageUpdate::Finalize {
-                        status: MessageStatus::Expired,
-                        reason: Some(format!(
+                    return MessageUpdate::finalize(
+                        MessageStatus::Expired,
+                        format!(
                             "expired: automatic command not delivered within {} of queueing",
                             message::format_dwell(message::command_validity().as_secs())
-                        )),
-                    };
+                        ),
+                    );
                 }
                 if message.status == MessageStatus::Queued && message.lifespan_over(now) {
                     let reason = message.broken_row_premise(None, now);
@@ -1820,13 +1751,13 @@ impl Store {
                     && let Some(register_by) = message.register_by.filter(|deadline| now >= *deadline)
                 {
                     report.expired += 1;
-                    return MessageUpdate::Finalize {
-                        status: MessageStatus::Expired,
-                        reason: Some(format!(
+                    return MessageUpdate::finalize(
+                        MessageStatus::Expired,
+                        format!(
                             "expired: {} did not register by {register_by}",
                             message.receiver_address()
-                        )),
-                    };
+                        ),
+                    );
                 }
                 if message.status == MessageStatus::Claimed
                     && claim_expired(message.last_attempt_at, now)
@@ -1839,10 +1770,7 @@ impl Store {
                         return update;
                     }
                     report.requeued += 1;
-                    return MessageUpdate::Rewrite {
-                        method: MessageEventMethod::Queued,
-                        reason: Some(REASON.to_owned()),
-                    };
+                    return MessageUpdate::rewrite(MessageEventMethod::Queued, REASON);
                 }
                 if message.status != MessageStatus::Sent {
                     return MessageUpdate::Keep;
@@ -1903,29 +1831,20 @@ impl Store {
                         "delivery unconfirmed; command not resent".to_owned()
                     });
                     report.timed_out += 1;
-                    MessageUpdate::Finalize {
-                        status: MessageStatus::TimedOut,
-                        reason: Some("reconcile".to_owned()),
-                    }
+                    MessageUpdate::finalize(MessageStatus::TimedOut, "reconcile")
                 } else if message.unconfirmed_sends < max_attempts {
                     message.unconfirmed_sends = message.unconfirmed_sends.saturating_add(1);
                     message.last_attempt_at = None;
                     message.retry_after = None;
                     message.requeue(now, "delivery unconfirmed; re-queued");
                     report.requeued += 1;
-                    MessageUpdate::Rewrite {
-                        method: MessageEventMethod::Queued,
-                        reason: Some("reconcile".to_owned()),
-                    }
+                    MessageUpdate::rewrite(MessageEventMethod::Queued, "reconcile")
                 } else {
                     message.last_error = Some(format!(
                         "delivery unconfirmed after {max_attempts} unconfirmed sends"
                     ));
                     report.timed_out += 1;
-                    MessageUpdate::Finalize {
-                        status: MessageStatus::TimedOut,
-                        reason: Some("reconcile".to_owned()),
-                    }
+                    MessageUpdate::finalize(MessageStatus::TimedOut, "reconcile")
                 }
             });
             if !updated.is_empty() {
@@ -2015,10 +1934,7 @@ impl Store {
                     && disposition == DeliveryFailureDisposition::Terminal
                 {
                     message.last_error = Some(error.to_owned());
-                    return MessageUpdate::Finalize {
-                        status: MessageStatus::Canceled,
-                        reason: Some(error.to_owned()),
-                    };
+                    return MessageUpdate::finalize(MessageStatus::Canceled, error);
                 }
                 fail_delivery(message, disposition, error, now)
             });
@@ -2165,10 +2081,7 @@ impl Store {
                 let Some(reason) = reason else {
                     return MessageUpdate::Keep;
                 };
-                MessageUpdate::Finalize {
-                    status: MessageStatus::Archived,
-                    reason: Some(reason),
-                }
+                MessageUpdate::finalize(MessageStatus::Archived, reason)
             });
             if !archived.is_empty() {
                 queue.force_publish();
@@ -2229,10 +2142,10 @@ impl Store {
                 if !pending(message) || !message.same_card(card) {
                     return MessageUpdate::Keep;
                 }
-                MessageUpdate::Finalize {
-                    status: MessageStatus::Archived,
-                    reason: Some(message.failed_resume_reason(kind, what)),
-                }
+                MessageUpdate::finalize(
+                    MessageStatus::Archived,
+                    message.failed_resume_reason(kind, what),
+                )
             }))
         })?;
         Ok(archived.len())
@@ -2264,10 +2177,7 @@ impl Store {
                 else {
                     return MessageUpdate::Keep;
                 };
-                MessageUpdate::Finalize {
-                    status: MessageStatus::Archived,
-                    reason: Some(reason),
-                }
+                MessageUpdate::finalize(MessageStatus::Archived, reason)
             });
             Ok(archived)
         })?;
@@ -2324,10 +2234,7 @@ fn settle_wrap_up(
             "smart-compaction reminder unconfirmed; not resent",
         )
     };
-    MessageUpdate::Finalize {
-        status,
-        reason: Some(reason.to_owned()),
-    }
+    MessageUpdate::finalize(status, reason)
 }
 
 #[cfg(test)]
