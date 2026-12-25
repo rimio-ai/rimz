@@ -348,7 +348,7 @@ surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/remote"
-surface-budget = 263
+surface-budget = 248
 
 [[module]]
 path = "crates/rimz/src/remote_control.rs"
@@ -1233,17 +1233,17 @@ reason = "Supervised-run terminal classification kept beside the signal; the red
 [[verdict]]
 kind = "item"
 key = "remote::link::link_tier"
-reason = "Classifier and thresholds are remote policy over a store-owned tier; stays at L5 with the protocol."
+reason = "The thresholds are link policy, so the classifier stays beside the link protocol and the sidebar's fold calls it there; `ids` owns the tier type (rechecked in pass r1-035)."
 
 [[verdict]]
 kind = "item"
 key = "cli::remote::supervisor::supervise_remote"
-reason = "Pass 29d: cx 0.8 (cyclomatic/cognitive/SLOC 25/15/157), solely the SLOC term. Ordered probe teardown, tty restoration and handoff release precede distinct pinned exit and recovery narrations; extracting phases would move rather than remove decisions."
+reason = "One session after another, in order: start the probe, fence stale replies before a retry, attach, tear the probe down, read the control master, then settle into an exit, a reattach or a recovery. The steps share the supervisor, the session link and the port record, so extracting phases moves decisions without removing any (pass 29d, rechecked in pass r1-035)."
 
 [[verdict]]
 kind = "item"
 key = "cli::remote::supervisor::wait_for_master"
-reason = "Pass 29d: cx 0.6 (cyclomatic/cognitive/SLOC 26/12/126), solely the SLOC term. The master-wait driver orders reachability, master advancement, initial path preflight, retry startup and panel interruption; these effects stay together rather than split into single-caller helpers."
+reason = "The master-wait driver orders reachability, master advancement, initial path preflight, retry startup and panel interruption; these effects stay together rather than split into single-caller helpers (pass 29d, rechecked in pass r1-035)."
 
 [[verdict]]
 kind = "item"
@@ -2594,3 +2594,8 @@ reason = "One event's whole row, in order: the superseded-report short circuit, 
 kind = "item"
 key = "store::snapshot::project::fold_lifecycle"
 reason = "The case table from one lifecycle signal and its transition to the row's status, clocks, asks, turn ids and compaction marks. The fields share facts computed once here (opened_turn, completed_compaction, resets_context, turn_started), so per-field helpers would take those facts as parameters and shift cx without deleting logic (atlas caveat 17) (pass r1-028)."
+
+[[verdict]]
+kind = "item"
+key = "remote::tty::RelayScanner::feed"
+reason = "One byte-state machine: the plain-text branch, the escape grammar and the room-open sentinel match all act on the held sequence, the watching flag and release. Lifting the grammar or the text bookkeeping gives single-caller helpers over those same fields and shifts cx without deleting logic (atlas caveat 17) (pass r1-035)."
