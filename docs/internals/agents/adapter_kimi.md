@@ -59,7 +59,7 @@ Account and quota are kind-wide per data root ([account scope](./providers.md#ac
 
 `account::probe` reports a managed login (`Code`) when a non-empty refresh token exists or the access token's `expires_at` is in the future. `oauth_usage::probe` enforces three guards in order: only the exact official region bases `https://api.kimi.com/coding/v1` and `https://api.kimi.ai/coding/v1` (trailing slashes ignored, resolved from `$KIMI_CODE_BASE_URL`, then `managed:kimi-code`'s `base_url`, else mainland default) map to a usage URL, returning unavailable before reading the token so a custom endpoint never receives the managed bearer; the access token must be unexpired with a safety margin; and `GET /coding/v1/usages` refuses redirects (`oauth_http_get`) and maps HTTP `404` to unavailable.
 
-`parse_booster_wallet` projects onto `ExtraCredits` only when balance type is `BOOSTER` with a positive amount and no currency declared on a parsed monthly cap or monthly use is non-USD (because `ExtraCredits` carries USD alone; an absent currency passes), publishing cap and use only when `monthlyChargeLimitEnabled` is true. API-key providers can run Kimi Code without managed OAuth; managed quota and local transcript dollars stay separate facts.
+`parse_booster_wallet` projects onto `ExtraCredits` only when balance type is `BOOSTER` with a positive amount and no currency declared on monthly cap or monthly use is non-USD (because `ExtraCredits` carries USD alone; an absent currency passes), publishing cap and use only when `monthlyChargeLimitEnabled` is true. API-key providers can run Kimi Code without managed OAuth; managed quota and local transcript dollars stay separate facts.
 
 ## Cost
 
