@@ -273,17 +273,30 @@ fn collect_classes_under<Owner: Fn(&crate::agents::AgentState) -> Option<String>
         dry_run,
         pruned,
     )?;
-    let rooms = if dry_run {
-        crate::workspace::known_workspaces_read_only_under(roots.workspaces)
-    } else {
-        crate::workspace::known_workspaces_under(roots.workspaces)
-    }
-    .map_err(GcErr::read_dir(roots.workspaces))?;
-    for room in rooms
+    for paths in paths::recorded_rooms_under(roots.home)?
         .into_iter()
-        .filter(|room| !pruned.contains(room.dir_name.as_str()))
+        .filter(|paths| !pruned.contains(paths.dir_name.as_str()))
     {
-        let paths = paths::StatePaths::under_named(room.workspace_id, room.dir_name, roots.home);
+        match is_real_dir(&paths.root) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(err) => {
+                tracing::warn!(workspace = %paths.dir_name, error = %err, "state gc skipped inaccessible workspace");
+                continue;
+            }
+        }
+        if !paths.dir_name.may_name(&paths.workspace_id) {
+            tracing::warn!(
+                workspace = %paths.workspace_id,
+                directory = %paths.dir_name,
+                "state gc skipped workspace whose id does not match its directory",
+            );
+            continue;
+        }
+        if let Err(err) = paths::check_workspace_layout(&paths.root) {
+            tracing::warn!(workspace = %paths.dir_name, error = %err, "state gc skipped incompatible workspace");
+            continue;
+        }
         let runtime = match runtime_for_state(&paths) {
             Ok(runtime) => runtime,
             Err(err) => {
@@ -713,5 +726,144 @@ mod tests {
             "dry run must not create locks or rewrite workspace.json"
         );
         assert!(notes_run.exists());
+    }
+
+    #[test]
+    fn machine_gc_sweeps_rooms_sharing_session_name_and_skips_symlinks_and_layout1() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime_home = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
+        let age = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+        let make_room = |label: &str, session_name: &str, updated_secs: i64| {
+            let project_root = home.path().join(label);
+            fs::create_dir_all(&project_root).unwrap();
+            let canonical_root = project_root.canonicalize().unwrap();
+            let mut resolved = crate::WorkspaceResolver::resolve(&canonical_root, None).unwrap();
+            resolved.session_name = session_name.to_owned();
+            let state =
+                paths::StatePaths::under(resolved.workspace_id.clone(), home.path()).unwrap();
+            state.ensure_dirs().unwrap();
+            let mut record = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+            record.updated_at = jiff::Timestamp::from_second(updated_secs).unwrap();
+            crate::workspace::record::write(&state, &record).unwrap();
+            let archive = state
+                .events_archive_dir
+                .join("events.00000000000000000000000000000001.jsonl");
+            fs::create_dir_all(&state.events_archive_dir).unwrap();
+            fs::write(&archive, b"aged-archive").unwrap();
+            age(&archive);
+            (state, archive)
+        };
+
+        let (room_a, archive_a) = make_room("proj-a", "shared-session", 1_700_000_000);
+        let (room_b, archive_b) = make_room("proj-b", "shared-session", 1_700_000_100);
+
+        let layout1_root = home.path().join("proj-layout1");
+        fs::create_dir_all(&layout1_root).unwrap();
+        let layout1_id = crate::WorkspaceId::from_project_root(&layout1_root);
+        let layout1_state = paths::StatePaths::under(layout1_id.clone(), home.path()).unwrap();
+        layout1_state.ensure_dirs().unwrap();
+        fs::write(
+            &layout1_state.workspace_record,
+            serde_json::json!({
+                "layout": 1,
+                "workspace_id": layout1_id,
+                "project_root": layout1_root,
+                "session_name": "legacy-room",
+                "updated_at": jiff::Timestamp::UNIX_EPOCH,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let layout1_archive = layout1_state
+            .events_archive_dir
+            .join("events.00000000000000000000000000000001.jsonl");
+        fs::create_dir_all(&layout1_state.events_archive_dir).unwrap();
+        fs::write(&layout1_archive, b"legacy-archive").unwrap();
+        age(&layout1_archive);
+
+        #[cfg(unix)]
+        let (symlink_name, outside_archive) = {
+            let outside_proj = home.path().join("outside-proj");
+            fs::create_dir_all(&outside_proj).unwrap();
+            let outside_resolved =
+                crate::WorkspaceResolver::resolve(outside_proj.canonicalize().unwrap(), None)
+                    .unwrap();
+            let outside_record =
+                crate::workspace::record::WorkspaceRecord::from_resolved(&outside_resolved);
+            let outside_dir_name =
+                paths::StatePaths::under(outside_resolved.workspace_id.clone(), home.path())
+                    .unwrap()
+                    .dir_name;
+            let persisted_target = home.path().join("outside-target-room");
+            fs::create_dir_all(persisted_target.join("log/archive")).unwrap();
+            fs::write(
+                persisted_target.join("workspace.json"),
+                serde_json::to_vec(&outside_record).unwrap(),
+            )
+            .unwrap();
+            let persisted_archive = persisted_target
+                .join("log/archive")
+                .join("events.00000000000000000000000000000001.jsonl");
+            fs::write(&persisted_archive, b"outside-archive").unwrap();
+            age(&persisted_archive);
+            let link_path = home.path().join("ws").join(outside_dir_name.as_str());
+            std::os::unix::fs::symlink(&persisted_target, &link_path).unwrap();
+            (outside_dir_name.to_string(), persisted_archive)
+        };
+
+        let report = collect_classes_under(
+            MachineRoots {
+                home: home.path(),
+                workspaces: &home.path().join("ws"),
+                runtime_workspaces: &runtime_home.path().join("rimz/ws"),
+                shared_root: &runtime_home.path().join("rimz/shared"),
+            },
+            policy(Duration::ZERO),
+            false,
+            &BTreeSet::new(),
+            |state| {
+                Ok(paths::RuntimePaths::for_state_under(
+                    state,
+                    runtime_home.path(),
+                ))
+            },
+            |_, _| Ok(false),
+            temp_owner,
+        )
+        .unwrap();
+
+        assert!(
+            !archive_a.exists() && !archive_b.exists(),
+            "machine gc must sweep state classes of both rooms sharing a session_name"
+        );
+        assert!(
+            report
+                .rooms
+                .iter()
+                .any(|r| r.name == room_a.dir_name.as_str())
+                && report
+                    .rooms
+                    .iter()
+                    .any(|r| r.name == room_b.dir_name.as_str()),
+            "both rooms must appear in report.rooms: {:?}",
+            report.rooms.iter().map(|r| &r.name).collect::<Vec<_>>()
+        );
+        assert!(
+            layout1_archive.exists(),
+            "machine gc must skip unpruned layout-1 rooms"
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                outside_archive.exists(),
+                "machine gc must not follow symlinks under ws/"
+            );
+            assert!(
+                report.rooms.iter().all(|r| r.name != symlink_name),
+                "symlinked ws/ entry must not appear in report.rooms"
+            );
+        }
     }
 }
