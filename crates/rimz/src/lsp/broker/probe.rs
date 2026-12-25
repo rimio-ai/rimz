@@ -134,8 +134,10 @@ fn command_fix(root: &Path, name: &str, config: &LspServerConfig) -> String {
 
 fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
     let deadline = Instant::now() + TIMEOUT;
-    let mut server = match server::spawn(root, config) {
-        Ok(server) => server,
+    let (settings, mut server) = match super::Settings::new(root, config)
+        .and_then(|settings| Ok((settings, server::spawn(root, config)?)))
+    {
+        Ok(started) => started,
         Err(error) => {
             let fix = if matches!(&error, LspErr::Io(error) if error.kind() == std::io::ErrorKind::NotFound)
             {
@@ -158,32 +160,21 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
             };
         }
     };
+    let params = super::initialize_params(&settings);
     let (messages, _) = mpsc::channel();
-    let params = super::initialize_params(root, config);
     // The shared spawn always pipes these handles, and neither has been taken.
     let transport = super::transport::Transport::start(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
-        std::sync::Arc::new(std::sync::Mutex::new(super::Settings {
-            kind: config.resolved_kind(),
-            options: config.init_options.clone().unwrap_or(Value::Null),
-            editor_check_on_save: config.editor_check_on_save.then_some(false),
-        })),
-        params
-            .as_ref()
-            .map_or(Value::Null, |params| params["workspaceFolders"].clone()),
+        std::sync::Arc::new(std::sync::Mutex::new(settings)),
         messages,
     );
-    let result = match params {
-        Ok(params) => match transport.request("initialize", params) {
-            Ok((id, receiver)) => {
-                let reply =
-                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-                transport.cancel(id);
-                reply
-            }
-            Err(error) => Ok(Err(error)),
-        },
+    let result = match transport.request("initialize", params) {
+        Ok((id, receiver)) => {
+            let reply = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            transport.cancel(id);
+            reply
+        }
         Err(error) => Ok(Err(error)),
     };
     let outcome = match result {

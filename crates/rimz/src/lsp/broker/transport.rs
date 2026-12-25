@@ -73,17 +73,15 @@ impl Transport {
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         settings: Arc<Mutex<super::Settings>>,
-        folders: Value,
         sink: mpsc::Sender<Value>,
     ) -> Arc<Self> {
-        Self::start_with_on_close(reader, writer, settings, folders, sink, || {})
+        Self::start_with_on_close(reader, writer, settings, sink, || {})
     }
 
     pub(super) fn start_with_on_close(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         settings: Arc<Mutex<super::Settings>>,
-        folders: Value,
         sink: mpsc::Sender<Value>,
         on_close: impl FnOnce() + Send + 'static,
     ) -> Arc<Self> {
@@ -91,7 +89,7 @@ impl Transport {
         let reader_inner = inner.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(reader);
-            let result = reader_inner.read(&mut reader, &settings, &folders, &sink);
+            let result = reader_inner.read(&mut reader, &settings, &sink);
             let message = result
                 .err()
                 .map_or_else(|| "server closed".into(), |e| e.to_string());
@@ -197,10 +195,9 @@ impl Transport {
         &self,
         reader: &mut impl std::io::BufRead,
         settings: &Mutex<super::Settings>,
-        folders: &Value,
         sink: &mpsc::Sender<Value>,
     ) -> Result<()> {
-        self.inner.read(reader, settings, folders, sink)
+        self.inner.read(reader, settings, sink)
     }
 }
 
@@ -283,7 +280,6 @@ impl TransportInner {
         &self,
         reader: &mut impl std::io::BufRead,
         settings: &Mutex<super::Settings>,
-        folders: &Value,
         sink: &mpsc::Sender<Value>,
     ) -> Result<()> {
         loop {
@@ -292,13 +288,7 @@ impl TransportInner {
                 if let Some(id) = message.get("id") {
                     let response = {
                         let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
-                        server_response(
-                            settings.kind,
-                            method,
-                            &message["params"],
-                            &settings.options(),
-                            folders,
-                        )
+                        server_response(&settings, method, &message["params"])
                     };
                     let mut reply = json!({"jsonrpc": "2.0", "id": id});
                     match response {
@@ -377,39 +367,41 @@ fn write_loop(
 }
 
 fn server_response(
-    kind: crate::config::LspServerKind,
+    settings: &super::Settings,
     method: &str,
     params: &Value,
-    options: &Value,
-    folders: &Value,
 ) -> std::result::Result<Value, ()> {
     Ok(match method {
-        "workspace/configuration" => Value::Array(
-            params["items"]
-                .as_array()
-                .ok_or(())?
-                .iter()
-                .map(|item| {
-                    let Some(section) = item["section"].as_str() else {
-                        return options.clone();
-                    };
-                    let rust_analyzer = kind == crate::config::LspServerKind::RustAnalyzer;
-                    // rust-analyzer's initialization options are already scoped to its own section.
-                    let section = match section.strip_prefix("rust-analyzer.") {
-                        Some(stripped) if rust_analyzer => stripped,
-                        _ => section,
-                    };
-                    if rust_analyzer && section == "rust-analyzer" {
-                        return options.clone();
-                    }
-                    section
-                        .split('.')
-                        .fold(options, |value, key| &value[key])
-                        .clone()
-                })
-                .collect(),
-        ),
-        "workspace/workspaceFolders" => folders.clone(),
+        "workspace/configuration" => {
+            let items = params["items"].as_array().ok_or(())?;
+            let options = settings.options();
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| {
+                        let Some(section) = item["section"].as_str() else {
+                            return options.clone();
+                        };
+                        let rust_analyzer =
+                            settings.kind == crate::config::LspServerKind::RustAnalyzer;
+                        // rust-analyzer's initialization options are already scoped to its own
+                        // section.
+                        let section = match section.strip_prefix("rust-analyzer.") {
+                            Some(stripped) if rust_analyzer => stripped,
+                            _ => section,
+                        };
+                        if rust_analyzer && section == "rust-analyzer" {
+                            return options.clone();
+                        }
+                        section
+                            .split('.')
+                            .fold(&options, |value, key| &value[key])
+                            .clone()
+                    })
+                    .collect(),
+            )
+        }
+        "workspace/workspaceFolders" => settings.folders.clone(),
         "client/registerCapability"
         | "client/unregisterCapability"
         | "window/workDoneProgress/create"

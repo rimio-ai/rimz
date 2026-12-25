@@ -129,6 +129,7 @@ fn settings() -> Arc<Mutex<super::super::Settings>> {
         kind: crate::config::LspServerKind::RustAnalyzer,
         options: Value::Null,
         editor_check_on_save: None,
+        folders: Value::Null,
     }))
 }
 
@@ -139,11 +140,14 @@ fn server_response(
     folders: &Value,
 ) -> std::result::Result<Value, ()> {
     super::server_response(
-        crate::config::LspServerKind::RustAnalyzer,
+        &super::super::Settings {
+            kind: crate::config::LspServerKind::RustAnalyzer,
+            options: options.clone(),
+            editor_check_on_save: None,
+            folders: folders.clone(),
+        },
         method,
         params,
-        options,
-        folders,
     )
 }
 
@@ -158,6 +162,7 @@ fn editor_check_on_save_overrides_only_while_attached() {
             kind: crate::config::LspServerKind::RustAnalyzer,
             options: original.clone(),
             editor_check_on_save: None,
+            folders: Value::Null,
         };
         assert_eq!(settings.options(), original);
         settings.editor_check_on_save = Some(true);
@@ -169,11 +174,10 @@ fn editor_check_on_save_overrides_only_while_attached() {
         expected["checkOnSave"] = json!(true);
         assert_eq!(settings.options(), expected);
         assert_eq!(
-            server_response(
+            super::server_response(
+                &settings,
                 "workspace/configuration",
                 &json!({"items":[{}, {"section":"rust-analyzer"}, {"section":"rust-analyzer.checkOnSave"}, {"section":"checkOnSave"}, {"section":"cargo"}, {"section":"absent"}]}),
-                &settings.options(),
-                &Value::Null
             ),
             Ok(json!([
                 expected,
@@ -193,11 +197,14 @@ fn editor_check_on_save_overrides_only_while_attached() {
 fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
     assert_eq!(
         super::server_response(
-            crate::config::LspServerKind::Ty,
+            &super::super::Settings {
+                kind: crate::config::LspServerKind::Ty,
+                options: json!({"diagnosticMode":"openFilesOnly"}),
+                editor_check_on_save: None,
+                folders: Value::Null,
+            },
             "workspace/configuration",
             &json!({"items":[{"section":"ty"}]}),
-            &json!({"diagnosticMode":"openFilesOnly"}),
-            &Value::Null
         ),
         Ok(json!([null]))
     );
@@ -211,11 +218,14 @@ fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
     ] {
         assert_eq!(
             super::server_response(
-                kind,
+                &super::super::Settings {
+                    kind,
+                    options: options.clone(),
+                    editor_check_on_save: None,
+                    folders: Value::Null,
+                },
                 "workspace/configuration",
                 &json!({"items":[{"section":"python"},{"section":"pyright"},{"section":"python.analysis"},{"section":"absent"},{"section":"rust-analyzer.python"},{}]}),
-                &options,
-                &Value::Null
             ),
             Ok(json!([
                 options["python"],
@@ -233,13 +243,7 @@ fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
 fn raw_replies_preserve_errors_and_report_closure() {
     let (server, reader) = mpsc::channel();
     let (sink, _) = mpsc::channel();
-    let transport = Transport::start(
-        ChannelReader(reader),
-        Vec::<u8>::new(),
-        settings(),
-        Value::Null,
-        sink,
-    );
+    let transport = Transport::start(ChannelReader(reader), Vec::<u8>::new(), settings(), sink);
     let (sender, replies) = mpsc::channel();
     let first = sender.clone();
     let id = transport
@@ -329,7 +333,7 @@ fn server_sink_receives_notifications_and_acknowledged_refreshes() {
     let (sender, sink) = mpsc::channel();
     assert!(
         transport
-            .read(&mut bytes.as_slice(), &settings(), &Value::Null, &sender)
+            .read(&mut bytes.as_slice(), &settings(), &sender)
             .is_err()
     );
     assert_eq!(sink.try_iter().collect::<Vec<_>>(), frames);
@@ -353,7 +357,7 @@ fn responses_match_ids_not_arrival_order() {
     let (sender, _) = mpsc::channel();
     assert!(
         transport
-            .read(&mut bytes.as_slice(), &settings(), &Value::Null, &sender)
+            .read(&mut bytes.as_slice(), &settings(), &sender)
             .is_err()
     );
     assert_eq!(first.recv().unwrap().unwrap(), "first");
@@ -384,7 +388,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        Value::Null,
         mpsc::channel().0,
         move || {
             let _ = closed_tx.send(());
@@ -504,7 +507,6 @@ fn write_error_closes_transport_and_wakes_on_close() {
             dirty: false,
         },
         settings(),
-        Value::Null,
         mpsc::channel().0,
         move || {
             let _ = closed_tx.send(());
@@ -558,7 +560,6 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
         client.try_clone().unwrap(),
         client,
         settings(),
-        Value::Null,
         mpsc::channel().0,
     );
     for seq in 0..9_u64 {
@@ -616,7 +617,6 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
             dropped: None,
         },
         settings(),
-        Value::Null,
         mpsc::channel().0,
     );
     let (sent_tx, sent_rx) = mpsc::channel();
@@ -673,7 +673,6 @@ fn writer_is_released_after_drop_and_after_child_death() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        Value::Null,
         mpsc::channel().0,
     );
     transport.notify("ping", Value::Null).unwrap();
@@ -695,7 +694,6 @@ fn writer_is_released_after_drop_and_after_child_death() {
             dropped: Some(dropped_tx),
         },
         settings(),
-        Value::Null,
         mpsc::channel().0,
     );
     transport.notify("ping", Value::Null).unwrap();
