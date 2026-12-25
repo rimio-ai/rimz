@@ -214,30 +214,24 @@ struct Txn<'a> {
 
 impl Txn<'_> {
     fn append(&mut self, event: &EventEnvelope) -> Result<()> {
-        let mut event = event.clone();
-        if let Some((ingress, at)) = self.ingress {
-            event.ingress = Some(ingress.clone());
-            event.timestamp = *at;
-        }
-        if !self.staged {
-            event_log::append_batch(&self.paths.events_log, std::slice::from_ref(&event))?;
-        }
-        self.events.push(event);
-        Ok(())
+        self.append_batch(std::slice::from_ref(event))
     }
 
     fn append_batch(&mut self, events: &[EventEnvelope]) -> Result<()> {
-        let mut events = events.to_vec();
+        let start = self.events.len();
+        self.events.extend(events.iter().cloned());
         if let Some((ingress, at)) = self.ingress {
-            for event in &mut events {
+            for event in &mut self.events[start..] {
                 event.ingress = Some(ingress.clone());
                 event.timestamp = *at;
             }
         }
-        if !self.staged {
-            event_log::append_batch(&self.paths.events_log, &events)?;
+        if !self.staged
+            && let Err(err) = event_log::append_batch(&self.paths.events_log, &self.events[start..])
+        {
+            self.events.truncate(start);
+            return Err(err.into());
         }
-        self.events.extend(events);
         Ok(())
     }
 
@@ -319,11 +313,12 @@ impl Store {
         };
         let result = apply(&scoped)?;
         drop(scoped);
-        let (events, force) = transaction
-            .tail
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let (events, force) = std::mem::take(
+            &mut *transaction
+                .tail
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         event_log::append_batch(&self.paths().events_log, &events).map_err(StoreErr::from)?;
         // Release the held fold base before the append's publish catches up.
         if !events.is_empty() {
@@ -332,13 +327,7 @@ impl Store {
         drop(transaction);
         #[cfg(feature = "testkit")]
         crate::testkit::process_rendezvous("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY");
-        for event in &events {
-            self.wake_sidebars_for_event_best_effort(event);
-        }
-        if force || !events.is_empty() {
-            self.publish_tail(force);
-            self.reap_dead_sessions_if_due();
-        }
+        self.finish_commit(&events, force);
         Ok(result)
     }
 
@@ -423,14 +412,18 @@ impl Store {
         if !txn.events.is_empty() {
             self.clear_frame_read();
         }
-        for event in &txn.events {
+        self.finish_commit(&txn.events, txn.force_publish);
+        Ok(out)
+    }
+
+    fn finish_commit(&self, events: &[EventEnvelope], force_publish: bool) {
+        for event in events {
             self.wake_sidebars_for_event_best_effort(event);
         }
-        if txn.force_publish || !txn.events.is_empty() {
-            self.publish_tail(txn.force_publish);
+        if force_publish || !events.is_empty() {
+            self.publish_tail(force_publish);
             self.reap_dead_sessions_if_due();
         }
-        Ok(out)
     }
 
     /// Persist the project-root index used by maintenance commands. This does
