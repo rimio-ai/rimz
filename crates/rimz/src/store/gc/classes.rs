@@ -51,7 +51,7 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
         let mut sweep = Sweep::new(dry_run);
         let mut bytes_retained = None;
         let result = match class {
-            Class::Log => super::collect::collect_ttl(
+            Class::Log => collect_log_archives(
                 &paths.events_archive_dir,
                 retention::DEFAULT_RETENTION,
                 &mut sweep,
@@ -115,6 +115,25 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
     };
     classes.push(sweep.tally().class_report("transcript", bytes_retained));
     Ok((classes, waits_removed))
+}
+
+fn collect_log_archives(dir: &Path, ttl: Duration, sweep: &mut Sweep) -> Result<()> {
+    for entry in read_dir_entries(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !crate::store::event_log::is_archive_name(&path) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(GcErr::io(&path)(source)),
+        };
+        if file_type.is_file() && super::collect::is_older_than(&path, ttl)? {
+            sweep.remove_file_if_exists(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn collect_audit(paths: &crate::StatePaths, sweep: &mut Sweep) -> Result<u64> {

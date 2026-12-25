@@ -1297,7 +1297,9 @@ fn collect_state_reports_per_class_counts_and_wait_outputs_for_preview_and_apply
     let age = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
 
     fs::create_dir_all(&paths.events_archive_dir).unwrap();
-    let log_file = paths.events_archive_dir.join("events.old.jsonl");
+    let log_file = paths
+        .events_archive_dir
+        .join("events.00000000000000000000000000000001.jsonl");
     fs::write(&log_file, b"log-entry").unwrap();
     age(&log_file);
 
@@ -1439,4 +1441,102 @@ fn collect_state_reports_per_class_counts_and_wait_outputs_for_preview_and_apply
         assert!(!path.exists(), "apply must remove {}", path.display());
     }
     assert!(held_lock_path.exists());
+}
+
+#[test]
+fn log_class_sweep_removes_only_aged_uuid_archive_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    fs::create_dir_all(&paths.events_archive_dir).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
+    let age = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+    let stale_archive = paths
+        .events_archive_dir
+        .join("events.00000000000000000000000000000001.jsonl");
+    let fresh_archive = paths
+        .events_archive_dir
+        .join("events.00000000000000000000000000000002.jsonl");
+    let stray = paths.events_archive_dir.join("events.old.jsonl");
+    let short_hex = paths.events_archive_dir.join("events.000000.jsonl");
+    let dir_entry = paths
+        .events_archive_dir
+        .join("events.00000000000000000000000000000003.jsonl");
+    let nested_file = dir_entry.join("nested.jsonl");
+    for file in [&stale_archive, &fresh_archive, &stray, &short_hex] {
+        fs::write(file, b"archive-bytes").unwrap();
+    }
+    fs::create_dir(&dir_entry).unwrap();
+    fs::write(&nested_file, b"nested").unwrap();
+    for path in [&stale_archive, &stray, &short_hex, &nested_file, &dir_entry] {
+        age(path);
+    }
+
+    #[cfg(unix)]
+    let (link_target, link_entry) = {
+        let target = temp.path().join("outside-target.jsonl");
+        fs::write(&target, b"keep-target").unwrap();
+        age(&target);
+        let link = paths
+            .events_archive_dir
+            .join("events.00000000000000000000000000000004.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let old_unix = nix::sys::time::TimeSpec::from_duration(
+            old.duration_since(SystemTime::UNIX_EPOCH).unwrap(),
+        );
+        nix::sys::stat::utimensat(
+            nix::fcntl::AT_FDCWD,
+            &link,
+            &old_unix,
+            &old_unix,
+            nix::sys::stat::UtimensatFlags::NoFollowSymlink,
+        )
+        .unwrap();
+        (target, link)
+    };
+
+    let run = |dry_run| {
+        collect_state(
+            &paths,
+            GcPolicy {
+                older_than: retention::DEFAULT_OLDER_THAN,
+                tmp_grace: retention::DEFAULT_TMP_GRACE,
+                transcript_retention: HistoryRetention::Forever,
+                team_notes_retention: HistoryRetention::Forever,
+                team_notes_open: |_| false,
+            },
+            dry_run,
+            &|_| Ok(false),
+            &|_| temp_owner,
+        )
+        .unwrap()
+        .0
+        .into_iter()
+        .find(|row| row.class == "log")
+        .expect("log class row")
+    };
+
+    let preview = run(true);
+    assert_eq!(preview.files_removed, 1);
+    assert_eq!(preview.bytes_removed, b"archive-bytes".len() as u64);
+    assert!(stale_archive.exists());
+
+    let applied = run(false);
+    assert_eq!(applied.files_removed, 1);
+    assert_eq!(applied.bytes_removed, b"archive-bytes".len() as u64);
+    assert!(!stale_archive.exists());
+    assert!(fresh_archive.exists());
+    assert!(stray.exists());
+    assert!(short_hex.exists());
+    assert!(nested_file.exists());
+    #[cfg(unix)]
+    {
+        assert!(fs::symlink_metadata(&link_entry).is_ok());
+        assert!(link_target.exists());
+    }
 }

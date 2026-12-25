@@ -105,7 +105,7 @@ fn archive_paths(archive_dir: &Path) -> Result<impl Iterator<Item = Result<PathB
         }))
 }
 
-fn is_archive_name(path: &Path) -> bool {
+pub(in crate::store) fn is_archive_name(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix("events."))
