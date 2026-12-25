@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use crate::disk::atomic;
-use crate::disk::parse_cache::FileStamp;
+use crate::disk::parse_cache::{FileStamp, read_stamped_bytes};
 use crate::disk::paths::RuntimePaths;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -179,7 +179,7 @@ fn read_cached<R: SidecarRecord>(
     {
         return parsed.record.clone();
     }
-    let Ok(bytes) = fs::read(&path) else {
+    let Ok((read_stamp, bytes)) = read_stamped_bytes(&path) else {
         cache.remove(&path);
         return None;
     };
@@ -189,7 +189,7 @@ fn read_cached<R: SidecarRecord>(
     cache.insert(
         path,
         ParsedSidecar {
-            stamp,
+            stamp: read_stamp,
             record: record.clone(),
         },
     );
@@ -607,5 +607,37 @@ mod tests {
             .unwrap()
         );
         assert_eq!(std::fs::read(&record_path).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn read_cached_stores_post_read_stamp_across_concurrent_replacement() {
+        let dir = tempdir().unwrap();
+        let mut first = record("sess-1", 10);
+        first.note = "v1".to_owned();
+        write_record(dir.path(), &first).unwrap();
+        let record_path = path(dir.path(), TestRecord::FILE_PREFIX, "codex", "sess-1");
+        let old_meta = std::fs::metadata(&record_path).unwrap();
+
+        let mut second = record("sess-1", 20);
+        second.note = "v2-replacement-payload".to_owned();
+        write_record(dir.path(), &second).unwrap();
+        let new_meta = std::fs::metadata(&record_path).unwrap();
+        assert_ne!(
+            FileStamp::from_metadata(&old_meta),
+            FileStamp::from_metadata(&new_meta)
+        );
+
+        let mut cache: HashMap<PathBuf, ParsedSidecar<TestRecord>> = HashMap::new();
+        let parsed = read_cached(&mut cache, record_path.clone(), &old_meta).unwrap();
+        assert_eq!(parsed.note, "v2-replacement-payload");
+
+        testkit::reset_parse_reads();
+        let cached = read_cached(&mut cache, record_path, &new_meta).unwrap();
+        assert_eq!(cached.note, "v2-replacement-payload");
+        assert_eq!(
+            testkit::parse_reads(),
+            0,
+            "cache entry must be stamped from the bytes actually read"
+        );
     }
 }

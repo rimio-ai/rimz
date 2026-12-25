@@ -947,3 +947,31 @@ fn auto_approve_permission_mode_round_trips_and_decodes_on_four_mode_binaries() 
     let legacy: LegacyRunRecord = serde_json::from_value(value).unwrap();
     assert_eq!(legacy.permission_mode, LegacyPermissionMode::Auto);
 }
+
+#[test]
+fn run_listing_cache_read_entry_stores_post_read_stamp_across_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    let mut first = listing_record();
+    first.prompt = "v1".to_owned();
+    write(&runs_dir, &first).unwrap();
+    let path = run_path(&runs_dir, &first.run_id);
+    let old_stamp = FileStamp::from_metadata(&std::fs::metadata(&path).unwrap());
+
+    let mut second = first.clone();
+    second.prompt = "v2-replacement-with-new-stamp".to_owned();
+    write(&runs_dir, &second).unwrap();
+    let new_stamp = FileStamp::from_metadata(&std::fs::metadata(&path).unwrap());
+    assert_ne!(old_stamp, new_stamp);
+
+    let cache = RunListingCache::default();
+    let (returned_stamp, listed) = cache.read_entry(&path, old_stamp).unwrap().unwrap();
+    assert_eq!(
+        returned_stamp, new_stamp,
+        "RunListingCache must stamp entries from the opened file bytes"
+    );
+    assert!(matches!(
+        listed,
+        ListedRecord::Parsed(record) if record.prompt == "v2-replacement-with-new-stamp"
+    ));
+}

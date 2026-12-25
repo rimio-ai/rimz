@@ -777,6 +777,32 @@ fn decode_listed_record(path: &Path, bytes: &[u8]) -> Result<RunRecord> {
 }
 
 impl RunListingCache {
+    fn read_entry(
+        &self,
+        path: &Path,
+        stamp: FileStamp,
+    ) -> Result<Option<(FileStamp, ListedRecord)>> {
+        if let Some((old_stamp, index)) = self.files.get(path)
+            && *old_stamp == stamp
+        {
+            return Ok(Some((stamp, ListedRecord::Cached(*index))));
+        }
+        let (read_stamp, bytes) = match read_stamped_bytes(path) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(RunStoreErr::Io {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        #[cfg(test)]
+        super::sidecar::testkit::record_parse_read();
+        let record = decode_listed_record(path, &bytes)?;
+        Ok(Some((read_stamp, ListedRecord::Parsed(Box::new(record)))))
+    }
+
     fn refresh(&mut self, runs_dir: &Path) -> Result<RunListing> {
         let scan_started = SystemTime::now();
         let directory = directory_stamp(runs_dir).map_err(|source| RunStoreErr::Io {
@@ -795,22 +821,13 @@ impl RunListingCache {
         scan_run_files(runs_dir, |path, stamp| {
             #[cfg(test)]
             super::sidecar::testkit::record_stat();
-            if let Some((old_stamp, index)) = self.files.get(&path)
-                && *old_stamp == stamp
-            {
-                found.push((path, stamp, ListedRecord::Cached(*index)));
+            let Some((entry_stamp, listed)) = self.read_entry(&path, stamp)? else {
                 return Ok(());
-            }
-            let bytes = match fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(source) => return Err(RunStoreErr::Io { path, source }),
             };
-            #[cfg(test)]
-            super::sidecar::testkit::record_parse_read();
-            let record = decode_listed_record(&path, &bytes)?;
-            found.push((path, stamp, ListedRecord::Parsed(Box::new(record))));
-            changed = true;
+            if matches!(listed, ListedRecord::Parsed(_)) {
+                changed = true;
+            }
+            found.push((path, entry_stamp, listed));
             Ok(())
         })?;
         changed |= found.len() != self.files.len();
