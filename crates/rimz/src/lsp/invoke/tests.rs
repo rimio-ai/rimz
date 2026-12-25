@@ -84,11 +84,24 @@ fn exit_rank_uses_severity_not_argument_order() {
 
 #[test]
 fn query_failures_reuse_server_conditions_only() {
+    let context = QueryContext {
+        root: "/repo".into(),
+        folder: PathBuf::new(),
+        dir: PathBuf::new(),
+        entries: vec![],
+        servers: BTreeMap::new(),
+        held_servers: BTreeMap::new(),
+        usage: None,
+        server: None,
+        surface: query::Surface::Cli,
+    };
+    let rust = entry("/repo", "rust", State::Ready);
+    let python = entry("/repo", "python", State::Ready);
     for code in [1, 3, 4, 8, 9, 10] {
-        let mut failures = QueryFailures::default();
+        let mut asker = Asker::new(&context, "def", Some(query::Surface::Cli));
         let mut requests = 0;
         for _ in 0..3 {
-            let result = failures.execute("rust", || {
+            let result = asker.ask(&rust, true, || {
                 requests += 1;
                 Err(match code {
                     3 => query::ServerErr::Unavailable {
@@ -127,8 +140,8 @@ fn query_failures_reuse_server_conditions_only() {
         }
         assert_eq!(requests, if code == 1 { 3 } else { 1 });
         assert!(
-            failures
-                .execute("python", || Ok(query::Output::Answer {
+            asker
+                .ask(&python, true, || Ok(query::Output::Answer {
                     result: serde_json::Value::Null,
                     document_uri: None
                 }))

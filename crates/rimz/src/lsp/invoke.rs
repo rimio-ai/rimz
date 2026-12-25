@@ -270,25 +270,115 @@ pub fn exit_rank(current: i32, next: i32) -> i32 {
         .unwrap_or(0)
 }
 
-#[derive(Default)]
-struct QueryFailures(BTreeMap<String, query::ServerErr>);
+pub(super) struct Asker<'a> {
+    context: &'a QueryContext,
+    kind: &'a str,
+    server_hint: Option<query::Surface>,
+    failures: BTreeMap<String, (query::ServerErr, bool)>,
+}
 
-impl QueryFailures {
-    fn execute(
+impl<'a> Asker<'a> {
+    pub(super) fn new(
+        context: &'a QueryContext,
+        kind: &'a str,
+        server_hint: Option<query::Surface>,
+    ) -> Self {
+        Self {
+            context,
+            kind,
+            server_hint,
+            failures: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn select(
+        &self,
+        path: Option<&Path>,
+    ) -> std::result::Result<registry::Entry, QueryErr> {
+        query::select(
+            &self.context.root,
+            &self.context.entries,
+            &self.context.servers,
+            self.context.server.as_deref(),
+            path,
+            self.server_hint,
+        )
+    }
+
+    fn replay(&self, entry: &registry::Entry, counted: bool) -> Option<QueryErr> {
+        let (error, asked) = self.failures.get(&entry.server)?;
+        let result = Err(error.clone().into());
+        if counted
+            && *asked
+            && let Some(usage) = &self.context.usage
+        {
+            usage.record(entry, self.kind, &result);
+        }
+        result.err()
+    }
+
+    pub(super) fn ask(
         &mut self,
-        server: &str,
+        entry: &registry::Entry,
+        counted: bool,
         request: impl FnOnce() -> std::result::Result<query::Output, QueryErr>,
     ) -> std::result::Result<query::Output, QueryErr> {
-        if let Some(error) = self.0.get(server) {
-            return Err(error.clone().into());
+        match self.replay(entry, counted) {
+            Some(error) => Err(error),
+            None => self.send(entry, counted, request),
         }
+    }
+
+    fn send(
+        &mut self,
+        entry: &registry::Entry,
+        counted: bool,
+        request: impl FnOnce() -> std::result::Result<query::Output, QueryErr>,
+    ) -> std::result::Result<query::Output, QueryErr> {
         let result = request();
+        if counted && let Some(usage) = &self.context.usage {
+            usage.record(entry, self.kind, &result);
+        }
         if let Err(error) = &result
             && let Some(error) = error.server_error()
         {
-            self.0.insert(server.to_owned(), error.clone());
+            self.failures
+                .insert(entry.server.clone(), (error.clone(), true));
         }
         result
+    }
+
+    pub(super) fn ask_file(
+        &mut self,
+        extension: &str,
+        select: impl FnOnce(&Self) -> std::result::Result<registry::Entry, QueryErr>,
+        request: impl FnOnce(&registry::Entry) -> std::result::Result<query::Output, QueryErr>,
+    ) -> std::result::Result<query::Output, QueryErr> {
+        let mut candidates = query::matching_entries(
+            &self.context.root,
+            &self.context.entries,
+            &self.context.servers,
+            self.context.server.as_deref(),
+            Some(extension),
+        );
+        let server = candidates.next().filter(|_| candidates.next().is_none());
+        if let Some(server) = server
+            && let Some(error) = self.replay(server, true)
+        {
+            return Err(error);
+        }
+        match select(self) {
+            Ok(selected) => self.send(&selected, true, || request(&selected)),
+            Err(error) => {
+                if let Some(server) = server
+                    && let Some(error) = error.server_error()
+                {
+                    self.failures
+                        .insert(server.server.clone(), (error.clone(), false));
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -306,10 +396,9 @@ pub fn query(
     let kind: String = serde_json::from_value(serde_json::to_value(verb)?)?;
     let root = &context.root;
     let folder = &context.folder;
-    let server = context.server.as_deref();
     let multiple = targets.len() > 1;
     let mut all_server_failed = multiple;
-    let mut failures = QueryFailures::default();
+    let mut asker = Asker::new(context, &kind, Some(context.surface));
     let mut code = 0;
     let mut values = Vec::new();
     for (index, target) in targets.iter().enumerate() {
@@ -318,47 +407,31 @@ pub fn query(
                 Ok(target) => target,
                 Err(super::LspErr::MissingColumn { path, line, .. }) => {
                     let path = query::typed_path(root, folder, &path)?;
-                    let outline = query::select(
-                        root,
-                        &context.entries,
-                        &context.servers,
-                        server,
-                        Some(&path),
-                        Some(context.surface),
-                    )
-                    .ok()
-                    .and_then(|entry| {
-                        failures
-                            .execute(&entry.server, || {
-                                query::execute(
-                                    &entry,
-                                    Verb::Symbols,
-                                    &query::Target::File(path.clone()),
-                                )
-                            })
-                            .ok()
-                    })
-                    .and_then(|output| match output {
-                        query::Output::Answer { result, .. } => Some(result),
-                        _ => None,
-                    });
+                    let outline = asker
+                        .select(Some(&path))
+                        .ok()
+                        .and_then(|entry| {
+                            asker
+                                .ask(&entry, false, || {
+                                    query::execute(
+                                        &entry,
+                                        Verb::Symbols,
+                                        &query::Target::File(path.clone()),
+                                    )
+                                })
+                                .ok()
+                        })
+                        .and_then(|output| match output {
+                            query::Output::Answer { result, .. } => Some(result),
+                            _ => None,
+                        });
                     return Err(query::missing_column(root, &path, line, outline));
                 }
                 Err(error) => return Err(error.into()),
             };
-            let entry = query::select(
-                root,
-                &context.entries,
-                &context.servers,
-                server,
-                target.path(),
-                Some(context.surface),
-            )?;
-            let output = failures.execute(&entry.server, || query::execute(&entry, verb, &target));
-            if let Some(usage) = &context.usage {
-                usage.record(&entry, &kind, &output);
-            }
-            Ok::<_, QueryErr>((entry, output?))
+            let entry = asker.select(target.path())?;
+            let output = asker.ask(&entry, true, || query::execute(&entry, verb, &target))?;
+            Ok::<_, QueryErr>((entry, output))
         })();
         let text = match result {
             Err(error) => {

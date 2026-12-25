@@ -31,11 +31,9 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             query,
+            asker: Asker::new(query, usage_kind, server_hint),
             files,
             outlines,
-            failures: BTreeMap::new(),
-            usage: query.usage.as_ref().map(|log| (log, usage_kind)),
-            server_hint,
         }
     }
 }
@@ -85,7 +83,7 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
         context
             .outline_with(
                 Path::new("one.rs"),
-                || Ok(entries[0].clone()),
+                |_| Ok(entries[0].clone()),
                 |_, _| {
                     Ok(query::Output::Answer {
                         result: json!([]),
@@ -97,7 +95,7 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
         context
             .outline_with(
                 Path::new("one.rs"),
-                || panic!("reuse the file outline"),
+                |_| panic!("reuse the file outline"),
                 |_, _| panic!("reuse the file outline"),
             )
             .unwrap();
@@ -107,7 +105,7 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
             context
                 .outline_with(
                     Path::new(path),
-                    || {
+                    |_| {
                         selections.set(selections.get() + 1);
                         Err(query::ServerErr::Unavailable {
                             root: root.path().into(),
@@ -176,7 +174,7 @@ fn outline_requests_stop_after_server_failure() {
             let error = context
                 .outline_with(
                     Path::new(file),
-                    || Ok(entries[0].clone()),
+                    |_| Ok(entries[0].clone()),
                     |_, requested| {
                         assert_eq!(requested, Path::new(file));
                         requests += 1;
@@ -222,7 +220,7 @@ fn outline_requests_stop_after_server_failure() {
         let error = context
             .outline_with(
                 Path::new("ambiguous.shared"),
-                || Err(LspErr::Configuration("multiple language servers".into()).into()),
+                |_| Err(LspErr::Configuration("multiple language servers".into()).into()),
                 |_, _| panic!("ambiguous server selection must not issue an outline request"),
             )
             .err()
@@ -275,7 +273,7 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
     let ruff_alone_implicit = context
         .outline_with(
             Path::new("app.py"),
-            || panic!("ruff alone must be unchecked before selecting"),
+            |_| panic!("ruff alone must be unchecked before selecting"),
             |_, _| panic!("ruff alone must not request an outline"),
         )
         .unwrap()
@@ -293,7 +291,7 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
     let named_ruff_reached = named_context
         .outline_with(
             Path::new("app.py"),
-            || Ok(ruff_only_entries[0].clone()),
+            |_| Ok(ruff_only_entries[0].clone()),
             |selected, _| {
                 assert_eq!(selected.server, "ruff");
                 Ok(query::Output::Answer {
@@ -327,7 +325,7 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
             let err = context
                 .outline_with(
                     Path::new(file),
-                    || {
+                    |_| {
                         selects += 1;
                         Ok(entries[1].clone())
                     },
@@ -393,7 +391,7 @@ fn outline_gate_skips_uncovered_extensions_even_when_a_server_is_named() {
     let result = context
         .outline_with(
             Path::new("README.md"),
-            || panic!("named server must not be selected for an uncovered extension"),
+            |_| panic!("named server must not be selected for an uncovered extension"),
             |_, _| panic!("named server must not request an outline for an uncovered extension"),
         )
         .unwrap();
@@ -449,7 +447,7 @@ fn outline_gate_for_named_server_checks_only_that_servers_extensions() {
         let result = context
             .outline_with(
                 Path::new("app.py"),
-                || panic!("named rust server must not be selected when only sibling covers .py"),
+                |_| panic!("named rust server must not be selected when only sibling covers .py"),
                 |_, _| panic!("named rust server must not request outline for sibling .py"),
             )
             .unwrap();
