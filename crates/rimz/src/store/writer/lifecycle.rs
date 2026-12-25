@@ -229,7 +229,7 @@ impl Store {
                 agents,
                 known_side,
                 |agent_id| {
-                    crate::store::hibernate::read_cached(txn.paths)
+                    crate::store::hibernate::read(txn.paths)
                         .iter()
                         .any(|entry| {
                             entry.kind == intent.agent_kind && &entry.agent_id == agent_id

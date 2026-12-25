@@ -4345,3 +4345,78 @@ fn reconciliation_preserves_stored_child_outcome_and_invents_none() {
     assert_eq!(outcome_of("child-unreported"), None);
     assert_eq!(outcome_of("child-open"), None);
 }
+
+#[test]
+fn hibernation_fence_bypasses_parse_cache_under_workspace_lock() {
+    use std::io::Write as _;
+
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("sess-hib-cache");
+    let pane = PaneId::parse("tmux:%17").unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    crate::store::hibernate::record(
+        store.paths(),
+        crate::store::hibernate::Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            pane_id: pane.clone(),
+            since: jiff::Timestamp::UNIX_EPOCH,
+            reclaimed_bytes: 0,
+            wake_error: None,
+            wake_retry: None,
+            restart: None,
+            stage: crate::store::hibernate::Stage::Hibernating,
+            wrapper_pid: Some(std::process::id()),
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    let path = &store.paths().hibernation;
+    let populated = std::fs::read(path).unwrap();
+    let mut empty = br#"{"version":1,"entries":[]}"#.to_vec();
+    assert!(empty.len() <= populated.len());
+    empty.resize(populated.len(), b' ');
+    std::fs::write(path, &empty).unwrap();
+
+    assert!(crate::store::hibernate::read_cached(store.paths()).is_empty());
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.write_all(&populated).unwrap();
+    file.set_modified(mtime).unwrap();
+    drop(file);
+    assert!(
+        crate::store::hibernate::read_cached(store.paths()).is_empty(),
+        "parse cache must remain warm across same-inode same-len same-mtime rewrite"
+    );
+
+    let mut end_obs =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Ended);
+    end_obs.pane_id = Some(pane);
+    let receipt = store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind,
+            event_name: "SessionEnd",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        receipt.fenced && receipt.events.is_empty(),
+        "writer fence must bypass parse cache and read hibernation record from disk"
+    );
+}
