@@ -485,8 +485,7 @@ fn load_closed_rows(
         now,
         CLOSED_WINDOW,
         worktree_name,
-    )
-    .map_err(|err| err.to_string())?;
+    )?;
     let peers: Vec<&rimz::agents::AgentState> =
         audit_agents.iter().chain(live.agents.iter()).collect();
     let mut definitions: Option<

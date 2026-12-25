@@ -844,12 +844,11 @@ fn closed_roster_reads_audit_projection_and_formats_errors_on_one_line() {
         |_| None,
     )
     .unwrap_err();
-    let line = err.to_string();
-    assert!(!line.is_empty());
-    assert!(!line.contains('\n'));
-    assert!(!line.contains('\r'));
+    assert!(!err.is_empty());
+    assert!(!err.contains('\n'));
+    assert!(!err.contains('\r'));
     assert_eq!(
-        ClosedRosterError::from_display("first line\nsecond line\r\n  third").to_string(),
+        one_line_error("first line\nsecond line\r\n  third"),
         "first line second line third"
     );
 }
