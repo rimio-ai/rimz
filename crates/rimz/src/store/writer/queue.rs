@@ -1995,27 +1995,6 @@ impl Store {
         })
     }
 
-    #[must_use = "durability barrier; check the result"]
-    pub fn clear_messages_for(
-        &self,
-        card: AgentCardRef<'_>,
-        session_name: &str,
-    ) -> Result<Vec<MessageRecord>> {
-        self.clear_messages_matching(|message| message.same_card(card), session_name)
-    }
-
-    #[must_use = "durability barrier; check the result"]
-    pub fn clear_channel_messages(
-        &self,
-        channel: &LaneName,
-        session_name: &str,
-    ) -> Result<Vec<MessageRecord>> {
-        self.clear_messages_matching(
-            |message| message.channel.as_ref() == Some(channel),
-            session_name,
-        )
-    }
-
     /// Cancel selected open messages under the workspace lock, preserving terminal history and
     /// audit events.
     #[must_use = "durability barrier; check the result"]
