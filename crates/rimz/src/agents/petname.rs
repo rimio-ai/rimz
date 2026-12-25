@@ -11,22 +11,6 @@ pub fn sender_handle(role: Option<&str>, name: Option<&str>, kind: &AgentKind) -
     format!("@{base}")
 }
 
-pub(crate) fn sender_label<'a>(
-    handle: &str,
-    profile: Option<&'a str>,
-    kind: &'a AgentKind,
-) -> Option<&'a str> {
-    let label = profile
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| kind.as_str(), crate::config::display_profile_name);
-    let base = handle.strip_prefix('@').unwrap_or(handle);
-    let base = base.split_once('#').map_or(base, |(base, _)| base);
-    let role = profile
-        .and_then(|profile| profile.split_once('.'))
-        .map(|(_, role)| role);
-    (label != base && role != Some(base)).then_some(label)
-}
-
 const ADJECTIVES: &[&str] = &[
     "able", "acute", "amber", "ample", "apt", "bold", "brave", "bright", "candid", "chief",
     "civil", "clever", "cool", "crisp", "direct", "eager", "early", "easy", "exact", "fair",
@@ -140,30 +124,6 @@ mod tests {
             (None, None, "@claude"),
         ] {
             assert_eq!(sender_handle(role, name, &kind), expected);
-        }
-    }
-
-    #[test]
-    fn sender_label_precedence_and_redundancy() {
-        let kind = AgentKind::new_unchecked("claude");
-        for (handle, profile, expected) in [
-            ("@writer", Some("planner"), Some("planner")),
-            ("@planner#docs", Some("planner"), None),
-            ("@planner", Some("recon.planner"), None),
-            ("@planner#docs", Some("recon.planner"), None),
-            ("@writer", Some("recon.planner"), Some("recon.planner")),
-            ("@sub.planner", Some("recon.sub.planner"), None),
-            (
-                "@planner",
-                Some("recon.sub.planner"),
-                Some("recon.sub.planner"),
-            ),
-            ("@calm-fox", None, Some("claude")),
-            ("@claude#docs", Some(""), None),
-            ("@triager", Some("land~triager"), None),
-            ("@calm-fox", Some("land~triager"), Some("triager")),
-        ] {
-            assert_eq!(sender_label(handle, profile, &kind), expected);
         }
     }
 

@@ -3945,3 +3945,27 @@ fn replaced_only_name_does_not_fall_through_to_session_prefix() {
         );
     }
 }
+
+#[test]
+fn sender_label_precedence_and_redundancy() {
+    let kind = AgentKind::new_unchecked("claude");
+    for (handle, profile, expected) in [
+        ("@writer", Some("planner"), Some("planner")),
+        ("@planner#docs", Some("planner"), None),
+        ("@planner", Some("recon.planner"), None),
+        ("@planner#docs", Some("recon.planner"), None),
+        ("@writer", Some("recon.planner"), Some("recon.planner")),
+        ("@sub.planner", Some("recon.sub.planner"), None),
+        (
+            "@planner",
+            Some("recon.sub.planner"),
+            Some("recon.sub.planner"),
+        ),
+        ("@calm-fox", None, Some("claude")),
+        ("@claude#docs", Some(""), None),
+        ("@triager", Some("land~triager"), None),
+        ("@calm-fox", Some("land~triager"), Some("triager")),
+    ] {
+        assert_eq!(sender_label(handle, profile, &kind), expected);
+    }
+}
