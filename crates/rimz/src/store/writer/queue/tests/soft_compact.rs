@@ -274,3 +274,131 @@ fn a_timed_out_command_withdraws_the_continue_owed_past_its_stop() {
         ]
     );
 }
+
+#[test]
+fn join_queued_command_logs_cancel_before_queued_tail() {
+    let q = Queue::new();
+    let command = q.queue_with(1, |record| record.body = MessageBody::Command);
+    let old_follower = q.queue_with(2, |record| {
+        record.soft_compact = Some(SoftCompactStep::Continue);
+        record.follows_command = Some(command.message_id.clone());
+        record.past_stop = false;
+    });
+    let mut replacement = q.record(3);
+    replacement.soft_compact = Some(SoftCompactStep::Continue);
+    replacement.follows_command = Some(command.message_id.clone());
+    replacement.past_stop = true;
+    let events_before = q.events().len();
+
+    let outcome = q
+        .join_queued_command(&command.message_id, Some(&replacement), "session")
+        .unwrap();
+
+    assert!(
+        matches!(outcome, Some((true, Some(ref replaced))) if replaced.message_id == old_follower.message_id),
+        "{outcome:?}"
+    );
+    let new_follower = q
+        .live()
+        .into_iter()
+        .find(|record| record.follows_command.as_ref() == Some(&command.message_id))
+        .expect("replacement follower queued");
+    assert_eq!(
+        q.message_event_log()[events_before..],
+        [
+            (
+                "message.canceled".to_owned(),
+                old_follower.message_id.to_string(),
+                Some("replaced by a continue owed past the stop that ends the turn now".to_owned(),),
+            ),
+            (
+                "message.queued".to_owned(),
+                new_follower.message_id.to_string(),
+                None,
+            ),
+        ]
+    );
+
+    let fresh = Queue::new();
+    let command = fresh.queue_with(1, |record| record.body = MessageBody::Command);
+    let mut tail = fresh.record(2);
+    tail.soft_compact = Some(SoftCompactStep::Continue);
+    tail.follows_command = Some(command.message_id.clone());
+    let events_before = fresh.events().len();
+    assert_eq!(
+        fresh
+            .join_queued_command(&command.message_id, Some(&tail), "session")
+            .unwrap(),
+        Some((true, None))
+    );
+    let queued_tail = fresh
+        .live()
+        .into_iter()
+        .find(|record| record.follows_command.as_ref() == Some(&command.message_id))
+        .expect("joined tail queued");
+    assert_eq!(
+        fresh.message_event_log()[events_before..],
+        [(
+            "message.queued".to_owned(),
+            queued_tail.message_id.to_string(),
+            None,
+        )]
+    );
+}
+
+#[test]
+fn soften_untyped_command_logs_hold_release_withdrawal_and_restore_in_order() {
+    let q = Queue::new();
+    let command = q.queue_with(1, |record| {
+        record.body = MessageBody::Command;
+        record.typing_hold = Some(TypingHold {
+            until: Timestamp::now() + Duration::from_secs(30),
+            replay: Some(TypingHoldReplay::Interrupt),
+            force: true,
+        });
+    });
+    let owed = q.queue_with(2, |record| {
+        record.soft_compact = Some(SoftCompactStep::Continue);
+        record.follows_command = Some(command.message_id.clone());
+        record.past_stop = true;
+    });
+    let mut restore = q.record(3);
+    restore.soft_compact = Some(SoftCompactStep::Continue);
+    restore.follows_command = Some(command.message_id.clone());
+    restore.past_stop = false;
+    let events_before = q.events().len();
+
+    assert!(
+        q.soften_untyped_command(&command.message_id, false, Some(&restore), "session")
+            .unwrap()
+    );
+
+    let restored = q
+        .live()
+        .into_iter()
+        .find(|record| record.follows_command.as_ref() == Some(&command.message_id))
+        .expect("restored follower queued");
+    assert_eq!(
+        q.message_event_log()[events_before..],
+        [
+            (
+                "message.queued".to_owned(),
+                command.message_id.to_string(),
+                Some("not typed at once; waits for the turn boundary".to_owned()),
+            ),
+            (
+                "message.canceled".to_owned(),
+                owed.message_id.to_string(),
+                Some(format!(
+                    "compaction {} was not typed at once",
+                    command.message_id
+                )),
+            ),
+            (
+                "message.queued".to_owned(),
+                restored.message_id.to_string(),
+                None,
+            ),
+        ]
+    );
+}

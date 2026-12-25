@@ -2395,6 +2395,98 @@ fn message_cancel_and_clear_respect_ids_targets_and_channel_lanes() {
         .map(|message| message.message_id.as_str())
         .collect();
     assert_eq!(pending_ids, vec![docs_team.as_str(), ops.as_str()]);
+
+    let other_obs = rimz::agents::AgentLifecycleObservation::new(
+        Some(rimz::ids::AgentSessionId::from("sess-other")),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    env.store()
+        .append_event(&rimz::store::event::EventEnvelope::agent_lifecycle(
+            env.workspace_id.clone(),
+            "rimz-test",
+            "codex",
+            "SessionStart",
+            &other_obs,
+        ))
+        .expect("register second agent");
+    let other_snapshot = env
+        .store()
+        .snapshot_cached()
+        .expect("snapshot with second agent");
+    let other_agent = other_snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-other")
+        .expect("second agent present");
+    let other_record = MessageRecord::new(
+        env.workspace_id.clone(),
+        other_agent,
+        "other agent task".to_owned(),
+        DeliveryGate::Done,
+    );
+    let other_id = other_record.message_id.to_string();
+    env.store()
+        .queue_message(&other_record, "rimz-test")
+        .expect("queue other agent record");
+    let sent_id = queue_add(&env, "@claude", "already sent");
+    let sent_record = message_by_id(&env, &MessageId::parse(&sent_id).unwrap());
+    env.store()
+        .record_sent_batch(&[sent_record], "rimz-test")
+        .expect("mark sent");
+
+    let events_before = env.read_events().len();
+    let cleared = run_success(
+        env.rimz().args(["message", "clear", "@claude"]),
+        "clear @claude leaving sent and other agent",
+    );
+    let clear_stdout = String::from_utf8_lossy(&cleared.stdout);
+    assert!(
+        clear_stdout.contains("canceled 2 message(s) for @claude"),
+        "{clear_stdout}"
+    );
+    assert!(clear_stdout.contains(&shown(&docs_team)), "{clear_stdout}");
+    assert!(clear_stdout.contains(&shown(&ops)), "{clear_stdout}");
+    assert!(!clear_stdout.contains(&shown(&sent_id)), "{clear_stdout}");
+    assert!(!clear_stdout.contains(&shown(&other_id)), "{clear_stdout}");
+
+    let surviving: std::collections::BTreeMap<String, MessageStatus> = env
+        .store()
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .map(|message| (message.message_id.to_string(), message.status))
+        .collect();
+    assert_eq!(
+        surviving,
+        std::collections::BTreeMap::from([
+            (other_id, MessageStatus::Queued),
+            (sent_id, MessageStatus::Sent),
+        ])
+    );
+    let clear_events: std::collections::BTreeSet<(String, String, Option<String>)> = env
+        .read_events()
+        .into_iter()
+        .skip(events_before)
+        .map(|event| {
+            let params = event.params_value();
+            (
+                event.method,
+                params["message_id"].as_str().unwrap_or_default().to_owned(),
+                params["reason"].as_str().map(ToOwned::to_owned),
+            )
+        })
+        .collect();
+    assert_eq!(
+        clear_events,
+        std::collections::BTreeSet::from([
+            (
+                "message.canceled".to_owned(),
+                docs_team,
+                Some("clear".to_owned()),
+            ),
+            ("message.canceled".to_owned(), ops, Some("clear".to_owned()),),
+        ])
+    );
 }
 
 #[test]
