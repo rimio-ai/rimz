@@ -691,7 +691,8 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
                 .find(|a| a.agent_id.as_str() == session_id)
             {
                 let ready_state = if opts.complete_turn {
-                    row.turn_ended_at.is_some() && row.status == AgentStatus::Success
+                    row.turn_ended_at.is_some()
+                        && (opts.restarts_itself || row.status == AgentStatus::Success)
                 } else if opts.busy_after_start {
                     row.status == AgentStatus::Running
                 } else {
