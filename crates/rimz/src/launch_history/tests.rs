@@ -1072,20 +1072,41 @@ fn team_history_missing_reads_empty_and_newer_corrupt_invalid_unreadable_refuse(
         Err(LaunchHistoryErr::Decode { .. })
     ));
 
-    for invalid_doc in [
-        r#"{"version":1,"teams":[{"team":"","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
-        r#"{"version":1,"teams":[{"team":" forge ","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
-        r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":-1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
-        r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"},{"team":"forge","count":2,"by_origin":{"palette":0,"shell":2},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":2.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+    for (invalid_doc, expected_reason) in [
+        (
+            r#"{"version":1,"teams":[{"team":"","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "invalid team name ``",
+        ),
+        (
+            r#"{"version":1,"teams":[{"team":" forge ","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "invalid team name ` forge `",
+        ),
+        (
+            r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":-1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "invalid score -1 for `forge`",
+        ),
+        (
+            r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"},{"team":"forge","count":2,"by_origin":{"palette":0,"shell":2},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":2.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "duplicate team `forge`",
+        ),
+        (
+            r#"{"version":1,"teams":[{"team":"forge","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":-1.0,"score_at":"2026-12-09T10:00:00Z"},{"team":"","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "invalid score -1 for `forge`",
+        ),
+        (
+            r#"{"version":1,"teams":[{"team":"","count":1,"by_origin":{"palette":1,"shell":0},"first_used":"2026-12-09T10:00:00Z","last_used":"2026-12-09T10:00:00Z","score":-1.0,"score_at":"2026-12-09T10:00:00Z"}]}"#,
+            "invalid team name ``",
+        ),
     ] {
         std::fs::write(&record_path, invalid_doc).unwrap();
-        assert!(
-            matches!(
-                view_teams_under(home.path(), now, |_| true),
-                Err(LaunchHistoryErr::Invalid { .. })
-            ),
-            "invalid doc must refuse: {invalid_doc}"
-        );
+        match view_teams_under(home.path(), now, |_| true) {
+            Err(LaunchHistoryErr::Invalid { reason, .. }) => {
+                assert_eq!(reason, expected_reason, "{invalid_doc}");
+            }
+            other => {
+                panic!("expected Invalid({expected_reason:?}), got {other:?} for {invalid_doc}")
+            }
+        }
     }
 
     std::fs::remove_file(&record_path).unwrap();

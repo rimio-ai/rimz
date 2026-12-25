@@ -395,6 +395,16 @@ fn assert_recycles_after_request(with_editor: bool) {
     let records = lsp_records(&env, "recycled");
     assert_eq!(records.len(), 1, "one diagnostic per recycle: {records:?}");
     let details = &records[0]["details"];
+    let keys: std::collections::BTreeSet<&str> = details
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from(["ceiling_kb", "ready_footprint_kb", "rss_kb", "swap_kb"])
+    );
     let ceiling = details["ceiling_kb"].as_u64().unwrap();
     assert!(details["rss_kb"].as_u64().unwrap() + details["swap_kb"].as_u64().unwrap() > ceiling);
     assert_eq!(ceiling, 2 * details["ready_footprint_kb"].as_u64().unwrap());
@@ -6035,6 +6045,173 @@ fn lsp_warm_launch_short_on_memory_stays_dormant_without_evicting_or_refusing() 
         .assert()
         .code(4)
         .stderr(predicates::str::contains("not started: memory short"));
+}
+
+fn broker_short_on_memory_with_ready_victim(
+    env: &Env,
+) -> (
+    BrokerGuard,
+    std::path::PathBuf,
+    std::sync::mpsc::Receiver<Value>,
+) {
+    let victim_root = env.home_root.join("victim");
+    std::fs::create_dir_all(&victim_root).unwrap();
+    let token = rimz::proc::process_start_token(std::process::id()).unwrap();
+    let now = rimz::utils::time::unix_now_ms();
+    let victim: registry::Entry = serde_json::from_value(json!({
+        "root": victim_root, "server": "rust", "nonce": "victim", "broker_pid": std::process::id(),
+        "broker_start_token": token, "server_pid": null, "server_start_token": null,
+        "state": "ready", "started_at_ms": now - 900_000, "ready_at_ms": now - 600_000,
+        "estimate_bytes": 1_000_000, "settings_hash": "s", "request_count": 1,
+        "last_request_at_ms": now - 600_000, "peak_rss_kb": 42, "leases": []
+    }))
+    .unwrap();
+    let lsp_dir = env.runtime_root.join("rimz/lsp");
+    registry::testkit::publish(&lsp_dir, &victim).unwrap();
+    let victim_sock = lsp_dir
+        .join(registry::key(&victim_root, "rust").unwrap())
+        .join("sock");
+    let listener = std::os::unix::net::UnixListener::bind(&victim_sock).unwrap();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            let _ = writeln!(stream, r#"{{"ok":true,"nonce":"victim"}}"#);
+            if req["op"] == "stop" {
+                let _ = stop_tx.send(req);
+            }
+        }
+    });
+
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!(
+            "[lsp]\nreserve-min = '1000000G'\n{}",
+            stub_server("rust", "warm", "1M")
+        ),
+    )
+    .unwrap();
+    let installed_bin = env.rimz_home().join("installed-bin");
+    std::fs::create_dir_all(&installed_bin).unwrap();
+    std::os::unix::fs::symlink(env.rimz_bin(), installed_bin.join("rimz")).unwrap();
+    let config: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"))],
+        "extensions": ["rs"],
+        "root-markers": ["Cargo.toml"],
+        "policy": "warm",
+        "memory-estimate": "1M",
+        "wait-timeout": "1s"
+    }))
+    .unwrap();
+    let request = rimz::lsp::admission::ServeRequest {
+        root: env.project_root.canonicalize().unwrap(),
+        project: env.project_root.clone(),
+        server: "rust".into(),
+        settings_hash: rimz::lsp::history::settings_hash(&config),
+        config,
+        policy: serde_json::from_value(json!({"reserve-min": "1000000G"})).unwrap(),
+        eager: false,
+    };
+    let directory = lsp_dir.join(registry::key(&request.root, &request.server).unwrap());
+    let broker = env
+        .rimz()
+        .args([
+            "lsp",
+            "serve",
+            "--request",
+            &serde_json::to_string(&request).unwrap(),
+        ])
+        .env("PATH", crate::common::path_with_front(&installed_bin))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guard = BrokerGuard { broker, directory };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !guard.directory.join("entry.json").exists() {
+        assert!(guard.broker.try_wait().unwrap().is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    (guard, request.root, stop_rx)
+}
+
+#[test]
+fn lsp_query_short_on_memory_evicts_ready_victim_and_records_keys() {
+    let env = Env::new();
+    let (_broker, root, stops) = broker_short_on_memory_with_ready_victim(&env);
+
+    env.rimz()
+        .args(["lsp", "find", "anything"])
+        .assert()
+        .code(4)
+        .stderr(predicates::str::contains("not started: memory short"));
+
+    assert!(
+        stops.try_iter().any(|stop| stop["reason"] == "evicted"),
+        "victim must receive eviction stop"
+    );
+    let records = lsp_records(&env, "evicted");
+    assert_eq!(records.len(), 1, "one diagnostic per eviction: {records:?}");
+    assert_eq!(records[0]["root"], json!(env.home_root.join("victim")));
+    assert_eq!(records[0]["server"], "rust");
+    let details = &records[0]["details"];
+    let keys: std::collections::BTreeSet<&str> = details
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "estimate_bytes",
+            "for",
+            "free_after_bytes",
+            "free_before_bytes",
+            "peak_rss_kb",
+            "pressure_full_avg10",
+            "pressure_some_avg10",
+            "reason",
+            "reserve_bytes",
+            "swap_free_after_bytes",
+            "swap_free_before_bytes",
+            "victim_rss_kb",
+        ])
+    );
+    assert_eq!(details["reason"], "evicted");
+    assert_eq!(details["peak_rss_kb"], 42);
+    assert_eq!(details["estimate_bytes"], 1_000_000);
+    assert_eq!(details["for"], json!({"root": root, "server": "rust"}));
+}
+
+#[test]
+fn lsp_watchdog_short_on_memory_stops_ready_victim_and_records_killed() {
+    let env = Env::new();
+    let (_broker, _, stops) = broker_short_on_memory_with_ready_victim(&env);
+
+    let stop = stops
+        .recv_timeout(Duration::from_secs(30))
+        .expect("housekeeping must stop the victim");
+    assert_eq!(stop["reason"], "memory pressure");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let killed = loop {
+        if let Some(record) = lsp_records(&env, "killed").into_iter().next() {
+            break record;
+        }
+        assert!(Instant::now() < deadline, "the stop must be recorded");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(killed["root"], json!(env.home_root.join("victim")));
+    assert_eq!(killed["server"], "rust");
+    assert_eq!(killed["details"]["reason"], "memory pressure");
+    assert_eq!(killed["details"]["peak_rss_kb"], 42);
 }
 
 #[test]

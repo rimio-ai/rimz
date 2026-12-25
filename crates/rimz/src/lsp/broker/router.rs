@@ -642,4 +642,111 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn second_editor_detach_and_exit_publish_empty_attached_state() {
+        let root = tempfile::tempdir().unwrap();
+        let (router_tx, _router_rx) = mpsc::channel();
+        let shared = shared(router_tx);
+        shared.model.lock().unwrap().entry.root = root.path().to_path_buf();
+        shared.settings.lock().unwrap().editor_check_on_save = Some(false);
+        let directory = registry::directory(root.path(), "rust").unwrap();
+        struct RegistryCleanup(std::path::PathBuf);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RegistryCleanup(directory.clone());
+
+        let mut router = Router {
+            clients: Clients::new("rust".into()),
+            connections: BTreeMap::new(),
+            transport: None,
+            pending: Vec::new(),
+            held: Vec::new(),
+            epoch: 0,
+            next_client: 0,
+        };
+        let pid = std::process::id();
+        let token = crate::proc::process_start_token(pid).unwrap();
+        let attach = |router: &mut Router| {
+            let (editor, stream) = UnixStream::pair().unwrap();
+            let (reply, attached) = mpsc::channel();
+            router
+                .event(
+                    &shared,
+                    RouterEvent::Attach {
+                        stream,
+                        pid,
+                        start_token: token.clone(),
+                        reply,
+                    },
+                )
+                .unwrap();
+            (attached.recv().unwrap().unwrap(), editor)
+        };
+        let published = || -> registry::Entry {
+            serde_json::from_slice(&std::fs::read(directory.join("entry.json")).unwrap()).unwrap()
+        };
+
+        let (first, _first_editor) = attach(&mut router);
+        let (second, _second_editor) = attach(&mut router);
+        let entry = published();
+        assert_eq!(entry.attached.len(), 2);
+        assert_eq!(entry.leases.len(), 1);
+        assert_eq!(entry.editor_check_on_save, Some(true));
+
+        router
+            .event(&shared, RouterEvent::Client(Event::Detach(first)))
+            .unwrap();
+        let entry = published();
+        assert_eq!(entry.attached.len(), 1);
+        assert_eq!(entry.leases.len(), 1);
+        assert_eq!(entry.editor_check_on_save, Some(true));
+
+        router
+            .event(&shared, RouterEvent::Client(Event::Detach(second)))
+            .unwrap();
+        let entry = published();
+        assert!(entry.attached.is_empty());
+        assert!(entry.leases.is_empty());
+        assert_eq!(entry.editor_check_on_save, Some(false));
+        assert_eq!(
+            shared.settings.lock().unwrap().editor_check_on_save,
+            Some(false)
+        );
+
+        let (exiting, _exiting_editor) = attach(&mut router);
+        let entry = published();
+        assert_eq!(entry.attached.len(), 1);
+        assert_eq!(entry.leases.len(), 1);
+        assert_eq!(entry.editor_check_on_save, Some(true));
+
+        router
+            .event(
+                &shared,
+                RouterEvent::Client(Event::ClientFrame(
+                    exiting,
+                    serde_json::json!({"method": "exit"}),
+                )),
+            )
+            .unwrap();
+        let entry = published();
+        assert!(entry.attached.is_empty());
+        assert!(entry.leases.is_empty());
+        assert_eq!(entry.editor_check_on_save, Some(false));
+        assert_eq!(
+            shared.settings.lock().unwrap().editor_check_on_save,
+            Some(false)
+        );
+
+        router
+            .event(&shared, RouterEvent::Client(Event::Detach(exiting)))
+            .unwrap();
+        let entry = published();
+        assert!(entry.attached.is_empty());
+        assert!(entry.leases.is_empty());
+        assert_eq!(entry.editor_check_on_save, Some(false));
+    }
 }
