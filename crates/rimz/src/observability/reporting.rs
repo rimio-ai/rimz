@@ -1,27 +1,3 @@
-//! Off-box error reporting (Sentry).
-//!
-//! Reporting is off unless a DSN resolves from the `RIMZ_SENTRY_DSN` env or the
-//! per-machine `[sentry]` config. When on, [`init`] returns a guard the binary
-//! holds for the process lifetime — it flushes pending events on drop, which
-//! covers the short-lived hook subprocesses — and [`sentry_tracing_layer`]
-//! bridges the `tracing` subscriber so RimZ `warn!`/`error!`, including the
-//! agent turn-error warning under the `rimz::agent::turn_error` target, becomes
-//! a Sentry event (warning / error level mirrors the tracing level). Warnings
-//! under [`SIDEBAR_HEALTH_TARGET`] stay local because the durable diagnostics
-//! log already carries those sidebar refresh episodes.
-//!
-//! Events arrive with debug context: [`set_command_scope`] tags the scope with
-//! the running command, build id, and (when a process serves one) the agent and
-//! session, plus a structured `rimz` context grouping the same facts; callsites
-//! add a searchable `tags.operation` and pass the error as `&dyn Error` so a
-//! stacktrace and exception attach. `info!` lines become breadcrumbs, so a
-//! warning arrives with the trail that led to it.
-//!
-//! Reporting is best-effort enrichment, not a precondition: a malformed DSN
-//! logs the fix and stays off, and a network failure never blocks a RimZ path.
-//! The hostname is withheld and PII is off by default — the telemetry surface
-//! is documented in [`docs/guide/security.md`](../../../../docs/guide/security.md).
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -43,44 +19,24 @@ use crate::workspace::ENV_WORKSPACE_ID;
 const ENV_DSN: &str = "RIMZ_SENTRY_DSN";
 const ENV_ENVIRONMENT: &str = "RIMZ_SENTRY_ENVIRONMENT";
 
-/// The tracing target the hook lifecycle emits agent-observed turn errors on —
-/// provider rate-limit/overload conditions RimZ watches, not RimZ faults.
-/// Events on this target carry `fault=agent`; every other reporting event carries
-/// `fault=rimz`, so triage filters our bugs from upstream hiccups.
 const AGENT_CONDITION_TARGET: &str = "rimz::agent::turn_error";
 
-/// Per-fingerprint off-box budget: at most [`RATE_LIMIT_BURST`] events sharing a
-/// fingerprint per [`RATE_LIMIT_WINDOW_MS`]. A `warn!` on a per-frame sidebar
-/// path would otherwise flood Sentry with tens of thousands of identical events,
-/// burying real signal and the quota; this caps the bleed without silencing it.
 const RATE_LIMIT_WINDOW_MS: u64 = 60_000;
 const RATE_LIMIT_BURST: u32 = 5;
-/// Bound the limiter's live key set so an unexpectedly high-cardinality
-/// fingerprint cannot grow the window map without limit; expired windows are
-/// pruned once the map passes this many keys.
 const RATE_LIMIT_MAX_KEYS: usize = 1024;
 
-/// Outcome of [`init`], held by the binary for the process lifetime.
 #[must_use = "drop flushes pending events; hold the guard for the process lifetime"]
 pub enum Reporting {
-    /// No DSN configured — Sentry is off and no client exists.
     Off,
-    /// A DSN resolved and the client initialized.
     On(ClientInitGuard),
-    /// A DSN resolved but failed to parse; reporting stays off. The message is
-    /// logged by [`Reporting::report`] once the subscriber is live.
     InvalidDsn(String),
 }
 
 impl Reporting {
-    /// Whether a Sentry client is active — drives whether the binary attaches
-    /// [`sentry_tracing_layer`] to the subscriber.
     pub fn enabled(&self) -> bool {
         matches!(self, Self::On(_))
     }
 
-    /// Surface a malformed-DSN misconfiguration. Called after the tracing
-    /// subscriber is installed so the error reaches stderr / state logs.
     pub fn report(&self) {
         if let Self::InvalidDsn(error) = self {
             tracing::error!(
@@ -92,10 +48,6 @@ impl Reporting {
     }
 }
 
-/// Initialize Sentry when a DSN resolves. Best-effort: a config that fails to
-/// load is treated as absent (the invoked command surfaces config errors), and
-/// a DSN that fails to parse yields [`Reporting::InvalidDsn`] rather than a
-/// panic or a degraded surface.
 pub fn init() -> Reporting {
     let config = SentryConfig::load_lenient(&MachineConfig::config_path());
     let Some((dsn, environment)) = resolve_from(
@@ -114,25 +66,13 @@ pub fn init() -> Reporting {
     Reporting::On(guard)
 }
 
-/// Build the [`sentry::ClientOptions`] for a resolved DSN and environment. Split
-/// from [`init`] so the before-send enrichment — hostname stripping, the fault
-/// tag, stable fingerprinting, and the per-fingerprint rate limit — is covered
-/// by tests driving a recording transport.
 fn client_options(dsn: Dsn, environment: String) -> sentry::ClientOptions {
     let callback = before_send();
     let mut options = sentry::ClientOptions::new()
         .maybe_release(release())
         .environment(environment)
-        // External reporting withholds personal data by default; strip the
-        // hostname the contexts integration would otherwise attach.
         .send_default_pii(false)
-        // Attach a stacktrace to error/warning events that carry an exception
-        // (a callsite's `error = &err as &dyn Error`) so a report names where it
-        // came from, not just what failed. Free with the `backtrace` feature.
         .attach_stacktrace(true)
-        // Mark RimZ frames in-app and the Sentry crates out-of-app so Sentry
-        // picks the RimZ callsite as the culprit instead of a `tracing`/`sentry`
-        // internal. The payoff lands once debug files are uploaded per release.
         .in_app_include(["rimz"])
         .in_app_exclude(["sentry", "tracing"])
         .before_send(move |event| callback(event));
@@ -140,11 +80,6 @@ fn client_options(dsn: Dsn, environment: String) -> sentry::ClientOptions {
     options
 }
 
-/// The Sentry release for this process: `rimz@<build id>`, the digest of the
-/// running executable the diagnostics log and the `build` tag already stamp, so
-/// one identity tracks regressions, makes `resolve --in-next-release` reopen on
-/// a real new build, and keys uploaded debug files. Falls back to the crate
-/// version when the binary cannot be digested.
 fn release() -> Option<Cow<'static, str>> {
     match crate::build_id::current() {
         Some(build) => Some(Cow::Owned(format!("rimz@{build}"))),
@@ -152,10 +87,6 @@ fn release() -> Option<Cow<'static, str>> {
     }
 }
 
-/// The before-send hook: strip the hostname, then on reporting events (those
-/// carrying a tracing target) add the `fault` tag, pin a stable fingerprint, and
-/// rate-limit per fingerprint. Non-reporting events — a panic, a manual capture —
-/// keep Sentry's default grouping and are never throttled.
 fn before_send() -> Arc<dyn Fn(Event<'static>) -> Option<Event<'static>> + Send + Sync> {
     let limiter = Arc::new(Mutex::new(RateLimiter::new()));
     let base = Instant::now();
@@ -175,6 +106,7 @@ fn before_send() -> Arc<dyn Fn(Event<'static>) -> Option<Event<'static>> + Send 
         let key = hash_parts(&parts);
         event.fingerprint = parts.into_iter().map(Cow::Owned).collect::<Vec<_>>().into();
         let now_ms = u64::try_from(base.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // Nothing panics while holding this lock, so it is never poisoned.
         if limiter
             .lock()
             .expect("sentry rate-limiter lock")
@@ -186,8 +118,6 @@ fn before_send() -> Arc<dyn Fn(Event<'static>) -> Option<Event<'static>> + Send 
     })
 }
 
-/// Classify a reporting event by its tracing target: an agent-observed condition
-/// (provider rate-limit/overload) versus a RimZ fault.
 fn fault_for(logger: &str) -> &'static str {
     if logger == AGENT_CONDITION_TARGET {
         "agent"
@@ -196,12 +126,6 @@ fn fault_for(logger: &str) -> &'static str {
     }
 }
 
-/// Stable Sentry grouping key for a reporting event: a namespace, the tracing
-/// target, the `operation` tag, and the static message. The unsymbolicated
-/// release stack varies frame-to-frame and splits one callsite across groups;
-/// pinning the fingerprint to these stable facts collapses it back to one issue.
-/// Error-carrying callsites move their text into the exception, leaving no
-/// message — `target` plus the low-cardinality `operation` keeps them grouped.
 fn fingerprint_components(
     logger: &str,
     operation: Option<&str>,
@@ -229,7 +153,6 @@ fn hash_parts(parts: &[String]) -> u64 {
     hasher.finish()
 }
 
-/// Fixed-window per-fingerprint rate limiter for the off-box channel.
 struct RateLimiter {
     windows: HashMap<u64, Window>,
 }
@@ -246,8 +169,6 @@ impl RateLimiter {
         }
     }
 
-    /// Record one event for `key` at `now_ms` and report whether it exceeds the
-    /// window budget (and so should be dropped).
     fn over_budget(&mut self, key: u64, now_ms: u64) -> bool {
         if self.windows.len() > RATE_LIMIT_MAX_KEYS {
             self.windows
@@ -266,19 +187,12 @@ impl RateLimiter {
     }
 }
 
-/// Tag the active scope with the pinned workspace so a machine-global DSN still
-/// filters per project in Sentry.
 fn tag_scope() {
     if let Some(workspace) = env_nonempty(ENV_WORKSPACE_ID) {
         sentry::configure_scope(|scope| scope.set_tag("workspace", workspace));
     }
 }
 
-/// Tag the active scope with the command and build id and attach a structured
-/// `rimz` context grouping the command, build, session, and agent, so every
-/// event this process reports inherits them. The hub is process-global, so one
-/// call near dispatch covers the long-lived `sidebar serve` and each short-lived
-/// hook subprocess alike.
 pub fn set_command_scope(facts: ScopeFacts<'_>) {
     use sentry::protocol::{Context, Value};
 
@@ -303,12 +217,6 @@ pub fn set_command_scope(facts: ScopeFacts<'_>) {
     });
 }
 
-/// The Sentry reporting layer layer: `warn!`/`error!` become Sentry events and an `info!`
-/// on `BREADCRUMB_TARGET` becomes a breadcrumb attached to the next event, so
-/// a warning arrives with the trail that led to it. The `INFO` level filter
-/// keeps the global max-level hint at `INFO` — `debug!`/`trace!` are still never
-/// constructed — so the breadcrumb trail stays a cold-path concern (the
-/// `sidebar serve` hot loop emits no `info!`).
 pub fn sentry_tracing_layer<S>() -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
@@ -330,11 +238,6 @@ enum EventRoute {
     Breadcrumb,
 }
 
-/// `warn!`/`error!` map to Sentry events (the event level mirrors the tracing
-/// level), except sidebar health warnings under [`SIDEBAR_HEALTH_TARGET`] which
-/// are already durable local diagnostics; an `info!` on [`BREADCRUMB_TARGET`]
-/// maps to a breadcrumb; everything else is ignored, so an unmarked `info!`
-/// never carries its fields off-box.
 fn classify(level: Level, target: &str) -> EventRoute {
     match level {
         Level::ERROR | Level::WARN if target == SIDEBAR_HEALTH_TARGET => EventRoute::Ignore,
@@ -350,9 +253,6 @@ fn env_nonempty(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Resolve `(dsn, environment)` with env overriding the per-machine config.
-/// Empty strings count as unset; environment defaults by build profile via
-/// [`default_environment`].
 fn resolve_from(
     env_dsn: Option<String>,
     env_environment: Option<String>,
@@ -368,10 +268,6 @@ fn resolve_from(
     Some((dsn, environment))
 }
 
-/// The default deployment environment when neither env nor config sets one: an
-/// installed release reports as `production`; dev, profiling, and CI builds
-/// report as `development`, so the production dashboard stays clear of
-/// contributor noise.
 fn default_environment() -> &'static str {
     environment_for_build_profile(option_env!("RIMZ_BUILD_PROFILE"))
 }
@@ -433,7 +329,6 @@ mod tests {
     #[test]
     fn unset_dsn_resolves_to_none() {
         assert!(resolve_from(None, None, &SentryConfig::default()).is_none());
-        // An empty config value is also "off".
         assert!(resolve_from(None, None, &config_with(Some(""), None)).is_none());
     }
 
@@ -447,7 +342,6 @@ mod tests {
         .expect("dsn resolves");
         assert_eq!(dsn, "https://k@o1.ingest.sentry.io/2");
         assert_eq!(environment, default_environment());
-        // The suite builds under the dev profile, so the default is development.
         assert_eq!(environment, "development");
     }
 
@@ -484,7 +378,6 @@ mod tests {
 
     #[test]
     fn classify_maps_levels_and_gates_breadcrumbs_to_the_trail_target() {
-        // WARN/ERROR are events regardless of target.
         assert_eq!(classify(Level::ERROR, "rimz::anything"), EventRoute::Event);
         assert_eq!(classify(Level::WARN, "rimz::anything"), EventRoute::Event);
         assert_eq!(
@@ -495,18 +388,14 @@ mod tests {
             classify(Level::WARN, SIDEBAR_HEALTH_TARGET),
             EventRoute::Ignore
         );
-        // INFO is a breadcrumb only on the dedicated trail target.
         assert_eq!(
             classify(Level::INFO, BREADCRUMB_TARGET),
             EventRoute::Breadcrumb
         );
-        // An unmarked INFO (e.g. a broker socket-path log) is ignored — its
-        // fields never ride off-box as breadcrumb data.
         assert_eq!(
             classify(Level::INFO, "rimz::agents::runtime_control"),
             EventRoute::Ignore,
         );
-        // DEBUG/TRACE are always ignored, even on the trail target.
         assert_eq!(
             classify(Level::DEBUG, BREADCRUMB_TARGET),
             EventRoute::Ignore
@@ -541,12 +430,10 @@ mod tests {
                 "msg:boom".to_owned(),
             ],
         );
-        // Same facts → same group, regardless of which stack produced them.
         assert_eq!(
             with_op,
             fingerprint_components("rimz::agent::lifecycle", Some("codex.spawn"), Some("boom")),
         );
-        // A different message is a different group; operation is optional.
         assert_ne!(
             with_op,
             fingerprint_components("rimz::agent::lifecycle", Some("codex.spawn"), Some("other")),
@@ -561,14 +448,12 @@ mod tests {
     fn rate_limiter_caps_a_hot_key_then_reopens_next_window() {
         let mut limiter = RateLimiter::new();
         let key = 7;
-        // The first burst of events in the window pass.
         for i in 0..RATE_LIMIT_BURST {
             assert!(
                 !limiter.over_budget(key, 0),
                 "event {i} within the burst passes"
             );
         }
-        // The rest of the window is dropped.
         assert!(
             limiter.over_budget(key, 10),
             "burst+1 in the same window drops"
@@ -577,7 +462,6 @@ mod tests {
             limiter.over_budget(key, RATE_LIMIT_WINDOW_MS - 1),
             "still dropping until the window closes",
         );
-        // A new window reopens the budget; an independent key has its own.
         assert!(
             !limiter.over_budget(key, RATE_LIMIT_WINDOW_MS),
             "the next window passes again",
@@ -588,11 +472,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn before_send_strips_server_name_and_leaves_non_reporting_events_unthrottled() {
+        let hook = before_send();
+
+        let mut reporting_event = Event::new();
+        reporting_event.server_name = Some("dev-box.local".into());
+        reporting_event.logger = Some("rimz::agent::lifecycle".to_owned());
+        reporting_event.message = Some("boom".to_owned());
+        let reporting_sent = hook(reporting_event).expect("first reporting event passes");
+        assert!(reporting_sent.server_name.is_none());
+
+        for i in 0..(RATE_LIMIT_BURST + 3) {
+            let mut non_reporting = Event::new();
+            non_reporting.server_name = Some("dev-box.local".into());
+            non_reporting.message = Some("panic".to_owned());
+            let default_fingerprint = non_reporting.fingerprint.clone();
+            let sent = hook(non_reporting)
+                .unwrap_or_else(|| panic!("non-reporting event {i} must not be throttled"));
+            assert!(sent.server_name.is_none());
+            assert!(!sent.tags.contains_key("fault"));
+            assert_eq!(sent.fingerprint, default_fingerprint);
+        }
+    }
+
+    #[test]
+    fn sentry_tracing_layer_caps_max_level_hint_at_info() {
+        use tracing::Subscriber;
+        use tracing_subscriber::Registry;
+        use tracing_subscriber::filter::EnvFilter;
+
+        assert_eq!(
+            Layer::<Registry>::max_level_hint(&sentry_tracing_layer::<Registry>()),
+            Some(LevelFilter::INFO),
+        );
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_filter(EnvFilter::new("warn")))
+            .with(sentry_tracing_layer());
+        assert_eq!(subscriber.max_level_hint(), Some(LevelFilter::INFO));
+    }
+
     use std::time::Duration;
 
     use tracing_subscriber::layer::SubscriberExt;
 
-    /// Records every captured event so a test can assert what reached Sentry.
     struct Recorder {
         events: Arc<Mutex<Vec<sentry::protocol::Event<'static>>>>,
     }
@@ -610,8 +533,6 @@ mod tests {
         }
     }
 
-    // Sentry's hub is process-global; nextest isolates each test in its own
-    // process, so installing a client here does not leak into sibling tests.
     #[test]
     fn warn_and_error_route_to_sentry_at_matching_levels() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -626,11 +547,7 @@ mod tests {
 
         let subscriber = tracing_subscriber::registry().with(sentry_tracing_layer());
         tracing::subscriber::with_default(subscriber, || {
-            // INFO on the trail target is a breadcrumb: it rides along on the
-            // next captured event rather than becoming an event of its own.
             tracing::info!(target: BREADCRUMB_TARGET, "about to end the turn");
-            // Stands in for the agent turn-error warning emitted by the hook
-            // lifecycle — agent-generated, reported at warning level.
             tracing::warn!(
                 target: "rimz::agent::turn_error",
                 class = "PausedRateLimit",
@@ -661,8 +578,6 @@ mod tests {
         );
     }
 
-    // Sentry's hub is process-global; nextest isolates each test in its own
-    // process, so the scope set here does not leak into sibling tests.
     #[test]
     fn enriched_scope_and_fields_reach_sentry() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -702,7 +617,6 @@ mod tests {
             .iter()
             .find(|event| event.level == sentry::Level::Warning)
             .expect("warning captured");
-        // Scope tag for the command; `tags.`-prefixed field promoted to a tag.
         assert_eq!(
             event.tags.get("command").map(String::as_str),
             Some("agents refresh-context")
@@ -715,12 +629,10 @@ mod tests {
             event.tags.get("provider").map(String::as_str),
             Some("codex")
         );
-        // `error = &dyn Error` attaches an exception (and, with attach_stacktrace, a stack).
         assert!(
             !event.exception.values.is_empty(),
             "dyn Error attaches an exception"
         );
-        // The structured `rimz` context carries session and agent.
         match event.contexts.get("rimz") {
             Some(sentry::protocol::Context::Other(map)) => {
                 assert_eq!(
@@ -736,16 +648,12 @@ mod tests {
         }
     }
 
-    // Sentry's hub is process-global; nextest isolates each test in its own
-    // process, so installing a client here does not leak into sibling tests.
     #[test]
     fn before_send_tags_fault_fingerprints_and_rate_limits() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let recorder: Arc<Recorder> = Arc::new(Recorder {
             events: events.clone(),
         });
-        // Drive the real before_send (fault tag, fingerprint, rate limit)
-        // through a recording transport.
         let options = client_options(
             "https://public@example.com/1"
                 .parse()
@@ -757,14 +665,11 @@ mod tests {
 
         let subscriber = tracing_subscriber::registry().with(sentry_tracing_layer());
         tracing::subscriber::with_default(subscriber, || {
-            // An agent-observed condition is tagged fault=agent.
             tracing::warn!(
                 target: AGENT_CONDITION_TARGET,
                 class = "PausedRateLimit",
                 "agent paused on a provider error",
             );
-            // A hot RimZ callsite fired past the burst: fault=rimz, one
-            // fingerprint, and only the first burst reaches the transport.
             for _ in 0..(RATE_LIMIT_BURST + 3) {
                 tracing::warn!(
                     target: "rimz::agent::lifecycle",

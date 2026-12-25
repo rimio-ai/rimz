@@ -1,9 +1,5 @@
-//! No-op reporting surface for builds without the `sentry` feature. Same shape
-//! as the feature-enabled reporting module so the binary wires it identically.
-
 use super::ScopeFacts;
 
-/// Reporting is compiled out; the only outcome is "off".
 #[must_use]
 pub enum Reporting {
     Off,

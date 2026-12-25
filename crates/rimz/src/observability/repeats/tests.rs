@@ -38,7 +38,6 @@ impl<'a> MakeWriter<'a> for Lines {
     }
 }
 
-/// Stands in for the Sentry layer beside the formatting layer.
 #[derive(Clone, Default)]
 struct Beside(Arc<AtomicUsize>);
 
@@ -48,7 +47,6 @@ impl<S: tracing::Subscriber> Layer<S> for Beside {
     }
 }
 
-/// Counts how often the formatting layer renders it.
 struct Rendered(Arc<AtomicUsize>);
 
 impl std::fmt::Debug for Rendered {

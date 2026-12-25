@@ -1,13 +1,3 @@
-//! Repeat suppression for a daemon's formatting layer.
-//!
-//! A place in the code writes one full line per window: a native event's
-//! tracing call site, or for a record bridged from the `log` crate (whose
-//! records share one call site per level) its original file and line. Its
-//! later events inside the window are counted and never formatted; the first
-//! event after the window ends its line with ` suppressed=<n>` and opens the
-//! next window. A count whose place never logs again is never written. The key
-//! set is fixed by the code, so nothing is evicted.
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -25,12 +15,9 @@ use tracing_subscriber::layer::{Context, Filter};
 const WINDOW: Duration = Duration::from_secs(60);
 
 thread_local! {
-    /// The count the event this thread's filter just admitted carries. The
-    /// formatting layer writes that event on the same thread right after.
-    static CARRIED: Cell<u64> = const { Cell::new(0) };
+    static ADMITTED_SUPPRESSED_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The shared state of one formatting layer's filter and writer.
 #[derive(Clone)]
 pub struct RepeatSuppression {
     places: Arc<Mutex<HashMap<PlaceKey, Place>>>,
@@ -78,13 +65,10 @@ impl RepeatSuppression {
         }
     }
 
-    /// The per-layer filter, chained after the level filter so that only the
-    /// events it admits are counted.
     pub fn filter<S>(&self) -> impl Filter<S> + Send + Sync + 'static {
         AdmitFirst(self.clone())
     }
 
-    /// Wrap the layer's writer so an admitted line carries its place's count.
     pub fn writer<W>(&self, inner: W) -> impl for<'a> MakeWriter<'a> + Send + Sync + 'static
     where
         W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
@@ -92,8 +76,6 @@ impl RepeatSuppression {
         CountingWriter { inner }
     }
 
-    /// Whether `place`'s event is written. An admitted event leaves the count
-    /// its line carries in `CARRIED`.
     fn admit(&self, place: PlaceKey) -> bool {
         let now = (self.clock)();
         let mut places = self
@@ -108,7 +90,7 @@ impl RepeatSuppression {
                     suppressed: 0,
                 },
             );
-            CARRIED.set(0);
+            ADMITTED_SUPPRESSED_COUNT.set(0);
             return true;
         };
         if now.saturating_duration_since(seen.opened) < WINDOW {
@@ -116,7 +98,7 @@ impl RepeatSuppression {
             return false;
         }
         seen.opened = now;
-        CARRIED.set(std::mem::take(&mut seen.suppressed));
+        ADMITTED_SUPPRESSED_COUNT.set(std::mem::take(&mut seen.suppressed));
         true
     }
 }
@@ -140,7 +122,6 @@ impl<S> Filter<S> for AdmitFirst {
         self.0.admit(PlaceKey::of(event))
     }
 
-    /// Leaves the level hint to the filter this one is chained after.
     fn max_level_hint(&self) -> Option<LevelFilter> {
         Some(LevelFilter::TRACE)
     }
@@ -163,12 +144,11 @@ impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for CountingWriter<W> {
     fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
         Counted {
             inner: self.inner.make_writer_for(meta),
-            suppressed: CARRIED.take(),
+            suppressed: ADMITTED_SUPPRESSED_COUNT.take(),
         }
     }
 }
 
-/// One formatted event's writer; the formatting layer writes its line whole.
 struct Counted<W> {
     inner: W,
     suppressed: u64,
