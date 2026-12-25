@@ -471,7 +471,7 @@ pub fn resolve_one<'a>(
 
 /// Resolve a target to every matching rollup agent (fan-out). Empty is an error.
 /// Used by management fan-out reads and the durable-identity side of parked
-/// messages; `message --steer` and send-now messages use [`resolve_targets`].
+/// messages; `message --steer` and send-now messages use `resolve_targets`.
 pub fn resolve_many<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
@@ -702,7 +702,7 @@ pub fn resolve_agent<'a>(
 /// and lazy (sessionless) panes alike, each addressed by the pane the producer
 /// bound this fold — so a daemon-routed session reaches its pane and a just
 /// started agent is reachable before its first turn. Empty is an error.
-pub fn resolve_targets<'a>(
+pub(crate) fn resolve_targets<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
     worktree_flag: Option<&str>,
@@ -725,7 +725,7 @@ pub(crate) struct PaneBinding<'snapshot, 'pane> {
 }
 
 impl PaneBinding<'_, '_> {
-    pub fn matches_agent(&self, agent: &AgentState) -> bool {
+    pub(crate) fn matches_agent(&self, agent: &AgentState) -> bool {
         self.agent
             .is_some_and(|bound| bound.card_ref().matches(agent.card_ref()))
     }
@@ -1614,26 +1614,16 @@ fn launch_occupant<'a>(group: &[&'a AgentState]) -> Option<&'a AgentState> {
         })
 }
 
-// `harness::fleet::LaunchRows` mirrors this membership rule as hash keys; a
-// change to `agents::state::launch_members` changes that index too.
-fn launch_members<'a>(
-    agents: impl IntoIterator<Item = &'a AgentState> + Clone,
-    kind: &AgentKind,
-    id: &AgentSessionId,
-) -> Vec<&'a AgentState> {
-    crate::agents::state::launch_members(agents, kind, id)
-}
-
 /// Members of the requested launches, each once even for overlapping aliases.
 /// [`launch_row`] over these rows selects as it does over the whole snapshot;
 /// it reads context only on live members, which the caller attaches.
-pub fn launch_rows<'a, 'key>(
+pub(crate) fn launch_rows<'a, 'key>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     keys: impl IntoIterator<Item = (&'key AgentKind, &'key AgentSessionId)>,
 ) -> Vec<&'a AgentState> {
     let mut rows = BTreeMap::new();
     for (kind, id) in keys {
-        for member in launch_members(agents.clone(), kind, id) {
+        for member in crate::agents::state::launch_members(agents.clone(), kind, id) {
             rows.entry((&member.kind, &member.agent_id))
                 .or_insert(member);
         }
@@ -1662,7 +1652,9 @@ pub fn launch_row<'a>(
     kind: &AgentKind,
     id: &AgentSessionId,
 ) -> Option<&'a AgentState> {
-    let members = crate::agents::state::launch_holder(&launch_members(agents, kind, id));
+    let members = crate::agents::state::launch_holder(&crate::agents::state::launch_members(
+        agents, kind, id,
+    ));
     let live_holders: Vec<_> = members
         .iter()
         .copied()
@@ -1743,7 +1735,7 @@ pub fn team_cohorts<'a>(
 /// Ended children remain in this projection so callers can list and wait on
 /// completed supervised work. Lifecycle commands filter to live rows.
 pub fn launched_children<'a>(agents: &'a [AgentState], parent: &AgentState) -> Vec<&'a AgentState> {
-    let members = launch_members(
+    let members = crate::agents::state::launch_members(
         agents,
         &parent.kind,
         parent.launch_id.as_ref().unwrap_or(&parent.agent_id),
@@ -1756,39 +1748,6 @@ pub fn launched_children<'a>(agents: &'a [AgentState], parent: &AgentState) -> V
                     || members
                         .iter()
                         .any(|member| is_launched_child_of(child, member))
-            })
-            .collect(),
-    )
-}
-
-/// Everything `launcher` launched that can sit in its fleet: its launched
-/// children plus the top-level peers stamped with it as their launcher.
-///
-/// This is the lineage selector only; whether a member's run reports back is
-/// decided by `ReportTo` in `harness::fleet`. Peers keep their own lifecycle,
-/// so stop, nesting, orphan reaping, and attribution use
-/// [`launched_children`].
-///
-/// Returns every conversation row of a launch, ended predecessors included;
-/// judge a launch's liveness through [`is_launch_row`], never per row. Team
-/// seats are left out: a reporting team reports once at Done, not through this
-/// fleet.
-pub fn launched_fleet<'a>(
-    agents: impl IntoIterator<Item = &'a AgentState> + Clone,
-    launcher: &AgentState,
-) -> Vec<&'a AgentState> {
-    let members = launch_members(
-        agents.clone(),
-        &launcher.kind,
-        launcher.launch_id.as_ref().unwrap_or(&launcher.agent_id),
-    );
-    by_registration(
-        agents
-            .into_iter()
-            .filter(|agent| !agent.is_team_seat())
-            .filter(|agent| {
-                agent.launcher_is(launcher)
-                    || members.iter().any(|member| agent.launcher_is(member))
             })
             .collect(),
     )

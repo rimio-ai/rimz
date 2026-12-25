@@ -62,8 +62,8 @@ pub(crate) fn run_reports_to_caller(
         && reports_outcome(row, crate::store::run::RunStatus::Failed)
 }
 
-/// [`crate::address::launched_fleet`] on [`reports_to`]: what `launcher` launched, plus
-/// what its bookings' fires launched.
+/// Non-team-seat agents reporting to `launcher` or its launch members (what `launcher` launched
+/// plus what its bookings' fires launched), in registration order.
 pub fn reporting_fleet<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     launcher: &AgentState,
