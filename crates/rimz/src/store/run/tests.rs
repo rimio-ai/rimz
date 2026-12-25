@@ -975,3 +975,31 @@ fn run_listing_cache_read_entry_stores_post_read_stamp_across_replacement() {
         ListedRecord::Parsed(record) if record.prompt == "v2-replacement-with-new-stamp"
     ));
 }
+
+#[test]
+fn load_maps_missing_run_to_not_found_and_surfaces_non_not_found_io_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+    let missing_id = RunId::new();
+    assert!(matches!(
+        load(&runs_dir, &missing_id),
+        Err(RunStoreErr::NotFound(id)) if id == missing_id
+    ));
+
+    let file_as_dir = dir.path().join("not-a-dir");
+    std::fs::write(&file_as_dir, b"regular file").unwrap();
+    let enotdir_err = load(&file_as_dir, &missing_id).unwrap_err();
+    assert!(
+        matches!(enotdir_err, RunStoreErr::Io { .. }),
+        "ENOTDIR must surface as RunStoreErr::Io, not NotFound: {enotdir_err:?}"
+    );
+
+    let dir_at_run_path = run_path(&runs_dir, &missing_id);
+    std::fs::create_dir_all(&dir_at_run_path).unwrap();
+    let eisdir_err = load(&runs_dir, &missing_id).unwrap_err();
+    assert!(
+        matches!(eisdir_err, RunStoreErr::Io { .. }),
+        "EISDIR must surface as RunStoreErr::Io: {eisdir_err:?}"
+    );
+}

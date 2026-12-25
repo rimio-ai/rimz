@@ -718,13 +718,13 @@ pub(crate) fn write(runs_dir: &Path, record: &RunRecord) -> Result<()> {
 
 pub(crate) fn load(runs_dir: &Path, run_id: &RunId) -> Result<RunRecord> {
     let path = run_path(runs_dir, run_id);
-    if !path.exists() {
-        return Err(RunStoreErr::NotFound(run_id.clone()));
-    }
-    let bytes = fs::read(&path).map_err(|source| RunStoreErr::Io {
-        path: path.clone(),
-        source,
-    })?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(RunStoreErr::NotFound(run_id.clone()));
+        }
+        Err(source) => return Err(RunStoreErr::Io { path, source }),
+    };
     serde_json::from_slice(&bytes).map_err(|source| RunStoreErr::Json { path, source })
 }
 
