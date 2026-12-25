@@ -94,6 +94,8 @@ Every remote command invocation ships one shell word to the remote login shell. 
 
 The probe stream (`crates/rimz/src/remote/link.rs::probe_stream_spec`) and the paste-upload channel (`crates/rimz/src/remote/upload.rs::upload_stream_spec`) share `crates/rimz/src/remote/mod.rs::control_helper`, which repairs `PATH` and execs `rimz remote <helper>` with the same target resolution. Both skip the missing-binary and path guards: a helper stream that cannot start is best-effort and must not print into the user's session. The remote installer (`crates/rimz/src/remote/setup.rs::install_snippet`) stages its download under `$HOME/.local/bin` and moves `rimz` into place with `mv` rather than copying, because copying a just-written file can stall on a filesystem block clone.
 
+Test a snippet the remote login shell runs by executing the generated text under `sh`, and under `zsh` when present, with the network commands stubbed: a substring test cannot see a zsh-only reserved word such as `status`.
+
 The host strips the seven `RIMZ_*` names (`mux::REMOTE_CLIENT_ENV`) at mux server birth, so room panes never inherit the remote client's attach context ([the identity pin](./multiplexers.md#the-identity-pin)). The host's launching `rimz start` and its attach client keep them through attach. `TERM` and `COLORTERM` stay as pane capabilities. The web prep snippet exports the subset marked in the last column.
 
 | Variable | Carries | Web prep |
@@ -546,6 +548,8 @@ tmux reports pane root pids natively. Zellij pane pids come from the process tab
 
 ## Test seams
 
+Attach behaviour that needs a subprocess lives in [`tests/integration/`](../../crates/rimz/tests/integration/AGENTS.md), and rendered outage and reconnect flows belong to the [journey tier](../contributing/gates.md#test-profiles).
+
 The table lists the module's test overrides. Every other duration is fixed, so a test satisfies it or waits it out. A test passes the two-second DSR fence (`SETTLE_MAX`) at once by answering `ESC[5n` with `ESC[0n`. The fallback quiet window (`SETTLE_QUIET`, 250ms), the panel tick (`PANEL_TICK`, 80ms), and the control-master check interval (`CONTROL_MASTER_CHECK_INTERVAL`, 200ms) are waited out.
 
 | Variable | Controls |
@@ -567,6 +571,7 @@ The table lists the module's test overrides. Every other duration is fixed, so a
 ## Invariants worth preserving
 
 - Keep `remote/` free of processes, threads, clocks, and terminal writes. Parsing, argv, classification, and state machines belong there with unit tests, and their drivers belong in `cli/remote/`. Two kinds of I/O are admitted. `remote/aliases.rs` loads and saves `remote.toml`. `remote/web.rs` binds loopback listeners in `bind_local_relay` and `reserve_forward_port` to pick free local ports: the relay keeps the listener it bound, and the forward port is probed and released for SSH to bind.
+- Compile every SSH invocation to a [`mux::command::CommandSpec`](../../crates/rimz/src/mux/command.rs).
 - Prove the transport before painting success. The background master's `-O check` is the proof, and the reachability workers' dials are presentation and pacing only.
 - Keep the attach alive only while the master is. The pinned `ControlPersist=no`, `ConnectionAttempts=1`, and `ClearAllForwardings=yes` options exist so inherited SSH configuration cannot break that ([the `ForkAfterAuthentication` gap](#proving-the-transport)).
 - Require all three guards before killing a session as a zombie: established, blacked out, and independently reachable.
