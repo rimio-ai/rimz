@@ -121,7 +121,7 @@ impl LinkAck {
         }
     }
 
-    pub fn version_ok(&self) -> bool {
+    fn version_ok(&self) -> bool {
         self.v == LINK_SCHEMA_VERSION
     }
 }
