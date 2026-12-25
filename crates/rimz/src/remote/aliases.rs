@@ -348,6 +348,7 @@ mod tests {
         let mut list = RemoteAliases::default();
         list.add(alias("prod", "prod-box:query-engine")).unwrap();
         let mut dev = alias("dev", "dev-box:query-engine");
+        dev.reconnect = false;
         dev.auto_forward = false;
         list.add(dev).unwrap();
         list.save_to(&path).unwrap();
@@ -355,6 +356,7 @@ mod tests {
         assert!(!text.contains("reconnect = true"), "{text}");
         assert!(!text.contains("resume = true"), "{text}");
         assert!(!text.contains("mux ="), "{text}");
+        assert!(text.contains("reconnect = false"), "{text}");
         assert!(text.contains("auto_forward = false"), "{text}");
 
         let reloaded = RemoteAliases::load_from(&path).unwrap();
@@ -364,6 +366,8 @@ mod tests {
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["dev", "prod"]);
+        assert!(!reloaded.get("dev").unwrap().reconnect);
+        assert!(reloaded.get("prod").unwrap().reconnect);
 
         let parsed: RemoteAliases = toml::from_str(
             r#"

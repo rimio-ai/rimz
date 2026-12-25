@@ -1221,6 +1221,8 @@ mod tests {
                 "ControlPersist=no",
             ]
         );
+        let path_prefix =
+            "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"";
         let path_spec = probe_stream_spec(&target("dev-box:~/code/query-engine"), &control);
         assert_eq!(path_spec.program, "ssh");
         assert_eq!(
@@ -1228,18 +1230,21 @@ mod tests {
             ["-S", "/tmp/rimz.sock", "-o", "BatchMode=yes", "--"]
         );
         assert_eq!(path_spec.args[5], "dev-box");
-        assert!(
-            path_spec.args[6]
-                .contains("rimz remote link-stats ingest --dir \"$HOME\"'/code/query-engine'")
+        assert_eq!(path_spec.args.len(), 7);
+        assert_eq!(
+            path_spec.args[6],
+            format!(
+                "{path_prefix}; exec rimz remote link-stats ingest --dir \"$HOME\"'/code/query-engine'"
+            )
         );
         let auto_spec = probe_stream_spec(&target("dev-box:query-engine"), &control);
-        assert!(
-            auto_spec.args[6].contains(concat!(
-                "if test -d \"$HOME\"/'query-engine'; then exec rimz remote link-stats ingest --dir \"$HOME\"/'query-engine'; ",
-                "else exec rimz remote link-stats ingest --session 'query-engine'; fi",
-            )),
-            "{:?}",
-            auto_spec.args
+        assert_eq!(auto_spec.args[..6], path_spec.args[..6]);
+        assert_eq!(auto_spec.args.len(), 7);
+        assert_eq!(
+            auto_spec.args[6],
+            format!(
+                "{path_prefix}; if test -d \"$HOME\"/'query-engine'; then exec rimz remote link-stats ingest --dir \"$HOME\"/'query-engine'; else exec rimz remote link-stats ingest --session 'query-engine'; fi"
+            )
         );
 
         let check = control_check_spec(&target("dev-box:query-engine"), &control);

@@ -899,6 +899,70 @@ fn reconnect_policy_control_check_timeout_defaults_and_honors_env_override() {
 }
 
 #[test]
+fn reconnect_policy_each_env_key_sets_only_its_own_field() {
+    let custom = Duration::from_millis(1234);
+    let defaults = ReconnectPolicy::default();
+    let cases = [
+        (
+            "RIMZ_REMOTE_GATETIME_MS",
+            ReconnectPolicy {
+                gatetime: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_BACKOFF_CAP_MS",
+            ReconnectPolicy {
+                backoff_cap: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_REACHABLE_RETRY_MS",
+            ReconnectPolicy {
+                reachable_retry: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_FLAT_WINDOW_MS",
+            ReconnectPolicy {
+                flat_window: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_MASTER_CONNECT_MS",
+            ReconnectPolicy {
+                master_connect_timeout: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_MASTER_TIMEOUT_MS",
+            ReconnectPolicy {
+                master_deadline: custom,
+                ..defaults
+            },
+        ),
+        (
+            "RIMZ_REMOTE_CONTROL_CHECK_MS",
+            ReconnectPolicy {
+                control_check_timeout: custom,
+                ..defaults
+            },
+        ),
+    ];
+
+    let got = cases.map(|(env_key, _)| {
+        let policy =
+            ReconnectPolicy::from_env_with(|key| (key == env_key).then(|| "1234".to_owned()));
+        (env_key, policy)
+    });
+    assert_eq!(got, cases);
+}
+
+#[test]
 fn reachable_retry_delay_stays_flat_then_doubles_each_minute() {
     let policy = ReconnectPolicy::default();
 

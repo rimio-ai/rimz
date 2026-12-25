@@ -255,30 +255,26 @@ mod tests {
             },
             None,
         );
-        assert_eq!(session.args[0..3], ["-o", "ConnectTimeout=10", "--"]);
-        assert_eq!(session.args[3], "dev-box");
-        assert!(
-            session.args[4]
-                .contains("exec rimz web open --print --json --confirm-resume --no-resume --session 'rimz-project-a1b2c3'"),
-            "{}",
-            session.args[4]
-        );
-        assert!(
-            session.args[4].contains(
-                "export TERM=xterm-256color; export COLORTERM=truecolor; export RIMZ_REMOTE_CLIENT_VERSION="
-            ),
-            "{}",
-            session.args[4]
-        );
-        assert!(
-            session.args[4].contains("export RIMZ_CLIENT_SIZE=180x50; exec rimz web open"),
-            "{}",
-            session.args[4]
-        );
-        assert!(
-            session.args[4].contains("export RIMZ_REMOTE_FORCE_VERSION=1;"),
-            "{}",
-            session.args[4]
+        assert_eq!(
+            session.args,
+            [
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                "dev-box",
+                &format!(
+                    concat!(
+                        "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; ",
+                        "command -v rimz >/dev/null 2>&1 || {{ echo 'rimz not found on dev-box — run `rimz remote setup <alias-or-host>` locally, or install rimz manually' >&2; exit 127; }}; ",
+                        "export TERM=xterm-256color; export COLORTERM=truecolor; ",
+                        "export RIMZ_REMOTE_CLIENT_VERSION='{}'; ",
+                        "export RIMZ_REMOTE_FORCE_VERSION=1; ",
+                        "export RIMZ_CLIENT_SIZE=180x50; ",
+                        "exec rimz web open --print --json --confirm-resume --no-resume --session 'rimz-project-a1b2c3'",
+                    ),
+                    crate::build_id::VERSION,
+                ),
+            ]
         );
 
         let path = web_prep_spec(
