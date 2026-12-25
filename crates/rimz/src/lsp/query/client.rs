@@ -184,7 +184,7 @@ fn select_with_probe(
             hint: server_hint,
         });
     }
-    let entry = entries.pop().ok_or_else(|| QueryErr::Unavailable {
+    let entry = entries.pop().ok_or_else(|| ServerErr::Unavailable {
         root: root.into(),
         reason: if servers.is_empty() {
             UnavailableReason::NoneConfigured
@@ -199,10 +199,11 @@ fn select_with_probe(
         if probe() {
             return Err(LspErr::CommandSandbox.into());
         }
-        return Err(QueryErr::Unavailable {
+        return Err(ServerErr::Unavailable {
             root: root.into(),
             reason: UnavailableReason::Crashed,
-        });
+        }
+        .into());
     }
     Ok(entry)
 }
@@ -253,31 +254,35 @@ fn reply(
         LspErr::Io(error)
             if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
         {
-            QueryErr::Unanswered {
+            ServerErr::Unanswered {
                 server: entry.server.clone(),
                 seconds: socket_timeout.as_secs(),
             }
+            .into()
         }
         error => QueryErr::Failed(error),
     })?;
     if let Some(refused) = response.get("refused") {
-        return Err(QueryErr::MemoryShort {
+        return Err(ServerErr::MemoryShort {
             root: entry.root.clone(),
             server: entry.server.clone(),
             shortfall: serde_json::from_value(refused.clone()).ok().map(Box::new),
-        });
+        }
+        .into());
     }
     if let Some(indexing) = response.get("indexing") {
-        return Err(QueryErr::Indexing {
+        return Err(ServerErr::Indexing {
             server: entry.server.clone(),
             seconds: indexing["elapsed_ms"].as_u64().unwrap_or(0) / 1000,
-        });
+        }
+        .into());
     }
     if let Some(unanswered) = response.get("unanswered") {
-        return Err(QueryErr::Unanswered {
+        return Err(ServerErr::Unanswered {
             server: entry.server.clone(),
             seconds: unanswered["after_ms"].as_u64().unwrap_or(0) / 1000,
-        });
+        }
+        .into());
     }
     if let Some(error) = response.get("error") {
         if error["code"] == -32003 {

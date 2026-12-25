@@ -131,7 +131,7 @@ struct Context<'a> {
 /// A server failure replayed for later files in the same call. Only a failed request was a
 /// query, so only its replays record usage; a selection failure never reached the server.
 struct Failure {
-    error: query::QueryErr,
+    error: query::ServerErr,
     asked: bool,
 }
 
@@ -143,7 +143,7 @@ fn replay_failure(
     entry: &registry::Entry,
 ) -> Option<query::QueryErr> {
     let failure = failures.get(&entry.server)?;
-    let result: Result<query::Output, _> = Err(failure.error.server_error()?);
+    let result: Result<query::Output, _> = Err(failure.error.clone().into());
     if failure.asked
         && let Some((usage, kind)) = usage
     {
@@ -165,7 +165,10 @@ fn record_request(
     if let Err(error) = result
         && let Some(error) = error.server_error()
     {
-        let failure = Failure { error, asked: true };
+        let failure = Failure {
+            error: error.clone(),
+            asked: true,
+        };
         failures.insert(entry.server.clone(), failure);
     }
 }
@@ -376,7 +379,7 @@ impl<'a> Context<'a> {
                             && let Some(error) = error.server_error()
                         {
                             let failure = Failure {
-                                error,
+                                error: error.clone(),
                                 asked: false,
                             };
                             self.failures.insert(server.server.clone(), failure);

@@ -3096,7 +3096,7 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     let reasons = [
         UnavailableReason::NoneConfigured,
         UnavailableReason::Crashed,
-        UnavailableReason::CheckoutRemoved,
+        UnavailableReason::Stopped(crate::lsp::registry::StopReason::CheckoutRemoved),
         UnavailableReason::StoppedByHand,
         UnavailableReason::Stopped(crate::lsp::registry::StopReason::Idle),
         UnavailableReason::Stopped(crate::lsp::registry::StopReason::Evicted),
@@ -3105,10 +3105,10 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     let lines = reasons
         .into_iter()
         .map(|reason| {
-            let error = QueryErr::Unavailable {
+            let error = QueryErr::from(ServerErr::Unavailable {
                 root: "/checkout".into(),
                 reason,
-            };
+            });
             assert_eq!(error.exit_code(), 3);
             assert!(error.server_error().is_some());
             error.to_string()
@@ -3124,13 +3124,13 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     no language server for /checkout (stopped: evicted); use grep
     no language server for /checkout (stopped: team done); use grep
     ");
-    let indexing = QueryErr::Indexing {
+    let indexing = QueryErr::from(ServerErr::Indexing {
         server: "rust".into(),
         seconds: 47,
-    };
+    });
     assert_eq!(indexing.exit_code(), 4);
     let endings = [0, 47, 599, 600, 601].map(|seconds| {
-        QueryErr::Indexing {
+        ServerErr::Indexing {
             server: "rust".into(),
             seconds,
         }
@@ -3149,24 +3149,24 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     );
     insta::assert_snapshot!(indexing.to_string(), @"rust still indexing after 47s; rerun to keep waiting");
     for error in [
-        QueryErr::Unanswered {
+        ServerErr::Unanswered {
             server: "rust".into(),
             seconds: 60,
         },
-        QueryErr::Indexing {
+        ServerErr::Indexing {
             server: "rust".into(),
             seconds: 599,
         },
-        QueryErr::Indexing {
+        ServerErr::Indexing {
             server: "rust".into(),
             seconds: 600,
         },
-        QueryErr::MemoryShort {
+        ServerErr::MemoryShort {
             root: "/checkout".into(),
             server: "rust".into(),
             shortfall: None,
         },
-        QueryErr::MemoryShort {
+        ServerErr::MemoryShort {
             root: "/checkout".into(),
             server: "rust".into(),
             shortfall: Some(Box::new(crate::lsp::admission::Shortfall {
@@ -3181,17 +3181,18 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
                 holders: vec![],
             })),
         },
-        QueryErr::MemoryPressure {
+        ServerErr::MemoryPressure {
             root: "/checkout".into(),
             server: "rust".into(),
         },
     ] {
+        let error = QueryErr::from(error);
         assert_eq!(error.exit_code(), 4);
         assert!(error.server_error().is_some());
         let message = error.to_string();
         if matches!(
             error,
-            QueryErr::MemoryShort { .. } | QueryErr::MemoryPressure { .. }
+            QueryErr::Server(ServerErr::MemoryShort { .. } | ServerErr::MemoryPressure { .. })
         ) {
             assert!(
                 message.starts_with("language server rust for /checkout "),
@@ -3205,10 +3206,10 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
             rerun,
             matches!(
                 error,
-                QueryErr::Indexing {
+                QueryErr::Server(ServerErr::Indexing {
                     seconds: 0..600,
                     ..
-                }
+                })
             ),
             "{error}"
         );
@@ -3622,7 +3623,7 @@ fn server_config(
 
 fn selected_server(result: std::result::Result<crate::lsp::registry::Entry, QueryErr>) -> String {
     match result {
-        Err(QueryErr::MemoryPressure { server, .. }) => server,
+        Err(QueryErr::Server(ServerErr::MemoryPressure { server, .. })) => server,
         other => panic!("expected selected stopped entry, got {other:?}"),
     }
 }

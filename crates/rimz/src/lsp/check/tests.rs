@@ -74,10 +74,11 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
                     Path::new(path),
                     || {
                         selections.set(selections.get() + 1);
-                        Err(query::QueryErr::Unavailable {
+                        Err(query::ServerErr::Unavailable {
                             root: root.path().into(),
                             reason: query::UnavailableReason::Crashed,
-                        })
+                        }
+                        .into())
                     },
                     |_, _| panic!("selection failed"),
                 )
@@ -149,27 +150,32 @@ fn outline_requests_stop_after_server_failure() {
                         assert_eq!(requested, Path::new(file));
                         requests += 1;
                         Err(match code {
-                            3 => query::QueryErr::Unavailable {
+                            3 => query::ServerErr::Unavailable {
                                 root: "/checkout".into(),
                                 reason: query::UnavailableReason::Crashed,
-                            },
-                            4 => query::QueryErr::Indexing {
+                            }
+                            .into(),
+                            4 => query::ServerErr::Indexing {
                                 server: "rust".into(),
                                 seconds: 110,
-                            },
-                            8 => query::QueryErr::MemoryShort {
+                            }
+                            .into(),
+                            8 => query::ServerErr::MemoryShort {
                                 root: "/checkout".into(),
                                 server: "rust".into(),
                                 shortfall: None,
-                            },
-                            9 => query::QueryErr::MemoryPressure {
+                            }
+                            .into(),
+                            9 => query::ServerErr::MemoryPressure {
                                 root: "/checkout".into(),
                                 server: "rust".into(),
-                            },
-                            10 => query::QueryErr::Unanswered {
+                            }
+                            .into(),
+                            10 => query::ServerErr::Unanswered {
                                 server: "rust".into(),
                                 seconds: 60,
-                            },
+                            }
+                            .into(),
                             _ => LspErr::Protocol("bad outline".into()).into(),
                         })
                     },
@@ -307,10 +313,11 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
                         Ok(entries[1].clone())
                     },
                     |_, _| {
-                        Err(query::QueryErr::Indexing {
+                        Err(query::ServerErr::Indexing {
                             server: "ty".into(),
                             seconds: 30,
-                        })
+                        }
+                        .into())
                     },
                 )
                 .err()

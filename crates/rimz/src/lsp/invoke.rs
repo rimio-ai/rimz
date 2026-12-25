@@ -269,7 +269,7 @@ pub fn exit_rank(current: i32, next: i32) -> i32 {
 }
 
 #[derive(Default)]
-struct QueryFailures(BTreeMap<String, QueryErr>);
+struct QueryFailures(BTreeMap<String, query::ServerErr>);
 
 impl QueryFailures {
     fn execute(
@@ -277,14 +277,14 @@ impl QueryFailures {
         server: &str,
         request: impl FnOnce() -> std::result::Result<query::Output, QueryErr>,
     ) -> std::result::Result<query::Output, QueryErr> {
-        if let Some(error) = self.0.get(server).and_then(QueryErr::server_error) {
-            return Err(error);
+        if let Some(error) = self.0.get(server) {
+            return Err(error.clone().into());
         }
         let result = request();
         if let Err(error) = &result
             && let Some(error) = error.server_error()
         {
-            self.0.insert(server.to_owned(), error);
+            self.0.insert(server.to_owned(), error.clone());
         }
         result
     }

@@ -287,8 +287,8 @@ pub enum Verb {
 // 600s covers about 99% of measured Rust starts (p99 481s); rerun below that ceiling.
 const INDEXING_RERUN_CEILING_SECS: u64 = 600;
 
-#[derive(Debug, thiserror::Error)]
-pub enum QueryErr {
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum ServerErr {
     #[error("language server {server} for {root} stopped: memory pressure; use grep for this question and retry on the next", root = root.display())]
     MemoryPressure { root: PathBuf, server: String },
     #[error("language server {server} for {root} not started: memory short{figures}; use grep for this question and retry on the next", root = root.display(), figures = shortfall.as_ref().map(|shortfall| format!(", needs {}, {}", crate::utils::size::decimal_bytes(shortfall.estimate_bytes), shortfall.headroom)).unwrap_or_default())]
@@ -316,6 +316,12 @@ pub enum QueryErr {
          use grep for this question and retry on the next"
     )]
     Unanswered { server: String, seconds: u64 },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum QueryErr {
+    #[error(transparent)]
+    Server(#[from] ServerErr),
     #[error(
         "no language server handles .{extension} files{coverage}; use grep for this target",
         coverage = format_coverage(coverage)
@@ -347,11 +353,13 @@ pub enum QueryErr {
 impl QueryErr {
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::Unavailable { .. } => 3,
-            Self::Indexing { .. }
-            | Self::Unanswered { .. }
-            | Self::MemoryShort { .. }
-            | Self::MemoryPressure { .. } => 4,
+            Self::Server(ServerErr::Unavailable { .. }) => 3,
+            Self::Server(
+                ServerErr::Indexing { .. }
+                | ServerErr::Unanswered { .. }
+                | ServerErr::MemoryShort { .. }
+                | ServerErr::MemoryPressure { .. },
+            ) => 4,
             Self::Failed(LspErr::NameNotOnLine { .. }) => 5,
             Self::Failed(LspErr::NameRepeatsOnLine { .. }) => 6,
             Self::UncoveredExtension { .. }
@@ -361,59 +369,34 @@ impl QueryErr {
         }
     }
 
-    pub fn server_error(&self) -> Option<Self> {
-        Some(match self {
-            Self::Unavailable { root, reason } => Self::Unavailable {
-                root: root.clone(),
-                reason: reason.clone(),
-            },
-            Self::Indexing { server, seconds } => Self::Indexing {
-                server: server.clone(),
-                seconds: *seconds,
-            },
-            Self::Unanswered { server, seconds } => Self::Unanswered {
-                server: server.clone(),
-                seconds: *seconds,
-            },
-            Self::MemoryShort {
-                root,
-                server,
-                shortfall,
-            } => Self::MemoryShort {
-                root: root.clone(),
-                server: server.clone(),
-                shortfall: shortfall.clone(),
-            },
-            Self::MemoryPressure { root, server } => Self::MemoryPressure {
-                root: root.clone(),
-                server: server.clone(),
-            },
+    pub fn server_error(&self) -> Option<&ServerErr> {
+        match self {
+            Self::Server(error) => Some(error),
             Self::UncoveredExtension { .. }
             | Self::NoNavigatingServer { .. }
             | Self::MultipleServers { .. }
-            | Self::Failed(_) => {
-                return None;
-            }
-        })
+            | Self::Failed(_) => None,
+        }
     }
 
     fn stopped(entry: &super::registry::Entry, reason: &super::registry::StopReason) -> Self {
         use super::registry::StopReason;
         if *reason == StopReason::MemoryPressure {
-            return Self::MemoryPressure {
+            return ServerErr::MemoryPressure {
                 root: entry.root.clone(),
                 server: entry.server.clone(),
-            };
+            }
+            .into();
         }
-        Self::Unavailable {
+        ServerErr::Unavailable {
             root: entry.root.clone(),
             reason: match reason {
                 StopReason::Crashed => UnavailableReason::Crashed,
-                StopReason::CheckoutRemoved => UnavailableReason::CheckoutRemoved,
                 StopReason::StoppedByHand => UnavailableReason::StoppedByHand,
                 reason => UnavailableReason::Stopped(*reason),
             },
         }
+        .into()
     }
 }
 
@@ -482,8 +465,6 @@ pub enum UnavailableReason {
     NotRunning,
     #[error("stopped: crashed; see rimz lsp status")]
     Crashed,
-    #[error("stopped: checkout removed")]
-    CheckoutRemoved,
     #[error("stopped by hand")]
     StoppedByHand,
     #[error("stopped: {0}")]

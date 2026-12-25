@@ -574,10 +574,13 @@ fn status(
     }
     let (root, entries) = checkout_entries(path, server, false, globals)?;
     let Some(entry) = entries.first() else {
-        return query_error(QueryErr::Unavailable {
-            root,
-            reason: query::UnavailableReason::NotRunning,
-        });
+        return query_error(
+            query::ServerErr::Unavailable {
+                root,
+                reason: query::UnavailableReason::NotRunning,
+            }
+            .into(),
+        );
     };
     let entry: registry::Entry = serde_json::from_value(registry::request(
         entry,

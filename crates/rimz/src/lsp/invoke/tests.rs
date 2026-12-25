@@ -90,27 +90,32 @@ fn query_failures_reuse_server_conditions_only() {
             let result = failures.execute("rust", || {
                 requests += 1;
                 Err(match code {
-                    3 => QueryErr::Unavailable {
+                    3 => query::ServerErr::Unavailable {
                         root: "/repo".into(),
                         reason: query::UnavailableReason::NotRunning,
-                    },
-                    4 => QueryErr::Indexing {
+                    }
+                    .into(),
+                    4 => query::ServerErr::Indexing {
                         server: "rust".into(),
                         seconds: 30,
-                    },
-                    8 => QueryErr::MemoryShort {
+                    }
+                    .into(),
+                    8 => query::ServerErr::MemoryShort {
                         root: "/repo".into(),
                         server: "rust".into(),
                         shortfall: None,
-                    },
-                    9 => QueryErr::MemoryPressure {
+                    }
+                    .into(),
+                    9 => query::ServerErr::MemoryPressure {
                         root: "/repo".into(),
                         server: "rust".into(),
-                    },
-                    10 => QueryErr::Unanswered {
+                    }
+                    .into(),
+                    10 => query::ServerErr::Unanswered {
                         server: "rust".into(),
                         seconds: 60,
-                    },
+                    }
+                    .into(),
                     _ => crate::lsp::LspErr::Protocol("bad request".into()).into(),
                 })
             });
@@ -135,27 +140,32 @@ fn query_failures_reuse_server_conditions_only() {
 fn server_error_and_exit_codes_three_and_four_are_one_class() {
     use crate::lsp::LspErr;
     let errors: Vec<QueryErr> = vec![
-        QueryErr::Unavailable {
+        query::ServerErr::Unavailable {
             root: "/repo".into(),
             reason: query::UnavailableReason::NotRunning,
-        },
-        QueryErr::Indexing {
+        }
+        .into(),
+        query::ServerErr::Indexing {
             server: "rust".into(),
             seconds: 10,
-        },
-        QueryErr::Unanswered {
+        }
+        .into(),
+        query::ServerErr::Unanswered {
             server: "rust".into(),
             seconds: 60,
-        },
-        QueryErr::MemoryShort {
+        }
+        .into(),
+        query::ServerErr::MemoryShort {
             root: "/repo".into(),
             server: "rust".into(),
             shortfall: None,
-        },
-        QueryErr::MemoryPressure {
+        }
+        .into(),
+        query::ServerErr::MemoryPressure {
             root: "/repo".into(),
             server: "rust".into(),
-        },
+        }
+        .into(),
         QueryErr::UncoveredExtension {
             extension: "md".into(),
             coverage: BTreeMap::new(),

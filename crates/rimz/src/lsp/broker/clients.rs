@@ -1,6 +1,6 @@
 use super::super::{
     admission::Shortfall,
-    query::{DocumentKey, QueryErr},
+    query::{DocumentKey, ServerErr},
     registry::{AttachedEditor, OpenDocument, StopReason},
 };
 use super::adaptation;
@@ -199,7 +199,7 @@ impl Clients {
                 self.server_message(json!({"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": {"health": "warning", "quiescent": true, "message": status}}), &mut out);
             }
             Event::Refused(shortfall) => {
-                let message = QueryErr::MemoryShort {
+                let message = ServerErr::MemoryShort {
                     root: shortfall.root.clone(),
                     server: shortfall.server.clone(),
                     shortfall: Some(Box::new(shortfall)),

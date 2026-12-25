@@ -2,7 +2,7 @@
 
 use super::{
     Result,
-    query::{Output, QueryErr},
+    query::{Output, QueryErr, ServerErr},
     registry,
 };
 use crate::disk::{
@@ -27,9 +27,11 @@ fn outcome(result: &std::result::Result<Output, QueryErr>) -> &'static str {
         }
         Ok(Output::NotFound { .. }) => "empty",
         Ok(_) => "results",
-        Err(QueryErr::Indexing { .. }) => "indexing",
-        Err(QueryErr::Unanswered { .. }) => "unanswered",
-        Err(QueryErr::MemoryShort { .. } | QueryErr::MemoryPressure { .. }) => "memory",
+        Err(QueryErr::Server(ServerErr::Indexing { .. })) => "indexing",
+        Err(QueryErr::Server(ServerErr::Unanswered { .. })) => "unanswered",
+        Err(QueryErr::Server(ServerErr::MemoryShort { .. } | ServerErr::MemoryPressure { .. })) => {
+            "memory"
+        }
         Err(_) => "error",
     }
 }
