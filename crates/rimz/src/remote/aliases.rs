@@ -375,6 +375,25 @@ mod tests {
     }
 
     #[test]
+    fn remove_returns_the_first_duplicate_and_drops_every_one() {
+        let mut list = RemoteAliases {
+            entries: vec![
+                alias("prod", "first-box:app"),
+                alias("prod", "second-box:app"),
+                alias("dev", "dev-box:app"),
+            ],
+        };
+        let removed = list.remove("prod").unwrap();
+        assert_eq!(
+            (removed, list.entries),
+            (
+                alias("prod", "first-box:app"),
+                vec![alias("dev", "dev-box:app")]
+            )
+        );
+    }
+
+    #[test]
     fn validation_rejects_invalid_names_and_targets() {
         let mut list = RemoteAliases::default();
         let long = "a".repeat(ALIAS_NAME_MAX_LEN + 1);

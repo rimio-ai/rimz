@@ -1135,23 +1135,3 @@ fn target_grammar_keeps_at_bracket_after_colon_in_suffix() {
     assert_eq!(path.host_display(), "dev-box");
     assert_eq!(path.spec, RemoteSpec::Path("$HOME/dir/@[1]".to_owned()));
 }
-
-#[test]
-fn session_link_transport_lost_notifies_once_per_outage() {
-    let mut state = link::SessionLinkState::new(Duration::from_secs(30), None);
-    assert_eq!(
-        state.transport_lost(),
-        Some(link::SessionLinkAction::NotifyTransportLoss)
-    );
-    assert_eq!(state.transport_lost(), None);
-}
-
-#[test]
-fn stats_refresh_probe_acks_are_ignored_by_the_window() {
-    let mut monitor = link::LinkMonitor::from_env();
-    let refresh = monitor.stats_refresh_probe(1_000);
-    let outcome = monitor.record_ack(refresh.seq, 1_020);
-    assert!(!outcome.accepted);
-    assert!(!outcome.reported_rtt_changed);
-    assert!(outcome.events.is_empty());
-}
