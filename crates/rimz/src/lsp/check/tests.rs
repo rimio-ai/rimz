@@ -1,6 +1,45 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn test_query_context(
+    root: &Path,
+    entries: Vec<registry::Entry>,
+    servers: BTreeMap<String, crate::config::LspServerConfig>,
+    server: Option<&str>,
+    usage: Option<super::super::usage::Log>,
+) -> QueryContext {
+    QueryContext {
+        root: root.to_owned(),
+        entries,
+        servers,
+        held_servers: BTreeMap::new(),
+        usage,
+        folder: PathBuf::new(),
+        dir: PathBuf::from("."),
+        server: server.map(str::to_owned),
+        surface: query::Surface::Cli,
+    }
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn for_test(
+        query: &'a QueryContext,
+        files: Vec<PathBuf>,
+        outlines: BTreeMap<PathBuf, FileOutline>,
+        usage_kind: &'static str,
+        server_hint: Option<query::Surface>,
+    ) -> Self {
+        Self {
+            query,
+            files,
+            outlines,
+            failures: BTreeMap::new(),
+            usage: query.usage.as_ref().map(|log| (log, usage_kind)),
+            server_hint,
+        }
+    }
+}
+
 fn usage_room(root: &Path) -> (crate::disk::paths::StatePaths, super::super::usage::Log) {
     let workspace = crate::workspace::WorkspaceResolver::resolve(root, None).unwrap();
     let paths =
@@ -35,18 +74,14 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
             }))
             .unwrap(),
         ];
-        let mut context = Context {
-            checkout: root.path(),
-            entries: &entries,
-            servers: &servers,
-            server: None,
-            files: vec![],
-            outlines: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            usage: Some((&usage, kind)),
-            surface: query::Surface::Cli,
-            server_hint: None,
-        };
+        let query = test_query_context(
+            root.path(),
+            entries.clone(),
+            servers,
+            None,
+            Some(super::super::usage::Log::new(&paths)),
+        );
+        let mut context = Context::for_test(&query, vec![], BTreeMap::new(), kind, None);
         context
             .outline_with(
                 Path::new("one.rs"),
@@ -98,7 +133,7 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
 #[test]
 fn outline_requests_stop_after_server_failure() {
     let root = tempfile::tempdir().unwrap();
-    let (_, usage) = usage_room(root.path());
+    let (paths, usage) = usage_room(root.path());
     let mut servers = BTreeMap::from([(
         "rust".into(),
         serde_json::from_value(json!({
@@ -127,18 +162,14 @@ fn outline_requests_stop_after_server_failure() {
     let mut counts = Vec::new();
     for code in [3, 4, 1, 8, 9, 10] {
         let before = usage.read().total.failed;
-        let mut context = Context {
-            checkout: Path::new("/checkout"),
-            entries: &entries,
-            servers: &servers,
-            server: None,
-            files: Vec::new(),
-            outlines: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            usage: Some((&usage, "check")),
-            surface: query::Surface::Cli,
-            server_hint: None,
-        };
+        let query = test_query_context(
+            Path::new("/checkout"),
+            entries.to_vec(),
+            servers.clone(),
+            None,
+            Some(super::super::usage::Log::new(&paths)),
+        );
+        let mut context = Context::for_test(&query, Vec::new(), BTreeMap::new(), "check", None);
         let mut requests = 0;
         let mut errors = Vec::new();
         for file in ["first.rs", "second.rs"] {
@@ -233,18 +264,14 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
     // Ruff alone: implicit check returns Ok(None) (unchecked) without calling select.
     let ruff_only_servers = BTreeMap::from([("ruff".into(), ruff_cfg.clone())]);
     let ruff_only_entries = [py_entry("ruff", Some(crate::config::LspServerKind::Ruff))];
-    let mut context = Context {
-        checkout: Path::new("/checkout"),
-        entries: &ruff_only_entries,
-        servers: &ruff_only_servers,
-        server: None,
-        files: vec![],
-        outlines: BTreeMap::new(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: None,
-    };
+    let ruff_only_query = test_query_context(
+        Path::new("/checkout"),
+        ruff_only_entries.to_vec(),
+        ruff_only_servers.clone(),
+        None,
+        None,
+    );
+    let mut context = Context::for_test(&ruff_only_query, vec![], BTreeMap::new(), "check", None);
     let ruff_alone_implicit = context
         .outline_with(
             Path::new("app.py"),
@@ -255,18 +282,14 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
         .is_none();
 
     // Named ruff (e.g. `show --server ruff`): honored even though Ruff does not navigate.
-    let mut named_context = Context {
-        checkout: Path::new("/checkout"),
-        entries: &ruff_only_entries,
-        servers: &ruff_only_servers,
-        server: Some("ruff"),
-        files: vec![],
-        outlines: BTreeMap::new(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: None,
-    };
+    let named_query = test_query_context(
+        Path::new("/checkout"),
+        ruff_only_entries.to_vec(),
+        ruff_only_servers,
+        Some("ruff"),
+        None,
+    );
+    let mut named_context = Context::for_test(&named_query, vec![], BTreeMap::new(), "check", None);
     let named_ruff_reached = named_context
         .outline_with(
             Path::new("app.py"),
@@ -291,18 +314,14 @@ fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_na
             py_entry("ruff", ruff_kind),
             py_entry("ty", Some(crate::config::LspServerKind::Ty)),
         ];
-        let mut context = Context {
-            checkout: Path::new("/checkout"),
-            entries: &entries,
-            servers: &both_servers,
-            server: None,
-            files: vec![],
-            outlines: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            usage: None,
-            surface: query::Surface::Cli,
-            server_hint: None,
-        };
+        let query = test_query_context(
+            Path::new("/checkout"),
+            entries.to_vec(),
+            both_servers.clone(),
+            None,
+            None,
+        );
+        let mut context = Context::for_test(&query, vec![], BTreeMap::new(), "check", None);
         let mut selects = 0;
         for file in ["first.py", "second.py"] {
             let err = context
@@ -357,18 +376,20 @@ fn outline_gate_skips_uncovered_extensions_even_when_a_server_is_named() {
     .unwrap();
     let servers = BTreeMap::from([("rust".into(), rust_cfg)]);
     let entries = [rust_entry];
-    let mut context = Context {
-        checkout: Path::new("/checkout"),
-        entries: &entries,
-        servers: &servers,
-        server: Some("rust"),
-        files: vec![],
-        outlines: BTreeMap::new(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: Some(query::Surface::Cli),
-    };
+    let query = test_query_context(
+        Path::new("/checkout"),
+        entries.to_vec(),
+        servers,
+        Some("rust"),
+        None,
+    );
+    let mut context = Context::for_test(
+        &query,
+        vec![],
+        BTreeMap::new(),
+        "show",
+        Some(query::Surface::Cli),
+    );
     let result = context
         .outline_with(
             Path::new("README.md"),
@@ -411,18 +432,20 @@ fn outline_gate_for_named_server_checks_only_that_servers_extensions() {
             ("py".into(), sibling_cfg),
         ]);
         let entries = [rust_entry.clone()];
-        let mut context = Context {
-            checkout: Path::new("/checkout"),
-            entries: &entries,
-            servers: &servers,
-            server: Some("rust"),
-            files: vec![],
-            outlines: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            usage: None,
-            surface: query::Surface::Cli,
-            server_hint: Some(query::Surface::Cli),
-        };
+        let query = test_query_context(
+            Path::new("/checkout"),
+            entries.to_vec(),
+            servers,
+            Some("rust"),
+            None,
+        );
+        let mut context = Context::for_test(
+            &query,
+            vec![],
+            BTreeMap::new(),
+            "show",
+            Some(query::Surface::Cli),
+        );
         let result = context
             .outline_with(
                 Path::new("app.py"),
@@ -445,36 +468,32 @@ fn fix_leaves_the_notes_alone_when_judging_fails() {
         }))
         .unwrap(),
     )]);
-    let context = || Context {
-        checkout: root.path(),
-        entries: &[],
-        servers: &servers,
-        server: None,
-        // `gone.txt` is listed but absent, so judging its line anchor fails.
-        files: vec!["a.rs".into(), "gone.txt".into()],
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: None,
-        outlines: BTreeMap::from([(
-            "a.rs".into(),
-            FileOutline {
-                nodes: fixed_symbols(),
-                dirty: false,
-            },
-        )]),
+    let query = test_query_context(root.path(), vec![], servers, None, None);
+    let context = || {
+        Context::for_test(
+            &query,
+            // `gone.txt` is listed but absent, so judging its line anchor fails.
+            vec!["a.rs".into(), "gone.txt".into()],
+            BTreeMap::from([(
+                "a.rs".into(),
+                FileOutline {
+                    nodes: fixed_symbols(),
+                    dirty: false,
+                },
+            )]),
+            "check",
+            None,
+        )
     };
     let stale = "`a.rs::Type ~4-5`";
     let source = format!("{stale} `gone.txt:1`");
     std::fs::write(&notes, &source).unwrap();
-    let error = check_file(&notes, std::path::Path::new("."), &mut context(), true)
-        .err()
-        .unwrap();
+    let error = check_file(&notes, &mut context(), true).err().unwrap();
     assert_eq!(error.exit_code(), 1);
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), source);
 
     std::fs::write(&notes, stale).unwrap();
-    let report = check_file(&notes, std::path::Path::new("."), &mut context(), true).unwrap();
+    let report = check_file(&notes, &mut context(), true).unwrap();
     assert_eq!(report.fixes.map(|fixes| fixes.len()), Some(1));
     assert_eq!(
         std::fs::read_to_string(&notes).unwrap(),
@@ -493,33 +512,29 @@ fn fix_reports_inside_hints_without_rewriting_them() {
         }))
         .unwrap(),
     )]);
-    let mut context = Context {
-        checkout: root.path(),
-        entries: &[],
-        servers: &servers,
-        server: None,
-        files: vec!["a.rs".into()],
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: None,
-        outlines: BTreeMap::from([(
+    let query = test_query_context(root.path(), vec![], servers, None, None);
+    let mut context = Context::for_test(
+        &query,
+        vec!["a.rs".into()],
+        BTreeMap::from([(
             "a.rs".into(),
             FileOutline {
                 nodes: fixed_symbols(),
                 dirty: false,
             },
         )]),
-    };
+        "check",
+        None,
+    );
     let source = "`a.rs::Type::method` (~15)\n`a.rs::Type::method ~4-5`\n";
     let expected = "`a.rs::Type::method` (~15)\n`a.rs::Type::method ~11-16`\n";
     std::fs::write(&notes, source).unwrap();
-    let fixed = check_file(&notes, std::path::Path::new("."), &mut context, true).unwrap();
+    let fixed = check_file(&notes, &mut context, true).unwrap();
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
     assert_eq!(fixed.exit_code(), 7);
     assert_eq!(fixed.fixes.as_ref().unwrap().len(), 1);
     assert_eq!(fixed.fixes.as_ref().unwrap()[0].line, 2);
-    let checked = check_file(&notes, std::path::Path::new("."), &mut context, false).unwrap();
+    let checked = check_file(&notes, &mut context, false).unwrap();
     assert_eq!(checked.exit_code(), 7);
     assert_eq!(
         serde_json::to_value(&fixed.anchors).unwrap(),
@@ -529,7 +544,7 @@ fn fix_reports_inside_hints_without_rewriting_them() {
         serde_json::to_value(checked.anchors[0].status).unwrap(),
         "line-inside"
     );
-    let again = check_file(&notes, std::path::Path::new("."), &mut context, true).unwrap();
+    let again = check_file(&notes, &mut context, true).unwrap();
     assert_eq!(again.exit_code(), 7);
     assert!(again.fixes.unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
@@ -577,24 +592,19 @@ fn rewrite_in(
                 "owner":true,"dirty":true
             })).collect::<Vec<_>>()}]
     })).unwrap();
-    let entries = [entry];
-    let mut context = Context {
-        checkout: Path::new("/checkout"),
-        entries: &entries,
-        servers: &servers,
-        server: None,
-        files: files.iter().map(|(path, ..)| path.into()).collect(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: None,
-        outlines: files
+    let query = test_query_context(Path::new("/checkout"), vec![entry], servers, None, None);
+    let mut context = Context::for_test(
+        &query,
+        files.iter().map(|(path, ..)| path.into()).collect(),
+        files
             .into_iter()
             .filter_map(|(path, nodes, dirty)| {
                 nodes.map(|nodes| (path.into(), FileOutline { nodes, dirty }))
             })
             .collect(),
-    };
+        "check",
+        None,
+    );
     let rewritten = fix::rewrite(source, &mut context).unwrap();
     assert_eq!(
         extract(&rewritten.0).len(),
@@ -1317,19 +1327,8 @@ fn external_only_report_needs_no_server_or_checkout_path() {
     let notes = root.path().join("notes.md");
     let text = "o/r@v1:absent.rs::f (~12)";
     std::fs::write(&notes, format!("`{text}`")).unwrap();
-    let report = run(
-        &[notes],
-        Path::new("."),
-        root.path(),
-        &[],
-        &BTreeMap::new(),
-        false,
-        None,
-        query::Surface::Cli,
-    )
-    .unwrap()
-    .remove(0)
-    .unwrap();
+    let query = test_query_context(root.path(), vec![], BTreeMap::new(), None, None);
+    let report = run(&query, &[notes], false).unwrap().remove(0).unwrap();
     assert_eq!(report.exit_code(), 0);
     let rendered = report.render(false).unwrap();
     assert_eq!(rendered.lines().count(), 1);
@@ -1375,19 +1374,8 @@ fn exact_ignored_paths_resolve_without_joining_suffix_matches() {
         "`plan-notes.md:~2`\n`tracked.md:~2`\n`plan-notes.md:~99`\n`absent.md:~1`\n`notes.md:~1`\n",
     )
     .unwrap();
-    let report = run(
-        &[notes],
-        Path::new("."),
-        root.path(),
-        &[],
-        &BTreeMap::new(),
-        false,
-        None,
-        query::Surface::Cli,
-    )
-    .unwrap()
-    .remove(0)
-    .unwrap();
+    let query = test_query_context(root.path(), vec![], BTreeMap::new(), None, None);
+    let report = run(&query, &[notes], false).unwrap().remove(0).unwrap();
     assert_eq!(
         report
             .anchors

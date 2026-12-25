@@ -63,7 +63,7 @@ fn defining_file(
     let Some(range) = &anchor.path_source else {
         return Ok(None);
     };
-    let PathMatch::Suffix(candidates) = resolve(context.checkout, &context.files, &anchor.path)
+    let PathMatch::Suffix(candidates) = resolve(&context.query.root, &context.files, &anchor.path)
     else {
         return Ok(None);
     };

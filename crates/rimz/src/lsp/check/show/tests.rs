@@ -1,3 +1,4 @@
+use super::super::tests::test_query_context;
 use super::*;
 use serde_json::json;
 
@@ -30,18 +31,14 @@ fn show_folder_reading_wins_and_preserves_the_enclosing_line_target() {
     for file in ["lib.rs", "src/lib.rs"] {
         std::fs::write(root.join(file), source()).unwrap();
     }
-    let context = Context {
-        checkout: root,
-        entries: &[],
-        servers: &BTreeMap::new(),
-        server: None,
-        files: vec!["lib.rs".into(), "src/lib.rs".into()],
-        outlines: BTreeMap::new(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: Some(query::Surface::Cli),
-    };
+    let query = test_query_context(root, vec![], BTreeMap::new(), None, None);
+    let context = Context::for_test(
+        &query,
+        vec!["lib.rs".into(), "src/lib.rs".into()],
+        BTreeMap::new(),
+        "show",
+        Some(query::Surface::Cli),
+    );
     let (anchor, position) = parse_argument("lib.rs:4").unwrap();
     let (anchor, path) = resolve_argument(&context, anchor, Path::new("src")).unwrap();
     assert_eq!(
@@ -64,18 +61,14 @@ fn show_folder_reading_wins_and_preserves_the_enclosing_line_target() {
 
 #[test]
 fn show_missing_folder_path_names_both_readings_and_the_suffix_fallback() {
-    let context = Context {
-        checkout: Path::new("/checkout"),
-        entries: &[],
-        servers: &BTreeMap::new(),
-        server: None,
-        files: Vec::new(),
-        outlines: BTreeMap::new(),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: Some(query::Surface::Cli),
-    };
+    let query = test_query_context(Path::new("/checkout"), vec![], BTreeMap::new(), None, None);
+    let context = Context::for_test(
+        &query,
+        Vec::new(),
+        BTreeMap::new(),
+        "show",
+        Some(query::Surface::Cli),
+    );
     let anchor = parse_argument("gone.rs:1-2").unwrap().0;
     let error = resolve_argument(&context, anchor, Path::new("src"))
         .err()
@@ -249,16 +242,11 @@ fn show_unavailable_outline_falls_back_only_for_bare_lines() {
         }))
         .unwrap(),
     )]);
+    let query = test_query_context(root.path(), vec![], servers, None, None);
     let blocks = show(
+        &query,
         &["lib.rs:2".into(), "lib.rs:~2".into(), "lib.rs:2:1".into()],
         false,
-        root.path(),
-        Path::new(""),
-        &[],
-        &servers,
-        None,
-        None,
-        query::Surface::Cli,
     )
     .unwrap();
     assert_eq!(blocks[0], ("lib.rs:2-2\n     2\tsecond\n".into(), 0));
@@ -475,25 +463,20 @@ fn show_named(
         std::fs::create_dir_all(root.join(folder).join("src")).unwrap();
         std::fs::write(root.join(folder).join("src/lib.rs"), "other\n".repeat(8)).unwrap();
     }
-    let servers = rust_servers();
-    let mut context = Context {
-        checkout: root,
-        entries: &[],
-        servers: &servers,
-        server: None,
-        files: vec!["src/lib.rs".into()],
-        outlines: BTreeMap::from([(
+    let query = test_query_context(root, vec![], rust_servers(), None, None);
+    let mut context = Context::for_test(
+        &query,
+        vec!["src/lib.rs".into()],
+        BTreeMap::from([(
             PathBuf::from("src/lib.rs"),
             FileOutline {
                 nodes: nodes(),
                 dirty: false,
             },
         )]),
-        failures: BTreeMap::new(),
-        usage: None,
-        surface: query::Surface::Cli,
-        server_hint: Some(query::Surface::Cli),
-    };
+        "show",
+        Some(query::Surface::Cli),
+    );
     let arguments: Vec<String> = arguments
         .iter()
         .map(|argument| (*argument).into())
@@ -505,7 +488,7 @@ fn show_named(
         parsed,
         Path::new(folder),
         false,
-        |context, name| define(context.checkout, name),
+        |context, name| define(&context.query.root, name),
     )
 }
 
@@ -606,20 +589,21 @@ fn show_name_outcomes_keep_their_exit_beside_other_blocks() {
 
 #[test]
 fn show_refuses_text_that_is_neither_an_anchor_nor_a_name() {
+    let query = test_query_context(
+        Path::new("/does-not-exist"),
+        vec![],
+        BTreeMap::new(),
+        None,
+        None,
+    );
     let show_all = |arguments: &[&str]| {
         show(
+            &query,
             &arguments
                 .iter()
                 .map(|argument| (*argument).into())
                 .collect::<Vec<_>>(),
             false,
-            Path::new("/does-not-exist"),
-            Path::new(""),
-            &[],
-            &BTreeMap::new(),
-            None,
-            None,
-            query::Surface::Cli,
         )
     };
     for argument in ["a b", "src/lib.rs:12:batch", "Store::", "::open", "1abc"] {
@@ -638,17 +622,18 @@ fn show_refuses_text_that_is_neither_an_anchor_nor_a_name() {
 
 #[test]
 fn show_validates_the_whole_batch_before_reading() {
+    let query = test_query_context(
+        Path::new("/does-not-exist"),
+        vec![],
+        BTreeMap::new(),
+        None,
+        None,
+    );
     assert!(
         show(
+            &query,
             &["src/lib.rs::Parent".into(), "not-an-anchor".into()],
             false,
-            Path::new("/does-not-exist"),
-            Path::new(""),
-            &[],
-            &BTreeMap::new(),
-            None,
-            None,
-            query::Surface::Cli,
         )
         .is_err()
     );

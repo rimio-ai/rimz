@@ -1,6 +1,6 @@
 //! Validate Markdown anchors against checkout files and language-server outlines.
 
-use super::{LspErr, registry};
+use super::{LspErr, invoke::QueryContext, registry};
 use super::{protocol::Symbols, query};
 use pulldown_cmark::{Event, Parser};
 use serde::Serialize;
@@ -13,43 +13,25 @@ mod fix;
 mod show;
 pub(super) use show::show;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "check runs with checkout inputs, flags, usage log, and caller surface"
-)]
 pub(super) fn run(
+    query: &QueryContext,
     notes: &[PathBuf],
-    dir: &Path,
-    root: &Path,
-    entries: &[registry::Entry],
-    servers: &BTreeMap<String, crate::config::LspServerConfig>,
     fix: bool,
-    usage: Option<&super::usage::Log>,
-    surface: query::Surface,
 ) -> Result<Vec<Result<Report, query::QueryErr>>, query::QueryErr> {
-    let mut context = Context::new(
-        root,
-        entries,
-        servers,
-        None,
-        usage.map(|log| (log, "check")),
-        surface,
-        None,
-    )?;
+    let mut context = Context::new(query, "check", None)?;
     Ok(notes
         .iter()
-        .map(|notes| check_file(notes, dir, &mut context, fix))
+        .map(|notes| check_file(notes, &mut context, fix))
         .collect())
 }
 
-/// `notes` as given names the report; it is read relative to `dir`.
 fn check_file(
     notes: &Path,
-    dir: &Path,
     context: &mut Context<'_>,
     fix: bool,
 ) -> Result<Report, query::QueryErr> {
-    let root = context.checkout;
+    let root = &context.query.root;
+    let dir = &context.query.dir;
     let source = std::fs::read_to_string(dir.join(notes))
         .map_err(|error| {
             std::io::Error::new(
@@ -114,16 +96,11 @@ fn check_file(
 }
 
 struct Context<'a> {
-    checkout: &'a Path,
-    entries: &'a [registry::Entry],
-    servers: &'a BTreeMap<String, crate::config::LspServerConfig>,
-    /// The `--server` every request in this call goes to, or `None` to select per file.
-    server: Option<&'a str>,
+    query: &'a QueryContext,
     files: Vec<PathBuf>,
     outlines: BTreeMap<PathBuf, FileOutline>,
     failures: BTreeMap<String, Failure>,
     usage: Option<(&'a super::usage::Log, &'static str)>,
-    surface: query::Surface,
     /// `None` for `check` (which takes no server argument on either surface).
     server_hint: Option<query::Surface>,
 }
@@ -180,14 +157,11 @@ struct FileOutline {
 
 impl<'a> Context<'a> {
     fn new(
-        root: &'a Path,
-        entries: &'a [registry::Entry],
-        servers: &'a BTreeMap<String, crate::config::LspServerConfig>,
-        server: Option<&'a str>,
-        usage: Option<(&'a super::usage::Log, &'static str)>,
-        surface: query::Surface,
+        query: &'a QueryContext,
+        usage_kind: &'static str,
         server_hint: Option<query::Surface>,
     ) -> Result<Self, query::QueryErr> {
+        let root = &query.root;
         let output = crate::proc::git_command(root)
             .args([
                 "ls-files",
@@ -217,15 +191,11 @@ impl<'a> Context<'a> {
         files.sort();
         files.dedup();
         Ok(Self {
-            checkout: root,
-            entries,
-            servers,
-            server,
+            query,
             files,
             outlines: BTreeMap::new(),
             failures: BTreeMap::new(),
-            usage,
-            surface,
+            usage: query.usage.as_ref().map(|log| (log, usage_kind)),
             server_hint,
         })
     }
@@ -236,7 +206,7 @@ impl<'a> Context<'a> {
             result.detail = qualifier;
             return Err(Box::new(result));
         }
-        let matched = resolve(self.checkout, &self.files, &anchor.path);
+        let matched = resolve(&self.query.root, &self.files, &anchor.path);
         let matches = match &matched {
             PathMatch::Exact(path) => std::slice::from_ref(path),
             PathMatch::Suffix(paths) => paths.as_slice(),
@@ -270,10 +240,12 @@ impl<'a> Context<'a> {
     }
 
     fn is_dirty(&self, path: &Path) -> Result<bool, LspErr> {
-        let uri = url::Url::from_file_path(self.checkout.join(path))
+        let root = &self.query.root;
+        let uri = url::Url::from_file_path(root.join(path))
             .map_err(|()| LspErr::Protocol(format!("not an absolute path: {}", path.display())))?;
         let key = query::DocumentKey::new(uri.as_str());
         Ok(self
+            .query
             .entries
             .iter()
             .flat_map(query::dirty_documents)
@@ -281,16 +253,19 @@ impl<'a> Context<'a> {
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
-        let (checkout, entries, servers, server, server_hint) = (
-            self.checkout,
-            self.entries,
-            self.servers,
-            self.server,
-            self.server_hint,
-        );
+        let (query, server_hint) = (self.query, self.server_hint);
         self.outline_with(
             path,
-            || query::select(checkout, entries, servers, server, Some(path), server_hint),
+            || {
+                query::select(
+                    &query.root,
+                    &query.entries,
+                    &query.servers,
+                    query.server.as_deref(),
+                    Some(path),
+                    server_hint,
+                )
+            },
             |server, path| {
                 query::execute(
                     server,
@@ -304,10 +279,10 @@ impl<'a> Context<'a> {
     /// Look `name` up as `def` does, on the server this call selects with no path.
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
         let entry = query::select(
-            self.checkout,
-            self.entries,
-            self.servers,
-            self.server,
+            &self.query.root,
+            &self.query.entries,
+            &self.query.servers,
+            self.query.server.as_deref(),
             None,
             self.server_hint,
         )?;
@@ -327,7 +302,7 @@ impl<'a> Context<'a> {
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-        if !query::covers_extension(self.servers, self.server, extension) {
+        if !query::covers_extension(&self.query.servers, self.query.server.as_deref(), extension) {
             return Ok(None);
         }
         let dirty = self.is_dirty(path)?;
@@ -336,10 +311,10 @@ impl<'a> Context<'a> {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 // Selection probes broker liveness, so check the memo before selecting again.
                 let mut candidates = query::matching_entries(
-                    self.checkout,
-                    self.entries,
-                    self.servers,
-                    self.server,
+                    &self.query.root,
+                    &self.query.entries,
+                    &self.query.servers,
+                    self.query.server.as_deref(),
                     Some(extension),
                 );
                 let server = candidates.next().filter(|_| candidates.next().is_none());

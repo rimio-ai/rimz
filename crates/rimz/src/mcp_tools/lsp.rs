@@ -11,10 +11,13 @@ use crate::mcp::{Answer, Failure};
 
 pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
     let dir = tools.dir(args.cwd.as_deref())?;
-    let context = QueryContext::open(&dir, None, tools.pinned_room.clone(), Surface::Mcp)?;
-    context
-        .validate_server(args.server.as_deref())
-        .map_err(|err| Failure::new(err.to_string()))?;
+    let context = QueryContext::open(
+        &dir,
+        None,
+        tools.pinned_room.clone(),
+        args.server.clone(),
+        Surface::Mcp,
+    )?;
     let mut text = String::new();
     let emit = |chunk: &str| {
         text.push_str(chunk);
@@ -22,7 +25,7 @@ pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
     };
     let answered = match args.verb {
         LspVerb::Show => {
-            let shown = invoke::show(&context, &args.targets, args.full, args.server.as_deref())
+            let shown = invoke::show(&context, &args.targets, args.full)
                 .map_err(|err| Failure::new(err.to_string()))?;
             return match shown.error {
                 Some(error) => Err(Failure::new(error)),
@@ -37,7 +40,6 @@ pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
             &context,
             query_verb(verb),
             &args.targets,
-            args.server.as_deref(),
             false,
             options(args),
             emit,
