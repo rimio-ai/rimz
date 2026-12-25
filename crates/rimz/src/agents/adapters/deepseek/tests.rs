@@ -5518,3 +5518,89 @@ fn first_event_at_and_last_activity_ignore_replaced_tool_result_non_user_and_att
     );
     assert_eq!(append_tool_result.last_activity, ts(created_ms + 5_000));
 }
+
+#[test]
+fn plain_header_matches_zstd_length_bound() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let make_sized_header = |target_bytes: usize| {
+        let mut value = header_line("sess-bound", 1_760_000_000_000, "/work/repo");
+        value["extra"] = json!("");
+        let overhead = value.to_string().len();
+        value["extra"] = json!("a".repeat(target_bytes - overhead));
+        let rendered = value.to_string();
+        assert_eq!(rendered.len(), target_bytes);
+        value
+    };
+
+    let exact_limit = 256 * 1024;
+    let at_limit = make_sized_header(exact_limit);
+    let plain_at = dir.path().join("at-limit.v4.jsonl");
+    let zstd_at = dir.path().join("at-limit.v4.jsonl.zstd");
+    fs::write(&plain_at, format!("{at_limit}\n")).unwrap();
+    fs::write(&zstd_at, frame(&[at_limit])).unwrap();
+    assert_eq!(
+        super::log::read_session_header_result(&zstd_at)
+            .unwrap()
+            .unwrap()
+            .id,
+        "sess-bound"
+    );
+    assert_eq!(
+        super::log::read_session_header_result(&plain_at)
+            .unwrap()
+            .unwrap()
+            .id,
+        "sess-bound"
+    );
+
+    let over_limit = make_sized_header(exact_limit + 1);
+    let plain_over = dir.path().join("over-limit.v4.jsonl");
+    let zstd_over = dir.path().join("over-limit.v4.jsonl.zstd");
+    fs::write(&plain_over, format!("{over_limit}\n")).unwrap();
+    fs::write(&zstd_over, frame(&[over_limit])).unwrap();
+    assert!(
+        super::log::read_session_header_result(&zstd_over)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::log::read_session_header_result(&plain_over)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn resolve_log_path_falls_back_to_valid_plain_when_zstd_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join(PLAIN_LOG_FILENAME);
+    let zstd = dir.path().join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &plain,
+        format!(
+            "{}\n",
+            header_line("sess-fallback", 1_760_000_000_000, "/work/repo")
+        ),
+    )
+    .unwrap();
+    fs::write(&zstd, b"corrupt-not-zstd").unwrap();
+
+    assert_eq!(resolve_log_path(dir.path()), Some(plain.clone()));
+    assert_eq!(
+        read_session_log(dir.path()).unwrap().header.id,
+        "sess-fallback"
+    );
+
+    fs::write(
+        &zstd,
+        frame(&[header_line("sess-zstd", 1_760_000_000_000, "/work/repo")]),
+    )
+    .unwrap();
+    assert_eq!(resolve_log_path(dir.path()), Some(zstd.clone()));
+
+    fs::remove_file(&plain).unwrap();
+    let opens_before = super::log::test_file_opens();
+    assert_eq!(resolve_log_path(dir.path()), Some(zstd));
+    assert_eq!(super::log::test_file_opens(), opens_before);
+}

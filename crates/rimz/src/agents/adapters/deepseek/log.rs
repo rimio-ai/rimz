@@ -155,13 +155,22 @@ impl SessionLog {
 }
 
 pub(super) fn resolve_log_path(session_dir: &Path) -> Option<PathBuf> {
-    for name in [ZSTD_LOG_FILENAME, PLAIN_LOG_FILENAME] {
-        let candidate = session_dir.join(name);
-        if is_regular_file(&candidate) {
-            return Some(candidate);
+    let zstd = session_dir.join(ZSTD_LOG_FILENAME);
+    let plain = session_dir.join(PLAIN_LOG_FILENAME);
+    match (is_regular_file(&zstd), is_regular_file(&plain)) {
+        (true, false) => Some(zstd),
+        (false, true) => Some(plain),
+        (false, false) => None,
+        (true, true) => {
+            if read_session_header(&zstd).is_some() {
+                Some(zstd)
+            } else if read_session_header(&plain).is_some() {
+                Some(plain)
+            } else {
+                Some(zstd)
+            }
         }
     }
-    None
 }
 
 pub(super) fn read_session_log(path: &Path) -> Option<SessionLog> {
@@ -238,7 +247,7 @@ pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<Sessi
     } else {
         let mut line = Vec::new();
         reader
-            .take(MAX_HEADER_LINE_BYTES as u64)
+            .take(MAX_HEADER_LINE_BYTES as u64 + 1)
             .read_until(b'\n', &mut line)?;
         if !line.ends_with(b"\n") {
             return Ok(None);
@@ -534,7 +543,11 @@ fn read_plain_log(
 ) -> io::Result<Option<SessionLog>> {
     let mut acc = RecordAccumulator::new(max_line_bytes);
     loop {
-        let buf = reader.fill_buf()?;
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if buf.is_empty() {
             break;
         }
@@ -992,4 +1005,49 @@ fn detail_at(value: Option<&Value>, path: &str) -> Option<String> {
 pub(super) fn clean_detail(raw: &str) -> Option<String> {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     (!collapsed.is_empty()).then_some(collapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_plain_log_retries_interrupted_reads() {
+        struct InterruptedOnce {
+            bytes: Vec<u8>,
+            pos: usize,
+            interrupted: bool,
+        }
+
+        impl Read for InterruptedOnce {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"));
+                }
+                let remaining = &self.bytes[self.pos..];
+                let count = remaining.len().min(buf.len());
+                buf[..count].copy_from_slice(&remaining[..count]);
+                self.pos += count;
+                Ok(count)
+            }
+        }
+
+        let content = concat!(
+            r#"{"type":"session","version":4,"id":"sess-eintr","createdAt":1760000000000,"cwd":"/work/repo"}"#,
+            "\n",
+            r#"{"type":"turn/start","seq":0,"time":1760000001000,"data":{"turn":1}}"#,
+            "\n",
+        );
+        let mut reader = BufReader::new(InterruptedOnce {
+            bytes: content.as_bytes().to_vec(),
+            pos: 0,
+            interrupted: false,
+        });
+        let log = read_plain_log(&mut reader, MAX_LINE_BYTES)
+            .expect("EINTR must be retried")
+            .expect("valid plain log");
+        assert_eq!(log.header.id, "sess-eintr");
+        assert_eq!(log.records_from(0).len(), 1);
+    }
 }

@@ -525,6 +525,7 @@ fn latest_log_mtime(session_dir: &Path) -> Option<std::time::SystemTime> {
         .filter_map(|name| {
             fs::symlink_metadata(session_dir.join(name))
                 .ok()
+                .filter(|meta| meta.file_type().is_file())
                 .and_then(|meta| meta.modified().ok())
         })
         .max()
@@ -851,4 +852,26 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
             "/home/user/.dsh/sessions/--workspace-project--/11111111-1111-4111-8111-111111111111/session.v4.jsonl.zstd",
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_log_mtime_ignores_non_regular_log_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_zstd_dir = dir.path().join(ZSTD_LOG_FILENAME);
+        fs::create_dir(&fake_zstd_dir).unwrap();
+        assert_eq!(latest_log_mtime(dir.path()), None);
+
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&fake_zstd_dir).unwrap();
+            let outside = dir.path().join("outside.jsonl");
+            fs::write(&outside, "data").unwrap();
+            std::os::unix::fs::symlink(&outside, &fake_zstd_dir).unwrap();
+            assert_eq!(latest_log_mtime(dir.path()), None);
+        }
+    }
 }
