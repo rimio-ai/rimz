@@ -19,7 +19,9 @@ enum Error {
     NoCredentials,
     #[error("reading kimi OAuth credentials: {0}")]
     Io(#[from] std::io::Error),
-    #[error("parsing kimi OAuth credentials or usage response: {0}")]
+    #[error("parsing kimi OAuth credentials failed")]
+    CredentialsParse,
+    #[error("parsing kimi OAuth usage response: {0}")]
     Parse(#[from] serde_json::Error),
     #[error("kimi OAuth usage unavailable")]
     Unavailable,
@@ -89,7 +91,8 @@ fn load_token(path: &Path) -> Result<String, Error> {
         }
         Err(error) => return Err(Error::Io(error)),
     };
-    let credentials = serde_json::from_slice::<super::account::Credentials>(&bytes)?;
+    let credentials = serde_json::from_slice::<super::account::Credentials>(&bytes)
+        .map_err(|_| Error::CredentialsParse)?;
     let expires_at = credentials.expires_at.ok_or(Error::NoCredentials)?;
     if !expires_at.is_finite()
         || expires_at <= (Timestamp::now().as_second().saturating_add(60)) as f64
@@ -147,10 +150,11 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
     })
     .collect::<Vec<_>>();
     let extra_credits = root.get("boosterWallet").and_then(parse_booster_wallet);
-    let reported_plan = ["plan", "planName"]
-        .into_iter()
-        .find_map(|key| root.get(key).and_then(Value::as_str))
-        .and_then(non_empty_trimmed);
+    let reported_plan = ["plan", "planName"].into_iter().find_map(|key| {
+        root.get(key)
+            .and_then(Value::as_str)
+            .and_then(non_empty_trimmed)
+    });
     if usages.is_none() && extra_credits.is_none() {
         return Err(Error::Schema {
             shape: "no-known-usage-fields",
@@ -199,16 +203,23 @@ fn parse_booster_wallet(wallet: &Value) -> Option<ExtraCredits> {
         .and_then(integer)
         .map(fixed_point_cents)
         .map(|cents| cents as f64 / 100.0);
-    let monthly_limit = parse_money(wallet.get("monthlyChargeLimit"));
-    let monthly_used = parse_money(wallet.get("monthlyUsed"));
-    if [monthly_limit.as_ref(), monthly_used.as_ref()]
+    let limit_value = wallet.get("monthlyChargeLimit");
+    let used_value = wallet.get("monthlyUsed");
+    if [limit_value, used_value]
         .into_iter()
         .flatten()
-        .filter_map(|(_, currency)| currency.as_deref())
+        .filter_map(|value| {
+            value
+                .get("currency")
+                .and_then(Value::as_str)
+                .and_then(non_empty_trimmed)
+        })
         .any(|currency| !currency.eq_ignore_ascii_case("USD"))
     {
         return None;
     }
+    let monthly_limit = parse_money(limit_value);
+    let monthly_used = parse_money(used_value);
     let enabled = wallet
         .get("monthlyChargeLimitEnabled")
         .and_then(Value::as_bool)
@@ -216,9 +227,9 @@ fn parse_booster_wallet(wallet: &Value) -> Option<ExtraCredits> {
     let (limit_usd, used_usd) = if enabled {
         (
             monthly_limit
-                .map(|(cents, _)| cents as f64 / 100.0)
+                .map(|cents| cents as f64 / 100.0)
                 .filter(|limit| *limit > 0.0),
-            monthly_used.map(|(cents, _)| cents as f64 / 100.0),
+            monthly_used.map(|cents| cents as f64 / 100.0),
         )
     } else {
         (None, None)
@@ -226,14 +237,8 @@ fn parse_booster_wallet(wallet: &Value) -> Option<ExtraCredits> {
     Some(ExtraCredits::known(used_usd, remaining_usd, limit_usd))
 }
 
-fn parse_money(value: Option<&Value>) -> Option<(i64, Option<String>)> {
-    let value = value?;
-    let cents = integer(value.get("priceInCents")?)?;
-    let currency = value
-        .get("currency")
-        .and_then(Value::as_str)
-        .and_then(non_empty_trimmed);
-    Some((cents, currency))
+fn parse_money(value: Option<&Value>) -> Option<i64> {
+    integer(value?.get("priceInCents")?)
 }
 
 fn integer(value: &Value) -> Option<i64> {
@@ -577,5 +582,87 @@ mod tests {
             matches!(custom_env_base, AccountUsageProbe::NoCredentials(_)),
             "custom env base must refuse before reading malformed token, got {custom_env_base:?}"
         );
+    }
+
+    #[test]
+    fn blank_plan_falls_back_to_plan_name() {
+        for blank in ["", "   "] {
+            let body = json!({
+                "usages": {"limit_5h": {"used_ratio": 0.25}},
+                "plan": blank,
+                "planName": "  Pro  ",
+            })
+            .to_string();
+            let snapshot = parse_response(&body, Timestamp::UNIX_EPOCH).unwrap();
+            assert_eq!(snapshot.plan.as_deref(), Some("Pro"), "plan={blank:?}");
+        }
+    }
+
+    #[test]
+    fn booster_wallet_rejects_non_usd_currency_even_without_price_in_cents() {
+        for wallet in [
+            json!({
+                "balance": {"type": "BOOSTER", "amount": 500_000_000, "amountLeft": 250_000_000},
+                "monthlyChargeLimitEnabled": false,
+                "monthlyChargeLimit": {"currency": "CNY"}
+            }),
+            json!({
+                "balance": {"type": "BOOSTER", "amount": 500_000_000, "amountLeft": 250_000_000},
+                "monthlyChargeLimitEnabled": false,
+                "monthlyUsed": {"currency": "EUR"}
+            }),
+        ] {
+            let body = json!({
+                "usages": {"limit_5h": {"used_ratio": 0.1}},
+                "boosterWallet": wallet,
+            })
+            .to_string();
+            let snapshot = parse_response(&body, Timestamp::UNIX_EPOCH).unwrap();
+            assert!(
+                snapshot.extra_credits.is_none(),
+                "non-USD currency without priceInCents must drop extra_credits: {body}"
+            );
+        }
+
+        let usd_without_cents = json!({
+            "usages": {"limit_5h": {"used_ratio": 0.1}},
+            "boosterWallet": {
+                "balance": {"type": "BOOSTER", "amount": 500_000_000, "amountLeft": 250_000_000},
+                "monthlyChargeLimitEnabled": false,
+                "monthlyChargeLimit": {"currency": "USD"}
+            }
+        })
+        .to_string();
+        let snapshot = parse_response(&usd_without_cents, Timestamp::UNIX_EPOCH).unwrap();
+        assert!(snapshot.extra_credits.is_some());
+    }
+
+    #[test]
+    fn load_token_redacts_credential_parse_errors() {
+        use crate::agents::credits::AccountUsageReportable as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body, secret) in [
+            (
+                "bad-expires.json",
+                r#"{"access_token":"tok","expires_at":"opaque-expires-marker"}"#,
+                "opaque-expires-marker",
+            ),
+            (
+                "bare-string.json",
+                r#""opaque-token-marker""#,
+                "opaque-token-marker",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            let err = load_token(&path).unwrap_err();
+            assert_eq!(err.fault(), AccountUsageFault::Transient);
+            let message = err.to_string();
+            assert!(
+                !message.contains(secret),
+                "parse error must not leak credential bytes: {message}"
+            );
+        }
     }
 }
