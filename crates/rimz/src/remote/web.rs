@@ -20,8 +20,8 @@ pub fn bind_local_relay(session: &str, override_port: Option<u16>) -> io::Result
     if let Some(port) = override_port {
         return TcpListener::bind(("127.0.0.1", port));
     }
-    let preferred = derive_port(session, &LOCAL_PORT_RANGE);
-    if let Some(listener) = bind_first_local_port(port_scan(preferred, &LOCAL_PORT_RANGE)) {
+    let preferred = derive_port(session);
+    if let Some(listener) = bind_first_local_port(port_scan(preferred)) {
         return Ok(listener);
     }
     Err(io::Error::new(
@@ -41,16 +41,16 @@ pub fn reserve_forward_port() -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-fn derive_port(session: &str, range: &RangeInclusive<u16>) -> u16 {
-    let span = u32::from(*range.end()) - u32::from(*range.start()) + 1;
+fn derive_port(session: &str) -> u16 {
+    let span = u32::from(*LOCAL_PORT_RANGE.end()) - u32::from(*LOCAL_PORT_RANGE.start()) + 1;
     let offset = crc32fast::hash(session.as_bytes()) % span;
     // CRC modulo span bounds the offset to the inclusive u16 port range.
-    *range.start() + u16::try_from(offset).expect("CRC offset fits in port range")
+    *LOCAL_PORT_RANGE.start() + u16::try_from(offset).expect("CRC offset fits in port range")
 }
 
-fn port_scan(preferred: u16, range: &RangeInclusive<u16>) -> impl Iterator<Item = u16> + use<> {
-    let start = *range.start();
-    let end = *range.end();
+fn port_scan(preferred: u16) -> impl Iterator<Item = u16> + use<> {
+    let start = *LOCAL_PORT_RANGE.start();
+    let end = *LOCAL_PORT_RANGE.end();
     (preferred..=end).chain(start..preferred)
 }
 
@@ -78,13 +78,26 @@ pub fn web_prep_spec(
         &format!("rimz web {flags} --"),
         &format!("rimz web {flags} --session"),
     );
-    one_shot_spec(
-        target,
+    let mut env_setup = format!(
+        "export TERM=xterm-256color; export COLORTERM=truecolor; export {REMOTE_CLIENT_VERSION_ENV}={}; ",
+        sh_quote(crate::build_id::VERSION),
+    );
+    if options.force_version {
+        env_setup.push_str(&format!("export {REMOTE_FORCE_VERSION_ENV}=1; "));
+    }
+    env_setup.push_str(&client_size_env_setup(options.client_size));
+    let snippet = remote_exec_snippet(
+        target.host_display(),
+        &env_setup,
+        &remote_path_guard(target),
         &command,
-        options.client_size,
-        options.force_version,
-        control,
-    )
+    );
+    CommandSpec::new(ssh_program())
+        .args(["-o", "ConnectTimeout=10"])
+        .args(control.into_iter().flat_map(super::control_options))
+        .args(["--"])
+        .arg(target.ssh_destination().as_str())
+        .arg(snippet)
 }
 
 pub fn web_tunnel_spec(target: &RemoteTarget, local_port: u16, remote_port: u16) -> CommandSpec {
@@ -125,43 +138,6 @@ pub fn web_control_forward_spec(
     )
 }
 
-fn one_shot_spec(
-    target: &RemoteTarget,
-    rimz: &str,
-    client_size: Option<(u16, u16)>,
-    force_version: bool,
-    control: Option<&Path>,
-) -> CommandSpec {
-    CommandSpec::new(ssh_program())
-        .args(["-o", "ConnectTimeout=10"])
-        .args(control.into_iter().flat_map(super::control_options))
-        .args(["--"])
-        .arg(target.ssh_destination().as_str())
-        .arg(web_snippet(target, rimz, client_size, force_version))
-}
-
-fn web_snippet(
-    target: &RemoteTarget,
-    rimz: &str,
-    client_size: Option<(u16, u16)>,
-    force_version: bool,
-) -> String {
-    let mut env_setup = format!(
-        "export TERM=xterm-256color; export COLORTERM=truecolor; export {REMOTE_CLIENT_VERSION_ENV}={}; ",
-        sh_quote(crate::build_id::VERSION),
-    );
-    if force_version {
-        env_setup.push_str(&format!("export {REMOTE_FORCE_VERSION_ENV}=1; "));
-    }
-    env_setup.push_str(&client_size_env_setup(client_size));
-    remote_exec_snippet(
-        target.host_display(),
-        &env_setup,
-        &remote_path_guard(target),
-        rimz,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,17 +148,15 @@ mod tests {
 
     #[test]
     fn local_port_derivation_is_stable_and_in_range() {
-        let first = derive_port("rimz-project-a1b2c3", &LOCAL_PORT_RANGE);
-        assert_eq!(first, derive_port("rimz-project-a1b2c3", &LOCAL_PORT_RANGE));
+        let first = derive_port("rimz-project-a1b2c3");
+        assert_eq!(first, derive_port("rimz-project-a1b2c3"));
         assert!(LOCAL_PORT_RANGE.contains(&first));
     }
 
     #[test]
     fn local_port_scan_wraps_at_the_range_end() {
         assert_eq!(
-            port_scan(8398, &LOCAL_PORT_RANGE)
-                .take(4)
-                .collect::<Vec<_>>(),
+            port_scan(8398).take(4).collect::<Vec<_>>(),
             [8398, 8399, 8300, 8301]
         );
     }

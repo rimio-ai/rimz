@@ -64,19 +64,13 @@ type Result<T> = std::result::Result<T, AliasErr>;
 pub struct RemoteAlias {
     pub name: String,
     pub target: String,
-    #[serde(
-        default = "default_reconnect",
-        skip_serializing_if = "is_default_reconnect"
-    )]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub reconnect: bool,
-    #[serde(default = "default_resume", skip_serializing_if = "is_resume")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub resume: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub mux: Option<MuxName>,
-    #[serde(
-        default = "default_auto_forward",
-        skip_serializing_if = "is_auto_forward"
-    )]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_forward: bool,
 }
 
@@ -176,13 +170,15 @@ impl RemoteAliases {
         Ok(())
     }
 
-    pub fn remove(&mut self, name: &str) -> Result<()> {
-        let len_before = self.entries.len();
+    pub fn remove(&mut self, name: &str) -> Result<RemoteAlias> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.name == name)
+            .ok_or_else(|| AliasErr::NotFound(name.to_owned()))?;
+        let removed = self.entries.remove(index);
         self.entries.retain(|entry| entry.name != name);
-        if self.entries.len() == len_before {
-            return Err(AliasErr::NotFound(name.to_owned()));
-        }
-        Ok(())
+        Ok(removed)
     }
 
     pub fn rename(&mut self, old: &str, new: String) -> Result<()> {
@@ -230,27 +226,11 @@ fn sort_key(a: &RemoteAlias, b: &RemoteAlias) -> std::cmp::Ordering {
     a.name.cmp(&b.name)
 }
 
-fn default_reconnect() -> bool {
+fn default_true() -> bool {
     true
 }
 
-fn is_default_reconnect(value: &bool) -> bool {
-    *value
-}
-
-fn default_resume() -> bool {
-    true
-}
-
-fn is_resume(value: &bool) -> bool {
-    *value
-}
-
-fn default_auto_forward() -> bool {
-    true
-}
-
-fn is_auto_forward(value: &bool) -> bool {
+fn is_true(value: &bool) -> bool {
     *value
 }
 

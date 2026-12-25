@@ -11,7 +11,7 @@ use crate::mux::CommandSpec;
 use super::{RemoteTarget, link::PortsScope};
 
 const MAX_CANDIDATE_PORTS: usize = 32;
-const MAX_ACTIVE_FORWARDS: usize = 16;
+pub const MAX_ACTIVE_FORWARDS: usize = 16;
 const CLOSE_MISSING_REPORTS: u8 = 3;
 const LOCAL_PORT_SCAN: u16 = 16;
 

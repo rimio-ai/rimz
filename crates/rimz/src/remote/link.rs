@@ -447,19 +447,7 @@ pub fn probe_stream_spec(target: &RemoteTarget, control_path: &Path) -> CommandS
 
 /// The configured probe interval. `RIMZ_REMOTE_PROBE_MS=0` disables probing.
 pub fn probe_interval_from_env() -> Option<Duration> {
-    match env_ms(PROBE_INTERVAL_ENV) {
-        Some(ms) if ms.is_zero() => None,
-        Some(ms) => Some(ms),
-        None => Some(LINK_PROBE_INTERVAL),
-    }
-}
-
-pub fn probe_timeout_from_env() -> Duration {
-    env_ms(PROBE_TIMEOUT_ENV).unwrap_or(LINK_PROBE_TIMEOUT)
-}
-
-pub fn blackout_after_from_env() -> Duration {
-    env_ms(BLACKOUT_AFTER_ENV).unwrap_or(LINK_BLACKOUT_AFTER)
+    super::env_interval_ms(PROBE_INTERVAL_ENV, LINK_PROBE_INTERVAL)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,7 +627,14 @@ pub struct LinkMonitor {
 }
 
 impl LinkMonitor {
-    pub fn with_timeout(timeout: Duration, blackout_after: Duration) -> Self {
+    pub fn from_env() -> Self {
+        Self::with_timeout(
+            env_ms(PROBE_TIMEOUT_ENV).unwrap_or(LINK_PROBE_TIMEOUT),
+            env_ms(BLACKOUT_AFTER_ENV).unwrap_or(LINK_BLACKOUT_AFTER),
+        )
+    }
+
+    fn with_timeout(timeout: Duration, blackout_after: Duration) -> Self {
         Self {
             window: ProbeWindow::with_timeout(timeout),
             blackout_after,

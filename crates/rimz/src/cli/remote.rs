@@ -348,14 +348,12 @@ pub fn run(args: RemoteArgs, globals: &GlobalFlags) -> Result<()> {
         } => setup::run(alias_or_host, latest, globals),
         RemoteSubcmd::Rm { name } => {
             let mut aliases = RemoteAliases::load().context("loading remote aliases")?;
-            let target = aliases.get(&name).map(|entry| entry.target.clone());
-            aliases.remove(&name)?;
+            let removed = aliases.remove(&name)?;
             aliases.save().context("saving remote aliases")?;
-            // Successful removal proves the entry existed.
             writeln!(
                 super::render::out(),
                 "removed {name} (was {})",
-                target.expect("removed entry existed")
+                removed.target
             )?;
             Ok(())
         }
