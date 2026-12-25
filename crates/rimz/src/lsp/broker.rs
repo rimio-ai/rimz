@@ -671,25 +671,16 @@ fn initialize_and_run(
         let settings = shared.settings();
         (initialize_params(&settings), settings.editor_check_on_save)
     };
-    let (messages_tx, messages) = mpsc::channel();
-    let sender = shared.router.clone();
-    std::thread::spawn(move || {
-        for frame in messages {
-            if sender
-                .send(router::RouterEvent::Message(epoch, frame))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
     // Piped handles were requested on this child and have not yet been taken.
+    let sender = shared.router.clone();
     let wake = Arc::downgrade(shared);
-    let transport = Transport::start_with_on_close(
+    let transport = Transport::start(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
         shared.settings.clone(),
-        messages_tx,
+        move |frame| {
+            let _ = sender.send(router::RouterEvent::Message(epoch, frame));
+        },
         move || {
             if let Some(wake) = wake.upgrade() {
                 // Pair transport closure with the supervisor's pre-wait model lock.
@@ -874,17 +865,7 @@ fn run(
     }
     // Bound graceful shutdown without joining the writer thread before `Server::drop` kills
     // a server that stopped draining stdin.
-    let deadline = Instant::now() + Duration::from_secs(1);
-    if let Ok((id, response)) = transport.request("shutdown", Value::Null) {
-        let _ = response.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        transport.cancel(id);
-        if transport.notify("exit", Value::Null).is_ok() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !remaining.is_zero() {
-                let _ = transport.flush(remaining);
-            }
-        }
-    }
+    transport.shutdown(Duration::from_secs(1));
     Ok(())
 }
 
@@ -1260,7 +1241,8 @@ mod tests {
                 editor_check_on_save: None,
                 folders: Value::Null,
             })),
-            mpsc::channel().0,
+            |_| {},
+            || {},
         ));
         tearing_down.stop(StopReason::StoppedByHand);
         assert_eq!(

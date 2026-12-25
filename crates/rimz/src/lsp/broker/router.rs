@@ -445,7 +445,8 @@ mod tests {
                         wire.try_clone().unwrap(),
                         wire,
                         shared.settings.clone(),
-                        mpsc::channel().0,
+                        |_| {},
+                        || {},
                     );
                     shared.model.lock().unwrap().transport = Some(transport.clone());
                     let mut router = Router {
