@@ -413,6 +413,11 @@ fn held_live_sends_replay_as_themselves_while_the_receiver_is_running() {
         };
         let value = serde_json::to_value(&record).unwrap();
         assert_eq!(value["typing_hold"]["replay"], expected);
+        assert_eq!(
+            value["typing_hold"]["force"].as_bool().unwrap_or(false),
+            flags.contains(&"--force"),
+            "{flags:?}: {value}"
+        );
         let output = run_success(
             fixture
                 .command()
@@ -554,7 +559,7 @@ fn a_held_hard_join_keeps_the_continue_owed_before_it() {
 
 #[test]
 fn pushing_a_held_boundary_message_replays_it_in_the_requested_live_mode() {
-    for (verb, force) in [("steer", true), ("interrupt", false)] {
+    for (verb, force) in [("steer", false), ("steer", true), ("interrupt", false)] {
         let fixture = Fixture::new(false);
         fixture.long_hold();
         run_success(
@@ -2208,5 +2213,69 @@ fn steer_withdraws_cold_hand_off_compaction_on_budget_parked_running_row() {
             .and_then(|record| record.last_error.as_deref()),
         Some(cold_reason),
         "{history:?}"
+    );
+}
+
+#[test]
+fn fresh_pane_only_send_held_by_typing_or_deferred_ends_errored() {
+    let mut ended = Vec::new();
+    for case in ["typing_held", "deferred"] {
+        let fixture = Fixture::bare("claude");
+        if case == "typing_held" {
+            fixture.long_hold();
+            fixture.input();
+        } else {
+            fixture.clear_input();
+            rimz::harness::hibernate::record_wake_pending(
+                &fixture.env.runtime_paths(),
+                &PaneId::from_parts(MuxName::Tmux, "%3"),
+                &AgentKind::new_unchecked("claude"),
+                &AgentSessionId::from("wake-only-sess"),
+                Some(std::process::id()),
+                rimz::proc::process_start_token(std::process::id()),
+                false,
+                None,
+            );
+        }
+        let output = fixture
+            .command()
+            .args(["message", "@claude", "go"])
+            .output()
+            .unwrap();
+        let names_cause = |text: &str| match case {
+            "typing_held" => text
+                .split_once("someone is using the receiver's pane; retry at ")
+                .and_then(|(_, at)| at.split_whitespace().next())
+                .is_some_and(|at| at.parse::<jiff::Timestamp>().is_ok()),
+            _ => text.contains("not sent: the receiver's provider is still starting"),
+        };
+        let (live, history) = fixture.env.store().list_messages_and_history().unwrap();
+        ended.push((
+            case,
+            output.status.success(),
+            names_cause(&String::from_utf8_lossy(&output.stderr)),
+            fixture.writes(),
+            live.len(),
+            history
+                .iter()
+                .map(|record| {
+                    (
+                        record.status,
+                        record.last_error.as_deref().is_some_and(names_cause),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ));
+    }
+    assert_eq!(
+        ended,
+        ["typing_held", "deferred"].map(|case| (
+            case,
+            false,
+            true,
+            0,
+            0,
+            vec![(MessageStatus::Errored, true)]
+        ))
     );
 }

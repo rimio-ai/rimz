@@ -1391,3 +1391,151 @@ fn answer_exits_1_when_the_owners_pane_cannot_be_woken() {
     );
     assert_eq!(typed(&env), Vec::<String>::new(), "{:#?}", trace(&env));
 }
+
+#[test]
+fn under_lock_claim_loss_and_lookup_miss_record_their_exact_release_reasons() {
+    let env = Env::new();
+    planner(&env);
+    let agent = env
+        .store()
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|row| row.agent_id == "sess-old")
+        .cloned()
+        .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    let mut first = MessageRecord::new(
+        env.workspace_id.clone(),
+        &agent,
+        "first queued".to_owned(),
+        DeliveryGate::Done,
+    );
+    first.message_id = fixed_message_id(1);
+    let mut second = MessageRecord::new(
+        env.workspace_id.clone(),
+        &agent,
+        "second queued".to_owned(),
+        DeliveryGate::Done,
+    );
+    second.message_id = fixed_message_id(2);
+    env.store()
+        .queue_message(&first, &workspace.session_name)
+        .unwrap();
+    env.store()
+        .queue_message(&second, &workspace.session_name)
+        .unwrap();
+    let hold = DeliveryRendezvous::new(&env, "claim-lost");
+    let deliver = acting(&env, &[3, 4])
+        .env("RIMZ_TEST_MESSAGE_BEFORE_WRITE", &hold.path)
+        .args([
+            "message",
+            "deliver",
+            "--message-id",
+            first.message_id.as_str(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut held = hold.arrive_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        (
+            message_by_id(&env, &first.message_id).status,
+            message_by_id(&env, &second.message_id).status,
+        ),
+        (MessageStatus::Claimed, MessageStatus::Claimed),
+    );
+    env.store()
+        .cancel_message(&first.message_id, &workspace.session_name, "canceled")
+        .unwrap();
+    held.write_all(&[0]).unwrap();
+    let output = deliver.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(typed(&env), Vec::<String>::new(), "{:#?}", trace(&env));
+    let survivor = only_message(&env);
+    assert_eq!(survivor.message_id, second.message_id);
+    assert_eq!(survivor.status, MessageStatus::Queued, "{survivor:?}");
+    assert_eq!(survivor.attempts, 0, "{survivor:?}");
+    assert_eq!(
+        survivor.last_error.as_deref(),
+        Some("pane write stopped: message claim no longer held"),
+        "{survivor:?}"
+    );
+
+    let env = Env::new();
+    planner_with_swap(&env);
+    let hold = DeliveryRendezvous::new(&env, "lookup-miss");
+    let send = acting(&env, &[3, 4])
+        .env("RIMZ_TEST_MESSAGE_BEFORE_WRITE", &hold.path)
+        .args(["message", "@planner", "--", "after the move"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut held = hold.arrive_timeout(Duration::from_secs(10)).unwrap();
+    list_stop_panes(&env, &[4]);
+    held.write_all(&[0]).unwrap();
+    let output = send.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(typed(&env), Vec::<String>::new(), "{:#?}", trace(&env));
+    let released = only_message(&env);
+    assert_eq!(released.status, MessageStatus::Queued, "{released:?}");
+    assert_eq!(released.attempts, 0, "{released:?}");
+    assert_eq!(
+        released.last_error.as_deref(),
+        Some("pane write stopped: the receiver is not in the claim's pane"),
+        "{released:?}"
+    );
+}
+
+#[test]
+fn idle_compaction_skips_when_already_compacted_at_reading_or_pending() {
+    let mut skipped = Vec::new();
+    for case in ["already_compacted", "pending"] {
+        let env = Env::new();
+        idle_planner(&env);
+        let agent = env
+            .store()
+            .snapshot_cached()
+            .unwrap()
+            .agents
+            .iter()
+            .find(|row| row.agent_id == "sess-old")
+            .cloned()
+            .unwrap();
+        let workspace = env.resolve_workspace(&env.project_root);
+        let mut seeded = MessageRecord::new(
+            env.workspace_id.clone(),
+            &agent,
+            "/compact".to_owned(),
+            DeliveryGate::Done,
+        )
+        .with_body(MessageBody::Command)
+        .with_sender(MessageSender::System);
+        if case == "already_compacted" {
+            seeded.compacted_context_tokens = Some(50_000);
+            seeded.idle_since = Some(jiff::Timestamp::UNIX_EPOCH);
+        }
+        env.store()
+            .queue_message(&seeded, &workspace.session_name)
+            .unwrap();
+
+        let output = idle_compact(&env, None);
+        skipped.push((
+            case,
+            output.status.success(),
+            compact_records(&env)
+                .iter()
+                .map(|record| record.message_id == seeded.message_id)
+                .collect::<Vec<_>>(),
+            typed(&env),
+            rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).len(),
+        ));
+    }
+    assert_eq!(
+        skipped,
+        ["already_compacted", "pending"].map(|case| (case, true, vec![true], Vec::new(), 0))
+    );
+}
