@@ -2424,3 +2424,109 @@ fn timeout_agent_pairs_since_and_text_from_the_same_actionable_ask() {
         "a settled native ask detail must not bleed onto a textless raised ask"
     );
 }
+
+#[test]
+fn record_give_up_inherits_run_deadline_and_prefers_nearest_enclosing_workflow() {
+    let ts = |s: i64| Timestamp::from_second(1_700_000_000 + s).unwrap();
+    let run_deadline = ts(300);
+    let inner_deadline = ts(120);
+    let mut rec = Record::sample(WorkflowRunId::new(), Path::new("/repo"));
+    rec.give_up = Some(run_deadline);
+
+    let make_step = |number: u64, parent: Option<u64>, block: &str, work: Work| OpenStep {
+        number,
+        parent,
+        block: block.to_owned(),
+        object: Value::Null,
+        digest: String::new(),
+        phase: None,
+        summary: String::new(),
+        opened: ts(0),
+        attempt: 1,
+        expires: None,
+        paused: None,
+        work,
+        last_look: None,
+    };
+
+    let top_held = make_step(
+        1,
+        None,
+        "agent",
+        Work::Held {
+            since: ts(10),
+            hold: Hold::Room {
+                reason: "5h headroom short".to_owned(),
+                kind: None,
+                key: None,
+            },
+        },
+    );
+    let wf_no_override = make_step(
+        2,
+        None,
+        "workflow",
+        Work::Workflow {
+            give_up: None,
+            skip_capacity: None,
+        },
+    );
+    let child_inherits_run = make_step(3, Some(2), "agent", top_held.work.clone());
+    let wf_override = make_step(
+        4,
+        Some(2),
+        "workflow",
+        Work::Workflow {
+            give_up: Some(inner_deadline),
+            skip_capacity: None,
+        },
+    );
+    let child_uses_inner = make_step(5, Some(4), "agent", top_held.work.clone());
+
+    for step in [
+        &top_held,
+        &wf_no_override,
+        &child_inherits_run,
+        &wf_override,
+        &child_uses_inner,
+    ] {
+        rec.open.insert(step.number, step.clone());
+    }
+
+    assert_eq!(rec.give_up(&top_held), Some(run_deadline));
+    assert_eq!(rec.give_up(&child_inherits_run), Some(run_deadline));
+    assert_eq!(rec.give_up(&child_uses_inner), Some(inner_deadline));
+}
+
+#[test]
+fn record_give_up_terminates_on_cyclic_parent_chain() {
+    let ts = |s: i64| Timestamp::from_second(1_700_000_000 + s).unwrap();
+    let run_deadline = ts(300);
+    let mut rec = Record::sample(WorkflowRunId::new(), Path::new("/repo"));
+    rec.give_up = Some(run_deadline);
+
+    let make_wf = |number: u64, parent: Option<u64>| OpenStep {
+        number,
+        parent,
+        block: "workflow".to_owned(),
+        object: Value::Null,
+        digest: String::new(),
+        phase: None,
+        summary: String::new(),
+        opened: ts(0),
+        attempt: 1,
+        expires: None,
+        paused: None,
+        work: Work::Workflow {
+            give_up: None,
+            skip_capacity: None,
+        },
+        last_look: None,
+    };
+    let first = make_wf(1, Some(2));
+    let second = make_wf(2, Some(1));
+    rec.open.insert(1, first.clone());
+    rec.open.insert(2, second);
+
+    assert_eq!(rec.give_up(&first), Some(run_deadline));
+}

@@ -1837,3 +1837,95 @@ fn elsewhere_groups_closed_room_troubled_tasks_under_open_status_word() {
     assert!(!out.contains("quiet-job"), "{out}");
     assert!(!out.contains("no room"), "{out}");
 }
+
+#[test]
+fn capacity_wait_of_step_inherits_run_give_up_and_renders_deadline() {
+    use rimz::ids::{FireId, HoldKind, TaskId, WorkflowRunId};
+    use rimz::store::workflow_run::{
+        Bounds, Hold, LogCursor, OpenStep, Origin, Record, Starter, Work,
+    };
+
+    let since = Timestamp::from_second(1_700_000_000).unwrap();
+    let now = Timestamp::from_second(1_700_000_040).unwrap();
+    let deadline = Timestamp::from_second(1_700_000_640).unwrap();
+    let run = Record {
+        version: rimz::store::workflow_run::VERSION,
+        id: WorkflowRunId::new(),
+        origin: Origin::Name("sample".into()),
+        checkout: PathBuf::from("/repo"),
+        args: None,
+        engine: 1,
+        bounds: Bounds {
+            launches: 50,
+            steps: 10_000,
+            parallel: 8,
+            timeout: None,
+            expires: None,
+            paused: None,
+        },
+        give_up: Some(deadline),
+        skip_capacity: false,
+        launches: 0,
+        files: 1,
+        log: LogCursor {
+            generation: 1,
+            length: 0,
+            lines: 0,
+        },
+        display_log: 0,
+        journal: 0,
+        covered: None,
+        open: BTreeMap::from([(
+            1,
+            OpenStep {
+                number: 1,
+                parent: None,
+                block: "agent".into(),
+                object: serde_json::Value::Null,
+                digest: String::new(),
+                phase: None,
+                summary: "wait".into(),
+                opened: since,
+                attempt: 1,
+                expires: None,
+                paused: None,
+                work: Work::Held {
+                    since,
+                    hold: Hold::Room {
+                        reason: "5h headroom short".into(),
+                        kind: Some(HoldKind::Capacity),
+                        key: None,
+                    },
+                },
+                last_look: None,
+            },
+        )]),
+        owed: Vec::new(),
+        ended: None,
+        created_at: since,
+        starter: Starter::Task {
+            task: "triage".into(),
+            fire: FireId::new(&TaskId::new()),
+            evidence: None,
+            facts: serde_json::Value::Null,
+            manual: false,
+            booked_by: Vec::new(),
+            on: None,
+            booked_tier: None,
+        },
+        booked_tier: None,
+        parent_run: None,
+        depth: 0,
+        report: false,
+    };
+
+    let view = CapacityWaitView::of_step(&run, &run.open[&1]).expect("held step produces view");
+    assert_eq!(view.gives_up_at, Some(deadline));
+    assert!(
+        view.text(now).contains("gives up"),
+        "expected gives-up deadline in held text: {}",
+        view.text(now)
+    );
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["gives_up_at"], serde_json::json!(deadline));
+}

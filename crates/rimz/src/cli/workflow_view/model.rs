@@ -834,7 +834,7 @@ fn project_open(
                 Hold::Room { reason, .. } => (
                     "room".to_owned(),
                     Some(reason.clone()),
-                    ctx.record.give_up(open).or(ctx.record.give_up),
+                    ctx.record.give_up(open),
                 ),
             };
             Some(HoldView {
