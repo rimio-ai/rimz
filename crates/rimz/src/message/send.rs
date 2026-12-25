@@ -935,14 +935,14 @@ impl LookupMiss {
     }
 }
 
-pub struct Pacer {
+pub(crate) struct Pacer {
     interval: Duration,
     started: bool,
 }
 
 impl Pacer {
     /// Pace pane writes using `RIMZ_MESSAGE_INTERVAL_MS`.
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         Self::new(message_interval_from_env())
     }
 
@@ -955,7 +955,7 @@ impl Pacer {
 
     /// Sleep before every delivered message after the first, so fan-outs land
     /// paced rather than coalesced.
-    pub fn tick(&mut self) {
+    pub(crate) fn tick(&mut self) {
         self.tick_with(sleep);
     }
 
