@@ -1160,7 +1160,7 @@ fn snapshot_reports(
     runs: &[rimz::store::run::RunRecord],
     now: Timestamp,
 ) -> Vec<ChildReport> {
-    let rows = selector::live_rows(snapshot, demotion, &address_context(), now);
+    let rows = selector::rows(snapshot, None, demotion, &address_context(), now);
     let rows = preset_rows(
         rows,
         &snapshot.agents,
@@ -1804,8 +1804,9 @@ fn preset_scopes_to_own_children_or_the_lane_and_never_admits_a_non_child() {
     .with_live_panes(panes.to_vec());
     let ids = |caller: Option<&AgentState>, lane: Option<&str>, filters: &[&str]| {
         let query = Query::parse(filters).expect("query");
-        let rows = selector::live_rows(
+        let rows = selector::rows(
             &snapshot,
+            None,
             &rimz::agents::ParkDemotion::default(),
             &address_context(),
             now,

@@ -922,9 +922,7 @@ fn list_children(json: bool, quiet: bool, filters: &[String], globals: &GlobalFl
     ));
     let reader = ctx.address_context();
     let query = crate::cli::select::bind_caller(query, &ctx.store, &snapshot, &reader)?;
-    let mut rows = selector::live_rows(&snapshot, &demotion, &reader, now);
-    let closed = selector::closed_rows(&audit_snapshot, &snapshot, &rows, &demotion, &reader, now);
-    rows.extend(closed);
+    let rows = selector::rows(&snapshot, Some(&audit_snapshot), &demotion, &reader, now);
     let caller = rimz::harness::ancestry::resolve_caller(&audit).and_then(|identity| {
         rimz::harness::ancestry::resolve_launch_caller(&audit, &identity).ok()
     });

@@ -535,7 +535,7 @@ fn list_json_carries_each_row_flat_beside_its_detail() {
     let reader = crate::cli::CurrentChannel::Unscoped.address_context();
     let demotion = rimz::agents::ParkDemotion::default();
     let query = Query::parse(&["parent=*,none"]).unwrap();
-    let rows = selector::live_rows(&snapshot, &demotion, &reader, now)
+    let rows = selector::rows(&snapshot, None, &demotion, &reader, now)
         .into_iter()
         .filter(|row| query.admits(row, &reader))
         .collect::<Vec<_>>();
@@ -615,7 +615,7 @@ fn agent_list_json_includes_middleware_stamp_only_when_present() {
     .into();
     let demotion = Default::default();
     let reader = crate::cli::CurrentChannel::Unscoped.address_context();
-    let rows = selector::live_rows(&snapshot, &demotion, &reader, now);
+    let rows = selector::rows(&snapshot, None, &demotion, &reader, now);
     let rows: Vec<_> = rows.iter().collect();
     let report = build_list_report(
         &demotion,
@@ -673,7 +673,7 @@ fn agent_list_json_includes_labels_only_when_non_empty() {
     .into();
     let demotion = Default::default();
     let reader = crate::cli::CurrentChannel::Unscoped.address_context();
-    let rows = selector::live_rows(&snapshot, &demotion, &reader, now);
+    let rows = selector::rows(&snapshot, None, &demotion, &reader, now);
     let rows: Vec<_> = rows.iter().collect();
     let report = build_list_report(
         &demotion,
@@ -772,7 +772,7 @@ fn closed_entry_takes_its_row_not_the_live_card_for_the_same_session() {
     let audit = SidebarSnapshot::build_with_agents(workspace, vec![ended], now);
     let reader = crate::cli::CurrentChannel::Unscoped.address_context();
     let demotion = rimz::agents::ParkDemotion::default();
-    let closed = selector::closed_rows(&audit, &live, &[], &demotion, &reader, now);
+    let closed = selector::rows(&live, Some(&audit), &demotion, &reader, now);
     let [row] = closed.as_slice() else {
         panic!("one closed row, got {}", closed.len());
     };
@@ -882,7 +882,7 @@ fn a_child_needs_you_by_its_displayed_status_and_only_while_live() {
     std::sync::Arc::make_mut(&mut live.worktree_groups).push(group);
     let reader = crate::cli::CurrentChannel::Unscoped.address_context();
     let demotion = rimz::agents::ParkDemotion::default();
-    let rows = selector::live_rows(&live, &demotion, &reader, now);
+    let rows = selector::rows(&live, None, &demotion, &reader, now);
     let refs = rows.iter().collect::<Vec<_>>();
     let report = build_list_report(
         &demotion,
