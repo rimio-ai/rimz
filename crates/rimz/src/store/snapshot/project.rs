@@ -51,13 +51,51 @@ impl<'a> EventStamp<'a> {
     }
 }
 
+pub(in crate::store) fn observation_stale_on(
+    observation: &AgentLifecycleObservation,
+    row: &AgentState,
+) -> bool {
+    observation_stale_at(
+        observation,
+        row.launch_id.as_ref(),
+        row.epoch,
+        row.pane.as_ref().map(|pane| &pane.pane_id),
+        row.ended_at.is_some(),
+    )
+}
+
 pub(in crate::store) fn observation_stale_at(
     observation: &AgentLifecycleObservation,
     launch: Option<&AgentSessionId>,
     epoch: u32,
+    pane: Option<&PaneId>,
+    ended: bool,
 ) -> bool {
-    observation.parent_agent_id.is_none()
-        && EventStamp::of(observation).is_some_and(|stamp| stamp.stale_at(launch, epoch))
+    if observation.parent_agent_id.is_some() {
+        return false;
+    }
+    if let Some(stamp) = EventStamp::of(observation) {
+        return stamp.stale_at(launch, epoch);
+    }
+    !ended
+        && epoch > 0
+        && !observation.signal.establishes_identity()
+        && !matches!(
+            observation.signal,
+            lifecycle::LifecycleSignal::TurnStarted { .. }
+        )
+        && observation_pane_id(observation)
+            .is_some_and(|obs_pane| pane.is_some_and(|row_pane| obs_pane != row_pane))
+}
+
+pub(in crate::store) fn observation_pane_id(
+    observation: &AgentLifecycleObservation,
+) -> Option<&PaneId> {
+    observation
+        .pane_stamp
+        .as_ref()
+        .map(|pane| &pane.pane_id)
+        .or(observation.pane_id.as_ref())
 }
 
 fn stamp_takes(stamp: Option<EventStamp<'_>>, provisional: &AgentState) -> bool {
@@ -688,15 +726,17 @@ impl ReducerState {
         let stamp = (!event_is_child)
             .then(|| EventStamp::of(observation))
             .flatten();
-        if let Some(stamp) = stamp
-            && self.map.get(&key).is_some_and(|row| stamp.stale_on(row))
+        if self
+            .map
+            .get(&key)
+            .is_some_and(|row| observation_stale_on(observation, row))
         {
             debug!(
                 target: "rimz::agent::lifecycle",
                 event_id = %event.event_id,
                 kind = %kind,
                 agent_id = %agent_id,
-                epoch = stamp.epoch,
+                epoch = stamp.map_or(0, |stamp| stamp.epoch),
                 "stale agent.lifecycle event from a replaced process kept without effect",
             );
             return;

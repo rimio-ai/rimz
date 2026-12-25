@@ -36,7 +36,8 @@ pub use panes::{
 pub(crate) use process::pane_agent_kind;
 pub(crate) use process::{pane_worktree_path, process_is_active};
 pub(super) use project::{
-    adopts_root, compaction_retires_usage, observation_stale_at, parent_after,
+    adopts_root, compaction_retires_usage, observation_pane_id, observation_stale_at,
+    observation_stale_on, parent_after,
 };
 pub use row::{
     AgentCard, BookingBand, BookingBlocker, BookingFire, BookingLive, BookingPr, BookingSibling,
