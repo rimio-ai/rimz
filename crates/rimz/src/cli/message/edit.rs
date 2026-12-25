@@ -147,11 +147,13 @@ pub(super) fn push_queued_message(
         _ => None,
     };
     if let Some(reason) = parked {
-        let outcome = rimz::message::dispatch::DispatchOutcome::Queued {
+        let outcome = rimz::message::dispatch::DispatchOutcome {
             label,
             name: record.agent_name.clone(),
             message_id,
-            reason: Some(reason),
+            status: rimz::message::dispatch::DispatchStatus::Queued {
+                reason: Some(reason),
+            },
         };
         if let Some(line) =
             send::render_dispatch_outcome(rimz::message::DeliveryKind::Steer, &outcome)

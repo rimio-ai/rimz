@@ -544,18 +544,7 @@ fn execute_prepared_delivery(
                 let message_id = result
                     .outcomes
                     .first()
-                    .map(|outcome| match outcome {
-                        rimz::message::dispatch::DispatchOutcome::Sent { message_id, .. }
-                        | rimz::message::dispatch::DispatchOutcome::Queued { message_id, .. }
-                        | rimz::message::dispatch::DispatchOutcome::CompactionPending {
-                            message_id,
-                            ..
-                        }
-                        | rimz::message::dispatch::DispatchOutcome::SkippedWaiting {
-                            message_id,
-                            ..
-                        } => message_id.clone(),
-                    })
+                    .map(|outcome| outcome.message_id.clone())
                     .context("loop wait dispatch returned no outcome")?;
                 crate::cli::send::report_dispatch(
                     dispatch_kind(&prepared, &holder),
