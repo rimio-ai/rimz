@@ -316,20 +316,6 @@ pub fn infocmp_program() -> String {
     crate::utils::env::var(INFOCMP_BIN_ENV).unwrap_or_else(|_| "infocmp".to_owned())
 }
 
-/// Invariant inputs for one terminal attach lifecycle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SshAttachOptions {
-    pub target: RemoteTarget,
-    pub lineage: String,
-    pub supervised: bool,
-    pub force_version: bool,
-    pub resume: bool,
-    pub mux: Option<MuxName>,
-    pub term: TermPlan,
-    pub truecolor: bool,
-    pub client_size: Option<(u16, u16)>,
-}
-
 /// Derive the stable, non-secret identity one local device uses for one remote
 /// room. Length-prefixing keeps the hash projection unambiguous when fields
 /// contain separators.
@@ -354,53 +340,38 @@ pub fn remote_lineage(target: &RemoteTarget, local_hostname: &str, local_user: &
     hex::encode(&hasher.finalize()[..8])
 }
 
-/// Compiles initial and retry SSH attempts without exposing reconnect flags or
-/// duplicating the four plain/ControlMaster command variants at the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshAttachPlan {
-    options: SshAttachOptions,
+    pub target: RemoteTarget,
+    pub lineage: String,
+    pub supervised: bool,
+    pub force_version: bool,
+    pub resume: bool,
+    pub mux: Option<MuxName>,
+    pub term: TermPlan,
+    pub truecolor: bool,
+    pub client_size: Option<(u16, u16)>,
 }
 
-#[derive(Clone, Copy)]
-enum AttemptPhase {
-    Initial,
-    Retry,
-}
-
-enum ControlMode<'a> {
-    Plain,
-    Master(&'a Path),
-}
-
-pub struct SshAttachAttempt<'a> {
-    plan: &'a SshAttachPlan,
-    phase: AttemptPhase,
-    outer_scroll_bracket: bool,
+#[derive(Clone, Copy, Default)]
+pub struct SshAttempt<'a> {
+    pub reconnect: bool,
+    pub outer_scroll_bracket: bool,
+    pub control: Option<&'a Path>,
 }
 
 impl SshAttachPlan {
-    pub fn new(options: SshAttachOptions) -> Self {
-        Self { options }
-    }
-
-    pub fn target(&self) -> &RemoteTarget {
-        &self.options.target
-    }
-
-    pub fn initial(&self) -> SshAttachAttempt<'_> {
-        SshAttachAttempt {
-            plan: self,
-            phase: AttemptPhase::Initial,
-            outer_scroll_bracket: false,
-        }
-    }
-
-    pub fn retry(&self) -> SshAttachAttempt<'_> {
-        SshAttachAttempt {
-            plan: self,
-            phase: AttemptPhase::Retry,
-            outer_scroll_bracket: false,
-        }
+    /// Compile one full SSH invocation. Keepalive options make transport loss
+    /// observable; `-t` carries the terminal; `--` fences the destination; the
+    /// guarded snippet remains one argument for the remote login shell.
+    pub fn attach(&self, attempt: SshAttempt<'_>) -> CommandSpec {
+        CommandSpec::new(ssh_program())
+            .args(SSH_KEEPALIVE_ARGS)
+            .args(["-o", "ConnectTimeout=10", "-o", "Compression=yes"])
+            .args(attempt.control.into_iter().flat_map(control_options))
+            .args(["-t", "--"])
+            .arg(self.target.ssh_destination().as_str())
+            .arg(guarded_snippet(self, attempt))
     }
 
     /// Compile the unattended ControlMaster used to prove transport and auth
@@ -429,56 +400,19 @@ impl SshAttachPlan {
                 "-o",
             ])
             .arg(format!("ControlPath={}", control_path.display()))
-            .args(["--", self.options.target.ssh_destination().as_str()])
+            .args(["--", self.target.ssh_destination().as_str()])
     }
 
     /// Probe an explicit path before tty attach; sessions need no directory and automatic targets
     /// retain their session fallback.
     pub fn path_preflight(&self, control_path: &Path) -> Option<(CommandSpec, &str)> {
-        let path = self.options.target.remote_path()?;
+        let path = self.target.remote_path()?;
         let spec = CommandSpec::new(ssh_program())
             .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
             .args(control_options(control_path))
-            .args(["--", self.options.target.ssh_destination().as_str()])
+            .args(["--", self.target.ssh_destination().as_str()])
             .arg(format!("test -d {}", quote_remote_path(path)));
         Some((spec, path))
-    }
-}
-
-impl SshAttachAttempt<'_> {
-    pub fn with_outer_scroll_bracket(mut self, outer_scroll_bracket: bool) -> Self {
-        self.outer_scroll_bracket = outer_scroll_bracket;
-        self
-    }
-
-    pub fn plain(&self) -> CommandSpec {
-        self.compile(ControlMode::Plain)
-    }
-
-    pub fn control(&self, path: &Path) -> CommandSpec {
-        self.compile(ControlMode::Master(path))
-    }
-
-    /// Compile one full SSH invocation. Keepalive options make transport loss
-    /// observable; `-t` carries the terminal; `--` fences the destination; the
-    /// guarded snippet remains one argument for the remote login shell.
-    fn compile(&self, control: ControlMode<'_>) -> CommandSpec {
-        let options = &self.plan.options;
-        let control_path = match control {
-            ControlMode::Plain => None,
-            ControlMode::Master(path) => Some(path),
-        };
-        CommandSpec::new(ssh_program())
-            .args(SSH_KEEPALIVE_ARGS)
-            .args(["-o", "ConnectTimeout=10", "-o", "Compression=yes"])
-            .args(control_path.into_iter().flat_map(control_options))
-            .args(["-t", "--"])
-            .arg(options.target.ssh_destination().as_str())
-            .arg(guarded_snippet(
-                options,
-                self.phase,
-                self.outer_scroll_bracket,
-            ))
     }
 }
 
@@ -609,49 +543,45 @@ pub fn term_plan_from(
 /// The single remote shell command: repair the non-login-shell PATH, fail
 /// with the install fix when the host has no `rimz`, provision the carried
 /// terminal when needed, then exec into the room.
-fn guarded_snippet(
-    options: &SshAttachOptions,
-    phase: AttemptPhase,
-    outer_scroll_bracket: bool,
-) -> String {
+fn guarded_snippet(plan: &SshAttachPlan, attempt: SshAttempt<'_>) -> String {
     let mut flags = String::from("--attach");
-    if !options.resume {
+    if !plan.resume {
         flags.push_str(" --no-resume");
     }
-    if let Some(mux) = options.mux {
+    if let Some(mux) = plan.mux {
         flags.push_str(&format!(" --mux {mux}"));
     }
     let mut env_setup = String::new();
     env_setup.push_str(&format!(
         "export {REMOTE_LINEAGE_ENV}={}; ",
-        sh_quote(&options.lineage)
+        sh_quote(&plan.lineage)
     ));
-    if options.supervised {
+    if plan.supervised {
         env_setup.push_str(&format!("export {REMOTE_SUPERVISED_ENV}=1; "));
     }
     env_setup.push_str(&format!(
         "export {REMOTE_CLIENT_VERSION_ENV}={}; ",
         sh_quote(crate::build_id::VERSION)
     ));
-    if options.force_version {
+    if plan.force_version {
         env_setup.push_str(&format!("export {REMOTE_FORCE_VERSION_ENV}=1; "));
     }
-    if matches!(phase, AttemptPhase::Retry) {
+    if attempt.reconnect {
         env_setup.push_str(&format!("export {REMOTE_RECONNECT_ENV}=1; "));
     }
-    if outer_scroll_bracket {
+    if attempt.outer_scroll_bracket {
         env_setup.push_str(&format!("export {OUTER_SCROLL_BRACKET_ENV}=1; "));
     }
-    if options.truecolor {
+    if plan.truecolor {
         env_setup.push_str("export COLORTERM=truecolor; ");
     }
-    env_setup.push_str(&client_size_env_setup(options.client_size));
-    env_setup.push_str(&options.term.remote_setup());
+    env_setup.push_str(&client_size_env_setup(plan.client_size));
+    env_setup.push_str(&plan.term.remote_setup());
     remote_exec_snippet(
-        options.target.host_display(),
+        plan.target.host_display(),
         &env_setup,
-        &remote_path_guard(&options.target),
-        &options.target.exec_snippet(
+        &remote_path_guard(&plan.target),
+        &plan.target.exec_snippet(
             &format!("rimz start {flags} --"),
             &format!("rimz attach {flags} --"),
         ),

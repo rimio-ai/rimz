@@ -11,7 +11,7 @@ fn attach_plan(
     term: TermPlan,
     truecolor: bool,
 ) -> SshAttachPlan {
-    SshAttachPlan::new(SshAttachOptions {
+    SshAttachPlan {
         target: parse(target),
         lineage: "0123456789abcdef".to_owned(),
         supervised: true,
@@ -21,7 +21,7 @@ fn attach_plan(
         term,
         truecolor,
         client_size: None,
-    })
+    }
 }
 
 #[test]
@@ -238,8 +238,7 @@ fn quote_and_display_are_shell_safe() {
 
     let line = display_ssh_command(
         &attach_plan("dev-box:query-engine", false, None, TermPlan::Keep, false)
-            .initial()
-            .plain(),
+            .attach(SshAttempt::default()),
     );
     assert!(line.starts_with("ssh -o ServerAliveInterval=5"), "{line}");
     assert!(line.contains(" -t -- dev-box '"), "{line}");
@@ -247,8 +246,7 @@ fn quote_and_display_are_shell_safe() {
 
     let v6 = display_ssh_command(
         &attach_plan("[::1]:query-engine", false, None, TermPlan::Keep, false)
-            .initial()
-            .plain(),
+            .attach(SshAttempt::default()),
     );
     assert!(
         v6.contains(" -- '[::1]' "),
@@ -594,11 +592,10 @@ fn ssh_attach_plan_compiles_session_path_flags_control_and_term() {
             case.term,
             case.truecolor,
         );
-        let attempt = plan.initial();
-        let spec = match case.control {
-            Some(path) => attempt.control(path),
-            None => attempt.plain(),
-        };
+        let spec = plan.attach(SshAttempt {
+            control: case.control,
+            ..Default::default()
+        });
         assert_eq!(spec.program, "ssh", "{}", case.name);
         assert_eq!(
             spec.args[..8],
@@ -658,7 +655,7 @@ fn ssh_attach_plan_compiles_session_path_flags_control_and_term() {
         }
         assert_eq!(
             snippet.contains(&format!("exit {REMOTE_PATH_MISSING_EXIT}")),
-            plan.options.target.remote_path().is_some(),
+            plan.target.remote_path().is_some(),
             "only explicit paths fail the missing-directory guard: {snippet}"
         );
         assert!(
@@ -671,7 +668,7 @@ fn ssh_attach_plan_compiles_session_path_flags_control_and_term() {
 
 #[test]
 fn ssh_attach_plan_exports_client_size_when_present() {
-    let plan = SshAttachPlan::new(SshAttachOptions {
+    let plan = SshAttachPlan {
         target: parse("dev-box:session:query-engine"),
         lineage: "0123456789abcdef".to_owned(),
         supervised: true,
@@ -681,8 +678,12 @@ fn ssh_attach_plan_exports_client_size_when_present() {
         term: TermPlan::Keep,
         truecolor: false,
         client_size: Some((180, 50)),
-    });
-    let snippet = plan.initial().plain().args.pop().expect("snippet");
+    };
+    let snippet = plan
+        .attach(SshAttempt::default())
+        .args
+        .pop()
+        .expect("snippet");
 
     assert!(
         snippet.contains("export RIMZ_CLIENT_SIZE=180x50; exec rimz"),
@@ -699,8 +700,11 @@ fn ssh_attach_plan_supervises_every_attempt_and_marks_only_reconnects() {
         TermPlan::Keep,
         false,
     );
-    let attended = plan.initial().plain();
-    let retry = plan.retry().plain();
+    let attended = plan.attach(SshAttempt::default());
+    let retry = plan.attach(SshAttempt {
+        reconnect: true,
+        ..Default::default()
+    });
 
     for attempt in [&attended, &retry] {
         let snippet = attempt.args.last().unwrap();
@@ -732,7 +736,7 @@ fn ssh_attach_plan_supervises_every_attempt_and_marks_only_reconnects() {
             .contains("export RIMZ_REMOTE_RECONNECT=1;"),
         "retry snippet marks an unattended reconnect"
     );
-    let plan = SshAttachPlan::new(SshAttachOptions {
+    let plan = SshAttachPlan {
         target: parse("dev-box:query-engine"),
         lineage: "0123456789abcdef".to_owned(),
         supervised: false,
@@ -742,9 +746,13 @@ fn ssh_attach_plan_supervises_every_attempt_and_marks_only_reconnects() {
         term: TermPlan::Keep,
         truecolor: false,
         client_size: None,
-    });
+    };
 
-    let snippet = plan.initial().plain().args.pop().expect("snippet");
+    let snippet = plan
+        .attach(SshAttempt::default())
+        .args
+        .pop()
+        .expect("snippet");
     assert!(snippet.contains("export RIMZ_REMOTE_LINEAGE="));
     assert!(!snippet.contains("RIMZ_REMOTE_SUPERVISED"));
     assert!(!snippet.contains(REMOTE_RECONNECT_ENV));
@@ -753,8 +761,11 @@ fn ssh_attach_plan_supervises_every_attempt_and_marks_only_reconnects() {
 #[test]
 fn ssh_attach_attempt_marks_an_existing_outer_scroll_bracket_only_when_requested() {
     let plan = attach_plan("dev-box:query-engine", false, None, TermPlan::Keep, false);
-    let unmarked = plan.initial().plain();
-    let marked = plan.initial().with_outer_scroll_bracket(true).plain();
+    let unmarked = plan.attach(SshAttempt::default());
+    let marked = plan.attach(SshAttempt {
+        outer_scroll_bracket: true,
+        ..Default::default()
+    });
 
     assert!(
         !unmarked
@@ -784,8 +795,7 @@ fn ssh_attach_plan_exports_force_version_on_every_attempt_when_set() {
     let mut plan = attach_plan("dev-box:query-engine", false, None, TermPlan::Keep, false);
     assert!(
         !plan
-            .initial()
-            .plain()
+            .attach(SshAttempt::default())
             .args
             .last()
             .unwrap()
@@ -793,8 +803,14 @@ fn ssh_attach_plan_exports_force_version_on_every_attempt_when_set() {
         "force stays opt-in"
     );
 
-    plan.options.force_version = true;
-    for attempt in [plan.initial().plain(), plan.retry().plain()] {
+    plan.force_version = true;
+    for attempt in [
+        plan.attach(SshAttempt::default()),
+        plan.attach(SshAttempt {
+            reconnect: true,
+            ..Default::default()
+        }),
+    ] {
         let snippet = attempt.args.last().unwrap();
         assert!(
             snippet.contains("export RIMZ_REMOTE_FORCE_VERSION=1;"),

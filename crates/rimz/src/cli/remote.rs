@@ -12,7 +12,7 @@ use crate::cli::room::{
 use rimz::ids::MuxName;
 use rimz::remote::aliases::{RemoteAlias, RemoteAliases};
 use rimz::remote::{
-    RemoteTarget, RemoteTargetError, SshAttachOptions, SshAttachPlan, SshDestination, TermPlan,
+    RemoteTarget, RemoteTargetError, SshAttachPlan, SshAttempt, SshDestination, TermPlan,
     infocmp_program, remote_lineage, term_plan_from,
 };
 
@@ -393,7 +393,7 @@ struct RemoteConnect {
 
 impl RemoteConnect {
     fn attach_plan(&self, client_size: Option<(u16, u16)>) -> Result<SshAttachPlan> {
-        Ok(SshAttachPlan::new(SshAttachOptions {
+        Ok(SshAttachPlan {
             target: self.target.clone(),
             lineage: local_remote_lineage(&self.target)?,
             supervised: self.reconnect,
@@ -403,7 +403,7 @@ impl RemoteConnect {
             term: remote_term_plan(),
             truecolor: rimz::tui::truecolor(),
             client_size,
-        }))
+        })
     }
 }
 
@@ -502,7 +502,7 @@ fn attach_remote(remote: RemoteConnect, mode: AttachMode) -> Result<()> {
                 ..remote
             };
             let plan = remote.attach_plan(client_size)?;
-            let plain_spec = plan.initial().plain();
+            let plain_spec = plan.attach(SshAttempt::default());
             if cause == PrintCause::NoTerminal {
                 writeln!(
                     crate::cli::render::err(),
@@ -538,7 +538,10 @@ fn attach_remote(remote: RemoteConnect, mode: AttachMode) -> Result<()> {
                 // one-shot SSH attach. Tell a current remote RimZ not to nest
                 // XTSAVE/XTRESTORE, whose saved mode slot is not a stack.
                 // The environment marker stays compatible with older remotes.
-                let plain_spec = plan.initial().with_outer_scroll_bracket(true).plain();
+                let plain_spec = plan.attach(SshAttempt {
+                    outer_scroll_bracket: true,
+                    ..Default::default()
+                });
                 tty::sanitize_local_tty();
                 launch_attach_command(&plain_spec)
             }

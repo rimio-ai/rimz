@@ -26,7 +26,7 @@ use rimz::remote::recovery::{
     ConnectStage, HandoffStage, INTERNET_PROBE_TIMEOUT, InternetProbe, RecoveryPanel,
     internet_probe_from_env,
 };
-use rimz::remote::{RemoteTarget, SshAttachAttempt, SshAttachPlan};
+use rimz::remote::{RemoteTarget, SshAttachPlan, SshAttempt};
 
 use super::keyboard::{KeyboardPty, KeyboardRelay};
 use super::outage_ui::{OutageUi, PANEL_TICK, UiEvent};
@@ -119,8 +119,8 @@ impl LinkSupervisor {
         control_path: PathBuf,
         handoff_stage: HandoffStage,
     ) -> Result<Option<Self>> {
-        let dial_plan = resolve_dial_plan(plan.target().ssh_destination().as_str());
-        let host = plan.target().host_display().to_owned();
+        let dial_plan = resolve_dial_plan(plan.target.ssh_destination().as_str());
+        let host = plan.target.host_display().to_owned();
         let mut supervisor = Self {
             plan,
             control_path,
@@ -260,7 +260,7 @@ pub(super) fn supervise_remote(
     use rimz::remote::{ReconnectState, Verdict};
 
     let mut reconnect = ReconnectState::default();
-    let target = plan.target().clone();
+    let target = plan.target.clone();
     let host = target.host_display();
     let mut port_sync = ForwardPublisher::new(setup_hint, host, auto_forward);
     let mut first_attempt = true;
@@ -298,20 +298,22 @@ pub(super) fn supervise_remote(
                 port_sync.clone(),
             )
         };
-        let attempt = if first_attempt {
-            supervisor.plan.initial()
-        } else {
+        let retry = !first_attempt;
+        if retry {
             guard.settle_terminal_replies();
-            supervisor.plan.retry()
-        };
+        }
         let terminal = SessionTerminal {
             guard: &guard,
-            output: RelayOutput::new(supervisor.held_screen.take(), setup_hint, !first_attempt),
+            output: RelayOutput::new(supervisor.held_screen.take(), setup_hint, retry),
             paste: remote.paste,
             upload: probe.upload_route(&target, remote.paste_max_bytes()),
         };
         first_attempt = false;
-        let spec = probe.attach_spec(&attempt);
+        let spec = supervisor.plan.attach(SshAttempt {
+            reconnect: retry,
+            control: probe.control_path.as_deref(),
+            ..Default::default()
+        });
         let outcome = run_ssh_session(
             &spec,
             host,
@@ -844,7 +846,7 @@ fn wait_for_master(
                     && run_path_preflight(&spec)
                 {
                     let message =
-                        remote_path_missing_message(plan.target().host_display(), Some(path));
+                        remote_path_missing_message(plan.target.host_display(), Some(path));
                     outage.panel.note_ssh_error(Some(message.clone()));
                     ui.release()?;
                     drop(guard);
@@ -906,7 +908,7 @@ fn wait_for_master(
                 "{}",
                 interrupted_message(
                     connect_stage,
-                    plan.target().host_display(),
+                    plan.target.host_display(),
                     last_error.as_deref()
                 )
             );
@@ -1282,7 +1284,7 @@ impl MasterState {
                     ));
                 }
                 if now >= next_control_check {
-                    if control_check_spec(plan.target(), control_path)
+                    if control_check_spec(&plan.target, control_path)
                         .run_with_timeout(policy.control_check_timeout)
                         .is_ok()
                     {
@@ -1744,13 +1746,6 @@ impl ProbeHandle {
             control_path: self.control_path.clone()?,
             limit,
         })
-    }
-
-    fn attach_spec(&self, attempt: &SshAttachAttempt<'_>) -> rimz::mux::CommandSpec {
-        match &self.control_path {
-            Some(path) => attempt.control(path),
-            None => attempt.plain(),
-        }
     }
 }
 

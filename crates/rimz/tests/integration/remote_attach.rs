@@ -1258,7 +1258,7 @@ fn reconnect_snippet_silences_terminfo_setup_in_login_shells() {
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let plan = rimz::remote::SshAttachPlan::new(rimz::remote::SshAttachOptions {
+    let plan = rimz::remote::SshAttachPlan {
         target: rimz::remote::RemoteTarget::parse("dev-box:session:query-engine").unwrap(),
         lineage: "test-lineage".into(),
         supervised: true,
@@ -1271,8 +1271,11 @@ fn reconnect_snippet_silences_terminfo_setup_in_login_shells() {
         },
         truecolor: false,
         client_size: None,
+    };
+    let spec = plan.attach(rimz::remote::SshAttempt {
+        reconnect: true,
+        ..Default::default()
     });
-    let spec = plan.retry().plain();
     for shell in ["sh", "zsh"] {
         let Ok(shell) = which::which(shell) else {
             continue;
