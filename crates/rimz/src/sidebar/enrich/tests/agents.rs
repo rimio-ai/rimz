@@ -352,3 +352,177 @@ fn producer_binding_log_dedups_unchanged_lazy_pairing_ambiguity() {
 
     assert_eq!(binding_log_lines(&state), 2);
 }
+
+#[test]
+fn closed_daemon_codex_session_does_not_take_over_free_same_cwd_pane() {
+    let (_dir, runtime_paths, _) = runtime();
+    let now = Timestamp::from_second(1_750_000_000).unwrap();
+    let worktree = "/repo/main";
+    let mut closed = root_agent("codex", "daemon-closed", None);
+    closed.worktree_path = Some(worktree.to_owned());
+    closed.last_activity = now - SignedDuration::from_secs(5);
+    closed.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Daemon,
+        "daemon-closed",
+        77,
+        None,
+    ));
+    let snapshot = SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(Path::new("/tmp/enrich")),
+        vec![closed],
+        now,
+    );
+    atomic::write_temp_then_rename_cache(
+        &daemon_reap_path(&runtime_paths),
+        &DaemonReap {
+            produced_at_ms: unix_now_ms(),
+            daemon_pids: BTreeSet::from([77]),
+            loaded: Some(BTreeSet::from(["other-loaded".to_owned()])),
+        },
+    )
+    .unwrap();
+
+    let observation = crate::agents::LocalSessionObservation {
+        login: None,
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
+        session_id: crate::ids::AgentSessionId::from("daemon-closed"),
+        workspace: PathBuf::from(worktree),
+        transcript_path: PathBuf::from("/codex/daemon-closed.jsonl"),
+        created_at: now - SignedDuration::from_secs(20),
+        fresh_binding_at: Some(now - SignedDuration::from_secs(20)),
+        first_event_at: Some(now - SignedDuration::from_secs(10)),
+        last_activity: now - SignedDuration::from_secs(5),
+        projection: crate::agents::LocalSessionProjection::IdentityOnly,
+    };
+
+    let mut free_pane = pane("terminal_free", "codex", worktree);
+    free_pane.pane_process_start = Some(now - SignedDuration::from_secs(30));
+    let free_frame = crate::sidebar::frame::assemble_frame(
+        vec![free_pane],
+        snapshot_now_ms(&snapshot),
+        "rimz-test",
+    );
+
+    for mut opts in [cached_opts(), producing_opts()] {
+        opts.agent_projection.local_sessions = vec![observation.clone()];
+        let folded = fold(snapshot.clone(), Some(&free_frame), &runtime_paths, opts);
+        assert!(
+            folded.agents.iter().all(|a| a.agent_id != "daemon-closed"),
+            "closed daemon session must be reaped rather than bound to the free codex pane"
+        );
+        assert!(folded.fenced_sessions.contains(&(
+            crate::ids::AgentKind::new_unchecked("codex"),
+            crate::ids::AgentSessionId::from("daemon-closed"),
+        )));
+        assert!(
+            folded
+                .agent_panes
+                .iter()
+                .all(|p| p.agent_id.as_deref() != Some("daemon-closed"))
+        );
+    }
+
+    let mut resumed_pane = pane("terminal_resumed", "codex", worktree);
+    resumed_pane.pane_process_start = Some(now - SignedDuration::from_secs(30));
+    resumed_pane.resumed_session_id = Some(crate::ids::AgentSessionId::from("daemon-closed"));
+    let resumed_frame = crate::sidebar::frame::assemble_frame(
+        vec![resumed_pane],
+        snapshot_now_ms(&snapshot),
+        "rimz-test",
+    );
+    let mut opts = cached_opts();
+    opts.agent_projection.local_sessions = vec![observation];
+    let resumed = fold(snapshot, Some(&resumed_frame), &runtime_paths, opts);
+    assert!(
+        resumed.agent_panes.iter().any(|p| {
+            p.pane_id.raw() == "terminal_resumed" && p.agent_id.as_deref() == Some("daemon-closed")
+        }),
+        "explicit resume must still bind a daemon-reaped session"
+    );
+}
+
+#[test]
+fn host_pane_session_does_not_take_over_free_same_cwd_pane() {
+    for (kind, host_cmd) in [
+        ("claude", "claude remote-control --spawn worktree"),
+        ("codex", "codex app-server"),
+    ] {
+        let (_dir, runtime_paths, _) = runtime();
+        let now = Timestamp::from_second(1_750_000_000).unwrap();
+        let worktree = "/repo/main";
+        let mut host_pane = pane("terminal_host", kind, worktree);
+        host_pane.spawn_command = Some(host_cmd.to_owned());
+        assert!(crate::pane::pane_runs_daemon_host(&host_pane));
+
+        let mut hosted = root_agent(kind, "hosted", None);
+        hosted.worktree_path = Some(worktree.to_owned());
+        hosted.last_activity = now - SignedDuration::from_secs(5);
+        hosted.pane = Some(host_pane.clone());
+        let snapshot = SidebarSnapshot::build_with_agents(
+            WorkspaceId::from_project_root(Path::new("/tmp/enrich")),
+            vec![hosted],
+            now,
+        );
+        let observation = crate::agents::LocalSessionObservation {
+            login: None,
+            kind: crate::ids::AgentKind::new_unchecked(kind),
+            session_id: crate::ids::AgentSessionId::from("hosted"),
+            workspace: PathBuf::from(worktree),
+            transcript_path: PathBuf::from("/x/hosted.jsonl"),
+            created_at: now - SignedDuration::from_secs(20),
+            fresh_binding_at: Some(now - SignedDuration::from_secs(20)),
+            first_event_at: Some(now - SignedDuration::from_secs(10)),
+            last_activity: now - SignedDuration::from_secs(5),
+            projection: crate::agents::LocalSessionProjection::IdentityOnly,
+        };
+
+        let mut free_pane = pane("terminal_free", kind, worktree);
+        free_pane.pane_process_start = Some(now - SignedDuration::from_secs(30));
+        let free_frame = crate::sidebar::frame::assemble_frame(
+            vec![host_pane.clone(), free_pane],
+            snapshot_now_ms(&snapshot),
+            "rimz-test",
+        );
+
+        for mut opts in [cached_opts(), producing_opts()] {
+            opts.agent_projection.local_sessions = vec![observation.clone()];
+            let folded = fold(snapshot.clone(), Some(&free_frame), &runtime_paths, opts);
+            assert!(
+                folded.agents.iter().all(|a| a.agent_id != "hosted"),
+                "{kind}: host-pane session must stay reaped"
+            );
+            assert!(
+                folded.fenced_sessions.contains(&(
+                    crate::ids::AgentKind::new_unchecked(kind),
+                    crate::ids::AgentSessionId::from("hosted"),
+                )),
+                "{kind}: host-pane session must be fenced"
+            );
+            assert!(
+                folded
+                    .agent_panes
+                    .iter()
+                    .all(|p| p.agent_id.as_deref() != Some("hosted")),
+                "{kind}: host-pane session must not bind the free pane"
+            );
+        }
+
+        let mut resumed_pane = pane("terminal_resumed", kind, worktree);
+        resumed_pane.pane_process_start = Some(now - SignedDuration::from_secs(30));
+        resumed_pane.resumed_session_id = Some(crate::ids::AgentSessionId::from("hosted"));
+        let resumed_frame = crate::sidebar::frame::assemble_frame(
+            vec![host_pane, resumed_pane],
+            snapshot_now_ms(&snapshot),
+            "rimz-test",
+        );
+        let mut opts = cached_opts();
+        opts.agent_projection.local_sessions = vec![observation];
+        let resumed = fold(snapshot, Some(&resumed_frame), &runtime_paths, opts);
+        assert!(
+            resumed.agent_panes.iter().any(|p| {
+                p.pane_id.raw() == "terminal_resumed" && p.agent_id.as_deref() == Some("hosted")
+            }),
+            "{kind}: explicit resume must still bind a host-reaped session"
+        );
+    }
+}

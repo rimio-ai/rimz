@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -815,10 +815,22 @@ fn enrich_core(
     snapshot.untracked_kinds = opts.agent_projection.wiring.untracked;
     snapshot.wired_default_models = opts.agent_projection.wiring.default_models;
 
+    let frame_panes = frame.map(PaneFrame::to_pane_refs);
+    let daemon_inputs = read_daemon_reap(runtime, now_ms);
+    let empty_daemon_pids = BTreeSet::new();
+    snapshot.reap_runtime(RuntimeReapInputs {
+        daemon_pids: daemon_inputs
+            .as_ref()
+            .map_or(&empty_daemon_pids, |inputs| &inputs.daemon_pids),
+        loaded: daemon_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.loaded.as_ref()),
+        frame_panes: frame_panes.as_deref(),
+    });
+
     // Bind caller-supplied provider-local observations before context/activity
     // enrichment. Discovery belongs to the room producer; every renderer keeps
     // the strict live-pane binding and discards paneless observations.
-    let frame_panes = frame.map(PaneFrame::to_pane_refs);
     if let Some(panes) = frame_panes.as_deref() {
         fill_own_lanes(&mut snapshot, panes, &opts.agent_projection.local_sessions);
         let (next_snapshot, diagnostics) = snapshot
@@ -927,15 +939,6 @@ fn enrich_core(
     }
     let unread_row_ids = episodes.unread_row_ids(&read_marks);
 
-    // Reap daemon-hooked session ghosts the app-server no longer holds. The cache
-    // refresher publishes the live daemon pids plus loaded session IDs on the
-    // reap TTL; the fetch and consumer lanes read that file, so they never scan
-    // proc or contact the app-server. The probe runs for any root daemon-hooked
-    // session or while the Codex rc toggle needs its health signal, so
-    // pane-stamped daemon ghosts and a session-less rc host both refresh it.
-    // Best-effort and fail-safe: no daemon process, an absent or stale cache, or an untrusted
-    // loaded list keeps every session.
-    let daemon_inputs = read_daemon_reap(runtime, crate::utils::time::unix_now_ms());
     let logins = crate::agents::RoomLoginSet::resolve(
         &state.workspace_record,
         snapshot.project_root.as_deref(),
@@ -953,12 +956,6 @@ fn enrich_core(
         &room_remote_control,
         daemon_inputs.as_ref(),
     );
-    let daemon_inputs = daemon_inputs.unwrap_or_default();
-    snapshot.reap_runtime(RuntimeReapInputs {
-        daemon_pids: &daemon_inputs.daemon_pids,
-        loaded: daemon_inputs.loaded.as_ref(),
-        frame_panes: frame_panes.as_deref(),
-    });
 
     let demotion = with_read_checks(runtime, |checks| {
         let active: HashSet<_> = snapshot

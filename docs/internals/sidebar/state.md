@@ -350,9 +350,10 @@ Unpainted views do no work. Hidden resize alone changes no view and neither gran
 
 Production and published-cache reads run one ordered spine in [`enrich.rs`](../../../crates/rimz/src/sidebar/enrich.rs), so the two paths cannot drift. It forks no subprocess and writes no cache file: it projects what is already on disk.
 
-`enrich_workspace` is the renderer-independent half. Its order matters in four places:
+`enrich_workspace` is the renderer-independent half. Its order matters in five places:
 
 - Adapter wiring is set before any pane-backed projection, because wiring gates idle-agent synthesis.
+- Runtime reaping (`reap_runtime`) runs before local-session binding, fencing dropped host-pane and daemon sessions so neither a host-pane transcript nor a closed daemon rollout can claim a free same-directory pane through the fresh fallback.
 - Activity sidecars land before the pane overlay, so row age, ranking, waiting guards, and the stall window see the per-tool timestamp instead of the coarser turn-grained event time. The same record carries the open run of identical tool-name-and-argument signatures. A different tool or any other progress event clears it, and adapters without structured tool input leave detection off.
 - Workflow run records project before the pane overlay. The overlay admits cards and seeds groups with live runs and open PRs. Later git and PR facts, group labels, and presentation sorting also enrich groups with no panes.
 - Attention stamps derive after displayed-status and stuck-stage projection, before the final presentation sort. Read receipts and unread state never write that record.

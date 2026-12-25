@@ -20,7 +20,7 @@ A shared fold feeds per-attachment frames in this order.
 
 1. Fold the event log into the rollup, every durable fact the store holds about the room.
 2. Reduce lifecycle events into one `AgentState` per agent, carrying turn, phase, subagents, and model.
-3. Reap. Superseded and ghost sessions drop while the base snapshot assembles (`reap_stale_sessions`). Once the pane frame is read, `reap_runtime` drops roots stamped on a daemon host's pane (with their orphaned children) and daemon-owned sessions that the daemon no longer holds and no admitted pane backs ([session death](../agents/instances.md#session-death)), before the live-pane fold.
+3. Reap. Superseded and ghost sessions drop while the base snapshot assembles (`reap_stale_sessions`). Once the pane frame is read, `reap_runtime` drops roots stamped on a daemon host's pane (with their orphaned children) and daemon-owned sessions absent from the daemon's loaded set without a backing admitted pane, fencing all dropped identities before local-session binding and the live-pane fold ([session death](../agents/instances.md#session-death)).
 4. Bind panes. Read the live pane frame and bind agents to panes. This is the [admission boundary](#presence-model): a pane the rules exclude folds no row, and an agent with no live pane is data, not presence.
 5. Classify the rest. A pane no session claims becomes a [process row](#process-rows).
 6. Attach children. Subagents nest under their parent rows, and their activity folds onto the parent's `last_activity` rather than its displayed idle age ([sub-agent lists](#sub-agent-lists)).
