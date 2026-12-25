@@ -9,7 +9,6 @@ use jiff::{SignedDuration, Timestamp};
 use super::AddressContext;
 use super::selector::{self, AgentRow};
 use crate::agents::{AgentState, ParkDemotion, model_display, single_line_description};
-use crate::config::public_profile_name;
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::ids::{AgentKind, AgentSessionId, TeamInstanceId};
 use crate::store::snapshot::SidebarSnapshot;
@@ -87,29 +86,12 @@ pub enum ClosedBlock {
     ParentNoLivePane,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClosedRosterError {
-    message: String,
+fn one_line_error(err: impl fmt::Display) -> String {
+    err.to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
-
-impl ClosedRosterError {
-    fn from_display(err: impl fmt::Display) -> Self {
-        let message = err
-            .to_string()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        Self { message }
-    }
-}
-
-impl fmt::Display for ClosedRosterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ClosedRosterError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedAgent {
@@ -149,9 +131,8 @@ pub fn closed_roster(
     now: Timestamp,
     window: Duration,
     worktree_name: impl FnMut(&Path) -> Option<String>,
-) -> Result<(Vec<ClosedAgent>, Arc<Vec<AgentState>>), ClosedRosterError> {
-    let projection =
-        crate::store::runtime::audit_projection(state).map_err(ClosedRosterError::from_display)?;
+) -> Result<(Vec<ClosedAgent>, Arc<Vec<AgentState>>), String> {
+    let projection = crate::store::runtime::audit_projection(state).map_err(one_line_error)?;
     let audit = closed_snapshot(runtime, projection.agents, now);
     let rows = filter(
         &audit,
@@ -303,18 +284,12 @@ fn build_closed_agent(
         agent.model.as_deref(),
     )
     .map(ToOwned::to_owned);
-    let effort = context
-        .and_then(|ctx| ctx.effort.clone())
-        .or_else(|| agent.effort.clone());
 
     ClosedAgent {
         session: agent.agent_id.clone(),
         kind: agent.kind.clone(),
         handle: row.handle().to_owned(),
-        profile: agent
-            .profile
-            .as_deref()
-            .map(|profile| public_profile_name(profile).to_owned()),
+        profile: row.profile().map(ToOwned::to_owned),
         description,
         worktree,
         worktree_path: agent.worktree_path.clone(),
@@ -325,7 +300,7 @@ fn build_closed_agent(
         closed,
         end_reason: agent.end_reason,
         model,
-        effort,
+        effort: row.effort().map(ToOwned::to_owned),
         reopen,
         blocked,
     }

@@ -341,6 +341,14 @@ impl<'a> AgentRow<'a> {
         self.parent.as_deref()
     }
 
+    pub(super) fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    pub(super) fn effort(&self) -> Option<&str> {
+        self.effort.as_deref()
+    }
+
     fn new(
         agent: &'a AgentState,
         roster: &Roster<'a>,
