@@ -57,10 +57,6 @@ impl ForwardPublisher {
         self.record.auto_forward
     }
 
-    pub(super) fn local_port(&self, remote: u16) -> Option<u16> {
-        self.sync.local_port(remote)
-    }
-
     pub(super) fn reopen_active(&self) -> Vec<rimz::remote::forward::PortAction> {
         self.sync.reopen_active()
     }

@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use rimz::remote::forward::PortSync;
+
 use super::*;
 
 #[test]
@@ -8,12 +10,11 @@ fn exhausted_retries_report_one_held_assist_then_a_success() {
     let mut assists = Vec::new();
     for (now_ms, available) in [(1_000, false), (2_000, false), (3_000, true)] {
         for action in sync.observe(now_ms, &[3000], Some(PortsScope::Room)) {
-            let (local, report_exhaustion) =
-                choose_local_forward_port(&mut sync, now_ms, 3000, |_| available, || None);
-            if let Some(local) = local {
+            let choice = sync.choose_local_port(now_ms, 3000, |_| available, || None);
+            if let Some(local) = choice.local {
                 sync.mark_opened(now_ms, 3000);
                 assists.extend(port_forward_assist(action, "dev-box", Some(local), None));
-            } else if report_exhaustion {
+            } else if choice.newly_exhausted {
                 assists.extend(port_forward_assist(
                     action,
                     "dev-box",

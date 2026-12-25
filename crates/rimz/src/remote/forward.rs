@@ -94,6 +94,13 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalPortChoice {
+    pub tried: u16,
+    pub local: Option<u16>,
+    pub newly_exhausted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortAction {
     Open(u16),
     Reopen(u16),
@@ -193,7 +200,7 @@ impl PortSync {
             })
             .map(|(remote, forward)| ForwardEntry {
                 remote: *remote,
-                local: self.local_port(*remote),
+                local: self.pins.get(remote).copied(),
                 state: forward.state.clone(),
                 since_ms: forward.since_ms,
             })
@@ -280,28 +287,24 @@ impl PortSync {
         }
     }
 
-    pub fn local_port(&self, remote: u16) -> Option<u16> {
-        self.pins.get(&remote).copied()
-    }
-
-    pub fn state(&self, remote: u16) -> Option<&ForwardState> {
-        self.forwards.get(&remote).map(|forward| &forward.state)
-    }
-
     pub fn choose_local_port(
         &mut self,
         now_ms: u64,
         remote: u16,
         mut available: impl FnMut(u16) -> bool,
         mut fallback: impl FnMut() -> Option<u16>,
-    ) -> Option<u16> {
-        let first = self.local_port(remote).unwrap_or(remote);
+    ) -> LocalPortChoice {
+        let tried = self.pins.get(&remote).copied().unwrap_or(remote);
+        let was_exhausted = self
+            .forwards
+            .get(&remote)
+            .is_some_and(|forward| forward.state == ForwardState::NoLocalPort);
         let reserved = |candidate| {
             self.pins
                 .iter()
                 .any(|(owner, local)| *owner != remote && *local == candidate)
         };
-        let local = (first..=first.saturating_add(LOCAL_PORT_SCAN))
+        let local = (tried..=tried.saturating_add(LOCAL_PORT_SCAN))
             .find(|candidate| !reserved(*candidate) && available(*candidate))
             .or_else(|| {
                 for _ in 0..=self.pins.len() {
@@ -320,7 +323,11 @@ impl PortSync {
         } else if let Some(forward) = self.forwards.get_mut(&remote) {
             forward.set_state(ForwardState::NoLocalPort, now_ms);
         }
-        local
+        LocalPortChoice {
+            tried,
+            local,
+            newly_exhausted: local.is_none() && !was_exhausted,
+        }
     }
 
     pub fn mark_opened(&mut self, now_ms: u64, remote: u16) {
@@ -561,10 +568,8 @@ mod tests {
             sync.observe(0, &[1500, 3000], None),
             [PortAction::Open(3000)]
         );
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |_| true, || None),
-            Some(3000)
-        );
+        let choice = sync.choose_local_port(0, 3000, |_| true, || None);
+        assert_eq!(choice.local, Some(3000));
         sync.mark_opened(0, 3000);
         assert!(
             sync.reopen_active().is_empty(),
@@ -586,7 +591,7 @@ mod tests {
         );
         sync.mark_open_failed(0, 4000, "administratively prohibited".to_owned());
         assert_eq!(
-            sync.state(4000),
+            sync.forwards.get(&4000).map(|forward| &forward.state),
             Some(&ForwardState::Refused {
                 error: "administratively prohibited".to_owned()
             })
@@ -609,7 +614,10 @@ mod tests {
         assert_eq!(actions.len(), MAX_ACTIVE_FORWARDS);
         assert_eq!(actions.first(), Some(&PortAction::Open(2000)));
         assert_eq!(actions.last(), Some(&PortAction::Open(2015)));
-        assert_eq!(sync.state(2019), Some(&ForwardState::Limit));
+        assert_eq!(
+            sync.forwards.get(&2019).map(|f| &f.state),
+            Some(&ForwardState::Limit)
+        );
         sync.choose_local_port(0, 2000, |_| true, || None);
         sync.mark_opened(0, 2000);
         let report = (2001..2020).collect::<Vec<_>>();
@@ -650,15 +658,16 @@ mod tests {
         sync.mark_opened(0, 3000);
         sync.mark_opened(0, 4000);
         sync.mark_master_lost(0);
-        assert_eq!(sync.state(3000), Some(&ForwardState::Reopening));
+        assert_eq!(
+            sync.forwards.get(&3000).map(|f| &f.state),
+            Some(&ForwardState::Reopening)
+        );
         assert_eq!(
             sync.reopen_active(),
             [PortAction::Reopen(3000), PortAction::Reopen(4000)]
         );
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |_| true, || None),
-            Some(3001)
-        );
+        let choice = sync.choose_local_port(0, 3000, |_| true, || None);
+        assert_eq!(choice.local, Some(3001));
         sync.mark_opened(0, 3000);
         sync.mark_opened(0, 4000);
         assert!(
@@ -686,7 +695,7 @@ mod tests {
     fn local_port_selection_scans_above_busy_ports() {
         let mut sync = PortSync::default();
         let mut tried = Vec::new();
-        let local = sync.choose_local_port(
+        let choice = sync.choose_local_port(
             0,
             3000,
             |port| {
@@ -696,7 +705,7 @@ mod tests {
             || None,
         );
         assert_eq!(
-            local,
+            choice.local,
             Some(3002),
             "busy candidates are remapped to the next free port"
         );
@@ -708,10 +717,8 @@ mod tests {
         let mut sync = PortSync::default();
         sync.observe(0, &[], None);
         sync.observe(0, &[3000], None);
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |port| port != 3000, || None),
-            Some(3001)
-        );
+        let choice = sync.choose_local_port(0, 3000, |port| port != 3000, || None);
+        assert_eq!(choice.local, Some(3001));
         sync.mark_opened(0, 3000);
         sync.observe(0, &[], None);
         sync.observe(0, &[], None);
@@ -723,13 +730,13 @@ mod tests {
             }]
         );
         assert_eq!(
-            sync.local_port(3000),
+            sync.pins.get(&3000).copied(),
             Some(3001),
             "a closed listener keeps its pin"
         );
         sync.observe(0, &[3001], None);
         assert_eq!(
-            sync.choose_local_port(0, 3001, |_| true, || None),
+            sync.choose_local_port(0, 3001, |_| true, || None).local,
             Some(3002),
             "another remote never takes a dormant pin"
         );
@@ -739,7 +746,7 @@ mod tests {
             [PortAction::Open(3000)]
         );
         assert_eq!(
-            sync.choose_local_port(0, 3000, |_| true, || None),
+            sync.choose_local_port(0, 3000, |_| true, || None).local,
             Some(3001),
             "a returning listener keeps its URL even if its original port is free"
         );
@@ -748,23 +755,22 @@ mod tests {
     #[test]
     fn local_port_selection_moves_a_busy_pin_upwards() {
         let mut sync = PortSync::default();
+        let first = sync.choose_local_port(0, 3000, |port| port != 3000, || None);
+        assert_eq!(first.local, Some(3001));
+        let second = sync.choose_local_port(0, 3000, |port| port != 3001, || None);
         assert_eq!(
-            sync.choose_local_port(0, 3000, |port| port != 3000, || None),
-            Some(3001)
-        );
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |port| port != 3001, || None),
+            second.local,
             Some(3002),
             "reopen scans above the pin, not from the now-free remote port"
         );
-        assert_eq!(sync.local_port(3000), Some(3002));
+        assert_eq!(sync.pins.get(&3000).copied(), Some(3002));
     }
 
     #[test]
     fn local_port_selection_uses_an_os_pick_after_the_short_scan() {
         let mut sync = PortSync::default();
         let mut tried = Vec::new();
-        let local = sync.choose_local_port(
+        let choice = sync.choose_local_port(
             0,
             3000,
             |port| {
@@ -774,15 +780,16 @@ mod tests {
             || Some(45000),
         );
         assert_eq!(
-            local,
+            choice.local,
             Some(45000),
             "the OS pick follows an exhausted nearby scan"
         );
         assert_eq!(tried.first(), Some(&3000));
         assert_eq!(tried.last(), Some(&45000));
         assert!(tried.len() > 2);
+        let max_choice = sync.choose_local_port(0, u16::MAX, |port| port == 45001, || Some(45001));
         assert_eq!(
-            sync.choose_local_port(0, u16::MAX, |port| port == 45001, || Some(45001)),
+            max_choice.local,
             Some(45001),
             "the nearby scan does not wrap at the last port"
         );
@@ -791,15 +798,11 @@ mod tests {
     #[test]
     fn local_port_selection_rejects_an_os_pick_reserved_by_another_remote() {
         let mut sync = PortSync::default();
-        assert_eq!(
-            sync.choose_local_port(0, 4000, |port| port == 45000, || Some(45000)),
-            Some(45000)
-        );
+        let first = sync.choose_local_port(0, 4000, |port| port == 45000, || Some(45000));
+        assert_eq!(first.local, Some(45000));
         let mut picks = [45000, 45001].into_iter();
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |port| port >= 45000, || picks.next()),
-            Some(45001)
-        );
+        let second = sync.choose_local_port(0, 3000, |port| port >= 45000, || picks.next());
+        assert_eq!(second.local, Some(45001));
     }
 
     #[test]
@@ -807,8 +810,12 @@ mod tests {
         let mut sync = PortSync::default();
         sync.observe(0, &[], None);
         sync.observe(0, &[3000], None);
-        assert_eq!(sync.choose_local_port(0, 3000, |_| false, || None), None);
-        assert_eq!(sync.state(3000), Some(&ForwardState::NoLocalPort));
+        let choice = sync.choose_local_port(0, 3000, |_| false, || None);
+        assert_eq!(choice.local, None);
+        assert_eq!(
+            sync.forwards.get(&3000).map(|f| &f.state),
+            Some(&ForwardState::NoLocalPort)
+        );
         assert_eq!(sync.observe(0, &[3000], None), [PortAction::Open(3000)]);
         sync.choose_local_port(0, 3000, |_| true, || None);
         assert!(
@@ -854,17 +861,16 @@ mod tests {
         sync.mark_master_lost(0);
         assert_eq!(sync.reopen_active(), [PortAction::Reopen(3000)]);
         for _ in 0..2 {
-            assert_eq!(sync.choose_local_port(0, 3000, |_| false, || None), None);
+            let choice = sync.choose_local_port(0, 3000, |_| false, || None);
+            assert_eq!(choice.local, None);
             assert_eq!(
                 sync.observe(0, &[3000], None),
                 [PortAction::Reopen(3000)],
                 "an allocation retry must remain master recovery, not a new report open"
             );
         }
-        assert_eq!(
-            sync.choose_local_port(0, 3000, |_| true, || None),
-            Some(3000)
-        );
+        let choice = sync.choose_local_port(0, 3000, |_| true, || None);
+        assert_eq!(choice.local, Some(3000));
         assert_eq!(sync.snapshot()[0].state, ForwardState::Reopening);
         sync.mark_opened(0, 3000);
         assert!(sync.reopen_active().is_empty());
