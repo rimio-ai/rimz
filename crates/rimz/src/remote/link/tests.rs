@@ -117,6 +117,16 @@ fn session_link_child_exit_wins_while_zombie_verification_is_pending() {
 }
 
 #[test]
+fn session_link_transport_lost_notifies_once_per_outage() {
+    let mut state = SessionLinkState::new(Duration::from_secs(30), None);
+    assert_eq!(
+        state.transport_lost(),
+        Some(SessionLinkAction::NotifyTransportLoss)
+    );
+    assert_eq!(state.transport_lost(), None);
+}
+
+#[test]
 fn tier_and_badge_heat_boundaries_are_exact() {
     for (rtt, loss, expected) in [
         (Some(150), 0, LinkTier::Good),
@@ -282,6 +292,16 @@ fn link_monitor_emits_first_ack_publish_blackout_recovered() {
     let recovered = monitor.record_ack(recovered_probe.seq, 1_040 + blackout_after_ms + 1_120);
     assert!(recovered.accepted);
     assert_eq!(recovered.events, vec![LinkEvent::Recovered]);
+}
+
+#[test]
+fn stats_refresh_probe_acks_are_ignored_by_the_window() {
+    let mut monitor = LinkMonitor::with_timeout(LINK_PROBE_TIMEOUT, LINK_BLACKOUT_AFTER);
+    let refresh = monitor.stats_refresh_probe(1_000);
+    let outcome = monitor.record_ack(refresh.seq, 1_020);
+    assert!(!outcome.accepted);
+    assert!(!outcome.reported_rtt_changed);
+    assert!(outcome.events.is_empty());
 }
 
 #[test]

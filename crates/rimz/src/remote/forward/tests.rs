@@ -382,6 +382,11 @@ fn local_port_selection_moves_a_busy_pin_upwards() {
         "reopen scans above the pin, not from the now-free remote port"
     );
     assert_eq!(sync.pins.get(&3000).copied(), Some(3002));
+    assert_eq!(
+        (first.tried, second.tried),
+        (3000, 3001),
+        "each choice reports the port it tried first, not the one it moved to"
+    );
 }
 
 #[test]
