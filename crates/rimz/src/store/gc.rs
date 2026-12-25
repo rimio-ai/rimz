@@ -168,12 +168,14 @@ fn collect_room_under<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
 ) -> Result<GcReport> {
     paths::check_workspace_layout(&paths.root)?;
     let mut report = GcReport::default();
-    collect::collect_runtime_classes(
-        &runtime.root,
-        policy.older_than,
-        &mut collect::Sweep::new(dry_run),
-        &mut report,
-    )?;
+    if is_real_dir(&runtime.root)? {
+        collect::collect_runtime_classes(
+            &runtime.root,
+            policy.older_than,
+            &mut collect::Sweep::new(dry_run),
+            &mut report,
+        )?;
+    }
     collect_room_state(
         paths,
         runtime,
@@ -313,7 +315,7 @@ fn complete_room_reports(report: &mut GcReport) {
             .into_iter()
             .chain(Class::RUNTIME)
             .map(Class::dir_name)
-            .chain(["transcript"])
+            .chain(["empty", "transcript"])
         {
             if !room.classes.iter().any(|entry| entry.class == name) {
                 room.classes.push(ClassReport {
@@ -547,5 +549,58 @@ mod tests {
             }
             assert!(shared.exists());
         }
+    }
+
+    #[test]
+    fn complete_room_reports_includes_empty_and_missing_runtime_root_scans_zero() {
+        let mut empty_report = GcReport {
+            rooms: vec![RoomReport {
+                name: "orphan-abcd".into(),
+                classes: Vec::new(),
+            }],
+            ..GcReport::default()
+        };
+        complete_room_reports(&mut empty_report);
+        assert!(
+            empty_report.rooms[0]
+                .classes
+                .iter()
+                .any(|class| class.class == "empty"),
+            "{:?}",
+            empty_report.rooms[0].classes
+        );
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime_home = tempfile::tempdir().unwrap();
+        let state = paths::StatePaths::under(
+            crate::WorkspaceId::from_project_root(home.path()),
+            home.path(),
+        )
+        .unwrap();
+        state.ensure_dirs().unwrap();
+        let runtime = paths::RuntimePaths::for_state_under(&state, runtime_home.path());
+        assert!(!runtime.root.exists());
+        let report = collect_room_under(
+            &state,
+            &runtime,
+            policy(Duration::ZERO),
+            false,
+            |_, _| Ok(false),
+            temp_owner,
+        )
+        .unwrap();
+        assert_eq!(report.runtime_roots_scanned, 0);
+        assert!(
+            report.rooms[0]
+                .classes
+                .iter()
+                .any(|class| class.class == "live")
+        );
+        assert!(
+            report.rooms[0]
+                .classes
+                .iter()
+                .any(|class| class.class == "empty")
+        );
     }
 }
