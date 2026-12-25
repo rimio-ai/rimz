@@ -75,10 +75,11 @@ pub(super) struct TokenUsage {
 
 impl TokenUsage {
     pub(super) fn total(&self) -> u64 {
-        (self.input_other.unwrap_or(0)
-            + self.input_cache_read.unwrap_or(0)
-            + self.input_cache_creation.unwrap_or(0))
-        .saturating_add(self.output.unwrap_or(0))
+        self.input_other
+            .unwrap_or(0)
+            .saturating_add(self.input_cache_read.unwrap_or(0))
+            .saturating_add(self.input_cache_creation.unwrap_or(0))
+            .saturating_add(self.output.unwrap_or(0))
     }
 }
 
@@ -222,8 +223,13 @@ impl EffectiveAttribution {
     fn observe(&mut self, record: &WireRecord) {
         match &record.event {
             WireEvent::ConfigUpdate(config) => {
-                if let Some(alias) = config.model_alias.as_deref().and_then(non_empty_trimmed) {
-                    self.model_alias = Some(normalize_model_alias(&alias));
+                if let Some(alias) = config
+                    .model_alias
+                    .as_deref()
+                    .and_then(non_empty_trimmed)
+                    .filter(|alias| normalize_model_alias(alias).is_some())
+                {
+                    self.model_alias = Some(alias);
                 }
                 if let Some(effort) = config
                     .thinking_effort
@@ -235,8 +241,13 @@ impl EffectiveAttribution {
             }
             WireEvent::LlmRequest(request) => {
                 self.request_model = request.model.as_deref().and_then(non_empty_trimmed);
-                if let Some(alias) = request.model_alias.as_deref().and_then(non_empty_trimmed) {
-                    self.model_alias = Some(normalize_model_alias(&alias));
+                if let Some(alias) = request
+                    .model_alias
+                    .as_deref()
+                    .and_then(non_empty_trimmed)
+                    .filter(|alias| normalize_model_alias(alias).is_some())
+                {
+                    self.model_alias = Some(alias);
                 }
                 if let Some(effort) = request
                     .thinking_effort
@@ -252,17 +263,21 @@ impl EffectiveAttribution {
 
     pub(super) fn display_model(&self) -> Option<String> {
         self.model_alias
-            .clone()
+            .as_deref()
+            .and_then(normalize_model_alias)
             .or_else(|| self.request_model.clone())
+    }
+
+    pub(super) fn config_model_alias(&self) -> Option<&str> {
+        self.model_alias
+            .as_deref()
+            .or(self.request_model.as_deref())
     }
 }
 
-pub(super) fn normalize_model_alias(alias: &str) -> String {
-    alias
-        .trim()
-        .strip_prefix("kimi-code/")
-        .unwrap_or(alias.trim())
-        .to_owned()
+pub(super) fn normalize_model_alias(alias: &str) -> Option<String> {
+    let trimmed = alias.trim();
+    non_empty_trimmed(trimmed.strip_prefix("kimi-code/").unwrap_or(trimmed))
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,7 +308,10 @@ pub(super) fn kimi_home_from(
     configured
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".kimi-code")))
+        .or_else(|| {
+            home.filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".kimi-code"))
+        })
 }
 
 pub(super) fn session_dir(

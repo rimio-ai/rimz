@@ -48,7 +48,12 @@ pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLif
     let mut observations = Vec::new();
     for (id, (spawn, stopped)) in children {
         let path = session.join("agents").join(&id).join("wire.jsonl");
-        let attribution = if spawn.model.is_none() || spawn.thinking_effort.is_none() {
+        let spawn_model = spawn.model.as_deref().and_then(wire::normalize_model_alias);
+        let spawn_effort = spawn
+            .thinking_effort
+            .as_deref()
+            .and_then(crate::agents::non_empty_trimmed);
+        let attribution = if spawn_model.is_none() || spawn_effort.is_none() {
             wire::read_attribution(&path).unwrap_or_default()
         } else {
             wire::EffectiveAttribution::default()
@@ -61,8 +66,8 @@ pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLif
         observation.agent_name = Some(spawn.subagent_name);
         observation.prompt = SanitizedPrompt::new(spawn.description.as_deref());
         observation.task = observation.prompt.as_deref().map(str::to_owned);
-        observation.launch.model = spawn.model.or_else(|| attribution.display_model());
-        observation.launch.effort = spawn.thinking_effort.or(attribution.thinking_effort);
+        observation.launch.model = spawn_model.or_else(|| attribution.display_model());
+        observation.launch.effort = spawn_effort.or(attribution.thinking_effort);
         observation.transcript_path = Some(path.to_string_lossy().into_owned());
         observations.push(observation.clone());
         if let Some((errored, outcome, tokens)) = stopped {

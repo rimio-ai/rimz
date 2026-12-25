@@ -71,7 +71,10 @@ fn fold_records(
             wire::WireEvent::Usage(record) => record,
             _ => continue,
         };
-        let Some(timestamp) = wire_record.time else {
+        let Some(ts_secs) = wire_record
+            .timestamp()
+            .and_then(|ts| u64::try_from(ts.as_second()).ok())
+        else {
             continue;
         };
         let usage = &record.usage;
@@ -79,7 +82,6 @@ fn fold_records(
         let cache_read = usage.input_cache_read.unwrap_or(0);
         let cache_write = usage.input_cache_creation.unwrap_or(0);
         let output = usage.output.unwrap_or(0);
-        let ts_secs = (timestamp / 1_000.0) as u64;
         let split = TokenSplit::new(fresh, output).cached(cache_write, cache_read);
         let priced = non_empty_trimmed(&record.model)
             .filter(|model| prices.price(model).is_some())
@@ -109,7 +111,7 @@ fn fold_records(
                     .request
                     .as_ref()
                     .and_then(|request| request.model_alias.as_deref())
-                    .map(wire::normalize_model_alias)
+                    .and_then(wire::normalize_model_alias)
                     .or_else(|| non_empty_trimmed(&record.model))
                 else {
                     continue;
