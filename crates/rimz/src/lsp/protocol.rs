@@ -1,5 +1,3 @@
-//! Content-Length framing and the read-only LSP request vocabulary.
-
 use std::io::{BufRead, Read, Write};
 
 use serde::{Deserialize, Serialize};
@@ -82,7 +80,6 @@ pub(super) struct CallHierarchyItem {
     pub selection_range: Range,
 }
 
-/// The broker's last frame on an editor connection after a terminal stop; attach consumes it.
 pub(super) const STOPPED: &str = "rimz/stopped";
 
 pub fn read_frame(reader: &mut impl BufRead) -> Result<Value> {

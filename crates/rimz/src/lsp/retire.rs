@@ -1,5 +1,3 @@
-//! Retire outdated brokers without interrupting their servers or dropping leases.
-
 use super::registry::{self, Entry, State};
 use super::{Result, installed};
 use std::time::Duration;

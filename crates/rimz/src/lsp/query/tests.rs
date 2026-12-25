@@ -2702,8 +2702,6 @@ fn at(line: u32, character: u32) -> Value {
            "end": {"line": line, "character": character + 4}})
 }
 
-/// Every `path:line:col` the text output prints, with grouped `line:col` rows joined to their
-/// path header.
 fn text_positions(text: &str) -> Vec<String> {
     let position = |token: &str| {
         let mut parts = token.rsplitn(3, ':');
@@ -3509,12 +3507,6 @@ fn file_qualified_names_resolve_among_the_named_files() {
 fn outline_candidates_distinguish_nested_namesake_containers() {
     let span = |line, start, end| json!({"start":{"line":line,"character":start},"end":{"line":line,"character":end}});
     let node = |name, kind, line, start, children| json!({"name":name,"kind":kind,"range":span(line, 0, 30),"selectionRange":span(line, start, start + 7),"children":children});
-    // class Greeter:          (line 0)
-    //     def greet(self)     (line 1)
-    //     class Greeter:      (line 3)
-    //         def greet(self) (line 4)
-    // class Other:            (line 6)
-    //     def greet(self)     (line 7)
     let outline: Symbols = serde_json::from_value(json!([
         node(
             "Greeter",
@@ -3643,7 +3635,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         Some(LspServerKind::RustAnalyzer),
     );
 
-    // Ruff beside ty: both path and pathless implicit queries pick ty without MultipleServers.
     let py_servers = BTreeMap::from([
         ("ruff".to_owned(), ruff_cfg.clone()),
         ("ty".to_owned(), ty_cfg.clone()),
@@ -3667,7 +3658,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         );
     }
 
-    // Legacy row (kind: None) resolves through effective config and is also ignored beside ty.
     let legacy_py_entries = vec![
         stopped_entry(root, "ruff", None),
         stopped_entry(root, "ty", None),
@@ -3687,7 +3677,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         );
     }
 
-    // Explicit --server ruff is honored whatever its kind, both path and pathless.
     for path in [Some(Path::new("app.py")), None] {
         assert_eq!(
             selected_server(select(
@@ -3703,8 +3692,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         );
     }
 
-    // Ruff alone: implicit path and pathless queries refuse in the UncoveredExtension class
-    // (exit 1, not a server error) with clean wording and no empty coverage parens.
     let ruff_only_servers = BTreeMap::from([("ruff".to_owned(), ruff_cfg.clone())]);
     for entries in [
         vec![stopped_entry(root, "ruff", Some(LspServerKind::Ruff))],
@@ -3751,7 +3738,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
             "no empty coverage parens: {pathless_err}"
         );
 
-        // Named ruff still works when Ruff is the only server.
         assert_eq!(
             selected_server(select(
                 root,
@@ -3765,7 +3751,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         );
     }
 
-    // Ruff beside Rust: .py lists only navigating coverage (rust); pathless picks rust.
     let mixed_servers =
         BTreeMap::from([("ruff".to_owned(), ruff_cfg), ("rust".to_owned(), rust_cfg)]);
     let mixed_entries = vec![
@@ -3797,7 +3782,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         "rust"
     );
 
-    // ty configured for .py, only Ruff running -> NotRunning (exit 3), never UncoveredExtension.
     let only_ruff_running = vec![stopped_entry(root, "ruff", Some(LspServerKind::Ruff))];
     for path in [Some(Path::new("app.py")), None] {
         let err = select(
@@ -3816,7 +3800,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         );
     }
 
-    // Edited kind in config overrides the kind frozen on the live row at spawn.
     let wrapper_as_ruff = server_config(&["my-ruff"], &["py"], Some(LspServerKind::Ruff));
     let edited_to_ruff_servers = BTreeMap::from([
         ("my-ruff".to_owned(), wrapper_as_ruff),
@@ -3859,7 +3842,6 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
             "edited ruff->generic must select live row: path={path:?}"
         );
     }
-    // Unconfigured row falls back to its recorded kind.
     let unconfigured_entries = vec![
         stopped_entry(root, "orphan-ruff", Some(LspServerKind::Ruff)),
         stopped_entry(root, "orphan-nav", Some(LspServerKind::Generic)),
@@ -3892,7 +3874,6 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
             }
         })
     };
-    // 2 production refs, 1 test ref, 1 external ref; limit 1 triggers cap + external + no_tests.
     let result = json!([
         loc("/checkout/src/a.rs", 0),
         loc("/checkout/src/a.rs", 1),
@@ -4014,5 +3995,56 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
     assert_eq!(
         check_multi,
         "multiple language servers for /checkout: other, rust"
+    );
+}
+
+#[test]
+fn outline_node_matches_whole_declaration_range_to_its_own_name_not_a_nested_namesake() {
+    let span = |start_line, start_col, end_line, end_col| {
+        json!({
+            "start": {"line": start_line, "character": start_col},
+            "end": {"line": end_line, "character": end_col}
+        })
+    };
+    let uri = "file:///checkout/app.py".to_owned();
+    let outline: Symbols = serde_json::from_value(json!([{
+        "name": "Outer",
+        "kind": 5,
+        "range": span(0, 0, 10, 0),
+        "selectionRange": span(0, 6, 0, 11),
+        "children": [{
+            "name": "Greeter",
+            "kind": 5,
+            "range": span(1, 4, 9, 0),
+            "selectionRange": span(1, 10, 1, 17),
+            "children": [{
+                "name": "greet",
+                "kind": 6,
+                "range": span(2, 8, 7, 0),
+                "selectionRange": span(2, 12, 2, 17),
+                "children": [{
+                    "name": "greet",
+                    "kind": 12,
+                    "range": span(4, 12, 6, 0),
+                    "selectionRange": span(4, 16, 4, 21),
+                    "children": []
+                }]
+            }]
+        }]
+    }]))
+    .unwrap();
+    let mut symbols: Vec<SymbolInformation> = serde_json::from_value(json!([
+        {"name": "greet", "kind": 6, "location": {"uri": uri, "range": span(2, 8, 7, 0)}},
+        {"name": "greet", "kind": 12, "location": {"uri": uri, "range": span(4, 12, 6, 0)}}
+    ]))
+    .unwrap();
+    let outlines = BTreeMap::from([(uri, outline)]);
+    assert!(enrich_containers(&mut symbols, &outlines));
+    assert_eq!(
+        symbols
+            .iter()
+            .map(|symbol| symbol.container_name.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("Outer::Greeter"), Some("Outer::Greeter::greet")]
     );
 }

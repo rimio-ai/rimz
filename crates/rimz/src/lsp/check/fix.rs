@@ -1,6 +1,3 @@
-//! Complete unique short paths or paths one file's outline singles out, and
-//! refresh uniquely resolved hints, using offsets into the original notes.
-
 use super::*;
 
 #[derive(Debug, Serialize)]
@@ -51,11 +48,6 @@ pub(super) fn rewrite(
     Ok((updated, fixes))
 }
 
-/// The source range of an anchor's short path and the checkout file it
-/// completes to. A unique suffix needs no outline or editor check. Several
-/// matches require a symbol in exactly one outline and no unsaved candidates;
-/// a hint never chooses between defining files. A file whose whole path no
-/// anchor can spell is never completed.
 fn defining_file(
     context: &mut Context<'_>,
     anchor: &Anchor,
@@ -91,8 +83,6 @@ fn defining_file(
     Ok(anchor_path(&path).map(|full| (range.clone(), full.to_owned())))
 }
 
-/// The hint refresh for one anchor: the source range, its replacement, and the
-/// anchor text after the change.
 fn hint_edit(
     source: &str,
     context: &mut Context<'_>,

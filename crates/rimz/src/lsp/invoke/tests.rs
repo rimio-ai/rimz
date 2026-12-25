@@ -262,7 +262,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         surface: query::Surface::Mcp,
     };
 
-    // Query: all targets fail with exit 3 (NotRunning) -> batch failure carrying per-target text.
     let mut query_all_text = String::new();
     let query_all = query(
         &context,
@@ -276,7 +275,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         },
     )
     .unwrap();
-    // Query: mixed exit 3 + exit 1 (UncoveredExtension) -> NOT an all-server failure.
     let mut query_mixed_text = String::new();
     let query_mixed = query(
         &context,
@@ -291,7 +289,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
     )
     .unwrap();
 
-    // Check: all files fail with exit 3 -> batch failure carrying per-target text.
     let mut check_all_text = String::new();
     let check_all = check(
         &context,
@@ -304,7 +301,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         },
     )
     .unwrap();
-    // Check: mixed (verdict exit 7 + server error exit 3) -> success text.
     let mut check_mixed_text = String::new();
     let check_mixed = check(
         &context,
@@ -317,7 +313,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         },
     )
     .unwrap();
-    // Check: all-verdict batch (both exit 7) -> success text.
     let mut check_verdicts_text = String::new();
     let check_verdicts = check(
         &context,
@@ -331,21 +326,16 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
     )
     .unwrap();
 
-    // Show: all blocks end 3 -> failure carrying per-target text.
     let show_all = show(&context, &["a.rs::a".into(), "b.rs::b".into()], false).unwrap();
-    // Show: mixed (usable bare line exit 0 + exit 3) -> success text.
     let show_mixed_ok = show(&context, &["a.rs::a".into(), "b.rs:1".into()], false).unwrap();
-    // Show: mixed (verdict exit 5 + exit 3) -> success text.
     let show_mixed_verdict =
         show(&context, &["missing.rs:1".into(), "a.rs::a".into()], false).unwrap();
-    // Show: all-verdict batch (both exit 5) -> success text.
     let show_verdicts = show(
         &context,
         &["missing1.rs:1".into(), "missing2.rs:1".into()],
         false,
     )
     .unwrap();
-    // Show: lone target verdict (exit 5) -> still Failure (D2).
     let show_lone_verdict = show(&context, &["missing1.rs:1".into()], false).unwrap();
 
     assert_eq!(

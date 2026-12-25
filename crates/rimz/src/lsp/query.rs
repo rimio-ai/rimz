@@ -1,5 +1,3 @@
-//! Position and symbol resolution plus compact, provider-neutral query output.
-
 mod client;
 pub(super) use client::{
     Output, classification_outline, covers_extension, execute, matching_entries, select,
@@ -60,8 +58,6 @@ impl Target {
             }
             return Ok(Target::Symbol(raw.to_owned()));
         };
-        // Rust qualified symbol names contain colons too; only a numeric suffix denotes an editor
-        // position.
         if !numeric(column) && !numeric(line) {
             return Ok(Target::Symbol(raw.to_owned()));
         }
@@ -97,8 +93,6 @@ impl Target {
         }
     }
 
-    /// Parse a typed target and resolve its path before server selection. A position-taking
-    /// verb also reads `path:line:name`, the one whole-identifier `name` on that saved line.
     pub(super) fn locate(verb: Verb, raw: &str, root: &Path, folder: &Path) -> Result<Self> {
         if !matches!(verb, Verb::Symbols | Verb::Find)
             && let Some((path, line, name)) = line_name(raw)
@@ -113,7 +107,6 @@ impl Target {
         Self::parse(verb, raw)?.resolve_path(root, folder)
     }
 
-    /// Resolve typed paths before server selection, retaining symbol suffix fallbacks.
     fn resolve_path(self, root: &Path, folder: &Path) -> Result<Self> {
         match self {
             Self::Position { path, position } => Ok(Self::Position {
@@ -146,7 +139,6 @@ fn is_identifier(text: &str) -> bool {
         && text.chars().all(identifier_char)
 }
 
-/// The byte offset of each whole-identifier `name` in `text`, a raw `r#name` excluded.
 fn identifier_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(name)
         .map(|(at, _)| at)
@@ -164,12 +156,10 @@ fn identifier_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
         })
 }
 
-/// One or more identifiers joined by `::`, the names `show` looks up as `def` does.
 pub(super) fn is_qualified_name(text: &str) -> bool {
     text.split("::").all(is_identifier)
 }
 
-/// Split `path:line:name`, or a qualified `path:line:A::B`, at its first `:line:` separator.
 fn line_name(raw: &str) -> Option<(&str, u32, &str)> {
     raw.match_indices(':').find_map(|(at, _)| {
         let rest = &raw[at + 1..];
@@ -233,8 +223,6 @@ fn locate_line_name(root: &Path, path: &Path, line: u32, name: &str) -> Result<T
     }
 }
 
-/// Read a typed path from a checkout-relative folder, then the checkout root.
-/// Absolute paths retain their absolute reading, including outside the checkout.
 pub(super) fn typed_path(root: &Path, folder: &Path, path: &Path) -> Result<PathBuf> {
     if path.is_absolute() {
         if path.is_file() {
@@ -286,7 +274,6 @@ pub enum Verb {
     Callees,
 }
 
-// 600s covers about 99% of measured Rust starts (p99 481s); rerun below that ceiling.
 const INDEXING_RERUN_CEILING_SECS: u64 = 600;
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -636,10 +623,6 @@ fn outline_node<'a>(
         pending.extend(node.children.iter().map(|child| (child, path.clone())));
         all.push((node, ancestors));
     }
-    // rust-analyzer's `workspace/symbol` range is the item's name, so its
-    // start is the outline node's selection start. ty's range is the whole
-    // declaration: the node is then the first same-named one whose name falls
-    // inside it, which is the declaration's own name, not a nested namesake's.
     let range = symbol.location.range;
     all.iter()
         .find(|(node, _)| node.selection_range.start == range.start)
@@ -653,11 +636,6 @@ fn outline_node<'a>(
         .map(|(node, ancestors)| (*node, ancestors.clone()))
 }
 
-/// The ancestors' container, `Some(None)` for a top-level item. Extern blocks add no segment.
-/// Impl self types lose generics and reduce to their last whitespace token when it is an
-/// identifier path and the type contains no `+` or `->`; otherwise their full text is kept.
-/// Other ancestors contribute their stripped name. An ancestor that strips to nothing
-/// makes the result `None`.
 fn outline_container(ancestors: &[&str]) -> Option<Option<String>> {
     let mut path = Vec::new();
     for name in ancestors {
@@ -760,7 +738,6 @@ fn collapse_symbols(
     }
 }
 
-// Resolve a fixed head, leaving room for aliases beyond the 20 displayed candidates.
 const COLLAPSE_CAP: usize = 30;
 
 fn collapse_ranked(
@@ -781,7 +758,6 @@ fn collapse_ranked(
         .map(|&index| symbols[index].clone())
         .collect();
     let definitions = definition(&head)?;
-    // Request in rank order, but retain the original indexed alias preference within each group.
     let mut resolved: Vec<_> = indices
         .into_iter()
         .zip(head.into_iter().zip(definitions))
@@ -826,10 +802,6 @@ fn name_segments(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether an anchor's head names a file: no whitespace, an extension of ASCII alphanumerics
-/// with at least one letter, and no `/`-separated component that holds `..` beside a character
-/// other than a dot. Struct-update and range text such as `..Default` or `a..b` is not a file,
-/// while `..` and an abbreviating `...` stay path components.
 pub(super) fn is_file_head(path: &str) -> bool {
     let Some(extension) = Path::new(path).extension().and_then(|ext| ext.to_str()) else {
         return false;
@@ -842,14 +814,11 @@ pub(super) fn is_file_head(path: &str) -> bool {
         && extension.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
-/// Splits a `path::Name` target at its first `::` when the head names a file.
 fn file_qualified(raw: &str) -> Option<(&str, &str)> {
     let (file, name) = raw.split_once("::")?;
     is_file_head(file).then_some((file, name))
 }
 
-/// An anchor path made checkout-relative with `.` components dropped; `None` when it leaves the
-/// checkout.
 pub(super) fn checkout_relative(root: &Path, path: &Path) -> Option<PathBuf> {
     let path = if path.is_absolute() {
         path.strip_prefix(root).ok()?
@@ -869,8 +838,6 @@ pub(super) fn checkout_relative(root: &Path, path: &Path) -> Option<PathBuf> {
     )
 }
 
-/// The checkout files a file-qualified target's path names, as `check` resolves an anchor: the
-/// exact file when it exists, else every file the path is a component-wise suffix of.
 enum NamedFiles {
     Exact(PathBuf),
     Suffix(PathBuf),
@@ -938,8 +905,6 @@ fn symbol_path(root: &Path, symbol: &SymbolInformation) -> Result<Vec<String>> {
         .collect())
 }
 
-/// A file-qualified `name` keeps only matches located in a file its head names; the
-/// `Missing` candidates stay every exact-name symbol.
 fn resolve_symbol(root: &Path, name: &str, result: Value) -> Result<SymbolResolution> {
     let symbols = if result.is_null() {
         Vec::new()
@@ -1274,7 +1239,6 @@ pub(super) fn outcome_json(root: &Path, output: &Output) -> Result<Value> {
     }))
 }
 
-/// Add a 1-based `target` beside every position the text output prints for `verb`'s answer.
 pub(super) fn json_targets(
     verb: Verb,
     root: &Path,
@@ -1346,9 +1310,6 @@ fn add_target(root: &Path, item: &mut Value, uri: &str, range: &str) -> Result<(
     Ok(())
 }
 
-/// Render a not-found or ambiguous name lookup. The query verbs and `show` both print this
-/// text, so a next step in it names only target forms both accept: a symbol name or a
-/// position.
 pub(super) fn render_outcome(root: &Path, output: &Output, json: bool) -> Result<String> {
     if json {
         return Ok(format!(
@@ -1458,7 +1419,6 @@ pub(super) fn definition_targets(root: &Path, result: Value) -> Result<Vec<(Stri
         .collect())
 }
 
-/// Definition locations by displayed path and start, one per position.
 fn sorted_definitions(
     root: &Path,
     result: Value,
@@ -1544,7 +1504,6 @@ impl HoverContents {
     }
 }
 
-/// Caller surface for hints emitted by query, `show`, and `check`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
     #[default]
@@ -1619,7 +1578,6 @@ impl ListOptions {
     }
 }
 
-/// `document_uri` is supplied for document-symbol trees, which omit their own URI.
 #[expect(
     clippy::too_many_arguments,
     reason = "caller surface rides alongside the existing render inputs"

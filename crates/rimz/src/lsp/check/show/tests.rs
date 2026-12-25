@@ -448,7 +448,6 @@ fn rust_servers() -> BTreeMap<String, crate::config::LspServerConfig> {
     )])
 }
 
-/// Show `arguments` over an outlined `src/lib.rs`, answering name lookups with `define`.
 fn show_named(
     folder: &str,
     arguments: &[&str],
@@ -459,7 +458,6 @@ fn show_named(
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), source()).unwrap();
     if !folder.is_empty() {
-        // A same-named file under the caller's folder, which a typed path would read first.
         std::fs::create_dir_all(root.join(folder).join("src")).unwrap();
         std::fs::write(root.join(folder).join("src/lib.rs"), "other\n".repeat(8)).unwrap();
     }

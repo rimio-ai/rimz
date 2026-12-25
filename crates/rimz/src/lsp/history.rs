@@ -1,5 +1,3 @@
-//! Learned peak memory, partitioned by project, server, and executable settings.
-
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -21,11 +19,9 @@ pub(super) fn estimate(project: &Path, server: &str, settings: &str, fallback: u
     Needs::read().estimate(project, server, settings, fallback)
 }
 
-/// Learned start needs, read once and reused across a command's registry rows.
 pub struct Needs(Vec<Record>);
 
 impl Needs {
-    /// Snapshot the history log, skipping missing or malformed records.
     pub fn read() -> Self {
         Self::read_at(&crate::disk::paths::lsp_history_path())
     }
@@ -36,7 +32,6 @@ impl Needs {
         Self(records)
     }
 
-    /// Largest of the last five matching peaks, or the caller's fallback.
     fn estimate(&self, project: &Path, server: &str, settings: &str, fallback: u64) -> u64 {
         self.0
             .iter()
@@ -53,8 +48,6 @@ impl Needs {
             .unwrap_or(fallback)
     }
 
-    /// What the row's next start needs: its project's learned peak, else the
-    /// estimate it was last admitted on.
     pub fn for_entry(&self, entry: &super::registry::Entry) -> u64 {
         entry
             .project

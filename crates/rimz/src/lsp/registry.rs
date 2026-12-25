@@ -1,5 +1,3 @@
-//! Per-key runtime records; the broker socket and process token establish liveness.
-
 use super::{LspErr, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,7 +48,6 @@ impl State {
         matches!(self, State::Starting | State::Indexing | State::Ready)
     }
 
-    /// A crash or memory-pressure dormancy that a hand stop acknowledges.
     pub fn is_alarm(&self) -> bool {
         matches!(
             self,
@@ -134,7 +131,6 @@ pub struct CrashCause {
 }
 
 impl CrashCause {
-    /// How the server ended: its exit code or signal, else the lifetime's error.
     pub fn exit_summary(&self) -> String {
         if let Some(code) = self.exit_code {
             return format!("exit code {code}");
@@ -165,7 +161,6 @@ pub struct Entry {
     pub ready_at_ms: Option<u64>,
     pub estimate_bytes: u64,
     pub settings_hash: String,
-    /// Editor LSP requests since this broker started.
     pub request_count: u64,
     pub last_request_at_ms: Option<u64>,
     pub peak_rss_kb: u64,
@@ -275,7 +270,6 @@ fn lock_with_probe(
 }
 
 pub(super) fn socket_denied() -> bool {
-    // A device cannot contain a socket, so the probe never reaches a listener.
     socket_denied_with(|| UnixStream::connect("/dev/null/rimz-lsp-probe"))
 }
 
@@ -340,7 +334,6 @@ pub(super) fn read_entry(directory: &Path) -> Result<Option<Entry>> {
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
-/// One row's failure stays that row's: a newer build's entry must not break this build's reads.
 fn read_row(directory: &std::fs::DirEntry) -> Result<Option<Entry>> {
     if !directory.file_type()?.is_dir() || directory.file_name() == "queue" {
         return Ok(None);
@@ -354,7 +347,6 @@ fn read_row(directory: &std::fs::DirEntry) -> Result<Option<Entry>> {
     Ok(Some(entry))
 }
 
-/// Once per row per process: every query and the memory watchdog re-read the registry.
 fn record_unreadable_once(row: PathBuf, error: &LspErr) {
     static RECORDED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     let recorded = RECORDED.get_or_init(|| Mutex::new(HashSet::new()));
@@ -443,7 +435,6 @@ pub fn sweep() -> Result<Vec<Entry>> {
     sweep_locked()
 }
 
-/// Call under the admission lock; retain lost rows while a lease holder lives.
 pub(super) fn sweep_locked() -> Result<Vec<Entry>> {
     sweep_at(&crate::disk::paths::lsp_runtime_dir())
 }
@@ -494,7 +485,6 @@ pub mod testkit {
     }
 }
 
-/// Read-only: launch compilation must not create runtime files or sweep entries.
 fn live_for_checkout(root: &Path) -> Result<Vec<Entry>> {
     let root = std::fs::canonicalize(root)?;
     Ok(read_entries()?
@@ -536,7 +526,6 @@ pub fn release_lease(root: &Path, launch_id: Option<&str>, pid: u32) -> Result<(
 }
 
 fn checkout_entries(root: &Path) -> Result<impl Iterator<Item = Entry>> {
-    // Worktree removal calls this after the directory has gone; its host path is already absolute.
     let root = std::fs::canonicalize(root)
         .unwrap_or_else(|_| crate::utils::path::normalize_path_lexical(root));
     Ok(read_entries()?
@@ -895,7 +884,6 @@ mod tests {
         let current_ns = crate::proc::pid_namespace_id().unwrap();
         let foreign_token = format!("ns:{current_ns}9:42");
 
-        // 1. A foreign-tagged broker whose Unix socket answers `hello` stays live.
         let mut live_entry = sample_entry();
         live_entry.root = base.path().join("live-root");
         live_entry.broker_pid = 999_999;
@@ -914,7 +902,6 @@ mod tests {
             }
         });
 
-        // 2. A dead foreign-tagged broker with no live listener is swept on the host.
         let mut dead_entry = sample_entry();
         dead_entry.root = base.path().join("dead-root");
         dead_entry.broker_pid = 999_997;
@@ -923,11 +910,8 @@ mod tests {
         dead_entry.leases[0].start_token = foreign_token.clone();
         let dead_row = directory_at(base.path(), &dead_entry.root, &dead_entry.server).unwrap();
         publish_at(&dead_row, &dead_entry).unwrap();
-        // Leave a stale unbound socket file behind as a killed private-ns broker does.
         std::fs::write(dead_row.join("sock"), b"").unwrap();
 
-        // 3. A crashed host broker observed from a positively foreign room keeps its entry while a
-        //    host lease holder is present so the host can revive it.
         let foreign_project = base.path().join("host-room-project");
         std::fs::create_dir_all(&foreign_project).unwrap();
         let resolved =
@@ -984,5 +968,34 @@ mod tests {
                 "foreign observer must keep crashed host broker row when host lease exists"
             );
         });
+    }
+
+    #[test]
+    fn checkout_entries_falls_back_to_lexical_normalization_after_checkout_removal() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let removed = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(removed.path()).unwrap();
+        drop(removed);
+        assert!(!canonical.exists());
+
+        let mut entry = sample_entry();
+        entry.root = canonical.clone();
+        entry.server = "removed_worktree".into();
+        let row = directory(&entry.root, &entry.server).unwrap();
+        let _cleanup = Cleanup(row);
+        publish(&entry).unwrap();
+
+        let direct: Vec<_> = checkout_entries(&canonical).unwrap().collect();
+        let unnormalized: Vec<_> = checkout_entries(&canonical.join("sub").join(".."))
+            .unwrap()
+            .collect();
+        assert_eq!(direct, [entry.clone()]);
+        assert_eq!(unnormalized, [entry]);
     }
 }

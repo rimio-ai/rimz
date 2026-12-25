@@ -1,7 +1,3 @@
-//! The query, `check`, and `show` verbs run from a directory against the room's language
-//! servers, answering the text `rimz lsp` prints and the exit code it ends with. The caller
-//! presents the text and ends the process; nothing here writes stdout or exits.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -12,22 +8,18 @@ use super::check;
 use super::query::{self, ListOptions, QueryErr, Verb};
 use super::{registry, usage};
 
-/// The checkout a call queries, its language servers, and the room usage log it counts in.
 pub struct QueryContext {
     pub(super) root: PathBuf,
     pub(super) entries: Vec<registry::Entry>,
     pub(super) servers: BTreeMap<String, crate::config::LspServerConfig>,
     pub(super) held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
     pub(super) usage: Option<usage::Log>,
-    /// The call's directory below `root`, which relative targets resolve against.
     pub(super) folder: PathBuf,
     pub(super) dir: PathBuf,
     pub(super) server: Option<String>,
     pub(super) surface: query::Surface,
 }
 
-/// The checkout `cwd` lies in, the launch repository root owning its config and trust, the
-/// registry, and the configuration reconcile and revive read.
 struct Checkout {
     root: PathBuf,
     project: PathBuf,
@@ -39,9 +31,6 @@ struct Checkout {
 }
 
 impl Checkout {
-    /// Resolve the checkout `cwd` lies in among `entries` and read effective config, trust, and
-    /// runtime paths from that checkout's launch repository root. `fallback_root` supplies the
-    /// checkout root only when no registered checkout encloses `cwd` (an explicit `--root`).
     fn resolve(
         cwd: &Path,
         fallback_root: Option<&Path>,
@@ -65,10 +54,6 @@ impl Checkout {
         })
     }
 
-    /// Reconcile live brokers against effective config and trust (stale and untrusted at this
-    /// checkout, untrusted across every checkout of the project), respawn a dormant broker for
-    /// each lost leased row still configured, reread when either acts, and drop trust-affected
-    /// rows and dead unconfigured rows at this checkout so queries never route to them.
     fn reconcile_and_revive(mut self) -> Result<Self> {
         let report = super::reconcile::run_logging(
             super::reconcile::Scope::Checkout {
@@ -107,7 +92,6 @@ impl Checkout {
     }
 }
 
-/// A `server` no configured or registered language server is named.
 #[derive(Debug, thiserror::Error)]
 #[error("no language server named {server}; configured: {configured}")]
 pub struct UnknownServer {
@@ -123,9 +107,6 @@ pub enum ServerSelectErr {
     Unknown(#[from] UnknownServer),
 }
 
-/// What a verb answered beyond its text: the exit code its outcomes rank to, the error of a call
-/// on one target that failed (which ends the answer in its place), and whether every target in a
-/// multi-target batch failed on a server condition (exits 3 or 4).
 pub struct Answered {
     pub code: i32,
     pub error: Option<QueryErr>,
@@ -141,9 +122,6 @@ impl Answered {
         }
     }
 
-    /// The error text an MCP caller reports as `Failure`, or `None` when the call stays text:
-    /// a lone-target error, or the per-target text of a batch where every target hit a server
-    /// condition (`QueryErr::server_error`, exits 3 and 4).
     pub(crate) fn failure_text(&self, text: &str) -> Option<String> {
         if let Some(error) = &self.error {
             return Some(error.to_string());
@@ -154,10 +132,6 @@ impl Answered {
 }
 
 impl QueryContext {
-    /// Open the checkout `dir` (or `root_override`) lies in, reviving its admitted servers.
-    /// Effective config and trust follow that checkout's launch repository root; `root_override`
-    /// selects the lookup path and usage room, and `pinned_room` counts usage when no override is
-    /// given.
     pub fn open(
         dir: &Path,
         root_override: Option<PathBuf>,
@@ -175,7 +149,6 @@ impl QueryContext {
             held_servers,
             ..
         } = Checkout::resolve(&cwd, fallback, registry::read_entries()?)?.reconcile_and_revive()?;
-        // The participant ladder departs from `resolve` only to follow a verified pane pin.
         let room = match root_override {
             None => pinned_room.unwrap_or(project),
             Some(_) => cwd,
@@ -196,11 +169,6 @@ impl QueryContext {
         Ok(context)
     }
 
-    /// Reconcile live brokers and respawn a dormant broker for each lost leased row of the
-    /// checkout `cwd` lies in, the step [`QueryContext::open`] takes, for `rimz lsp status`,
-    /// which then reads the registry. A configuration the checkout cannot read skips the step,
-    /// as status's other configuration reads are best-effort; a registry read or a broker spawn
-    /// that fails is the error.
     pub fn revive_lost(cwd: &Path) -> Result<()> {
         let entries = registry::read_entries()?;
         let Ok(checkout) = Checkout::resolve(cwd, None, entries) else {
@@ -225,7 +193,6 @@ impl QueryContext {
     }
 }
 
-/// Refuse a `server` named by neither `configured` nor `registered`.
 pub fn validate_server_name<'a>(
     server: &str,
     configured: impl Iterator<Item = &'a str>,
@@ -252,14 +219,12 @@ pub fn validate_server_name<'a>(
     })
 }
 
-/// The part of the canonical `dir` below `root`, or nothing when it lies elsewhere.
 fn query_folder(root: &Path, dir: std::io::Result<PathBuf>) -> PathBuf {
     dir.ok()
         .and_then(|dir| dir.strip_prefix(root).ok().map(Path::to_owned))
         .unwrap_or_default()
 }
 
-/// The usage log of the room at `room`, the one `rimz lsp list` reads.
 fn room_usage(room: &Path) -> Option<usage::Log> {
     match crate::StatePaths::for_project_root(room) {
         Ok(paths) => Some(usage::Log::new(&paths)),
@@ -270,7 +235,6 @@ fn room_usage(room: &Path) -> Option<usage::Log> {
     }
 }
 
-/// The exit code of two outcomes together: the more telling of `current` and `next`.
 fn exit_rank(current: i32, next: i32) -> i32 {
     [3, 4, 1, 7, 6, 5, 0]
         .into_iter()
@@ -424,9 +388,6 @@ impl<'a> Asker<'a> {
     }
 }
 
-/// Ask `verb` of each target in turn, handing `emit` each target's text as it is answered,
-/// headed by the target when there are several. A lone target's failure ends the answer as
-/// its `error`.
 pub fn query(
     context: &QueryContext,
     verb: Verb,
@@ -654,17 +615,12 @@ pub fn check(
     batch.finish(json, emit)
 }
 
-/// What `show` read: its blocks as one text, the exit code they rank to, and the MCP failure text:
-/// when one anchor gave one block that shows no code (a nonzero exit), that block, or when a
-/// multi-anchor batch's every block failed on a server condition (exits 3 or 4), the whole
-/// per-target text.
 pub struct Shown {
     pub text: String,
     pub code: i32,
     pub error: Option<String>,
 }
 
-/// Show the code each of `anchors` names, as one text with a blank line between blocks.
 pub fn show(context: &QueryContext, anchors: &[String], full: bool) -> super::Result<Shown> {
     let blocks = check::show(context, anchors, full)?;
     let mut text = String::new();

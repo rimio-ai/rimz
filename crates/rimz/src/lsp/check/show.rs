@@ -1,5 +1,3 @@
-//! Batched source reads using the notes anchor grammar, symbol names, and outline.
-
 use super::super::protocol::Position;
 use super::*;
 
@@ -73,8 +71,6 @@ fn read_arguments(
     blocks
 }
 
-/// One block per definition location, each read as `show <path:line:col>` reads it at the
-/// checkout root.
 fn read_definitions(
     context: &mut Context<'_>,
     sources: &mut BTreeMap<PathBuf, String>,
@@ -111,8 +107,6 @@ fn read_definitions(
         .into_iter()
         .map(|(path, position)| {
             let target = query::format_position(&path, position);
-            // A printed target is checkout-relative or absolute, never relative to the caller's
-            // folder, so it is read from the checkout root.
             let anchor = Anchor {
                 line: 1,
                 text: target.clone(),

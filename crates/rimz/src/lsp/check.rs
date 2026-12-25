@@ -1,5 +1,3 @@
-//! Validate Markdown anchors against checkout files and language-server outlines.
-
 use super::{
     LspErr,
     invoke::{Asker, QueryContext},
@@ -92,8 +90,6 @@ fn check_file(
         };
         verdicts.push(check_symbol(anchor, path, &file.nodes));
     }
-    // Written only once the anchors are judged, so a file that reports an
-    // error is a file left as it was.
     if fixes.as_ref().is_some_and(|fixes| !fixes.is_empty()) {
         let target = std::fs::canonicalize(dir.join(notes)).map_err(LspErr::from)?;
         crate::disk::atomic::write_bytes_atomically(&target, source.as_bytes())
@@ -223,7 +219,6 @@ impl<'a> Context<'a> {
         )
     }
 
-    /// Look `name` up as `def` does, on the server this call selects with no path.
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
         let entry = self.asker.select(None)?;
         let target = query::Target::Symbol(name.to_owned());
@@ -637,9 +632,6 @@ enum PathMatch {
     Suffix(Vec<PathBuf>),
 }
 
-/// A checkout path as an anchor can spell it: `parse_anchor` ends the path at
-/// the first `:` and requires a file head, and a backtick ends the code span.
-/// A file no anchor can name whole is cited by its short path.
 fn anchor_path(path: &Path) -> Option<&str> {
     path.to_str()
         .filter(|path| !path.contains([':', '`']) && query::is_file_head(path))
@@ -724,9 +716,6 @@ fn verdict(anchor: Anchor, path: Option<PathBuf>, status: Status) -> Verdict {
     }
 }
 
-/// Whether an outline name answers to one anchor segment: the name itself, or
-/// the type an impl block names, by its last path segment so that
-/// `impl super::Type` answers to `Type`.
 fn matches_segment(name: &str, segment: &str) -> bool {
     let name = query::without_generics(name);
     name == segment
@@ -880,11 +869,6 @@ fn hinted<'a>(hits: &[&'a Candidate], hint: Option<Hint>) -> Vec<&'a Candidate> 
         .collect()
 }
 
-/// The one item a hinted anchor names. It names the single hit its hint
-/// overlaps, else the sole hit; when its hint overlaps no hit, it names the one
-/// hit whose own name is the anchor's last segment when every other hit matched
-/// only through its last token, as impl blocks of a type do. A hint overlapping
-/// only an impl block keeps naming that block: it may point there on purpose.
 fn named<'a>(hits: &[&'a Candidate], chain: &[String], hint: Hint) -> Option<&'a Candidate> {
     match (hinted(hits, Some(hint)).as_slice(), hits) {
         ([node], _) | (_, [node]) => return Some(*node),

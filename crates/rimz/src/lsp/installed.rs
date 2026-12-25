@@ -1,5 +1,3 @@
-//! Installed-build identity shared by pressure relief and broker retirement.
-
 use crate::disk::parse_cache::StampedPath;
 use std::sync::Mutex;
 

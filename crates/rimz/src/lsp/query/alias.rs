@@ -1,17 +1,10 @@
-//! Uses of a target spelled by a `use … as <alias>` import. rust-analyzer's references and
-//! incoming calls search the target's own name, so they never list an alias-spelled token
-//! (rust-lang/rust-analyzer#16850, rust-lang/rust-analyzer#14079); this pass finds those tokens
-//! itself and keeps each one `textDocument/definition` resolves to the target.
-
 use super::*;
 
-/// One alias-spelled use of the target.
 struct AliasUse {
     location: Location,
     alias: String,
 }
 
-/// An alias a `use` declares, at the alias's own token.
 struct Declared {
     uri: String,
     position: Position,
@@ -19,7 +12,6 @@ struct Declared {
     public: bool,
 }
 
-/// A token spelled like an alias, a use once definition resolves it to the target.
 struct Candidate {
     uri: String,
     range: Range,
@@ -27,8 +19,6 @@ struct Candidate {
     alias: String,
 }
 
-/// The server's `references` answer with each alias-spelled use of the target at `uri` and
-/// `position` added, as a Location that also carries the `alias` it is spelled with.
 pub(super) fn references(
     entry: &Entry,
     uri: &str,
@@ -44,10 +34,6 @@ pub(super) fn references(
     Ok(result)
 }
 
-/// The incoming calls the server's answer misses: one per function and alias whose body names
-/// the target through that alias, its `from` item built from the file's outline node, its
-/// `fromRanges` the alias tokens in it, and an `alias` key. A use outside every function (a
-/// `use` line) makes no call, as in the server's own answer.
 pub(super) fn incoming_calls(
     entry: &Entry,
     uri: &str,
@@ -117,17 +103,11 @@ pub(super) fn incoming_calls(
         .collect())
 }
 
-/// The innermost function or method whose range holds `position`.
 fn enclosing_function(nodes: &[DocumentSymbol], position: Position) -> Option<&DocumentSymbol> {
     let node = nodes.iter().find(|node| node.range.contains(position))?;
     enclosing_function(&node.children, position).or(matches!(node.kind, 6 | 12).then_some(node))
 }
 
-/// Each alias-spelled use of the target at `uri` and `position`, found from the server's
-/// `references` to it. A reference followed by `as <alias>` declares an alias, searched in its
-/// declaring file and the Rust files under the directory `scope` names, and followed through the
-/// aliases its own uses declare. A token counts only where definition resolves it to the target's
-/// own definition; a declaring token and a position the server returned are never listed.
 fn uses(
     entry: &Entry,
     uri: &str,
@@ -162,7 +142,6 @@ fn uses(
         .map_err(|error| LspErr::Protocol(error.to_string()))?
         .into_iter()
         .collect();
-    // A server error reply (a file outside every crate it loads) leaves the token unconfirmed.
     let resolves = |uri: &str, position: Position| {
         Ok::<_, QueryErr>(definitions(uri, position)?.is_ok_and(|definitions| {
             definitions
@@ -265,10 +244,6 @@ fn declared_at(uri: &str, source: &Source, end: usize) -> Option<Declared> {
     })
 }
 
-/// The directory an alias `declared` is searched under, besides its declaring file: a private
-/// alias's declaring file's directory, a superset of the declaring module and its descendants that
-/// also holds the sibling files a module mounts with `#[path]` (`use super::*` reaches the alias
-/// there); `root` for a `pub` alias.
 fn scope(root: &Path, declared: &Declared) -> std::result::Result<PathBuf, QueryErr> {
     if declared.public {
         return Ok(root.to_owned());
@@ -277,9 +252,6 @@ fn scope(root: &Path, declared: &Declared) -> std::result::Result<PathBuf, Query
     Ok(path.parent().unwrap_or(Path::new("/")).to_owned())
 }
 
-/// Every `.rs` file under `directory`, skipping `target/`, dot-directories, and nested checkouts (a
-/// subdirectory holding `.git`) at any depth and following no symlinked directory; an unreadable
-/// directory contributes none.
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -302,7 +274,6 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Saved file texts by document, read once; an unreadable file is `None`.
 #[derive(Default)]
 struct Sources(BTreeMap<DocumentKey, Option<Source>>);
 
@@ -321,7 +292,6 @@ impl Sources {
     }
 }
 
-/// A file's text, with LSP positions (UTF-16 columns) mapped to byte offsets and back.
 struct Source {
     text: String,
     lines: Vec<usize>,
@@ -351,8 +321,6 @@ impl Source {
     }
 }
 
-/// The alias a `use … as alias` declares, at byte `offset` of its file, and whether the `use`
-/// carries a `pub` visibility of any reach.
 #[derive(Debug, PartialEq, Eq)]
 struct Declaration<'a> {
     alias: &'a str,
@@ -360,9 +328,6 @@ struct Declaration<'a> {
     public: bool,
 }
 
-/// The alias declared by the reference that ends at byte `end` of `text`: a path inside a `use`
-/// followed by `as <alias>`. A cast (`TARGET as u32`, outside every `use`) and `as _` declare
-/// none.
 fn declaration(text: &str, end: usize) -> Option<Declaration<'_>> {
     let name = text[end..].trim_start().strip_prefix("as")?;
     if !name.starts_with(char::is_whitespace) {
@@ -383,8 +348,6 @@ fn declaration(text: &str, end: usize) -> Option<Declaration<'_>> {
     })
 }
 
-/// Whether the token at byte `start` of `text` is the name a `use … as` declares, which is an
-/// alias's own declaring token, not a use of it.
 fn is_declared_name(text: &str, start: usize) -> bool {
     let Some(path) = text[..start].trim_end().strip_suffix("as") else {
         return false;
@@ -396,7 +359,6 @@ fn is_declared_name(text: &str, start: usize) -> bool {
     identifier_offsets(statement, "use").next().is_some()
 }
 
-/// Whether the text before a `use` keyword ends in `pub`, `pub(crate)`, or another `pub(…)`.
 fn is_public(before: &str) -> bool {
     let before = before.trim_end();
     let before = match before.strip_suffix(')') {
