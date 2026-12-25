@@ -38,6 +38,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use crate::agents::AgentState;
 use crate::agents::petname::{sender_handle, sender_label};
@@ -933,15 +934,33 @@ fn cohort_target_choices(
     (choices, all_leader_lanes)
 }
 
-/// Resolve `@leader` (or `@leader#<lane>`) to the one live leader seat of the
-/// team cohort in scope. Team leader seat rules are supplied by
-/// `load_leader_seat` so `address` reads no configuration itself.
 pub fn resolve_leader<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
     worktree_flag: Option<&str>,
     current_channel: &AddressContext,
-    mut load_leader_seat: impl FnMut(
+    project_root: Option<&Path>,
+) -> Result<&'a AgentState, TargetErr> {
+    let machine = crate::config::MachineConfig::load_lenient();
+    resolve_leader_with(snapshot, raw, worktree_flag, current_channel, |cohort| {
+        crate::config::effective::load_team_leader_seat(
+            &machine,
+            project_root,
+            cohort.team(),
+            cohort
+                .members
+                .iter()
+                .map(|member| member.profile.as_deref()),
+        )
+    })
+}
+
+fn resolve_leader_with<'a>(
+    snapshot: &'a SidebarSnapshot,
+    raw: &str,
+    worktree_flag: Option<&str>,
+    current_channel: &AddressContext,
+    load_leader_seat: impl FnOnce(
         &TeamCohort<'_>,
     )
         -> Result<Option<crate::config::effective::TeamLeaderSeat>, String>,
@@ -965,6 +984,12 @@ pub fn resolve_leader<'a>(
     let lane = channel
         .as_deref()
         .map(|channel| LaneSelector::parse(Some(channel)));
+    let scope = || {
+        lane.as_ref().map_or_else(
+            || "in this room".to_owned(),
+            |l| format!("in #{}", l.label()),
+        )
+    };
     let peers = addressable_agents(snapshot);
     let all_cohorts = team_cohorts(peers.iter().copied());
     let cohorts = match lane.as_ref() {
@@ -972,10 +997,6 @@ pub fn resolve_leader<'a>(
         None => all_cohorts.clone(),
     };
     if cohorts.is_empty() {
-        let scope = lane.as_ref().map_or_else(
-            || "in this room".to_owned(),
-            |l| format!("in #{}", l.label()),
-        );
         let fix = if lane.is_some() && !all_cohorts.is_empty() {
             let (elsewhere, _) = cohort_target_choices(&all_cohorts, &peers, true);
             format!("live cohorts elsewhere: {}", elsewhere.join(", "))
@@ -987,15 +1008,11 @@ pub fn resolve_leader<'a>(
         };
         return Err(TargetErr::NoTeamCohort {
             target: raw.to_owned(),
-            scope,
+            scope: scope(),
             fix,
         });
     }
     if cohorts.len() > 1 {
-        let scope = lane.as_ref().map_or_else(
-            || "in this room".to_owned(),
-            |l| format!("in #{}", l.label()),
-        );
         let cohort_list = cohorts
             .iter()
             .map(|cohort| cohort.instance.to_string())
@@ -1009,38 +1026,32 @@ pub fn resolve_leader<'a>(
         };
         return Err(TargetErr::AmbiguousCohort {
             target: raw.to_owned(),
-            scope,
+            scope: scope(),
             cohorts: cohort_list,
             fix,
         });
     }
     let cohort = &cohorts[0];
-    let live_members = || {
-        cohort
-            .members
+    let member_handles = |members: &[&AgentState]| {
+        members
             .iter()
             .map(|member| agent_handle(member, &peers, true))
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let unavailable = |reason| TargetErr::TeamLeaderUnavailable {
+        target: raw.to_owned(),
+        instance: Box::new(cohort.instance.clone()),
+        reason,
+        fix: format!(
+            "name a live member directly: {}",
+            member_handles(&cohort.members)
+        ),
+    };
     let seat = match load_leader_seat(cohort) {
         Ok(Some(seat)) => seat,
-        Ok(None) => {
-            return Err(TargetErr::TeamLeaderUnavailable {
-                target: raw.to_owned(),
-                instance: Box::new(cohort.instance.clone()),
-                reason: "is no longer configured".to_owned(),
-                fix: format!("name a live member directly: {}", live_members()),
-            });
-        }
-        Err(detail) => {
-            return Err(TargetErr::TeamLeaderUnavailable {
-                target: raw.to_owned(),
-                instance: Box::new(cohort.instance.clone()),
-                reason: format!("failed to load ({detail})"),
-                fix: format!("name a live member directly: {}", live_members()),
-            });
-        }
+        Ok(None) => return Err(unavailable("is no longer configured".to_owned())),
+        Err(detail) => return Err(unavailable(format!("failed to load ({detail})"))),
     };
     let leader_label = match &seat {
         crate::config::effective::TeamLeaderSeat::Role(role) => role.as_str(),
@@ -1068,11 +1079,7 @@ pub fn resolve_leader<'a>(
             instance: Box::new(cohort.instance.clone()),
             leader: leader_label.to_owned(),
             count: many.len(),
-            candidates: many
-                .iter()
-                .map(|member| agent_handle(member, &peers, true))
-                .collect::<Vec<_>>()
-                .join(", "),
+            candidates: member_handles(many),
         }),
     }
 }

@@ -632,23 +632,12 @@ fn resolve_agent_one_unhinted<'a>(
                     .map(|record| record.project_root)
             })
         });
-        let machine = machine_config();
         return Ok(rimz::address::resolve_leader(
             snapshot,
             raw,
             worktree_flag,
             current_channel,
-            |cohort| {
-                rimz::config::effective::load_team_leader_seat(
-                    &machine,
-                    project_root.as_deref(),
-                    cohort.team(),
-                    cohort
-                        .members
-                        .iter()
-                        .map(|member| member.profile.as_deref()),
-                )
-            },
+            project_root.as_deref(),
         )?);
     }
     let matches = rimz::address::resolve_many(snapshot, raw, worktree_flag, current_channel)?;

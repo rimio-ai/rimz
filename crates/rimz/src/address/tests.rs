@@ -3446,7 +3446,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         ("@leader", Some("feat"), context(Some("other"))),
         ("@leader", None, context(None)),
     ] {
-        let resolved = resolve_leader(&snapshot, raw, flag, &ctx, |_| Ok(Some(forge.clone())))
+        let resolved = resolve_leader_with(&snapshot, raw, flag, &ctx, |_| Ok(Some(forge.clone())))
             .unwrap_or_else(|err| panic!("{raw} {flag:?} {ctx:?}: {err}"));
         assert_eq!(resolved.agent_id.as_str(), "sess-plan");
     }
@@ -3480,7 +3480,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         Some("planner"),
     );
     snapshot.agents = vec![old_leader, unclaimed, claimed].into();
-    let resolved = resolve_leader(&snapshot, "@leader", None, &context(Some("feat")), |_| {
+    let resolved = resolve_leader_with(&snapshot, "@leader", None, &context(Some("feat")), |_| {
         Ok(Some(forge.clone()))
     })
     .unwrap();
@@ -3509,7 +3509,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     let mut peer_snapshot = empty_snapshot();
     peer_snapshot.agents = vec![peer_claude, peer_codex].into();
     let peer_seat = ordinal_seat("claude", 0);
-    let resolved = resolve_leader(
+    let resolved = resolve_leader_with(
         &peer_snapshot,
         "@leader",
         None,
@@ -3540,7 +3540,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     rerouted_b.launch_ordinal = Some(1);
     let mut rerouted_codex = empty_snapshot();
     rerouted_codex.agents = vec![rerouted_a, rerouted_b].into();
-    let resolved = resolve_leader(
+    let resolved = resolve_leader_with(
         &rerouted_codex,
         "@leader",
         None,
@@ -3571,7 +3571,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     both_claude_b.launch_ordinal = Some(1);
     let mut rerouted_claude = empty_snapshot();
     rerouted_claude.agents = vec![both_claude_a, both_claude_b].into();
-    let resolved = resolve_leader(
+    let resolved = resolve_leader_with(
         &rerouted_claude,
         "@leader",
         None,
@@ -3612,7 +3612,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     peer_member.launch_ordinal = Some(1);
     let mut molted_snapshot = empty_snapshot();
     molted_snapshot.agents = vec![molted_old, molted_new, peer_member].into();
-    let resolved = resolve_leader(
+    let resolved = resolve_leader_with(
         &molted_snapshot,
         "@leader",
         None,
@@ -3645,7 +3645,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     let mut duo_snapshot = empty_snapshot();
     duo_snapshot.agents = vec![bare, profiled].into();
     assert_eq!(
-        resolve_leader(
+        resolve_leader_with(
             &duo_snapshot,
             "@leader",
             None,
@@ -3658,7 +3658,7 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         "sess-writer"
     );
     assert_eq!(
-        resolve_leader(
+        resolve_leader_with(
             &duo_snapshot,
             "@leader",
             None,
@@ -3678,7 +3678,8 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
 
     // 1. No cohort in scope (empty room, and scoped lane with cohort elsewhere).
     let empty = empty_snapshot();
-    let err = resolve_leader(&empty, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
+    let err =
+        resolve_leader_with(&empty, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
     assert!(matches!(err, TargetErr::NoTeamCohort { .. }), "{err:?}");
     assert!(err.is_leader_refusal());
     assert!(err.to_string().contains("rimz teams"), "{err}");
@@ -3693,7 +3694,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         Some("planner"),
     )]
     .into();
-    let err = resolve_leader(
+    let err = resolve_leader_with(
         &elsewhere,
         "@leader",
         None,
@@ -3727,7 +3728,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         ),
     ]
     .into();
-    let err = resolve_leader(
+    let err = resolve_leader_with(
         &shared_elsewhere,
         "@leader#empty",
         None,
@@ -3767,8 +3768,8 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         ),
     ]
     .into();
-    let err =
-        resolve_leader(&multi_lane, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
+    let err = resolve_leader_with(&multi_lane, "@leader", None, &context(None), |_| Ok(None))
+        .unwrap_err();
     assert!(matches!(err, TargetErr::AmbiguousCohort { .. }), "{err:?}");
     assert!(err.is_leader_refusal());
     let text = err.to_string();
@@ -3798,7 +3799,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         ),
     ]
     .into();
-    let err = resolve_leader(&same_lane, "@leader#feat", None, &context(None), |_| {
+    let err = resolve_leader_with(&same_lane, "@leader#feat", None, &context(None), |_| {
         panic!("AmbiguousCohort must not load team definitions")
     })
     .unwrap_err();
@@ -3825,7 +3826,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     ));
     let mut mixed = empty_snapshot();
     mixed.agents = mixed_agents.into();
-    let err = resolve_leader(&mixed, "@leader", None, &context(None), |_| {
+    let err = resolve_leader_with(&mixed, "@leader", None, &context(None), |_| {
         panic!("AmbiguousCohort must not load team definitions")
     })
     .unwrap_err();
@@ -3849,7 +3850,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         Some("coder"),
     )]
     .into();
-    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+    let err = resolve_leader_with(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
         Ok(None)
     })
     .unwrap_err();
@@ -3860,7 +3861,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     assert!(err.to_string().contains("no longer configured"), "{err}");
     assert!(err.to_string().contains("@coder#feat"), "{err}");
 
-    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+    let err = resolve_leader_with(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
         Err("bad yaml".to_owned())
     })
     .unwrap_err();
@@ -3871,7 +3872,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     assert!(err.to_string().contains("bad yaml"), "{err}");
 
     // 4. Leader seat not live -> wording matches reconcile and names live members.
-    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+    let err = resolve_leader_with(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
         Ok(Some(forge.clone()))
     })
     .unwrap_err();
@@ -3905,7 +3906,7 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     dup_b.name = Some("calm-pine".to_owned());
     let mut dup_snapshot = empty_snapshot();
     dup_snapshot.agents = vec![dup_a, dup_b].into();
-    let err = resolve_leader(
+    let err = resolve_leader_with(
         &dup_snapshot,
         "@leader",
         None,
