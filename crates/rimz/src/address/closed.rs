@@ -27,53 +27,24 @@ impl ClosedClock {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reopen {
-    Session {
-        reference: String,
-    },
-    TeamSeat {
-        team: String,
-        role: String,
-        worktree: String,
-    },
-}
-
-impl Reopen {
-    pub fn for_row(
-        reference: &str,
-        team_role: Option<(&str, &str)>,
-        worktree: Option<&str>,
-    ) -> Self {
-        match team_role.zip(worktree) {
-            Some(((team, role), worktree)) => Self::TeamSeat {
-                team: team.to_owned(),
-                role: role.to_owned(),
-                worktree: worktree.to_owned(),
-            },
-            None => Self::Session {
-                reference: reference.to_owned(),
-            },
-        }
-    }
-
-    pub fn argv(&self) -> Vec<String> {
-        match self {
-            Self::Session { reference } => {
-                vec!["agents".to_owned(), "resume".to_owned(), reference.clone()]
-            }
-            Self::TeamSeat {
-                team,
-                role,
-                worktree,
-            } => vec![
-                "agents".to_owned(),
-                format!("{team}.{role}"),
-                "--continue".to_owned(),
-                "-w".to_owned(),
-                worktree.clone(),
-            ],
-        }
+pub fn reopen_argv(
+    reference: &str,
+    team_role: Option<(&str, &str)>,
+    worktree: Option<&str>,
+) -> Vec<String> {
+    match team_role.zip(worktree) {
+        Some(((team, role), worktree)) => vec![
+            "agents".to_owned(),
+            format!("{team}.{role}"),
+            "--continue".to_owned(),
+            "-w".to_owned(),
+            worktree.to_owned(),
+        ],
+        None => vec![
+            "agents".to_owned(),
+            "resume".to_owned(),
+            reference.to_owned(),
+        ],
     }
 }
 
@@ -110,7 +81,6 @@ pub struct ClosedAgent {
     pub end_reason: Option<crate::agents::SessionEndReason>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub reopen: Reopen,
     pub blocked: Option<ClosedBlock>,
 }
 
@@ -262,9 +232,6 @@ fn build_closed_agent(
     let worktree = agent
         .lane_path()
         .and_then(|path| worktree_name(Path::new(path)));
-    let reopen = Reopen::Session {
-        reference: format!("@{}", agent.agent_id),
-    };
     let blocked = (agent.checkout.is_none()
         && agent
             .worktree_path
@@ -301,7 +268,6 @@ fn build_closed_agent(
         end_reason: agent.end_reason,
         model,
         effort: row.effort().map(ToOwned::to_owned),
-        reopen,
         blocked,
     }
 }

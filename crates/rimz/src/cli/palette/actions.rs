@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use jiff::Timestamp;
 
 use rimz::address::TeamCohort;
-use rimz::address::closed::{ClosedBlock, Reopen};
+use rimz::address::closed::ClosedBlock;
 use rimz::agents::AgentState;
 use rimz::config::{MachineConfig, effective};
 use rimz::ids::{AskId, Lane};
@@ -765,17 +765,7 @@ fn build_reopen_action(row: &ClosedRow, label: &str) -> TargetAction {
     } else {
         "in a new tab".to_owned()
     };
-    let for_label = if mute.is_some() {
-        None
-    } else {
-        match &row.agent.reopen {
-            Reopen::Session { .. } => Some("agents resume".to_owned()),
-            Reopen::TeamSeat { .. } => {
-                let cmd = command_line(&action.args);
-                Some(cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned())
-            }
-        }
-    };
+    let for_label = mute.is_none().then(|| "agents resume".to_owned());
     let footer_command = FooterCommand::from_action(&action, mute.is_none());
     let footer_hint = mute.is_none().then_some("reopen");
     let invoke = match mute {

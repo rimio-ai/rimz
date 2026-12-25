@@ -1523,8 +1523,7 @@ fn exit_hint(
             .or(request.identity.name.as_deref())
             .or(session_id.map(AgentSessionId::as_str))
             .expect("a resumable session has a provider session id");
-        let args =
-            rimz::address::closed::Reopen::for_row(&format!("@{name}"), team_role, worktree).argv();
+        let args = rimz::address::closed::reopen_argv(&format!("@{name}"), team_role, worktree);
         let resume = crate::cli::usage::shell_command(
             std::iter::once("rimz").chain(args.iter().map(String::as_str)),
         );
