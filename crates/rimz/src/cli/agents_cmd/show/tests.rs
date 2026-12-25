@@ -1348,3 +1348,60 @@ fn show_quotes_labels_so_commas_and_spaces_stay_distinct() {
     assert!(separate.contains(r#""a", "b""#), "{separate}");
     assert!(spaces.contains(r#""   ""#), "{spaces}");
 }
+
+#[test]
+fn resolve_audit_agent_errors_on_unbound_pane_and_returns_none_on_no_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = rimz::ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir.path()),
+        project_root: dir.path().to_owned(),
+        cwd_project_root: None,
+        root_class: rimz::workspace::RootClass::Repo,
+        worktree_root: dir.path().to_owned(),
+        worktree_branch: None,
+        session_name: "test".to_owned(),
+        mux_hint: None,
+    };
+    let paths = rimz::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let runtime = rimz::RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let store = rimz::Store::open(paths, runtime.clone()).unwrap();
+    store.paths().ensure_dirs().unwrap();
+    let now = jiff::Timestamp::now();
+    let mut ended = rimz::testkit::agent_state("claude", "sess-ended", now);
+    ended.name = Some("ended".to_owned());
+    ended.pane = Some(rimz::pane::PaneRef::from_id(PaneId::from_parts(
+        rimz::MuxName::Tmux,
+        "%1",
+    )));
+    ended.worktree_path = Some("/repo/feat".to_owned());
+    ended.worktree_branch = Some("feat".to_owned());
+    rimz::testkit::set_own_lane(&mut ended);
+    ended.ended_at = Some(now);
+    rimz::disk::atomic::write_temp_then_rename(
+        &store.paths().agents_carryover,
+        &serde_json::json!({ "agents": [ended] }),
+    )
+    .unwrap();
+    let reader = |lane: &str| {
+        crate::cli::CurrentChannel::Named(rimz::ids::LaneName::dashed(lane)).address_context()
+    };
+    let audit = |reference: &str, lane: &str| {
+        resolve_audit_agent(&store, &workspace, &runtime, reference, &reader(lane))
+    };
+
+    let unbound =
+        audit("tmux:%99", "feat").expect_err("an unbound pane id must not read as a miss");
+    assert_eq!(
+        unbound.to_string(),
+        "pane `tmux:%99` is not bound to a known agent"
+    );
+    assert!(matches!(
+        unbound.downcast_ref::<rimz::address::TargetErr>(),
+        Some(rimz::address::TargetErr::PaneUnbound { .. })
+    ));
+    assert!(audit("@missing", "feat").unwrap().is_none());
+    let cross_lane = audit("@ended", "other")
+        .unwrap()
+        .expect("a miss in the reader's lane must retry unscoped");
+    assert_eq!(cross_lane.agent_id.as_str(), "sess-ended");
+}

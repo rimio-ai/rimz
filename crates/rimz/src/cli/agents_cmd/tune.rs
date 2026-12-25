@@ -211,3 +211,94 @@ fn render_setting(handle: &str, report: &SettingReport, condition: Option<&str>)
     writeln!(out)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::Timestamp;
+    use rimz::ids::{MuxName, PaneId, WorkspaceId};
+    use rimz::pane::PaneRef;
+    use rimz::workspace::{ResolvedWorkspace, RootClass};
+
+    fn lane_agent(
+        id: &str,
+        name: &str,
+        lane: &str,
+        pane: &str,
+        now: Timestamp,
+    ) -> rimz::agents::AgentState {
+        let mut agent = rimz::testkit::agent_state("claude", id, now);
+        agent.name = Some(name.to_owned());
+        agent.pane = Some(PaneRef::from_id(PaneId::from_parts(MuxName::Tmux, pane)));
+        agent.worktree_path = Some(format!("/repo/{lane}"));
+        agent.worktree_branch = Some(lane.to_owned());
+        rimz::testkit::set_own_lane(&mut agent);
+        agent
+    }
+
+    #[test]
+    fn resolve_target_reports_pane_unbound_and_preserves_channel_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = WorkspaceId::from_project_root(dir.path());
+        let paths = rimz::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime = rimz::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let store = rimz::Store::open(paths, runtime).unwrap();
+        store.paths().ensure_dirs().unwrap();
+        let workspace = ResolvedWorkspace {
+            workspace_id,
+            project_root: dir.path().to_owned(),
+            cwd_project_root: None,
+            root_class: RootClass::Repo,
+            worktree_root: dir.path().to_owned(),
+            worktree_branch: None,
+            session_name: "test".to_owned(),
+            mux_hint: None,
+        };
+        let now = Timestamp::now();
+        let live_alpha = lane_agent("sess-alpha", "alpha", "feat", "%1", now);
+        let mut sub = lane_agent("sess-sub", "sub", "feat", "%2", now);
+        sub.parent_agent_id = Some(live_alpha.agent_id.clone());
+        rimz::disk::atomic::write_temp_then_rename(
+            &store.paths().agents_carryover,
+            &serde_json::json!({ "agents": [sub] }),
+        )
+        .unwrap();
+        let snapshot = SidebarSnapshot::build_with_agents(
+            workspace.workspace_id.clone(),
+            vec![live_alpha],
+            now,
+        );
+        let ctx = Ctx::entered(workspace, store, None);
+
+        let unbound = resolve_target(&ctx, &snapshot, "tmux:%99")
+            .expect_err("unbound pane id must error with PaneUnbound");
+        assert_eq!(
+            unbound.to_string(),
+            "pane `tmux:%99` is not bound to a known agent"
+        );
+        assert!(matches!(
+            unbound.downcast_ref::<rimz::address::TargetErr>(),
+            Some(rimz::address::TargetErr::PaneUnbound { .. })
+        ));
+
+        let wrong_channel = resolve_target(&ctx, &snapshot, "@alpha#other")
+            .expect_err("channel miss must keep the live NoMatchInChannel error");
+        assert!(
+            matches!(
+                wrong_channel.downcast_ref::<rimz::address::TargetErr>(),
+                Some(rimz::address::TargetErr::NoMatchInChannel { .. })
+            ),
+            "expected NoMatchInChannel, got {wrong_channel:#}"
+        );
+
+        let audit_wrong_channel = resolve_target(&ctx, &snapshot, "@sub#other")
+            .expect_err("an audit-only channel miss must keep the live NoMatch error");
+        assert!(
+            matches!(
+                audit_wrong_channel.downcast_ref::<rimz::address::TargetErr>(),
+                Some(rimz::address::TargetErr::NoMatch { .. })
+            ),
+            "expected NoMatch, got {audit_wrong_channel:#}"
+        );
+    }
+}

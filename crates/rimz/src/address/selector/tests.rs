@@ -988,3 +988,123 @@ fn selector_ctx_floors_ratio_and_keeps_windowless_percentage_without_tokens() {
     assert_eq!(by_id("pct-only").ctx, Some(42));
     assert_eq!(by_id("pct-only").tokens, None);
 }
+
+#[test]
+fn every_turn_error_class_round_trips_through_json_and_error_filter() {
+    assert_eq!(
+        Field::Error.values(),
+        vec![
+            "rate-limit",
+            "spend-limit",
+            "overloaded",
+            "not-entitled",
+            "failed",
+            "unknown",
+            "none",
+        ]
+    );
+    let cases = [
+        ("rate", "%1", TurnErrorClass::PausedRateLimit, "rate-limit"),
+        (
+            "spend",
+            "%2",
+            TurnErrorClass::PausedSpendLimit,
+            "spend-limit",
+        ),
+        (
+            "overloaded",
+            "%3",
+            TurnErrorClass::PausedOverloaded,
+            "overloaded",
+        ),
+        (
+            "entitled",
+            "%4",
+            TurnErrorClass::NotEntitled,
+            "not-entitled",
+        ),
+        ("failed", "%5", TurnErrorClass::Failed, "failed"),
+        ("unknown", "%6", TurnErrorClass::Unknown, "unknown"),
+    ];
+    let agents = cases
+        .iter()
+        .map(|(id, pane, class, _)| {
+            let mut row = agent(id, pane);
+            row.status = AgentStatus::Running;
+            row.last_activity = now() - std::time::Duration::from_secs(1);
+            let mut context = AgentContext::new("codex", now());
+            context.turn_error = Some(AgentTurnError {
+                model: None,
+                ended_turn: false,
+                class: *class,
+                at: now(),
+                label: None,
+                refill_at: None,
+            });
+            row.context = Some(context);
+            row
+        })
+        .collect::<Vec<_>>();
+    let live_ids = cases.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+    let snapshot = snapshot(agents, &live_ids);
+    let rows = live_rows(&snapshot, &ParkDemotion::default(), &reader(), now());
+    for (id, _, _, word) in cases {
+        let row = rows
+            .iter()
+            .find(|row| row.agent().agent_id.as_str() == id)
+            .unwrap();
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["error"], word, "{id} json error word");
+        let filter = format!("error={word}");
+        assert_eq!(
+            selected(&snapshot, &[&filter]),
+            vec![id.to_owned()],
+            "filter `{filter}` must admit only `{id}`"
+        );
+    }
+}
+
+#[test]
+fn parent_and_launcher_filters_match_wildcards_addresses_and_reject_parentless_rows() {
+    let mut agents = launcher_agents();
+    let orphan = child("orphan", "missing-parent", "%7");
+    agents.push(orphan);
+    let live = snapshot(
+        agents,
+        &["root", "kid", "peer", "seat", "other", "stray", "orphan"],
+    );
+    let ids = |filters: &[&str]| selected(&live, filters);
+    assert_eq!(ids(&["parent=ro*"]), ["kid"]);
+    assert_eq!(ids(&["parent=@ro*"]), ["kid"]);
+    assert!(ids(&["parent=ot*"]).is_empty());
+    assert_eq!(ids(&["parent=@root"]), ["kid"]);
+    assert!(ids(&["parent=@other"]).is_empty());
+    assert_eq!(ids(&["launcher=ro*"]), ["kid", "peer", "seat"]);
+    assert_eq!(ids(&["launcher=@ro*"]), ["kid", "peer", "seat"]);
+    assert_eq!(ids(&["launcher=ot*"]), ["stray"]);
+    assert_eq!(ids(&["launcher=@root"]), ["kid", "peer", "seat"]);
+    assert_eq!(ids(&["launcher=@other"]), ["stray"]);
+    assert!(ids(&["launcher=zz*"]).is_empty());
+    let rows = live_rows(&live, &ParkDemotion::default(), &reader(), now());
+    let root_row = rows
+        .iter()
+        .find(|row| row.agent().agent_id.as_str() == "root")
+        .unwrap();
+    let orphan_row = rows
+        .iter()
+        .find(|row| row.agent().agent_id.as_str() == "orphan")
+        .unwrap();
+    for (label, row) in [("root", root_row), ("orphan", orphan_row)] {
+        for filter in [
+            "parent=ro*",
+            "parent=@root",
+            "launcher=ro*",
+            "launcher=@root",
+        ] {
+            assert!(
+                !query(&[filter]).matches(row, &reader()),
+                "{label} must not match `{filter}`"
+            );
+        }
+    }
+}

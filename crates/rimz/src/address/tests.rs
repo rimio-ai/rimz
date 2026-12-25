@@ -3919,3 +3919,27 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         "{text}"
     );
 }
+
+#[test]
+fn replaced_only_name_does_not_fall_through_to_session_prefix() {
+    for name_explicit in [true, false] {
+        let mut prior = agent("claude", "prior-session", Some("auth"), "terminal_1");
+        prior.name = Some("scout".to_owned());
+        prior.name_explicit = name_explicit;
+        prior.replaced = true;
+
+        let mut other = agent("claude", "scout-999", Some("auth"), "terminal_2");
+        other.name = Some("other".to_owned());
+        other.name_explicit = false;
+        other.profile = name_explicit.then(|| "scout".to_owned());
+
+        let mut snapshot = empty_snapshot();
+        snapshot.agents = vec![prior, other].into();
+
+        let err = resolve_one(&snapshot, "@scout", None, &context(Some("auth"))).unwrap_err();
+        assert!(
+            matches!(err, TargetErr::NoMatch { .. }),
+            "name_explicit={name_explicit}: expected NoMatch, got {err:?}"
+        );
+    }
+}
