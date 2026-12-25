@@ -91,9 +91,55 @@ pub(super) fn append_batch(path: &Path, events: &[EventEnvelope]) -> Result<()> 
     if events.is_empty() {
         return Ok(());
     }
+    trim_unterminated_tail(path)?;
     let bytes = encode_batch(events)?;
     atomic::append_record_bytes(path, &bytes)?;
     testkit::count_bytes_written(bytes.len() as u64);
+    Ok(())
+}
+
+fn trim_unterminated_tail(path: &Path) -> Result<()> {
+    use std::io::{Read as _, Seek, SeekFrom};
+
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(EventLogErr::io(path)(source)),
+    };
+    let len = file.metadata().map_err(EventLogErr::io(path))?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(len - 1))
+        .map_err(EventLogErr::io(path))?;
+    let mut last = [0];
+    file.read_exact(&mut last).map_err(EventLogErr::io(path))?;
+    if last[0] == b'\n' {
+        return Ok(());
+    }
+    let mut at = len - 1;
+    let mut cut = 0;
+    let mut block = [0; 256];
+    while at > 0 {
+        let count = at.min(block.len() as u64) as usize;
+        at -= count as u64;
+        file.seek(SeekFrom::Start(at))
+            .map_err(EventLogErr::io(path))?;
+        file.read_exact(&mut block[..count])
+            .map_err(EventLogErr::io(path))?;
+        if let Some(previous) = block[..count].iter().rposition(|byte| *byte == b'\n') {
+            cut = at + previous as u64 + 1;
+            break;
+        }
+    }
+    drop(file);
+    atomic::truncate_file(path, cut)?;
+    warn!(
+        path = %path.display(),
+        from = len,
+        to = cut,
+        "truncated unterminated event-log tail before append"
+    );
     Ok(())
 }
 

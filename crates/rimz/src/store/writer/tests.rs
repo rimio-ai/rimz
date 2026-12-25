@@ -2591,3 +2591,45 @@ fn checked_launch_batch_sees_committed_rows_and_a_refusal_appends_nothing() {
     assert_eq!(err.to_string(), "held by launch_a");
     assert_eq!(store.read_events().unwrap().len(), events);
 }
+
+#[test]
+fn append_truncates_unterminated_tail_before_writing_next_event() {
+    use std::io::Write as _;
+
+    for with_prefix in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = WorkspaceId::from_project_root(dir.path());
+        let paths = StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let signal = |label: &str| SignalEventPayload {
+            name: label.parse().unwrap(),
+            payload: serde_json::Map::new(),
+            source: crate::store::event::SignalSource::Cli,
+        };
+
+        if with_prefix {
+            store.append_signal("session", signal("prior")).unwrap();
+        } else {
+            std::fs::create_dir_all(store.paths().events_log.parent().unwrap()).unwrap();
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&store.paths().events_log)
+            .unwrap()
+            .write_all(b"99 {\"partial\"")
+            .unwrap();
+
+        store.append_signal("session", signal("first")).unwrap();
+        store.append_signal("session", signal("second")).unwrap();
+
+        let events = store.read_events().unwrap();
+        let expected = if with_prefix { 3 } else { 2 };
+        assert_eq!(
+            events.len(),
+            expected,
+            "with_prefix={with_prefix}: partial tail must not fuse with later appends"
+        );
+    }
+}
