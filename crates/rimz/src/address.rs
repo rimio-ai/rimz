@@ -1,40 +1,3 @@
-//! Agent-address parsing, rendering, and live pane binding.
-//! Owns the launch-instance grouping and lineage projections used by addresses.
-//! [`selector`] holds the `agents list` field table, flat row, and `--filter` query.
-//!
-//! The address grammar is `@<handle>#<channel>` (the canonical handle is the
-//! inverse of the parser). Pane binding joins resolved panes to exact lifecycle
-//! sessions, provisional launch cards, or sessionless lazy targets.
-//!
-//! Handles read like Slack. A role handle names a team launch's current
-//! conversation (`@coder`); an unclaimed launch card — no registered session and
-//! no pane — yields the role to a claimed holder in its lane, and still answers
-//! to it while it is the only one there. A
-//! *type handle* names a profile to fill — `@<kind>` (`@codex`) or `@<profile>`
-//! (`@planner`) — and matches every such agent in the channel; the same handles
-//! can also create one (see [`create_mention`]). An
-//! *instance handle* names exactly one running agent — an explicit `--name`,
-//! `@<kind>-<n>`, `@<petname>`, or a session-id prefix. `@leader` resolves to
-//! the live leader seat of the team cohort in scope (never fanning out or
-//! creating; see [`resolve_leader`]), `@all` is the broadcast handle, and a
-//! pane id (`tmux:%1`, `zellij:terminal_3`) is a precise, sigil-free,
-//! channel-agnostic address. The renderer prefers a unique role,
-//! then an explicit name, then a non-kind profile, then the kind, then the
-//! petname, then an ordinal. Co-resident historical conversations remain
-//! audit records, but a pane-bearing snapshot exposes one recipient: only the
-//! launch occupant claims live addresses. A session a swap (`restart` or
-//! `molt`) replaced yields its explicit name and petname to the launch holder,
-//! remaining reachable by its session id and prefix.
-//!
-//! The channel is the lane the room groups by, named by its one name: an
-//! explicit named lane (an in-place team at trunk is the lane of the team), else
-//! a worktree's directory, else `root` for trunk. Callers pass the *current*
-//! channel; an explicit `#name`, `--channel name`, or `--worktree name` overrides
-//! it. A `None` current channel means **all
-//! channels** — it never silently narrows to "only worktree-less agents", so
-//! addressing the room from a bare directory workspace still reaches every
-//! agent.
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -46,7 +9,6 @@ use crate::ids::{AgentKind, AgentSessionId, LaneName, PaneId, TeamInstanceId};
 use crate::store::message::{MessageRecord, MessageSender, REPLY_WANTED_MARK};
 use crate::store::snapshot::{PaneAgent, SidebarSnapshot, find_agent};
 
-/// Where a command's channel came from; explicit addresses and flags override it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelOrigin {
     Stamped,
@@ -55,7 +17,6 @@ pub enum ChannelOrigin {
     Explicit,
 }
 
-/// The ambient channel and room identity used by address resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressContext {
     pub channel: Option<LaneName>,
@@ -63,7 +24,6 @@ pub struct AddressContext {
 }
 
 impl AddressContext {
-    /// The ambient lane, trunk's own for a root caller.
     pub fn lane(&self) -> Option<LaneSelector> {
         if self.origin == ChannelOrigin::Root {
             return Some(LaneSelector::Trunk);
@@ -72,10 +32,6 @@ impl AddressContext {
     }
 }
 
-/// A lane named by user input (`#name`, `--channel`, a listing filter) or by a
-/// record's lane string: trunk's own lane, or a lane name.
-///
-/// [`LaneSelector::parse`] is the one place such a string becomes a lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneSelector {
     Trunk,
@@ -83,8 +39,6 @@ pub enum LaneSelector {
 }
 
 impl LaneSelector {
-    /// Read `raw` as a lane: absent, empty, or `root` is trunk's own lane, and
-    /// any other text is a lane name, made one the way a directory's name is.
     pub fn parse(raw: Option<&str>) -> Self {
         match raw.filter(|raw| !raw.is_empty()) {
             None | Some(LaneName::TRUNK) => Self::Trunk,
@@ -96,7 +50,6 @@ impl LaneSelector {
         matches!(self, Self::Trunk)
     }
 
-    /// The lane name the text spelled, absent for trunk.
     pub fn name(&self) -> Option<&LaneName> {
         match self {
             Self::Trunk => None,
@@ -104,7 +57,6 @@ impl LaneSelector {
         }
     }
 
-    /// The lane's name: `root` for trunk, else the name.
     pub fn label(&self) -> &str {
         match self {
             Self::Trunk => LaneName::TRUNK,
@@ -112,8 +64,6 @@ impl LaneSelector {
         }
     }
 
-    /// Whether two selectors name one lane, a slash name and its dashed form
-    /// included.
     pub fn same_lane(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Trunk, Self::Trunk) => true,
@@ -124,10 +74,6 @@ impl LaneSelector {
         }
     }
 
-    /// Whether a durable record stamped with lane name `recorded` is in the
-    /// lane: a trunk selector holds records stamped `root`, any other one
-    /// holds records of every name it accepts for a row (the dashed slash
-    /// form). A record with no lane is in none.
     pub fn holds_record(&self, recorded: Option<&LaneName>) -> bool {
         let Some(recorded) = recorded else {
             return false;
@@ -138,9 +84,6 @@ impl LaneSelector {
         }
     }
 
-    /// Whether a row of this lane name and trunk reading is in the lane:
-    /// trunk's own lane for trunk, else a lane of the name or its dashed slash
-    /// form that is not trunk's.
     fn holds(&self, name: Option<&LaneName>, trunk: bool) -> bool {
         match self {
             Self::Trunk => trunk,
@@ -153,12 +96,10 @@ impl LaneSelector {
     }
 }
 
-/// `agent`'s lane name as text.
 pub fn lane_label(agent: &AgentState) -> Option<String> {
     Candidate::lane_label(agent)
 }
 
-/// Whether `agent` is in the lane `lane` selects.
 pub fn agent_in_lane(agent: &AgentState, lane: &LaneSelector) -> bool {
     agent.in_lane(lane)
 }
@@ -241,7 +182,6 @@ pub enum TargetErr {
 }
 
 impl TargetErr {
-    /// An ambiguity over already resolved, retypeable candidate addresses.
     pub fn ambiguous(target: &str, addresses: &[String]) -> Self {
         Self::Ambiguous {
             target: target.to_owned(),
@@ -257,7 +197,6 @@ impl TargetErr {
         self.is_no_match() || matches!(self, Self::PaneUnbound { .. })
     }
 
-    /// Whether this error is a typed refusal from resolving `@leader`.
     pub fn is_leader_refusal(&self) -> bool {
         matches!(
             self,
@@ -270,18 +209,12 @@ impl TargetErr {
     }
 }
 
-/// A parsed agent mention selector — its arity (one or many) is intrinsic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AgentSelector {
-    /// `@all` — every agent in the channel.
     All,
-    /// `@leader` — the live leader seat of the team cohort in scope.
     Leader,
-    /// `@<kind>` — every agent of that kind in the channel.
     Kind(String),
-    /// `@<kind>-<n>` — the nth agent of that kind.
     KindOrdinal(String, u32),
-    /// `@<petname>` or a session-id prefix — name beats prefix.
     NameOrSession(String),
 }
 
@@ -297,7 +230,6 @@ enum SelectorTier {
     SessionPrefix,
 }
 
-/// A parsed target: a precise pane, or an `@`-mention scoped to a channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Pane(PaneId),
@@ -307,11 +239,6 @@ enum Target {
     },
 }
 
-/// The shared accessor surface over the two resolution sources: rollup sessions
-/// (`&AgentState`, used by management and parked message records) and the live
-/// agent panes the producer bound (`&PaneAgent`, used by `message --steer` and
-/// send-now messages). One matcher set serves both; each command chooses the source it
-/// resolves over.
 trait Candidate<'a>: Copy {
     fn address(self, peers: &[Self]) -> String;
     fn same(self, other: Self) -> bool;
@@ -319,14 +246,9 @@ trait Candidate<'a>: Copy {
     fn kind_ordinal(self) -> Option<u32>;
     fn name(self) -> Option<&'a str>;
     fn name_explicit(self) -> bool;
-    /// Whether a swap (`restart` or `molt`) replaced this session with a newer
-    /// epoch of its launch.
     fn replaced(self) -> bool {
         false
     }
-    /// The `agents/` profile this agent launched as, when it has one. A
-    /// profile is a *type* handle — `@planner` may name several agents — so the
-    /// name/profile matcher returns every profile match and lets arity decide.
     fn profile(self) -> Option<&'a str>;
     fn role(self) -> Option<&'a str>;
     fn lane_name(self) -> Option<LaneName>;
@@ -334,12 +256,10 @@ trait Candidate<'a>: Copy {
     fn session_id(self) -> Option<&'a str>;
     fn pane_id(self) -> Option<&'a PaneId>;
 
-    /// The lane name as text.
     fn lane_label(self) -> Option<String> {
         self.lane_name().map(String::from)
     }
 
-    /// The human lane label, else a placeholder.
     fn channel_label(self) -> String {
         self.lane_label()
             .unwrap_or_else(|| "no-worktree".to_owned())
@@ -464,9 +384,6 @@ pub fn resolve_one<'a>(
     )
 }
 
-/// Resolve a target to every matching rollup agent (fan-out). Empty is an error.
-/// Used by management fan-out reads and the durable-identity side of parked
-/// messages; `message --steer` and send-now messages use `resolve_targets`.
 pub fn resolve_many<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
@@ -662,9 +579,6 @@ impl<'a> Roster<'a> {
     }
 }
 
-/// Resolve a target to every matching agent from a caller-supplied durable
-/// candidate set. Message dispatch uses this over audit-scope rollups when the
-/// live projection missed a receiver.
 pub(crate) fn resolve_agents<'a>(
     raw: &str,
     worktree_flag: Option<&str>,
@@ -675,8 +589,6 @@ pub(crate) fn resolve_agents<'a>(
     Pool::new(candidates, launch_candidates).resolve(raw, worktree_flag, current_channel)
 }
 
-/// Resolve a target to exactly one agent from a caller-supplied durable
-/// candidate set.
 pub fn resolve_agent<'a>(
     raw: &str,
     worktree_flag: Option<&str>,
@@ -693,10 +605,6 @@ pub fn resolve_agent<'a>(
     }
 }
 
-/// Resolve a live message target to every matching live agent pane: bound sessions
-/// and lazy (sessionless) panes alike, each addressed by the pane the producer
-/// bound this fold — so a daemon-routed session reaches its pane and a just
-/// started agent is reachable before its first turn. Empty is an error.
 pub(crate) fn resolve_targets<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
@@ -707,11 +615,6 @@ pub(crate) fn resolve_targets<'a>(
     Pool::new(&candidates, &candidates).resolve(raw, worktree_flag, current_channel)
 }
 
-/// One resolved live pane and any lifecycle card it represents.
-///
-/// `agent` includes a provisional launch card. `exact_agent` is present only
-/// after the pane carries a registered lifecycle session and is safe for
-/// Waiting, gate, and context decisions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PaneBinding<'snapshot, 'pane> {
     pub pane: &'pane PaneAgent,
@@ -726,8 +629,6 @@ impl PaneBinding<'_, '_> {
     }
 }
 
-/// Bind one pane to exact lifecycle state, a same-channel provisional launch,
-/// or a sessionless lazy target.
 pub(crate) fn pane_binding<'snapshot, 'pane>(
     snapshot: &'snapshot SidebarSnapshot,
     pane: &'pane PaneAgent,
@@ -759,8 +660,6 @@ pub(crate) fn pane_binding<'snapshot, 'pane>(
     })
 }
 
-/// Find the live pane associated with one logical card: the pane stamped with the card's own id
-/// when there is one, else the first sessionless pane its provisional launch binds.
 pub(crate) fn bind_agent<'a>(
     snapshot: &'a SidebarSnapshot,
     agent: &AgentState,
@@ -777,16 +676,6 @@ pub(crate) fn bind_agent<'a>(
         .or_else(|| bindings().next())
 }
 
-/// The full agent sessions that can be named in this snapshot. Provider-native
-/// subagents remain display-only; pane-backed launched children are peers for
-/// messaging and pane operations even though they render under a parent card.
-///
-/// Every root session that can be named in this snapshot. A pane-bearing
-/// snapshot exposes one recipient per pane; shadowed siblings remain audit
-/// records resolvable through the audit fallback, never message targets.
-///
-/// Handle rendering and address resolution read this set; raw root rows are for
-/// accounting scans.
 pub fn addressable_agents(snapshot: &SidebarSnapshot) -> Vec<&AgentState> {
     snapshot
         .agents
@@ -796,8 +685,6 @@ pub fn addressable_agents(snapshot: &SidebarSnapshot) -> Vec<&AgentState> {
         .collect()
 }
 
-/// The pane-frame form of the one-recipient rule. Co-resident historical roots
-/// remain audit records but are not live addresses, including by session id.
 pub(crate) fn shadowed_by_pane_owner(snapshot: &SidebarSnapshot, agent: &AgentState) -> bool {
     let Some(stamped_pane) = agent.pane.as_ref().map(|pane| &pane.pane_id) else {
         return false;
@@ -811,8 +698,6 @@ pub(crate) fn shadowed_by_pane_owner(snapshot: &SidebarSnapshot, agent: &AgentSt
     })
 }
 
-/// The candidates a mention without its own `#channel` selects from: those in
-/// `lane`, or every one when the caller stands outside every lane.
 fn channel_candidates<'a, C: Candidate<'a>>(
     candidates: &[C],
     lane: Option<&LaneSelector>,
@@ -824,12 +709,6 @@ fn channel_candidates<'a, C: Candidate<'a>>(
         .collect()
 }
 
-/// Choose the winning tier over `candidates`, then match against the tier's
-/// pool: `ExplicitName`, `Name`, and `SessionPrefix` read `candidates` (so
-/// co-resident non-replaced conversations of one launch keep their names, while
-/// [`select_at_tier`] skips `replaced` rows on the two name tiers), and
-/// launch-level tiers read `launch_candidates`. `KindOrdinal` retries on
-/// `candidates` when `launch_candidates` yields nothing.
 fn select_with_launch_candidates<'a, C: Candidate<'a>>(
     selector: &AgentSelector,
     candidates: &[C],
@@ -853,10 +732,6 @@ fn select_with_launch_candidates<'a, C: Candidate<'a>>(
     matches
 }
 
-/// Require the `@` mention sigil (or a pane id). The `message` command calls
-/// this so a bare `codex` is a clear miss with the
-/// fix, keeping Slack muscle memory. The management commands resolve leniently
-/// so a run id or bare pet name still works.
 pub fn require_mention(raw: &str) -> Result<(), TargetErr> {
     if raw.contains(':') || raw.starts_with('@') {
         return Ok(());
@@ -866,8 +741,6 @@ pub fn require_mention(raw: &str) -> Result<(), TargetErr> {
     })
 }
 
-/// Whether `raw` is the `@leader` handle (`@leader`, `leader`, or
-/// `@leader#<lane>`). A pane id is never `@leader`.
 pub fn is_leader(raw: &str) -> bool {
     matches!(
         parse_target(raw),
@@ -878,10 +751,6 @@ pub fn is_leader(raw: &str) -> bool {
     )
 }
 
-/// Shell-quoted `rimz message` hint targeting one concrete member handle.
-/// Passes `--` before prompts starting with `-` so clap does not read them as
-/// flags; omits the prompt argument in favor of `'<text>'` when `prompt` is
-/// `None`.
 pub(crate) fn message_member_hint(handle: &str, prompt: Option<&str>) -> String {
     let mut args = vec!["rimz", "message", handle];
     match prompt {
@@ -897,10 +766,6 @@ pub(crate) fn message_member_hint(handle: &str, prompt: Option<&str>) -> String 
     shlex::try_join(args).expect("message hint words carry no NUL byte")
 }
 
-/// Concrete retypeable addresses for `cohorts`: `@leader#<lane>` when
-/// `allow_unique_lane` is true and a cohort is alone in its lane, otherwise
-/// each live member's handle. The boolean reports whether every cohort yielded
-/// a `@leader#<lane>` address.
 fn cohort_target_choices(
     cohorts: &[TeamCohort<'_>],
     peers: &[&AgentState],
@@ -1074,9 +939,6 @@ fn resolve_leader_with<'a>(
     }
 }
 
-/// Live members of a cohort that hold `seat` (the declared role on a roled
-/// team, or the written leader cell's launch ordinal on a roleless team), with
-/// molt replacement and claimed-wins applied uniformly.
 fn leader_holders<'a>(
     members: &[&'a AgentState],
     seat: &crate::config::effective::TeamLeaderSeat,
@@ -1090,36 +952,20 @@ fn leader_holders<'a>(
     )
 }
 
-/// Whether `raw` is the broadcast handle `@all` — the explicit "everyone in the
-/// channel" address. A broadcast opts into fan-out on its own, so it needs no
-/// `--all`; a pane id is never a broadcast.
 pub(crate) fn is_broadcast(raw: &str) -> bool {
     !raw.contains(':') && selector_of(raw) == "all"
 }
 
-/// Prefix a group send with the addressed selector so receivers read it as a
-/// group message, not a private one. The marker drops any `#channel` suffix.
 pub(crate) fn group_prefixed(raw: &str, text: &str) -> String {
     format!("@{}, {text}", selector_of(raw))
 }
 
-/// The selector and resolved channel a `--create` launch needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateMention {
-    /// The bare handle (`codex`, `planner`, `swift-otter`, `claude-2`). The
-    /// caller decides whether it names a launchable *type* (a kind or an profile)
-    /// or a specific instance that must already exist.
     pub selector: String,
-    /// The channel to launch into: an inline `#name`, the `--worktree` flag, or
-    /// the current channel. `None` only outside any channel.
     pub channel: Option<String>,
 }
 
-/// Resolve `raw` into the selector and channel a `--create` launch would use, or
-/// `None` when the target cannot create a fresh agent: a precise pane address,
-/// the `@all` broadcast, or `@leader`. An inline `#channel`/`--worktree`
-/// mismatch still errors, so create-on-miss reuses the same channel
-/// reconciliation as delivery.
 pub fn create_mention(
     raw: &str,
     worktree_flag: Option<&str>,
@@ -1142,9 +988,6 @@ pub fn create_mention(
     }
 }
 
-/// Parse the target grammar into the bare selector and any inline `#channel`.
-/// Callers that keep their own match policy use this without opting into the
-/// resolver's candidate selection.
 pub fn parse_selector(raw: &str) -> Result<(String, Option<String>), TargetErr> {
     match parse_target(raw)? {
         Target::Pane(_) => Ok((raw.to_owned(), None)),
@@ -1152,9 +995,6 @@ pub fn parse_selector(raw: &str) -> Result<(String, Option<String>), TargetErr> 
     }
 }
 
-/// Reconcile an inline target channel with the caller's channel flag and
-/// fallback channel. This exposes the resolver's channel grammar without its
-/// candidate selection tiers.
 pub fn reconcile_channel(
     raw: &str,
     inline: Option<&str>,
@@ -1194,8 +1034,6 @@ fn parse_target(raw: &str) -> Result<Target, TargetErr> {
         Some((agent, chan)) if !chan.is_empty() => (agent, Some(chan.to_owned())),
         _ => (raw, None),
     };
-    // The `@` sigil is optional at the resolver — strip it when present. Strict
-    // `@`-or-error lives in `require_mention`, applied only by message.
     let selector = agent_part.strip_prefix('@').unwrap_or(agent_part);
     if selector.is_empty() {
         return Err(TargetErr::NoMatch {
@@ -1358,22 +1196,10 @@ fn parse_ordinal_selector(selector: &str) -> Option<(&str, u32)> {
     (ordinal > 0).then_some((kind, ordinal))
 }
 
-/// Whether something holds this launch: a registered session, a bound pane, or
-/// both. A card with neither is one nobody ever claimed, because the launch died
-/// before it bound.
 fn is_claimed<'a, C: Candidate<'a>>(candidate: C) -> bool {
     candidate.session_id().is_some() || candidate.pane_id().is_some()
 }
 
-/// Drop a role's unclaimed matches in the lanes where a claimed match answers
-/// for the role, so a role handle survives a launch card left behind in its own
-/// lane. A role is singular within a lane and nowhere wider, so the yield never
-/// crosses one: with no channel in scope, a claimed holder in one lane leaves an
-/// unclaimed card in another standing, and the send refuses as ambiguous rather
-/// than delivering silently to the wrong lane. An unclaimed card with no claimed
-/// lane-mate likewise stands, keeping a lone starting card addressable through
-/// the park-then-fold path. Inert on the live-pane source, where every candidate
-/// carries a pane.
 fn prefer_claimed<'a, C: Candidate<'a>>(mut candidates: Vec<C>) -> Vec<C> {
     candidates.retain(|candidate| !candidate.replaced());
     let claimed_lanes: Vec<String> = candidates
@@ -1400,9 +1226,6 @@ pub fn role_holders<'a>(
     )
 }
 
-/// Build the right miss for a mention that matched nothing. When a channel was
-/// in play and the selector matches *elsewhere*, name those channels so the
-/// fix is obvious; otherwise fall back to the generic did-you-mean miss.
 fn no_match_error<'a, C: Candidate<'a>>(
     everywhere: &[C],
     launch_candidates: &[C],
@@ -1458,7 +1281,6 @@ fn no_match_error<'a, C: Candidate<'a>>(
     }
 }
 
-/// One live launch of a configured team in a lane.
 #[derive(Clone, Debug)]
 pub struct TeamCohort<'a> {
     pub instance: TeamInstanceId,
@@ -1466,10 +1288,6 @@ pub struct TeamCohort<'a> {
 }
 
 impl<'a> TeamCohort<'a> {
-    /// The member `rimz teams focus` takes you to: the actionable member with the highest
-    /// attention score (the earlier one on a tie), else the member in the `leader` role, else
-    /// the first member. `attention_scores` is keyed by session id; a member it lacks scores
-    /// zero.
     pub fn focus_member(
         &self,
         leader: Option<&str>,
@@ -1500,8 +1318,8 @@ impl<'a> TeamCohort<'a> {
                         .find(|agent| agent.role.as_deref() == Some(leader))
                 })
             })
-            // `team_cohorts` only creates cohorts after inserting a live member.
             .unwrap_or_else(|| {
+                // `team_cohorts` only creates cohorts after inserting a live member.
                 self.members
                     .first()
                     .copied()
@@ -1515,13 +1333,10 @@ impl TeamCohort<'_> {
         self.instance.team()
     }
 
-    /// The cohort's lane as `team#<lane>` spells it: its name, or `external`.
     pub fn channel(&self) -> &str {
         self.instance.lane_text()
     }
 
-    /// `@leader#<lane>` when this cohort has a lane that no other cohort in
-    /// `cohorts` shares.
     pub fn unique_leader_address(&self, cohorts: &[Self]) -> Option<String> {
         let lane = self.instance.lane()?;
         (cohorts
@@ -1532,14 +1347,12 @@ impl TeamCohort<'_> {
             .then(|| format!("@leader#{lane}"))
     }
 
-    /// Whether `agent`'s exact provider and session identity is a member.
     pub fn contains(&self, agent: &AgentState) -> bool {
         self.members
             .iter()
             .any(|member| member.kind == agent.kind && member.agent_id == agent.agent_id)
     }
 
-    /// Whether every member works in `worktree`, a lexically normalized path.
     pub fn in_worktree(&self, worktree: &std::path::Path) -> bool {
         self.members.iter().all(|member| {
             member.worktree_path.as_deref().is_some_and(|path| {
@@ -1548,7 +1361,6 @@ impl TeamCohort<'_> {
         })
     }
 
-    /// The checkout the cohort's board lives in: the one worktree all its members work in.
     pub fn board_checkout(&self) -> Option<std::path::PathBuf> {
         self.members
             .first()
@@ -1558,13 +1370,8 @@ impl TeamCohort<'_> {
     }
 }
 
-/// Group conversation rows by shared launch id and agent-process/pane
-/// incarnation. Relaunches that reuse a launch id remain separate groups, and
-/// unstamped rows form singleton groups.
 fn launch_groups<'a>(agents: impl IntoIterator<Item = &'a AgentState>) -> Vec<Vec<&'a AgentState>> {
     let mut groups: Vec<Vec<&AgentState>> = Vec::new();
-    // The groups each launch id opened, in opening order, so a row is
-    // compared only with the groups of its own launch id.
     let mut by_launch: HashMap<&AgentSessionId, Vec<usize>> = HashMap::new();
     for agent in agents
         .into_iter()
@@ -1591,9 +1398,6 @@ fn launch_groups<'a>(agents: impl IntoIterator<Item = &'a AgentState>) -> Vec<Ve
     groups
 }
 
-/// Select one row to represent a launch group. A live row wins by pane-owner
-/// order; an entirely ended group keeps its latest activity as the resume
-/// representative.
 fn launch_occupant<'a>(group: &[&'a AgentState]) -> Option<&'a AgentState> {
     group
         .iter()
@@ -1609,9 +1413,6 @@ fn launch_occupant<'a>(group: &[&'a AgentState]) -> Option<&'a AgentState> {
         })
 }
 
-/// Members of the requested launches, each once even for overlapping aliases.
-/// [`launch_row`] over these rows selects as it does over the whole snapshot;
-/// it reads context only on live members, which the caller attaches.
 pub(crate) fn launch_rows<'a, 'key>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     keys: impl IntoIterator<Item = (&'key AgentKind, &'key AgentSessionId)>,
@@ -1626,22 +1427,6 @@ pub(crate) fn launch_rows<'a, 'key>(
     rows.into_values().collect()
 }
 
-/// Current row of a launch, including a legacy session-id alias.
-///
-/// Accepts a reusable borrowed row view, including a layered rollup. Only
-/// the launch's holder rows ([`crate::agents::state::launch_holder`]) are
-/// candidates, so a session a swap replaced is never the current row.
-///
-/// - Live rows win by pane-owner order.
-/// - A live row that holds `id` now beats a live row that held it before a revive, so a successor
-///   still running on the id keeps its own launch.
-/// - An ended launch keeps its latest-active row.
-/// - Attach rest certificates before selecting among live rows.
-/// - One launch can be live in several panes (an exact-id resume of a cleared conversation); a
-///   caller that needs the row on a given pane filters by pane first.
-/// - A lookup by an earlier launch id (`prior_launch_ids`) returns the row that resumed it, so a
-///   caller acting on that row for a record stamped with the earlier launch first checks the
-///   record's own match on it (`RunRecord::matches_agent`).
 pub fn launch_row<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     kind: &AgentKind,
@@ -1667,11 +1452,6 @@ pub fn launch_row<'a>(
     })
 }
 
-/// Whether `agent` is its launch's current row, as [`launch_row`] selects it.
-///
-/// An ended predecessor conversation shares its live successor's launch id,
-/// launcher, and open peer run, so a per-launch judgement (liveness, a turn to
-/// settle) filters through here rather than reading each row on its own.
 pub fn is_launch_row<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     agent: &AgentState,
@@ -1684,12 +1464,6 @@ pub fn is_launch_row<'a>(
     .is_some_and(|row| std::ptr::eq(row, agent))
 }
 
-/// One representative per launch instance. Every conversation in an agent
-/// instance shares its `launch_id`; this selector alone decides which row the
-/// launch currently is. It reads `holds_open_turn`, so callers that need the
-/// current answer must attach rest certificates first. A session its agent's
-/// holder replaced (an earlier session in another pane, a swap that failed
-/// before binding) is no representative.
 pub(crate) fn launch_occupants<'a>(
     agents: impl IntoIterator<Item = &'a AgentState>,
 ) -> Vec<&'a AgentState> {
@@ -1701,10 +1475,6 @@ pub(crate) fn launch_occupants<'a>(
         .collect()
 }
 
-/// Group live root team members by team and lane.
-///
-/// Agents launched outside a named lane share the `external` fallback, matching
-/// the teams catalogue.
 pub fn team_cohorts<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
 ) -> Vec<TeamCohort<'a>> {
@@ -1724,11 +1494,6 @@ pub fn team_cohorts<'a>(
         .collect()
 }
 
-/// The `rimz subagents` children of `parent` (never a peer or team it launched, which
-/// `AgentState::launcher_is` names).
-///
-/// Ended children remain in this projection so callers can list and wait on
-/// completed supervised work. Lifecycle commands filter to live rows.
 pub fn launched_children<'a>(agents: &'a [AgentState], parent: &AgentState) -> Vec<&'a AgentState> {
     let members = crate::agents::state::launch_members(
         agents,
@@ -1748,7 +1513,6 @@ pub fn launched_children<'a>(agents: &'a [AgentState], parent: &AgentState) -> V
     )
 }
 
-/// The current row of the launch that parents `child`.
 pub fn launched_parent<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     child: &AgentState,
@@ -1772,12 +1536,6 @@ fn by_registration(mut children: Vec<&AgentState>) -> Vec<&AgentState> {
     children
 }
 
-/// The team whose members occupy this lane, from the durable rollup.
-///
-/// A team launch takes an explicit channel name, a worktree's own lane, or the
-/// team's own name in place at trunk, so the channel string need not name the
-/// team. The stamped `team` on the lane's agents does. `None` when
-/// the lane holds no team members, or holds members of more than one team.
 pub fn channel_team<'a>(agents: &'a [AgentState], channel: &LaneName) -> Option<&'a str> {
     let mut found: Option<&str> = None;
     for agent in agents {
@@ -1796,12 +1554,6 @@ pub fn channel_team<'a>(agents: &'a [AgentState], channel: &LaneName) -> Option<
     found
 }
 
-/// The lane a message is delivered into: the bound session's channel when known,
-/// else the live pane's channel, else the lane the address resolved within.
-///
-/// A freshly launched pane may not have captured its channel yet; the addressed
-/// scope keeps same-channel hand-offs from rendering a spurious `#channel` on
-/// the structured message header.
 pub(crate) fn recipient_channel(
     target: &PaneAgent,
     bound: Option<&AgentState>,
@@ -1813,26 +1565,9 @@ pub(crate) fn recipient_channel(
         .or_else(|| scope_channel.cloned())
 }
 
-/// The canonical rendered address of an agent — the inverse of `parse_target`.
-///
-/// Returns the shortest mention that names exactly this agent among `peers`:
-/// role, explicit name, unique profile, unique kind, petname, scoped ordinal,
-/// then session ID. With `include_channel`, a channelled agent appends
-/// `#<channel>` and disambiguates within that channel. A grouped handle
-/// (`include_channel = false`) scopes the same way under its channel's section
-/// header.
-///
-/// A channel-less agent in ungrouped output has no `#<channel>` suffix to scope
-/// it, so it must distinguish itself from *every* same-kind agent: the channel
-/// ordinal cannot (it repeats across channels), so the handle falls to the
-/// globally-unique petname, then a session-id selector. This keeps the handle a
-/// round-tripping address even for an agent running outside any worktree.
 pub fn agent_handle(agent: &AgentState, peers: &[&AgentState], include_channel: bool) -> String {
     let channel = Candidate::lane_label(agent);
     let suffix = include_channel && channel.is_some();
-    // Channel context — the scope a bare `@<kind>` resolves within — comes from
-    // the `#<channel>` suffix or, in grouped output, the section header. Only an
-    // ungrouped channel-less handle has neither, so it must scope globally.
     let scoped = suffix || !include_channel;
     let base = handle_base(agent, peers, scoped);
     match channel {
@@ -1841,10 +1576,6 @@ pub fn agent_handle(agent: &AgentState, peers: &[&AgentState], include_channel: 
     }
 }
 
-/// Return the shortest address that resolves to an addressable agent from the reader's lane.
-///
-/// An agent outside this snapshot's addressable roster uses its session id when available,
-/// otherwise its full handle.
 pub fn paste_address(
     agent: &AgentState,
     snapshot: &SidebarSnapshot,
@@ -1853,10 +1584,6 @@ pub fn paste_address(
     Roster::of(snapshot).paste_address(agent, reader)
 }
 
-/// Return an instance-scoped address for `agent` that a later same-kind,
-/// same-role, or same-profile peer cannot widen: `@<name>#<lane>` (or `@<name>`
-/// when `agent` has no lane), falling back to `@<session-id>`, pane id, and
-/// `@<agent-id>` when no usable instance name resolves uniquely from `reader`.
 pub fn instance_address(
     agent: &AgentState,
     snapshot: &SidebarSnapshot,
@@ -1865,17 +1592,12 @@ pub fn instance_address(
     Roster::of(snapshot).instance_address(agent, reader)
 }
 
-/// Whether an agent's name differs from its handle, the handle read without its `@`
-/// and any `#lane` suffix.
 pub fn name_differs(handle: &str, name: &str) -> bool {
     let handle = handle.trim_start_matches('@');
     let base = handle.split_once('#').map_or(handle, |(base, _)| base);
     base != name
 }
 
-/// `handle` as a reader sees it: `@handle (@name)` when the agent's name
-/// [differs](name_differs) from it, the bare handle otherwise or when there is no
-/// name. The result is prose, never an address to paste or parse.
 pub fn handle_with_name(handle: &str, name: Option<&str>) -> String {
     match name {
         Some(name) if name_differs(handle, name) => format!("{handle} (@{name})"),
@@ -1883,15 +1605,11 @@ pub fn handle_with_name(handle: &str, name: Option<&str>) -> String {
     }
 }
 
-/// The NAME cell of a table whose handle column holds `handle` bare: `@name` when the
-/// name [differs](name_differs) from it, `-` otherwise or when there is no name.
 pub fn name_column(handle: &str, name: Option<&str>) -> String {
     name.filter(|name| name_differs(handle, name))
         .map_or_else(|| "-".to_owned(), |name| format!("@{name}"))
 }
 
-/// [`agent_handle`] with the agent's name beside it when the two differ: how prose
-/// names an agent. Never an address to paste or parse.
 pub fn named_handle(agent: &AgentState, peers: &[&AgentState], include_channel: bool) -> String {
     handle_with_name(
         &agent_handle(agent, peers, include_channel),
@@ -1899,12 +1617,6 @@ pub fn named_handle(agent: &AgentState, peers: &[&AgentState], include_channel: 
     )
 }
 
-/// The structured header for an agent-, subagent-, or harness-authored record.
-///
-/// Agent-authored text uses a stable reply handle and a profile or kind label,
-/// taking live identity when visible and launch identity otherwise, and ends its
-/// `From:` line with [`REPLY_WANTED_MARK`] when the sender wants a reply.
-/// The user's own text and system-authored text stay verbatim.
 pub(crate) fn record_header(record: &MessageRecord, peers: &[&AgentState]) -> Option<String> {
     header(
         &record.sender,
@@ -1914,7 +1626,6 @@ pub(crate) fn record_header(record: &MessageRecord, peers: &[&AgentState]) -> Op
     )
 }
 
-/// [`record_header`] for an unmarked sender.
 #[cfg(test)]
 pub(crate) fn message_header(
     sender: &MessageSender,
@@ -1983,7 +1694,6 @@ fn live_sender<'a>(sender: &MessageSender, peers: &[&'a AgentState]) -> Option<&
         .find(|agent| agent.name.as_deref() == Some(name.as_str()))
 }
 
-/// The canonical handle used in an agent-authored message header.
 pub fn agent_sender_handle(
     sender: &MessageSender,
     peers: &[&AgentState],
@@ -2022,8 +1732,6 @@ pub fn agent_sender_handle(
     Some(handle)
 }
 
-/// Prefer role, explicit name, unique profile, unique kind, petname, scoped
-/// ordinal, then session ID.
 fn handle_base(agent: &AgentState, peers: &[&AgentState], scoped: bool) -> String {
     let lane = agent.lane_name();
     let scoped_peers = peers
@@ -2031,8 +1739,6 @@ fn handle_base(agent: &AgentState, peers: &[&AgentState], scoped: bool) -> Strin
         .filter(|peer| !scoped || peer.lane_name() == lane)
         .copied()
         .collect::<Vec<_>>();
-    // Restart renders from an unchanged snapshot clone. Canonicalize that
-    // clone first, then keep selector comparison pointer-exact below.
     let target_peer = scoped_peers
         .iter()
         .copied()
@@ -2101,9 +1807,6 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
     None
 }
 
-/// Best-effort identity for a durable agent outside the live peer snapshot.
-/// Condition records keep this historical label even though it cannot resolve
-/// back through that live snapshot until the agent returns.
 fn absent_agent_handle_base(
     agent: &AgentState,
     scoped_peers: &[&AgentState],
@@ -2158,7 +1861,6 @@ fn absent_agent_handle_base(
     format!("@{}", agent.agent_id)
 }
 
-/// A deduplicated, quoted list of the channels a selector matches.
 fn channel_list<'a, C: Candidate<'a>>(candidates: &[C]) -> String {
     let mut names: Vec<String> = candidates
         .iter()
@@ -2173,8 +1875,6 @@ fn channel_list<'a, C: Candidate<'a>>(candidates: &[C]) -> String {
         .join(", ")
 }
 
-/// How many ambiguous candidates to spell out before collapsing the tail into
-/// a `(+K more)` count — enough to disambiguate a real clash, never a fleet dump.
 const CANDIDATE_CAP: usize = 8;
 
 fn render_candidates<'a, C: Candidate<'a>>(candidates: &[C], pool: &[C]) -> String {
@@ -2194,17 +1894,11 @@ fn render_candidate_addresses(addresses: impl ExactSizeIterator<Item = String>) 
     rendered
 }
 
-/// The bare selector behind a target, for did-you-mean: drop the leading `@`
-/// sigil and any trailing `#channel`.
 fn selector_of(raw: &str) -> &str {
     let without_channel = raw.split('#').next().unwrap_or(raw);
     without_channel.strip_prefix('@').unwrap_or(without_channel)
 }
 
-/// A short "did you mean" suffix for a target miss: live agent names close to
-/// the selector by prefix, substring, or a shared name token (case-insensitive),
-/// capped at three. Empty when nothing is close, so the error stays a bare
-/// pointer to `rimz agents list`.
 fn suggest_names<'a, C: Candidate<'a>>(raw: &str, candidates: &[C]) -> String {
     let selector = selector_of(raw).to_lowercase();
     if selector.is_empty() {
@@ -2234,9 +1928,6 @@ fn suggest_names<'a, C: Candidate<'a>>(raw: &str, candidates: &[C]) -> String {
     format!(" (did you mean {joined}?)")
 }
 
-/// Whether two pet names share a meaningful `-`-delimited token, so
-/// `swift-otter` suggests `otter-swift`. Tokens under three chars are too noisy
-/// to match on.
 fn shares_token(a: &str, b: &str) -> bool {
     a.split('-')
         .filter(|token| token.len() >= 3)
