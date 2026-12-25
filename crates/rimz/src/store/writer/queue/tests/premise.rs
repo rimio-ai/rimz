@@ -20,12 +20,10 @@ fn agent_sender() -> MessageSender {
     }
 }
 
-/// A user-shell prompt as it is pasted and as the hook reads it: the text alone.
 fn turn_start(text: &str) -> String {
     text.to_owned()
 }
 
-/// The card row after a real prompt at `at`, as the hook reads it.
 fn prompted_row(at: Timestamp) -> AgentState {
     let mut row = agent();
     row.last_prompt_at = Some(at);

@@ -229,7 +229,6 @@ fn sent_prompt_reconciliation_preserves_fifo_or_releases_timed_out_hold() {
                 .is_none(),
             "reconciliation requeues the older prompt ahead of a later prompt"
         );
-        // Once the older prompt returns to Queued, the waiting command ranks ahead of it.
         let claimed_command = q
             .claim_delivery_batch(&command.message_id, AgentStatus::Idle, deadline)
             .unwrap()
@@ -387,11 +386,8 @@ fn release_batch_resets_every_claim_field() {
             assert_eq!(message.batch_id, None);
             assert_eq!(message.retry_after, None);
             if compacted {
-                // Pinned by 2c95a54df: a released claim clears auto_compact so the
-                // fresh-window delivery does not re-fire a compact that already ran.
                 assert_eq!(message.auto_compact, None);
             } else {
-                // A release whose compact never fired keeps the intent for the next claim.
                 assert_eq!(message.auto_compact, Some(AutoCompact::Percent(70)));
             }
             assert_eq!(
@@ -674,8 +670,6 @@ fn claim_stamp_survives_the_queue_file() {
     assert_eq!(q.by_id(&message.message_id), reclaimed);
 }
 
-/// Another sender's claim on `claimed`'s record: still `Claimed` under that stamp, with no terminal
-/// entry and no event beyond the original queueing.
 fn assert_claim_untouched(q: &Queue, claimed: &MessageRecord) {
     let live = q.by_id(&claimed.message_id);
     assert_eq!(live.status, MessageStatus::Claimed);
@@ -686,8 +680,6 @@ fn assert_claim_untouched(q: &Queue, claimed: &MessageRecord) {
     assert_eq!(q.count("message.queued"), q.live().len());
 }
 
-/// `tail` claimed by A at `now`, then re-claimed by B's batch after the TTL. Returns A's stale
-/// record and B's record of the tail.
 fn tail_reclaimed_after_ttl(q: &Queue) -> (MessageRecord, MessageRecord) {
     let first = q.queue(1);
     let tail = q.queue(2);
@@ -803,7 +795,6 @@ fn fresh_boundary_claim_parks_behind_either_id_order() {
         assert_eq!(parked.status, MessageStatus::Queued);
         assert_eq!(parked.attempts, 0);
         assert_eq!(parked.last_attempt_at, None);
-        // The fresh record carries the live pane for its claim; parked, it keeps none.
         assert_eq!(parked.pane_id, None);
         assert!(
             !q.message_claims_held(std::slice::from_ref(&parked))
@@ -1216,8 +1207,6 @@ fn soft_compact_continue_gets_a_tail_id_without_claiming_the_boundary() {
     );
 }
 
-/// After a molt to another kind the agent's queue still spans its old-kind records: a fresh
-/// boundary send parks behind them, and its holder's card clears and archives them.
 #[test]
 fn a_molted_agents_holder_card_reaches_its_old_kind_records() {
     let q = Queue::new();

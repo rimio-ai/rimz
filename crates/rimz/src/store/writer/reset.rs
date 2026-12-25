@@ -55,8 +55,6 @@ fn remove_owned_except_runs(
             });
         }
     };
-    // Listed whole before the first removal: detaching a child reuses the
-    // name an interrupted reset's leftover may hold in this same directory.
     let mut children = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|source| StoreErr::Io {
@@ -100,24 +98,16 @@ fn cancel_active_runs_for_reset_locked(paths: &super::super::StatePaths) -> Resu
 }
 
 impl Store {
-    /// Archive the room's active records and clear coordination/debug state for
-    /// a user-requested room reset. The mux teardown has already killed panes;
-    /// this method terminal-wakes any surviving waiters and makes the store
-    /// match that product boundary.
     #[must_use = "durability barrier; check the result"]
     pub fn reset_records(&self, hard: bool) -> Result<ResetRecordsOutcome> {
         self.reset_records_with(hard, true, event_log::rotate, count_dir_entries_recursive)
     }
 
-    /// Soft-reset records for a recovery that rebuilds the same room, keeping
-    /// its provider launch defaults in the same transaction.
     #[must_use = "durability barrier; check the result"]
     pub fn reset_records_keeping_logins(&self) -> Result<ResetRecordsOutcome> {
         self.reset_records_with(false, false, event_log::rotate, count_dir_entries_recursive)
     }
 
-    /// `count` walks each removed directory after it is detached from its
-    /// canonical path, so it never reads a tree another process can write.
     fn reset_records_with<F, C>(
         &self,
         hard: bool,
@@ -143,8 +133,6 @@ impl Store {
 
             paths.ensure_dirs()?;
 
-            // Reset ends every agent, and a soft reset leaves them resumable:
-            // a surviving request would stop the resumed session.
             remove_file_if_exists(&paths.idle_stop_requests)?;
             remove_file_if_exists(&paths.auto_approve_claims)?;
             remove_file_if_exists(&paths.raised)?;
@@ -155,8 +143,6 @@ impl Store {
                 remove_file_if_exists(&paths.hook_drain_cursor)?;
             }
 
-            // A reset removes every account pin and every run-only remote-control
-            // waiver; subsequent launches inherit.
             if unfreeze_logins
                 && let Some(mut record) =
                     crate::workspace::record::read_optional(&paths.workspace_record)?
@@ -179,8 +165,6 @@ impl Store {
 
             let rotation = rotate(&paths.events_log, &paths.events_archive_dir, 0)?;
             if hard {
-                // The rotation above archived the log; hard reset drops the
-                // active file and keeps the archive, as it always has.
                 remove_file_if_exists(&paths.events_log)?;
                 for class in [
                     crate::disk::paths::Class::Audit,
@@ -529,8 +513,6 @@ mod tests {
                         event_log::rotate(events_log, archive_dir, min_bytes)
                     },
                     |tree| {
-                        // Force a writer into the window: it addresses the directory
-                        // by its canonical path while the reset is removing it.
                         let canonical = removed_dirs
                             .iter()
                             .find(|dir| *dir == tree || reset_sibling(dir) == tree)
@@ -595,7 +577,6 @@ mod tests {
             let (store, paths) = open_store(dir.path());
             let owned = crate::disk::paths::Class::Owned.path_under(&paths.root);
             let audit = crate::disk::paths::Class::Audit.path_under(&paths.root);
-            // `audit/` and `owned/agents/` are absent: only their leftovers exist.
             assert!(!audit.exists() && !paths.agents_dir.exists());
             let mut leftovers = vec![reset_sibling(&paths.cache_dir)];
             if hard {

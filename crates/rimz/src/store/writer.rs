@@ -1,9 +1,3 @@
-//! Store mutation vocabulary and write path: every mutation's lock →
-//! event-append critical section, and the off-lock wakeup + publish tail that
-//! follows a commit. Public intent and outcome types are consumed outside the
-//! store; implementation submodules stay private. The read side (snapshots,
-//! projections) stays in `mod.rs`.
-
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,8 +35,6 @@ pub use queue::{
     EditOutcome, MessageEdit, ResumeAttempt,
 };
 
-/// Terminal audit-only message outcome for a target that never resolved to a
-/// durable receiver card.
 pub struct UnresolvedMessage<'a> {
     pub workspace_id: WorkspaceId,
     pub session_name: &'a str,
@@ -76,15 +68,11 @@ pub enum AgentLaunchName {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchLogin {
-    /// Resolve the room default under the launch batch's workspace lock.
     RoomDefault,
-    /// Preserve a session's or launching parent's exact account, or one launch's
-    /// explicit account.
     Pinned(crate::ids::LoginName),
 }
 
 impl From<Option<crate::ids::LoginName>> for LaunchLogin {
-    /// A named pin, or the room default when nothing is pinned.
     fn from(pin: Option<crate::ids::LoginName>) -> Self {
         pin.map_or(Self::RoomDefault, Self::Pinned)
     }
@@ -104,14 +92,7 @@ pub struct AgentLaunchRequest {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentLaunchIdentity {
     pub kind: AgentKind,
-    /// The row key this wrapper tracks and binds: a provisional launch or swap
-    /// reservation key (also failed under this key if startup aborts), or the
-    /// resumed session's own id when resuming without a reservation.
     pub agent_id: AgentSessionId,
-    /// The agent's stable launch id when it differs from the row key: a swap
-    /// keeps its agent's launch id under a fresh provisional key, and a
-    /// reservationless resume carries the launch id beside its session key.
-    /// Absent when the row key is the launch id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
     pub name: String,
@@ -136,7 +117,6 @@ pub struct AgentLaunchBatch {
 }
 
 impl AgentLaunchIdentity {
-    /// The agent's stable launch id: the row key unless another is carried.
     pub fn launch_id(&self) -> &AgentSessionId {
         self.launch_id.as_ref().unwrap_or(&self.agent_id)
     }
@@ -144,33 +124,16 @@ impl AgentLaunchIdentity {
 
 const SWAP_NEVER_BOUND: &str = "this restart or molt was cancelled or failed before its replacement bound; the agent stays in its old session; do not retry this command";
 
-/// How long a swap's coordinator waits for its replacement to bind before it
-/// aborts the swap. The wrapper binds before its provider starts: about 50 ms
-/// on host and 70 ms under scoped isolation in a sandbox room, so this leaves
-/// room for a cold binary and a loaded host.
 pub const SWAP_BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long an unstood swap reservation counts as starting: the routine's
-/// longest wait (placement plus [`SWAP_BIND_WAIT`]) with margin. Past it the
-/// coordinator is gone, and the next swap fails the reservation.
 pub(crate) const SWAP_RESERVATION_OPEN: std::time::Duration =
     crate::agents::AgentState::LAUNCH_RESERVATION_OPEN;
 
-/// What [`Store::abort_agent_swap`] found under the workspace lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapAbort {
-    /// The reservation had not stood and is now failed; the replaced session
-    /// still holds the agent.
     Aborted,
-    /// The reservation had not stood and is now failed, and no other session
-    /// of the agent's launch is live: a stop ended the agent meanwhile.
     Ended,
-    /// Another writer had failed the reservation first, a stop or its own
-    /// wrapper, and the replaced session still holds the agent: a stop that
-    /// cancelled it may still be ending that session.
     Cancelled,
-    /// The reservation's row has stood, so it holds the agent and the abort
-    /// wrote nothing.
     Bound,
 }
 
@@ -247,11 +210,8 @@ pub(super) struct HookTransaction {
 }
 
 enum RollupInvalidation {
-    /// Log replaced: advance the durable generation and rebuild.
     Replace,
-    /// Log cut in place: drop the rollup and rebuild.
     Drop,
-    /// History forgotten: drop the rollup and publish nothing.
     Forget { replaced: bool },
 }
 
@@ -285,7 +245,6 @@ impl Store {
         }
     }
 
-    /// Attribute all events written through this handle to one ingress frame.
     pub fn for_hook_ingress(&self, ingress: EventId, at: jiff::Timestamp) -> Self {
         Self {
             ingress: Some((ingress, at)),
@@ -294,7 +253,6 @@ impl Store {
         }
     }
 
-    /// Stage the lifecycle batch under one lock and publish one ordered append before release.
     pub fn with_hook_transaction<T, E: From<StoreErr>>(
         &self,
         apply: impl FnOnce(&Self) -> std::result::Result<T, E>,
@@ -320,7 +278,6 @@ impl Store {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         event_log::append_batch(&self.paths().events_log, &events).map_err(StoreErr::from)?;
-        // Release the held fold base before the append's publish catches up.
         if !events.is_empty() {
             self.clear_frame_read();
         }
@@ -331,14 +288,6 @@ impl Store {
         Ok(result)
     }
 
-    /// Run a mutation that may replace or cut the active event log.
-    ///
-    /// The publish lock fences checkpoint writers under the canonical
-    /// workspace → publish lock order. When the log changed, retract the
-    /// published view before touching the rollup cache so a crash leaves
-    /// readers folding for themselves, never trusting an offset that can alias
-    /// into the fresh log after it regrows. Log replacements also retract the
-    /// legacy state checkpoint. Forget drops without rebuilding.
     fn commit_boundary<T, F>(&self, mutation: F) -> Result<T>
     where
         F: FnOnce(&StatePaths) -> Result<(T, Option<RollupInvalidation>)>,
@@ -426,9 +375,6 @@ impl Store {
         }
     }
 
-    /// Persist the project-root index used by maintenance commands. This does
-    /// not change agent state or wake sidebars, and republishes the snapshot
-    /// when identity-visible record fields change.
     #[must_use = "durability barrier; check the result"]
     pub fn record_workspace(&self, workspace: &ResolvedWorkspace) -> Result<()> {
         self.commit(|txn| write_workspace_record(txn, workspace, None))
@@ -470,7 +416,6 @@ impl Store {
         })
     }
 
-    /// Replace settings chosen for a new session before any pane can launch.
     #[must_use = "durability barrier; check the result"]
     pub fn set_room_birth_settings(
         &self,
@@ -498,7 +443,6 @@ impl Store {
         })
     }
 
-    /// Save the `PATH` of the terminal entering the room, `None` when it had none.
     #[must_use = "durability barrier; check the result"]
     pub fn set_terminal_path(
         &self,
@@ -513,7 +457,6 @@ impl Store {
         })
     }
 
-    /// Replace the warnings from the room's latest configuration judgment.
     #[must_use = "durability barrier; check the result"]
     pub fn set_skipped_settings(
         &self,
@@ -528,7 +471,6 @@ impl Store {
         })
     }
 
-    /// Pin one provider's future launches without changing existing agent stamps.
     #[must_use = "durability barrier; check the result"]
     pub fn switch_room_login(
         &self,
@@ -544,7 +486,6 @@ impl Store {
         })
     }
 
-    /// Follow live defaults for the given providers; absent pins do not rewrite the record.
     #[must_use = "durability barrier; check the result"]
     pub fn unpin_room_logins<'a>(
         &self,
@@ -600,12 +541,6 @@ impl Store {
         })
     }
 
-    /// Rewrite durable workspace identity after a project root move.
-    ///
-    /// The caller has already moved the state directory to the new
-    /// `<workspace_id>` path. This method updates event envelopes, the
-    /// workspace metadata record, and the rebuilt snapshot under one workspace
-    /// lock.
     #[must_use = "durability barrier; check the result"]
     pub fn rewrite_workspace_identity(
         &self,
@@ -642,13 +577,11 @@ impl Store {
         })
     }
 
-    /// Append a freestanding event.
     #[must_use = "durability barrier; check the result"]
     pub fn append_event(&self, event: &EventEnvelope) -> Result<()> {
         self.commit(|txn| txn.append(event))
     }
 
-    /// Commit a session override and its audit record, refusing ineligible live settings.
     #[must_use = "durability barrier; check the result"]
     pub fn tune_agent(
         &self,
@@ -711,8 +644,6 @@ impl Store {
         Ok(event_id)
     }
 
-    /// Allocate final agent card identities from the durable agent fold and
-    /// append their launch events under the same workspace lock.
     #[must_use = "durability barrier; check the result"]
     pub fn begin_agent_launch_batch(
         &self,
@@ -748,9 +679,6 @@ impl Store {
             }
             Ok(AgentLaunchBatch { identities, scope })
         })?;
-        // No retained row held an allocated name, so whatever its directories
-        // hold belongs to an earlier, pruned agent. The committed row reserves
-        // the name, so the removal runs outside the workspace lock.
         for identity in &batch.identities {
             if let Err(err) = self.inner.paths.release_handle_dirs(&identity.name) {
                 warn!(error = %err, handle = %identity.name, "could not remove an earlier holder's temp and out dirs");
@@ -759,15 +687,6 @@ impl Store {
         Ok(batch)
     }
 
-    /// Reserve a RimZ swap of `source`'s agent: one Starting launch event
-    /// under a fresh provisional key (`request.agent_id`) that keeps the
-    /// agent's launch id and handle at one epoch past the highest on its
-    /// launch, failed reservations included. Refused under the lock unless
-    /// `source` is a live holder row and the launch has no reservation that
-    /// is still starting. A reservation that has not stood within
-    /// `SWAP_RESERVATION_OPEN` of its launch was abandoned by its
-    /// coordinator: it no longer counts as starting, and is failed under the
-    /// same lock first. The handle's temp and out dirs stay.
     #[must_use = "durability barrier; check the result"]
     pub fn begin_agent_swap(
         &self,
@@ -778,8 +697,6 @@ impl Store {
         self.begin_agent_swap_with(source, request, scope, jiff::Timestamp::now)
     }
 
-    /// [`Store::begin_agent_swap`] reading the present from `clock` once the
-    /// lock is held.
     fn begin_agent_swap_with(
         &self,
         source: &AgentState,
@@ -815,10 +732,6 @@ impl Store {
         })
     }
 
-    /// Fail a swap reservation that has not stood. Once its row has stood the
-    /// write is refused under the same lock: the replacement holds the agent.
-    /// The same read says whether another writer failed the reservation first
-    /// and whether any session the swap would replace still lives.
     #[must_use = "durability barrier; check the result"]
     pub fn abort_agent_swap(
         &self,
@@ -848,15 +761,10 @@ impl Store {
         })
     }
 
-    /// Whether every session a swap would replace is over: what a stop leaves
-    /// once it has ended the agent.
     pub fn swap_source_ended(&self, identity: &AgentLaunchIdentity) -> Result<bool> {
         Ok(swap_source_ended(self.audit_rows()?.iter(), identity))
     }
 
-    /// Mark every identity in a same-process launch batch failed. Each identity
-    /// commits in slice order so partial-failure and wake behavior match the
-    /// original launch transitions.
     #[must_use = "durability barrier; check the result"]
     pub fn fail_agent_launch_batch(&self, batch: &AgentLaunchBatch) -> Result<()> {
         self.fail_agent_launch_batch_with(batch, Store::fail_agent_launch_in_scope)
@@ -888,8 +796,6 @@ impl Store {
         })
     }
 
-    /// Cancel a swap reservation that has no pane yet; its wrapper may no
-    /// longer bind it. False when the reservation has stood or is over.
     #[must_use = "durability barrier; check the result"]
     pub fn cancel_unbound_swap(
         &self,
@@ -906,9 +812,6 @@ impl Store {
         )
     }
 
-    /// Cancel a launch that no wrapper has bound, or accept its existing failure.
-    /// The caller first confirms that no pane hosts it and waits the stop bound;
-    /// this transaction refuses a row that gained a process or a session meanwhile.
     #[must_use = "durability barrier; check the result"]
     pub fn cancel_unbound_agent_launch(
         &self,
@@ -952,9 +855,6 @@ impl Store {
         })
     }
 
-    /// Bind one launch (provisional reservation or resumed session row) to the
-    /// pane observed by its wrapper. Only fresh launches supply a prompt
-    /// digest; resumes and forks supply `None`.
     #[must_use = "durability barrier; check the result"]
     pub fn bind_agent_launch(
         &self,
@@ -993,15 +893,6 @@ impl Store {
         })
     }
 
-    /// Persist a resumed session's stable identity and wrapper pane.
-    ///
-    /// The owner names the agent process the row belongs to, and `login` the
-    /// account that process runs under, which becomes the row's stamp. The
-    /// attach carries `launch`'s epoch, which fences it on a later epoch's row.
-    ///
-    /// Once the attach is durable, a parked session leaves the pending-recovery
-    /// record. A seeded session stays pending until its rebirth confirms the
-    /// tab.
     #[must_use = "durability barrier; check the result"]
     #[allow(clippy::too_many_arguments)]
     pub fn attach_agent_pane(
@@ -1073,8 +964,6 @@ impl Store {
         Ok(())
     }
 
-    /// Record the warnings the exec wrapper printed for one launch; an empty
-    /// list clears the previous launch's warnings on the row.
     #[must_use = "durability barrier; check the result"]
     pub fn record_launch_warnings(
         &self,
@@ -1098,8 +987,6 @@ impl Store {
         })
     }
 
-    /// Mark one provisional launch failed across a wrapper or restart process
-    /// boundary, retaining only evidence available in that process.
     #[must_use = "durability barrier; check the result"]
     pub fn fail_agent_launch(
         &self,
@@ -1188,20 +1075,6 @@ impl Store {
         )
     }
 
-    /// Rotate the active event log when it exceeds `min_bytes`, preserving
-    /// the agent rollup across the archive boundary.
-    ///
-    /// Boundary steps under the workspace and publish locks:
-    /// 1. Project the current event log's agent rollup, merge it with the existing carryover, and
-    ///    persist before the rename so a rotation crash leaves both files coherent.
-    /// 2. Rename the active log into `log/archive/`. UUIDv7 filenames keep archives sorted
-    ///    chronologically without an external index.
-    /// 3. Advance the durable generation.
-    /// 4. Retract the published `latest.json` and drop the fold base, then rebuild both from the
-    ///    merged rollup so neither depends on the rotated log.
-    ///
-    /// After the boundary releases the publish lock, reacquire the workspace
-    /// lock and prune archives older than `archive_older_than` when set.
     #[must_use = "durability barrier; check the result"]
     pub fn rotate_event_log(
         &self,
@@ -1267,20 +1140,6 @@ impl Store {
         Ok(removed)
     }
 
-    /// Truncate the event log at its first invalid frame and republish the
-    /// snapshot caches from what survives — the answer to a post-power-cut
-    /// corpse (`rimz gc`, and the publish tail's self-heal). Locks in the
-    /// canonical workspace → publish order, the same nesting rotation uses;
-    /// an intact log is a read-only no-op.
-    ///
-    /// After a cut, both persisted fold bases are retracted before the
-    /// rebuild: their extents describe bytes the truncation removed, and once
-    /// the log regrows an offset-only stamp could alias into fresh frames —
-    /// the same hazard rotation answers by retract-and-rebuild. The rebuild
-    /// re-folds the repaired log from zero and republishes both. An
-    /// in-memory cursor heals itself: its offset either regresses (a
-    /// reload), or its warm fold lands mid-frame in regrown bytes, fails the
-    /// frame CRC, and retries cold.
     #[must_use = "durability barrier; check the result"]
     pub fn repair_event_log(&self) -> Result<event_log::RepairOutcome> {
         self.commit_boundary(|paths| {
@@ -1329,9 +1188,6 @@ fn load_workspace_record(
     ))
 }
 
-/// A re-record keeps the room state only the owner flows set: the room-owning
-/// binary, its host PID namespace, the account launch defaults, and the hosts
-/// the user ran without. Everything else is rebuilt from the resolved workspace.
 fn rebuild_workspace_record(
     prior: Option<record::WorkspaceRecord>,
     workspace: &ResolvedWorkspace,
@@ -1355,8 +1211,6 @@ fn allocate_agent_launch_identities(
     agents: &snapshot::AgentRollup,
     accounts: &crate::agents::RoomAccounts,
 ) -> Result<Vec<AgentLaunchIdentity>> {
-    // Retained ended rows keep their names reserved so an address stays
-    // unambiguous until rotation prunes the row at the retention boundary.
     let mut taken: BTreeSet<String> = agents
         .iter()
         .filter_map(|agent| agent.name.clone())
@@ -1406,8 +1260,6 @@ fn allocate_agent_launch_identities(
     Ok(identities)
 }
 
-/// Whether every session of `identity`'s launch other than its own
-/// reservation is over.
 fn swap_source_ended<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     identity: &AgentLaunchIdentity,
@@ -1454,9 +1306,6 @@ fn has_ended_reservation(
     })
 }
 
-/// The identity of a swap of `source`'s agent, decided over every retained
-/// row: the source must be a live holder row of a launch with no reservation
-/// still starting, and the new epoch is one past the highest on the launch.
 fn swap_identity(
     agents: &snapshot::AgentRollup,
     source: &AgentState,
@@ -1508,14 +1357,10 @@ fn swap_identity(
     })
 }
 
-/// A swap reservation that is still starting: provisional, unbound, not over.
 fn is_open_swap(row: &AgentState) -> bool {
     row.agent_id.is_provisional() && row.epoch > 0 && !row.launch_bound && !row.session_over()
 }
 
-/// The open reservations of `source`'s launch launched longer ago than
-/// [`SWAP_RESERVATION_OPEN`]: their coordinator died before placing or
-/// binding them.
 fn abandoned_swaps(
     agents: &snapshot::AgentRollup,
     source: &AgentState,
@@ -1535,7 +1380,6 @@ fn abandoned_swaps(
         .collect()
 }
 
-/// The launch identity a reservation row was written with, enough to fail it.
 fn reservation_identity(row: &AgentState) -> AgentLaunchIdentity {
     AgentLaunchIdentity {
         kind: row.kind.clone(),

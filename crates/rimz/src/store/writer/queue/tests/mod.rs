@@ -13,13 +13,6 @@ use crate::store::message::{
 };
 use crate::{RuntimePaths, StatePaths};
 
-/// A durable store over a disposable root, plus the queue-shaped readers every
-/// test in this module needs. Derefs to `Store` so call sites read as the
-/// public API they exercise.
-///
-/// Lifecycle events a test reads back through `Store::snapshot()` are stamped
-/// within 3 h of `Timestamp::now()`: `SidebarSnapshot::reap_stale_sessions`
-/// drops pidless rows idle past `GHOST_SESSION_TTL_SECS`.
 struct Queue {
     _dir: tempfile::TempDir,
     store: Store,
@@ -48,7 +41,6 @@ impl Queue {
         }
     }
 
-    /// Build a record under a deterministic id. Not queued.
     fn record(&self, id: u64) -> MessageRecord {
         let mut record = MessageRecord::new(
             self.workspace_id.clone(),
@@ -60,7 +52,6 @@ impl Queue {
         record
     }
 
-    /// Build under a deterministic id, queue it, and hand the record back.
     fn queue(&self, id: u64) -> MessageRecord {
         self.queue_with(id, |_| {})
     }
@@ -72,7 +63,6 @@ impl Queue {
         record
     }
 
-    /// Build under a deterministic id bound to a pane, queue it, and record it as sent.
     fn sent(&self, id: u64) -> MessageRecord {
         self.sent_with(id, |_| {})
     }
@@ -89,8 +79,6 @@ impl Queue {
             .expect("sent")
     }
 
-    /// Terminalize one live record the way the production paths do, without a production entry
-    /// point per status.
     fn settle(
         &self,
         id: &MessageId,
@@ -125,7 +113,6 @@ impl Queue {
         event_log::read_all(&self.store.inner.paths.events_log).unwrap()
     }
 
-    /// Every event method, in log order.
     fn methods(&self) -> Vec<String> {
         self.events()
             .into_iter()
@@ -140,7 +127,6 @@ impl Queue {
             .count()
     }
 
-    /// `params["reason"]` of the latest event carrying this method.
     fn reason(&self, method: &str) -> String {
         self.events()
             .iter()
