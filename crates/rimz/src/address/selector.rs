@@ -121,11 +121,7 @@ impl Field {
     pub fn values(self) -> Vec<&'static str> {
         match self {
             Self::Status => STATUSES.iter().map(|status| status.as_str()).collect(),
-            Self::Error => ERRORS
-                .iter()
-                .map(|error| error.as_str())
-                .chain(["none"])
-                .collect(),
+            Self::Error => ERRORS.into_iter().map(error_word).chain(["none"]).collect(),
             Self::Live => vec!["yes", "no"],
             _ => Vec::new(),
         }
@@ -210,52 +206,31 @@ const _: () = {
     }
 };
 
-/// The effective turn-error class in filter spelling, `paused_` dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum ErrorClass {
-    RateLimit,
-    SpendLimit,
-    Overloaded,
-    NotEntitled,
-    Failed,
-    Unknown,
-}
-
-const ERRORS: [ErrorClass; 6] = [
-    ErrorClass::RateLimit,
-    ErrorClass::SpendLimit,
-    ErrorClass::Overloaded,
-    ErrorClass::NotEntitled,
-    ErrorClass::Failed,
-    ErrorClass::Unknown,
+const ERRORS: [TurnErrorClass; 6] = [
+    TurnErrorClass::PausedRateLimit,
+    TurnErrorClass::PausedSpendLimit,
+    TurnErrorClass::PausedOverloaded,
+    TurnErrorClass::NotEntitled,
+    TurnErrorClass::Failed,
+    TurnErrorClass::Unknown,
 ];
 
-impl ErrorClass {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::RateLimit => "rate-limit",
-            Self::SpendLimit => "spend-limit",
-            Self::Overloaded => "overloaded",
-            Self::NotEntitled => "not-entitled",
-            Self::Failed => "failed",
-            Self::Unknown => "unknown",
-        }
+const fn error_word(class: TurnErrorClass) -> &'static str {
+    match class {
+        TurnErrorClass::PausedRateLimit => "rate-limit",
+        TurnErrorClass::PausedSpendLimit => "spend-limit",
+        TurnErrorClass::PausedOverloaded => "overloaded",
+        TurnErrorClass::NotEntitled => "not-entitled",
+        TurnErrorClass::Failed => "failed",
+        TurnErrorClass::Unknown => "unknown",
     }
 }
 
-/// A new `TurnErrorClass` variant fails to compile here until the filter names it.
-impl From<TurnErrorClass> for ErrorClass {
-    fn from(class: TurnErrorClass) -> Self {
-        match class {
-            TurnErrorClass::PausedRateLimit => Self::RateLimit,
-            TurnErrorClass::PausedSpendLimit => Self::SpendLimit,
-            TurnErrorClass::PausedOverloaded => Self::Overloaded,
-            TurnErrorClass::NotEntitled => Self::NotEntitled,
-            TurnErrorClass::Failed => Self::Failed,
-            TurnErrorClass::Unknown => Self::Unknown,
-        }
-    }
+fn serialize_error<S: serde::Serializer>(
+    error: &Option<TurnErrorClass>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    error.map(error_word).serialize(serializer)
 }
 
 /// One addressable agent as `agents list` prints and filters it. A missing
@@ -283,7 +258,8 @@ pub struct AgentRow<'a> {
     status: AgentStatus,
     #[serde(skip)]
     phase: TurnPhase,
-    error: Option<ErrorClass>,
+    #[serde(serialize_with = "serialize_error")]
+    error: Option<TurnErrorClass>,
     live: bool,
     age: u64,
     ctx: Option<u8>,
@@ -293,7 +269,7 @@ pub struct AgentRow<'a> {
 
 impl<'a> AgentRow<'a> {
     /// The row for one agent of `source`, addressed and judged live as
-    /// [`live_rows`] does.
+    /// [`rows`] does.
     pub fn of(
         agent: &'a AgentState,
         source: &'a SidebarSnapshot,
@@ -396,9 +372,7 @@ impl<'a> AgentRow<'a> {
             launcher: launcher_agent.map(|launcher| roster.paste_address(launcher, reader)),
             status,
             phase,
-            error: agent
-                .displayed_turn_error(now)
-                .map(|(class, _)| class.into()),
+            error: agent.displayed_turn_error(now).map(|(class, _)| class),
             live,
             age: u64::try_from(idle.as_secs()).unwrap_or(0),
             ctx: agent.context_fill().and_then(ContextFill::display_percent),
@@ -483,9 +457,23 @@ pub fn child_card<'s>(
         .find(|child| child.id == agent.agent_id.as_str())
 }
 
+pub fn rows<'a>(
+    live: &'a SidebarSnapshot,
+    audit: Option<&'a SidebarSnapshot>,
+    demotion: &ParkDemotion,
+    reader: &AddressContext,
+    now: Timestamp,
+) -> Vec<AgentRow<'a>> {
+    let mut rows = live_rows(live, demotion, reader, now);
+    if let Some(audit) = audit {
+        rows.extend(closed_rows(audit, live, &rows, demotion, reader, now));
+    }
+    rows
+}
+
 /// Rows for every addressable agent the live snapshot carries: pane-bound
 /// roots and launched children, ended children included.
-pub fn live_rows<'a>(
+pub(super) fn live_rows<'a>(
     snapshot: &'a SidebarSnapshot,
     demotion: &ParkDemotion,
     reader: &AddressContext,
@@ -507,7 +495,7 @@ pub fn live_rows<'a>(
 /// closed agent: its agent is the holder, listed on its own. Each is addressed so that live
 /// resolution misses it and Audit resolution finds it where such an address
 /// exists; otherwise it keeps its short Audit address.
-pub fn closed_rows<'a>(
+pub(super) fn closed_rows<'a>(
     audit: &'a SidebarSnapshot,
     live: &SidebarSnapshot,
     listed: &[AgentRow<'_>],
@@ -578,9 +566,9 @@ impl<L> LaneScope<L> {
     }
 }
 
-/// The rows `query` admits within `scope`: [`live_rows`], then `audit`'s
-/// [`closed_rows`] when the query reads closed sessions, kept to the lane the
-/// scope reads and to the query's default set and terms.
+/// The rows `query` admits within `scope`: [`rows`] over `live` and `audit`
+/// when the query reads closed sessions, kept to the lane the scope reads and
+/// to the query's default set and terms.
 pub fn rows_in_scope<'a>(
     live: &'a SidebarSnapshot,
     audit: Option<&'a SidebarSnapshot>,
@@ -590,11 +578,13 @@ pub fn rows_in_scope<'a>(
     reader: &AddressContext,
     now: Timestamp,
 ) -> Vec<AgentRow<'a>> {
-    let mut rows = live_rows(live, demotion, reader, now);
-    if let Some(audit) = audit.filter(|_| query.reads_closed()) {
-        let closed = closed_rows(audit, live, &rows, demotion, reader, now);
-        rows.extend(closed);
-    }
+    let mut rows = rows(
+        live,
+        audit.filter(|_| query.reads_closed()),
+        demotion,
+        reader,
+        now,
+    );
     let lane = scope.lane(query);
     rows.retain(|row| {
         lane.is_none_or(|lane| agent_in_lane(row.agent, lane)) && query.admits(row, reader)
@@ -649,7 +639,7 @@ enum Value {
     /// `@me` in an agent-reference term: the calling agent.
     Me,
     Status(AgentStatus),
-    Error(ErrorClass),
+    Error(TurnErrorClass),
     Live(bool),
     Number(f64),
 }
@@ -915,7 +905,7 @@ fn enum_value(field: Field, raw: &str) -> Option<Value> {
             .map(Value::Status),
         Field::Error => ERRORS
             .into_iter()
-            .find(|error| error.as_str().eq_ignore_ascii_case(raw))
+            .find(|&error| error_word(error).eq_ignore_ascii_case(raw))
             .map(Value::Error),
         Field::Live if raw.eq_ignore_ascii_case("yes") => Some(Value::Live(true)),
         Field::Live if raw.eq_ignore_ascii_case("no") => Some(Value::Live(false)),
@@ -957,8 +947,16 @@ fn value_matches(
             row.team.as_deref().is_some_and(|have| glob(team, have))
                 && lane.is_none_or(|lane| lane_matches(row, lane))
         }
-        Field::Parent => parent_matches(row, text, reader),
-        Field::Launcher => launcher_matches(row, text, reader),
+        Field::Parent => row.parent_agent.is_some_and(|parent| {
+            ref_matches(row.source, row.parent.as_deref(), text, reader, |agent| {
+                agent.kind == parent.kind && agent.agent_id == parent.agent_id
+            })
+        }),
+        Field::Launcher => {
+            ref_matches(row.source, row.launcher.as_deref(), text, reader, |agent| {
+                is_ref_to(Field::Launcher, row.agent, agent)
+            })
+        }
         _ => row.text(field).is_some_and(|have| glob(text, have)),
     }
 }
@@ -983,23 +981,18 @@ fn handle_matches(handle: &str, pattern: &str) -> bool {
                 .is_some_and(|(base, _)| glob(pattern, base))
 }
 
-/// A wildcard compares the parent's address; anything else resolves as an
-/// address in the row's own snapshot and must name its parent.
-fn parent_matches(row: &AgentRow<'_>, text: &str, reader: &AddressContext) -> bool {
-    let Some(parent) = row.parent_agent else {
-        return false;
-    };
+fn ref_matches(
+    source: &SidebarSnapshot,
+    shown: Option<&str>,
+    text: &str,
+    reader: &AddressContext,
+    matches_target: impl Fn(&AgentState) -> bool,
+) -> bool {
     if text.contains('*') {
-        return row
-            .parent
-            .as_deref()
-            .is_some_and(|have| handle_matches(have, text));
+        return shown.is_some_and(|have| handle_matches(have, text));
     }
-    resolve_many(row.source, &as_address(text), None, reader).is_ok_and(|matches| {
-        matches
-            .iter()
-            .any(|agent| agent.kind == parent.kind && agent.agent_id == parent.agent_id)
-    })
+    resolve_many(source, &as_address(text), None, reader)
+        .is_ok_and(|matches| matches.into_iter().any(matches_target))
 }
 
 /// Whether `agent`'s `field` link names `target`, matched by launch id.
@@ -1009,22 +1002,6 @@ fn is_ref_to(field: Field, agent: &AgentState, target: &AgentState) -> bool {
         Field::Launcher => agent.launcher_is(target),
         _ => false,
     }
-}
-
-/// A wildcard compares the launcher's address; anything else resolves as an
-/// address in the row's own snapshot and must name the agent that launched it.
-fn launcher_matches(row: &AgentRow<'_>, text: &str, reader: &AddressContext) -> bool {
-    if text.contains('*') {
-        return row
-            .launcher
-            .as_deref()
-            .is_some_and(|have| handle_matches(have, text));
-    }
-    resolve_many(row.source, &as_address(text), None, reader).is_ok_and(|matches| {
-        matches
-            .iter()
-            .any(|agent| is_ref_to(Field::Launcher, row.agent, agent))
-    })
 }
 
 /// One selected agent: the address an action resolves at act time and, for a

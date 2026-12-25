@@ -428,7 +428,7 @@ fn a_rate_limited_child_keeps_its_error_after_the_park_is_spent() {
             .find(|row| row.agent().agent_id.as_str() == "parked")
             .unwrap();
         assert_eq!(row.status, status);
-        assert_eq!(row.error, Some(ErrorClass::RateLimit));
+        assert_eq!(row.error, Some(TurnErrorClass::PausedRateLimit));
         assert!(query(&["parent=* error=rate-limit"]).admits(row, &reader()));
         let json = serde_json::to_value(row).unwrap();
         assert_eq!(json["error"], "rate-limit");
