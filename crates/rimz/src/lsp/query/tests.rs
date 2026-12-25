@@ -715,7 +715,7 @@ fn missing_source_does_not_discard_locations() {
         Path::new("/checkout"),
         None,
         json!([{"uri": "file:///checkout/gone.rs", "range": range()}]),
-        Scope::Checkout.into(),
+        ListOptions::default(),
         &BTreeSet::new(),
         |_, _| Err(LspErr::Protocol("missing line".into())),
         |_| Ok(json!(null)),
@@ -758,7 +758,7 @@ fn no_tests_filters_before_limit_and_looks_up_each_surviving_file_once() {
             None,
             json!(items),
             ListOptions {
-                scope: Scope::Checkout,
+                external: false,
                 limit: NonZeroUsize::new(1),
                 no_tests: true,
             },
@@ -816,7 +816,7 @@ fn definition_link_spans_preserve_selection_and_fallbacks() {
                 Path::new("/checkout"),
                 None,
                 link.clone(),
-                Scope::Checkout.into(),
+                ListOptions::default(),
                 &BTreeSet::new(),
                 |_, _| Ok("fn work() {".into()),
                 |_| panic!("no symbols needed"),
@@ -845,7 +845,7 @@ fn dirty_locations_never_read_disk_source() {
             Path::new("/checkout"),
             None,
             json!([{"uri": "file:///checkout/clean.rs", "range": range()}, {"targetUri": "file:///checkout/gone.rs", "targetSelectionRange": range(), "targetRange":{"start":{"line":0,"character":0},"end":{"line":9,"character":1}}}]),
-            Scope::Checkout.into(),
+            ListOptions::default(),
             &dirty,
             |uri, _| {
                 consulted.push(uri.to_owned());
@@ -878,7 +878,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
             None,
             json!([location("file:///outside/tests/a.rs"), location("file:///checkout/lib.rs"), location("file:///checkout/functions.rs")]),
             ListOptions {
-                scope: if external { Scope::External } else { Scope::Checkout },
+                external,
                 limit: None,
                 no_tests: true,
             },
@@ -911,7 +911,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
         json!([location("file:///checkout/tests/a.rs")]),
         ListOptions {
             no_tests: true,
-            ..Scope::Checkout.into()
+            ..ListOptions::default()
         },
         &BTreeSet::new(),
         |_, _| panic!("hidden source"),
@@ -930,7 +930,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
         json!([location("file:///srv/tests/checkout/lib.rs")]),
         ListOptions {
             no_tests: true,
-            ..Scope::Checkout.into()
+            ..ListOptions::default()
         },
         &BTreeSet::new(),
         |_, _| Ok("source".into()),
@@ -982,7 +982,7 @@ fn dirty_locations_match_equivalent_uri_spellings() {
                 Path::new("/checkout"),
                 None,
                 json!([{"uri": location, "range": range()}]),
-                Scope::Checkout.into(),
+                ListOptions::default(),
                 &BTreeSet::from([dirty.to_owned()]),
                 |_, _| panic!("dirty location must not read disk"),
                 |_| {
@@ -1355,7 +1355,7 @@ fn find_ranks_exact_prefix_contains_then_other() {
             root,
             None,
             result,
-            Scope::Checkout.into(),
+            ListOptions::default(),
             &BTreeSet::new(),
             |_| Ok(json!([]))
         )
@@ -1691,7 +1691,7 @@ fn hover_text_trims_leading_blank_lines() {
                 Path::new("/checkout"),
                 None,
                 result,
-                Scope::Checkout.into(),
+                ListOptions::default(),
                 &BTreeSet::new(),
                 |_| panic!("hover needs no outline")
             )
@@ -1834,7 +1834,7 @@ fn assert_test_last_groups(verb: Verb, noun: &str) {
             None,
             json!(items),
             ListOptions {
-                scope: Scope::External,
+                external: true,
                 limit,
                 no_tests: false,
             },
@@ -1901,7 +1901,7 @@ fn callers_keep_distinct_names_at_one_position_and_refs_deduplicate_locations() 
         root,
         None,
         json!([call("beta"), call("alpha")]),
-        Scope::Checkout.into(),
+        ListOptions::default(),
         &BTreeSet::new(),
         |_, _| Ok("source".into()),
         |_| Ok(json!(null)),
@@ -1918,7 +1918,7 @@ fn callers_keep_distinct_names_at_one_position_and_refs_deduplicate_locations() 
             {"uri": uri, "range": first},
             {"uri": uri, "range": second},
         ]),
-        Scope::Checkout.into(),
+        ListOptions::default(),
         &BTreeSet::new(),
         |_, _| Ok("source".into()),
         |_| Ok(json!(null)),
@@ -1980,7 +1980,7 @@ fn find_names_reuse_outlines_per_symbol_and_remain_reusable() {
         serde_json::to_value(&symbols).unwrap(),
         ListOptions {
             limit: None,
-            ..Scope::Checkout.into()
+            ..ListOptions::default()
         },
         &BTreeSet::new(),
         |path| {
@@ -2103,7 +2103,7 @@ fn find_skips_extern_blocks_and_keeps_complete_self_types() {
         ]),
         ListOptions {
             limit: None,
-            ..Scope::Checkout.into()
+            ..ListOptions::default()
         },
         &BTreeSet::new(),
         |_| {
@@ -2147,7 +2147,7 @@ fn find_keeps_names_from_outlines_read_before_a_failure() {
             ]),
             ListOptions {
                 limit: None,
-                ..Scope::Checkout.into()
+                ..ListOptions::default()
             },
             &BTreeSet::new(),
             |path| {
@@ -2190,7 +2190,7 @@ fn find_null_outlines_keep_classifying_later_files_and_counting_tests() {
         ))),
         ListOptions {
             limit: NonZeroUsize::new(2),
-            ..Scope::Checkout.into()
+            ..ListOptions::default()
         },
         &BTreeSet::new(),
         |path| {
@@ -2246,7 +2246,7 @@ fn find_keeps_rank_within_production_and_tests() {
         None,
         ranked,
         ListOptions {
-            scope: Scope::External,
+            external: true,
             limit: None,
             no_tests: false,
         },
@@ -2291,7 +2291,7 @@ fn capped_test_walk_stops_at_production_limit() {
             json!(items),
             ListOptions {
                 limit: NonZeroUsize::new(1),
-                ..Scope::Checkout.into()
+                ..ListOptions::default()
             },
             &BTreeSet::new(),
             |uri, line| {
@@ -2348,7 +2348,7 @@ fn assert_outline_fallback(no_tests: bool) {
                 ListOptions {
                     limit: None,
                     no_tests,
-                    ..Scope::Checkout.into()
+                    ..ListOptions::default()
                 },
                 &BTreeSet::new(),
                 |_, _| Ok("source".into()),
@@ -2425,7 +2425,7 @@ fn failed_test_outlines_disable_enrichment_and_counts() {
             ListOptions {
                 limit: None,
                 no_tests,
-                ..Scope::Checkout.into()
+                ..ListOptions::default()
             },
             true,
             |uri| {
@@ -2485,7 +2485,7 @@ fn test_only_lists_keep_counts_and_boundary() {
             ]),
             ListOptions {
                 limit: NonZeroUsize::new(1),
-                ..Scope::Checkout.into()
+                ..ListOptions::default()
             },
             &BTreeSet::new(),
             |_, _| Ok("source".into()),
@@ -2534,7 +2534,7 @@ fn list_caps_count_locations_and_only_read_displayed_source() {
                 None,
                 json!(items),
                 ListOptions {
-                    scope: Scope::Checkout,
+                    external: false,
                     limit,
                     no_tests: false,
                 },
@@ -2594,7 +2594,10 @@ fn list_caps_count_locations_and_only_read_displayed_source() {
             Path::new("/checkout"),
             None,
             json!(items),
-            Scope::External.into(),
+            ListOptions {
+                external: true,
+                ..ListOptions::default()
+            },
             &BTreeSet::new(),
             |_| {
                 assert!(tests_last);
@@ -2625,7 +2628,10 @@ fn grouped_locations_trim_unicode_snippets_and_sort_positions() {
             location("file:///checkout/z.rs", 3),
             location("file:///checkout/z.rs", 1)
         ]),
-        Scope::External.into(),
+        ListOptions {
+            external: true,
+            ..ListOptions::default()
+        },
         &BTreeSet::new(),
         |_, _| Ok(text.clone()),
         |_| Ok(json!([])),
@@ -2650,7 +2656,7 @@ fn verb_text_renderers() {
             root,
             Some(uri),
             result,
-            Scope::Checkout.into(),
+            ListOptions::default(),
             &BTreeSet::new(),
             |_, _| Ok("  fn work() {}  ".into()),
             |_| {
@@ -2823,7 +2829,10 @@ fn json_targets_equal_the_text_positions_and_strip_to_the_raw_answer() {
             root,
             Some(uri),
             raw.clone(),
-            Scope::External.into(),
+            ListOptions {
+                external: true,
+                ..ListOptions::default()
+            },
             &BTreeSet::new(),
             |_, _| Ok("fn work() {}".into()),
             |_| Ok(json!([])),
@@ -2894,7 +2903,7 @@ fn list_verbs_hide_external_items() {
                 Path::new("/checkout"),
                 None,
                 calls.clone(),
-                Scope::Checkout.into(),
+                ListOptions::default(),
                 &BTreeSet::new(),
                 |_| {
                     assert!(matches!(verb, Verb::Refs | Verb::Callers | Verb::Find));
@@ -2914,7 +2923,10 @@ fn list_verbs_hide_external_items() {
                 Path::new("/checkout"),
                 None,
                 calls,
-                Scope::External.into(),
+                ListOptions {
+                    external: true,
+                    ..ListOptions::default()
+                },
                 &BTreeSet::new(),
                 |_| {
                     assert!(matches!(verb, Verb::Refs | Verb::Callers | Verb::Find));
@@ -2946,7 +2958,7 @@ fn list_verbs_hide_external_items() {
                 Path::new("/checkout"),
                 None,
                 json!([outside]),
-                Scope::Checkout.into(),
+                ListOptions::default(),
                 &BTreeSet::new(),
                 |_| panic!("no flag must not request symbols")
             )
@@ -2979,7 +2991,10 @@ fn find_scope_preserves_ranked_order() {
             root,
             None,
             ranked.clone(),
-            Scope::External.into(),
+            ListOptions {
+                external: true,
+                ..ListOptions::default()
+            },
             &BTreeSet::new(),
             |_| Ok(json!([]))
         )
@@ -2993,7 +3008,7 @@ fn find_scope_preserves_ranked_order() {
             root,
             None,
             ranked,
-            Scope::Checkout.into(),
+            ListOptions::default(),
             &BTreeSet::new(),
             |_| Ok(json!([]))
         )
@@ -3014,7 +3029,7 @@ fn single_answer_verbs_ignore_scope() {
         ),
         (Verb::Hover, json!({"contents": "docs"}), "docs\n"),
     ] {
-        for scope in [Scope::Checkout, Scope::External] {
+        for external in [false, true] {
             assert_eq!(
                 render(
                     Surface::Cli,
@@ -3022,7 +3037,10 @@ fn single_answer_verbs_ignore_scope() {
                     Path::new("/checkout"),
                     None,
                     result.clone(),
-                    scope.into(),
+                    ListOptions {
+                        external,
+                        ..ListOptions::default()
+                    },
                     &BTreeSet::new(),
                     |_| panic!("no flag must not request symbols")
                 )
@@ -3898,7 +3916,7 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
         loc("/outside/dep.rs", 0),
     ]);
     let options = ListOptions {
-        scope: Scope::Checkout,
+        external: false,
         limit: NonZeroUsize::new(1),
         no_tests: true,
     };

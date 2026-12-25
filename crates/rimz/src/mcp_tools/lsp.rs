@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use super::Tools;
 use crate::lsp::invoke::{self, QueryContext};
-use crate::lsp::query::{ListOptions, Scope, Surface, Verb};
+use crate::lsp::query::{ListOptions, Surface, Verb};
 use crate::mcp::catalog::{LspArgs, LspVerb};
 use crate::mcp::{Answer, Failure};
 
@@ -67,22 +67,16 @@ fn query_verb(verb: LspVerb) -> Verb {
 /// The scope and limit a listing verb takes, as `rimz lsp` sets them from
 /// its flags; every other verb reads the checkout.
 fn options(args: &LspArgs) -> ListOptions {
-    let listing = matches!(
+    let mut options = ListOptions::default();
+    if matches!(
         args.verb,
         LspVerb::Refs | LspVerb::Callers | LspVerb::Impl | LspVerb::Callees | LspVerb::Find
-    );
-    if !listing {
-        return Scope::Checkout.into();
+    ) {
+        options.external = args.external;
+        if args.all {
+            options.limit = None;
+        }
+        options.no_tests = matches!(args.verb, LspVerb::Refs | LspVerb::Callers) && args.no_tests;
     }
-    let scope = if args.external {
-        Scope::External
-    } else {
-        Scope::Checkout
-    };
-    let mut options = ListOptions::from(scope);
-    if args.all {
-        options.limit = None;
-    }
-    options.no_tests = matches!(args.verb, LspVerb::Refs | LspVerb::Callers) && args.no_tests;
     options
 }
