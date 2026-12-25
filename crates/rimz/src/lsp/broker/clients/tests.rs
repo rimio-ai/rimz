@@ -302,9 +302,11 @@ fn lifetime_end_and_refusal_cancel_requests_once() {
         root: "/checkout".into(),
         server: "rust".into(),
         estimate_bytes: 1,
-        available_bytes: 0,
-        swap_free_bytes: 0,
-        reserve_bytes: 0,
+        headroom: crate::lsp::admission::Headroom {
+            available_bytes: 0,
+            swap_free_bytes: 0,
+            reserve_bytes: 0,
+        },
         holders: vec![],
     };
     let out = recipient(&c.event(Event::Refused(shortfall)), A);
@@ -386,9 +388,11 @@ fn refusal_answers_requests_before_editor_readiness() {
         root: "/checkout".into(),
         server: "rust".into(),
         estimate_bytes: 1,
-        available_bytes: 0,
-        swap_free_bytes: 0,
-        reserve_bytes: 0,
+        headroom: crate::lsp::admission::Headroom {
+            available_bytes: 0,
+            swap_free_bytes: 0,
+            reserve_bytes: 0,
+        },
         holders: vec![],
     }));
     let out = recipient(&actions, A);

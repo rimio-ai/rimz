@@ -828,9 +828,11 @@ mod tests {
                 root: "/checkout".into(),
                 server: "rust".into(),
                 estimate_bytes: 100,
-                available_bytes: 0,
-                swap_free_bytes: 0,
-                reserve_bytes: 0,
+                headroom: crate::lsp::admission::Headroom {
+                    available_bytes: 0,
+                    swap_free_bytes: 0,
+                    reserve_bytes: 0,
+                },
                 holders: vec![],
             });
             shared.changed.notify_all();

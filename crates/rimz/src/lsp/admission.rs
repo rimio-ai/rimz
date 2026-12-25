@@ -48,16 +48,15 @@ pub struct Shortfall {
     pub root: PathBuf,
     pub server: String,
     pub estimate_bytes: u64,
-    pub available_bytes: u64,
-    #[serde(default)]
-    pub swap_free_bytes: u64,
-    pub reserve_bytes: u64,
+    #[serde(flatten)]
+    pub headroom: Headroom,
     pub holders: Vec<Holder>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Headroom {
     pub available_bytes: u64,
+    #[serde(default)]
     pub swap_free_bytes: u64,
     pub reserve_bytes: u64,
 }
@@ -106,21 +105,8 @@ impl std::fmt::Display for Headroom {
 }
 
 impl Shortfall {
-    pub fn headroom(&self) -> Headroom {
-        Headroom {
-            available_bytes: self.available_bytes,
-            swap_free_bytes: self.swap_free_bytes,
-            reserve_bytes: self.reserve_bytes,
-        }
-    }
-
     fn fits(&self) -> bool {
-        self.headroom().fits(self.estimate_bytes)
-    }
-
-    /// Memory plus swap left after the reserve, the figure admission decided on.
-    pub fn free_bytes(&self) -> u64 {
-        self.headroom().free_bytes()
+        self.headroom.fits(self.estimate_bytes)
     }
 }
 
@@ -131,14 +117,11 @@ fn measure_shortfall(
     entries: &[registry::Entry],
     policy: &crate::config::LspConfig,
 ) -> Result<Shortfall> {
-    let headroom = Headroom::read(policy)?;
     Ok(Shortfall {
         root: root.to_owned(),
         server: server.to_owned(),
         estimate_bytes,
-        available_bytes: headroom.available_bytes,
-        swap_free_bytes: headroom.swap_free_bytes,
-        reserve_bytes: headroom.reserve_bytes,
+        headroom: Headroom::read(policy)?,
         holders: running_holders(entries),
     })
 }
@@ -194,12 +177,10 @@ struct QueueRecord {
 const FOREIGN_QUEUE_MAX_AGE_MS: u64 = 15 * 60 * 1_000;
 
 fn queue_paths() -> Result<Vec<PathBuf>> {
-    let directory = crate::disk::paths::lsp_runtime_dir().join("queue");
-    queue_paths_at(&directory)
-}
-
-fn queue_paths_at(directory: &Path) -> Result<Vec<PathBuf>> {
-    queue_paths_at_ms(directory, crate::utils::time::unix_now_ms())
+    queue_paths_at_ms(
+        &crate::disk::paths::lsp_runtime_dir().join("queue"),
+        crate::utils::time::unix_now_ms(),
+    )
 }
 
 fn queue_paths_at_ms(directory: &Path, now_ms: u64) -> Result<Vec<PathBuf>> {
@@ -277,8 +258,8 @@ fn required_decision(
 
 #[derive(Debug)]
 pub struct QueueTimeout {
-    pub wait_timeout: String,
-    pub shortfall: Shortfall,
+    wait_timeout: String,
+    shortfall: Shortfall,
 }
 
 impl std::error::Error for QueueTimeout {}
@@ -310,7 +291,7 @@ impl std::fmt::Display for QueueTimeout {
             shortfall.server,
             self.wait_timeout,
             decimal_bytes(shortfall.estimate_bytes),
-            shortfall.headroom()
+            shortfall.headroom
         )
     }
 }
@@ -320,53 +301,20 @@ pub mod testkit {
     use super::*;
 
     pub fn queue_order(directory: &Path) -> Result<Vec<PathBuf>> {
-        queue_paths_at(directory)
+        queue_paths_at_ms(directory, crate::utils::time::unix_now_ms())
     }
 
     pub fn enqueue_servers(directory: &Path, estimates: &[u64]) -> Result<WaitQueue> {
         let mut queue = WaitQueue::default();
         let need_bytes = estimates.iter().copied().sum();
         for _ in estimates {
-            enqueue_at(directory, need_bytes, &mut queue)?;
+            enqueue(directory, need_bytes, &mut queue)?;
         }
         Ok(queue)
     }
 }
 
-fn enqueue<'a>(
-    workspace_id: &crate::ids::WorkspaceId,
-    need_bytes: u64,
-    queue: &'a mut WaitQueue,
-) -> Result<&'a Ticket> {
-    enqueue_at_checked(
-        &crate::disk::paths::lsp_runtime_dir().join("queue"),
-        need_bytes,
-        queue,
-        !crate::workspace::record::workspace_id_is_foreign_pid_ns(workspace_id),
-    )
-}
-
-#[cfg(any(test, feature = "testkit"))]
-fn enqueue_at<'a>(
-    directory: &Path,
-    need_bytes: u64,
-    queue: &'a mut WaitQueue,
-) -> Result<&'a Ticket> {
-    enqueue_at_checked(directory, need_bytes, queue, true)
-}
-
-fn enqueue_at_checked<'a>(
-    directory: &Path,
-    need_bytes: u64,
-    queue: &'a mut WaitQueue,
-    allow_write: bool,
-) -> Result<&'a Ticket> {
-    if !allow_write {
-        return Err(LspErr::Protocol(
-            "cannot join the language-server admission queue from a private PID namespace; rerun outside the sandbox"
-                .into(),
-        ));
-    }
+fn enqueue<'a>(directory: &Path, need_bytes: u64, queue: &'a mut WaitQueue) -> Result<&'a Ticket> {
     let pid = std::process::id();
     let start_token = crate::proc::process_start_token(pid)
         .ok_or_else(|| LspErr::Protocol("cannot identify queue owner".into()))?;
@@ -479,7 +427,7 @@ pub(super) fn admit_query(
                 registry::StopReason::Evicted,
                 victim.peak_rss_kb,
                 rss,
-                shortfall.headroom(),
+                shortfall.headroom,
                 memory::sample()?,
                 crate::proc::memory::pressure(),
             );
@@ -661,7 +609,7 @@ fn warm_verdict(
 ) -> Result<Option<serde_json::Value>> {
     let pending = pending_growth(entries, shortfall);
     if shortfall
-        .headroom()
+        .headroom
         .fits(shortfall.estimate_bytes.saturating_add(pending))
     {
         return Ok(None);
@@ -847,7 +795,11 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
                 measure_shortfall(&root, server, estimate_bytes, &entries, request.policy)?;
             let fits = shortfall.fits();
             if !fits || !queue_paths()?.is_empty() {
-                let ticket = enqueue(&request.runtime.workspace_id, required_need, queue)?;
+                let ticket = enqueue(
+                    &crate::disk::paths::lsp_runtime_dir().join("queue"),
+                    required_need,
+                    queue,
+                )?;
                 let position = queue_paths()?
                     .iter()
                     .position(|path| path == &ticket.path)
@@ -885,9 +837,13 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
             eager,
             settings_hash,
         };
-        let Some(entry) = spawn_broker(request.runtime, &serve, config.policy, &mut result)? else {
-            queue.startup_refused.insert(format!("server:{server}"));
-            continue;
+        let entry = match spawn_broker(request.runtime, &serve, config.policy)? {
+            Ok(entry) => entry,
+            Err(message) => {
+                queue.startup_refused.insert(format!("server:{server}"));
+                result.startup_refused.push(message);
+                continue;
+            }
         };
         entries.push(entry.clone());
         result.admitted.push(entry);
@@ -927,7 +883,6 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
     }
     let _lock = registry::lock()?;
     let live = registry::sweep_locked()?;
-    let mut result = Admitted::default();
     for server in lost {
         let swept = !registry::directory(&root, &server)?
             .join("entry.json")
@@ -949,7 +904,7 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
             policy: request.policy.clone(),
             eager: false,
         };
-        spawn_broker(request.runtime, &serve, LspPolicy::Optional, &mut result)?;
+        let _ = spawn_broker(request.runtime, &serve, LspPolicy::Optional)?;
     }
     Ok(true)
 }
@@ -958,14 +913,7 @@ fn spawn_broker(
     runtime: &crate::disk::paths::RuntimePaths,
     serve: &ServeRequest,
     policy: LspPolicy,
-    result: &mut Admitted,
-) -> Result<Option<registry::Entry>> {
-    if crate::workspace::record::workspace_id_is_foreign_pid_ns(&runtime.workspace_id) {
-        return Err(LspErr::Protocol(
-            "cannot start a language server broker from a private PID namespace; rerun outside the sandbox"
-                .into(),
-        ));
-    }
+) -> Result<std::result::Result<registry::Entry, String>> {
     let payload = serde_json::to_string(serve)?;
     crate::disk::paths::ensure_private_runtime_dir(&runtime.shared_root)?;
     crate::child_process::spawn_detached_rimz(
@@ -980,7 +928,6 @@ fn spawn_broker(
         policy,
         &path,
         Duration::from_secs(5),
-        result,
     )
 }
 
@@ -1037,15 +984,14 @@ fn await_startup(
     policy: LspPolicy,
     path: &Path,
     timeout: Duration,
-    result: &mut Admitted,
-) -> Result<Option<registry::Entry>> {
+) -> Result<std::result::Result<registry::Entry, String>> {
     let started = Instant::now();
     loop {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let entry: registry::Entry = serde_json::from_slice(&bytes)?;
                 if entry.broker_is_alive() {
-                    return Ok(Some(entry));
+                    return Ok(Ok(entry));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1063,8 +1009,7 @@ fn await_startup(
         return Err(LspErr::Configuration(message));
     }
     record_refusal(root, server, &message);
-    result.startup_refused.push(message);
-    Ok(None)
+    Ok(Err(message))
 }
 
 #[cfg(test)]

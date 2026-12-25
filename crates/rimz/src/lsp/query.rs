@@ -291,7 +291,7 @@ const INDEXING_RERUN_CEILING_SECS: u64 = 600;
 pub enum QueryErr {
     #[error("language server {server} for {root} stopped: memory pressure; use grep for this question and retry on the next", root = root.display())]
     MemoryPressure { root: PathBuf, server: String },
-    #[error("language server {server} for {root} not started: memory short{figures}; use grep for this question and retry on the next", root = root.display(), figures = shortfall.as_ref().map(|shortfall| format!(", needs {}, {}", crate::utils::size::decimal_bytes(shortfall.estimate_bytes), shortfall.headroom())).unwrap_or_default())]
+    #[error("language server {server} for {root} not started: memory short{figures}; use grep for this question and retry on the next", root = root.display(), figures = shortfall.as_ref().map(|shortfall| format!(", needs {}, {}", crate::utils::size::decimal_bytes(shortfall.estimate_bytes), shortfall.headroom)).unwrap_or_default())]
     MemoryShort {
         root: PathBuf,
         server: String,

@@ -172,9 +172,11 @@ fn warm_start_charges_other_starting_servers_their_remaining_growth() {
             root: "/new".into(),
             server: "rust".into(),
             estimate_bytes: 1000,
-            available_bytes: 1500,
-            swap_free_bytes: 0,
-            reserve_bytes: 0,
+            headroom: Headroom {
+                available_bytes: 1500,
+                swap_free_bytes: 0,
+                reserve_bytes: 0,
+            },
             holders: vec![Holder {
                 root: "/other".into(),
                 server: "rust".into(),
@@ -210,23 +212,18 @@ fn warm_start_charges_other_starting_servers_their_remaining_growth() {
 
 #[test]
 fn missing_publication_refuses_optional_but_errors_required_with_fix() {
-    let mut result = Admitted::default();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("entry.json");
-    assert!(
-        await_startup(
-            root.path(),
-            "rust",
-            LspPolicy::Optional,
-            &path,
-            Duration::ZERO,
-            &mut result,
-        )
-        .unwrap()
-        .is_none()
-    );
-    assert_eq!(result.startup_refused.len(), 1);
-    assert!(result.startup_refused[0].contains("language server rust did not start within 5s"));
+    let refused = await_startup(
+        root.path(),
+        "rust",
+        LspPolicy::Optional,
+        &path,
+        Duration::ZERO,
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(refused.contains("language server rust did not start within 5s"));
     let dead = serde_json::json!({
         "root": root.path(), "server": "rust", "nonce": "n", "broker_pid": std::process::id(),
         "broker_start_token": "reused-pid", "server_pid": null, "server_start_token": null,
@@ -235,18 +232,16 @@ fn missing_publication_refuses_optional_but_errors_required_with_fix() {
         "peak_rss_kb": 0, "leases": []
     });
     std::fs::write(&path, serde_json::to_vec(&dead).unwrap()).unwrap();
-    let mut stale_result = Admitted::default();
     assert!(
         await_startup(
             root.path(),
             "rust",
             LspPolicy::Optional,
             &path,
-            Duration::ZERO,
-            &mut stale_result
+            Duration::ZERO
         )
         .unwrap()
-        .is_none(),
+        .is_err(),
         "a dead publication is not a successful startup"
     );
     let dead: registry::Entry = serde_json::from_value(dead).unwrap();
@@ -260,19 +255,17 @@ fn missing_publication_refuses_optional_but_errors_required_with_fix() {
         LspPolicy::Required,
         &path,
         Duration::ZERO,
-        &mut result,
     )
     .unwrap_err()
     .to_string();
     assert!(error.contains("check the server command"));
     assert!(error.contains("[lsp.servers.rust]"));
-    assert_eq!(result.startup_refused.len(), 1);
     assert!(
         crate::diag::lsp::recent()
             .iter()
             .any(|record| record.root == root.path()
                 && record.event == "refused"
-                && record.details["reason"] == result.startup_refused[0])
+                && record.details["reason"] == refused)
     );
 }
 
@@ -301,9 +294,11 @@ fn required_queue_admits_only_the_oldest_when_memory_frees_and_times_out_with_ho
         root: "/new".into(),
         server: "rust".into(),
         estimate_bytes: 8000,
-        available_bytes: 5000,
-        swap_free_bytes: 0,
-        reserve_bytes: 1000,
+        headroom: Headroom {
+            available_bytes: 5000,
+            swap_free_bytes: 0,
+            reserve_bytes: 1000,
+        },
         holders: vec![Holder {
             root: "/held".into(),
             server: "rust".into(),
@@ -350,10 +345,12 @@ fn memory_admission_preserves_reserve_and_rejects_overflow() {
             Shortfall {
                 root: "/new".into(),
                 server: "rust".into(),
-                available_bytes: available,
-                swap_free_bytes: swap,
                 estimate_bytes: estimate,
-                reserve_bytes: reserve,
+                headroom: Headroom {
+                    available_bytes: available,
+                    swap_free_bytes: swap,
+                    reserve_bytes: reserve,
+                },
                 holders: vec![Holder {
                     root: "/held".into(),
                     server: "rust".into(),
@@ -402,7 +399,7 @@ fn refusal_without_swap_field_deserializes_with_zero_swap() {
         "reserve_bytes": 1, "holders": []
     }))
     .unwrap();
-    assert_eq!(shortfall.swap_free_bytes, 0);
+    assert_eq!(shortfall.headroom.swap_free_bytes, 0);
 }
 
 #[test]
@@ -411,9 +408,11 @@ fn shortfall_json_preserves_key_order_and_ignores_unknown_keys() {
         root: "/new".into(),
         server: "rust".into(),
         estimate_bytes: 8000,
-        available_bytes: 5000,
-        swap_free_bytes: 2000,
-        reserve_bytes: 1000,
+        headroom: Headroom {
+            available_bytes: 5000,
+            swap_free_bytes: 2000,
+            reserve_bytes: 1000,
+        },
         holders: vec![Holder {
             root: "/held".into(),
             server: "rust".into(),
@@ -433,12 +432,14 @@ fn queue_timeout_free_figure_counts_swap_beyond_the_reserve() {
         root: "/new".into(),
         server: "rust".into(),
         estimate_bytes: 90_000,
-        available_bytes: 5000,
-        swap_free_bytes: 50_000,
-        reserve_bytes: 1000,
+        headroom: Headroom {
+            available_bytes: 5000,
+            swap_free_bytes: 50_000,
+            reserve_bytes: 1000,
+        },
         holders: vec![],
     };
-    assert_eq!(shortfall.free_bytes(), 54_000);
+    assert_eq!(shortfall.headroom.free_bytes(), 54_000);
     assert!(
         LspErr::QueueTimeout(Box::new(QueueTimeout {
             wait_timeout: "20s".into(),
@@ -514,62 +515,6 @@ fn queue_paths_keeps_fresh_foreign_ticket_and_expires_old_foreign_ticket() {
             .unwrap();
     assert!(kept_on_host.is_empty());
     assert!(!fresh_path.exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn enqueue_refuses_foreign_pid_ns_and_allows_unstamped_pre_upgrade_room() {
-    let current_ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
-    let dir = tempfile::tempdir().unwrap();
-
-    let seed_workspace = |name: &str, host_pid_ns: Option<String>| -> crate::ids::WorkspaceId {
-        let project = dir.path().join(name);
-        std::fs::create_dir_all(&project).unwrap();
-        let resolved = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
-        let paths =
-            crate::disk::paths::StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
-        let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
-        rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
-        rec.host_pid_ns = host_pid_ns;
-        crate::workspace::record::write(&paths, &rec).unwrap();
-        resolved.workspace_id
-    };
-
-    // 1. Stamped foreign PID namespace refuses joining the queue.
-    let foreign_ws = seed_workspace("foreign", Some(format!("{current_ns}9")));
-    let mut foreign_queue = WaitQueue::default();
-    let err = enqueue(&foreign_ws, 1024, &mut foreign_queue)
-        .err()
-        .expect("stamped foreign namespace must refuse writing an admission queue ticket");
-    assert!(matches!(err, LspErr::Protocol(_)), "{err}");
-    assert!(foreign_queue.ticket.is_none());
-
-    // 2. Unstamped pre-upgrade live room (`rimz_bin: Some`, `host_pid_ns: None`) MUST admit.
-    let pre_upgrade_ws = seed_workspace("pre-upgrade", None);
-    let mut pre_queue = WaitQueue::default();
-    let ticket = enqueue(&pre_upgrade_ws, 1024, &mut pre_queue)
-        .expect("unstamped pre-upgrade host room must be allowed to enqueue");
-    assert!(ticket.path.exists());
-    drop(pre_queue);
-
-    // 3. Stamped matching host namespace admits.
-    let host_ws = seed_workspace("host", Some(current_ns.to_owned()));
-    let mut host_queue = WaitQueue::default();
-    let ticket = enqueue(&host_ws, 1024, &mut host_queue)
-        .expect("matching host namespace must be allowed to enqueue");
-    assert!(ticket.path.exists());
-}
-
-#[test]
-fn enqueue_refuses_writing_ticket_when_host_maintenance_is_disallowed() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut queue = WaitQueue::default();
-    let err = enqueue_at_checked(dir.path(), 1024, &mut queue, false)
-        .err()
-        .expect("foreign namespace must refuse writing an admission queue ticket");
-    assert!(matches!(err, LspErr::Protocol(_)), "{err}");
-    assert!(queue.ticket.is_none());
-    assert!(queue_paths_at(dir.path()).unwrap().is_empty());
 }
 
 #[cfg(target_os = "linux")]

@@ -361,7 +361,7 @@ impl Notice<'_> {
                 "rimz: waiting to start language server {}: needs {}, {}; position {} in the queue; giving up in {}",
                 wait.shortfall.server,
                 crate::utils::size::decimal_bytes(wait.shortfall.estimate_bytes),
-                wait.shortfall.headroom(),
+                wait.shortfall.headroom,
                 wait.position,
                 crate::utils::time::format_duration_compact(wait.remaining)
             ),
