@@ -14,7 +14,7 @@ use crate::ids::LinkTier;
 use crate::mux::CommandSpec;
 use crate::sock;
 
-use super::{RemoteTarget, env_ms, remote_path_prefix};
+use super::{RemoteTarget, env_ms};
 
 const LINK_SCHEMA_VERSION: &str = "rimz.link.v1";
 const LINK_STATS_FILE: &str = "link-stats.json";
@@ -448,41 +448,13 @@ fn control_path_under(runtime_root: &Path, pid: u32) -> PathBuf {
 /// connection when the socket is absent. Probe streams must run only after this
 /// check succeeds, so their measurements describe the user's session link.
 pub fn control_check_spec(target: &RemoteTarget, control_path: &Path) -> CommandSpec {
-    CommandSpec::new(super::ssh_program()).args([
-        "-S".to_owned(),
-        control_path.display().to_string(),
-        "-O".to_owned(),
-        "check".to_owned(),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "--".to_owned(),
-        target.ssh_destination().as_str().to_owned(),
-    ])
+    super::control_command(target, control_path, &["check"])
 }
 
 /// Build the long-lived probe stream on the same SSH TCP connection as the
 /// interactive attach.
 pub fn probe_stream_spec(target: &RemoteTarget, control_path: &Path) -> CommandSpec {
-    let mut spec = CommandSpec::new(super::ssh_program()).args([
-        "-S".to_owned(),
-        control_path.display().to_string(),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "--".to_owned(),
-    ]);
-    spec = spec.arg(target.ssh_destination().as_str());
-    spec.arg(link_ingest_snippet(target))
-}
-
-fn link_ingest_snippet(target: &RemoteTarget) -> String {
-    format!(
-        "{}; {}",
-        remote_path_prefix(),
-        target.exec_snippet(
-            "rimz remote link-stats ingest --dir",
-            "rimz remote link-stats ingest --session",
-        ),
-    )
+    super::control_helper(target, control_path, &[], "link-stats ingest")
 }
 
 /// The configured probe interval. `RIMZ_REMOTE_PROBE_MS=0` disables probing.

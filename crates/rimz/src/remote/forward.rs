@@ -355,7 +355,8 @@ pub fn open_spec(
     local: u16,
     remote: u16,
 ) -> CommandSpec {
-    control_spec(target, control_path, local, remote, "forward")
+    let forward = format!("127.0.0.1:{local}:localhost:{remote}");
+    super::control_command(target, control_path, &["forward", "-L", &forward])
 }
 
 pub fn cancel_spec(
@@ -364,28 +365,8 @@ pub fn cancel_spec(
     local: u16,
     remote: u16,
 ) -> CommandSpec {
-    control_spec(target, control_path, local, remote, "cancel")
-}
-
-fn control_spec(
-    target: &RemoteTarget,
-    control_path: &Path,
-    local: u16,
-    remote: u16,
-    operation: &str,
-) -> CommandSpec {
-    CommandSpec::new(super::ssh_program()).args([
-        "-S".to_owned(),
-        control_path.display().to_string(),
-        "-O".to_owned(),
-        operation.to_owned(),
-        "-L".to_owned(),
-        format!("127.0.0.1:{local}:localhost:{remote}"),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "--".to_owned(),
-        target.ssh_destination().as_str().to_owned(),
-    ])
+    let forward = format!("127.0.0.1:{local}:localhost:{remote}");
+    super::control_command(target, control_path, &["cancel", "-L", &forward])
 }
 
 #[cfg(test)]
