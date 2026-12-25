@@ -29,6 +29,14 @@ pub(super) fn run(
         .collect())
 }
 
+pub(super) fn cannot_read(path: &Path, error: std::io::Error) -> query::QueryErr {
+    LspErr::from(std::io::Error::new(
+        error.kind(),
+        format!("cannot read {}: {error}", path.display()),
+    ))
+    .into()
+}
+
 fn check_file(
     notes: &Path,
     context: &mut Context<'_>,
@@ -36,14 +44,8 @@ fn check_file(
 ) -> Result<Report, query::QueryErr> {
     let root = &context.query.root;
     let dir = &context.query.dir;
-    let source = std::fs::read_to_string(dir.join(notes))
-        .map_err(|error| {
-            std::io::Error::new(
-                error.kind(),
-                format!("cannot read {}: {error}", notes.display()),
-            )
-        })
-        .map_err(LspErr::from)?;
+    let source =
+        std::fs::read_to_string(dir.join(notes)).map_err(|error| cannot_read(notes, error))?;
     let (source, fixes) = if fix {
         let (updated, fixes) = fix::rewrite(&source, context)?;
         (updated, Some(fixes))
