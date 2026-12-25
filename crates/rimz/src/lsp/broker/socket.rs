@@ -218,14 +218,10 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
                             start_token,
                             reply,
                         })
-                        .map_err(|_| LspErr::Server {
-                            code: -32003,
-                            message: "broker is shutting down".into(),
-                        })?;
-                    let id = response.recv().map_err(|_| LspErr::Server {
-                        code: -32003,
-                        message: "broker is shutting down".into(),
-                    })??;
+                        .map_err(|_| super::unavailable("broker is shutting down"))?;
+                    let id = response
+                        .recv()
+                        .map_err(|_| super::unavailable("broker is shutting down"))??;
                     attached = Some(id);
                     Ok(json!({"ok":true,"client_id":id.0}))
                 } else {
@@ -298,9 +294,9 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     }
     let mut model = shared.model();
     if model.request_phase == RequestPhase::Closing
-        && !matches!(
+        && matches!(
             operation,
-            Operation::Hello | Operation::Status | Operation::Retire { .. }
+            Operation::Lease { .. } | Operation::Release { .. }
         )
     {
         return Err(LspErr::Protocol("broker is shutting down".into()));
@@ -388,7 +384,7 @@ fn query_with_answer_timeout(
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(110_000));
     let mut model = shared.model();
     if let Some(reason) = model.forced_retire {
-        return Ok(json!({"error": {"code": -32003, "message": reason}}));
+        return Err(super::unavailable(reason));
     }
     if model.request_phase == RequestPhase::Closing
         && !matches!(model.entry.state, State::Stopped { .. })
@@ -405,13 +401,13 @@ fn query_with_answer_timeout(
     loop {
         match &model.entry.state {
             State::Stopped { reason, .. } => {
-                return Ok(json!({"error": {"code": -32003, "message": reason}}));
+                return Err(super::unavailable(reason));
             }
             State::Dormant {
                 reason: Some(reason),
                 ..
             } if model.stop_epoch > stop_epoch => {
-                return Ok(json!({"error": {"code": -32003, "message": reason}}));
+                return Err(super::unavailable(reason));
             }
             State::Ready => break,
             _ => {}
@@ -441,7 +437,7 @@ fn query_with_answer_timeout(
         Err(error) => {
             tracing::debug!(%error, "language-server transport closed");
             transport_failed(shared, &transport);
-            return Ok(json!({"error": {"code": -32003, "message": StopReason::Crashed}}));
+            return Err(super::unavailable(StopReason::Crashed));
         }
     };
     let response = receiver.recv_timeout(answer_timeout);
@@ -460,7 +456,7 @@ fn query_with_answer_timeout(
         ..
     } = &model.entry.state
     {
-        return Ok(json!({"error": {"code": -32003, "message": reason}}));
+        return Err(super::unavailable(reason));
     }
     match response {
         Ok(result) => Ok(json!({"result": result?})),
@@ -656,17 +652,18 @@ mod tests {
             if sent {
                 shared.stop(StopReason::MemoryPressure);
             }
-            (
-                sent,
-                querying.join().unwrap().map_err(|error| error.to_string()),
-            )
+            (sent, querying.join().unwrap())
         });
-        assert_eq!(
-            (sent, response),
-            (
-                true,
-                Ok(json!({"error":{"code":-32003,"message":"memory pressure"}}))
-            )
+        assert!(sent);
+        assert!(
+            matches!(
+                response,
+                Err(LspErr::Server {
+                    code: -32003,
+                    ref message,
+                }) if message == "memory pressure"
+            ),
+            "{response:?}"
         );
     }
 
@@ -720,11 +717,13 @@ mod tests {
             at_ms: 0,
         });
         shared.model.lock().unwrap().request_phase = RequestPhase::Closing;
-        assert_eq!(
-            query(&shared, "workspace/symbol", json!({"query": "symbol"}), 0)
-                .map_err(|error| error.to_string()),
-            Ok(json!({"error": {"code": -32003, "message": "checkout removed"}}))
-        );
+        assert!(matches!(
+            query(&shared, "workspace/symbol", json!({"query": "symbol"}), 0),
+            Err(LspErr::Server {
+                code: -32003,
+                ref message,
+            }) if message == "checkout removed"
+        ));
     }
 
     #[test]
@@ -758,16 +757,18 @@ mod tests {
         assert!(response.get("indexing").is_some());
         assert!(response.get("result").is_none());
         shared.stop(StopReason::CheckoutRemoved);
-        assert_eq!(
+        assert!(matches!(
             query(
                 &shared,
                 "workspace/symbol",
                 json!({"query": "symbol"}),
                 30_000
-            )
-            .unwrap()["error"]["code"],
-            -32003
-        );
+            ),
+            Err(LspErr::Server {
+                code: -32003,
+                ref message,
+            }) if message == "checkout removed"
+        ));
         // An accepted socket can outlive the router during terminal shutdown.
         let (mut client, server) = UnixStream::pair().unwrap();
         client
@@ -859,7 +860,6 @@ mod tests {
                 json!({"query": "symbol"}),
                 5_000,
             )
-            .unwrap()
         });
         let deadline = Instant::now() + Duration::from_secs(1);
         while !shared.model.lock().unwrap().start_requested {
@@ -877,8 +877,16 @@ mod tests {
             shared.changed.notify_all();
         }
         let response = query_thread.join().unwrap();
-        assert_eq!(response["error"]["code"], -32003, "{response}");
-        assert_eq!(response["error"]["message"], "crashed");
+        assert!(
+            matches!(
+                response,
+                Err(LspErr::Server {
+                    code: -32003,
+                    ref message,
+                }) if message == "crashed"
+            ),
+            "{response:?}"
+        );
         assert!(asked.elapsed() < Duration::from_secs(2));
 
         // A connection that has sent nothing is owed nothing: the drain ends its read.
@@ -916,11 +924,13 @@ mod tests {
             .expect("forced retire wire op must accept untrusted reason");
         let reply = respond(op, &shared).expect("forced retire must succeed");
         assert_eq!(reply, json!({"ok": true, "exiting": true}));
-        assert_eq!(
-            query(&shared, "workspace/symbol", json!({"query": "symbol"}), 0)
-                .map_err(|error| error.to_string()),
-            Ok(json!({"error": {"code": -32003, "message": "untrusted"}}))
-        );
+        assert!(matches!(
+            query(&shared, "workspace/symbol", json!({"query": "symbol"}), 0),
+            Err(LspErr::Server {
+                code: -32003,
+                ref message,
+            }) if message == "untrusted"
+        ));
         let terminal: Operation =
             serde_json::from_str(r#"{"op":"retire","reason":"checkout removed"}"#).unwrap();
         assert!(
