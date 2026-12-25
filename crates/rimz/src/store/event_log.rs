@@ -177,6 +177,34 @@ pub(crate) fn visit_from_offset(
     visit_records_through_offset(path, start, u64::MAX, |event, _| visit(event))
 }
 
+pub(super) fn visit_existing_from_offset(
+    path: &Path,
+    start: u64,
+    mut visit: impl FnMut(EventEnvelope),
+) -> Result<Option<(u64, u64)>> {
+    use std::io::{BufReader, Seek, SeekFrom};
+
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(EventLogErr::io(path)(source)),
+    };
+    let meta = file.metadata().map_err(EventLogErr::io(path))?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let length = meta.len();
+    file.seek(SeekFrom::Start(start))
+        .map_err(EventLogErr::io(path))?;
+    let reader = BufReader::new(file);
+    let mut scanned = 0;
+    let end = scan_records(path, start, reader, &mut scanned, |event, _| {
+        visit(event);
+    });
+    testkit::count_path_bytes_read(path, scanned);
+    Ok(Some((end?, length)))
+}
+
 pub(super) fn visit_records_through_offset<T: DeserializeOwned>(
     path: &Path,
     start: u64,
