@@ -177,8 +177,14 @@ impl Record {
 
     pub fn give_up(&self, step: &OpenStep) -> Option<Timestamp> {
         let mut parent = step.parent;
+        let mut depth = 0;
         while let Some(number) = parent {
-            let enclosing = self.open.get(&number)?;
+            if depth >= self.open.len() {
+                break;
+            }
+            let Some(enclosing) = self.open.get(&number) else {
+                break;
+            };
             if let Work::Workflow {
                 give_up: Some(at), ..
             } = enclosing.work
@@ -186,8 +192,9 @@ impl Record {
                 return Some(at);
             }
             parent = enclosing.parent;
+            depth += 1;
         }
-        None
+        self.give_up
     }
 
     pub(crate) fn needs_tick(&self) -> bool {
