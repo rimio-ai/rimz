@@ -367,6 +367,8 @@ mod tests {
             "nu -l",
             "nu -e 'ls'",
             "nu --execute 'use x'",
+            "nu -t 4",
+            "nu --threads 4",
             "nu --config /tmp/c.nu",
             "nu --config-home /tmp/nu",
             "nu --error-style plain",

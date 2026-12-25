@@ -677,6 +677,8 @@ fn shell_script_index(parsed: &ParsedCommand<'_>) -> Option<usize> {
                     | "--include-path"
                     | "-m"
                     | "--table-mode"
+                    | "-t"
+                    | "--threads"
                     | "--error-style"
                     | "--config"
                     | "--env-config"
@@ -1154,6 +1156,9 @@ mod tests {
             ("ksh -o vi", vec!["ksh", "-o", "vi"]),
             ("nu -e 'ls'", vec!["nu", "-e", "ls"]),
             ("nu --execute 'use x' build.nu", vec!["build.nu"]),
+            ("nu -t 4", vec!["nu", "-t", "4"]),
+            ("nu --threads 4", vec!["nu", "--threads", "4"]),
+            ("nu --threads 4 build.nu", vec!["build.nu"]),
             (
                 "nu --error-style plain",
                 vec!["nu", "--error-style", "plain"],
