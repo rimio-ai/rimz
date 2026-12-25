@@ -15,6 +15,37 @@ fn key(profile: &str) -> CombinationKey {
     CombinationKey::for_profile(profile).expect("valid profile key")
 }
 
+fn editor_for_home(home: &Path) -> ConfigEditor {
+    ConfigEditor::for_home(home)
+}
+
+fn pin_under(home: &Path, key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
+    Ok(editor_for_home(home).append_pin(key)?)
+}
+
+fn unpin_under(home: &Path, key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
+    Ok(editor_for_home(home).remove_pin(key)?)
+}
+
+fn forget_under(home: &Path, key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
+    forget_with(home, &editor_for_home(home), key)
+}
+
+fn retry_lock_timeouts(record: impl Fn() -> Result<(), LaunchHistoryErr>) {
+    while let Err(err) = record() {
+        assert!(
+            matches!(
+                err,
+                LaunchHistoryErr::Lock {
+                    source: crate::disk::lock::LockErr::Timeout { .. },
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn missing_record_reads_empty_and_newer_or_corrupt_or_unreadable_refuses_reads_and_writes() {
     let home = tempfile::tempdir().unwrap();
@@ -684,14 +715,7 @@ fn pin_unpin_forget_contracts_and_noop_write_avoidance() {
     .unwrap();
 
     // Forget on empty state writes neither combinations.json nor config.toml.
-    let empty_forget = forget_under(home.path(), &combo).unwrap();
-    assert_eq!(
-        empty_forget,
-        ForgetOutcome {
-            removed_record: false,
-            removed_pin: false,
-        }
-    );
+    assert!(!forget_under(home.path(), &combo).unwrap());
     assert!(!paths::launch_history_path_under(home.path()).exists());
     assert!(!home.path().join("config.toml").exists());
 
@@ -716,28 +740,14 @@ fn pin_unpin_forget_contracts_and_noop_write_avoidance() {
     assert_eq!(v_unpinned.recents[0].stats.count, 1);
 
     // Forget on unpinned key deletes its record.
-    let unpinned_forget = forget_under(home.path(), &combo).unwrap();
-    assert_eq!(
-        unpinned_forget,
-        ForgetOutcome {
-            removed_record: true,
-            removed_pin: false,
-        }
-    );
+    assert!(!forget_under(home.path(), &combo).unwrap());
     let v_gone = view_under(home.path(), now, |_| true).unwrap();
     assert!(v_gone.recents.is_empty());
 
     // Forget on a pinned key removes both the pin and the record.
     record_under(home.path(), &combo, LaunchOrigin::Shell, now).unwrap();
     assert!(pin_under(home.path(), &combo).unwrap());
-    let pinned_forget = forget_under(home.path(), &combo).unwrap();
-    assert_eq!(
-        pinned_forget,
-        ForgetOutcome {
-            removed_record: true,
-            removed_pin: true,
-        }
-    );
+    assert!(forget_under(home.path(), &combo).unwrap());
     let v_after = view_under(home.path(), now, |_| true).unwrap();
     assert!(v_after.pins.is_empty());
     assert!(v_after.recents.is_empty());
@@ -746,14 +756,7 @@ fn pin_unpin_forget_contracts_and_noop_write_avoidance() {
     let pin_only = key("only-pinned");
     assert!(pin_under(home.path(), &pin_only).unwrap());
     let record_bytes_before = std::fs::read(paths::launch_history_path_under(home.path())).unwrap();
-    let pin_only_forget = forget_under(home.path(), &pin_only).unwrap();
-    assert_eq!(
-        pin_only_forget,
-        ForgetOutcome {
-            removed_record: false,
-            removed_pin: true,
-        }
-    );
+    assert!(forget_under(home.path(), &pin_only).unwrap());
     assert_eq!(
         std::fs::read(paths::launch_history_path_under(home.path())).unwrap(),
         record_bytes_before
@@ -822,8 +825,8 @@ fn concurrent_records_serialize_under_lock_without_lost_updates() {
                 LaunchOrigin::Shell
             };
             barrier.wait();
-            record_under_with_timeout(&home_path, &shared, origin, now, None).unwrap();
-            record_under_with_timeout(&home_path, &unique, origin, now, None).unwrap();
+            retry_lock_timeouts(|| record_under(&home_path, &shared, origin, now));
+            retry_lock_timeouts(|| record_under(&home_path, &unique, origin, now));
         }));
     }
     for handle in handles {
@@ -913,14 +916,7 @@ fn alias_harness_pin_joins_canonical_record_stats_and_forget_removes_both() {
     );
 
     // Forgetting the pin removes both the canonical record and the alias pin row.
-    let outcome = forget_under(home.path(), &v.pins[0].key).unwrap();
-    assert_eq!(
-        outcome,
-        ForgetOutcome {
-            removed_record: true,
-            removed_pin: true,
-        }
-    );
+    assert!(forget_under(home.path(), &v.pins[0].key).unwrap());
     let after = view_under(home.path(), now, |_| true).unwrap();
     assert!(after.pins.is_empty(), "pins after forget: {:?}", after.pins);
     assert!(
@@ -1381,8 +1377,8 @@ fn team_history_shares_history_lock_with_one_second_timeout_and_concurrent_seria
                 LaunchOrigin::Shell
             };
             barrier.wait();
-            record_team_under_with_timeout(&home_path, "shared", origin, now, None).unwrap();
-            record_team_under_with_timeout(&home_path, &unique, origin, now, None).unwrap();
+            retry_lock_timeouts(|| record_team_under(&home_path, "shared", origin, now));
+            retry_lock_timeouts(|| record_team_under(&home_path, &unique, origin, now));
         }));
     }
     for handle in handles {
