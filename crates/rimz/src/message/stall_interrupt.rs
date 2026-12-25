@@ -92,17 +92,13 @@ pub fn send_stall_interrupt(
             if pressed {
                 Ok(StallInterruptOutcome::StoppedNotTyped { reason })
             } else {
-                store.withdraw_messages(&workspace.session_name, |live| {
-                    (live.message_id == message.message_id).then(|| reason.clone())
-                })?;
+                super::premise::withdraw(workspace, store, &message.message_id, &reason)?;
                 Ok(StallInterruptOutcome::NotSent { reason })
             }
         }
         Err(err) => {
             let reason = err.to_string();
-            let _ = store.withdraw_messages(&workspace.session_name, |live| {
-                (live.message_id == message.message_id).then(|| reason.clone())
-            });
+            let _ = super::premise::withdraw(workspace, store, &message.message_id, &reason);
             Err(err)
         }
     }

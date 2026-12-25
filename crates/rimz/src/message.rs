@@ -470,6 +470,25 @@ pub fn max_delivery_attempts_from_env() -> u32 {
         .unwrap_or(DEFAULT_MAX_DELIVERY_ATTEMPTS)
 }
 
+fn live_holder_row<'a>(
+    store: &crate::Store,
+    message: &MessageRecord,
+    mut rows: impl Iterator<Item = &'a AgentState> + Clone,
+) -> Option<AgentState> {
+    let holders = crate::agents::state::LaunchHolders::new(rows.clone());
+    store
+        .rows_with_live_context(rows.find(|agent| {
+            message.same_agent_card(agent) && agent.ended_at.is_none() && !holders.replaced(agent)
+        }))
+        .into_iter()
+        .next()
+        .map(|row| {
+            let mut row = row.into_owned();
+            attach_delivery_activity(store.runtime_paths(), &mut row);
+            row
+        })
+}
+
 /// Fold this row's runtime activity heartbeat straight from disk, matching
 /// [`SidebarSnapshot::with_agent_activity`] without touching the sidebar's parse cache. A missing,
 /// corrupt, or identity-mismatched file leaves the row as the store gave it.
@@ -477,47 +496,6 @@ fn attach_delivery_activity(runtime: &crate::RuntimePaths, row: &mut AgentState)
     if let Some(touch) = crate::agent_activity::read_direct(runtime, &row.kind, &row.agent_id) {
         row.apply_activity(&touch);
     }
-}
-
-/// Stamp this row's billing classification from the published accounts cache, using the same
-/// room-login resolution and `in_use` filter as the sidebar fold. A missing or unreadable cache,
-/// or a login outside the room's resolved set, leaves `sign_in` unset (`None`).
-fn attach_delivery_sign_in(
-    workspace: &crate::ResolvedWorkspace,
-    store: &crate::Store,
-    config: &crate::config::MachineConfig,
-    row: &mut AgentState,
-) {
-    let logins = crate::agents::RoomLoginSet::resolve(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        config,
-    )
-    .with_agents(std::slice::from_ref(row));
-    let accounts =
-        crate::agents::account::read_accounts_cache(&store.runtime_paths().shared_accounts_path())
-            .in_use(&logins);
-    row.sign_in = accounts
-        .get(&row.login_key())
-        .and_then(crate::agents::AgentAccount::sign_in);
-}
-
-/// Stamp this row's displayed budget park straight from the budget ledgers by the same per-row
-/// rule [`crate::harness::budget::project_parks`] applies, without consulting or pruning the
-/// sidebar's deferred-read memo. A missing or unparked ledger leaves `budget_park` unset (`None`).
-fn attach_delivery_budget_park(
-    store: &crate::Store,
-    config: &crate::config::MachineConfig,
-    row: &mut AgentState,
-    now: Timestamp,
-) {
-    row.budget_park = crate::harness::budget::project_park(
-        row,
-        store.runtime_paths(),
-        Some(store.paths()),
-        config,
-        now,
-    );
 }
 
 /// Stamp the judgment-only fields (`sign_in` and `budget_park`) onto a live receiver row that
@@ -529,8 +507,25 @@ fn attach_delivery_judgments(
     now: Timestamp,
 ) {
     let config = crate::config::MachineConfig::load_lenient();
-    attach_delivery_sign_in(workspace, store, &config, row);
-    attach_delivery_budget_park(store, &config, row, now);
+    let logins = crate::agents::RoomLoginSet::resolve(
+        &store.paths().workspace_record,
+        Some(&workspace.project_root),
+        &config,
+    )
+    .with_agents(std::slice::from_ref(row));
+    let accounts =
+        crate::agents::account::read_accounts_cache(&store.runtime_paths().shared_accounts_path())
+            .in_use(&logins);
+    row.sign_in = accounts
+        .get(&row.login_key())
+        .and_then(crate::agents::AgentAccount::sign_in);
+    row.budget_park = crate::harness::budget::project_park(
+        row,
+        store.runtime_paths(),
+        Some(store.paths()),
+        &config,
+        now,
+    );
 }
 
 /// Enrich a live receiver row for delivery's decision checks with its runtime activity heartbeat,

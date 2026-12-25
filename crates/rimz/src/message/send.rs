@@ -887,18 +887,7 @@ fn stop_took_hold(before: &AgentState, after: &AgentState) -> bool {
 /// heartbeat folded in; a session a restart or molt replaced is never the receiver.
 fn row_under_lock(store: &Store, head: &MessageRecord) -> Result<Option<AgentState>> {
     let current = store.snapshot_with_context(|_, _| false)?;
-    let holders = crate::agents::state::LaunchHolders::new(current.agents.iter());
-    Ok(store
-        .rows_with_live_context(current.agents.iter().find(|agent| {
-            head.same_agent_card(agent) && agent.ended_at.is_none() && !holders.replaced(agent)
-        }))
-        .into_iter()
-        .next()
-        .map(|row| {
-            let mut row = row.into_owned();
-            super::attach_delivery_activity(store.runtime_paths(), &mut row);
-            row
-        }))
+    Ok(super::live_holder_row(store, head, current.agents.iter()))
 }
 
 /// The agent moved off the claim's pane while the write waited, or a launch record's agent has
