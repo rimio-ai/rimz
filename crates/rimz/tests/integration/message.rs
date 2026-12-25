@@ -1917,6 +1917,125 @@ fn forced_steer_onto_an_open_prompt_presses_only_the_chord() {
     }
 }
 
+#[test]
+fn a_steer_parked_for_a_wake_keeps_its_force_when_the_pane_already_woke() {
+    let mut outcomes = Vec::new();
+    for flags in [&["--steer"][..], &["--steer", "--force"]] {
+        let (env, panes) = interrupt_fixture("claude");
+        let store = env.store();
+        let kind = AgentKind::new_unchecked("claude");
+        let session = AgentSessionId::from("sess-interrupt");
+        rimz::store::hibernate::record(
+            store.paths(),
+            rimz::store::hibernate::Entry {
+                kind: kind.clone(),
+                agent_id: session.clone(),
+                pane_id: PaneId::from_parts(MuxName::Zellij, TRACE_PANE),
+                since: jiff::Timestamp::now(),
+                reclaimed_bytes: 0,
+                wake_error: None,
+                wake_retry: None,
+                restart: None,
+                stage: rimz::store::hibernate::Stage::Hibernating,
+                wrapper_pid: None,
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+        let wake_lock = store.runtime_paths().locks_dir.join("hibernate.lock");
+        let held = rimz::disk::lock::WorkspaceLock::acquire(&wake_lock).unwrap();
+        let trace = env.project_root.join("woken-steer.log");
+        let mut child = traced_rimz(&env, &trace)
+            .env("RIMZ_TEST_PANE_LIST", panes)
+            .arg("message")
+            .args(flags)
+            .args(["@claude", "--", "new direction"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let waiting = crate::common::wait_for_child_on_lock(
+            &mut child,
+            &wake_lock,
+            crate::common::COMMAND_TIMEOUT,
+        );
+        assert_eq!(waiting, Ok(None), "{flags:?}");
+        let parked = store.list_messages().unwrap();
+        assert!(
+            matches!(&parked[..], [record] if record.status == MessageStatus::Queued && !record.force),
+            "{flags:?}: {parked:?}"
+        );
+        open_permission_prompt(&env, "claude");
+        assert!(rimz::store::hibernate::withdraw(store.paths(), &kind, &session).unwrap());
+        drop(held);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{flags:?}: {output:?}");
+        let lines = trace_lines(&trace);
+        let paste = lines
+            .iter()
+            .position(|line| is_paste(line, &user_message("new direction")));
+        outcomes.push((
+            flags.len(),
+            message_by_id(&env, &parked[0].message_id).status,
+            paste.map(|at| keys_after(&lines, at)),
+        ));
+    }
+    let chord = ["24", "19"].map(str::to_owned).to_vec();
+    assert_eq!(
+        outcomes,
+        [
+            (1, MessageStatus::Queued, None),
+            (2, MessageStatus::Sent, Some(chord)),
+        ]
+    );
+}
+
+#[test]
+fn forced_interrupt_onto_an_open_prompt_presses_full_send_now_not_chord() {
+    let mut pressed = Vec::new();
+    let mut expected = Vec::new();
+    for (kind, chord, queue) in [
+        ("claude", &["24", "19"][..], &["13"][..]),
+        ("antigravity", &["27\t109"][..], &["13"][..]),
+    ] {
+        for (mode, args, keys) in [
+            ("steer", &["--steer", "--force"][..], chord),
+            (
+                "interrupt",
+                &["--interrupt", "--force"][..],
+                send_now_keys(kind),
+            ),
+            ("boundary", &["--force"][..], queue),
+        ] {
+            let (env, panes) = interrupt_fixture(kind);
+            open_permission_prompt(&env, kind);
+            let trace = env
+                .project_root
+                .join(format!("open-prompt-{kind}-{mode}.log"));
+            run_success(
+                traced_rimz(&env, &trace)
+                    .env("RIMZ_TEST_PANE_LIST", &panes)
+                    .env("RIMZ_MESSAGE_INTERRUPT_CONFIRM_MS", "0")
+                    .arg("message")
+                    .args(args)
+                    .args([&format!("@{kind}"), "--", "new direction"]),
+                &format!("{kind} {mode}"),
+            );
+            pressed.push((
+                kind,
+                mode,
+                keys_after_text(&trace_lines(&trace), "new direction"),
+            ));
+            expected.push((
+                kind,
+                mode,
+                keys.iter().map(|key| (*key).to_owned()).collect(),
+            ));
+        }
+    }
+    assert_eq!(pressed, expected);
+}
+
 /// The sweep's retry of a forced steer that pressed only the chord waits for the open prompt,
 /// then delivers once as a boundary send: whether the first write went unconfirmed or failed, and
 /// whether the steer was fresh or of a record queued with `--force`. A kind whose send-now is
@@ -3761,6 +3880,134 @@ fn message_when_latches_met_dwell_and_schedules_future_trip() {
         env.read_events()
             .iter()
             .any(|event| event.method == "message.when_met")
+    );
+}
+
+#[test]
+fn sweep_stamps_conditions_picks_earliest_retry_across_after_and_when_and_archives_gone_when() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let base = register_old_idle_role_agent(&env, "sess-coder", "coder", 120);
+    register_role_agent(&env, "claude", "sess-done", "done", false, None);
+    register_role_agent(&env, "claude", "sess-busy", "busy", true, None);
+    let snapshot = env.store().snapshot_cached().expect("snapshot");
+    let find = |id: &str| {
+        snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == id)
+            .cloned()
+            .expect(id)
+    };
+    let coder = find("sess-coder");
+    let done = find("sess-done");
+    let busy = find("sess-busy");
+    let after =
+        |watched: &rimz::agents::AgentState, address: &str| rimz::store::message::AfterCondition {
+            kind: watched.kind.clone(),
+            agent_id: watched.agent_id.clone(),
+            agent_name: watched.name.clone(),
+            launch_id: watched.launch_id.clone(),
+            address: address.to_owned(),
+            met_at: None,
+        };
+    let when_coder = |dwell_secs| WhenCondition {
+        kind: coder.kind.clone(),
+        agent_id: coder.agent_id.clone(),
+        agent_name: coder.name.clone(),
+        launch_id: coder.launch_id.clone(),
+        address: "@coder".to_owned(),
+        status: rimz::agents::AgentStatus::Idle,
+        dwell_secs,
+        met_at: None,
+    };
+    let gone_when = WhenCondition {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: AgentSessionId::from("sess-ghost"),
+        agent_name: Some("ghost-agent".to_owned()),
+        launch_id: None,
+        address: "@ghost".to_owned(),
+        status: rimz::agents::AgentStatus::Running,
+        dwell_secs: 60,
+        met_at: None,
+    };
+    let stamped = MessageRecord::new(
+        env.workspace_id.clone(),
+        &coder,
+        "stamped".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_channel(coder.lane_name())
+    .with_after(vec![after(&done, "@done")])
+    .with_when(vec![when_coder(60)]);
+    let earliest = MessageRecord::new(
+        env.workspace_id.clone(),
+        &coder,
+        "earliest".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_channel(coder.lane_name())
+    .with_after(vec![after(&busy, "@busy")])
+    .with_when(vec![when_coder(140)]);
+    let gone = MessageRecord::new(
+        env.workspace_id.clone(),
+        &coder,
+        "gone".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_channel(coder.lane_name())
+    .with_when(vec![gone_when]);
+    queue_messages(&env, &[&stamped, &earliest, &gone]);
+    let panes = env.write_pane_fixture(&[]);
+
+    run_success(
+        env.rimz()
+            .env("RIMZ_TEST_PANE_LIST", panes)
+            .env("RIMZ_MESSAGE_DELIVERY_WINDOW_MS", "120000")
+            .args(["message", "sweep"]),
+        "condition sweep",
+    );
+
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let live_stamped = live
+        .iter()
+        .find(|message| message.message_id == stamped.message_id)
+        .expect("stamped remains live without pane");
+    assert!(
+        live_stamped.after[0].met_at.is_some(),
+        "met after must be stamped: {live_stamped:?}"
+    );
+    assert!(
+        live_stamped.when[0].met_at.is_some(),
+        "met when must be stamped: {live_stamped:?}"
+    );
+    let live_earliest = live
+        .iter()
+        .find(|message| message.message_id == earliest.message_id)
+        .expect("earliest stays live");
+    assert_eq!(live_earliest.after[0].met_at, None, "{live_earliest:?}");
+    assert_eq!(live_earliest.when[0].met_at, None, "{live_earliest:?}");
+    assert_eq!(
+        live_earliest.retry_after,
+        Some(base + Duration::from_secs(140)),
+        "{live_earliest:?}"
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|message| message.message_id == gone.message_id),
+        "gone when message must leave live queue: {live:?}"
+    );
+    let archived = history
+        .iter()
+        .find(|message| message.message_id == gone.message_id)
+        .expect("gone when message archived");
+    assert_eq!(archived.status, MessageStatus::Archived, "{archived:?}");
+    assert_eq!(
+        archived.last_error.as_deref(),
+        Some("watched agent @ghost ended before 'running 1m' was met"),
+        "{archived:?}"
     );
 }
 
