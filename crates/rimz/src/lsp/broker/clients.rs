@@ -82,6 +82,7 @@ struct Snapshot {
     incarnation: u64,
 }
 
+#[derive(Default)]
 pub(super) struct Clients {
     server: String,
     clients: BTreeMap<ClientId, Client>,
@@ -100,16 +101,7 @@ impl Clients {
     pub(super) fn new(server: String) -> Self {
         Self {
             server,
-            clients: BTreeMap::new(),
-            documents: BTreeMap::new(),
-            view: BTreeMap::new(),
-            snapshots: BTreeMap::new(),
-            shown: BTreeMap::new(),
-            initialized: None,
-            active: false,
-            status: None,
-            progress: Vec::new(),
-            next: 0,
+            ..Self::default()
         }
     }
 
@@ -172,9 +164,7 @@ impl Clients {
                         adaptation::reply(result, &method, &client.capabilities);
                     }
                     adaptation::uris(&mut frame, &|uri| {
-                        self.documents
-                            .get(&DocumentKey::new(uri))
-                            .and_then(|holders| holders.iter().find(|holder| holder.client == id))
+                        holder(&self.documents, &DocumentKey::new(uri), id)
                             .map(|holder| holder.uri.clone())
                     });
                     frame["id"] = original;
@@ -589,7 +579,6 @@ impl Clients {
     }
 
     fn diagnostics(&mut self, mut frame: Value, out: &mut Vec<Action>) {
-        // A string URI proves params is an object for every version removal below.
         let Some(uri) = frame["params"]["uri"].as_str() else {
             return;
         };
@@ -605,18 +594,11 @@ impl Clients {
                     continue;
                 }
                 let mut clear = frame.clone();
-                if let Some(holder) = self
-                    .documents
-                    .get(&key)
-                    .and_then(|holders| holders.iter().find(|h| h.client == *id))
-                {
+                if let Some(holder) = holder(&self.documents, &key, *id) {
                     clear["params"]["uri"] = json!(holder.uri);
                 }
                 if self.view.get(&key).is_none_or(|view| view.owner != *id) {
-                    clear["params"]
-                        .as_object_mut()
-                        .expect("diagnostic params")
-                        .remove("version");
+                    strip_version(&mut clear);
                 }
                 out.push(Action::ToClient(*id, clear));
             }
@@ -624,19 +606,11 @@ impl Clients {
         }
         let Some(view) = self.view.get(&key) else {
             for (id, client) in &self.clients {
-                if !client.ready
-                    || self
-                        .documents
-                        .get(&key)
-                        .is_some_and(|holders| holders.iter().any(|h| h.client == *id))
-                {
+                if !client.ready || holder(&self.documents, &key, *id).is_some() {
                     continue;
                 }
                 let mut frame = frame.clone();
-                frame["params"]
-                    .as_object_mut()
-                    .expect("diagnostic params")
-                    .remove("version");
+                strip_version(&mut frame);
                 out.push(Action::ToClient(*id, frame));
             }
             return;
@@ -681,16 +655,11 @@ impl Clients {
         snapshot: &Snapshot,
         out: &mut Vec<Action>,
     ) {
-        // Snapshots were admitted by diagnostics, which requires an object params with a URI.
         if !self.clients[&id].ready {
             return;
         }
-        let holder = self
-            .documents
-            .get(key)
-            .and_then(|holders| holders.iter().find(|h| h.client == id));
         let mut frame = snapshot.frame.clone();
-        if let Some(holder) = holder {
+        if let Some(holder) = holder(&self.documents, key, id) {
             if holder.text != snapshot.text {
                 return;
             }
@@ -700,13 +669,26 @@ impl Clients {
             }
             self.shown.insert((id, key.clone()), snapshot.text.clone());
         } else {
-            frame["params"]
-                .as_object_mut()
-                .expect("diagnostic params")
-                .remove("version");
+            strip_version(&mut frame);
         }
         out.push(Action::ToClient(id, frame));
     }
+}
+
+fn holder<'a>(
+    documents: &'a BTreeMap<DocumentKey, Vec<Holder>>,
+    key: &DocumentKey,
+    id: ClientId,
+) -> Option<&'a Holder> {
+    documents.get(key)?.iter().find(|h| h.client == id)
+}
+
+fn strip_version(diagnostics: &mut Value) {
+    // Only frames with a string params.uri reach here, so params is an object.
+    diagnostics["params"]
+        .as_object_mut()
+        .expect("diagnostic params")
+        .remove("version");
 }
 
 fn error(client: ClientId, id: Value, code: i64, message: &str) -> Action {

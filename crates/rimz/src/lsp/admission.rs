@@ -522,18 +522,15 @@ pub(super) fn stop_victim(
 }
 
 fn running_holders(entries: &[registry::Entry]) -> Vec<Holder> {
-    let mut holders = Vec::new();
-    for entry in entries
+    entries
         .iter()
         .filter(|entry| entry.state.is_running() && entry.broker_is_alive())
-    {
-        holders.push(Holder {
+        .map(|entry| Holder {
             root: entry.root.clone(),
             server: entry.server.clone(),
             rss_bytes: tree_rss_bytes(entry),
-        });
-    }
-    holders
+        })
+        .collect()
 }
 
 fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
