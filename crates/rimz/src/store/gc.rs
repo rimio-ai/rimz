@@ -219,6 +219,13 @@ fn collect_room_temps_under(
     Ok(report)
 }
 
+struct MachineRoots<'a> {
+    home: &'a Path,
+    workspaces: &'a Path,
+    runtime_workspaces: &'a Path,
+    shared_root: &'a Path,
+}
+
 #[must_use = "maintenance report; surface it to the caller"]
 pub fn collect_classes<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
     policy: GcPolicy,
@@ -227,26 +234,57 @@ pub fn collect_classes<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
     watcher_is_live: impl Fn(&paths::RuntimePaths, &str) -> io::Result<bool>,
     temp_owners: impl Fn(&crate::store::snapshot::AgentRollup) -> Owner,
 ) -> Result<GcReport> {
+    let home = paths::rimz_home();
+    let workspaces = paths::workspaces_dir();
+    let runtime_workspaces = paths::runtime_workspaces_dir();
+    let shared_root = paths::RuntimePaths::shared().shared_root;
+    collect_classes_under(
+        MachineRoots {
+            home: &home,
+            workspaces: &workspaces,
+            runtime_workspaces: &runtime_workspaces,
+            shared_root: &shared_root,
+        },
+        policy,
+        dry_run,
+        pruned,
+        paths::RuntimePaths::for_state,
+        watcher_is_live,
+        temp_owners,
+    )
+}
+
+fn collect_classes_under<Owner: Fn(&crate::agents::AgentState) -> Option<String>>(
+    roots: MachineRoots<'_>,
+    policy: GcPolicy,
+    dry_run: bool,
+    pruned: &BTreeSet<String>,
+    runtime_for_state: impl Fn(
+        &paths::StatePaths,
+    ) -> std::result::Result<paths::RuntimePaths, paths::PathErr>,
+    watcher_is_live: impl Fn(&paths::RuntimePaths, &str) -> io::Result<bool>,
+    temp_owners: impl Fn(&crate::store::snapshot::AgentRollup) -> Owner,
+) -> Result<GcReport> {
     let mut report = collect::collect_runtime_under(
-        &paths::workspaces_dir(),
-        &paths::runtime_workspaces_dir(),
-        &paths::RuntimePaths::shared().shared_root,
+        roots.workspaces,
+        roots.runtime_workspaces,
+        roots.shared_root,
         policy.older_than,
         dry_run,
         pruned,
     )?;
-    let root = paths::workspaces_dir();
-    let rooms = crate::workspace::known_workspaces_under(&root).map_err(GcErr::read_dir(&root))?;
+    let rooms = if dry_run {
+        crate::workspace::known_workspaces_read_only_under(roots.workspaces)
+    } else {
+        crate::workspace::known_workspaces_under(roots.workspaces)
+    }
+    .map_err(GcErr::read_dir(roots.workspaces))?;
     for room in rooms
         .into_iter()
         .filter(|room| !pruned.contains(room.dir_name.as_str()))
     {
-        let paths = paths::StatePaths::under_named(
-            room.workspace_id,
-            room.dir_name.clone(),
-            &paths::rimz_home(),
-        );
-        let runtime = match paths::RuntimePaths::for_state(&paths) {
+        let paths = paths::StatePaths::under_named(room.workspace_id, room.dir_name, roots.home);
+        let runtime = match runtime_for_state(&paths) {
             Ok(runtime) => runtime,
             Err(err) => {
                 tracing::warn!(workspace = %paths.dir_name, error = %err, "state gc skipped inaccessible runtime paths");
@@ -602,5 +640,78 @@ mod tests {
                 .iter()
                 .any(|class| class.class == "empty")
         );
+    }
+
+    #[test]
+    fn dry_run_creates_no_lock_files_or_rewrites_workspace_record() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime_home = tempfile::tempdir().unwrap();
+        let project_root = home.path().join("project");
+        fs::create_dir_all(project_root.join("sub")).unwrap();
+        let canonical_root = project_root.canonicalize().unwrap();
+        let resolved = crate::WorkspaceResolver::resolve(&canonical_root, None).unwrap();
+        let state = paths::StatePaths::under(resolved.workspace_id.clone(), home.path()).unwrap();
+        state.ensure_dirs().unwrap();
+        let mut record = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+        record.project_root = canonical_root.join("sub").join("..");
+        crate::workspace::record::write(&state, &record).unwrap();
+        let record_before = fs::read(&state.workspace_record).unwrap();
+
+        let runtime = paths::RuntimePaths::for_state_under(&state, runtime_home.path());
+        runtime.ensure_dirs().unwrap();
+        let relative = crate::store::notes::allocate(
+            &state,
+            "forge",
+            None,
+            &canonical_root,
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+        let notes_run = state.team_notes_dir.join(&relative);
+        let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
+        for path in [&notes_run, &notes_run.join("run.json")] {
+            fs::File::open(path).unwrap().set_modified(old).unwrap();
+        }
+        let board_lock = paths::RuntimePaths::for_state(&state)
+            .unwrap()
+            .board_lock(&canonical_root);
+        assert!(!state.workspace_lock.exists());
+        assert!(!board_lock.exists());
+
+        let mut dry_policy = policy(Duration::ZERO);
+        dry_policy.team_notes_retention =
+            crate::config::HistoryRetention::Duration(Duration::from_secs(1));
+        collect_classes_under(
+            MachineRoots {
+                home: home.path(),
+                workspaces: &home.path().join("ws"),
+                runtime_workspaces: &runtime_home.path().join("rimz/ws"),
+                shared_root: &runtime_home.path().join("rimz/shared"),
+            },
+            dry_policy,
+            true,
+            &BTreeSet::new(),
+            |state| {
+                Ok(paths::RuntimePaths::for_state_under(
+                    state,
+                    runtime_home.path(),
+                ))
+            },
+            |_, _| Ok(false),
+            temp_owner,
+        )
+        .unwrap();
+
+        let record_after = fs::read(&state.workspace_record).unwrap();
+        assert_eq!(
+            (
+                state.workspace_lock.exists(),
+                board_lock.exists(),
+                record_after == record_before,
+            ),
+            (false, false, true),
+            "dry run must not create locks or rewrite workspace.json"
+        );
+        assert!(notes_run.exists());
     }
 }

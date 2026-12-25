@@ -1420,7 +1420,7 @@ fn collect_state_reports_per_class_counts_and_wait_outputs_for_preview_and_apply
         assert_eq!(row(&preview, class), expected, "preview `{class}`");
         assert_eq!(row(&applied, class), expected, "applied `{class}`");
     }
-    assert_eq!(row(&preview, "locks"), (0, 0, 3, None));
+    assert_eq!(row(&preview, "locks"), (0, 0, 2, None));
     assert_eq!(
         row(&applied, "locks"),
         (2, b"lockdata".len() as u64, 0, None)
