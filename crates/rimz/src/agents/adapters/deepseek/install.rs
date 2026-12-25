@@ -680,9 +680,11 @@ fn classify_patch_item(item: &SemanticItem, has_forbidden: bool) -> ItemOwnershi
         return ItemOwnership::User;
     };
     let Some(entries) = map.insert.as_deref().filter(|entries| {
-        entries
-            .iter()
-            .any(|entry| entry.as_map().and_then(|m| m.id.as_deref()) == Some(PLUGIN_ID))
+        entries.iter().any(|entry| {
+            entry.as_map().is_some_and(|m| {
+                m.id.as_deref() == Some(PLUGIN_ID) || (!m.strict_keys && m.mentions_rimz)
+            })
+        })
     }) else {
         return if !map.strict_keys && map.mentions_rimz {
             ItemOwnership::UnsafeMixed

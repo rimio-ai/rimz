@@ -785,3 +785,32 @@ fn leading_document_marker_and_comment_after_dash_survive_install_and_uninstall(
     managed.uninstall(&env).unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), original);
 }
+
+#[test]
+fn duplicate_id_overwriting_rimz_deepseek_refuses_install_and_uninstall() {
+    for raw_patch in [
+        "- insert:\n    - id: rimz-deepseek\n      id: other\n      name: \"/tmp/rimz.mjs\"\n",
+        "- insert:\n    - id: other\n      id: rimz-deepseek\n      name: \"/tmp/rimz.mjs\"\n",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dsh_home = temp.path().join("dsh");
+        let patch = patch_path(&dsh_home);
+        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        fs::write(&patch, raw_patch).unwrap();
+        let env = env_for(temp.path(), Some(&dsh_home), None);
+
+        assert!(
+            DeepSeekAdapter.preview(&env, Default::default()).is_err(),
+            "preview must refuse duplicate id entry: {raw_patch}"
+        );
+        assert!(
+            DeepSeekAdapter.install(&env, Default::default()).is_err(),
+            "install must refuse duplicate id entry: {raw_patch}"
+        );
+        assert!(
+            DeepSeekAdapter.uninstall(&env).is_err(),
+            "uninstall must refuse duplicate id entry: {raw_patch}"
+        );
+        assert_eq!(fs::read_to_string(&patch).unwrap(), raw_patch);
+    }
+}
