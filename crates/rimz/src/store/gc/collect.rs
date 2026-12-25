@@ -313,6 +313,10 @@ impl Sweep {
         }
     }
 
+    pub(super) fn is_dry_run(&self) -> bool {
+        self.dry_run
+    }
+
     pub(super) fn tally(&self) -> Tally {
         self.tally
     }
