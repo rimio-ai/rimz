@@ -1,11 +1,3 @@
-//! Machine-wide durable launch history (`~/.rimz/launch-history/combinations.json` for single-agent
-//! combinations and `~/.rimz/launch-history/teams.json` for teams), frecency ranking, eviction,
-//! read views, and pin / unpin / forget API.
-//!
-//! Reads treat a missing file as empty and refuse a corrupt, unreadable, or newer-version file.
-//! Every write is one read-modify-write under the sibling `combinations.lock`, publishing through
-//! [`crate::disk::atomic::write_temp_then_rename`] only when the record changed.
-
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,18 +15,14 @@ const HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const MAX_COMBINATIONS: usize = 200;
 const RECORD_LOCK_TIMEOUT: Option<Duration> = Some(Duration::from_secs(1));
 
-/// Environment marker stamped by `rimz palette` on launch child processes so the shared launch
-/// boundary distinguishes palette-spawned launches from direct shell launches.
 pub const PALETTE_LAUNCH_ENV: &str = "RIMZ_PALETTE_LAUNCH";
 
-/// Origin of a counted human launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchOrigin {
     Palette,
     Shell,
 }
 
-/// Resolve the launch origin from [`PALETTE_LAUNCH_ENV`] in the current process environment.
 pub fn origin_from_env() -> LaunchOrigin {
     origin_from_env_value(crate::utils::env::var_os(PALETTE_LAUNCH_ENV).as_deref())
 }
@@ -47,7 +35,6 @@ fn origin_from_env_value(value: Option<&std::ffi::OsStr>) -> LaunchOrigin {
     }
 }
 
-/// Breakdown of counted launches by origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginCounts {
     pub palette: u64,
@@ -63,7 +50,6 @@ impl OriginCounts {
     }
 }
 
-/// Frecency and usage statistics for one recorded launch combination.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombinationStats {
     pub count: u64,
@@ -73,31 +59,24 @@ pub struct CombinationStats {
     pub current_score: f64,
 }
 
-/// One valid pin in config file order, paired with its history stats when recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PinnedCombination {
     pub key: CombinationKey,
     pub stats: Option<CombinationStats>,
 }
 
-/// One unpinned recorded combination in ranked frecency order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentCombination {
     pub key: CombinationKey,
     pub stats: CombinationStats,
 }
 
-/// One recorded team launch in ranked frecency order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentTeam {
-    /// Configured team definition name.
     pub team: String,
-    /// Frecency and launch-count statistics evaluated at the read timestamp.
     pub stats: CombinationStats,
 }
 
-/// Combined read view for palette launch selection: valid pins in config order, pin notices,
-/// and ranked unpinned recents whose profiles exist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaunchHistoryView {
     pub pins: Vec<PinnedCombination>,
@@ -105,7 +84,6 @@ pub struct LaunchHistoryView {
     pub recents: Vec<RecentCombination>,
 }
 
-/// Failure reading, locking, or updating the launch history record or pin config.
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchHistoryErr {
     #[error("reading launch history {path}: {source}")]
@@ -230,8 +208,6 @@ struct TeamRecord {
     usage: UsageFields,
 }
 
-/// Record one opened launch of `key` with `origin` at `now` in
-/// `~/.rimz/launch-history/combinations.json`, waiting at most 1 s for `combinations.lock`.
 pub fn record(
     key: &CombinationKey,
     origin: LaunchOrigin,
@@ -240,7 +216,6 @@ pub fn record(
     record_under(&paths::rimz_home(), key, origin, now)
 }
 
-/// Build the palette read view at `now`, filtering pins and recents by `profile_exists`.
 pub fn view(
     now: Timestamp,
     profile_exists: impl Fn(&str) -> bool,
@@ -248,27 +223,18 @@ pub fn view(
     view_under(&paths::rimz_home(), now, profile_exists)
 }
 
-/// Pin `key` in machine `config.toml`. Returns `Ok(false)` when already pinned.
 pub fn pin(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
     Ok(ConfigEditor::machine().append_pin(key)?)
 }
 
-/// Remove `key` from `[[palette.pins]]` in machine `config.toml`, keeping its history record.
-/// Returns `Ok(false)` when not pinned.
 pub fn unpin(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
     Ok(ConfigEditor::machine().remove_pin(key)?)
 }
 
-/// Delete `key` from `combinations.json`, and also remove its pin from `config.toml` if pinned.
-///
-/// The record delete and the pin removal are two separate locked edits, so a pin of the same key
-/// made between them is removed too.
 pub fn forget(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
     forget_with(&paths::rimz_home(), &ConfigEditor::machine(), key)
 }
 
-/// Record one opened human launch of team `team` with `origin` at `now` in
-/// `~/.rimz/launch-history/teams.json`, waiting at most 1 s for `combinations.lock`.
 pub fn record_team(
     team: &str,
     origin: LaunchOrigin,
@@ -277,8 +243,6 @@ pub fn record_team(
     record_team_under(&paths::rimz_home(), team, origin, now)
 }
 
-/// Read recorded teams that satisfy `team_exists`, ranked by frecency at `now` using the same
-/// scoring and tie-breaking as [`view`].
 pub fn view_teams(
     now: Timestamp,
     team_exists: impl Fn(&str) -> bool,
@@ -457,8 +421,6 @@ fn forget_with(
     editor: &ConfigEditor,
     key: &CombinationKey,
 ) -> Result<bool, LaunchHistoryErr> {
-    // Delete the record first so a newer or corrupt combinations.json refuses the whole
-    // forget without removing the user's pin; the two locks are never held together.
     let path = paths::launch_history_path_under(home);
     mutate_file_under(home, &path, None, load_from, |file| {
         let before = file.combinations.len();
