@@ -1,7 +1,7 @@
 //! Queue truth commits before terminal-history audit and event frames.
 //! History append and retention failures never fail a queue commit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 
@@ -86,6 +86,18 @@ pub enum BoundaryClaim {
 pub enum ResumeAttempt {
     Started,
     Joined,
+}
+
+struct SelectedBatch {
+    prompt_range: Option<std::ops::Range<usize>>,
+    reason: Option<String>,
+    ids: Vec<MessageId>,
+}
+
+impl SelectedBatch {
+    fn find<'a>(selected: &'a [Self], id: &MessageId) -> Option<&'a Self> {
+        selected.iter().find(|batch| batch.ids.contains(id))
+    }
 }
 
 fn same_submitted_batch(first: &MessageRecord, candidate: &MessageRecord) -> bool {
@@ -1464,38 +1476,7 @@ impl Store {
     ) -> Result<Vec<ConfirmedBatch>> {
         self.commit_queue(|queue| {
             let now = Timestamp::now();
-            let oldest_sent_batch = |body| {
-                let pool = queue.live().iter().filter(|message| {
-                    message.status == MessageStatus::Sent
-                        && message.body == body
-                        && message.same_card(card)
-                        && message.sent_epoch.is_none_or(|epoch| epoch >= acked_epoch)
-                });
-                let Some(oldest) = pool
-                    .clone()
-                    .find(|first| {
-                        body != MessageBody::Prompt
-                            || pool.clone().any(|message| {
-                                !message.sent_hold_expired(now)
-                                    && (message.message_id == first.message_id
-                                        || (first.batch_id.is_some()
-                                            && message.batch_id == first.batch_id))
-                            })
-                    })
-                    .or_else(|| pool.clone().next())
-                else {
-                    return Vec::new();
-                };
-                pool.filter(|message| {
-                    message.message_id == oldest.message_id
-                        || (oldest.batch_id.is_some() && message.batch_id == oldest.batch_id)
-                })
-                .map(|message| message.message_id.as_str().to_owned())
-                .collect::<Vec<_>>()
-            };
-            let mut selected_reasons: BTreeMap<String, Option<String>> = BTreeMap::new();
-            let mut selected_batches: Vec<(Option<std::ops::Range<usize>>, Vec<String>)> =
-                Vec::new();
+            let mut selected: Vec<SelectedBatch> = Vec::new();
             let selection_match = match ack {
                 DeliveryAck::TurnStarted {
                     prompt: Some(prompt),
@@ -1515,14 +1496,14 @@ impl Store {
                         let rest = &prompt[cursor..trimmed_end];
                         let mut matched_end = None;
                         for first in &confirmable {
-                            if selected_reasons.contains_key(first.message_id.as_str()) {
+                            if SelectedBatch::find(&selected, &first.message_id).is_some() {
                                 continue;
                             }
                             let batch = confirmable
                                 .iter()
                                 .copied()
                                 .filter(|message| {
-                                    !selected_reasons.contains_key(message.message_id.as_str())
+                                    SelectedBatch::find(&selected, &message.message_id).is_none()
                                         && same_submitted_batch(first, message)
                                 })
                                 .collect::<Vec<_>>();
@@ -1543,13 +1524,14 @@ impl Store {
                                 let rel_end = trailing
                                     .map_or(rest.len(), |trailing| rest.len() - trailing.len());
                                 let end = cursor + rel_end;
-                                let mut ids = Vec::with_capacity(batch.len());
-                                for message in &batch {
-                                    let id = message.message_id.as_str().to_owned();
-                                    selected_reasons.insert(id.clone(), reason.clone());
-                                    ids.push(id);
-                                }
-                                selected_batches.push((Some(cursor..end), ids));
+                                selected.push(SelectedBatch {
+                                    prompt_range: Some(cursor..end),
+                                    reason,
+                                    ids: batch
+                                        .iter()
+                                        .map(|message| message.message_id.clone())
+                                        .collect(),
+                                });
                                 matched_end = Some(end);
                                 break;
                             }
@@ -1562,23 +1544,39 @@ impl Store {
                     }
                     DeliveryAckMatch::PromptCorrelated
                 }
-                DeliveryAck::TurnStarted { .. } => {
-                    let ids = oldest_sent_batch(MessageBody::Prompt);
-                    for id in &ids {
-                        selected_reasons.insert(id.clone(), None);
-                    }
-                    if !ids.is_empty() {
-                        selected_batches.push((None, ids));
-                    }
-                    DeliveryAckMatch::OldestSentBatch
-                }
-                DeliveryAck::Compaction => {
-                    let ids = oldest_sent_batch(MessageBody::Command);
-                    for id in &ids {
-                        selected_reasons.insert(id.clone(), None);
-                    }
-                    if !ids.is_empty() {
-                        selected_batches.push((None, ids));
+                DeliveryAck::TurnStarted { .. } | DeliveryAck::Compaction => {
+                    let body = match ack {
+                        DeliveryAck::Compaction => MessageBody::Command,
+                        DeliveryAck::TurnStarted { .. } => MessageBody::Prompt,
+                    };
+                    let pool = queue.live().iter().filter(|message| {
+                        message.status == MessageStatus::Sent
+                            && message.body == body
+                            && message.same_card(card)
+                            && message.sent_epoch.is_none_or(|epoch| epoch >= acked_epoch)
+                    });
+                    let same_batch = |a: &MessageRecord, b: &MessageRecord| {
+                        b.message_id == a.message_id
+                            || (a.batch_id.is_some() && b.batch_id == a.batch_id)
+                    };
+                    if let Some(oldest) = pool
+                        .clone()
+                        .find(|first| {
+                            body != MessageBody::Prompt
+                                || pool.clone().any(|message| {
+                                    !message.sent_hold_expired(now) && same_batch(first, message)
+                                })
+                        })
+                        .or_else(|| pool.clone().next())
+                    {
+                        selected.push(SelectedBatch {
+                            prompt_range: None,
+                            reason: None,
+                            ids: pool
+                                .filter(|message| same_batch(oldest, message))
+                                .map(|message| message.message_id.clone())
+                                .collect(),
+                        });
                     }
                     DeliveryAckMatch::OldestSentBatch
                 }
@@ -1587,46 +1585,42 @@ impl Store {
                 queue.apply_all(session_name, now, |message| {
                     let eligible = message.status == MessageStatus::Queued
                         && message.same_card(card)
-                        && !selected_reasons.contains_key(message.message_id.as_str());
+                        && SelectedBatch::find(&selected, &message.message_id).is_none();
                     let reason = message.broken_row_premise(Some(row), now);
                     withdraw_if(message, eligible, reason)
                 });
             }
-            if selected_batches.is_empty() {
+            if selected.is_empty() {
                 return Ok(Vec::new());
             }
-            let live_by_id = queue
-                .live()
+            let records = selected
                 .iter()
-                .filter(|message| selected_reasons.contains_key(message.message_id.as_str()))
-                .map(|message| (message.message_id.as_str(), message))
-                .collect::<BTreeMap<_, _>>();
-            let records = selected_batches
-                .iter()
-                .flat_map(|(_, ids)| ids.iter())
-                .filter_map(|id| live_by_id.get(id.as_str()).copied().cloned())
+                .flat_map(|batch| batch.ids.iter())
+                .filter_map(|id| queue.get(id))
                 .collect::<Vec<_>>();
             before_commit(&records, selection_match);
-            let delivered = queue.apply_all(session_name, now, |message| {
-                let Some(reason) = selected_reasons.get(message.message_id.as_str()) else {
+            let mut delivered = queue.apply_all(session_name, now, |message| {
+                let Some(batch) = SelectedBatch::find(&selected, &message.message_id) else {
                     return MessageUpdate::Keep;
                 };
                 MessageUpdate::Finalize {
                     status: MessageStatus::Delivered,
-                    reason: reason.clone(),
+                    reason: batch.reason.clone(),
                 }
             });
-            let mut delivered_by_id = delivered
+            Ok(selected
                 .into_iter()
-                .map(|record| (record.message_id.as_str().to_owned(), record))
-                .collect::<BTreeMap<_, _>>();
-            Ok(selected_batches
-                .into_iter()
-                .map(|(prompt_range, ids)| ConfirmedBatch {
-                    prompt_range,
-                    records: ids
+                .map(|batch| ConfirmedBatch {
+                    prompt_range: batch.prompt_range,
+                    records: batch
+                        .ids
                         .into_iter()
-                        .filter_map(|id| delivered_by_id.remove(&id))
+                        .filter_map(|id| {
+                            let index = delivered
+                                .iter()
+                                .position(|record| record.message_id == id)?;
+                            Some(delivered.swap_remove(index))
+                        })
                         .collect(),
                 })
                 .collect())
