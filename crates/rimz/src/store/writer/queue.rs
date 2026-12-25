@@ -1,6 +1,3 @@
-//! Queue truth commits before terminal-history audit and event frames.
-//! History append and retention failures never fail a queue commit.
-
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
@@ -39,19 +36,13 @@ pub struct ReconcileReport {
     pub expired: usize,
 }
 
-/// What a deferred delivery does to the message's recorded blocker. The store applies the
-/// instruction without reading the sentence: the caller owns what its own blocker says, so
-/// `ClearOwn` only drops a value its recognizer claims and leaves another writer's diagnostic.
 pub enum BlockerUpdate<'a> {
     Set(&'a str),
     ClearOwn(fn(&str) -> bool),
 }
 
 pub enum DeliveryAck<'a> {
-    /// A turn started. `None` means the adapter reported no usable prompt text.
-    TurnStarted {
-        prompt: Option<&'a str>,
-    },
+    TurnStarted { prompt: Option<&'a str> },
     Compaction,
 }
 
@@ -61,11 +52,6 @@ pub enum DeliveryAckMatch {
     OldestSentBatch,
 }
 
-/// One acknowledged batch inside a delivery confirmation commit.
-///
-/// For a prompt-correlated `TurnStarted` ack, `prompt_range` is the byte range in the submitted
-/// prompt covered by this batch (from its leading residue through the end of the batch). For an
-/// uncorrelated ack (`TurnStarted { prompt: None }` or `Compaction`), `prompt_range` is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmedBatch {
     pub prompt_range: Option<std::ops::Range<usize>>,
@@ -81,7 +67,6 @@ pub enum BoundaryClaim {
     },
 }
 
-/// Whether a queued follow-up starts a resume or joins its registration wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResumeAttempt {
     Started,
@@ -142,8 +127,6 @@ pub enum DeliveryFailureDisposition {
 }
 
 impl MessageEdit {
-    /// Apply requested deltas to a record. Setting `auto_compact` resets the
-    /// compaction baseline so the new threshold is re-evaluated at delivery.
     pub fn apply(self, record: &mut MessageRecord) {
         if let Some(text) = self.text {
             record.text = text;
@@ -225,14 +208,11 @@ impl MessageUpdate {
 
 struct QueueTxn<'txn, 'paths> {
     txn: &'txn mut Txn<'paths>,
-    /// Message-id order comes from `message::read_queue` and is restored by
-    /// `message::write_queue` at the transaction boundary.
     live: Vec<MessageRecord>,
     history: Vec<MessageRecord>,
     undelivered: Vec<(MessageRecord, Option<String>, String)>,
     events: Vec<EventEnvelope>,
     live_changed: bool,
-    /// The room session the commit's status changes were staged under.
     session_name: Option<String>,
 }
 
@@ -428,9 +408,6 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
         })
     }
 
-    /// Withdraw every open "still queued" warning whose original is no longer waiting to be
-    /// typed, closed or sent in this commit or before it: the original still waiting is the
-    /// warning's subject.
     fn withdraw_outlived_warnings(&mut self, now: Timestamp) {
         let Some(session_name) = self.session_name.clone() else {
             return;
@@ -453,9 +430,6 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
         });
     }
 
-    /// Withdraw each continue owed past the stop whose compaction command timed out unconfirmed in
-    /// this commit: the turn it was typed to end may never have stopped, so no later stop is
-    /// RimZ's.
     fn withdraw_timed_out_debts(&mut self, now: Timestamp) {
         let timed_out: BTreeSet<MessageId> = self
             .history
@@ -537,8 +511,6 @@ fn normalize_terminal(
     message
 }
 
-/// Withdraw `message` when `eligible` and a premise broke, as `Canceled` with the broken premise
-/// kept as its reason.
 fn withdraw_if(
     message: &mut MessageRecord,
     eligible: bool,
@@ -552,15 +524,6 @@ fn withdraw_if(
     MessageUpdate::finalize(MessageStatus::Canceled, reason)
 }
 
-/// The record a sender was handed holds the live record when the ids match, the live record is
-/// `Claimed`, and the claim stamp (`attempts`, `last_attempt_at`) is equal. Every attempt holds a
-/// claim, including a fresh send. Retry and release clear the stamp, so an unclaimed record is held
-/// by nobody.
-///
-/// Giving up (retry, error, release) needs the hold, so one sender cannot end another's attempt.
-/// Recording a landed write needs none, because the text is already in the pane. A terminal record
-/// stays terminal: a write that lands after a cancel, clear, or archive finds no live record and
-/// creates none.
 fn holds(held: &MessageRecord, live: &MessageRecord) -> bool {
     held.message_id == live.message_id
         && live.status == MessageStatus::Claimed
@@ -672,11 +635,6 @@ fn condition_stamp_reason(after: &[String], when: &[String]) -> String {
 }
 
 impl Store {
-    /// Rearm the delivery sweep after the clock passes a queued record's schedule floor.
-    ///
-    /// Only the sweep needs this clock-only refresh; queue commits refresh their own writes. Reads
-    /// and refreshes hold the workspace lock (or the open hook transaction's lock). Failures warn
-    /// without changing queue truth.
     pub fn rearm_message_wake(&self, now: Timestamp) {
         if let Err(error) = self.commit(|txn| {
             let messages = message::read_queue(&txn.paths.messages_dir)?;
@@ -724,17 +682,12 @@ impl Store {
             .all(|claim| live.iter().any(|message| holds(claim, message))))
     }
 
-    /// The newest 500 history rows. Whether one message is on record is asked of
-    /// [`message::read_status`], which reads the queue and every retained history bucket.
     pub fn list_message_history(&self) -> Result<Vec<MessageRecord>> {
         Ok(message::list_history(
             &self.inner.paths.message_history_dir,
         )?)
     }
 
-    /// The live queue and the terminal history as one view: every terminal transition moves a
-    /// record from the first to the second under the workspace lock, so reading both under it
-    /// finds such a record in exactly one (unless its best-effort history append failed).
     pub fn list_messages_and_history(&self) -> Result<(Vec<MessageRecord>, Vec<MessageRecord>)> {
         let _guard = crate::disk::lock::WorkspaceLock::acquire(&self.inner.paths.workspace_lock)?;
         Ok((self.list_messages()?, self.list_message_history()?))
@@ -752,13 +705,6 @@ impl Store {
         })
     }
 
-    /// Record `message` as `Sent` with no pane write, for a prompt its provider takes on its own
-    /// command line: written before the provider spawns, it is in flight when the provider
-    /// submits it, so that submit confirms it. Left unconfirmed, reconciliation times it out
-    /// rather than typing it (`MessageRecord::on_argv`). The record skips the ordered check, so a
-    /// caller first rules on each verdict the queued path would reach for the text (the model hold,
-    /// the command keys a slash-led text is typed with), queueing the message where one would hold
-    /// it or change its keys (`cli/agents_cmd/exec.rs::record_resume_continue`).
     #[must_use = "durability barrier; check the result"]
     pub fn record_argv_prompt(&self, message: &MessageRecord, session_name: &str) -> Result<()> {
         let now = Timestamp::now();
@@ -802,8 +748,6 @@ impl Store {
         })
     }
 
-    /// Carry the queued FIFO across a provider's explicit compaction edge under
-    /// the lifecycle writer's existing workspace lock.
     pub(super) fn rebind_queued_messages(
         &self,
         txn: &mut Txn<'_>,
@@ -828,8 +772,6 @@ impl Store {
         queue.finish(self)
     }
 
-    /// Queue a resume follow-up and return its stored record and attempt outcome; a live card
-    /// returns `None` without writing.
     #[must_use = "durability barrier; check the result"]
     pub fn queue_resuming_message(
         &self,
@@ -901,11 +843,6 @@ impl Store {
         })
     }
 
-    /// Stamps `announced_at` on each record that announces to `card` at the
-    /// commit's instant (`MessageRecord::announces_to`) and was never
-    /// announced, and returns every such record announced at or after
-    /// `since`. A second wait of the same caller finds them stamped and
-    /// rewrites nothing; the stamp changes no `updated_at` and logs no event.
     #[must_use = "durability barrier; check the result"]
     pub fn queue_announced(
         &self,
@@ -945,8 +882,6 @@ impl Store {
         self.commit_queue(|queue| Ok(queue.upsert_claimed(message.clone(), session_name, now)))
     }
 
-    /// Queue `message` and `tail` in one commit, `tail` at its card's FIFO tail behind
-    /// `message` with its ID assigned there; the queued `tail`.
     #[must_use = "durability barrier; check the result"]
     pub fn queue_message_with_tail(
         &self,
@@ -962,12 +897,6 @@ impl Store {
         })
     }
 
-    /// Join the compaction command `command_id` in one commit that confirms it is still
-    /// `Queued`: queue `tail` at its card's FIFO tail behind it, with its ID assigned there,
-    /// unless a live record already follows the command. A `tail` owed past the stop
-    /// (`MessageRecord::past_stop`) replaces a follower that is not, which ends `Canceled`.
-    /// `None` when the command is no longer `Queued`, else whether a record follows it and the
-    /// follower the tail replaced.
     #[must_use = "durability barrier; check the result"]
     pub fn join_queued_command(
         &self,
@@ -1009,12 +938,6 @@ impl Store {
         })
     }
 
-    /// Leave the compaction command `command_id`, still `Queued` after a hard attempt that did
-    /// not type it, to wait for the turn boundary, in one commit: no live replay; unless
-    /// `stopped` (the attempt pressed the kind's stop key, so that stop is RimZ's and the
-    /// command types at the boundary it made), each continue behind it owed past the stop
-    /// withdrawn, so no stop is read as RimZ's; and `restore`, the continue owed before the
-    /// request, queued behind it again. `false` when the command no longer waits to be typed.
     #[must_use = "durability barrier; check the result"]
     pub fn soften_untyped_command(
         &self,
@@ -1066,9 +989,6 @@ impl Store {
         })
     }
 
-    /// Record that RimZ pressed the receiver's interrupt key for the open record `message_id`
-    /// (`MessageRecord::key_pressed`) and retire any premises that end at that key
-    /// (`MessageRecord::retire_premises_at_key`).
     #[must_use = "durability barrier; check the result"]
     pub(crate) fn retire_premises_at_key(&self, message_id: &MessageId) -> Result<()> {
         self.commit_queue(|queue| {
@@ -1107,7 +1027,6 @@ impl Store {
             .map(|blocker| blocker.message_id.clone());
             let mut queued = queue.at_tail(message);
             if blocker.is_some() {
-                // The pane was read for this claim; parked, the record waits for the card.
                 queued.pane_id = None;
             }
             queue
@@ -1189,9 +1108,6 @@ impl Store {
         })
     }
 
-    /// Marks live `Queued`, `Claimed`, or `Sent` records `Sent`. A record that is not live is
-    /// skipped and absent from the result. A command keeps the text the supplied copy says was
-    /// typed.
     #[must_use = "durability barrier; check the result"]
     pub fn record_sent_batch(
         &self,
@@ -1255,10 +1171,6 @@ impl Store {
         Ok(Some(claimed))
     }
 
-    /// Claims as [`Self::claim_message_for_steer`], pairing a compaction command with its
-    /// queued continue tail on [`crate::agents::CompactContinuation::InlineNextPrompt`] kinds.
-    /// When `spend_force` is set, clears the stored records' `force` so only this attempt has it
-    /// while the returned copies keep it.
     #[must_use = "durability barrier; check the result"]
     pub(crate) fn claim_steer_batch(
         &self,
@@ -1362,8 +1274,6 @@ impl Store {
                         hold.with_replay(previous.replay, previous.force)
                     }));
                 }
-                // A compact command that already fired must not fire again in
-                // the fresh window; one that never fired keeps its intent.
                 if compacted {
                     message.auto_compact = None;
                 }
@@ -1451,19 +1361,6 @@ impl Store {
             .collect())
     }
 
-    /// Observe the exact selection under the workspace lock, before the queue write. The callback
-    /// must not acquire that lock again; enrichment errors belong to the caller and must not fail
-    /// acknowledgment.
-    ///
-    /// A prompt-carrying `TurnStarted` ack walks the prompt from the front and selects every
-    /// aligned in-flight prompt batch in one transaction before premise withdrawal runs, returning
-    /// each batch paired with the byte slice of `prompt` it covered as [`ConfirmedBatch`] so
-    /// callers can classify submitted text per batch without re-running queue commits. `row` is
-    /// the card's row as folded after the observation this acknowledges. In the same transaction,
-    /// after acknowledgement selection, every queued record of the card that selection left whose
-    /// row premise `row` shows broken is withdrawn.
-    /// `acked_epoch` is the epoch of the row the ack came from. The uncorrelated selection
-    /// skips a record written into a lower epoch's session, which a swap replaced.
     #[must_use = "durability barrier; check the result"]
     pub fn confirm_delivered_for_card_with(
         &self,
@@ -1627,20 +1524,6 @@ impl Store {
         })
     }
 
-    /// Requeue expired claims, abandoning them at the attempt cap, and requeue
-    /// or time out stale pane writes at their shared acknowledgement deadline,
-    /// including any prior deferral. An open receiver compaction bracket holds
-    /// a `Sent` record without a time limit because the composer queues the
-    /// original write and submits it when compaction ends; resending would
-    /// duplicate the turn. Wake-in-flight readers honour the same bracket
-    /// independently of the deadline; FIFO and acknowledgement selection still
-    /// use the deadline alone. Pending same-kind ingress stamped within one body
-    /// window of the write also holds it until applied. A prompt written since its
-    /// receiver's resume stays held until the next lifecycle observation or ten
-    /// delivery windows from the resume, whichever comes first.
-    /// Steer-only reminders instead cancel after their claim or unclaimed queue
-    /// time reaches the claim TTL, hold during an open turn once sent, and settle
-    /// from the receiver's turn end without ever requeueing.
     #[must_use = "durability barrier; check the result"]
     pub fn reconcile_stale_messages(
         &self,
@@ -1672,10 +1555,6 @@ impl Store {
             } else {
                 Vec::new()
             };
-            // A resume follow-up whose provider never started a session fails at its deadline, and
-            // so does every record queued on that card (ahead of or behind the follow-up), which
-            // the same silent provider would otherwise be typed into once the follow-up stopped
-            // holding the lane.
             let failed_resumes: Vec<(MessageRecord, String, String)> = queue
                 .live()
                 .iter()
@@ -1898,8 +1777,6 @@ impl Store {
         })
     }
 
-    /// A miss for a sender that holds no record, so it settles a `Queued` record only and leaves a
-    /// `Claimed` one to the sender that claimed it. `head_sent` reports a live `Sent` record.
     #[must_use = "durability barrier; check the result"]
     pub fn record_unheld_delivery_miss(
         &self,
@@ -1969,9 +1846,6 @@ impl Store {
         })
     }
 
-    /// Withdraw every open record `broken` names a reason for, as `Canceled` with that reason
-    /// kept on the record: the entry a premise's subject owner calls where the subject closes,
-    /// and the write check calls for a batch member. A withdrawal never notifies its sender.
     #[must_use = "durability barrier; check the result"]
     pub fn withdraw_messages(
         &self,
@@ -1986,8 +1860,6 @@ impl Store {
         })
     }
 
-    /// Cancel selected open messages under the workspace lock, preserving terminal history and
-    /// audit events.
     #[must_use = "durability barrier; check the result"]
     pub fn clear_messages_matching(
         &self,
@@ -2055,10 +1927,6 @@ impl Store {
         })
     }
 
-    /// Archive what a resumed child was owed once its provider exited, unless the provider took
-    /// `follow_up` first: every queued, claimed or sent record on `card`, each with the
-    /// failed-resume reason for its `kind` saying `what` happened. The commit decides on the
-    /// follow-up's status, so one an acknowledgement settled before it archives nothing.
     #[must_use = "durability barrier; check the result"]
     pub fn archive_failed_resume(
         &self,

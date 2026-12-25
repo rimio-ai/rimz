@@ -24,8 +24,6 @@ fn reap_session_name(paths: &StatePaths) -> String {
         .unwrap_or_else(|_| "rimz-reap".to_owned())
 }
 
-/// A derived end, stamped with the launch and epoch observed on its row so a
-/// swap that lands before the append leaves the row alone.
 struct EndedSession<'a> {
     agent: &'a AgentState,
     event_name: &'static str,
@@ -90,23 +88,11 @@ impl Store {
     }
 
     fn reap_dead_sessions(&self) -> Result<usize> {
-        // The persisted roster protects crash-recovery candidates until a
-        // rebirth boundary parks them in the pending-recovery record, which
-        // shields pending roots from every reap reason until the user decides;
-        // they cannot supersede another owner either. Pending launched
-        // children get no shield: no settlement asks about them. The scan
-        // stays lock-free: a live same-id session that races the append
-        // clears its end stamp on its next lifecycle event.
         let mut projection = self.runtime_projection(RuntimeScope::Audit)?;
-        // Context sidecars are cache-class. Reading live root rows lets a
-        // provider-rested owner yield and keeps a resting row with a newer
-        // recorded request live; a missing sidecar leaves lifecycle in charge.
         crate::store::agent_context::attach_rest_certificates(
             &self.inner.runtime,
             projection.agents.iter_mut(),
         );
-        // Order is load-bearing: a boundary writes pending before deleting the
-        // roster, so reading roster first cannot miss an agent in transit.
         let roster = live_roster::read(&self.inner.paths.live_roster).unwrap_or_default();
         let pending = pending_recovery::read(&self.inner.paths.pending_recovery);
         let shielded = |agent: &AgentState| {

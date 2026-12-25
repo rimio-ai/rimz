@@ -549,7 +549,6 @@ fn observed_tool_with_a_shell_report_reaches_the_fold() {
             .is_some()
     );
 
-    // Unnamed observed ToolUsed carrying a shell report must not be dropped before the fold.
     let mut unnamed_finish = observation(LifecycleSignal::ToolUsed {
         effect: ToolEffect::Observed,
         name: None,
@@ -566,7 +565,6 @@ fn observed_tool_with_a_shell_report_reaches_the_fold() {
         "unnamed observed tool with a background_shells report must append"
     );
 
-    // Named manage_task PostToolUse:observed carrying a kill report reaches the fold too.
     let mut kill = observation(LifecycleSignal::ToolUsed {
         effect: ToolEffect::Observed,
         name: Some("manage_task".to_owned()),
@@ -771,8 +769,6 @@ fn side_conversation_host_is_the_pane_card_owner_at_each_hook() {
         "SessionStart",
         &in_pane("primary", pid, SessionOrigin::Fresh),
     );
-    // `/clear` swaps the conversation in the same process; activity must be
-    // strictly newer for the cleared root to retire its predecessor.
     std::thread::sleep(Duration::from_millis(5));
     append(
         "SessionStart",
@@ -863,8 +859,6 @@ fn a_fork_on_a_resumed_cards_instance_ends_only_that_card() {
             )
             .expect("attach resumed card");
     };
-    // An ended card the exec wrapper resumes: bound to its pane and `owner`, the wrapper before
-    // the spawn or the spawned provider after it, then stamped started.
     let resumed = |owner: u32| {
         let (dir, store) = test_store();
         append(&store, "old", LifecycleSignal::Registered, provider, None);
@@ -957,8 +951,6 @@ fn a_fork_on_a_resumed_cards_instance_ends_only_that_card() {
     assert!(!ended(&store, "forked"));
     assert!(!ended(&store, "elsewhere"));
 
-    // The fork can register before the wrapper attaches the spawned provider's process to the
-    // card: that attach then ends the card.
     let wrapper = provider.wrapping_add(2);
     let (_dir, store) = resumed(wrapper);
     append(
@@ -1149,7 +1141,6 @@ fn late_turn_reports_leave_the_started_turn_on_ingest_and_replay() {
         AgentStatus::Success
     );
 
-    // prompt-3's start never reached the store; its own report still settles it.
     append(
         "PostToolUse",
         LifecycleSignal::ToolUsed {
@@ -1731,8 +1722,6 @@ fn a_ping_only_turn_is_audited_as_a_no_op_and_moves_only_the_cache_clock() {
     let rested = store.snapshot().unwrap().agents[0].clone();
     assert_eq!(rested.status, AgentStatus::Success);
 
-    // The ping's open, a duplicate verdict for the real turn it followed, and
-    // the ping's close are each audited as a no-op from rest.
     let ping = "Type: CACHE_KEEPALIVE\nFrom: @rimz\nContent:\nCache keepalive, no action needed.";
     let cancel = LifecycleSignal::TurnInterrupted {
         turn_id: Some("r1".into()),
@@ -1768,7 +1757,6 @@ fn a_ping_only_turn_is_audited_as_a_no_op_and_moves_only_the_cache_clock() {
     assert!(pinged.pinged_at > rested.turn_ended_at);
     assert!(pinged.ping_opened_at > rested.turn_ended_at);
     assert!(pinged.ping_opened_at < pinged.pinged_at);
-    // The cache clock counts from the ping's open, the pacing key from its close.
     assert_eq!(pinged.last_request_at(), pinged.ping_opened_at);
     assert_eq!(pinged.request_key(), pinged.pinged_at);
 }
@@ -2053,8 +2041,6 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
     let receipt = append("s1", 0, "tmux:%1", LifecycleSignal::Registered);
     assert!(!receipt.stale && !receipt.replaced, "{receipt:?}");
 
-    // A fresh swap: the new session takes the reservation, the old one is
-    // replaced but its own events still land on its own row.
     let swap = store
         .begin_agent_swap(
             &audit_row("s1"),
@@ -2077,8 +2063,6 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
     let recovered = recover_last();
     assert!(recovered.replaced && !recovered.stale, "{recovered:?}");
 
-    // A resumed swap: the same session continues at the next epoch, and an
-    // event its old process stamped with the epoch before is stale.
     let swap = store
         .begin_agent_swap(
             &audit_row("s2"),
@@ -2096,7 +2080,6 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
         "{receipt:?}"
     );
     assert!(!receipt.waiting_cleared);
-    // A drainer replay of the same frame recovers the same verdict.
     let recovered = recover_last();
     assert!(recovered.stale, "{recovered:?}");
     assert!(
@@ -2104,8 +2087,6 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
         "{recovered:?}"
     );
 
-    // A stale frame keeps its own record and stages nothing derived from it:
-    // no child stop, no compaction rebind, no rotation claim.
     let queued = crate::store::message::MessageRecord::new(
         store.paths().workspace_id.clone(),
         &audit_row("s1"),
@@ -2279,8 +2260,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
             .params_value()
     };
 
-    // 1. Explicit bracketed close on Antigravity stamps sidecar occupancy and withholds it until a
-    // new reading lands.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(26_700));
@@ -2330,7 +2309,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert!(fill.exact_percent().is_some());
     }
 
-    // 2. Unbracketed close stamps once; an echo close right after stamps nothing.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(26_700));
@@ -2370,8 +2348,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         assert_eq!(last_params(&store).get("retired_context_tokens"), None);
     }
 
-    // 3. On a native kind (Antigravity), a bracket lowered by a subsequent
-    // non-end signal (Escaped compaction) stamps and retires nothing.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(26_700));
@@ -2411,7 +2387,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         );
     }
 
-    // 4. Failed compaction stamps and retires nothing.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(26_700));
@@ -2452,7 +2427,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         );
     }
 
-    // 5. Missing, corrupt, tokenless, and zero-token sidecars stamp nothing and proceed cleanly.
     for case in ["missing", "corrupt", "tokenless", "zero"] {
         let (_dir, store) = test_store();
         match case {
@@ -2498,8 +2472,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         );
     }
 
-    // 5b. An automatic close (`auto: Some(true)`) fires after the planner has already updated the
-    // sidecar to the fresh post-compaction reading, so it does not stamp or withhold that reading.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(10_539));
@@ -2580,7 +2552,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         );
     }
 
-    // 7. A replayed close frame reuses the appended event and never re-reads a changed sidecar.
     {
         let (_dir, store) = test_store();
         write_sidecar(&store, "antigravity", "sess-1", Some(26_700));
@@ -2672,7 +2643,6 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         &[],
     );
 
-    // Seed children that arrived as roots before parent transcript flush.
     for id in [
         "child-open",
         "child-acting",
@@ -2813,7 +2783,6 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         unfinished("child-unseen"),
     ];
 
-    // Parked parent Stop adopts each unfinished child while preserving its status.
     append(
         "parent",
         "Stop",
@@ -2898,8 +2867,6 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
     );
     assert_eq!(row("child-unseen").status, AgentStatus::Running);
 
-    // Repeating parent ToolUsed or parked Stop with finished: false must emit nothing
-    // and keep open children in their current status.
     for (event_name, signal) in [
         (
             "PostToolUse",
@@ -2952,7 +2919,6 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         "child-waiting stays Waiting across repeated unfinished parent events"
     );
 
-    // By contrast, finished: true still reconciles an already-adopted open child to Success.
     let mut finished_open = unfinished("child-open");
     finished_open.finished = true;
     let receipt = append(
@@ -3025,8 +2991,6 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
     ] {
         start_provider_child(id, Some("Runner"));
     }
-    // Joined by its pane at its first hook: no type name, role, or prompt yet, parked on a
-    // background shell when its parent's turn ends.
     start_provider_child("child-pane-joined", None);
     let mut pane_joined_parked = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("child-pane-joined")),
@@ -3081,7 +3045,6 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
     settled.parent_agent_id = Some(AgentSessionId::from("parent"));
     append_obs(&settled, "Stop", &[]);
 
-    // A RimZ-launched child shares parent_agent_id but is not a provider subagent.
     let mut launched = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("child-launched")),
         LifecycleSignal::TurnStarted { turn_id: None },
@@ -3092,8 +3055,6 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
     launched.pane_id = Some(PaneId::parse("tmux:%9").unwrap());
     append_obs(&launched, "PreInvocation", &[]);
 
-    // Unparked parent TurnEnded arrives pane-less (as RimzProviderRest does) with the
-    // transcript-named children marked finished: false.
     let unfinished = |id: &str| SpawnedSubagent {
         child_agent_id: AgentSessionId::from(id),
         agent_name: Some("self".to_owned()),
@@ -3174,7 +3135,6 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
         "RimZ-launched child stays open on parent unparked turn end"
     );
 
-    // Repeating parent unparked TurnEnded with the same returned list is idempotent.
     let repeat = append_obs(&parent_rest, "RimzProviderRest", &returned);
     let repeat_child_events: Vec<_> = repeat
         .events
@@ -3209,7 +3169,6 @@ fn spawn_metadata_fill_keeps_a_running_childs_turn_clocks() {
     );
     parent.pane_id = Some(pane.clone());
     append_obs(&parent, &[]);
-    // Joined by its pane at its first hook, with no spawn metadata yet.
     let mut child = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("child")),
         LifecycleSignal::SubagentStarted,
@@ -3319,7 +3278,6 @@ fn parent_unparked_turn_end_clears_reconciled_child_background_shell_and_rests_p
     });
     append_obs(&parked_shell, "Stop", &[]);
 
-    // A child whose raw status already settled via TurnEnded while still listing a shell.
     let mut settled_shell = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("child-settled-shell")),
         LifecycleSignal::TurnEnded {

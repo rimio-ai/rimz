@@ -409,7 +409,6 @@ fn attach_agent_pane_records_process_owned_placement() {
             .collect()
     );
 
-    // What a budget park and the hook preflight read off the row.
     let row_key = || {
         let projection = store
             .runtime_projection(crate::RuntimeScope::Audit)
@@ -663,7 +662,6 @@ fn an_unremovable_leftover_unit_does_not_fail_the_launch() {
     let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
     let runtime = RuntimePaths::under(workspace_id, dir.path()).expect("runtime paths");
     let store = Store::open(paths.clone(), runtime).expect("open store");
-    // A regular file at the temp unit path makes `remove_dir_all` fail with ENOTDIR even as root.
     let stuck = paths.temp_unit_dir(Some("reused"));
     std::fs::create_dir_all(stuck.parent().unwrap()).unwrap();
     std::fs::write(&stuck, b"earlier owner").unwrap();
@@ -2279,7 +2277,6 @@ fn a_cancelled_or_abandoned_swap_frees_the_launch_and_cannot_bind_late() {
         "a reservation another writer failed first, with the old session still the agent"
     );
 
-    // The coordinator of this reservation dies before placing it.
     let swap = store
         .begin_agent_swap(
             &source,
@@ -2384,7 +2381,6 @@ fn a_swap_aborted_after_a_stop_ended_its_agent_says_so() {
     let reserved = swap.single_identity().unwrap();
     assert!(!store.swap_source_ended(reserved).unwrap());
 
-    // The stop cancels the reservation, then ends the old session.
     assert!(
         store
             .cancel_unbound_swap(&audit_row("launch_b"), "session", dir.path())
@@ -2427,7 +2423,6 @@ fn record_room_bin_stamps_host_pid_ns_and_forces_publish_on_transition() {
     crate::disk::atomic::write_executable_bytes_atomically(&bin, b"rimz").expect("write bin");
     let current_ns = crate::proc::pid_namespace_id().expect("linux pid ns");
 
-    // Seed a pre-upgrade record with `rimz_bin` set and no `host_pid_ns`, and no latest.json.
     let mut pre_upgrade = record::WorkspaceRecord::from_resolved(&workspace);
     pre_upgrade.rimz_bin = Some(bin.clone());
     pre_upgrade.rimz_build = Some("build-1".to_owned());
@@ -2436,7 +2431,6 @@ fn record_room_bin_stamps_host_pid_ns_and_forces_publish_on_transition() {
     let latest = store.paths().latest_snapshot().expect("latest path");
     assert!(!latest.exists());
 
-    // Calling `record_room_bin` on the host stamps `host_pid_ns` and forces publish immediately.
     store
         .record_room_bin(&workspace, bin.clone(), "build-1".to_owned())
         .expect("record room bin");
@@ -2447,7 +2441,6 @@ fn record_room_bin_stamps_host_pid_ns_and_forces_publish_on_transition() {
         "transitioning host_pid_ns must force snapshot publish on the same thread"
     );
 
-    // Generic `record_workspace` and setting mutators preserve `host_pid_ns`.
     store
         .record_workspace(&workspace)
         .expect("record workspace");
@@ -2457,7 +2450,6 @@ fn record_room_bin_stamps_host_pid_ns_and_forces_publish_on_transition() {
     let preserved = record::read(&paths.workspace_record).expect("read preserved record");
     assert_eq!(preserved.host_pid_ns.as_deref(), Some(current_ns));
 
-    // A stale `host_pid_ns` (e.g. after container restart) also forces publish on refresh.
     std::fs::remove_file(&latest).expect("remove latest");
     let mut stale = preserved;
     stale.host_pid_ns = Some(format!("{current_ns}9"));
@@ -2491,7 +2483,6 @@ fn foreign_host_pid_ns_skips_reap_publish_rotation_and_retracts_boundary_snapsho
         let store = Store::open(paths.clone(), runtime).expect("open store");
         let latest = store.paths().latest_snapshot().expect("latest path");
 
-        // Publish an initial host snapshot while maintenance is allowed.
         let mut live_obs = crate::agents::AgentLifecycleObservation::new(
             Some(AgentSessionId::from("host-agent")),
             crate::agents::LifecycleSignal::Registered,
@@ -2510,13 +2501,11 @@ fn foreign_host_pid_ns_skips_reap_publish_rotation_and_retracts_boundary_snapsho
         let dead_reap_stamp = store.paths().cache_dir.join("dead-reap.stamp");
         let _ = std::fs::remove_file(&dead_reap_stamp);
 
-        // Switch the workspace record to disallow host maintenance.
         let mut rec = record::WorkspaceRecord::from_resolved(&workspace);
         rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
         rec.host_pid_ns = host_pid_ns;
         record::write(&paths, &rec).expect("write guarded workspace record");
 
-        // Append a dead-PID agent event: commit must append durably, but skip reap and publish.
         let mut dead_obs = crate::agents::AgentLifecycleObservation::new(
             Some(AgentSessionId::from("dead-root")),
             crate::agents::LifecycleSignal::Registered,
@@ -2559,15 +2548,12 @@ fn foreign_host_pid_ns_skips_reap_publish_rotation_and_retracts_boundary_snapsho
             "{label}: foreign observer must not overwrite snapshots/latest.json"
         );
 
-        // Opportunistic log rotation must return Skipped without rotating.
         let rotated = store.rotate_event_log(1, None).expect("rotate skipped");
         assert!(
             !rotated.rotation.is_rotated(),
             "{label}: foreign observer must skip log rotation"
         );
 
-        // Carryover pruning is gated at entry so a foreign observer never
-        // drops a host row older than retention from durable carryover.
         let mut aged = agent_state("claude", "old-carryover", Some("old-carryover"));
         aged.last_seen = jiff::Timestamp::now() - Duration::from_secs(30 * 86_400);
         aged.last_activity = aged.last_seen;
@@ -2592,8 +2578,6 @@ fn foreign_host_pid_ns_skips_reap_publish_rotation_and_retracts_boundary_snapsho
             "{label}: skipped carryover prune must leave latest.json untouched"
         );
 
-        // A genuine boundary mutation (`repair_event_log`) must still leave
-        // latest.json and publish.stamp retracted instead of rebuilding.
         use std::io::Write as _;
         let mut log = std::fs::OpenOptions::new()
             .append(true)
@@ -2626,7 +2610,6 @@ fn set_room_birth_settings_refreshes_host_pid_ns_and_forces_publish() {
     let runtime = RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
     let store = Store::open(paths.clone(), runtime).unwrap();
 
-    // Seed workspace.json from a prior container namespace and remove latest.json.
     let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&workspace);
     rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
     rec.host_pid_ns = Some(format!("{current_ns}9"));

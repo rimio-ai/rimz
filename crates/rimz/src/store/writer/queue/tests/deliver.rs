@@ -1,6 +1,5 @@
 use super::*;
 
-/// A user-shell prompt as it is pasted and as the hook reads it: the text alone.
 fn user_message(text: &str) -> String {
     text.to_owned()
 }
@@ -216,8 +215,6 @@ fn defer_message_wake_sets_retry_after_only_for_queued_messages() {
         events_before
     );
 
-    // The recorded blocker does not outlive its cause: the next defer on any other verdict drops
-    // it.
     q.defer_message_wake(
         &queued.message_id,
         until,
@@ -331,7 +328,6 @@ fn sent_batch_persists_identity_and_events_in_source_order() {
             .all(|message| message.batch_id.as_ref() == Some(&first.message_id))
     );
     assert!(sent.iter().all(|message| message.last_sent_at.is_some()));
-    // The batch identity reaches the durable record, not just the return value.
     assert!(
         q.live()
             .iter()
@@ -507,8 +503,6 @@ fn compact_delivery_ack_after_a_prompt_does_not_rearm_the_rollup() {
     assert!(agents[0].compacted_awaiting_prompt.is_some());
     assert_eq!(agents[0].last_compact_command_tokens, None);
 
-    // Hooks append lifecycle observations before confirming the queue. A new
-    // prompt can land between a compaction observation and its delayed ack.
     append_lifecycle(LifecycleSignal::Compacting);
     append_lifecycle(LifecycleSignal::CompactionEnded {
         auto: Some(false),
@@ -550,7 +544,6 @@ fn compact_delivery_ack_after_a_prompt_does_not_rearm_the_rollup() {
 fn confirm_delivered_for_card_selects_oldest_matching_batch() {
     struct Case {
         name: &'static str,
-        /// `(id, batch_id, body)`, recorded as sent in this order.
         sent: &'static [(u64, Option<u64>, MessageBody)],
         confirmed: MessageBody,
         delivered: &'static [u64],
@@ -853,7 +846,6 @@ fn assert_later_human_turn_does_not_confirm_launcher_steer(prompt: Option<&str>)
         };
         message.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
     });
-    // Fresh live steers reach the pane write without a boundary claim.
     let sent = q.record_sent_batch(&[steer], "session").unwrap();
     assert_eq!(sent[0].status, MessageStatus::Sent);
     append_lifecycle(LifecycleSignal::TurnEnded {
@@ -1165,7 +1157,6 @@ fn stale_sent_message_requeues_before_attempt_cap() {
     assert_eq!(messages[0].pane_id, None);
     assert_eq!(messages[0].batch_id, None);
     assert_eq!(messages[0].attempts, 0);
-    // Pinned by 94f521220: unconfirmed sends count separately from attempts.
     assert_eq!(messages[0].unconfirmed_sends, 1);
     assert_eq!(messages[0].last_attempt_at, None);
     assert_eq!(messages[0].last_sent_at, Some(last_sent_at));
@@ -1907,9 +1898,6 @@ fn stale_sent_prompt_startup_hold_ends_at_ten_windows() {
     }
 }
 
-/// A continue handed to a resumed provider on its command line is in flight before the provider
-/// spawns: the provider's submit confirms it, and left unconfirmed it is held through the
-/// provider-start hold and then times out, never requeued to be typed.
 #[test]
 fn argv_prompt_is_in_flight_before_spawn_and_never_retyped() {
     let mut outcomes = Vec::new();

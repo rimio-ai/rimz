@@ -9,9 +9,6 @@ use crate::disk::{lock, paths::StatePaths};
 use super::super::{Result, Store, StoreErr, event_log, snapshot};
 use super::debounce::sync_log_debounced;
 
-/// A publish failure caused by a corrupt event-log frame — the one failure
-/// [`Store::repair_event_log`] heals, distinct from environment errors it
-/// cannot.
 fn publish_hit_corruption(err: &StoreErr) -> bool {
     matches!(
         err,
@@ -19,15 +16,8 @@ fn publish_hit_corruption(err: &StoreErr) -> bool {
     )
 }
 
-/// Ceiling on how stale the published checkpoint may grow under sustained
-/// writes. Consumers are woken per event and fold the log tail from their own
-/// cursor, so the checkpoint is a cold-start accelerator, not the freshness
-/// path.
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Byte ceiling on the unpublished log tail: the gate forces an early
-/// checkpoint once a cold reader would have to fold this much past the stamp,
-/// whatever the stamp's age.
 const PUBLISH_BYTE_BUDGET: u64 = 64 * 1024;
 
 fn write_publish_stamp(paths: &StatePaths, extent: Option<event_log::LogExtent>) {
@@ -42,7 +32,6 @@ fn write_publish_stamp(paths: &StatePaths, extent: Option<event_log::LogExtent>)
 fn publish_due(paths: &StatePaths) -> bool {
     use std::io::Read;
 
-    // Missing or unreadable stamp: never published (or retracted) — due.
     let Some(path) = paths.checkpoint_publish_stamp() else {
         return true;
     };
@@ -53,14 +42,11 @@ fn publish_due(paths: &StatePaths) -> bool {
         .metadata()
         .and_then(|meta| meta.modified())
         .ok()
-        // Stamp mtime in the future (clock skew): treat the publish as due.
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
     else {
         return true;
     };
     if age >= PUBLISH_INTERVAL {
-        // The interval alone decides the common due verdict — skip the
-        // stamp-body read and the log stat.
         return true;
     }
     let mut bytes = Vec::with_capacity(64);
@@ -77,18 +63,12 @@ fn publish_due(paths: &StatePaths) -> bool {
     should_publish(age, extent.offset, log_len)
 }
 
-/// Pure gate core over the stamp's age and offset beside the live log length.
-/// Due when the interval elapsed, the log shrank, or the unpublished tail
-/// crossed the byte budget.
 fn should_publish(age: Duration, stamp_offset: u64, log_len: u64) -> bool {
     age >= PUBLISH_INTERVAL
         || log_len < stamp_offset
         || log_len - stamp_offset >= PUBLISH_BYTE_BUDGET
 }
 
-/// Drop the publish stamp when the log it describes was swapped or cut —
-/// rotation, identity rewrite, repair — so the next mutation's gate reads
-/// "never published" instead of comparing offsets across two different files.
 pub(super) fn retract_publish_stamp(paths: &StatePaths) {
     if let Some(path) = paths.checkpoint_publish_stamp() {
         let _ = std::fs::remove_file(path);
@@ -96,8 +76,6 @@ pub(super) fn retract_publish_stamp(paths: &StatePaths) {
 }
 
 impl Store {
-    /// The off-lock tail: debounced group fdatasync, then the checkpoint when due.
-    /// `force` skips the cadence gate, never the sync.
     pub(super) fn publish_tail(&self, force: bool) {
         sync_log_debounced(&self.inner.paths);
         if force || publish_due(&self.inner.paths) {
@@ -126,8 +104,6 @@ impl Store {
             warn!(error = %err, "snapshot publish failed after store commit");
             return;
         }
-        // The publish closure released its lock above, so the repair's
-        // workspace → publish acquisition nests in the canonical order.
         warn!(error = %err, "publish fold hit a corrupt event-log frame; repairing");
         if let Err(err) = self.repair_event_log() {
             warn!(error = %err, "event-log repair failed; run `rimz gc`");

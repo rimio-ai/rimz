@@ -229,8 +229,6 @@ fn acknowledgement_confirms_a_tagged_wrap_up() {
     assert_eq!(q.count("message.delivered"), 1);
 }
 
-/// A compaction command that times out unconfirmed withdraws, in the same commit, the continue owed
-/// past the stop it was typed to make; one owed at the turn end stays for delivery's premise.
 #[test]
 fn a_timed_out_command_withdraws_the_continue_owed_past_its_stop() {
     let outcomes = [false, true].map(|past_stop| {

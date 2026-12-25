@@ -64,7 +64,6 @@ fn delivery_sweep_applies_mixed_effects_in_one_transaction() {
     assert_eq!(find(&combined.message_id).after[0].met_at, Some(now));
     assert_eq!(find(&combined.message_id).when[0].met_at, Some(now));
     assert_eq!(find(&retry_only.message_id).retry_after, Some(retry_at));
-    // A claimed record is not `Queued`, so the sweep skips it whole.
     assert_eq!(find(&claimed.message_id).status, MessageStatus::Claimed);
     assert_eq!(find(&claimed.message_id).when[0].met_at, None);
     assert!(
@@ -239,7 +238,6 @@ fn archive_selects_only_matching_open_messages() {
     type Setup = fn(&Queue) -> Vec<MessageRecord>;
     type Archive = fn(&Queue, &[MessageRecord]) -> usize;
 
-    // (case, queued records, the archive call, expected event reason, survivors)
     let cases: [(&str, Setup, Archive, &str, usize); 3] = [
         (
             "orphan receiver",

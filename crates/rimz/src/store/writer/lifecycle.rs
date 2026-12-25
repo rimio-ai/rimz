@@ -1,5 +1,3 @@
-//! Agent lifecycle ingestion policy and automatic event-log rotation gate.
-
 use std::time::Duration;
 
 use crate::agents::context::reading::{DecodedReading, RetiredReading};
@@ -35,26 +33,13 @@ pub struct AgentLifecycleReceipt {
     pub prior_status: Option<AgentStatus>,
     pub transition: Option<Transition>,
     pub waiting_cleared: bool,
-    /// Open native ask id carried by the row immediately before this event
-    /// cleared its wait, so downstream transcript writers can match permission
-    /// asks that wrote no `TranscriptKind::Ask` entry.
     pub cleared_ask_id: Option<crate::ids::AskId>,
     pub primary_event_id: Option<EventId>,
     pub events: Vec<LifecycleEvent>,
     pub rotation_due: bool,
-    /// Set when the observation belongs to an ephemeral side conversation,
-    /// which is never an agent session.
     pub side_conversation: Option<SideConversation>,
-    /// The event came from a process a later swap of its row's launch moved
-    /// past: the log keeps it, the fold ignores it, and it triggers and
-    /// derives nothing. It carries no events.
     pub stale: bool,
-    /// The event's row is a session another session of its agent replaced:
-    /// it may still trigger session-level effects, never agent-level ones.
     pub replaced: bool,
-    /// A hibernation entry stands for the session, so the provider's observation
-    /// was neither logged nor applied and triggers nothing: only the wrapper
-    /// ends a hibernating session.
     pub fenced: bool,
 }
 
@@ -67,9 +52,6 @@ impl AgentLifecycleReceipt {
     }
 }
 
-/// A side conversation's receipt: the card owner hosting it, resolved at this
-/// hook when a live root proves the instance, and whether that host's own turn
-/// is running.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SideConversation {
     pub host: Option<AgentSessionId>,
@@ -91,7 +73,6 @@ struct LifecycleStaging<'a> {
 }
 
 impl Store {
-    /// Recover reactor inputs without appending the ingress lifecycle again.
     pub fn recover_hook_lifecycle(
         &self,
         envelope: &EventEnvelope,
@@ -120,12 +101,6 @@ impl Store {
     }
 }
 
-/// Whether an observation on `row` is stale (from a process a swap moved
-/// past) and whether `row` is a session another session of its agent
-/// replaced. An event stamped with the holder's epoch is that holder
-/// continuing in this row, not a late one. Neither answer moves when the
-/// fold applies the event: a stale event folds to nothing, and an event
-/// that makes its row the holder is its continuation.
 fn session_place(
     agents: &crate::store::snapshot::AgentRollup,
     row: Option<&AgentState>,
@@ -207,8 +182,6 @@ fn recover_receipt(envelope: &EventEnvelope) -> Option<AgentLifecycleReceipt> {
 }
 
 impl Store {
-    /// Apply lifecycle append policy and report whether the CLI should launch
-    /// the existing detached event-log rotation command.
     #[must_use = "durability barrier; check the result"]
     pub fn append_agent_lifecycle(
         &self,
@@ -342,8 +315,6 @@ impl Store {
     }
 }
 
-/// Whether the event log crossed the rotation threshold, claiming the debounce
-/// stamp when it did.
 fn claim_rotation(paths: &StatePaths, rotation_threshold: u64, pending_bytes: u64) -> bool {
     let stamp = paths.cache_dir.join(AUTO_ROTATE_STAMP);
     let log_bytes = std::fs::metadata(&paths.events_log).map_or(0, |metadata| metadata.len());
@@ -511,12 +482,9 @@ impl<'a> LifecycleStaging<'a> {
                 ..Default::default()
             };
         }
-        // Read before the fold.
         let (stale, replaced) = session_place(agents, row, intent.observation);
         let (transition, append_primary) =
             primary_lifecycle_decision(agents, &intent.agent_kind, intent.observation);
-        // Only hook-first roots take the room default; launched rows and children keep their
-        // account.
         let creates_row =
             |agent_id: &AgentSessionId| agents.find(&intent.agent_kind, agent_id).is_none();
         if intent
@@ -543,8 +511,6 @@ impl<'a> LifecycleStaging<'a> {
                 );
             }
             if prior_status.is_none() {
-                // The event that creates a row carries its lane, whatever the signal,
-                // and a native child's is its parent's: a row without one is in no lane.
                 observation.launch.lane = intent.observation.launch.lane.clone().or_else(|| {
                     let parent = intent.observation.parent_agent_id.as_ref()?;
                     agents.find(&intent.agent_kind, parent)?.lane.clone()
@@ -560,8 +526,6 @@ impl<'a> LifecycleStaging<'a> {
         } else {
             None
         };
-        // A stale event or superseded turn report keeps its own record and derives
-        // nothing.
         if !stale && !transition.is_some_and(Transition::is_superseded_turn_report) {
             self.derive_lifecycle_events(transition);
         }
@@ -609,9 +573,6 @@ impl<'a> LifecycleStaging<'a> {
             );
         }
 
-        // A provider can raise a child's native prompt on the parent session. The
-        // child's completion of the keyed call is the answer edge, so it clears the
-        // parent's wait; any other child tool leaves a real parent ask open.
         if let LifecycleSignal::ToolUsed {
             native_key: Some(key),
             ..
@@ -644,10 +605,6 @@ impl<'a> LifecycleStaging<'a> {
             );
         }
 
-        // Reverse pass: adopt or reconcile provider-evidenced children, closing any
-        // returned child on an unparked parent turn end. A child already under this
-        // root that still awaits its spawn metadata takes it through the adoption,
-        // closed in the same record when it is finished.
         if intent.observation.parent_agent_id.is_none()
             && matches!(
                 intent.observation.signal,
@@ -728,11 +685,6 @@ impl<'a> LifecycleStaging<'a> {
         }
     }
 
-    /// Adopt an unseen child or an unjoined root under `parent_id`, or give a child
-    /// already under it its spawn metadata, refusing a row parented elsewhere or
-    /// stamped on another pane. The adopted row takes its parent's login and lane
-    /// (after the fold strips any root launch identity it copied from the parent
-    /// process environment).
     fn append_adoption(
         &mut self,
         parent_id: &AgentSessionId,
@@ -762,7 +714,6 @@ impl<'a> LifecycleStaging<'a> {
         let parent = self.agents.find(&self.intent.agent_kind, parent_id);
         observation.launch.login =
             parent.map_or_else(|| self.login.clone(), |parent| parent.login.clone());
-        // A native child the adoption creates or adopts belongs to its parent's lane.
         if observation.launch.lane.is_none() {
             observation.launch.lane = parent.and_then(|parent| parent.lane.clone());
         }
@@ -823,11 +774,6 @@ impl<'a> LifecycleStaging<'a> {
             .is_some_and(|model| child_state.model.as_ref() != Some(model));
         let merged_usage = observation.usage.merge(Some(&child_state.usage), None);
         let tokens_changed = !merged_usage.same_provider_facts(&child_state.usage);
-        // Provider-settled truth (or an unparked parent turn end while the parent
-        // transcript still names the child) closes a child the rollup still holds
-        // open or carrying background shells/scripts, even when the provider has no
-        // new metadata to carry with the close. Once terminal with no shells or
-        // scripts, the metadata delta remains the reconciliation dedupe.
         if !matches!(
             child_state.status,
             AgentStatus::Running | AgentStatus::Waiting
@@ -901,8 +847,6 @@ impl<'a> LifecycleStaging<'a> {
     }
 }
 
-/// Compute the lifecycle transition for `observation` against `agents` and whether the store
-/// writer appends its primary event to the event log.
 fn primary_lifecycle_decision(
     agents: &AgentRollup,
     kind: &AgentKind,
@@ -1003,9 +947,6 @@ fn lifecycle_transition(
     ))
 }
 
-/// The supersession an attach completes for the card it binds to `pane` and `owner`. The exec
-/// wrapper attaches a resumed card's spawned provider after the spawn, so a provider that forked
-/// and registered first spoke before its process named the card's instance.
 pub(super) fn superseded_on_attach(
     workspace_id: &WorkspaceId,
     session_name: &str,
@@ -1041,10 +982,6 @@ pub(super) fn superseded_on_attach(
         })
 }
 
-/// Whether root session `speaker` of `kind`, placed at `speaker_at`, ends `resumed`, placed at
-/// `resumed_at`. The exec wrapper's resume stamp revives the card it resumed until that card's
-/// provider speaks; a provider that forks on resume speaks as another session on the same pane
-/// and agent process instead, and that ends the revival rather than the next debounced reap.
 fn forked_from_resumed(
     resumed: &AgentState,
     resumed_at: (Option<&PaneRef>, Option<&RuntimeOwner>),
@@ -1076,14 +1013,6 @@ fn root_parent(
     )
 }
 
-/// Signal for adopting a child whose provider evidence proves only spawn, not
-/// completion. Because durable `SubagentAdopted` records carry only a
-/// [`LifecycleSignal`] (and replay recomputes status/phase solely through
-/// `lifecycle::step`), this maps every live `(AgentStatus, TurnPhase)` pair
-/// totally to a signal that preserves its status, phase, open ask, and turn
-/// clocks, using `SubagentStarted` only for an unseen or ended row. A running
-/// row between tools takes a keyless `AskResolved`, which `lifecycle::step`
-/// ignores outside a waiting row, so the adoption opens no turn.
 fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSignal {
     let Some(state) = child_state.filter(|state| state.ended_at.is_none()) else {
         return LifecycleSignal::SubagentStarted;
@@ -1137,8 +1066,6 @@ fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSign
     }
 }
 
-/// Whether a running child joined by its pane at its first hook still lacks the spawn
-/// metadata (type name, role, prompt) that only its parent's transcript carries.
 fn awaits_spawn_metadata(state: &AgentState) -> bool {
     state.ended_at.is_none()
         && !state.name_explicit
