@@ -141,3 +141,44 @@ fn a_named_lane_sharing_its_checkouts_place_gets_no_qualifier() {
             .all(|group| group.label_qualifier.is_none())
     );
 }
+
+#[test]
+fn foreign_named_lane_gets_folder_qualifier_without_colliding_with_other_groups() {
+    let (_, _, mut snapshot) = runtime();
+    let foreign_channel = |path: &str, label: &str| {
+        let mut lane = group(path, label);
+        lane.kind = SidebarWorktreeKind::Channel;
+        lane.key = format!("channel:{label}");
+        lane.place = Some(crate::store::snapshot::SidebarPlace {
+            path: PathBuf::from(path),
+            foreign: true,
+        });
+        lane
+    };
+    let mut local_channel = group("/repo/work", "local-lane");
+    local_channel.kind = SidebarWorktreeKind::Channel;
+    local_channel.key = "channel:local-lane".to_owned();
+    local_channel.place = Some(crate::store::snapshot::SidebarPlace {
+        path: PathBuf::from("/repo/work"),
+        foreign: false,
+    });
+    snapshot.worktree_groups = vec![
+        group("/repo/rimz", "main"),
+        foreign_channel("/x/work/app", "review"),
+        foreign_channel("/x/work/app", "app"),
+        foreign_channel("/x/work/app", "main"),
+        local_channel,
+    ]
+    .into();
+
+    disambiguate_group_labels(&mut snapshot);
+
+    assert_eq!(
+        snapshot
+            .worktree_groups
+            .iter()
+            .map(|group| group.label_qualifier.as_deref())
+            .collect::<Vec<_>>(),
+        vec![None, Some("app"), None, Some("app"), None]
+    );
+}
