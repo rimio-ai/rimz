@@ -2778,7 +2778,7 @@ fn launched_children_matches_a_parent_that_adopted_its_provider_session() {
 }
 
 #[test]
-fn launched_fleet_joins_children_and_own_peers_once() {
+fn launched_children_excludes_peers_and_team_seats() {
     let mut launcher = agent("codex", "provider-launcher", None, "terminal_1");
     launcher.launch_id = Some("launch-launcher".into());
     let mut child = agent("claude", "child", None, "terminal_2");
@@ -2797,19 +2797,16 @@ fn launched_fleet_joins_children_and_own_peers_once() {
         kind: launcher.kind.clone(),
         agent_id: "someone-else".into(),
     });
-    // A team seat reports through its team run at Done, not this fleet.
     let mut seat = peer.clone();
     seat.agent_id = "team-seat".into();
     seat.team = Some("forge".into());
     let agents = [launcher.clone(), child, peer, foreign, seat];
 
-    let fleet = launched_fleet(&agents, &launcher)
+    let children = launched_children(&agents, &launcher)
         .into_iter()
         .map(|agent| agent.agent_id.as_str())
         .collect::<Vec<_>>();
-
-    assert_eq!(fleet, ["child", "peer"]);
-    assert_eq!(launched_children(&agents, &launcher).len(), 1);
+    assert_eq!(children, ["child"]);
 }
 
 #[test]

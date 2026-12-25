@@ -234,7 +234,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
                 assert!(crate::address::launched_children(&agents, agent).contains(&child));
                 let peer = agents.iter().find(|row| row.agent_id == "peer-1").unwrap();
                 assert!(peer.launcher_is(agent));
-                assert!(crate::address::launched_fleet(&agents, agent).contains(&peer));
+                assert!(crate::harness::fleet::reporting_fleet(&agents, agent).contains(&peer));
             }
         }
     }

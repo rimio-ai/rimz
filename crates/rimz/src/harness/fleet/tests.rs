@@ -407,7 +407,7 @@ fn fleet_deduplicates_runs_in_member_order_and_reports_only_settled_rows() {
     let fleet = fleet_runs(&agents, &runs, &parent);
     let unsettled = fleet.unsettled();
     assert_eq!(unsettled.len(), 2);
-    let ordered = crate::address::launched_fleet(&agents, &parent);
+    let ordered = reporting_fleet(&agents, &parent);
     assert_eq!(unsettled[0].0.agent_id, ordered[0].agent_id);
     assert_eq!(unsettled[1].0.agent_id, ordered[1].agent_id);
     for run in &mut runs {
@@ -417,7 +417,7 @@ fn fleet_deduplicates_runs_in_member_order_and_reports_only_settled_rows() {
     assert!(!fleet.any_running());
     let settled = fleet.unreported();
     assert_eq!(settled.len(), 2, "the alias shares its run with `first`");
-    let ordered = crate::address::launched_fleet(&agents, &parent);
+    let ordered = reporting_fleet(&agents, &parent);
     assert_eq!(settled[0].0.agent_id, ordered[0].agent_id);
     runs[0].joined_at = Some(Timestamp::UNIX_EPOCH);
     runs[1].report_message_id = Some(crate::MessageId::new());
@@ -527,4 +527,37 @@ fn launch_rows_members_matches_launch_members_for_session_id_launches() {
             ("codex", "codex-1"),
         ]
     );
+}
+
+#[test]
+fn reporting_fleet_joins_children_and_own_peers_once() {
+    let mut launcher = AgentState::stub("codex", "provider-launcher", AgentStatus::Idle);
+    launcher.launch_id = Some("launch-launcher".into());
+    let mut child = AgentState::stub("claude", "child", AgentStatus::Idle);
+    child.parent_agent_id = Some("launch-launcher".into());
+    child.parent_agent_kind = Some(launcher.kind.clone());
+    child.launch_depth = Some(1);
+    let mut peer = AgentState::stub("claude", "peer", AgentStatus::Idle);
+    peer.launch_depth = Some(1);
+    peer.launched_by = Some(crate::agents::LaunchedBy {
+        kind: launcher.kind.clone(),
+        agent_id: "launch-launcher".into(),
+    });
+    let mut foreign = peer.clone();
+    foreign.agent_id = "foreign-peer".into();
+    foreign.launched_by = Some(crate::agents::LaunchedBy {
+        kind: launcher.kind.clone(),
+        agent_id: "someone-else".into(),
+    });
+    let mut seat = peer.clone();
+    seat.agent_id = "team-seat".into();
+    seat.team = Some("forge".into());
+    let agents = [launcher.clone(), child, peer, foreign, seat];
+
+    let fleet = reporting_fleet(&agents, &launcher)
+        .into_iter()
+        .map(|agent| agent.agent_id.as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(fleet, ["child", "peer"]);
 }
