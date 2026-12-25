@@ -524,8 +524,9 @@ fn ambiguity_for_unbound_panes_uses_pane_addresses() {
         "2 agents: zellij:terminal_1, zellij:terminal_2"
     );
     for pane in &peers {
-        let matches =
-            resolve_mentions(&pane.pane_id.to_string(), None, &context(None), &candidates).unwrap();
+        let matches = Pool::new(&candidates, &candidates)
+            .resolve(&pane.pane_id.to_string(), None, &context(None))
+            .unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].pane_id, pane.pane_id);
     }

@@ -485,7 +485,7 @@ pub fn live_rows<'a>(
 ) -> Vec<AgentRow<'a>> {
     let roster = Roster::of(snapshot);
     roster
-        .candidates
+        .candidates()
         .iter()
         .copied()
         .filter(|agent| agent.is_launched_child() || pane_bound(snapshot, agent))
@@ -510,7 +510,7 @@ pub fn closed_rows<'a>(
     let roster = Roster::of(audit);
     let live_roster = Roster::of(live);
     roster
-        .candidates
+        .candidates()
         .iter()
         .copied()
         .filter(|agent| !agent.replaced)
