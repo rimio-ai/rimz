@@ -1170,7 +1170,7 @@ fn compact_message_for_target<'a>(
     Some((record, threshold, agent))
 }
 
-pub fn already_compacted_at(store: &Store, agent: &AgentState, used: u64) -> bool {
+pub(super) fn already_compacted_at(store: &Store, agent: &AgentState, used: u64) -> bool {
     let live = store
         .list_messages()
         .map(|messages| {

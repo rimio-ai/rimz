@@ -14,7 +14,7 @@ use rimz::harness::fleet::FleetRuns;
 use rimz::harness::run;
 use rimz::harness::run::report::{Clock, ReportErr, ResponseFile, compose_digest};
 use rimz::ids::{AgentKind, AgentSessionId, MessageId, RunId};
-use rimz::message::deliver::{DeliveryPolicy, deliver_one};
+use rimz::message::deliver::deliver_queued;
 use rimz::message::synthetic::SyntheticMessage;
 use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
 use rimz::store::run::RunRecord;
@@ -210,16 +210,7 @@ pub(super) fn report_fleet_with_kind(
                 .unwrap_or_else(|| parent.agent_id.to_string()),
         });
     }
-    let delivered = match pane_id {
-        Some(pane_id) => deliver_one(
-            workspace,
-            store,
-            &message_id,
-            Some(pane_id.mux()),
-            DeliveryPolicy::Boundary,
-        )?,
-        None => false,
-    };
+    let delivered = deliver_queued(workspace, store, &message_id, pane_id)?;
     Ok(ReportOutcome::Queued {
         message_id,
         delivered,

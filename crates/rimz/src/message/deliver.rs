@@ -379,15 +379,23 @@ pub enum DeliveryReport {
     StoppedAfterKey,
 }
 
-pub fn deliver_one(
+pub fn deliver_queued(
     workspace: &ResolvedWorkspace,
     store: &Store,
     message_id: &MessageId,
-    mux: Option<MuxName>,
-    policy: DeliveryPolicy,
+    pane: Option<&PaneId>,
 ) -> Result<bool> {
+    let Some(pane) = pane else {
+        return Ok(false);
+    };
     Ok(matches!(
-        deliver_one_report(workspace, store, message_id, mux, policy)?,
+        deliver_one_report(
+            workspace,
+            store,
+            message_id,
+            Some(pane.mux()),
+            DeliveryPolicy::Boundary,
+        )?,
         DeliveryReport::Sent { .. }
     ))
 }

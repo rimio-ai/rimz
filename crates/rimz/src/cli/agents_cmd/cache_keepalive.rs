@@ -44,7 +44,7 @@ pub(super) fn run(request: CacheKeepaliveRequest) -> Result<()> {
         &ctx.workspace,
         &ctx.store,
         &message,
-        Some(&request.pane_id),
+        &request.pane_id,
         DeliveryFailureDisposition::Terminal,
         CLOSED_GATE,
     );

@@ -368,7 +368,7 @@ pub(super) fn deliver_message(message_id: MessageId, globals: &GlobalFlags) -> R
     // Settle so the agent's state stabilizes after the hook fired; the ordered check below is the
     // decision.
     std::thread::sleep(rimz::message::settle_duration_from_env());
-    deliver::deliver_one(
+    deliver::deliver_one_report(
         workspace,
         store,
         &message_id,

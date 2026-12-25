@@ -52,7 +52,7 @@ pub fn run_auto_continue(request: AutoContinueRequest) -> Result<()> {
                 workspace,
                 store,
                 &message_id,
-                Some(&request.pane_id),
+                &request.pane_id,
                 rimz::message::deliver::DeliveryPolicy::Boundary,
                 DeliveryFailureDisposition::Retry,
                 &reason,
@@ -74,7 +74,7 @@ pub fn run_auto_continue(request: AutoContinueRequest) -> Result<()> {
                 workspace,
                 store,
                 &message,
-                Some(&request.pane_id),
+                &request.pane_id,
                 DeliveryFailureDisposition::Retry,
                 &reason,
             )

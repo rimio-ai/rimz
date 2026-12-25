@@ -11,10 +11,7 @@ use rimz::harness::assist_log::{Assist, AssistRecord};
 use rimz::harness::cache_keepalive::SeatPolicy;
 use rimz::harness::idle_compact::{IdleCompactRequest, due_compaction};
 use rimz::ids::MessageId;
-use rimz::message::compact::{
-    CompactErr, CompactOutcome, CompactRequest, refuse_repeat, send_compact,
-};
-use rimz::message::send::already_compacted_at;
+use rimz::message::compact::{CompactOutcome, CompactRequest, idle_compaction_spent, send_compact};
 use rimz::store::message::MessageSender;
 use rimz::store::snapshot::find_agent;
 
@@ -59,15 +56,10 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
             "idle-compaction context reading changed before helper validation",
         );
     }
-    if already_compacted_at(store, agent, occupied_tokens) {
+    if idle_compaction_spent(store, agent, occupied_tokens)
+        .context("checking idle-compaction eligibility")?
+    {
         return Ok(());
-    }
-    match refuse_repeat(store, agent, Timestamp::now()) {
-        Ok(()) => {}
-        Err(CompactErr::Compacting | CompactErr::Pending { .. } | CompactErr::Repeated { .. }) => {
-            return Ok(());
-        }
-        Err(err) => return Err(err).context("checking idle-compaction eligibility"),
     }
     // The decision is the session's, so a pane holding another session of its launch is no
     // target either.

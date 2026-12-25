@@ -44,7 +44,7 @@ pub fn deliver_now(
     workspace: &ResolvedWorkspace,
     store: &Store,
     message: &MessageRecord,
-    pane: Option<&PaneId>,
+    pane: &PaneId,
     on_miss: DeliveryFailureDisposition,
     fallback_reason: &str,
 ) -> Result<bool> {
@@ -66,7 +66,7 @@ pub fn attempt_now(
     workspace: &ResolvedWorkspace,
     store: &Store,
     message_id: &MessageId,
-    pane: Option<&PaneId>,
+    pane: &PaneId,
     policy: DeliveryPolicy,
     on_miss: DeliveryFailureDisposition,
     fallback_reason: &str,
@@ -105,13 +105,13 @@ pub(super) fn attempt_now_report(
     workspace: &ResolvedWorkspace,
     store: &Store,
     message_id: &MessageId,
-    pane: Option<&PaneId>,
+    pane: &PaneId,
     policy: DeliveryPolicy,
     on_miss: DeliveryFailureDisposition,
     fallback_reason: &str,
 ) -> Result<Attempted> {
     let outcome =
-        deliver::deliver_one_report(workspace, store, message_id, pane.map(PaneId::mux), policy);
+        deliver::deliver_one_report(workspace, store, message_id, Some(pane.mux()), policy);
     let pressed = matches!(
         outcome,
         Ok(DeliveryReport::StoppedAfterKey
