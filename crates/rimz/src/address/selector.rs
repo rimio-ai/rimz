@@ -1,11 +1,3 @@
-//! The agent selector: one flat row per addressable agent, the field table
-//! naming its columns, the `--filter` query grammar over those fields, and the
-//! default set (live top-level agents) a query steps aside from.
-//!
-//! The row is the one source of the field vocabulary: its serialized keys, the
-//! filter's field names, `--filter help`, and completion all read
-//! [`Field::ALL`].
-
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -23,7 +15,6 @@ use crate::utils::filter::{self, Op, TermError, Word, glob};
 use crate::utils::suggest::nearest_name;
 use crate::utils::time::parse_compact_duration;
 
-/// One column of the flat agent row, by the name the JSON key and filter share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
@@ -117,7 +108,6 @@ impl Field {
         }
     }
 
-    /// The words an enum field accepts; empty for every other kind.
     pub fn values(self) -> Vec<&'static str> {
         match self {
             Self::Status => STATUSES.iter().map(|status| status.as_str()).collect(),
@@ -128,7 +118,6 @@ impl Field {
     }
 }
 
-/// How a field's values are written and compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     Text,
@@ -153,7 +142,6 @@ impl FieldKind {
         }
     }
 
-    /// How a value of this kind is written, for help and completion.
     pub const fn hint(self) -> &'static str {
         match self {
             Self::Text => "words, * wildcard",
@@ -174,7 +162,6 @@ impl FieldKind {
     }
 }
 
-/// Every displayed status the `status` field accepts, in [`status_slot`] order.
 const STATUSES: [AgentStatus; 7] = [
     AgentStatus::Running,
     AgentStatus::Waiting,
@@ -185,7 +172,6 @@ const STATUSES: [AgentStatus; 7] = [
     AgentStatus::Sleeping,
 ];
 
-/// A new `AgentStatus` variant fails to compile here until `STATUSES` names it.
 const fn status_slot(status: AgentStatus) -> usize {
     match status {
         AgentStatus::Running => 0,
@@ -233,8 +219,6 @@ fn serialize_error<S: serde::Serializer>(
     error.map(error_word).serialize(serializer)
 }
 
-/// One addressable agent as `agents list` prints and filters it. A missing
-/// value serializes as `null` and is the filter's `none`.
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentRow<'a> {
     #[serde(skip)]
@@ -268,8 +252,6 @@ pub struct AgentRow<'a> {
 }
 
 impl<'a> AgentRow<'a> {
-    /// The row for one agent of `source`, addressed and judged live as
-    /// [`rows`] does.
     pub fn of(
         agent: &'a AgentState,
         source: &'a SidebarSnapshot,
@@ -296,23 +278,18 @@ impl<'a> AgentRow<'a> {
         self.agent
     }
 
-    /// The snapshot the row was projected from: the live room, or Audit for a
-    /// closed session.
     pub fn source(&self) -> &'a SidebarSnapshot {
         self.source
     }
 
-    /// The displayed status and phase, as `card_status` projects them.
     pub fn card(&self) -> (AgentStatus, TurnPhase) {
         (self.status, self.phase)
     }
 
-    /// The shortest address that resolves back to this one agent.
     pub fn handle(&self) -> &str {
         &self.handle
     }
 
-    /// The launched parent's address, as the `parent` column prints it.
     pub fn parent(&self) -> Option<&str> {
         self.parent.as_deref()
     }
@@ -383,7 +360,6 @@ impl<'a> AgentRow<'a> {
         }
     }
 
-    /// Whether the agent is unended and bound to a pane.
     pub fn live(&self) -> bool {
         self.live
     }
@@ -432,16 +408,12 @@ impl<'a> AgentRow<'a> {
     }
 }
 
-/// The agent's own sidebar card row; a launched child has none and nests
-/// under its parent's.
 pub fn card_row<'s>(snapshot: &'s SidebarSnapshot, agent: &AgentState) -> Option<&'s SidebarRow> {
     snapshot
         .rows()
         .find(|row| row.is_agent() && row.id == agent.agent_id.as_str())
 }
 
-/// The nested child card a child displays through, under the parent its launch
-/// stamp names (a launch id or a prior one resolves to the parent's row).
 pub fn child_card<'s>(
     snapshot: &'s SidebarSnapshot,
     agent: &AgentState,
@@ -471,8 +443,6 @@ pub fn rows<'a>(
     rows
 }
 
-/// Rows for every addressable agent the live snapshot carries: pane-bound
-/// roots and launched children, ended children included.
 pub(super) fn live_rows<'a>(
     snapshot: &'a SidebarSnapshot,
     demotion: &ParkDemotion,
@@ -490,11 +460,6 @@ pub(super) fn live_rows<'a>(
         .collect()
 }
 
-/// Rows for the Audit projection's closed sessions: ended, or gone from the
-/// live snapshot, and not already `listed`. A session a swap replaced is no
-/// closed agent: its agent is the holder, listed on its own. Each is addressed so that live
-/// resolution misses it and Audit resolution finds it where such an address
-/// exists; otherwise it keeps its short Audit address.
 pub(super) fn closed_rows<'a>(
     audit: &'a SidebarSnapshot,
     live: &SidebarSnapshot,
@@ -528,19 +493,14 @@ pub(super) fn closed_rows<'a>(
         .collect()
 }
 
-/// Which lanes a selection reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneScope<L> {
-    /// Every lane of the room.
     Room,
-    /// The caller's current lane, which a query naming `lane` replaces.
     Current(L),
-    /// A lane the caller named, which holds beside any lane the query names.
     Named(L),
 }
 
 impl<L> LaneScope<L> {
-    /// The one lane `query` reads under this scope, or `None` for every lane.
     pub fn lane(self, query: &Query) -> Option<L> {
         match self {
             Self::Current(_) if query.names(Field::Lane) || query.names(Field::Launcher) => None,
@@ -566,9 +526,6 @@ impl<L> LaneScope<L> {
     }
 }
 
-/// The rows `query` admits within `scope`: [`rows`] over `live` and `audit`
-/// when the query reads closed sessions, kept to the lane the scope reads and
-/// to the query's default set and terms.
 pub fn rows_in_scope<'a>(
     live: &'a SidebarSnapshot,
     audit: Option<&'a SidebarSnapshot>,
@@ -592,10 +549,6 @@ pub fn rows_in_scope<'a>(
     rows
 }
 
-/// The short Audit address, or `@<agent_id>` when the short one also names a
-/// live agent. A provisional id resolves nowhere, live or Audit, so such a
-/// row's line names no agent rather than the live holder of its name: an
-/// action misses and `agents show` finds nothing.
 fn closed_address(
     agent: &AgentState,
     audit: &Roster<'_>,
@@ -616,8 +569,6 @@ fn pane_bound(snapshot: &SidebarSnapshot, agent: &AgentState) -> bool {
         .any(|pane| pane.agent_id.as_ref() == Some(&agent.agent_id))
 }
 
-/// A parsed `--filter` query: every term must match. An `@me` value matches
-/// only once [`Query::with_caller`] has bound the calling agent.
 #[derive(Clone, Debug, Default)]
 pub struct Query {
     terms: Vec<Term>,
@@ -636,7 +587,6 @@ enum Value {
     None,
     Any,
     Text(String),
-    /// `@me` in an agent-reference term: the calling agent.
     Me,
     Status(AgentStatus),
     Error(TurnErrorClass),
@@ -644,7 +594,6 @@ enum Value {
     Number(f64),
 }
 
-/// A filter the grammar or the field table refuses; each names its term.
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
     #[error("empty filter: write <field><op><value>, such as status=idle; see `--filter help`")]
@@ -677,7 +626,6 @@ pub enum QueryError {
 }
 
 impl Query {
-    /// Parse every `--filter` flag; flags and space-separated terms AND.
     pub fn parse<S: AsRef<str>>(filters: &[S]) -> Result<Self, QueryError> {
         let mut terms = Vec::new();
         for filter in filters {
@@ -695,26 +643,21 @@ impl Query {
         })
     }
 
-    /// Whether an agent-reference term names `@me`, which needs a caller bound.
     pub fn names_me(&self) -> bool {
         self.terms
             .iter()
             .any(|term| term.values.contains(&Value::Me))
     }
 
-    /// The query with `@me` bound to `caller`, the agent running the command.
     pub fn with_caller(mut self, caller: &AgentState) -> Self {
         self.caller = Some(Box::new(caller.clone()));
         self
     }
 
-    /// Whether a term names `field`, which replaces that field's default.
     pub fn names(&self, field: Field) -> bool {
         self.terms.iter().any(|term| term.field == field)
     }
 
-    /// Whether a closed session can match: `live` is named and every `live`
-    /// term admits `no`.
     pub fn reads_closed(&self) -> bool {
         self.names(Field::Live)
             && self
@@ -724,9 +667,6 @@ impl Query {
                 .all(|term| term.holds(|value| matches!(value, Value::Live(false) | Value::Any)))
     }
 
-    /// The default set (live, top-level) where its field is unnamed, then every
-    /// term. A `launcher` term replaces the top-level default, since what an
-    /// agent launched includes its children.
     pub fn admits(&self, row: &AgentRow<'_>, reader: &AddressContext) -> bool {
         (self.names(Field::Live) || row.live)
             && (self.names(Field::Parent)
@@ -735,7 +675,6 @@ impl Query {
             && self.matches(row, reader)
     }
 
-    /// Every term, without the default set: for a caller that chooses its own.
     pub fn matches(&self, row: &AgentRow<'_>, reader: &AddressContext) -> bool {
         let caller = self.caller.as_deref();
         self.terms
@@ -779,7 +718,6 @@ impl Term {
         Ok(Self { field, op, values })
     }
 
-    /// `=` holds when any value does, `!=` when none does.
     fn holds(&self, test: impl Fn(&Value) -> bool) -> bool {
         self.op.holds(&self.values, test)
     }
@@ -858,10 +796,6 @@ fn parse_value(field: Field, word: &Word, term: &str) -> Result<Value, QueryErro
     }
 }
 
-/// Whether an address value can name something: a wildcard always can, a
-/// lane or team needs a name after its sigil, and a parent must parse as an
-/// address whose selector holds no second sigil (`parse_selector` reads
-/// `@@x` as the selector `@x`).
 fn address_value(field: Field, raw: &str) -> bool {
     if raw.contains('*') {
         return true;
@@ -880,12 +814,10 @@ fn address_value(field: Field, raw: &str) -> bool {
     }
 }
 
-/// A field whose value names one agent, where `@me` reads as the caller.
 const fn is_agent_ref(field: Field) -> bool {
     matches!(field, Field::Parent | Field::Launcher)
 }
 
-/// A bare word is a handle: `coder` reads as `@coder`.
 fn as_address(text: &str) -> String {
     let bare_word = text
         .chars()
@@ -961,7 +893,6 @@ fn value_matches(
     }
 }
 
-/// A wildcard compares the lane label; a name takes the scope rule `#lane` uses.
 fn lane_matches(row: &AgentRow<'_>, text: &str) -> bool {
     let text = text.trim_start_matches('#');
     if text.contains('*') {
@@ -970,7 +901,6 @@ fn lane_matches(row: &AgentRow<'_>, text: &str) -> bool {
     agent_in_lane(row.agent, &LaneSelector::parse(Some(text)))
 }
 
-/// `@` is optional, and a pattern without `#lane` ignores the address's lane.
 fn handle_matches(handle: &str, pattern: &str) -> bool {
     let handle = handle.trim_start_matches('@');
     let pattern = pattern.trim_start_matches('@');
@@ -995,7 +925,6 @@ fn ref_matches(
         .is_ok_and(|matches| matches.into_iter().any(matches_target))
 }
 
-/// Whether `agent`'s `field` link names `target`, matched by launch id.
 fn is_ref_to(field: Field, agent: &AgentState, target: &AgentState) -> bool {
     match field {
         Field::Parent => agent.is_launched_child() && agent.parent_is(target),
@@ -1004,17 +933,12 @@ fn is_ref_to(field: Field, agent: &AgentState, target: &AgentState) -> bool {
     }
 }
 
-/// One selected agent: the address an action resolves at act time and, for a
-/// filter row or a pinned stdin line, the agent that address named at
-/// selection, so the act-time read can tell that agent apart from one that has
-/// since taken the address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selected {
     pub address: String,
     pub agent: Option<(AgentKind, AgentSessionId)>,
 }
 
-/// Why a selected address no longer names the agent selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionMoved {
     #[error("now names another agent than the one selected")]
@@ -1024,10 +948,6 @@ pub enum SelectionMoved {
 }
 
 impl Selected {
-    /// Whether `agent`, what the address resolves to now, is still the agent
-    /// selected and still live. `None` is a target with no agent, such as a
-    /// bare pane: an unpinned address may name one, while for a pinned one it
-    /// means the agent selected has gone from behind the address.
     pub fn check(&self, agent: Option<&AgentState>) -> Result<(), SelectionMoved> {
         let Some((kind, id)) = &self.agent else {
             return match agent {

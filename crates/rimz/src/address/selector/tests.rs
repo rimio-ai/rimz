@@ -1,5 +1,3 @@
-//! Unit tests for the agent selector: grammar, field table, match, defaults.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
@@ -475,9 +473,6 @@ fn every_printed_address_resolves_back_to_its_row() {
     closed_otter.ended_at = Some(now());
     let mut closed_wren = agent("wren", "%8");
     closed_wren.ended_at = Some(now());
-    // Sessions a swap replaced, as the Audit projection marks them: the old
-    // session whose process has not ended yet, and one that has. Neither is a
-    // closed agent; the agent is the live holder.
     let mut replaced_live = agent("owl-prior", "%5");
     replaced_live.name = Some("owl".into());
     replaced_live.replaced = true;
@@ -495,7 +490,11 @@ fn every_printed_address_resolves_back_to_its_row() {
         .iter()
         .map(|row| row.agent().agent_id.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(closed_ids, ["otter-old", "wren"]);
+    assert_eq!(
+        closed_ids,
+        ["otter-old", "wren"],
+        "swap-replaced sessions are excluded from closed rows whether live or ended"
+    );
     assert!(closed.iter().all(|row| !row.live));
     for row in &listed {
         let matches = resolve_many(&live, row.handle(), None, &reader()).unwrap();
@@ -649,8 +648,6 @@ fn a_closed_provisional_row_never_prints_a_live_agents_name() {
     let mut holder = agent("s-live", "%1");
     holder.name = Some("otter".into());
     let live = snapshot(vec![holder], &["s-live"]);
-    // A card that ended before its session registered: without a pane, or in
-    // the pane the live agent now holds, no Audit form beyond the name is left.
     for pane in [None, Some("%1")] {
         let mut closed = agent("launch_abc", "%9");
         closed.pane = pane.map(|pane| PaneRef::from_id(PaneId::from_parts(MuxName::Tmux, pane)));
@@ -681,9 +678,6 @@ fn a_closed_provisional_row_never_prints_a_live_agents_name() {
     }
 }
 
-/// Selection pins the agent; an act-time read that finds the address taken by
-/// another agent, or the agent ended or gone since, refuses it, and the reason
-/// names no address, which the caller prints beside it.
 #[test]
 fn a_selected_address_holds_only_while_it_names_the_live_agent_selected() {
     let pinned = Selected {
@@ -697,10 +691,15 @@ fn a_selected_address_holds_only_while_it_names_the_live_agent_selected() {
     assert_eq!(pinned.check(Some(&ended)), Err(SelectionMoved::Ended));
     let fox = agent("fox", "%2");
     assert_eq!(pinned.check(Some(&fox)), Err(SelectionMoved::Another));
-    assert_eq!(pinned.check(None), Err(SelectionMoved::Ended));
+    assert_eq!(
+        pinned.check(None),
+        Err(SelectionMoved::Ended),
+        "a pinned selection treats an absent agent as ended"
+    );
     assert_eq!(
         SelectionMoved::Another.to_string(),
-        "now names another agent than the one selected"
+        "now names another agent than the one selected",
+        "reason names no address because the caller prints the address beside it"
     );
     assert_eq!(SelectionMoved::Ended.to_string(), "has ended");
 
@@ -720,9 +719,6 @@ fn launched_by(agent: &mut AgentState, kind: &str, launcher: &str) {
     });
 }
 
-/// `root` launched a child, a peer in another lane (stamped by kind `claude`
-/// with root's launch id, as a molt leaves it), and a team seat; `other` is
-/// unrelated and launched `stray`.
 fn launcher_room() -> SidebarSnapshot {
     let ids = ["root", "kid", "peer", "seat", "other", "stray"];
     snapshot(launcher_agents(), &ids)

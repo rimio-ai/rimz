@@ -1,5 +1,3 @@
-//! Unit tests for the agent-address grammar.
-
 use std::collections::HashMap;
 
 use jiff::Timestamp;
@@ -154,7 +152,6 @@ fn instance_address_pins_the_agent_instance_across_peer_arrivals() {
     ]
     .into();
 
-    // Arrival snapshot: add peers sharing kind, role, and profile in `#pair`.
     let mut peer_roled = agent("claude", "sess-peer-roled", Some("pair"), "terminal_11");
     peer_roled.role = Some("coder".into());
     peer_roled.name = Some("keen-wren".into());
@@ -199,8 +196,6 @@ fn instance_address_pins_the_agent_instance_across_peer_arrivals() {
                 pinned.agent_id
             );
 
-            // Once the pinned instance leaves while its same-kind/role/profile peers remain,
-            // the pin must stop matching rather than following a peer.
             let mut without_pinned = after_arrivals.clone();
             std::sync::Arc::make_mut(&mut without_pinned.agents)
                 .retain(|candidate| candidate.agent_id != pinned.agent_id);
@@ -249,7 +244,6 @@ fn instance_address_pins_the_agent_instance_across_peer_arrivals() {
         "@launch_prov_bare"
     );
 
-    // Absent rows fall back without needing membership in the live roster.
     let absent_reg = agent("claude", "sess-absent", Some("pair"), "terminal_20");
     assert_eq!(
         instance_address(&absent_reg, &snapshot, &context(None)),
@@ -297,13 +291,13 @@ fn resolve_prefers_name_ordinal_kind_then_session_prefix() {
         resolve_one(&snapshot, "@claude", None, &context(None)),
         Err(TargetErr::Ambiguous { .. })
     ));
-    // Compact channel form picks the worktree basename.
     assert_eq!(
         resolve_one(&snapshot, "@claude#x.y", None, &context(None))
             .unwrap()
             .agent_id
             .as_str(),
-        "session-beta"
+        "session-beta",
+        "compact channel form picks the worktree basename"
     );
     assert_eq!(
         resolve_one(&snapshot, "@lucid-atlas#root", None, &context(None))
@@ -326,11 +320,13 @@ fn resolve_prefers_name_ordinal_kind_then_session_prefix() {
             .as_str(),
         "session-alpha"
     );
-    // `claude@main` is just an unknown name now, not "claude in main".
-    assert!(matches!(
-        resolve_one(&snapshot, "@claude@main", None, &context(None)),
-        Err(TargetErr::NoMatch { .. })
-    ));
+    assert!(
+        matches!(
+            resolve_one(&snapshot, "@claude@main", None, &context(None)),
+            Err(TargetErr::NoMatch { .. })
+        ),
+        "claude@main is an unknown name, not a channel infix"
+    );
 }
 
 #[test]
@@ -356,13 +352,14 @@ fn provisional_launch_id_is_not_a_session_prefix() {
 
 #[test]
 fn require_mention_demands_the_sigil() {
-    // message enforces `@`; pane ids are exempt.
     assert!(require_mention("claude").is_err());
     assert!(require_mention("@claude").is_ok());
     assert!(require_mention("@all").is_ok());
-    assert!(require_mention("tmux:%1").is_ok());
-    // The removed `selector@worktree` infix is not a mention.
-    assert!(require_mention("claude@main").is_err());
+    assert!(require_mention("tmux:%1").is_ok(), "pane ids bypass `@`");
+    assert!(
+        require_mention("claude@main").is_err(),
+        "removed selector@worktree infix is not a mention"
+    );
 }
 
 #[test]
@@ -428,7 +425,6 @@ fn at_kind_fans_out_but_resolve_one_is_ambiguous() {
         resolve_one(&snapshot, "@claude", None, &context(None)),
         Err(TargetErr::Ambiguous { .. })
     ));
-    // A specific ordinal stays single.
     assert_eq!(
         resolve_one(&snapshot, "@claude-2", None, &context(None))
             .unwrap()
@@ -671,11 +667,13 @@ fn current_channel_scoping_rules() {
             .as_str(),
         "session-feat"
     );
-    // No current channel must not silently narrow — both are visible.
-    assert!(matches!(
-        resolve_one(&snapshot, "@claude", None, &context(None)),
-        Err(TargetErr::Ambiguous { .. })
-    ));
+    assert!(
+        matches!(
+            resolve_one(&snapshot, "@claude", None, &context(None)),
+            Err(TargetErr::Ambiguous { .. })
+        ),
+        "no current channel sees every lane rather than narrowing"
+    );
 }
 
 #[test]
@@ -718,17 +716,14 @@ fn stamped_in_place_team_channel_scopes_without_team_fallback() {
 
 #[test]
 fn channel_team_reads_the_stamped_team_of_each_lane_shape() {
-    // In place at trunk: the lane is the team's name.
     let mut planner = agent("claude", "session-planner", None, "terminal_1");
     planner.worktree_path = Some("/code/team-channel".to_owned());
     in_lane(&mut planner, "forge");
     planner.team = Some("forge".to_owned());
-    // Worktree: the lane is the directory basename, which names no team at all.
     let mut scout = agent("codex", "session-scout", None, "terminal_2");
     scout.worktree_path = Some("/code/feat-x".to_owned());
     in_lane(&mut scout, "feat-x");
     scout.team = Some("forge".to_owned());
-    // A teamless agent contributes nothing.
     let mut solo = agent("claude", "session-solo", None, "terminal_3");
     solo.worktree_path = Some("/code/team-channel".to_owned());
     in_lane(&mut solo, "docs");
@@ -1134,12 +1129,9 @@ fn handle_is_shortest_unambiguous_and_round_trips() {
     snapshot.agents = vec![solo, a, b].into();
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
-    // The only claude in `docs` reads as the bare kind; two claudes sharing
-    // `root` each show their pet name.
     assert_eq!(agent_handle(peers[0], &peers, true), "@claude#docs");
     assert_eq!(agent_handle(peers[1], &peers, true), "@calm-fox#root");
     assert_eq!(agent_handle(peers[2], &peers, true), "@bright-lark#root");
-    // The grouped form drops the channel — it is the section header.
     assert_eq!(agent_handle(peers[1], &peers, false), "@calm-fox");
     assert_eq!(
         resolve_one(&snapshot, "@claude-2#root", None, &context(None))
@@ -1148,7 +1140,6 @@ fn handle_is_shortest_unambiguous_and_round_trips() {
         peers[2].agent_id
     );
 
-    // Every rendered handle resolves back to exactly its own agent.
     for &agent in &peers {
         let handle = agent_handle(agent, &peers, true);
         assert_eq!(
@@ -1190,8 +1181,6 @@ fn absent_agent_prefers_petname_to_ordinal() {
 #[test]
 fn handle_falls_back_to_petname_without_an_ordinal() {
     let mut snapshot = empty_snapshot();
-    // Two codex sessions share a channel but carry no ordinal — the stable
-    // petname is the only thing that still names one.
     let mut a = agent("codex", "session-a", Some("main"), "terminal_1");
     a.name = Some("swift-otter".to_owned());
     let mut b = agent("codex", "session-b", Some("main"), "terminal_2");
@@ -1220,7 +1209,6 @@ fn handle_with_name_pairs_a_name_only_where_it_differs() {
             Some("proud-garden"),
             "@sol#root (@proud-garden)",
         ),
-        // A role with an explicit name: the handle is the role.
         ("@coder", Some("writer"), "@coder (@writer)"),
         ("@agent", None, "@agent"),
     ] {
@@ -1481,9 +1469,6 @@ fn legacy_subagent_sender_still_decodes() {
 #[test]
 fn channelless_handle_disambiguates_against_same_kind_elsewhere() {
     let mut snapshot = empty_snapshot();
-    // A claude running outside any worktree, beside a claude in `root`. The
-    // loose one has no `#channel` suffix to scope a bare `@claude`, so its
-    // handle must fall to the globally-unique petname — and round-trip.
     let mut loose = agent("claude", "session-loose", None, "terminal_1");
     loose.name = Some("lucid-atlas".to_owned());
     loose.kind_ordinal = Some(1);
@@ -1493,7 +1478,6 @@ fn channelless_handle_disambiguates_against_same_kind_elsewhere() {
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
     assert_eq!(agent_handle(peers[0], &peers, true), "@lucid-atlas");
-    // The trunk claude is the only one of its kind there — bare kind + channel.
     assert_eq!(agent_handle(peers[1], &peers, true), "@claude#root");
     for &one in &peers {
         let handle = agent_handle(one, &peers, true);
@@ -1511,8 +1495,6 @@ fn channelless_handle_disambiguates_against_same_kind_elsewhere() {
 #[test]
 fn channelless_handle_falls_back_to_session_without_a_petname() {
     let mut snapshot = empty_snapshot();
-    // No petname and a same-kind agent elsewhere: the session id is the only
-    // address left that still names exactly the loose agent.
     let loose = agent("claude", "session-loose", None, "terminal_1");
     let in_main = agent("claude", "session-main", Some("main"), "terminal_2");
     snapshot.agents = vec![loose, in_main].into();
@@ -1541,8 +1523,6 @@ fn profile_resolves_as_a_profile_handle_and_renders_first() {
     snapshot.agents = vec![planner, explorer].into();
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
-    // The profile names exactly its agent; the shared kind names both, so it is
-    // an explicit ambiguity — `@claude` matches the profileed claudes too.
     assert_eq!(
         resolve_one(&snapshot, "@planner", None, &context(None))
             .unwrap()
@@ -1554,7 +1534,6 @@ fn profile_resolves_as_a_profile_handle_and_renders_first() {
         resolve_one(&snapshot, "@claude", None, &context(None)),
         Err(TargetErr::Ambiguous { .. })
     ));
-    // The handle prefers the profile and round-trips back to its own agent.
     assert_eq!(agent_handle(peers[0], &peers, true), "@planner#auth");
     assert_eq!(agent_handle(peers[1], &peers, true), "@explorer#auth");
     for &one in &peers {
@@ -1616,9 +1595,6 @@ fn explicit_name_renders_and_round_trips_before_profile() {
         "session-writer"
     );
 
-    // The agent whose profile text `writer` is now claimed by the explicit name
-    // falls through to its kind, so its rendered handle still round-trips to
-    // itself instead of colliding with `@writer`.
     let profiled_handle = agent_handle(peers[1], &peers, true);
     assert_eq!(profiled_handle, "@codex#auth");
     assert_eq!(
@@ -1677,8 +1653,6 @@ fn kind_name_profile_handle_uses_round_tripping_disambiguator() {
 #[test]
 fn shared_profile_degrades_to_the_kind_ordinal_handle() {
     let mut snapshot = empty_snapshot();
-    // Two `planner`s share one channel: the profile is no longer unique, so the
-    // handle falls back to the disambiguating kind ordinal.
     let mut a = agent("claude", "session-a", Some("auth"), "terminal_1");
     a.profile = Some("planner".to_owned());
     a.kind_ordinal = Some(1);
@@ -1938,14 +1912,14 @@ fn message_header_falls_back_to_stored_identity_when_sender_is_absent() {
         message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("docs"))).unwrap(),
         "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#root (reviewer)\nContent:\n"
     );
-    // The project directory's name is trunk's old spelling, read as any lane.
     let MessageSender::Agent { channel, .. } = &mut sender else {
         unreachable!();
     };
     *channel = Some(crate::ids::LaneName::dashed("project"));
     assert_eq!(
         message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("docs"))).unwrap(),
-        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#project (reviewer)\nContent:\n"
+        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#project (reviewer)\nContent:\n",
+        "project directory name is treated as an ordinary lane, not trunk"
     );
     assert_eq!(
         message_header(
@@ -2065,44 +2039,39 @@ fn pane_binding_rejects_wrong_channel_and_stale_panes() {
     let stale = bound_pane("claude", 1, "stale", "session-gone", "docs", "terminal_2");
     assert!(pane_binding(&snapshot, &stale).is_none());
 
-    // With no pane stamped as its own, the provisional card binds its lane's first pane.
     let matching = lazy_pane("claude", "/repo/docs", "terminal_3");
     snapshot.agent_panes = vec![wrong_channel, stale, matching.clone()].into();
     assert_eq!(
         bind_agent(&snapshot, &snapshot.agents[0]).map(|binding| &binding.pane.pane_id),
-        Some(&matching.pane_id)
+        Some(&matching.pane_id),
+        "provisional card without its own stamped pane binds its lane's first pane"
     );
 
-    // A pane stamped with the card's id wins over a sessionless pane listed before it.
     let own = bound_pane("claude", 1, "own", "launch_pending", "docs", "terminal_4");
     snapshot.agent_panes = vec![matching, own.clone()].into();
     assert_eq!(
         bind_agent(&snapshot, &snapshot.agents[0]).map(|binding| &binding.pane.pane_id),
-        Some(&own.pane_id)
+        Some(&own.pane_id),
+        "a pane stamped with the card's id beats an earlier sessionless pane"
     );
 }
 
 #[test]
 fn create_mention_extracts_type_handles_but_not_panes_or_broadcast() {
-    // A kind/profile mention yields its selector and resolved channel.
     let create = create_mention("@planner#auth", None, None)
         .unwrap()
         .expect("creatable mention");
     assert_eq!(create.selector, "planner");
     assert_eq!(create.channel.as_deref(), Some("auth"));
-    // The current channel fills in when none is named.
     let create = create_mention("@codex", None, Some("root"))
         .unwrap()
         .expect("creatable mention");
     assert_eq!(create.selector, "codex");
     assert_eq!(create.channel.as_deref(), Some("root"));
-    // An instance handle still returns its selector — the CLI refuses it by
-    // recognising it is neither a kind nor an profile.
     let create = create_mention("@claude-2", None, Some("root"))
         .unwrap()
-        .expect("mention");
+        .expect("instance handle returns its selector for CLI refusal");
     assert_eq!(create.selector, "claude-2");
-    // A pane address and the broadcast handle cannot create.
     assert!(create_mention("tmux:%1", None, None).unwrap().is_none());
     assert!(
         create_mention("@all", None, Some("root"))
@@ -2134,7 +2103,6 @@ fn agent(kind: &str, id: &str, branch: Option<&str>, raw_pane: &str) -> AgentSta
     agent
 }
 
-/// The own lane of the fixture checkout at `path`: `/repo/main` is trunk.
 fn checkout_lane(path: &str) -> Lane {
     let home = if path.ends_with("/main") {
         LaneHome::Trunk
@@ -2144,7 +2112,6 @@ fn checkout_lane(path: &str) -> Lane {
     Lane::own(home, path)
 }
 
-/// Put `row` in trunk's own lane at its checkout, as a launch there stamps it.
 fn at_trunk(row: &mut AgentState) {
     let path = row
         .worktree_path
@@ -2154,7 +2121,6 @@ fn at_trunk(row: &mut AgentState) {
     row.root_lane = true;
 }
 
-/// Put `row` in the named lane `name` homed at its checkout.
 fn in_lane(row: &mut AgentState, name: &str) {
     let home = row
         .lane
@@ -2165,8 +2131,6 @@ fn in_lane(row: &mut AgentState, name: &str) {
     row.root_lane = false;
 }
 
-/// A lazy (sessionless) agent pane as the producer would emit it into
-/// `agent_panes` — kind and pane only.
 fn lazy_pane(kind: &str, worktree_path: &str, raw_pane: &str) -> PaneAgent {
     PaneAgent {
         checkout: None,
@@ -2187,7 +2151,6 @@ fn lazy_pane(kind: &str, worktree_path: &str, raw_pane: &str) -> PaneAgent {
     }
 }
 
-/// A freshly registered live pane before cwd/channel capture lands.
 fn fresh_pane(kind: &str, raw_pane: &str) -> PaneAgent {
     PaneAgent {
         checkout: None,
@@ -2208,8 +2171,6 @@ fn fresh_pane(kind: &str, raw_pane: &str) -> PaneAgent {
     }
 }
 
-/// A bound agent pane: a session with its pet name, ordinal, and the pane the
-/// producer bound it to (which may differ from the session's own record).
 fn bound_pane(
     kind: &str,
     ordinal: u32,
@@ -2239,7 +2200,6 @@ fn bound_pane(
 
 #[test]
 fn at_kind_matches_a_lazy_agent_pane() {
-    // A bare codex pane (no session yet) is a steer target by kind.
     let mut snapshot = empty_snapshot();
     snapshot.agent_panes = vec![lazy_pane("codex", "/repo/shimmer-effect", "terminal_170")].into();
 
@@ -2253,8 +2213,6 @@ fn at_kind_matches_a_lazy_agent_pane() {
 
 #[test]
 fn lazy_panes_skip_ordinal_pet_name_and_session_selectors() {
-    // A lazy pane carries no ordinal, pet name, or session id — only
-    // `@kind`/`@all` reach it.
     let mut snapshot = empty_snapshot();
     snapshot.agent_panes = vec![lazy_pane("codex", "/repo/shimmer-effect", "terminal_170")].into();
 
@@ -2280,9 +2238,6 @@ fn lazy_panes_skip_ordinal_pet_name_and_session_selectors() {
 
 #[test]
 fn bound_pane_reaches_its_producer_bound_pane_by_petname_and_ordinal() {
-    // A cwd-bound session is steerable by pet name, ordinal, and session
-    // prefix, each landing on the pane the producer bound — even when the
-    // rollup session itself carries no stamped pane.
     let mut snapshot = empty_snapshot();
     snapshot.agent_panes = vec![bound_pane(
         "codex",
@@ -2309,7 +2264,6 @@ fn bound_pane_reaches_its_producer_bound_pane_by_petname_and_ordinal() {
 
 #[test]
 fn management_resolution_never_sees_agent_panes() {
-    // resolve_many resolves the rollup; agent_panes never leaks into it.
     let mut snapshot = empty_snapshot();
     snapshot.agent_panes = vec![lazy_pane("codex", "/repo/shimmer-effect", "terminal_170")].into();
 
@@ -2342,7 +2296,6 @@ fn at_all_fans_to_in_channel_panes_only() {
             .iter()
             .map(|target| target.kind.to_string())
             .collect();
-    // bound claude + the in-channel lazy codex; the other channel's pane is out.
     assert_eq!(kinds.len(), 2);
     assert!(kinds.contains(&"claude".to_owned()));
     assert!(kinds.contains(&"codex".to_owned()));
@@ -2912,9 +2865,6 @@ fn launch_row_by_a_session_id_skips_a_prior_holder_of_its_launch() {
     );
 }
 
-/// The two rows of the incident lane: a registered reviewer with a bound pane,
-/// and a launch card from an earlier launch that died in `starting` —
-/// provisional id, no pane, no process, same role.
 fn claimed_and_unclaimed_reviewers() -> (AgentState, AgentState) {
     let mut registered = agent(
         "claude",
@@ -3105,9 +3055,6 @@ fn the_yield_never_crosses_lanes() {
         Err(TargetErr::Ambiguous { .. })
     ));
 
-    // Rendering is lane-scoped either way (`agent_handle` sets `scoped` for both
-    // the suffixed and the grouped form), so each row keeps the role under its
-    // own lane and the handle it shows still names exactly one agent.
     let peers = addressable_agents(&snapshot);
     let handles: Vec<String> = peers
         .iter()
@@ -3436,7 +3383,6 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     snapshot.agents = vec![planner, coder].into();
     let forge = role_seat("planner");
 
-    // Bare in caller's lane, explicit #lane, flag scope, and unscoped single cohort.
     for (raw, flag, ctx) in [
         ("@leader", None, context(Some("feat"))),
         ("@leader#feat", None, context(Some("other"))),
@@ -3448,7 +3394,6 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         assert_eq!(resolved.agent_id.as_str(), "sess-plan");
     }
 
-    // Molt successor replaces predecessor, and claimed beats unclaimed.
     let mut old_leader = team_agent(
         "claude",
         "sess-old",
@@ -3483,8 +3428,6 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     .unwrap();
     assert_eq!(resolved.agent_id.as_str(), "sess-new");
 
-    // Roleless team (peer): matches written leader cell ordinal, even when
-    // `--harness`/`--tier` or `molt --harness` reroutes a cell's kind.
     let mut peer_claude = team_agent(
         "claude",
         "sess-claude",
@@ -3516,7 +3459,6 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
     .unwrap();
     assert_eq!(resolved.agent_id.as_str(), "sess-claude");
 
-    // `--harness codex` reroutes both cells to codex; cell 0 still leads.
     let mut rerouted_a = team_agent(
         "codex",
         "sess-codex-0",
@@ -3545,9 +3487,12 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         |_| Ok(Some(peer_seat.clone())),
     )
     .unwrap();
-    assert_eq!(resolved.agent_id.as_str(), "sess-codex-0");
+    assert_eq!(
+        resolved.agent_id.as_str(),
+        "sess-codex-0",
+        "cell 0 leads even when --harness codex reroutes both cells"
+    );
 
-    // `--harness claude` routes both cells to claude; only cell 0 leads.
     let mut both_claude_a = team_agent(
         "claude",
         "sess-claude-0",
@@ -3576,9 +3521,12 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         |_| Ok(Some(peer_seat.clone())),
     )
     .unwrap();
-    assert_eq!(resolved.agent_id.as_str(), "sess-claude-0");
+    assert_eq!(
+        resolved.agent_id.as_str(),
+        "sess-claude-0",
+        "cell 0 leads even when --harness claude routes both cells"
+    );
 
-    // `molt --harness codex` on cell 0: successor keeps launch_ordinal 0 and leads.
     let mut molted_old = team_agent(
         "claude",
         "sess-old-0",
@@ -3617,9 +3565,12 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
         |_| Ok(Some(peer_seat.clone())),
     )
     .unwrap();
-    assert_eq!(resolved.agent_id.as_str(), "sess-molted-0");
+    assert_eq!(
+        resolved.agent_id.as_str(),
+        "sess-molted-0",
+        "molt successor keeps launch_ordinal 0 and leads"
+    );
 
-    // Roleless team with second cell as leader: matches cell ordinal 1 vs 0.
     let mut bare = team_agent(
         "claude",
         "sess-bare",
@@ -3673,7 +3624,6 @@ fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
 fn resolve_leader_returns_typed_refusals_with_fixes() {
     let forge = role_seat("planner");
 
-    // 1. No cohort in scope (empty room, and scoped lane with cohort elsewhere).
     let empty = empty_snapshot();
     let err =
         resolve_leader_with(&empty, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
@@ -3703,8 +3653,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     assert!(err.to_string().contains("#feat-a"), "{err}");
     assert!(err.to_string().contains("@leader#feat-b"), "{err}");
 
-    // 1b. No cohort in scope while two cohorts share another lane -> lists member handles,
-    // never unpasteable `<team>#<lane>` instance ids.
     let mut shared_elsewhere = empty_snapshot();
     shared_elsewhere.agents = vec![
         team_agent(
@@ -3744,7 +3692,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         "elsewhere hint must list pasteable member handles, not team instances: {text}"
     );
 
-    // 2a. Multiple cohorts across channels (unscoped caller -> lists @leader#<lane>).
     let mut multi_lane = empty_snapshot();
     multi_lane.agents = vec![
         team_agent(
@@ -3775,7 +3722,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         "{text}"
     );
 
-    // 2b. Two cohorts in ONE channel -> names live members without loading team definitions.
     let mut same_lane = empty_snapshot();
     same_lane.agents = vec![
         team_agent(
@@ -3810,8 +3756,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         "{text}"
     );
 
-    // 2c. Mixed lanes across room -> unique lane suggests @leader#<lane>, shared lane names
-    // members.
     let mut mixed_agents = same_lane.agents.as_ref().clone();
     mixed_agents.push(team_agent(
         "claude",
@@ -3833,10 +3777,9 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         text.contains("@planner#feat")
             && text.contains("@scout#feat")
             && text.contains("@leader#solo"),
-        "{text}"
+        "unique lane suggests @leader#<lane> while shared lane names live members: {text}"
     );
 
-    // 3. Team not configured or failed to load.
     let mut one_cohort = empty_snapshot();
     one_cohort.agents = vec![team_agent(
         "codex",
@@ -3868,7 +3811,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
     );
     assert!(err.to_string().contains("bad yaml"), "{err}");
 
-    // 4. Leader seat not live -> wording matches reconcile and names live members.
     let err = resolve_leader_with(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
         Ok(Some(forge.clone()))
     })
@@ -3882,7 +3824,6 @@ fn resolve_leader_returns_typed_refusals_with_fixes() {
         "{text}"
     );
 
-    // 5. Two live holders of the leader role -> names concrete addresses.
     let mut dup_a = team_agent(
         "claude",
         "sess-a",
