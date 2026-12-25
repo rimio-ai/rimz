@@ -376,11 +376,13 @@ fn team_fill_receipt_lists_full_roster_and_live_dispatch() {
             leader_handle: "coder".to_owned(),
             prompt: "Fix the footer".to_owned(),
             result: rimz::message::dispatch::DispatchResult {
-                outcomes: vec![rimz::message::dispatch::DispatchOutcome::Sent {
+                outcomes: vec![rimz::message::dispatch::DispatchOutcome {
                     label: "@coder#palette-launch".to_owned(),
                     name: Some("otter".to_owned()),
                     message_id: "msg_000000001a2b3c4d".parse().unwrap(),
-                    interrupt: rimz::message::InterruptConfirmation::NotChecked,
+                    status: rimz::message::dispatch::DispatchStatus::Sent {
+                        interrupt: rimz::message::InterruptConfirmation::NotChecked,
+                    },
                 }],
                 compacted: Vec::new(),
                 missed: Vec::new(),

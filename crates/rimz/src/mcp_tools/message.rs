@@ -13,7 +13,7 @@ use crate::launcher::message_recovery::{RecoveryOutcome, recover_recipient_miss}
 use crate::mcp::catalog::{MessageArgs, MessageMode};
 use crate::mcp::{Answer, Failure};
 use crate::message::dispatch::{
-    DispatchErr, DispatchMode, DispatchOutcome, DispatchRequest, DispatchResult, ParkReason,
+    DispatchErr, DispatchMode, DispatchRequest, DispatchResult, DispatchStatus, ParkReason,
 };
 use crate::message::{InputWait, InterruptConfirmation};
 use crate::store::message::{DeliveryGate, MessageSender, Premise};
@@ -137,43 +137,26 @@ fn answer(result: DispatchResult, mut warnings: Vec<String>) -> Sent {
     let messages = result
         .outcomes
         .into_iter()
-        .map(|outcome| match outcome {
-            DispatchOutcome::Sent {
-                label,
-                message_id,
-                interrupt,
-                ..
-            } => {
-                warnings.extend(interrupt_warning(&label, interrupt));
-                row(label, &message_id, "sent", None)
+        .map(|outcome| match outcome.status {
+            DispatchStatus::Sent { interrupt } => {
+                warnings.extend(interrupt_warning(&outcome.label, interrupt));
+                row(outcome.label, &outcome.message_id, "sent", None)
             }
-            DispatchOutcome::Queued {
-                label,
-                message_id,
-                reason,
-                ..
-            } => {
+            DispatchStatus::Queued { reason } => {
                 let detail = reason
                     .as_ref()
-                    .map(|reason| park_detail(&label, reason, &message_id));
-                row(label, &message_id, "queued", detail)
+                    .map(|reason| park_detail(&outcome.label, reason, &outcome.message_id));
+                row(outcome.label, &outcome.message_id, "queued", detail)
             }
-            DispatchOutcome::CompactionPending {
-                label, message_id, ..
-            } => row(
-                label,
-                &message_id,
+            DispatchStatus::CompactionPending => row(
+                outcome.label,
+                &outcome.message_id,
                 "queued",
                 Some("delivers when its compaction completes".to_owned()),
             ),
-            DispatchOutcome::SkippedWaiting {
-                label,
-                message_id,
-                reason,
-                ..
-            } => {
+            DispatchStatus::SkippedWaiting { reason } => {
                 let detail = input_wait(reason).to_owned();
-                row(label, &message_id, "not_sent", Some(detail))
+                row(outcome.label, &outcome.message_id, "not_sent", Some(detail))
             }
         })
         .collect();
@@ -362,11 +345,13 @@ mod tests {
         let shown = message_id.shown();
         let sent = answer(
             DispatchResult {
-                outcomes: vec![DispatchOutcome::Queued {
+                outcomes: vec![crate::message::dispatch::DispatchOutcome {
                     label: "@asleep".to_owned(),
                     name: None,
                     message_id,
-                    reason: Some(ParkReason::ProviderStarting),
+                    status: DispatchStatus::Queued {
+                        reason: Some(ParkReason::ProviderStarting),
+                    },
                 }],
                 compacted: Vec::new(),
                 missed: vec![("@blocked".to_owned(), "hooks missing".to_owned())],

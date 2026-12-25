@@ -119,28 +119,23 @@ pub struct DispatchResult {
 /// Each outcome carries the target's bare address as `label` and the agent's name,
 /// `None` for a pane-only target, beside it for a receipt to print the two together.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DispatchOutcome {
+pub struct DispatchOutcome {
+    pub label: String,
+    pub name: Option<String>,
+    pub message_id: MessageId,
+    pub status: DispatchStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DispatchStatus {
     Sent {
-        label: String,
-        name: Option<String>,
-        message_id: MessageId,
         interrupt: super::InterruptConfirmation,
     },
     Queued {
-        label: String,
-        name: Option<String>,
-        message_id: MessageId,
         reason: Option<ParkReason>,
     },
-    CompactionPending {
-        label: String,
-        name: Option<String>,
-        message_id: MessageId,
-    },
+    CompactionPending,
     SkippedWaiting {
-        label: String,
-        name: Option<String>,
-        message_id: MessageId,
         reason: super::InputWait,
     },
 }
@@ -1304,26 +1299,16 @@ fn wake_parked_pane(
     {
         crate::harness::hibernate::Woken::Resuming { .. } => {}
         crate::harness::hibernate::Woken::NotHibernating => {
-            if let DispatchOutcome::Queued {
-                label,
-                name,
-                message_id,
-                ..
-            } = outcome
+            if matches!(outcome.status, DispatchStatus::Queued { .. })
                 && let deliver::DeliveryReport::Sent { interrupt } = deliver::deliver_one_report(
                     state.workspace,
                     state.store,
-                    message_id,
+                    &outcome.message_id,
                     Some(pane_id.mux()),
                     fallback_delivery_policy(mode),
                 )?
             {
-                *outcome = DispatchOutcome::Sent {
-                    label: label.clone(),
-                    name: name.clone(),
-                    message_id: message_id.clone(),
-                    interrupt,
-                };
+                outcome.status = DispatchStatus::Sent { interrupt };
             }
         }
     }
@@ -1474,9 +1459,12 @@ fn dispatch_targets_with_wake(
             && let Err(err) = wake(state, &pane_id, mode, &mut outcome)
         {
             if (fanout && is_per_target_err(&err)) || state.soft_wake {
-                let reason = match &outcome {
-                    DispatchOutcome::Queued { message_id, .. } => {
-                        format!("queued ({}), wake failed: {err}", message_id.shown())
+                let reason = match outcome.status {
+                    DispatchStatus::Queued { .. } => {
+                        format!(
+                            "queued ({}), wake failed: {err}",
+                            outcome.message_id.shown()
+                        )
                     }
                     _ => format!("wake failed: {err}"),
                 };
@@ -1633,86 +1621,61 @@ fn dispatch_live(
     };
     let bound = target.bound(state.snapshot);
     let (message, reason) = state.enqueue(target, Some(pane), text, mode, &handle)?;
-    if reason.is_some() {
-        return Ok(DispatchOutcome::Queued {
-            label: handle,
-            name: target.name(),
-            message_id: message.message_id,
-            reason,
-        });
-    }
-    let message_id = message.message_id.clone();
-    match deliver::execute_attempt(
-        deliver::Attempt {
-            workspace: state.workspace,
-            store: state.store,
-            snapshot: state.snapshot,
-            target: pane,
-            bound,
-            card_status: state.card_status,
-            records: std::slice::from_ref(&message),
-            source: deliver::AttemptSource::Fresh {
-                durable_receiver: target.agent.is_some(),
+    let status = if reason.is_some() {
+        DispatchStatus::Queued { reason }
+    } else {
+        match deliver::execute_attempt(
+            deliver::Attempt {
+                workspace: state.workspace,
+                store: state.store,
+                snapshot: state.snapshot,
+                target: pane,
+                bound,
+                card_status: state.card_status,
+                records: std::slice::from_ref(&message),
+                source: deliver::AttemptSource::Fresh {
+                    durable_receiver: target.agent.is_some(),
+                },
             },
-        },
-        live_send,
-    )? {
-        deliver::AttemptOutcome::Sent {
-            compacted: was_compacted,
-            interrupt,
-        } => {
-            if was_compacted {
-                compacted.push(handle.clone());
-            }
-            Ok(DispatchOutcome::Sent {
-                label: handle,
-                name: target.name(),
-                message_id,
+            live_send,
+        )? {
+            deliver::AttemptOutcome::Sent {
+                compacted: was_compacted,
                 interrupt,
-            })
+            } => {
+                if was_compacted {
+                    compacted.push(handle.clone());
+                }
+                DispatchStatus::Sent { interrupt }
+            }
+            deliver::AttemptOutcome::SkippedWaiting(reason) => {
+                DispatchStatus::SkippedWaiting { reason }
+            }
+            deliver::AttemptOutcome::Queued => DispatchStatus::Queued { reason: None },
+            deliver::AttemptOutcome::InterruptWithheld { cause, pressed } => {
+                DispatchStatus::Queued {
+                    reason: Some(ParkReason::InterruptWithheld { cause, pressed }),
+                }
+            }
+            deliver::AttemptOutcome::TypingHeld { until } => DispatchStatus::Queued {
+                reason: Some(ParkReason::TypingHeld { until }),
+            },
+            deliver::AttemptOutcome::Deferred(deferral) => DispatchStatus::Queued {
+                reason: Some(match deferral {
+                    send::Deferral::Status(status) => ParkReason::Status(status),
+                    send::Deferral::ProviderStarting => ParkReason::ProviderStarting,
+                    send::Deferral::ModelHeld(hold) => ParkReason::ModelHeld(hold),
+                }),
+            },
+            deliver::AttemptOutcome::CompactionPending => DispatchStatus::CompactionPending,
         }
-        deliver::AttemptOutcome::SkippedWaiting(reason) => Ok(DispatchOutcome::SkippedWaiting {
-            label: handle,
-            name: target.name(),
-            message_id,
-            reason,
-        }),
-        deliver::AttemptOutcome::Queued => Ok(DispatchOutcome::Queued {
-            label: handle,
-            name: target.name(),
-            message_id,
-            reason: None,
-        }),
-        deliver::AttemptOutcome::InterruptWithheld { cause, pressed } => {
-            Ok(DispatchOutcome::Queued {
-                label: handle,
-                name: target.name(),
-                message_id,
-                reason: Some(ParkReason::InterruptWithheld { cause, pressed }),
-            })
-        }
-        deliver::AttemptOutcome::TypingHeld { until } => Ok(DispatchOutcome::Queued {
-            label: handle,
-            name: target.name(),
-            message_id,
-            reason: Some(ParkReason::TypingHeld { until }),
-        }),
-        deliver::AttemptOutcome::Deferred(deferral) => Ok(DispatchOutcome::Queued {
-            label: handle,
-            name: target.name(),
-            message_id,
-            reason: Some(match deferral {
-                send::Deferral::Status(status) => ParkReason::Status(status),
-                send::Deferral::ProviderStarting => ParkReason::ProviderStarting,
-                send::Deferral::ModelHeld(hold) => ParkReason::ModelHeld(hold),
-            }),
-        }),
-        deliver::AttemptOutcome::CompactionPending => Ok(DispatchOutcome::CompactionPending {
-            label: handle,
-            name: target.name(),
-            message_id,
-        }),
-    }
+    };
+    Ok(DispatchOutcome {
+        label: handle,
+        name: target.name(),
+        message_id: message.message_id,
+        status,
+    })
 }
 
 fn dispatch_parked(
@@ -1724,11 +1687,13 @@ fn dispatch_parked(
     reason: Option<ParkReason>,
 ) -> Result<DispatchOutcome> {
     let (message, queued_reason) = state.enqueue(target, None, text, mode, &handle)?;
-    Ok(DispatchOutcome::Queued {
+    Ok(DispatchOutcome {
         label: handle,
         name: target.name(),
         message_id: message.message_id,
-        reason: queued_reason.or(reason),
+        status: DispatchStatus::Queued {
+            reason: queued_reason.or(reason),
+        },
     })
 }
 

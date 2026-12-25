@@ -5,7 +5,7 @@ use jiff::Timestamp;
 
 use rimz::harness::deadline::{Rung, interrupt_expired, kill_due, stop_due_by_pane};
 use rimz::harness::run_timeout::RunTimeoutRequest;
-use rimz::message::dispatch::{DispatchErr, DispatchMode, DispatchOutcome, DispatchResult};
+use rimz::message::dispatch::{DispatchErr, DispatchMode, DispatchResult, DispatchStatus};
 use rimz::store::run::RunRecord;
 
 use super::Ctx;
@@ -149,7 +149,7 @@ fn refused_waiting(outcome: &std::result::Result<DispatchResult, DispatchErr>) -
         Ok(result) => result
             .outcomes
             .iter()
-            .any(|outcome| matches!(outcome, DispatchOutcome::SkippedWaiting { .. })),
+            .any(|outcome| matches!(outcome.status, DispatchStatus::SkippedWaiting { .. })),
         Err(_) => false,
     }
 }
@@ -230,6 +230,8 @@ fn provider_process_for_run(record: &rimz::store::run::RunRecord) -> Option<(u32
 
 #[cfg(test)]
 mod tests {
+    use rimz::message::dispatch::DispatchOutcome;
+
     use super::*;
 
     #[test]
@@ -303,17 +305,21 @@ mod tests {
                 wake_warnings: Vec::new(),
             })
         };
-        let skipped = DispatchOutcome::SkippedWaiting {
+        let skipped = DispatchOutcome {
             label: "@child".to_owned(),
             name: None,
             message_id: rimz::ids::MessageId::new(),
-            reason: rimz::message::InputWait::PermissionReview,
+            status: DispatchStatus::SkippedWaiting {
+                reason: rimz::message::InputWait::PermissionReview,
+            },
         };
-        let sent = DispatchOutcome::Sent {
+        let sent = DispatchOutcome {
             label: "@child".to_owned(),
             name: None,
             message_id: rimz::ids::MessageId::new(),
-            interrupt: rimz::message::InterruptConfirmation::Confirmed,
+            status: DispatchStatus::Sent {
+                interrupt: rimz::message::InterruptConfirmation::Confirmed,
+            },
         };
         assert!(refused_waiting(&result(skipped)));
         assert!(refused_waiting(&Err(DispatchErr::WaitingOnInput {

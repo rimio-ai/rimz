@@ -313,7 +313,7 @@ upward-dependencies = [
     "launcher::agent_pane",
     "sidebar::produce",
 ]
-surface-budget = 96
+surface-budget = 97
 
 [[module]]
 path = "crates/rimz/src/mux"

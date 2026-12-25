@@ -18,7 +18,7 @@ use crate::config::effective::ProfileScope;
 use crate::harness::launch::{ExecAction, ExecRequest};
 use crate::harness::resume::{PostureRequest, ResumePosture};
 use crate::message::dispatch::{
-    self, DispatchErr, DispatchOutcome, DispatchRequest, DispatchResult, ParkReason,
+    self, DispatchErr, DispatchOutcome, DispatchRequest, DispatchResult, DispatchStatus, ParkReason,
 };
 use crate::store::Store;
 use crate::store::run::RunRecord;
@@ -627,9 +627,12 @@ fn resume_resolved(
         Err(error) => return Ok(ResumeChildOutcome::DispatchFailed(error)),
     };
     let [
-        DispatchOutcome::Queued {
+        DispatchOutcome {
             message_id,
-            reason: Some(ParkReason::Resuming { attempt, .. }),
+            status:
+                DispatchStatus::Queued {
+                    reason: Some(ParkReason::Resuming { attempt, .. }),
+                },
             ..
         },
     ] = result.outcomes.as_slice()

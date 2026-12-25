@@ -20,7 +20,7 @@ use crate::agents::{AgentState, LifecycleSignal};
 use crate::config::{DONE_STAGE, MachineConfig, Team};
 use crate::ids::{AgentKind, AgentSessionId, EventId, MessageId, MuxName, PaneId, TeamInstanceId};
 use crate::message::compact::{self, CompactErr, CompactOutcome, CompactRequest};
-use crate::message::dispatch::{self, DispatchMode, DispatchOutcome, DispatchRequest};
+use crate::message::dispatch::{self, DispatchMode, DispatchRequest, DispatchStatus};
 use crate::store::event::{EventKind, SignalSource};
 use crate::store::message::{
     AutoCompact, DeliveryGate, HarnessNotice, MessageBody, MessageRecord, MessageSender,
@@ -1269,11 +1269,15 @@ fn deliver_stage(opening: &StageOpening<'_>, completed: &'static str) -> Result<
         .into_iter()
         .next()
         .expect("single stage recipient");
-    let delivery = match outcome {
-        DispatchOutcome::Sent { label, .. } => Delivery::Sent { label },
-        DispatchOutcome::Queued { label, .. }
-        | DispatchOutcome::CompactionPending { label, .. }
-        | DispatchOutcome::SkippedWaiting { label, .. } => Delivery::Queued { label },
+    let delivery = match outcome.status {
+        DispatchStatus::Sent { .. } => Delivery::Sent {
+            label: outcome.label,
+        },
+        DispatchStatus::Queued { .. }
+        | DispatchStatus::CompactionPending
+        | DispatchStatus::SkippedWaiting { .. } => Delivery::Queued {
+            label: outcome.label,
+        },
     };
     Ok(delivery)
 }

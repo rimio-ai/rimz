@@ -1456,24 +1456,18 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         "wake warning must stay out of missed: {missed:?}"
     );
     assert_eq!(batch.outcomes.len(), 2);
-    let first_id = match &batch.outcomes[0] {
-        DispatchOutcome::Queued {
-            label,
-            message_id,
-            reason,
-            ..
-        } => {
-            assert_eq!(label, &expected_label);
+    let first_id = match &batch.outcomes[0].status {
+        DispatchStatus::Queued { reason } => {
+            assert_eq!(batch.outcomes[0].label, expected_label);
             assert_eq!(*reason, Some(ParkReason::ProviderStarting));
-            message_id.clone()
+            batch.outcomes[0].message_id.clone()
         }
         other => panic!("expected first outcome to remain Queued, got {other:?}"),
     };
     assert!(matches!(
-        &batch.outcomes[1],
-        DispatchOutcome::Queued {
+        &batch.outcomes[1].status,
+        DispatchStatus::Queued {
             reason: Some(ParkReason::ProviderStarting),
-            ..
         }
     ));
     assert_eq!(
@@ -1535,8 +1529,8 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         "selection wake warning must not count as missed: {sel_missed:?}"
     );
     assert_eq!(sel_batch.outcomes.len(), 1);
-    let sel_id = match &sel_batch.outcomes[0] {
-        DispatchOutcome::Queued { message_id, .. } => message_id.clone(),
+    let sel_id = match &sel_batch.outcomes[0].status {
+        DispatchStatus::Queued { .. } => sel_batch.outcomes[0].message_id.clone(),
         other => panic!("expected selection outcome to remain Queued, got {other:?}"),
     };
     assert_eq!(
@@ -1840,8 +1834,9 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
     )
     .expect("dispatch to @leader parks");
     assert_eq!(result.outcomes.len(), 1);
-    match &result.outcomes[0] {
-        DispatchOutcome::Queued { label, .. } => {
+    match &result.outcomes[0].status {
+        DispatchStatus::Queued { .. } => {
+            let label = &result.outcomes[0].label;
             assert!(!label.contains("@leader"), "receipt kept alias: {label}");
             assert!(label.contains("#pair"), "{label}");
         }

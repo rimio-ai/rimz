@@ -223,7 +223,7 @@ fn answer_raised(
     handle: &str,
     globals: &GlobalFlags,
 ) -> Result<()> {
-    use rimz::message::dispatch::{DispatchMode, DispatchOutcome, DispatchRequest};
+    use rimz::message::dispatch::{DispatchMode, DispatchRequest};
     let caller = rimz::launcher::context::resolve_caller(&ctx.store)?;
     let sender = rimz::launcher::context::sender_for(caller.as_ref(), ctx.channel(), false);
     let actor = caller.as_ref().map(|_| sender.render());
@@ -272,16 +272,11 @@ fn answer_raised(
             resuming_recipient: None,
         },
     )?;
-    let message_id = match result
+    let message_id = &result
         .outcomes
         .first()
         .context("answer dispatch returned no outcome")?
-    {
-        DispatchOutcome::Sent { message_id, .. }
-        | DispatchOutcome::Queued { message_id, .. }
-        | DispatchOutcome::CompactionPending { message_id, .. }
-        | DispatchOutcome::SkippedWaiting { message_id, .. } => message_id,
-    };
+        .message_id;
     if rimz::store::raised::withdraw(
         ctx.store.paths(),
         &agent.kind,

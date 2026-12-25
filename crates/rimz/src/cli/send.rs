@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
-use rimz::message::dispatch::{DispatchOutcome, ParkReason, ResumeStart};
+use rimz::message::dispatch::{DispatchOutcome, DispatchStatus, ParkReason, ResumeStart};
 use rimz::message::{DeliveryKind, InterruptConfirmation};
 use rimz::store::message::AutoCompact;
 #[cfg(test)]
@@ -152,38 +152,31 @@ pub(crate) fn render_dispatch_outcome(
     outcome: &DispatchOutcome,
 ) -> Option<String> {
     let named = named_target(outcome);
-    match (kind, outcome) {
+    let label = &outcome.label;
+    let id = &outcome.message_id;
+    match (kind, &outcome.status) {
         (
             DeliveryKind::Interrupt,
-            DispatchOutcome::Queued {
-                message_id,
+            DispatchStatus::Queued {
                 reason: None | Some(ParkReason::NoPane),
-                ..
             },
         ) => {
-            let message_id = message_id.shown();
+            let message_id = id.shown();
             return Some(format!(
                 "queued for {named} ({message_id}): delivery deferred; send now: rimz message interrupt {message_id}"
             ));
         }
-        (DeliveryKind::Steer, DispatchOutcome::CompactionPending { message_id, .. }) => {
+        (DeliveryKind::Steer, DispatchStatus::CompactionPending) => {
             return Some(format!(
                 "queued for {named} ({}; waiting for compaction)",
-                message_id.shown()
+                id.shown()
             ));
         }
         _ => {}
     }
-    match outcome {
-        DispatchOutcome::Sent { message_id, .. } => {
-            Some(format!("sent to {named} ({})", message_id.shown()))
-        }
-        DispatchOutcome::Queued {
-            label,
-            message_id: id,
-            reason,
-            ..
-        } => Some({
+    match &outcome.status {
+        DispatchStatus::Sent { .. } => Some(format!("sent to {named} ({})", id.shown())),
+        DispatchStatus::Queued { reason } => Some({
             let message_id = id.shown();
             match reason {
                 Some(ParkReason::TypingHeld { until }) => format!(
@@ -262,26 +255,17 @@ pub(crate) fn render_dispatch_outcome(
                 ),
             }
         }),
-        DispatchOutcome::CompactionPending { message_id, .. } => Some(format!(
+        DispatchStatus::CompactionPending => Some(format!(
             "compacting {named}; queued {} (delivers when compaction completes)",
-            message_id.shown()
+            id.shown()
         )),
-        DispatchOutcome::SkippedWaiting { .. } => None,
+        DispatchStatus::SkippedWaiting { .. } => None,
     }
 }
 
 /// The target as a reader sees it: its address with a differing name beside it.
 fn named_target(outcome: &DispatchOutcome) -> String {
-    let (label, name) = named_target_parts(outcome);
-    rimz::address::handle_with_name(label, name)
-}
-
-fn named_target_parts(outcome: &DispatchOutcome) -> (&str, Option<&str>) {
-    let (DispatchOutcome::Sent { label, name, .. }
-    | DispatchOutcome::Queued { label, name, .. }
-    | DispatchOutcome::CompactionPending { label, name, .. }
-    | DispatchOutcome::SkippedWaiting { label, name, .. }) = outcome;
-    (label, name.as_deref())
+    rimz::address::handle_with_name(&outcome.label, outcome.name.as_deref())
 }
 
 fn typing_hold_detail(until: jiff::Timestamp) -> String {
@@ -308,15 +292,13 @@ pub(crate) fn report_dispatch(
 
 fn report_interrupt(outcomes: &[DispatchOutcome], compacted: &[String]) -> Result<()> {
     for outcome in outcomes {
-        let line = match outcome {
-            DispatchOutcome::SkippedWaiting { reason, .. } => {
+        let line = match outcome.status {
+            DispatchStatus::SkippedWaiting { reason } => {
                 bail!("{} {reason}", named_target(outcome))
             }
-            DispatchOutcome::Sent {
-                label, interrupt, ..
-            } => {
-                print_compacted_if_needed(label, &named_target(outcome), compacted);
-                report_interrupt_confirmation(label, &named_target(outcome), *interrupt);
+            DispatchStatus::Sent { interrupt } => {
+                print_compacted_if_needed(&outcome.label, &named_target(outcome), compacted);
+                report_interrupt_confirmation(&outcome.label, &named_target(outcome), interrupt);
                 render_dispatch_outcome(DeliveryKind::Interrupt, outcome)
             }
             _ => render_dispatch_outcome(DeliveryKind::Interrupt, outcome),
@@ -374,17 +356,13 @@ fn report_steer(target: &str, outcomes: &[DispatchOutcome], compacted: &[String]
     let mut pending = Vec::new();
     for outcome in outcomes {
         let named = named_target(outcome);
-        match outcome {
-            DispatchOutcome::Sent {
-                label, message_id, ..
-            } => {
-                sent.push(format!("{named} ({})", message_id.shown()));
-                sent_labels.push(label.as_str());
+        match &outcome.status {
+            DispatchStatus::Sent { .. } => {
+                sent.push(format!("{named} ({})", outcome.message_id.shown()));
+                sent_labels.push(outcome.label.as_str());
             }
-            DispatchOutcome::Queued {
-                message_id, reason, ..
-            } => {
-                let message_id = message_id.shown();
+            DispatchStatus::Queued { reason } => {
+                let message_id = outcome.message_id.shown();
                 queued.push(match reason {
                     Some(ParkReason::TypingHeld { until }) => format!(
                         "{named} ({message_id}; held: {})",
@@ -393,19 +371,20 @@ fn report_steer(target: &str, outcomes: &[DispatchOutcome], compacted: &[String]
                     _ => format!("{named} ({message_id})"),
                 });
             }
-            DispatchOutcome::CompactionPending { message_id, .. } => {
+            DispatchStatus::CompactionPending => {
                 queued.push(format!(
                     "{named} ({}; waiting for compaction)",
-                    message_id.shown()
+                    outcome.message_id.shown()
                 ));
             }
-            DispatchOutcome::SkippedWaiting { message_id, .. } => {
-                pending.push(format!("{named} ({})", message_id.shown()));
+            DispatchStatus::SkippedWaiting { .. } => {
+                pending.push(format!("{named} ({})", outcome.message_id.shown()));
             }
         }
     }
     if outcomes.len() == 1 {
-        if let Some(outcome @ DispatchOutcome::Queued { .. }) = outcomes.first()
+        if let Some(outcome) = outcomes.first()
+            && matches!(outcome.status, DispatchStatus::Queued { .. })
             && let Some(line) = render_dispatch_outcome(DeliveryKind::Steer, outcome)
         {
             use std::io::Write as _;
@@ -430,17 +409,21 @@ fn report_steer(target: &str, outcomes: &[DispatchOutcome], compacted: &[String]
         }
         match outcomes.first() {
             Some(
-                outcome @ DispatchOutcome::SkippedWaiting {
-                    message_id, reason, ..
+                outcome @ DispatchOutcome {
+                    status: DispatchStatus::SkippedWaiting { reason },
+                    ..
                 },
             ) => {
                 bail!(
                     "{} ({}) {reason}",
                     named_target(outcome),
-                    message_id.shown()
+                    outcome.message_id.shown()
                 )
             }
-            Some(DispatchOutcome::CompactionPending { .. }) => {
+            Some(DispatchOutcome {
+                status: DispatchStatus::CompactionPending,
+                ..
+            }) => {
                 unreachable!("compaction-pending outcomes are included in queued summary")
             }
             _ => bail!("no agent matches `{target}`"),
@@ -483,12 +466,8 @@ fn print_compacted_if_needed(label: &str, named: &str, compacted: &[String]) {
 fn compacted_named(label: &str, outcomes: &[DispatchOutcome]) -> String {
     outcomes
         .iter()
-        .map(named_target_parts)
-        .find(|(outcome_label, _)| *outcome_label == label)
-        .map_or_else(
-            || label.to_owned(),
-            |(label, name)| rimz::address::handle_with_name(label, name),
-        )
+        .find(|outcome| outcome.label == label)
+        .map_or_else(|| label.to_owned(), named_target)
 }
 
 /// Read a prompt file as-is, trimming only the trailing newline an editor adds so
@@ -644,21 +623,23 @@ mod tests {
     fn boundary_confirmations_distinguish_delivery_and_park_reasons() {
         let message_id = rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
         let label = "@coder".to_owned();
-        let outcome = |reason| DispatchOutcome::Queued {
+        let outcome = |reason| DispatchOutcome {
             label: label.clone(),
             name: None,
             message_id: message_id.clone(),
-            reason,
+            status: DispatchStatus::Queued { reason },
         };
 
         assert_eq!(
             render_dispatch_outcome(
                 DeliveryKind::Boundary,
-                &DispatchOutcome::Sent {
+                &DispatchOutcome {
                     label: label.clone(),
                     name: None,
                     message_id: message_id.clone(),
-                    interrupt: InterruptConfirmation::NotChecked,
+                    status: DispatchStatus::Sent {
+                        interrupt: InterruptConfirmation::NotChecked,
+                    },
                 }
             )
             .as_deref(),
@@ -714,11 +695,13 @@ mod tests {
         let next_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(119);
         let line = render_dispatch_outcome(
             DeliveryKind::Boundary,
-            &DispatchOutcome::Queued {
+            &DispatchOutcome {
                 label: "@coder".to_owned(),
                 name: None,
                 message_id: rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap(),
-                reason: Some(ParkReason::WakeRefused { next_at }),
+                status: DispatchStatus::Queued {
+                    reason: Some(ParkReason::WakeRefused { next_at }),
+                },
             },
         )
         .unwrap();
@@ -733,11 +716,11 @@ mod tests {
     #[test]
     fn receipts_pair_a_differing_name_in_prose_and_keep_commands_bare() {
         let message_id = rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
-        let outcome = |name: &str, reason| DispatchOutcome::Queued {
+        let outcome = |name: &str, reason| DispatchOutcome {
             label: "@coder#auth".to_owned(),
             name: Some(name.to_owned()),
             message_id: message_id.clone(),
-            reason,
+            status: DispatchStatus::Queued { reason },
         };
         let render = |outcome: &DispatchOutcome| {
             render_dispatch_outcome(DeliveryKind::Boundary, outcome).unwrap()
@@ -747,11 +730,13 @@ mod tests {
             "queued for @coder#auth (msg_89abcdef)"
         );
         assert_eq!(
-            render(&DispatchOutcome::Sent {
+            render(&DispatchOutcome {
                 label: "@coder#auth".to_owned(),
                 name: Some("round-binder".to_owned()),
                 message_id: message_id.clone(),
-                interrupt: InterruptConfirmation::NotChecked,
+                status: DispatchStatus::Sent {
+                    interrupt: InterruptConfirmation::NotChecked,
+                },
             }),
             "sent to @coder#auth (@round-binder) (msg_89abcdef)"
         );
@@ -764,10 +749,11 @@ mod tests {
             "queued for @coder#auth (@round-binder) (msg_89abcdef) — @coder#auth (@round-binder) is resuming; delivers once its provider starts or the provider-start hold ends; send now: rimz message steer msg_89abcdef"
         );
         assert_eq!(
-            render(&DispatchOutcome::CompactionPending {
+            render(&DispatchOutcome {
                 label: "@coder#auth".to_owned(),
                 name: Some("round-binder".to_owned()),
                 message_id: message_id.clone(),
+                status: DispatchStatus::CompactionPending,
             }),
             "compacting @coder#auth (@round-binder); queued msg_89abcdef (delivers when compaction completes)"
         );
@@ -782,15 +768,17 @@ mod tests {
     #[test]
     fn resumed_child_receipt_names_registration_deadline_in_every_send_mode() {
         let register_by = "2026-01-01T00:02:00Z".parse().unwrap();
-        let outcome = |start| DispatchOutcome::Queued {
+        let outcome = |start| DispatchOutcome {
             label: "@otter".to_owned(),
             name: None,
             message_id: "msg_0123456789abcdef".parse().unwrap(),
-            reason: Some(ParkReason::Resuming {
-                register_by,
-                attempt: rimz::store::writer::ResumeAttempt::Started,
-                start,
-            }),
+            status: DispatchStatus::Queued {
+                reason: Some(ParkReason::Resuming {
+                    register_by,
+                    attempt: rimz::store::writer::ResumeAttempt::Started,
+                    start,
+                }),
+            },
         };
         let receipt =
             |cause: &str| format!("queued for @otter (msg_89abcdef) — @otter is resuming; {cause}");
@@ -832,11 +820,13 @@ mod tests {
         .map(|reason| {
             render_dispatch_outcome(
                 DeliveryKind::Boundary,
-                &DispatchOutcome::Queued {
+                &DispatchOutcome {
                     label: "@coder".to_owned(),
                     name: None,
                     message_id: "msg_0123456789abcdef".parse().unwrap(),
-                    reason: Some(reason),
+                    status: DispatchStatus::Queued {
+                        reason: Some(reason),
+                    },
                 },
             )
             .unwrap()
