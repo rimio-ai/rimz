@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use crate::ids::AgentSessionId;
+
 use super::*;
 
 fn daemon_codex(id: &str, worktree: &str, owner_pid: u32) -> AgentState {
@@ -230,4 +234,128 @@ fn daemon_view_agent_survives_reap_and_live_pane_fold() {
                         .is_some_and(|pane| pane.pane_id == loop_pane.pane_id)
             })
     );
+}
+
+#[test]
+fn daemon_session_reap_fences_dropped_sessions_and_preserves_sharing_on_noop() {
+    let daemon_pids = BTreeSet::from([7]);
+    let loaded = BTreeSet::from(["t-live".to_owned()]);
+    let mut live_only = room(vec![daemon_codex("t-live", "/repo/a", 7)]);
+    let agents_before = Arc::clone(&live_only.agents);
+    let fenced_before = Arc::clone(&live_only.fenced_sessions);
+    live_only.reap_runtime(crate::store::snapshot::RuntimeReapInputs {
+        daemon_pids: &daemon_pids,
+        loaded: Some(&loaded),
+        frame_panes: None,
+    });
+    assert!(Arc::ptr_eq(&agents_before, &live_only.agents));
+    assert!(Arc::ptr_eq(&fenced_before, &live_only.fenced_sessions));
+
+    let mut free_pane = pane("%free", "codex", "/repo/a");
+    free_pane.pane_process_start = Some(ago(30));
+    let obs = crate::agents::LocalSessionObservation {
+        login: None,
+        kind: AgentKind::new_unchecked("codex"),
+        session_id: AgentSessionId::from("t-gone"),
+        workspace: PathBuf::from("/repo/a"),
+        transcript_path: PathBuf::from("/codex/t-gone.jsonl"),
+        created_at: ago(20),
+        fresh_binding_at: Some(ago(20)),
+        first_event_at: Some(ago(10)),
+        last_activity: ago(5),
+        projection: crate::agents::LocalSessionProjection::IdentityOnly,
+    };
+    let mut snapshot = room(vec![daemon_codex("t-gone", "/repo/a", 7)]);
+    snapshot.reap_runtime(crate::store::snapshot::RuntimeReapInputs {
+        daemon_pids: &daemon_pids,
+        loaded: Some(&loaded),
+        frame_panes: Some(std::slice::from_ref(&free_pane)),
+    });
+    assert!(rollup_ids(&snapshot).is_empty());
+    assert!(snapshot.fenced_sessions.contains(&(
+        AgentKind::new_unchecked("codex"),
+        AgentSessionId::from("t-gone")
+    )));
+    let after_free = snapshot
+        .clone()
+        .with_local_sessions(std::slice::from_ref(&free_pane), vec![obs.clone()]);
+    assert!(rollup_ids(&after_free).is_empty());
+
+    let mut resumed_pane = free_pane;
+    resumed_pane.resumed_session_id = Some(AgentSessionId::from("t-gone"));
+    let after_resumed = snapshot.with_local_sessions(&[resumed_pane], vec![obs]);
+    assert_eq!(rollup_ids(&after_resumed), vec!["t-gone"]);
+}
+
+#[test]
+fn host_pane_reap_fences_dropped_sessions_and_preserves_sharing_on_noop() {
+    let mut host_pane = pane("%host", "claude", "/repo/main");
+    host_pane.spawn_command = Some("claude remote-control --spawn worktree".to_owned());
+    let work_pane = pane("%work", "claude", "/repo/main");
+    let normal = agent("claude", "normal", AgentStatus::Running, 1_002)
+        .worktree("/repo/main")
+        .in_pane("%work");
+
+    let mut noop = room(vec![normal.clone()]);
+    let agents_before = Arc::clone(&noop.agents);
+    let fenced_before = Arc::clone(&noop.fenced_sessions);
+    noop.reap_runtime(crate::store::snapshot::RuntimeReapInputs {
+        daemon_pids: &BTreeSet::new(),
+        loaded: None,
+        frame_panes: Some(&[host_pane.clone(), work_pane.clone()]),
+    });
+    assert!(Arc::ptr_eq(&agents_before, &noop.agents));
+    assert!(Arc::ptr_eq(&fenced_before, &noop.fenced_sessions));
+
+    let host_root = agent("claude", "host-root", AgentStatus::Running, 1_000)
+        .worktree("/repo/main")
+        .in_pane("%host");
+    let mut host_child = agent("claude", "host-child", AgentStatus::Running, 1_001)
+        .worktree("/repo/main")
+        .in_pane("%host");
+    host_child.parent_agent_id = Some("host-root".into());
+    let mut free_pane = pane("%free", "claude", "/repo/main");
+    free_pane.pane_process_start = Some(ago(30));
+
+    let mut snapshot = room(vec![host_root, host_child, normal]);
+    snapshot.reap_runtime(crate::store::snapshot::RuntimeReapInputs {
+        daemon_pids: &BTreeSet::new(),
+        loaded: None,
+        frame_panes: Some(&[host_pane, work_pane, free_pane.clone()]),
+    });
+    assert_eq!(rollup_ids(&snapshot), vec!["normal"]);
+    assert!(snapshot.fenced_sessions.contains(&(
+        AgentKind::new_unchecked("claude"),
+        AgentSessionId::from("host-root")
+    )));
+    assert!(snapshot.fenced_sessions.contains(&(
+        AgentKind::new_unchecked("claude"),
+        AgentSessionId::from("host-child")
+    )));
+    assert!(!snapshot.fenced_sessions.contains(&(
+        AgentKind::new_unchecked("claude"),
+        AgentSessionId::from("normal")
+    )));
+
+    let obs = crate::agents::LocalSessionObservation {
+        login: None,
+        kind: AgentKind::new_unchecked("claude"),
+        session_id: AgentSessionId::from("host-root"),
+        workspace: PathBuf::from("/repo/main"),
+        transcript_path: PathBuf::from("/claude/host-root.jsonl"),
+        created_at: ago(20),
+        fresh_binding_at: Some(ago(20)),
+        first_event_at: Some(ago(10)),
+        last_activity: ago(5),
+        projection: crate::agents::LocalSessionProjection::IdentityOnly,
+    };
+    let after_free = snapshot
+        .clone()
+        .with_local_sessions(std::slice::from_ref(&free_pane), vec![obs.clone()]);
+    assert_eq!(rollup_ids(&after_free), vec!["normal"]);
+
+    let mut resumed_pane = free_pane;
+    resumed_pane.resumed_session_id = Some(AgentSessionId::from("host-root"));
+    let after_resumed = snapshot.with_local_sessions(&[resumed_pane], vec![obs]);
+    assert_eq!(rollup_ids(&after_resumed), vec!["host-root", "normal"]);
 }

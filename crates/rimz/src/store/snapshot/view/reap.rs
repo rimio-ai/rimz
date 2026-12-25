@@ -41,7 +41,7 @@ impl SidebarSnapshot {
         loaded: &BTreeSet<String>,
         admitted_live_pane_ids: Option<&HashSet<&PaneId>>,
     ) {
-        Arc::make_mut(&mut self.agents).retain(|agent| {
+        let is_reapable = |agent: &AgentState| {
             let absent_from_daemon =
                 is_daemon_owned(agent, daemon_pids) && !loaded.contains(agent.agent_id.as_str());
             let pane_absent = match agent.pane.as_ref() {
@@ -50,9 +50,20 @@ impl SidebarSnapshot {
                     admitted_live_pane_ids.is_some_and(|ids| !ids.contains(&pane.pane_id))
                 }
             };
-            let reapable = absent_from_daemon && pane_absent;
+            absent_from_daemon && pane_absent
+        };
+        if !self.agents.iter().any(is_reapable) {
+            return;
+        }
+        let mut reaped = Vec::new();
+        Arc::make_mut(&mut self.agents).retain(|agent| {
+            let reapable = is_reapable(agent);
+            if reapable {
+                reaped.push((agent.kind.clone(), agent.agent_id.clone()));
+            }
             !reapable
         });
+        Arc::make_mut(&mut self.fenced_sessions).extend(reaped);
     }
 
     fn drop_host_pane_agents(&mut self, frame_panes: &[PaneRef]) {
@@ -104,6 +115,7 @@ impl SidebarSnapshot {
             .collect::<BTreeSet<_>>();
         Arc::make_mut(&mut self.agents)
             .retain(|agent| !dropped.contains(&(agent.kind.clone(), agent.agent_id.clone())));
+        Arc::make_mut(&mut self.fenced_sessions).extend(dropped);
     }
 
     pub(crate) fn reap_stale_sessions(&mut self) {
