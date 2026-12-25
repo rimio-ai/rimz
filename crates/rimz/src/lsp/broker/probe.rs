@@ -386,4 +386,104 @@ mod tests {
             checks[0]
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_sends_initialize_shutdown_and_exit_in_order() {
+        use std::io::{BufRead, BufReader};
+
+        struct HelperCleanup(PathBuf);
+        impl Drop for HelperCleanup {
+            fn drop(&mut self) {
+                if let Ok(raw) = std::fs::read_to_string(&self.0)
+                    && let Ok(pid) = raw.trim().parse::<i32>()
+                {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("marker"), "").unwrap();
+        let pid_path = root.path().join("helper.pid");
+        let log_path = root.path().join("frames.log");
+        let done_path = root.path().join("done");
+        let _cleanup = HelperCleanup(pid_path.clone());
+        let inner = r#"
+echo $$ > "$1"
+log=$2
+done=$3
+exec 2>/dev/null
+cr=$(printf '\r')
+read_frame() {
+  len=
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$log"
+    clean=${line%"$cr"}
+    [ -z "$clean" ] && break
+    case "$clean" in
+      Content-Length:*) len=$(printf '%s' "${clean#Content-Length:}" | tr -dc '0-9') ;;
+    esac
+  done
+  [ -n "$len" ] || return 1
+  dd bs=1 count="$len" 2>/dev/null >> "$log"
+}
+reply() {
+  printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+}
+read_frame && reply '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{},"serverInfo":{"version":"1.0"}}}'
+read_frame && reply '{"jsonrpc":"2.0","id":2,"result":null}'
+cat >> "$log"
+: > "$done"
+"#;
+        let outer = r#"exec 3<&0; setsid sh -c "$1" sh "$2" "$3" "$4" <&3 3<&- & exec sleep 30 <&- >&- 3<&-"#;
+        let config: LspServerConfig = serde_json::from_value(serde_json::json!({
+            "command": [
+                "sh",
+                "-c",
+                outer,
+                "sh",
+                inner,
+                pid_path.to_str().unwrap(),
+                log_path.to_str().unwrap(),
+                done_path.to_str().unwrap()
+            ],
+            "extensions": ["rs"],
+            "root-markers": ["marker"]
+        }))
+        .unwrap();
+        let checks = check_startup(
+            root.path(),
+            &BTreeMap::from([("rust".into(), config)]),
+            &BTreeMap::new(),
+            &[],
+        );
+        assert_eq!(checks.len(), 1);
+        assert!(
+            matches!(
+                &checks[0].outcome,
+                Outcome::Started { version } if version.as_deref() == Some("1.0")
+            ),
+            "{:?}",
+            checks[0]
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done_path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "probe helper did not finish draining stdin"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut reader = BufReader::new(std::fs::File::open(&log_path).unwrap());
+        let mut methods = Vec::new();
+        while !reader.fill_buf().unwrap().is_empty() {
+            let frame = crate::lsp::protocol::read_frame(&mut reader).unwrap();
+            methods.push(frame["method"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(methods, vec!["initialize", "shutdown", "exit"]);
+    }
 }

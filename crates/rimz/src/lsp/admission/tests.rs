@@ -406,6 +406,28 @@ fn refusal_without_swap_field_deserializes_with_zero_swap() {
 }
 
 #[test]
+fn shortfall_json_preserves_key_order_and_ignores_unknown_keys() {
+    let shortfall = Shortfall {
+        root: "/new".into(),
+        server: "rust".into(),
+        estimate_bytes: 8000,
+        available_bytes: 5000,
+        swap_free_bytes: 2000,
+        reserve_bytes: 1000,
+        holders: vec![Holder {
+            root: "/held".into(),
+            server: "rust".into(),
+            rss_bytes: 6000,
+        }],
+    };
+    let expected = r#"{"root":"/new","server":"rust","estimate_bytes":8000,"available_bytes":5000,"swap_free_bytes":2000,"reserve_bytes":1000,"holders":[{"root":"/held","server":"rust","rss_bytes":6000}]}"#;
+    assert_eq!(serde_json::to_string(&shortfall).unwrap(), expected);
+    let with_extra = r#"{"root":"/new","server":"rust","estimate_bytes":8000,"available_bytes":5000,"swap_free_bytes":2000,"reserve_bytes":1000,"holders":[{"root":"/held","server":"rust","rss_bytes":6000}],"extra":true}"#;
+    let decoded: Shortfall = serde_json::from_str(with_extra).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), expected);
+}
+
+#[test]
 fn queue_timeout_free_figure_counts_swap_beyond_the_reserve() {
     let shortfall = Shortfall {
         root: "/new".into(),
@@ -555,48 +577,138 @@ fn enqueue_refuses_writing_ticket_when_host_maintenance_is_disallowed() {
 fn admit_launch_and_revive_refuse_foreign_pid_ns() {
     let current_ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
     let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("foreign-proj");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-    let resolved = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
-    let paths =
-        crate::disk::paths::StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
-    let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
-    rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
-    rec.host_pid_ns = Some(format!("{current_ns}9"));
-    crate::workspace::record::write(&paths, &rec).unwrap();
+    let seed_room = |name: &str, host_pid_ns: Option<String>| {
+        let project = dir.path().join(name);
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let resolved = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+        let paths =
+            crate::disk::paths::StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
+        let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+        rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
+        rec.host_pid_ns = host_pid_ns;
+        crate::workspace::record::write(&paths, &rec).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::for_project_root(&project).unwrap();
+        (project, runtime)
+    };
+    let server_map = |policy: &str| {
+        let config: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
+            "command": ["true"],
+            "extensions": ["rs"],
+            "root-markers": ["Cargo.toml"],
+            "policy": policy
+        }))
+        .unwrap();
+        std::collections::BTreeMap::from([("rust".to_owned(), config)])
+    };
 
-    let runtime = crate::disk::paths::RuntimePaths::for_project_root(&project).unwrap();
-    let config: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
-        "command": ["true"],
-        "extensions": ["rs"],
-        "root-markers": ["Cargo.toml"],
-        "policy": "optional"
-    }))
-    .unwrap();
-    let servers = std::collections::BTreeMap::from([("rust".to_owned(), config)]);
+    let (foreign_project, foreign_runtime) =
+        seed_room("foreign-proj", Some(format!("{current_ns}9")));
     let no_held = std::collections::BTreeMap::new();
-    let policy = crate::config::LspConfig::default();
-    let request = AdmissionRequest {
-        root: &project,
-        project: &project,
-        servers: &servers,
+    let short_policy = crate::config::LspConfig {
+        reserve_min: "1000000G".into(),
+        ..Default::default()
+    };
+    let canonical_foreign = std::fs::canonicalize(&foreign_project).unwrap();
+    let pid = std::process::id();
+    let token = crate::proc::process_start_token(pid).unwrap();
+    let foreign_row = |broker_start_token: &str, leases: serde_json::Value| -> registry::Entry {
+        serde_json::from_value(serde_json::json!({
+            "root": canonical_foreign, "server": "rust", "nonce": "foreign-live", "broker_pid": pid,
+            "broker_start_token": broker_start_token,
+            "server_pid": null, "server_start_token": null, "state": "ready",
+            "started_at_ms": 0, "ready_at_ms": 0, "estimate_bytes": 100,
+            "settings_hash": "s", "request_count": 0, "last_request_at_ms": null,
+            "peak_rss_kb": 0, "leases": leases
+        }))
+        .unwrap()
+    };
+    struct RegistryCleanup(PathBuf);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let lost = foreign_row(
+        "gone",
+        serde_json::json!([{"launch_id": null, "pid": pid, "start_token": token, "since_ms": 0}]),
+    );
+    for server_policy in ["optional", "required"] {
+        let servers = server_map(server_policy);
+        let request = AdmissionRequest {
+            root: &foreign_project,
+            project: &foreign_project,
+            servers: &servers,
+            held_servers: &no_held,
+            policy: &short_policy,
+            runtime: &foreign_runtime,
+        };
+        let mut queue = WaitQueue::default();
+        let err = admit_launch(&request, &mut queue)
+            .err()
+            .expect("foreign namespace must refuse spawning an LSP broker");
+        assert!(
+            matches!(
+                &err,
+                LspErr::Protocol(msg)
+                    if msg == "cannot start a language server broker from a private PID namespace; rerun outside the sandbox"
+            ),
+            "{server_policy}: expected private PID namespace refusal, got {err}"
+        );
+        assert!(queue.ticket.is_none(), "{server_policy}");
+        assert!(queue_paths().unwrap().is_empty(), "{server_policy}");
+        let _cleanup = RegistryCleanup(registry::directory(&lost.root, &lost.server).unwrap());
+        registry::publish(&lost).unwrap();
+        assert!(
+            !revive(&request).expect("revive in foreign ns is a no-op"),
+            "{server_policy}: foreign namespace must not revive a broker"
+        );
+        let row = registry::read_entries()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.root == lost.root);
+        assert_eq!(row.as_ref(), Some(&lost), "{server_policy}");
+    }
+
+    let required_servers = server_map("required");
+    for (name, host_pid_ns) in [
+        ("pre-upgrade-proj", None),
+        ("matching-proj", Some(current_ns.to_owned())),
+    ] {
+        let (project, runtime) = seed_room(name, host_pid_ns);
+        let request = AdmissionRequest {
+            root: &project,
+            project: &project,
+            servers: &required_servers,
+            held_servers: &no_held,
+            policy: &short_policy,
+            runtime: &runtime,
+        };
+        let mut queue = WaitQueue::default();
+        let admitted = admit_launch(&request, &mut queue).unwrap();
+        assert_eq!(admitted.wait_for_required.len(), 1, "{name}");
+        assert_eq!(queue_paths().unwrap().len(), 1, "{name}");
+        drop(queue);
+        assert!(queue_paths().unwrap().is_empty(), "{name}");
+    }
+
+    let existing = foreign_row(&token, serde_json::json!([]));
+    let _cleanup = RegistryCleanup(registry::directory(&existing.root, &existing.server).unwrap());
+    registry::publish(&existing).unwrap();
+    let foreign_request = AdmissionRequest {
+        root: &foreign_project,
+        project: &foreign_project,
+        servers: &required_servers,
         held_servers: &no_held,
-        policy: &policy,
-        runtime: &runtime,
+        policy: &short_policy,
+        runtime: &foreign_runtime,
     };
     let mut queue = WaitQueue::default();
-    let err = admit_launch(&request, &mut queue)
-        .err()
-        .expect("foreign namespace must refuse spawning an LSP broker");
-    assert!(
-        matches!(&err, LspErr::Protocol(msg) if msg.contains("private PID namespace")),
-        "expected private PID namespace refusal, got {err}"
-    );
-    assert!(
-        !revive(&request).expect("revive in foreign ns is a no-op"),
-        "foreign namespace must not revive a broker"
-    );
+    let admitted = admit_launch(&foreign_request, &mut queue).unwrap();
+    assert_eq!(admitted.admitted.len(), 1);
+    assert_eq!(admitted.admitted[0].nonce, "foreign-live");
+    assert!(admitted.wait_for_required.is_empty());
+    assert!(queue_paths().unwrap().is_empty());
 }
 
 #[test]
