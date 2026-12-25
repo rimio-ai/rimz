@@ -1179,3 +1179,86 @@ fn launched_child_kept_after_owner_died_clears_owner_ancestry() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn runtime_drop_reason_ignores_dead_owned_and_replaced_newer_peers() {
+    use crate::agents::SessionOrigin;
+    use crate::ids::{MuxName, PaneId};
+    use crate::pane::PaneRef;
+
+    let t1 = Timestamp::from_second(1_700_000_001).unwrap();
+    let t2 = Timestamp::from_second(1_700_000_002).unwrap();
+    let shared_pane = PaneRef::from_id(PaneId::from_parts(MuxName::Tmux, "%1"));
+    let other_pane = PaneRef::from_id(PaneId::from_parts(MuxName::Tmux, "%9"));
+    let live_owner = current_process_owner(RuntimeOwnerKind::Agent, "live");
+    let dead_owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, "dead", u32::MAX, None);
+
+    let mut older = agent(Some(live_owner.clone()));
+    older.agent_id = "sess-older".into();
+    older.status = AgentStatus::Success;
+    older.origin = Some(SessionOrigin::Fresh);
+    older.pane = Some(shared_pane.clone());
+    older.last_activity = t1;
+
+    let mut dead_newer = agent(Some(dead_owner));
+    dead_newer.agent_id = "sess-dead-newer".into();
+    dead_newer.status = AgentStatus::Success;
+    dead_newer.origin = Some(SessionOrigin::Fresh);
+    dead_newer.pane = Some(shared_pane.clone());
+    dead_newer.last_activity = t2;
+
+    let dead_rows = vec![older.clone(), dead_newer];
+    let dead_rollup = AgentRollup::from(dead_rows.clone());
+    assert!(
+        project_runtime_row(&dead_rollup, &older.kind, &older.agent_id, t2).is_some(),
+        "project_runtime_row keeps older when newer peer has a dead owner"
+    );
+    assert_eq!(
+        AuditRows::from(dead_rows).runtime_drop_reason(&older, t2),
+        None,
+        "runtime_drop_reason must ignore dead-owned newer peers"
+    );
+
+    let mut replaced_newer = agent(Some(live_owner.clone()));
+    replaced_newer.agent_id = "sess-replaced-newer".into();
+    replaced_newer.status = AgentStatus::Success;
+    replaced_newer.origin = Some(SessionOrigin::Fresh);
+    replaced_newer.pane = Some(shared_pane.clone());
+    replaced_newer.last_activity = t2;
+    replaced_newer.launch_id = Some("launch-swap".into());
+    replaced_newer.epoch = 0;
+
+    let mut swap_holder = agent(Some(live_owner.clone()));
+    swap_holder.agent_id = "sess-swap-holder".into();
+    swap_holder.status = AgentStatus::Running;
+    swap_holder.pane = Some(other_pane);
+    swap_holder.last_activity = t2;
+    swap_holder.launch_id = Some("launch-swap".into());
+    swap_holder.epoch = 1;
+    swap_holder.launch_bound = true;
+
+    let replaced_rows = vec![older.clone(), replaced_newer, swap_holder];
+    let replaced_rollup = AgentRollup::from(replaced_rows.clone());
+    assert!(
+        project_runtime_row(&replaced_rollup, &older.kind, &older.agent_id, t2).is_some(),
+        "project_runtime_row keeps older when newer peer was replaced by a swap"
+    );
+    assert_eq!(
+        AuditRows::from(replaced_rows).runtime_drop_reason(&older, t2),
+        None,
+        "runtime_drop_reason must ignore replaced newer peers"
+    );
+
+    let mut visible_newer = agent(Some(live_owner));
+    visible_newer.agent_id = "sess-visible-newer".into();
+    visible_newer.status = AgentStatus::Success;
+    visible_newer.origin = Some(SessionOrigin::Fresh);
+    visible_newer.pane = Some(shared_pane);
+    visible_newer.last_activity = t2;
+
+    assert_eq!(
+        AuditRows::from(vec![older.clone(), visible_newer]).runtime_drop_reason(&older, t2),
+        Some(RuntimeDropReason::Superseded)
+    );
+}

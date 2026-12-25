@@ -53,7 +53,9 @@ impl AuditRows {
     ) -> Option<RuntimeDropReason> {
         if row_replaced(row, self.iter()) {
             Some(RuntimeDropReason::Replaced)
-        } else if session_death::runtime_superseded(row, self.iter()) {
+        } else if session_death::runtime_superseded_where(row, self.iter(), |newer| {
+            classify_single_runtime_row(newer, &self.agents).0
+        }) {
             Some(RuntimeDropReason::Superseded)
         } else if session_death::runtime_ghost(now, row) {
             Some(RuntimeDropReason::GhostTtl)
