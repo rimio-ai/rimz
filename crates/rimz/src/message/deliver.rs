@@ -16,7 +16,7 @@ use crate::store::message::{
     QUEUED_NOTICE_IDLE_ENV, TypingHold, TypingHoldReplay, WhenCondition, env_ms,
     older_ready_blocker, queue_head, sender_notice,
 };
-use crate::store::snapshot::{PaneAgent, SidebarSnapshot};
+use crate::store::snapshot::SidebarSnapshot;
 use crate::store::writer::BlockerUpdate;
 use crate::workspace::ResolvedWorkspace;
 use crate::{RuntimePaths, Store};
@@ -107,6 +107,17 @@ pub(super) enum AttemptSource {
     Claimed,
 }
 
+impl AttemptSource {
+    fn has_durable_receiver(self) -> bool {
+        !matches!(
+            self,
+            Self::Fresh {
+                durable_receiver: false
+            }
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Sent {
@@ -126,17 +137,6 @@ pub(super) enum AttemptOutcome {
         pressed: bool,
     },
     Deferred(send::Deferral),
-}
-
-pub(super) struct Attempt<'a> {
-    pub workspace: &'a ResolvedWorkspace,
-    pub store: &'a Store,
-    pub snapshot: &'a SidebarSnapshot,
-    pub target: &'a PaneAgent,
-    pub bound: Option<&'a crate::agents::AgentState>,
-    pub card_status: &'a CardStatus,
-    pub records: &'a [MessageRecord],
-    pub source: AttemptSource,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -321,17 +321,12 @@ fn is_no_pane_blocker(blocker: &str) -> bool {
         || (blocker.starts_with(PINNED_PANE_PREFIX) && blocker.ends_with(PINNED_PANE_SUFFIX))
 }
 
-/// The wait delivery puts a record bound to `target` in before its claim, when the hosting
+/// The wait delivery puts a record bound to `to` in before its claim, when the hosting
 /// lookup does not answer that pane for the receiver; `None` when it does, or has no answer
 /// for a sessionless pane. Delivery, the fresh send, and `message show` all ask here.
-pub(super) fn hosting_wait(
-    workspace: &ResolvedWorkspace,
-    store: &Store,
-    target: &PaneAgent,
-    bound: Option<&AgentState>,
-) -> Option<DeliveryVerdict> {
-    let miss = send::lookup_miss(workspace, store, target, bound)?;
-    let bound = &target.pane_id;
+pub(super) fn hosting_wait(to: &send::LiveTarget<'_>) -> Option<DeliveryVerdict> {
+    let miss = to.lookup_miss()?;
+    let bound = &to.pane.pane_id;
     Some(match miss {
         send::LookupMiss::Nowhere => DeliveryVerdict::NoPane,
         send::LookupMiss::Elsewhere(found) => DeliveryVerdict::NotHosted {
@@ -402,6 +397,23 @@ pub fn deliver_one_report(
     )
 }
 
+fn live_target<'a>(
+    workspace: &'a ResolvedWorkspace,
+    store: &'a Store,
+    snapshot: &'a SidebarSnapshot,
+    binding: crate::address::PaneBinding<'a, 'a>,
+    card_status: &'a CardStatus,
+) -> send::LiveTarget<'a> {
+    send::LiveTarget {
+        workspace,
+        store,
+        snapshot,
+        pane: binding.pane,
+        bound: binding.exact_agent,
+        card_status,
+    }
+}
+
 fn attempt_delivery(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -425,14 +437,22 @@ fn attempt_delivery(
         }
     }
     let now = Timestamp::now();
-    let (status, binding) =
+    let (status, to) =
         match delivery_candidate(message, pending, snapshot, policy, now, card_status) {
-            Candidacy::Ready { status, binding } => (status, binding),
+            Candidacy::Ready { status, binding } => (
+                status,
+                live_target(workspace, store, snapshot, binding, card_status),
+            ),
             Candidacy::Refused { verdict, binding } => {
                 if verdict == DeliveryVerdict::ProviderStarting
                     && let Some(binding) = binding
-                    && let Some(wait) =
-                        wake_before_claim(workspace, store, binding.pane, binding.exact_agent)?
+                    && let Some(wait) = wake_before_claim(&live_target(
+                        workspace,
+                        store,
+                        snapshot,
+                        binding,
+                        card_status,
+                    ))?
                 {
                     return Ok(DeliveryReport::Refused(wait));
                 }
@@ -456,7 +476,7 @@ fn attempt_delivery(
                 return Ok(DeliveryReport::Refused(verdict));
             }
         };
-    if let Some(wait) = wake_before_claim(workspace, store, binding.pane, binding.exact_agent)? {
+    if let Some(wait) = wake_before_claim(&to)? {
         return Ok(DeliveryReport::Refused(wait));
     }
     #[cfg(feature = "testkit")]
@@ -466,8 +486,7 @@ fn attempt_delivery(
         // A retry is a boundary send, whose keys could answer a prompt the steer's chord spares.
         DeliveryPolicy::Steer { .. } => {
             let spend_force =
-                super::prompt_chord(binding.exact_agent.map_or(&message.kind, |row| &row.kind))
-                    .is_some();
+                super::prompt_chord(to.bound.map_or(&message.kind, |row| &row.kind)).is_some();
             store.claim_steer_batch(message_id, now, spend_force)?
         }
         DeliveryPolicy::Interrupt { .. } => store
@@ -481,7 +500,7 @@ fn attempt_delivery(
     crate::testkit::rendezvous("RIMZ_TEST_DELIVERY_AFTER_CLAIM");
     let mut send_messages = claimed
         .iter()
-        .map(|message| message.clone().with_pane_id(binding.pane.pane_id.clone()))
+        .map(|message| message.clone().with_pane_id(to.pane.pane_id.clone()))
         .collect::<Vec<_>>();
     let Some(first) = send_messages.first() else {
         return Ok(DeliveryReport::Stopped);
@@ -502,19 +521,7 @@ fn attempt_delivery(
     for message in &mut send_messages {
         message.batch_id = batch_id.clone();
     }
-    let outcome = execute_attempt(
-        Attempt {
-            workspace,
-            store,
-            snapshot,
-            target: binding.pane,
-            bound: binding.exact_agent,
-            card_status,
-            records: &send_messages,
-            source: AttemptSource::Claimed,
-        },
-        &mut live_send,
-    )?;
+    let outcome = execute_attempt(to, &send_messages, AttemptSource::Claimed, &mut live_send)?;
     Ok(match outcome {
         AttemptOutcome::Sent { interrupt, .. } => DeliveryReport::Sent { interrupt },
         AttemptOutcome::InterruptWithheld { cause, pressed } => {
@@ -531,25 +538,31 @@ fn attempt_delivery(
     })
 }
 
+fn fail_pane_only(
+    to: send::LiveTarget<'_>,
+    records: &[MessageRecord],
+    error: send::SendErr,
+) -> Result<AttemptOutcome> {
+    to.store.record_message_delivery_failures(
+        records,
+        crate::store::writer::DeliveryFailureDisposition::Terminal,
+        &error.to_string(),
+        &to.workspace.session_name,
+    )?;
+    Err(error.into())
+}
+
 pub(super) fn execute_attempt(
-    attempt: Attempt<'_>,
+    to: send::LiveTarget<'_>,
+    records: &[MessageRecord],
+    source: AttemptSource,
     live_send: &mut send::LiveSend,
 ) -> Result<AttemptOutcome> {
-    let Attempt {
-        workspace,
-        store,
-        snapshot,
-        target,
-        bound,
-        card_status,
-        records,
-        source,
-    } = attempt;
     let head = records
         .first()
         .expect("delivery attempts require at least one message");
     if head.body == MessageBody::Command {
-        let current = store.runtime_projection(crate::RuntimeScope::Audit)?;
+        let current = to.store.runtime_projection(crate::RuntimeScope::Audit)?;
         let now = Timestamp::now();
         if let Some(agent) = current
             .agents
@@ -557,67 +570,51 @@ pub(super) fn execute_attempt(
             .find(|agent| head.same_agent_card(agent) && agent.compaction_unprompted(now))
         {
             if agent.is_compacting(now) {
-                store.release_message_claims(
+                to.store.release_message_claims(
                     records,
                     "parked: waiting for compaction to finish",
                     false,
-                    &workspace.session_name,
+                    &to.workspace.session_name,
                 )?;
                 return Ok(AttemptOutcome::Queued);
             }
-            store.record_message_delivery_failures(
+            to.store.record_message_delivery_failures(
                 std::slice::from_ref(head),
                 crate::store::writer::DeliveryFailureDisposition::Terminal,
                 "a compaction never follows a compaction; the agent has not taken a turn since its last one",
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             if records.len() > 1 {
-                store.release_message_claims(
+                to.store.release_message_claims(
                     &records[1..],
                     "deferred: compaction ahead of it was rejected as a repeat",
                     false,
-                    &workspace.session_name,
+                    &to.workspace.session_name,
                 )?;
             }
             return Ok(AttemptOutcome::Queued);
         }
     }
-    let receipt = if let Some(until) =
-        live_send.typing_hold_until(workspace, store.runtime_paths(), &target.pane_id)
-    {
-        Ok(send::Receipt::TypingHeld {
-            until,
-            compacted: false,
-        })
-    } else {
-        send::send_batch_to_live_pane(
-            workspace,
-            store,
-            snapshot,
-            target,
-            bound,
-            card_status,
-            records,
-            live_send,
-        )
-    };
-    let receipt = receipt.and_then(|receipt| {
-        let released: Option<(std::borrow::Cow<'static, str>, bool)> = match receipt {
-            send::Receipt::ClaimLost { compacted } => Some((
-                "pane write stopped: message claim no longer held".into(),
-                compacted,
-            )),
-            send::Receipt::NotHosted { compacted, reason } => Some((reason.into(), compacted)),
-            send::Receipt::InterruptWithheld {
-                compacted, cause, ..
-            } => Some((format!("interrupt withheld: {cause}").into(), compacted)),
-            _ => None,
-        };
-        if let Some((reason, compacted)) = released {
-            store.release_message_claims(records, &reason, compacted, &workspace.session_name)?;
-        }
-        Ok(receipt)
-    });
+    let receipt = to
+        .send_batch_to_live_pane(records, live_send)
+        .and_then(|receipt| {
+            let released: Option<(std::borrow::Cow<'static, str>, bool)> = match receipt {
+                send::Receipt::Released { compacted, reason } => Some((reason.into(), compacted)),
+                send::Receipt::InterruptWithheld {
+                    compacted, cause, ..
+                } => Some((format!("interrupt withheld: {cause}").into(), compacted)),
+                _ => None,
+            };
+            if let Some((reason, compacted)) = released {
+                to.store.release_message_claims(
+                    records,
+                    &reason,
+                    compacted,
+                    &to.workspace.session_name,
+                )?;
+            }
+            Ok(receipt)
+        });
     match receipt {
         Ok(send::Receipt::Sent {
             compacted,
@@ -626,11 +623,9 @@ pub(super) fn execute_attempt(
             compacted,
             interrupt,
         }),
-        Ok(
-            send::Receipt::ClaimLost { .. }
-            | send::Receipt::NotHosted { .. }
-            | send::Receipt::Withdrawn { .. },
-        ) => Ok(AttemptOutcome::Queued),
+        Ok(send::Receipt::Released { .. } | send::Receipt::Withdrawn { .. }) => {
+            Ok(AttemptOutcome::Queued)
+        }
         Ok(send::Receipt::InterruptWithheld { cause, pressed, .. }) => {
             Ok(AttemptOutcome::InterruptWithheld { cause, pressed })
         }
@@ -645,37 +640,25 @@ pub(super) fn execute_attempt(
                     }
                 )
             });
-            store.record_message_delivery_failures(
+            to.store.record_message_delivery_failures(
                 &pings,
                 crate::store::writer::DeliveryFailureDisposition::Terminal,
                 "the receiver's prompt cache went cold before the ping was written",
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             if !batched.is_empty() {
-                store.release_message_claims(
+                to.store.release_message_claims(
                     &batched,
                     "deferred: the cache keepalive ahead of it went cold before the paste",
                     false,
-                    &workspace.session_name,
+                    &to.workspace.session_name,
                 )?;
             }
             Ok(AttemptOutcome::Queued)
         }
         Ok(send::Receipt::TypingHeld { until, compacted }) => {
-            if matches!(
-                source,
-                AttemptSource::Fresh {
-                    durable_receiver: false
-                }
-            ) {
-                let error = send::SendErr::TypingHeld { until };
-                store.record_message_delivery_failures(
-                    records,
-                    crate::store::writer::DeliveryFailureDisposition::Terminal,
-                    &error.to_string(),
-                    &workspace.session_name,
-                )?;
-                return Err(error.into());
+            if !source.has_durable_receiver() {
+                return fail_pane_only(to, records, send::SendErr::TypingHeld { until });
             }
             let replay = match live_send.kind {
                 DeliveryKind::Boundary => None,
@@ -690,7 +673,7 @@ pub(super) fn execute_attempt(
                 };
             for (slice, slice_replay) in [(head_slice, replay), (tail_slice, None)] {
                 if !slice.is_empty() {
-                    store.hold_message_claims(
+                    to.store.hold_message_claims(
                         slice,
                         TypingHold {
                             until,
@@ -698,7 +681,7 @@ pub(super) fn execute_attempt(
                             force: live_send.force,
                         },
                         compacted,
-                        &workspace.session_name,
+                        &to.workspace.session_name,
                     )?;
                 }
             }
@@ -715,62 +698,49 @@ pub(super) fn execute_attempt(
                     }
                 )
             {
-                store.record_send_error(head, WAITING, &workspace.session_name)?;
+                to.store
+                    .record_send_error(head, WAITING, &to.workspace.session_name)?;
                 return Ok(AttemptOutcome::SkippedWaiting(reason));
             }
-            store.record_message_delivery_failures(
+            to.store.record_message_delivery_failures(
                 records,
                 crate::store::writer::DeliveryFailureDisposition::Retry,
                 WAITING,
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::Queued)
         }
         Ok(send::Receipt::Deferred(deferral)) => {
-            if matches!(
-                source,
-                AttemptSource::Fresh {
-                    durable_receiver: false
-                }
-            ) {
-                let error = send::SendErr::Deferred {
-                    reason: deferral.to_string(),
-                };
-                store.record_message_delivery_failures(
+            if !source.has_durable_receiver() {
+                return fail_pane_only(
+                    to,
                     records,
-                    crate::store::writer::DeliveryFailureDisposition::Terminal,
-                    &error.to_string(),
-                    &workspace.session_name,
-                )?;
-                return Err(error.into());
+                    send::SendErr::Deferred {
+                        reason: deferral.to_string(),
+                    },
+                );
             }
             // A busy receiver is no failure: the release nets out this attempt.
-            store.release_message_claims(
+            to.store.release_message_claims(
                 records,
                 &format!("deferred: {deferral}"),
                 false,
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::Deferred(deferral))
         }
         Ok(send::Receipt::CompactionPending) => {
-            store.release_message_claims(
+            to.store.release_message_claims(
                 records,
                 "parked: waiting for compaction to finish",
                 true,
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::CompactionPending)
         }
         Err(err) => {
-            let durable_receiver = matches!(
-                source,
-                AttemptSource::Claimed
-                    | AttemptSource::Fresh {
-                        durable_receiver: true
-                    }
-            );
-            let failure = store.record_message_delivery_failures(
+            let durable_receiver = source.has_durable_receiver();
+            let failure = to.store.record_message_delivery_failures(
                 records,
                 if durable_receiver {
                     crate::store::writer::DeliveryFailureDisposition::Retry
@@ -778,7 +748,7 @@ pub(super) fn execute_attempt(
                     crate::store::writer::DeliveryFailureDisposition::Terminal
                 },
                 &err.to_string(),
-                &workspace.session_name,
+                &to.workspace.session_name,
             )?;
             if failure.head_sent {
                 return Ok(AttemptOutcome::Sent {
@@ -1394,10 +1364,14 @@ pub fn explain_before_claim(
 ) -> (DeliveryCheck, DeliveryVerdict) {
     let evaluation = evaluate_delivery(message, pending, snapshot, now, card_status);
     let verdict = evaluation.check.verdict();
-    let hosted = match (&verdict, &evaluation.binding) {
-        (DeliveryVerdict::Ready, Some(binding)) => {
-            hosting_wait(workspace, store, binding.pane, binding.exact_agent)
-        }
+    let hosted = match (&verdict, evaluation.binding) {
+        (DeliveryVerdict::Ready, Some(binding)) => hosting_wait(&live_target(
+            workspace,
+            store,
+            snapshot,
+            binding,
+            card_status,
+        )),
         _ => None,
     };
     (evaluation.check, hosted.unwrap_or(verdict))
@@ -1615,18 +1589,13 @@ pub(super) fn evaluate_after_condition(
     }
 }
 
-fn wake_before_claim(
-    workspace: &ResolvedWorkspace,
-    store: &Store,
-    target: &PaneAgent,
-    bound: Option<&AgentState>,
-) -> Result<Option<DeliveryVerdict>> {
-    if let Some(wait) = hosting_wait(workspace, store, target, bound) {
+fn wake_before_claim(to: &send::LiveTarget<'_>) -> Result<Option<DeliveryVerdict>> {
+    if let Some(wait) = hosting_wait(to) {
         return Ok(Some(wait));
     }
     match crate::harness::hibernate::wake_pane(
-        store,
-        &target.pane_id,
+        to.store,
+        &to.pane.pane_id,
         crate::harness::hibernate::WakeCause::Message,
     )
     .map_err(send::SendErr::from)?

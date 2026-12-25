@@ -782,7 +782,7 @@ fn stopped_after_key_keeps_mark_across_expiry_and_records_stopped_not_typed() {
     let mut held = hold.arrive();
 
     // Expire the claim (15 s TTL) while keeping the 30 s Lifespan open and leaving the turn
-    // Running on the exact same quiet_since, so decide_now stops with ClaimLost -> StoppedAfterKey.
+    // Running on the exact same quiet_since, so decide_now finds the claim lost -> StoppedAfterKey.
     let report = store
         .reconcile_stale_messages(
             &workspace.session_name,

@@ -1776,17 +1776,18 @@ fn execute_attempt_unprompted_compaction_fails_only_command_and_releases_tail() 
     let target = live.agent_panes[0].clone();
     let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
     let mut live_send = send::LiveSend::new(false, crate::message::DeliveryKind::Boundary);
+    let to = send::LiveTarget {
+        workspace: &workspace,
+        store: &store,
+        snapshot: &live,
+        pane: &target,
+        bound: Some(&row),
+        card_status: &card_status,
+    };
     let outcome = execute_attempt(
-        Attempt {
-            workspace: &workspace,
-            store: &store,
-            snapshot: &live,
-            target: &target,
-            bound: Some(&row),
-            card_status: &card_status,
-            records: &[claimed_cmd, claimed_tail],
-            source: AttemptSource::Claimed,
-        },
+        to,
+        &[claimed_cmd, claimed_tail],
+        AttemptSource::Claimed,
         &mut live_send,
     )
     .unwrap();

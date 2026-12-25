@@ -1104,6 +1104,21 @@ struct DispatchState<'a> {
 }
 
 impl DispatchState<'_> {
+    fn live_target<'t>(
+        &'t self,
+        pane: &'t PaneAgent,
+        bound: Option<&'t AgentState>,
+    ) -> send::LiveTarget<'t> {
+        send::LiveTarget {
+            workspace: self.workspace,
+            store: self.store,
+            snapshot: self.snapshot,
+            pane,
+            bound,
+            card_status: self.card_status,
+        }
+    }
+
     fn enqueue(
         &self,
         target: &ResolvedTarget,
@@ -1371,39 +1386,32 @@ fn dispatch_targets_with_wake(
         let bound = target.bound(state.snapshot);
         let mut wake_after_park: Option<crate::ids::PaneId> = None;
         let decision = match (decision, &target.pane) {
-            (DispatchDecision::Live, Some(pane)) => {
-                // Read before the enqueue-and-claim: a receiver the lookup does not answer in
-                // its bound pane parks, as one with no pane does.
-                if let Some(wait) = deliver::hosting_wait(state.workspace, state.store, pane, bound)
-                {
-                    DispatchDecision::Parked {
-                        reason: Some(ParkReason::from_verdict(wait)),
-                    }
-                } else {
-                    DispatchDecision::Live
-                }
-            }
             (
-                DispatchDecision::Parked {
+                decision @ (DispatchDecision::Live
+                | DispatchDecision::Parked {
                     reason: Some(ParkReason::ProviderStarting),
-                },
+                }),
                 Some(pane),
             ) => {
-                if let Some(wait) = deliver::hosting_wait(state.workspace, state.store, pane, bound)
-                {
+                // Read before the enqueue-and-claim: a receiver the lookup does not answer in
+                // its bound pane parks, as one with no pane does.
+                if let Some(wait) = deliver::hosting_wait(&state.live_target(pane, bound)) {
                     DispatchDecision::Parked {
                         reason: Some(ParkReason::from_verdict(wait)),
                     }
                 } else {
-                    if bound
+                    if matches!(
+                        decision,
+                        DispatchDecision::Parked {
+                            reason: Some(ParkReason::ProviderStarting),
+                        }
+                    ) && bound
                         .or(target.agent.as_ref())
                         .is_some_and(AgentState::is_hibernating)
                     {
                         wake_after_park = Some(pane.pane_id.clone());
                     }
-                    DispatchDecision::Parked {
-                        reason: Some(ParkReason::ProviderStarting),
-                    }
+                    decision
                 }
             }
             (decision, _) => decision,
@@ -1611,54 +1619,49 @@ fn dispatch_live(
     };
     let bound = target.bound(state.snapshot);
     let (message, reason) = state.enqueue(target, Some(pane), text, mode, &handle)?;
-    let status = if reason.is_some() {
-        DispatchStatus::Queued { reason }
-    } else {
-        match deliver::execute_attempt(
-            deliver::Attempt {
-                workspace: state.workspace,
-                store: state.store,
-                snapshot: state.snapshot,
-                target: pane,
-                bound,
-                card_status: state.card_status,
-                records: std::slice::from_ref(&message),
-                source: deliver::AttemptSource::Fresh {
-                    durable_receiver: target.agent.is_some(),
-                },
-            },
-            live_send,
-        )? {
-            deliver::AttemptOutcome::Sent {
-                compacted: was_compacted,
-                interrupt,
-            } => {
-                if was_compacted {
-                    compacted.push(handle.clone());
-                }
-                DispatchStatus::Sent { interrupt }
+    if reason.is_some() {
+        return Ok(DispatchOutcome {
+            label: handle,
+            name: target.name(),
+            message_id: message.message_id,
+            status: DispatchStatus::Queued { reason },
+        });
+    }
+    let status = match deliver::execute_attempt(
+        state.live_target(pane, bound),
+        std::slice::from_ref(&message),
+        deliver::AttemptSource::Fresh {
+            durable_receiver: target.agent.is_some(),
+        },
+        live_send,
+    )? {
+        deliver::AttemptOutcome::Sent {
+            compacted: was_compacted,
+            interrupt,
+        } => {
+            if was_compacted {
+                compacted.push(handle.clone());
             }
-            deliver::AttemptOutcome::SkippedWaiting(reason) => {
-                DispatchStatus::SkippedWaiting { reason }
-            }
-            deliver::AttemptOutcome::Queued => DispatchStatus::Queued { reason: None },
-            deliver::AttemptOutcome::InterruptWithheld { cause, pressed } => {
-                DispatchStatus::Queued {
-                    reason: Some(ParkReason::InterruptWithheld { cause, pressed }),
-                }
-            }
-            deliver::AttemptOutcome::TypingHeld { until } => DispatchStatus::Queued {
-                reason: Some(ParkReason::TypingHeld { until }),
-            },
-            deliver::AttemptOutcome::Deferred(deferral) => DispatchStatus::Queued {
-                reason: Some(match deferral {
-                    send::Deferral::Status(status) => ParkReason::Status(status),
-                    send::Deferral::ProviderStarting => ParkReason::ProviderStarting,
-                    send::Deferral::ModelHeld(hold) => ParkReason::ModelHeld(hold),
-                }),
-            },
-            deliver::AttemptOutcome::CompactionPending => DispatchStatus::CompactionPending,
+            DispatchStatus::Sent { interrupt }
         }
+        deliver::AttemptOutcome::SkippedWaiting(reason) => {
+            DispatchStatus::SkippedWaiting { reason }
+        }
+        deliver::AttemptOutcome::Queued => DispatchStatus::Queued { reason: None },
+        deliver::AttemptOutcome::InterruptWithheld { cause, pressed } => DispatchStatus::Queued {
+            reason: Some(ParkReason::InterruptWithheld { cause, pressed }),
+        },
+        deliver::AttemptOutcome::TypingHeld { until } => DispatchStatus::Queued {
+            reason: Some(ParkReason::TypingHeld { until }),
+        },
+        deliver::AttemptOutcome::Deferred(deferral) => DispatchStatus::Queued {
+            reason: Some(match deferral {
+                send::Deferral::Status(status) => ParkReason::Status(status),
+                send::Deferral::ProviderStarting => ParkReason::ProviderStarting,
+                send::Deferral::ModelHeld(hold) => ParkReason::ModelHeld(hold),
+            }),
+        },
+        deliver::AttemptOutcome::CompactionPending => DispatchStatus::CompactionPending,
     };
     Ok(DispatchOutcome {
         label: handle,
