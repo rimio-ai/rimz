@@ -1,5 +1,3 @@
-//! Remote listener discovery and live ControlMaster forward state.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -15,14 +13,12 @@ pub const MAX_ACTIVE_FORWARDS: usize = 16;
 const CLOSE_MISSING_REPORTS: u8 = 3;
 const LOCAL_PORT_SCAN: u16 = 16;
 
-/// A qualifying procfs listener awaiting its room-ownership verdict.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Listener {
     port: u16,
     pub inode: u64,
 }
 
-/// Parse same-uid loopback and wildcard listeners, before resolving room ownership.
 pub fn candidate_listeners(tcp: &str, tcp6: &str, own_uid: u32) -> Vec<Listener> {
     tcp.lines()
         .chain(tcp6.lines())
@@ -30,7 +26,6 @@ pub fn candidate_listeners(tcp: &str, tcp6: &str, own_uid: u32) -> Vec<Listener>
         .collect()
 }
 
-/// Select the room's ports after resolving candidate socket ownership.
 pub fn candidate_ports(listeners: &[Listener], room_inodes: &BTreeSet<u64>) -> Vec<u16> {
     listeners
         .iter()
@@ -180,13 +175,10 @@ impl ListenerForward {
     }
 }
 
-/// Local diff state for listener reports across probe streams and reconnects.
 #[derive(Debug, Default)]
 pub struct PortSync {
     baseline: Option<BTreeSet<u16>>,
-    // Bounded by the current report plus active listeners awaiting their third miss.
     forwards: BTreeMap<u16, ListenerForward>,
-    // Pins survive listener removal, bounded by distinct remote ports seen this connect.
     pins: BTreeMap<u16, u16>,
 }
 
@@ -280,7 +272,6 @@ impl PortSync {
         actions
     }
 
-    /// Park a refused open until the listener disappears and later returns.
     pub fn mark_open_failed(&mut self, now_ms: u64, remote: u16, error: String) {
         if let Some(forward) = self.forwards.get_mut(&remote) {
             forward.set_state(ForwardState::Refused { error }, now_ms);
@@ -345,7 +336,6 @@ impl PortSync {
         }
     }
 
-    /// Reopen active ports after the supervisor replaces the SSH master.
     pub fn reopen_active(&self) -> Vec<PortAction> {
         self.forwards
             .iter()

@@ -1,9 +1,3 @@
-//! Remote-link health protocol and pure terminal-session transitions.
-//!
-//! The remote supervisor owns process I/O. This module only names the JSONL
-//! probe/ack/file schema, classifies link health, builds SSH argv fragments, and
-//! reduces transport, health, and child-exit inputs into session actions.
-
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,7 +12,6 @@ use super::{RemoteTarget, env_ms};
 
 const LINK_SCHEMA_VERSION: &str = "rimz.link.v1";
 const LINK_STATS_FILE: &str = "link-stats.json";
-/// Expire room link sidecars after hard drops or killed publishers.
 pub const LINK_STATS_EXPIRE: Duration = Duration::from_secs(120);
 pub(super) const LINK_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const LINK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,8 +22,6 @@ const PROBE_INTERVAL_ENV: &str = "RIMZ_REMOTE_PROBE_MS";
 const PROBE_TIMEOUT_ENV: &str = "RIMZ_REMOTE_PROBE_TIMEOUT_MS";
 const BLACKOUT_AFTER_ENV: &str = "RIMZ_REMOTE_BLACKOUT_MS";
 
-/// Rolling link measurements published by the local probe stream and folded by
-/// the remote sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,9 +30,6 @@ pub struct LinkStats {
     pub window: u16,
 }
 
-/// One local-to-remote probe line. `stats` is the best view before this line's
-/// ack arrives; the remote file therefore always carries the last settled
-/// window, not a half-sent sample.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkProbe {
     pub v: String,
@@ -50,15 +38,10 @@ pub struct LinkProbe {
     pub stats: LinkStats,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwards: Option<super::forward::ForwardRecord>,
-    /// The laptop opens relayed URLs ([`LinkOpen`]); a host sends none to a laptop
-    /// that never says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opens_urls: bool,
-    /// How long ago the laptop's terminal last took input, absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_ms: Option<u64>,
-    /// The laptop's probe interval, sent beside `opens_urls`; absent means the default.
-    /// The host stops relaying to a link quiet for three of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<u64>,
 }
@@ -82,7 +65,6 @@ impl LinkProbe {
     }
 }
 
-/// Scope of a host's listener report; unknown scopes retain the legacy baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortsScope {
@@ -91,7 +73,6 @@ pub enum PortsScope {
     Unknown,
 }
 
-/// One remote-to-local ack line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkAck {
     pub v: String,
@@ -126,8 +107,6 @@ impl LinkAck {
     }
 }
 
-/// A remote-to-local line, apart from any ack, asking the laptop to open one URL.
-/// It answers no probe and is sent once, so it never reopens.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkOpen {
     pub v: String,
@@ -143,14 +122,12 @@ impl LinkOpen {
     }
 }
 
-/// One line the host writes to the probe stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostLine {
     Ack(LinkAck),
     Open(LinkOpen),
 }
 
-/// Read one host line of this schema version; anything else is skipped.
 pub fn parse_host_line(line: &str) -> Option<HostLine> {
     if let Ok(ack) = serde_json::from_str::<LinkAck>(line) {
         return ack.version_ok().then_some(HostLine::Ack(ack));
@@ -159,7 +136,6 @@ pub fn parse_host_line(line: &str) -> Option<HostLine> {
     (open.v == LINK_SCHEMA_VERSION).then_some(HostLine::Open(open))
 }
 
-/// The sidecar ingested on the remote host and read by sidebar enrichment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStatsFile {
     pub v: String,
@@ -186,8 +162,6 @@ impl LinkStatsFile {
     }
 }
 
-/// Link-health events emitted by local probe accounting and rendered by the
-/// remote supervisor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkEvent {
     FirstAck,
@@ -195,7 +169,6 @@ pub enum LinkEvent {
     Recovered,
 }
 
-/// Pure decisions for one foreground SSH session and its reconnect lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionLinkAction {
     NotifyBlackout(Duration),
@@ -204,18 +177,12 @@ pub enum SessionLinkAction {
     VerifyZombie,
 }
 
-/// Effects and next elapsed-time deadline produced by one state advance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionLinkUpdate {
     pub actions: Vec<SessionLinkAction>,
     pub next_deadline: Option<Duration>,
 }
 
-/// Establishment, outage edges, and zombie eligibility for terminal SSH.
-///
-/// Elapsed time is supplied by the CLI so clocks, waits, process state, and
-/// reachability dials stay outside this module. Outage state spans reconnects;
-/// session-local state resets through [`Self::begin_session`].
 #[derive(Clone, Debug)]
 pub struct SessionLinkState {
     gatetime: Duration,
@@ -254,7 +221,6 @@ impl SessionLinkState {
         }
     }
 
-    /// Advance once after the caller drains every currently queued link event.
     pub fn advance(
         &mut self,
         elapsed: Duration,
@@ -272,8 +238,6 @@ impl SessionLinkState {
         }
     }
 
-    /// Settle an exited child without emitting queued notification edges.
-    /// Child exit has priority over link presentation in the supervisor.
     pub fn finish(
         &mut self,
         elapsed: Duration,
@@ -289,8 +253,6 @@ impl SessionLinkState {
         (self.established, lived_past_gatetime)
     }
 
-    /// Record a dropped transport, returning the notification edge once per
-    /// outage even when several reconnect attempts fail.
     pub fn transport_lost(&mut self) -> Option<SessionLinkAction> {
         if self.outage_active {
             None
@@ -366,7 +328,6 @@ impl SessionLinkState {
     }
 }
 
-/// Overall tier is the worst of RTT and probe-miss rate.
 pub(crate) fn link_tier(rtt_ms: Option<u32>, miss_pct: u16) -> LinkTier {
     let rtt = match rtt_ms {
         Some(ms) if ms > 400 => LinkTier::Bad,
@@ -383,14 +344,6 @@ pub(crate) fn link_tier(rtt_ms: Option<u32>, miss_pct: u16) -> LinkTier {
     rtt.max(miss)
 }
 
-/// Footer-badge heat, computed as the worse of the latency and probe-loss axes.
-///
-/// Alerting uses [`LinkTier`]; the badge is a continuous ramp the renderer turns
-/// into a tone through `Theme::heat_tone` (green → gold → amber → red), keeping
-/// this module theme-free. Both axes are linear — latency over `100..=400ms`,
-/// loss over `0..=30%` — so a healthy fresh link reads green (`0.0`) and a bad
-/// one red (`1.0`). `None` only while the RTT is still warming (no sample yet),
-/// where the renderer paints its neutral resting tone.
 pub(crate) fn link_badge_heat(rtt_ms: Option<u32>, miss_pct: u16) -> Option<f32> {
     let rtt = rtt_ms?;
     let latency = axis_badge_heat(rtt, 100, 400);
@@ -398,8 +351,6 @@ pub(crate) fn link_badge_heat(rtt_ms: Option<u32>, miss_pct: u16) -> Option<f32>
     Some(latency.max(loss))
 }
 
-/// One badge axis on the full ramp: `0.0` at or below `calm`, climbing linearly
-/// to `1.0` at `alarm` and beyond.
 fn axis_badge_heat(value: u32, calm: u32, alarm: u32) -> f32 {
     if value <= calm {
         0.0
@@ -408,7 +359,6 @@ fn axis_badge_heat(value: u32, calm: u32, alarm: u32) -> f32 {
     }
 }
 
-/// Runtime sidecar path for the workspace's latest link stats.
 pub fn stats_path(runtime: &crate::RuntimePaths) -> PathBuf {
     runtime.lane_path(LINK_STATS_FILE)
 }
@@ -430,22 +380,14 @@ fn control_path_under(runtime_root: &Path, pid: u32) -> PathBuf {
     runtime_root.join("link").join(format!("link-{pid}.sock"))
 }
 
-/// Check that the interactive attach's ControlMaster socket is already live.
-///
-/// `ssh -S <path>` without `-O check` opportunistically falls back to a new TCP
-/// connection when the socket is absent. Probe streams must run only after this
-/// check succeeds, so their measurements describe the user's session link.
 pub fn control_check_spec(target: &RemoteTarget, control_path: &Path) -> CommandSpec {
     super::control_command(target, control_path, &["check"])
 }
 
-/// Build the long-lived probe stream on the same SSH TCP connection as the
-/// interactive attach.
 pub fn probe_stream_spec(target: &RemoteTarget, control_path: &Path) -> CommandSpec {
     super::control_helper(target, control_path, &[], "link-stats ingest")
 }
 
-/// The configured probe interval. `RIMZ_REMOTE_PROBE_MS=0` disables probing.
 pub fn probe_interval_from_env() -> Option<Duration> {
     super::env_interval_ms(PROBE_INTERVAL_ENV, LINK_PROBE_INTERVAL)
 }
@@ -457,10 +399,6 @@ enum ProbeOutcome {
     Miss { sent_at_ms: u64 },
 }
 
-/// Rolling probe accounting: late acks are ignored, pending probes expire into
-/// misses, and the window holds the latest [`LINK_WINDOW`] probes sent,
-/// unanswered ones included. An ack for a probe that has left the window is
-/// ignored.
 #[derive(Clone, Debug)]
 struct ProbeWindow {
     outcomes: VecDeque<ProbeOutcome>,
@@ -483,12 +421,6 @@ impl ProbeWindow {
         }
     }
 
-    /// Start a fresh probe-stream process while preserving the settled window.
-    ///
-    /// Each stream execs a new remote ingest process, so its first ack can pay
-    /// cold spawn cost. Re-arm the single-sample discard without clearing the
-    /// EWMA or displayed RTT; a reconnect keeps showing the last steady value
-    /// until real samples arrive.
     fn begin_stream(&mut self) {
         self.discard_next_ack_sample = true;
     }
@@ -608,7 +540,6 @@ impl ProbeWindow {
     }
 }
 
-/// Outcome of recording one probe ack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AckOutcome {
     pub accepted: bool,
@@ -616,7 +547,6 @@ pub struct AckOutcome {
     pub events: Vec<LinkEvent>,
 }
 
-/// Pure local link-health accounting for the probe stream.
 #[derive(Clone, Debug)]
 pub struct LinkMonitor {
     window: ProbeWindow,
@@ -657,9 +587,6 @@ impl LinkMonitor {
 
     pub fn stats_refresh_probe(&mut self, now_ms: u64) -> LinkProbe {
         let seq = self.next_seq();
-        // Stats refreshes update the remote cache immediately after a displayed
-        // RTT change. They are not measurement samples, so the ack is
-        // intentionally ignored by the window.
         LinkProbe::new(seq, now_ms, self.window.stats())
     }
 

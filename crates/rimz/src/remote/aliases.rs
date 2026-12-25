@@ -1,17 +1,3 @@
-//! Per-machine remote aliases persisted at `$RIMZ_HOME/remote.toml`.
-//!
-//! Schema (TOML):
-//!
-//! ```toml
-//! [[remote]]
-//! name = "prod"
-//! target = "agent@prod-box:query-engine"
-//! reconnect = true
-//! resume = true
-//! mux = "tmux"
-//! auto_forward = false
-//! ```
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -81,13 +67,10 @@ pub struct RemoteAliases {
 }
 
 impl RemoteAliases {
-    /// Load aliases from `$RIMZ_HOME/remote.toml`. A missing file is
-    /// an empty alias set.
     pub fn load() -> Result<Self> {
         Self::load_from(&Self::config_path())
     }
 
-    /// Save aliases to `$RIMZ_HOME/remote.toml`.
     pub fn save(&self) -> Result<()> {
         self.save_to(&Self::config_path())
     }
@@ -109,7 +92,6 @@ impl RemoteAliases {
         Ok(true)
     }
 
-    /// Test-only loader. Production callers go through [`Self::load`].
     fn load_from(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -127,7 +109,6 @@ impl RemoteAliases {
         }
     }
 
-    /// Test-only writer. Production callers go through [`Self::save`].
     fn save_to(&self, path: &Path) -> Result<()> {
         let sorted = self.clone().validated()?.sorted();
         let text = toml::to_string_pretty(&sorted)?;

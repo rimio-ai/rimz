@@ -1,11 +1,7 @@
-//! Client/host version-skew classification for remote attaches.
-
-/// Release version without prerelease or build suffixes.
 pub fn core_version(input: &str) -> &str {
     input.split(['-', '+']).next().unwrap_or(input)
 }
 
-/// The numeric components RimZ uses to judge remote compatibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Version {
     major: u64,
@@ -26,7 +22,6 @@ impl Version {
     }
 }
 
-/// The first numeric component on which the remote client and host differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skew {
     Match,

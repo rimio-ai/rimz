@@ -1,13 +1,3 @@
-//! Pure input side of remote paste: the keyboard scanner that finds Ctrl+V and
-//! bracketed pastes in the bytes typed into a supervised attach, and the
-//! Ghostty drop format a pasted path list is read from and written in.
-//!
-//! The scanner holds bytes only while they can still become a trigger, and
-//! hands back every byte it read, in order, as forwarded bytes, a Ctrl+V key,
-//! or a whole held paste. The driver in `cli/remote` owns the clock: it calls
-//! [`InputScanner::expire`] once [`InputScanner::hold_deadline`] passes with
-//! no further input.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -17,31 +7,22 @@ const PASTE_OPEN: &[u8] = b"\x1b[200~";
 const PASTE_CLOSE: &[u8] = b"\x1b[201~";
 const CTRL_V: u8 = 0x16;
 const ESC: u8 = 0x1b;
-/// A held escape that would be an Esc key press is released after this pause.
 const KEY_HOLD: Duration = Duration::from_millis(50);
-/// A held paste that stops arriving for this long is no longer a drop.
 const PASTE_HOLD: Duration = Duration::from_millis(200);
 const PASTE_HOLD_BYTES: usize = 64 * 1024;
 const CSI_HOLD_BYTES: usize = 32;
-/// Bytes Ghostty backslash-escapes in a dropped path (`Shell::escape`, v1.4.0).
-const DROP_ESCAPED: &[u8] = b"\\ ()[]{}<>\"'`!#$&;|*?\t";
-/// Kitty keyboard modifier bits for Caps Lock and Num Lock, which a trigger ignores.
-const LOCK_BITS: u32 = 64 | 128;
-const CTRL_BIT: u32 = 4;
+const GHOSTTY_1_4_0_DROP_ESCAPED: &[u8] = b"\\ ()[]{}<>\"'`!#$&;|*?\t";
+const KITTY_LOCK_MODIFIER_BITS: u32 = 64 | 128;
+const KITTY_CTRL_MODIFIER_BIT: u32 = 4;
 
-/// What one stretch of typed input amounts to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// Bytes to forward unchanged.
     Forward(Vec<u8>),
-    /// One Ctrl+V key press or repeat outside a paste, in the bytes it came as.
     CtrlV(Vec<u8>),
-    /// A whole bracketed paste whose payload may be a path list, markers included.
     Paste(Vec<u8>),
 }
 
 impl Input {
-    /// The bytes this input arrived as, which forwarding it unchanged writes.
     pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Forward(bytes) | Self::CtrlV(bytes) | Self::Paste(bytes) => bytes,
@@ -49,7 +30,6 @@ impl Input {
     }
 }
 
-/// The payload of a held paste, between its markers.
 pub fn paste_payload(paste: &[u8]) -> &[u8] {
     paste
         .strip_prefix(PASTE_OPEN)
@@ -67,7 +47,6 @@ enum State {
     StreamedPaste,
 }
 
-/// Bounded byte-state scanner over the keyboard input of a supervised attach.
 #[derive(Debug, Default)]
 pub struct InputScanner {
     state: State,
@@ -76,15 +55,12 @@ pub struct InputScanner {
 }
 
 impl InputScanner {
-    /// Scans `bytes`, appending what they amount to; partial triggers stay held.
     pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Input>) {
         for &byte in bytes {
             self.feed_byte(byte, out);
         }
     }
 
-    /// Releases held bytes after their pause: an escape forwards as typed, and
-    /// a paste forwards what it holds and streams from there on.
     pub fn expire(&mut self, out: &mut Vec<Input>) {
         match self.state {
             State::Escape | State::Csi => {
@@ -99,7 +75,6 @@ impl InputScanner {
         }
     }
 
-    /// How long held bytes may wait for the next byte before [`Self::expire`].
     pub fn hold_deadline(&self) -> Option<Duration> {
         match self.state {
             State::Escape | State::Csi => Some(KEY_HOLD),
@@ -108,7 +83,6 @@ impl InputScanner {
         }
     }
 
-    /// Whether a bracketed paste is open, so nothing may be written into it.
     pub fn in_paste(&self) -> bool {
         matches!(self.state, State::HeldPaste | State::StreamedPaste)
     }
@@ -123,7 +97,6 @@ impl InputScanner {
                 CTRL_V => out.push(Input::CtrlV(vec![byte])),
                 _ => forward(out, &[byte]),
             },
-            // Alt+Ctrl+V in the legacy encoding forwards whole, as no trigger.
             State::Escape if byte == CTRL_V => {
                 self.held.push(byte);
                 self.spill(out);
@@ -161,7 +134,7 @@ impl InputScanner {
             return;
         }
         let held = std::mem::take(&mut self.held);
-        if is_ctrl_v(&held) {
+        if is_csi_u_or_modify_other_keys_ctrl_v(&held) {
             out.push(Input::CtrlV(held));
         } else {
             forward(out, &held);
@@ -231,10 +204,7 @@ fn is_control(byte: u8) -> bool {
     byte < 0x20 || byte == 0x7f
 }
 
-/// Ctrl+V as a CSI-u key (`ESC[118;5u`, press or repeat) or an xterm
-/// modifyOtherKeys key (`ESC[27;5;118~`), with Ctrl the only modifier held
-/// apart from the lock keys.
-fn is_ctrl_v(sequence: &[u8]) -> bool {
+fn is_csi_u_or_modify_other_keys_ctrl_v(sequence: &[u8]) -> bool {
     let Some((&last, body)) = sequence[2..].split_last() else {
         return false;
     };
@@ -270,12 +240,9 @@ fn number(digits: &[u8]) -> Option<u32> {
 fn ctrl_alone(modifiers: u32) -> bool {
     modifiers
         .checked_sub(1)
-        .is_some_and(|bits| bits & !LOCK_BITS == CTRL_BIT)
+        .is_some_and(|bits| bits & !KITTY_LOCK_MODIFIER_BITS == KITTY_CTRL_MODIFIER_BIT)
 }
 
-/// Reads a paste payload as a Ghostty file drop: absolute paths, backslash
-/// escaped, one space between. Every path must pass `usable`; anything else
-/// in the payload makes it not a drop.
 pub fn parse_drop(payload: &[u8], usable: impl Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut token = Vec::new();
@@ -300,7 +267,6 @@ pub fn parse_drop(payload: &[u8], usable: impl Fn(&Path) -> bool) -> Option<Vec<
     }
 }
 
-/// Writes paths in Ghostty's drop format.
 pub fn encode_drop(paths: &[String]) -> String {
     let mut encoded = String::new();
     for (index, path) in paths.iter().enumerate() {
@@ -308,7 +274,7 @@ pub fn encode_drop(paths: &[String]) -> String {
             encoded.push(' ');
         }
         for ch in path.chars() {
-            if ch.is_ascii() && DROP_ESCAPED.contains(&(ch as u8)) {
+            if ch.is_ascii() && GHOSTTY_1_4_0_DROP_ESCAPED.contains(&(ch as u8)) {
                 encoded.push('\\');
             }
             encoded.push(ch);
@@ -317,7 +283,6 @@ pub fn encode_drop(paths: &[String]) -> String {
     encoded
 }
 
-/// The bracketed paste that types `paths` into the session as a drop would.
 pub fn drop_paste(paths: &[String]) -> Vec<u8> {
     [PASTE_OPEN, encode_drop(paths).as_bytes(), PASTE_CLOSE].concat()
 }

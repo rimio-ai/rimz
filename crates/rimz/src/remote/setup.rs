@@ -1,8 +1,3 @@
-//! SSH argv builder for installing RimZ on a remote host.
-//!
-//! The CLI owns process I/O. This module keeps the SSH argv and shell snippet
-//! testable beside the remote attach and web builders.
-
 use crate::mux::CommandSpec;
 use crate::update::{DARWIN_AARCH64_ARCHIVE, DARWIN_X86_64_ARCHIVE, LINUX_X86_64_ARCHIVE};
 
@@ -108,7 +103,6 @@ mod tests {
         ] {
             assert!(snippet.contains(needle), "missing {needle}: {snippet}");
         }
-        // A copy of a just-written file can wait on a filesystem block clone; the snippet renames.
         assert!(
             !snippet.lines().any(|line| ["install ", "cp ", "cat "]
                 .iter()
