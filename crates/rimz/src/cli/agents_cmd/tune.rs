@@ -180,10 +180,7 @@ fn resolve_target(
         .collect::<Vec<_>>();
     match rimz::address::resolve_agent(reference, None, &ctx.address_context(), &candidates) {
         Ok(agent) => Ok(agent.clone()),
-        Err(
-            rimz::address::TargetErr::NoMatch { .. }
-            | rimz::address::TargetErr::NoMatchInChannel { .. },
-        ) => Err(error),
+        Err(err) if err.is_no_match() => Err(error),
         Err(error) => Err(error.into()),
     }
 }

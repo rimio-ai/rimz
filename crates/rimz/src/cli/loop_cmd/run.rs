@@ -532,14 +532,13 @@ fn execute_prepared_delivery(
             return Ok(rimz::harness::schedule::runner::TaskFireEffect::TargetGone);
         }
         match dispatch_wake(&workspace, &store, &channel, &prepared, &holder, globals) {
-            Err(rimz::message::dispatch::DispatchErr::Recipient(
-                rimz::address::TargetErr::NoMatch { .. }
-                | rimz::address::TargetErr::NoMatchInChannel { .. },
-            )) if gone_session.is_none() => gone_session = Some(holder.session),
-            Err(rimz::message::dispatch::DispatchErr::Recipient(
-                rimz::address::TargetErr::NoMatch { .. }
-                | rimz::address::TargetErr::NoMatchInChannel { .. },
-            )) => return Ok(rimz::harness::schedule::runner::TaskFireEffect::TargetGone),
+            Err(rimz::message::dispatch::DispatchErr::Recipient(err)) if err.is_no_match() => {
+                if gone_session.is_none() {
+                    gone_session = Some(holder.session);
+                } else {
+                    return Ok(rimz::harness::schedule::runner::TaskFireEffect::TargetGone);
+                }
+            }
             Err(err) => return Err(err.into()),
             Ok(result) => {
                 let message_id = result

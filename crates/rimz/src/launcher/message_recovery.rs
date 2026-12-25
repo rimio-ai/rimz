@@ -35,15 +35,6 @@ pub enum RecoveryOutcome {
     DeliveryFailed(anyhow::Error),
 }
 
-fn is_recoverable_miss(err: &TargetErr) -> bool {
-    matches!(
-        err,
-        TargetErr::NoMatch { .. }
-            | TargetErr::NoMatchInChannel { .. }
-            | TargetErr::PaneUnbound { .. }
-    )
-}
-
 /// Recover from a recipient miss returned by [`crate::message::dispatch::dispatch`].
 ///
 /// Only `TargetErr::NoMatch`, `TargetErr::NoMatchInChannel`, and `TargetErr::PaneUnbound` enter
@@ -57,7 +48,7 @@ pub fn recover_recipient_miss(
     mut build_request: impl FnMut() -> DispatchRequest,
     interaction: &mut impl Interaction,
 ) -> crate::store::Result<RecoveryOutcome> {
-    if !is_recoverable_miss(&err) {
+    if !err.is_unresolved() {
         return Ok(RecoveryOutcome::NotRecoverable(err));
     }
     let request = build_request();
@@ -94,7 +85,7 @@ pub fn recover_recipient_miss(
         Ok(ResumeChildOutcome::AlreadyBound) => {
             match crate::message::dispatch::dispatch(workspace, store, build_request()) {
                 Ok(result) => Ok(RecoveryOutcome::Dispatched(Box::new(result))),
-                Err(DispatchErr::Recipient(retry_err)) if is_recoverable_miss(&retry_err) => {
+                Err(DispatchErr::Recipient(retry_err)) if retry_err.is_unresolved() => {
                     record_bounce("receiver not found")?;
                     Ok(RecoveryOutcome::Bounced {
                         err: retry_err,

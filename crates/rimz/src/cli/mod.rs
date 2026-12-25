@@ -648,14 +648,9 @@ fn resolve_agent_one_unhinted<'a>(
 }
 
 fn resolution_missed(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<rimz::address::TargetErr>(),
-        Some(
-            rimz::address::TargetErr::NoMatch { .. }
-                | rimz::address::TargetErr::NoMatchInChannel { .. }
-                | rimz::address::TargetErr::PaneUnbound { .. }
-        )
-    )
+    error
+        .downcast_ref::<rimz::address::TargetErr>()
+        .is_some_and(rimz::address::TargetErr::is_unresolved)
 }
 
 /// Resolve an ask id or agent ref while preserving each caller's ask scope: the agent, and for
