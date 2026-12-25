@@ -477,30 +477,28 @@ pub(super) fn admit_query(
         if super::broker::watchdog::stop_victim(&victim, registry::StopReason::Evicted, false)? {
             let after = memory::sample()?;
             let pressure = crate::proc::memory::pressure();
-            crate::diag::lsp::append(&crate::diag::lsp::Record {
-                at: jiff::Timestamp::now(),
-                root: victim.root,
-                server: victim.server,
-                event: "evicted".into(),
-                details: serde_json::json!({"reason": registry::StopReason::Evicted, "peak_rss_kb": victim.peak_rss_kb,
+            super::record_event(
+                &victim.root,
+                &victim.server,
+                "evicted",
+                serde_json::json!({"reason": registry::StopReason::Evicted, "peak_rss_kb": victim.peak_rss_kb,
                     "estimate_bytes": shortfall.estimate_bytes, "reserve_bytes": shortfall.reserve_bytes,
                     "free_before_bytes": shortfall.available_bytes, "free_after_bytes": after.available_bytes,
                     "swap_free_before_bytes": shortfall.swap_free_bytes, "swap_free_after_bytes": after.swap_free_bytes,
                     "pressure_some_avg10": pressure.map(|p| p.some_avg10), "pressure_full_avg10": pressure.map(|p| p.full_avg10),
                     "victim_rss_kb": rss, "for": {"root": request.root, "server": request.server}}),
-            });
+            );
         }
     }
 }
 
 fn record_shortfall(event: &str, shortfall: &Shortfall) -> Result<()> {
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: shortfall.root.clone(),
-        server: shortfall.server.clone(),
-        event: event.to_owned(),
-        details: serde_json::to_value(shortfall)?,
-    });
+    super::record_event(
+        &shortfall.root,
+        &shortfall.server,
+        event,
+        serde_json::to_value(shortfall)?,
+    );
     Ok(())
 }
 
@@ -567,13 +565,7 @@ fn warm_start(
         Ok(Some(details)) => details,
         Err(error) => serde_json::json!({"cause": "error", "reason": error.to_string()}),
     };
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: root.to_owned(),
-        server: server.to_owned(),
-        event: "warm_deferred".into(),
-        details,
-    });
+    super::record_event(root, server, "warm_deferred", details);
     false
 }
 
@@ -960,13 +952,12 @@ fn validate_server(
 }
 
 fn record_refusal(root: &Path, server: &str, message: &str) {
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: root.to_owned(),
-        server: server.to_owned(),
-        event: "refused".into(),
-        details: serde_json::json!({"reason": message}),
-    });
+    super::record_event(
+        root,
+        server,
+        "refused",
+        serde_json::json!({"reason": message}),
+    );
 }
 
 fn await_startup(
