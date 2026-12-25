@@ -45,8 +45,8 @@ fn stored_typing_hold_applies_to_every_policy_except_a_forced_interrupt_or_keepa
     ]
     .map(|(record, policy)| {
         matches!(
-            delivery_candidate(std::slice::from_ref(record), &live, &record.message_id, policy, now),
-            Candidacy::Refused(verdict) if verdict.reason().contains("someone is using")
+            delivery_candidate(record, std::slice::from_ref(record), &live, policy, now),
+            Candidacy::Refused { verdict, .. } if verdict.reason().contains("someone is using")
         )
     });
     assert_eq!(observed, [true, true, true, true, false, false]);
@@ -64,13 +64,13 @@ fn forced_interrupt_ignores_a_stored_typing_hold_when_the_pane_is_gone() {
         force: false,
     });
     let verdict = match delivery_candidate(
+        &held,
         std::slice::from_ref(&held),
         &live,
-        &held.message_id,
         DeliveryPolicy::Interrupt { force: true },
         now,
     ) {
-        Candidacy::Refused(verdict) => Some(verdict),
+        Candidacy::Refused { verdict, .. } => Some(verdict),
         _ => None,
     };
     assert_eq!(verdict, Some(DeliveryVerdict::NoPane));
@@ -111,16 +111,16 @@ fn explain(
 }
 
 fn delivery_candidate<'a>(
+    message: &MessageRecord,
     pending: &[MessageRecord],
     snapshot: &'a SidebarSnapshot,
-    message_id: &MessageId,
     policy: DeliveryPolicy,
     now: Timestamp,
 ) -> Candidacy<'a> {
     super::delivery_candidate(
+        message,
         pending,
         snapshot,
-        message_id,
         policy,
         now,
         &CardStatus::from_demotion(crate::agents::ParkDemotion::default()),
@@ -213,7 +213,7 @@ fn after_a_spent_pause_requires_any_and_an_empty_due_queue() {
         (DeliveryGate::Any, std::slice::from_ref(&due)),
     ]
     .map(|(gate, pending)| {
-        let check = evaluate_after_condition(&condition, gate, pending, &live, now, &reader).check;
+        let check = evaluate_after_condition(&condition, gate, pending, &live, now, &reader);
         (check.status, check.met)
     });
     assert_eq!(
@@ -234,15 +234,15 @@ fn spent_pause_candidate_carries_failed_into_batch_claims() {
     let mut candidate = message(&receiver, 1, "retry");
     candidate.gate = DeliveryGate::Any;
     let status = match super::delivery_candidate(
+        &candidate,
         std::slice::from_ref(&candidate),
         &live,
-        &candidate.message_id,
         DeliveryPolicy::Boundary,
         now,
         &reader,
     ) {
-        Candidacy::Ready(candidate) => Some(candidate.status),
-        Candidacy::Refused(_) | Candidacy::Gone => None,
+        Candidacy::Ready { status, .. } => Some(status),
+        Candidacy::Refused { .. } => None,
     };
     assert_eq!(status, Some(AgentStatus::Failed));
 }
@@ -264,14 +264,14 @@ fn delivery_without_a_provider_pause_builds_no_evidence() {
     assert!(super::explain(&candidate, pending, &live, now, &reader).passes());
     assert!(matches!(
         super::delivery_candidate(
+            &candidate,
             pending,
             &live,
-            &candidate.message_id,
             DeliveryPolicy::Boundary,
             now,
             &reader
         ),
-        Candidacy::Ready(_)
+        Candidacy::Ready { .. }
     ));
     assert!(!reader.evidence_built());
 }
@@ -426,17 +426,15 @@ fn expired_command_is_refused_under_every_delivery_policy() {
         DeliveryPolicy::Interrupt { force: false },
         DeliveryPolicy::Interrupt { force: true },
     ] {
-        let candidacy = delivery_candidate(
-            std::slice::from_ref(&command),
-            &live,
-            &command.message_id,
-            policy,
-            now,
-        );
+        let candidacy =
+            delivery_candidate(&command, std::slice::from_ref(&command), &live, policy, now);
         assert!(
             matches!(
                 candidacy,
-                Candidacy::Refused(DeliveryVerdict::Expired { expires_at }) if expires_at == now
+                Candidacy::Refused {
+                    verdict: DeliveryVerdict::Expired { expires_at },
+                    ..
+                } if expires_at == now
             ),
             "{policy:?} must refuse expiry"
         );
@@ -459,13 +457,16 @@ fn ended_receiver_refuses_before_compaction_and_gate_checks() {
     assert_eq!(check.verdict(), DeliveryVerdict::ReceiverGone);
     assert!(matches!(
         delivery_candidate(
+            &candidate,
             std::slice::from_ref(&candidate),
             &live,
-            &candidate.message_id,
             DeliveryPolicy::Boundary,
             now
         ),
-        Candidacy::Refused(DeliveryVerdict::ReceiverEnded)
+        Candidacy::Refused {
+            verdict: DeliveryVerdict::ReceiverEnded,
+            ..
+        }
     ));
 }
 
@@ -491,24 +492,27 @@ fn resume_follow_up_waits_for_the_provider_session_under_every_unforced_policy()
     ] {
         assert!(matches!(
             delivery_candidate(
+                &candidate,
                 std::slice::from_ref(&candidate),
                 &live,
-                &candidate.message_id,
                 policy,
                 now
             ),
-            Candidacy::Refused(DeliveryVerdict::WaitingForRegistration { .. })
+            Candidacy::Refused {
+                verdict: DeliveryVerdict::WaitingForRegistration { .. },
+                ..
+            }
         ));
     }
     assert!(matches!(
         delivery_candidate(
+            &candidate,
             std::slice::from_ref(&candidate),
             &live,
-            &candidate.message_id,
             DeliveryPolicy::Steer { force: true },
             now
         ),
-        Candidacy::Ready(_)
+        Candidacy::Ready { .. }
     ));
 }
 
@@ -531,9 +535,9 @@ fn resume_follow_up_to_a_kind_whose_resume_reports_no_start_keeps_the_timed_hold
         let check = explain(&candidate, std::slice::from_ref(&candidate), &live, now);
         let candidacy = |policy| {
             delivery_candidate(
+                &candidate,
                 std::slice::from_ref(&candidate),
                 &live,
-                &candidate.message_id,
                 policy,
                 now,
             )
@@ -542,17 +546,20 @@ fn resume_follow_up_to_a_kind_whose_resume_reports_no_start_keeps_the_timed_hold
             assert_eq!(check.verdict(), DeliveryVerdict::ProviderStarting);
             assert!(matches!(
                 candidacy(DeliveryPolicy::Boundary),
-                Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+                Candidacy::Refused {
+                    verdict: DeliveryVerdict::ProviderStarting,
+                    ..
+                }
             ));
         } else {
             assert!(matches!(
                 candidacy(DeliveryPolicy::Boundary),
-                Candidacy::Ready(_)
+                Candidacy::Ready { .. }
             ));
         }
         assert!(matches!(
             candidacy(DeliveryPolicy::Steer { force: false }),
-            Candidacy::Ready(_)
+            Candidacy::Ready { .. }
         ));
     }
 }
@@ -569,13 +576,16 @@ fn resumed_provider_refuses_delivery_before_resume_recovery() {
     assert_eq!(check.verdict(), DeliveryVerdict::ProviderStarting);
     assert!(matches!(
         delivery_candidate(
+            &candidate,
             std::slice::from_ref(&candidate),
             &live,
-            &candidate.message_id,
             DeliveryPolicy::Boundary,
             now
         ),
-        Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+        Candidacy::Refused {
+            verdict: DeliveryVerdict::ProviderStarting,
+            ..
+        }
     ));
     for policy in [
         DeliveryPolicy::Steer { force: false },
@@ -583,13 +593,13 @@ fn resumed_provider_refuses_delivery_before_resume_recovery() {
     ] {
         assert!(matches!(
             delivery_candidate(
+                &candidate,
                 std::slice::from_ref(&candidate),
                 &live,
-                &candidate.message_id,
                 policy,
                 now
             ),
-            Candidacy::Ready(_)
+            Candidacy::Ready { .. }
         ));
     }
     check.gate.resume_recovered = Some(false);
@@ -642,13 +652,16 @@ fn stage_wake_and_all_urgencies_hold_for_hibernating_agent_at_delivery_verdict()
         assert!(
             matches!(
                 delivery_candidate(
+                    &stage_wake,
                     std::slice::from_ref(&stage_wake),
                     &live,
-                    &stage_wake.message_id,
                     policy,
                     now,
                 ),
-                Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+                Candidacy::Refused {
+                    verdict: DeliveryVerdict::ProviderStarting,
+                    ..
+                }
             ),
             "every delivery urgency must hold a hibernating receiver at ProviderStarting: {policy:?}"
         );
@@ -677,15 +690,10 @@ fn a_refused_wake_holds_every_urgency_until_its_next_try() {
             (now, DeliveryVerdict::WakeRefused { next_at }),
             (next_at, DeliveryVerdict::ProviderStarting),
         ] {
-            let candidacy = delivery_candidate(
-                std::slice::from_ref(&queued),
-                &live,
-                &queued.message_id,
-                policy,
-                at,
-            );
+            let candidacy =
+                delivery_candidate(&queued, std::slice::from_ref(&queued), &live, policy, at);
             assert!(
-                matches!(&candidacy, Candidacy::Refused(verdict) if *verdict == expected),
+                matches!(&candidacy, Candidacy::Refused { verdict, .. } if *verdict == expected),
                 "{policy:?} at {at}"
             );
         }
@@ -721,16 +729,19 @@ fn a_receiver_asleep_in_the_middle_of_a_turn_waits_for_its_wake_not_its_turn() {
         let live = snapshot(asleep.clone(), true, now);
         let queued = message(&asleep, 1, "wake up");
         let candidacy = delivery_candidate(
+            &queued,
             std::slice::from_ref(&queued),
             &live,
-            &queued.message_id,
             DeliveryPolicy::Boundary,
             now,
         );
         assert!(
             matches!(
                 candidacy,
-                Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+                Candidacy::Refused {
+                    verdict: DeliveryVerdict::ProviderStarting,
+                    ..
+                }
             ),
             "{status:?}"
         );
@@ -1249,14 +1260,11 @@ fn candidate_uses_shared_evaluation_but_requires_durable_condition_stamp() {
     );
     assert!(
         matches!(
-            delivery_candidate(
-                &pending,
-                &live,
-                &candidate.message_id,
-                DeliveryPolicy::Boundary,
-                now,
-            ),
-            Candidacy::Refused(DeliveryVerdict::Ready)
+            delivery_candidate(&candidate, &pending, &live, DeliveryPolicy::Boundary, now),
+            Candidacy::Refused {
+                verdict: DeliveryVerdict::Ready,
+                ..
+            }
         ),
         "dynamic truth explains readiness but cannot cross claim boundary"
     );
@@ -1264,14 +1272,8 @@ fn candidate_uses_shared_evaluation_but_requires_durable_condition_stamp() {
     candidate.after[0].met_at = Some(now);
     let pending = vec![candidate.clone()];
     assert!(matches!(
-        delivery_candidate(
-            &pending,
-            &live,
-            &candidate.message_id,
-            DeliveryPolicy::Boundary,
-            now,
-        ),
-        Candidacy::Ready(_)
+        delivery_candidate(&candidate, &pending, &live, DeliveryPolicy::Boundary, now),
+        Candidacy::Ready { .. }
     ));
 }
 
@@ -1291,23 +1293,36 @@ fn when_evaluation_handles_exact_boundary_clock_skew_and_expiry() {
         met_at: None,
     };
     let live = snapshot(watched.clone(), false, now);
-    let exact = evaluate_when_condition(&condition, &live, now, Duration::from_secs(30));
-    assert!(exact.check.met);
-    assert!(exact.stamp_needed);
+    let exact = evaluate_when_condition(&condition, &live, now);
+    assert!(exact.met);
+    let record =
+        message(&agent("receiver", AgentStatus::Idle), 1, "go").with_when(vec![condition.clone()]);
+    let exact_update = condition_sweep_update(
+        &record,
+        &explain(&record, std::slice::from_ref(&record), &live, now),
+        now,
+        Duration::from_secs(30),
+    );
+    assert_eq!(exact_update.when_indices, vec![0]);
 
     watched.turn_started_at = Some(Timestamp::from_second(10_010).unwrap());
     let skewed = snapshot(watched, false, now);
-    let skewed = evaluate_when_condition(&condition, &skewed, now, Duration::from_secs(30));
-    assert!(!skewed.check.met);
-    assert_eq!(skewed.check.dwell_so_far_secs, Some(0));
+    let skewed = evaluate_when_condition(&condition, &skewed, now);
+    assert!(!skewed.met);
+    assert_eq!(skewed.dwell_so_far_secs, Some(0));
     assert_eq!(
-        skewed.check.trip_at,
+        skewed.trip_at,
         Some(Timestamp::from_second(10_070).unwrap())
     );
 
     let gone = snapshot(agent("other", AgentStatus::Idle), false, now);
-    let gone = evaluate_when_condition(&condition, &gone, now, Duration::from_secs(30));
-    assert_eq!(gone.archive_reason, Some(condition.expiry_reason()));
+    let gone_update = condition_sweep_update(
+        &record,
+        &explain(&record, std::slice::from_ref(&record), &gone, now),
+        now,
+        Duration::from_secs(30),
+    );
+    assert_eq!(gone_update.archive_reason, Some(condition.expiry_reason()));
 }
 
 /// A condition keeps watching its agent across a molt onto another provider: the holder
@@ -1344,11 +1359,18 @@ fn when_and_after_conditions_watch_the_holder_after_a_cross_kind_molt() {
     holder.status = AgentStatus::Idle;
     let live = snapshot(holder, false, now);
 
-    let evaluation = evaluate_when_condition(&when, &live, now, Duration::from_secs(30));
-    assert!(evaluation.check.agent_present);
-    assert_eq!(evaluation.archive_reason, None);
-    assert!(evaluation.check.met);
-    let evaluation = evaluate_after_condition(
+    let check = evaluate_when_condition(&when, &live, now);
+    assert!(check.agent_present);
+    let record = message(&agent("receiver", AgentStatus::Idle), 1, "go").with_when(vec![when]);
+    let update = condition_sweep_update(
+        &record,
+        &explain(&record, std::slice::from_ref(&record), &live, now),
+        now,
+        Duration::from_secs(30),
+    );
+    assert_eq!(update.archive_reason, None);
+    assert!(check.met);
+    let check = evaluate_after_condition(
         &after,
         DeliveryGate::Done,
         &[],
@@ -1356,7 +1378,7 @@ fn when_and_after_conditions_watch_the_holder_after_a_cross_kind_molt() {
         now,
         &CardStatus::from_demotion(crate::agents::ParkDemotion::default()),
     );
-    assert!(evaluation.check.agent_present);
+    assert!(check.agent_present);
 }
 
 #[test]
@@ -1387,6 +1409,8 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
         dwell_secs: 10,
         met_at: None,
     };
+    let record =
+        message(&agent("receiver", AgentStatus::Idle), 1, "go").with_when(vec![condition.clone()]);
     for (second, status, dwell, met) in [
         (1_059, AgentStatus::Running, None, false),
         (1_060, AgentStatus::Waiting, Some(0), false),
@@ -1395,13 +1419,19 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
     ] {
         let now = Timestamp::from_second(second).unwrap();
         let live = snapshot(watched.clone(), false, now);
-        let evaluation = evaluate_when_condition(&condition, &live, now, Duration::from_secs(30));
-        assert_eq!(evaluation.check.status, Some(status), "at {second}");
-        assert_eq!(evaluation.check.dwell_so_far_secs, dwell);
-        assert_eq!(evaluation.check.met, met);
+        let check = evaluate_when_condition(&condition, &live, now);
+        assert_eq!(check.status, Some(status), "at {second}");
+        assert_eq!(check.dwell_so_far_secs, dwell);
+        assert_eq!(check.met, met);
         let trip_at = Timestamp::from_second(1_070).unwrap();
-        assert_eq!(evaluation.check.trip_at, Some(trip_at));
-        assert_eq!(evaluation.retry_at, (!met).then_some(trip_at));
+        assert_eq!(check.trip_at, Some(trip_at));
+        let update = condition_sweep_update(
+            &record,
+            &explain(&record, std::slice::from_ref(&record), &live, now),
+            now,
+            Duration::from_secs(30),
+        );
+        assert_eq!(update.retry_after, (!met).then_some(trip_at));
     }
     watched.context = Some(crate::agents::AgentContext {
         permission_settle: Some(crate::agents::context::PermissionSettle {
@@ -1412,15 +1442,17 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
     });
     for second in [1_059, 1_070, 1_090] {
         let now = Timestamp::from_second(second).unwrap();
-        let evaluation = evaluate_when_condition(
-            &condition,
-            &snapshot(watched.clone(), false, now),
+        let live = snapshot(watched.clone(), false, now);
+        let check = evaluate_when_condition(&condition, &live, now);
+        assert_eq!(check.status, Some(AgentStatus::Running));
+        assert!(!check.met);
+        let update = condition_sweep_update(
+            &record,
+            &explain(&record, std::slice::from_ref(&record), &live, now),
             now,
             Duration::from_secs(30),
         );
-        assert_eq!(evaluation.check.status, Some(AgentStatus::Running));
-        assert!(!evaluation.check.met);
-        assert!(evaluation.retry_at.is_some_and(|retry| retry > now));
+        assert!(update.retry_after.is_some_and(|retry| retry > now));
     }
     watched
         .context
@@ -1432,15 +1464,10 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
         .ask_since = at - Duration::from_secs(1);
     watched.last_activity = at + Duration::from_secs(4);
     let now = at + Duration::from_secs(90);
-    let evaluation = evaluate_when_condition(
-        &condition,
-        &snapshot(watched, false, now),
-        now,
-        Duration::from_secs(30),
-    );
-    assert_eq!(evaluation.check.status, Some(AgentStatus::Waiting));
+    let check = evaluate_when_condition(&condition, &snapshot(watched, false, now), now);
+    assert_eq!(check.status, Some(AgentStatus::Waiting));
     assert!(
-        evaluation.check.met,
+        check.met,
         "without matching proof, keep raw-status matching"
     );
 }
