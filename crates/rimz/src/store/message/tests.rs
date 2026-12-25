@@ -827,6 +827,8 @@ fn keepalive_only_prompt_requires_every_section_to_be_a_keepalive() {
         keepalive.to_owned(),
         pasted,
         format!("{keepalive}\n\n{keepalive}"),
+        format!("\n\n{keepalive}"),
+        format!(" \n\n{keepalive}\n\n "),
     ] {
         assert!(prompt_is_keepalive_only(&prompt), "{prompt:?}");
     }
@@ -868,6 +870,8 @@ fn wake_only_prompt_requires_every_section_to_be_a_wake() {
         signal.to_owned(),
         pasted,
         format!("{wait}\n\n{signal}"),
+        format!("\n\n{wait}"),
+        format!(" \n\n{wait}\n\n{signal}\n\n "),
     ] {
         assert!(prompt_is_wake_only(&prompt), "{prompt:?}");
     }
