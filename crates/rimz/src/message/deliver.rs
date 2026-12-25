@@ -1,7 +1,5 @@
 //! Receiver readiness, shared delivery-attempt recovery, queued sweeps, and wake maintenance.
 
-use std::fs::File;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use super::{DeliveryKind, InterruptConfirmation};
@@ -39,12 +37,8 @@ pub enum DeliverErr {
     Produce(#[from] crate::sidebar::produce::ProduceErr),
     #[error(transparent)]
     Send(#[from] send::SendErr),
-    #[error("cannot access {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error(transparent)]
+    Lock(#[from] crate::disk::lock::LockErr),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1125,33 +1119,10 @@ fn evaluate_delivery_conditions(
     Ok(())
 }
 
-struct SweepRunGuard {
-    file: File,
-}
-
-impl Drop for SweepRunGuard {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
-}
-
-fn try_start_sweep(runtime: &RuntimePaths) -> Result<Option<SweepRunGuard>> {
-    let path = runtime.lock_path("message-sweep.lock");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|source| DeliverErr::Io {
-            path: path.clone(),
-            source,
-        })?;
-    match crate::disk::lock::try_lock_file(&mut file, &path) {
-        Ok(()) => Ok(Some(SweepRunGuard { file })),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(source)) => Err(DeliverErr::Io { path, source }),
-    }
+fn try_start_sweep(runtime: &RuntimePaths) -> Result<Option<crate::disk::lock::WorkspaceLock>> {
+    Ok(crate::disk::lock::WorkspaceLock::try_acquire(
+        &runtime.lock_path("message-sweep.lock"),
+    )?)
 }
 
 struct DeliveryCandidate<'a> {

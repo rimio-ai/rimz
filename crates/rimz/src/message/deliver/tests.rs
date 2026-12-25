@@ -1016,6 +1016,20 @@ fn sweep_guard_is_single_flight() {
 }
 
 #[test]
+fn sweep_lock_creates_its_missing_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = RuntimePaths::under(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/message-sweep")),
+        dir.path(),
+    )
+    .expect("runtime");
+    let lock = runtime.lock_path("message-sweep.lock");
+    assert!(!lock.parent().expect("lock directory").exists());
+
+    assert!(try_start_sweep(&runtime).expect("sweep lock").is_some());
+}
+
+#[test]
 fn explain_reports_actionable_delivery_blockers() {
     let now = Timestamp::now();
     let receiver = agent("sess-receiver", AgentStatus::Idle);

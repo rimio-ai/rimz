@@ -1300,10 +1300,10 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
         deliver::DeliverErr::Atomic(atomic_err())
     )));
     assert!(!is_per_target_err(&DispatchErr::Deliver(
-        deliver::DeliverErr::Io {
+        deliver::DeliverErr::Lock(crate::disk::lock::LockErr::Open {
             path: PathBuf::from("pane"),
             source: io_err(),
-        }
+        })
     )));
     assert!(!is_per_target_err(&send(send::SendErr::Store(store_err()))));
     assert!(!is_per_target_err(&send(send::SendErr::Hibernate(
