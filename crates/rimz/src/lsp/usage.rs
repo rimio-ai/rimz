@@ -88,7 +88,7 @@ impl Log {
     }
 
     /// Record one selected target without changing the query's result on a write failure.
-    pub fn record(
+    pub(super) fn record(
         &self,
         entry: &registry::Entry,
         kind: &str,

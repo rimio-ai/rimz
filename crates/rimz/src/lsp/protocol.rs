@@ -8,13 +8,13 @@ use serde_json::Value;
 use super::Result;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Position {
+pub(super) struct Position {
     pub line: u32,
     pub character: u32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Range {
+pub(super) struct Range {
     pub start: Position,
     pub end: Position,
 }
@@ -26,14 +26,14 @@ impl Range {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Location {
+pub(super) struct Location {
     pub uri: String,
     pub range: Range,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SymbolInformation {
+pub(super) struct SymbolInformation {
     pub name: String,
     pub kind: u32,
     pub location: Location,
@@ -80,8 +80,6 @@ pub(super) struct CallHierarchyItem {
     pub uri: String,
     pub range: Range,
     pub selection_range: Range,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
 }
 
 /// The broker's last frame on an editor connection after a terminal stop; attach consumes it.

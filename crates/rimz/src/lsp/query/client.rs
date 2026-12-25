@@ -59,7 +59,7 @@ mod alias;
 #[path = "client_tests.rs"]
 mod tests;
 
-pub enum Output {
+pub(in crate::lsp) enum Output {
     Answer {
         result: Value,
         document_uri: Option<String>,
@@ -78,7 +78,7 @@ pub enum Output {
 }
 
 impl Output {
-    pub fn exit_code(&self) -> i32 {
+    pub(in crate::lsp) fn exit_code(&self) -> i32 {
         match self {
             Self::Answer { .. } => 0,
             Self::NotFound { .. } => 5,
@@ -87,7 +87,7 @@ impl Output {
     }
 }
 
-pub fn select(
+pub(in crate::lsp) fn select(
     root: &Path,
     entries: &[Entry],
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
@@ -323,7 +323,10 @@ fn uri(root: &Path, path: &Path) -> Result<String> {
 }
 
 /// Fetch an outline for test classification and find names with a short readiness wait.
-pub fn classification_outline(entry: &Entry, path: &Path) -> std::result::Result<Value, QueryErr> {
+pub(in crate::lsp) fn classification_outline(
+    entry: &Entry,
+    path: &Path,
+) -> std::result::Result<Value, QueryErr> {
     let uri = uri(&entry.root, path)?;
     request_with_wait(
         entry,
@@ -454,7 +457,7 @@ fn recover_outline(
     Ok(match_preferred_symbols(&entry.root, name, candidates)?)
 }
 
-pub fn execute(
+pub(in crate::lsp) fn execute(
     entry: &Entry,
     verb: Verb,
     target: &Target,

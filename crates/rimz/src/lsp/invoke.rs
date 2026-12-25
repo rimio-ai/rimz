@@ -144,7 +144,7 @@ impl Answered {
     /// The error text an MCP caller reports as `Failure`, or `None` when the call stays text:
     /// a lone-target error, or the per-target text of a batch where every target hit a server
     /// condition (`QueryErr::server_error`, exits 3 and 4).
-    pub fn failure_text(&self, text: &str) -> Option<String> {
+    pub(crate) fn failure_text(&self, text: &str) -> Option<String> {
         if let Some(error) = &self.error {
             return Some(error.to_string());
         }

@@ -10,7 +10,7 @@ pub struct Reading {
     pub peak_kb: u64,
 }
 
-pub fn tree(pid: u32) -> Reading {
+pub(super) fn tree(pid: u32) -> Reading {
     tree_with(pid, crate::proc::tree_memory_kb, |pid| {
         crate::proc::tree_totals(pid).map(|totals| totals.rss_kb)
     })
