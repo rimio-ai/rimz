@@ -245,3 +245,51 @@ fn manifest_and_team_reads_reject_unknown_or_invalid_versions() {
     );
     assert_eq!(read_team(temp.path()).unwrap(), "forge");
 }
+
+#[cfg(unix)]
+#[test]
+fn allocate_failure_leaves_no_empty_run_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    let at: Timestamp = "2026-11-07T00:23:36Z".parse().unwrap();
+
+    let bad_checkout = Path::new(OsStr::from_bytes(b"/repo/\xfflane"));
+    assert!(allocate(&paths, "forge", None, bad_checkout, at).is_err());
+    let folders = enumerate(&paths.team_notes_dir).unwrap();
+    assert!(
+        folders.runs.is_empty(),
+        "failed allocate must not leave an empty run directory: {:?}",
+        folders.runs
+    );
+
+    let bad_worktree = Worktree {
+        name: "feat".into(),
+        branch: "feat/x".into(),
+        base_branch: Some("main".into()),
+        from_pr: None,
+        repo_root: PathBuf::from(OsStr::from_bytes(b"/repo/\xffroot")),
+    };
+    assert!(
+        allocate(
+            &paths,
+            "forge",
+            Some(&bad_worktree),
+            Path::new("/repo/lane"),
+            at
+        )
+        .is_err()
+    );
+    let folders = enumerate(&paths.team_notes_dir).unwrap();
+    assert!(
+        folders.runs.is_empty(),
+        "failed worktree allocate must not leave an empty run directory: {:?}",
+        folders.runs
+    );
+}
