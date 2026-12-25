@@ -151,7 +151,7 @@ fn uses(
     let definitions = |uri: &str, position: Position| {
         let params = json!({"textDocument": {"uri": uri}, "position": position});
         Ok::<_, QueryErr>(
-            match reply(entry, "textDocument/definition", params, 110_000)? {
+            match reply(entry, "textDocument/definition", params, QUERY_WAIT_MS)? {
                 Ok(result) => Ok(locations(result)?
                     .into_iter()
                     .map(|location| (DocumentKey::new(&location.uri), location.range.start))

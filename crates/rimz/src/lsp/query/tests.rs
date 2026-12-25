@@ -694,7 +694,7 @@ fn configured_but_absent_server_has_neutral_reason() {
     let config = serde_json::from_value(serde_json::json!({"command": ["server"], "extensions": ["rs"], "root-markers": ["Cargo.toml"]})).unwrap();
     let error = select(
         Path::new("/no-refusal-record"),
-        Vec::new(),
+        &[],
         &BTreeMap::from([("rust".into(), config)]),
         Some("rust"),
         None,
@@ -1709,7 +1709,7 @@ fn uncovered_extension_is_a_target_failure() {
     .unwrap();
     let error = select(
         Path::new("/checkout"),
-        vec![],
+        &[],
         &BTreeMap::from([("rust".into(), config)]),
         None,
         Some(Path::new("README.md")),
@@ -1723,7 +1723,7 @@ fn uncovered_extension_is_a_target_failure() {
     );
     let error = select(
         Path::new("/checkout"),
-        vec![],
+        &[],
         &BTreeMap::new(),
         None,
         Some(Path::new("README.md")),
@@ -1745,7 +1745,7 @@ fn multiple_servers_name_the_root_without_configuration_prefix() {
     });
     let error = select(
         Path::new("/checkout"),
-        entries.into(),
+        &entries,
         &BTreeMap::new(),
         None,
         None,
@@ -3654,7 +3654,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                py_entries.clone(),
+                &py_entries,
                 &py_servers,
                 None,
                 path,
@@ -3674,7 +3674,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                legacy_py_entries.clone(),
+                &legacy_py_entries,
                 &py_servers,
                 None,
                 path,
@@ -3690,7 +3690,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                py_entries.clone(),
+                &py_entries,
                 &py_servers,
                 Some("ruff"),
                 path,
@@ -3710,7 +3710,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
     ] {
         let path_err = select(
             root,
-            entries.clone(),
+            &entries,
             &ruff_only_servers,
             None,
             Some(Path::new("app.py")),
@@ -3729,7 +3729,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
 
         let pathless_err = select(
             root,
-            entries.clone(),
+            &entries,
             &ruff_only_servers,
             None,
             None,
@@ -3753,7 +3753,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                entries,
+                &entries,
                 &ruff_only_servers,
                 Some("ruff"),
                 Some(Path::new("app.py")),
@@ -3772,7 +3772,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
     ];
     let py_err = select(
         root,
-        mixed_entries.clone(),
+        &mixed_entries,
         &mixed_servers,
         None,
         Some(Path::new("app.py")),
@@ -3786,7 +3786,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
     assert_eq!(
         selected_server(select(
             root,
-            mixed_entries,
+            &mixed_entries,
             &mixed_servers,
             None,
             None,
@@ -3800,7 +3800,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
     for path in [Some(Path::new("app.py")), None] {
         let err = select(
             root,
-            only_ruff_running.clone(),
+            &only_ruff_running,
             &py_servers,
             None,
             path,
@@ -3828,7 +3828,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                frozen_generic_entries.clone(),
+                &frozen_generic_entries,
                 &edited_to_ruff_servers,
                 None,
                 path,
@@ -3847,7 +3847,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
         assert_eq!(
             selected_server(select(
                 root,
-                frozen_ruff_entries.clone(),
+                &frozen_ruff_entries,
                 &edited_to_generic_servers,
                 None,
                 path,
@@ -3865,7 +3865,7 @@ fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
     assert_eq!(
         selected_server(select(
             root,
-            unconfigured_entries,
+            &unconfigured_entries,
             &BTreeMap::new(),
             None,
             None,
@@ -3971,7 +3971,7 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
 
     let cli_multi = select(
         root,
-        entries.clone(),
+        &entries,
         &servers,
         None,
         Some(Path::new("lib.rs")),
@@ -3986,7 +3986,7 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
 
     let mcp_multi = select(
         root,
-        entries.clone(),
+        &entries,
         &servers,
         None,
         Some(Path::new("lib.rs")),
@@ -4001,7 +4001,7 @@ fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
 
     let check_multi = select(
         root,
-        entries,
+        &entries,
         &servers,
         None,
         Some(Path::new("lib.rs")),

@@ -1,8 +1,8 @@
 //! Position and symbol resolution plus compact, provider-neutral query output.
 
 mod client;
-pub(super) use client::entry_navigates;
 pub use client::{Output, classification_outline, execute, select};
+pub(super) use client::{covers_extension, matching_entries};
 
 use super::protocol::{
     CallHierarchyItem, DocumentSymbol, Location, Position, Range, SymbolInformation, Symbols,

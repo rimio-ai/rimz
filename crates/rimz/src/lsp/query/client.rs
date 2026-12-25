@@ -14,6 +14,7 @@ const MEMBER_CONTAINER_CAP: usize = 20;
 
 const QUERY_WORKERS: usize = 4;
 const CLASSIFICATION_WAIT_MS: u64 = 5_000;
+const QUERY_WAIT_MS: u64 = 110_000;
 
 fn bounded_map<T: Sync, R: Send, E: Send>(
     items: &[T],
@@ -88,7 +89,7 @@ impl Output {
 
 pub fn select(
     root: &Path,
-    entries: Vec<Entry>,
+    entries: &[Entry],
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     server: Option<&str>,
     path: Option<&Path>,
@@ -108,7 +109,7 @@ pub fn select(
 /// Whether a registry row belongs to a server kind that answers semantic navigation and outline
 /// queries, preferring effective configuration so `kind` edits take effect without broker
 /// reconciliation and falling back to the row's recorded kind when the server is not in config.
-pub(in crate::lsp) fn entry_navigates(
+fn entry_navigates(
     entry: &Entry,
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
 ) -> bool {
@@ -120,19 +121,41 @@ pub(in crate::lsp) fn entry_navigates(
         .supports_navigation()
 }
 
-fn navigating_coverage(
+pub(in crate::lsp) fn covers_extension(
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
-) -> BTreeMap<String, Vec<String>> {
-    servers
-        .iter()
-        .filter(|(_, config)| config.resolved_kind().supports_navigation())
-        .map(|(name, config)| (name.clone(), config.extensions.clone()))
-        .collect()
+    server: Option<&str>,
+    extension: &str,
+) -> bool {
+    servers.iter().any(|(name, config)| {
+        server.map_or_else(
+            || config.resolved_kind().supports_navigation(),
+            |wanted| name == wanted,
+        ) && config.extensions.iter().any(|ext| ext == extension)
+    })
+}
+
+pub(in crate::lsp) fn matching_entries<'a>(
+    root: &'a Path,
+    entries: &'a [Entry],
+    servers: &'a BTreeMap<String, crate::config::LspServerConfig>,
+    server: Option<&'a str>,
+    extension: Option<&'a str>,
+) -> impl Iterator<Item = &'a Entry> {
+    entries.iter().filter(move |entry| {
+        if entry.root != root {
+            return false;
+        }
+        if let Some(server) = server {
+            return entry.server == server;
+        }
+        extension.is_none_or(|extension| covers_extension(servers, Some(&entry.server), extension))
+            && entry_navigates(entry, servers)
+    })
 }
 
 fn select_with_probe(
     root: &Path,
-    entries: Vec<Entry>,
+    entries: &[Entry],
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     server: Option<&str>,
     path: Option<&Path>,
@@ -143,14 +166,15 @@ fn select_with_probe(
     if server.is_none() && !servers.is_empty() {
         match extension {
             Some(extension) => {
-                let covered = servers.values().any(|config| {
-                    config.resolved_kind().supports_navigation()
-                        && config.extensions.iter().any(|ext| ext == extension)
-                });
-                if !covered {
+                if !covers_extension(servers, None, extension) {
+                    let coverage = servers
+                        .iter()
+                        .filter(|(_, config)| config.resolved_kind().supports_navigation())
+                        .map(|(name, config)| (name.clone(), config.extensions.clone()))
+                        .collect();
                     return Err(QueryErr::UncoveredExtension {
                         extension: extension.into(),
-                        coverage: navigating_coverage(servers),
+                        coverage,
                     });
                 }
             }
@@ -163,39 +187,32 @@ fn select_with_probe(
             None => {}
         }
     }
-    let mut entries: Vec<_> = entries
-        .into_iter()
-        .filter(|entry| entry.root == root)
-        .filter(|entry| {
-            if let Some(server) = server {
-                return entry.server == server;
+    let matches: Vec<_> = matching_entries(root, entries, servers, server, extension).collect();
+    let entry = match matches.as_slice() {
+        [] => {
+            return Err(ServerErr::Unavailable {
+                root: root.into(),
+                reason: if servers.is_empty() {
+                    UnavailableReason::NoneConfigured
+                } else {
+                    UnavailableReason::NotRunning
+                },
             }
-            extension.is_none_or(|extension| {
-                servers
-                    .get(&entry.server)
-                    .is_some_and(|config| config.extensions.iter().any(|ext| ext == extension))
-            }) && entry_navigates(entry, servers)
-        })
-        .collect();
-    if entries.len() > 1 {
-        return Err(QueryErr::MultipleServers {
-            root: root.into(),
-            servers: entries.iter().map(|entry| entry.server.clone()).collect(),
-            hint: server_hint,
-        });
-    }
-    let entry = entries.pop().ok_or_else(|| ServerErr::Unavailable {
-        root: root.into(),
-        reason: if servers.is_empty() {
-            UnavailableReason::NoneConfigured
-        } else {
-            UnavailableReason::NotRunning
-        },
-    })?;
+            .into());
+        }
+        [entry] => *entry,
+        several => {
+            return Err(QueryErr::MultipleServers {
+                root: root.into(),
+                servers: several.iter().map(|entry| entry.server.clone()).collect(),
+                hint: server_hint,
+            });
+        }
+    };
     if let State::Stopped { reason, .. } = &entry.state {
-        return Err(QueryErr::stopped(&entry, reason));
+        return Err(QueryErr::stopped(entry, reason));
     }
-    if !registry::is_live(&entry) {
+    if !registry::is_live(entry) {
         if probe() {
             return Err(LspErr::CommandSandbox.into());
         }
@@ -205,11 +222,11 @@ fn select_with_probe(
         }
         .into());
     }
-    Ok(entry)
+    Ok(entry.clone())
 }
 
 fn request(entry: &Entry, method: &str, params: Value) -> std::result::Result<Value, QueryErr> {
-    request_with_wait(entry, method, params, 110_000)
+    request_with_wait(entry, method, params, QUERY_WAIT_MS)
 }
 
 /// `request`, except that a server without `method` (MethodNotFound) answers `None`.
@@ -218,7 +235,7 @@ fn request_if_supported(
     method: &str,
     params: Value,
 ) -> std::result::Result<Option<Value>, QueryErr> {
-    match reply(entry, method, params, 110_000)? {
+    match reply(entry, method, params, QUERY_WAIT_MS)? {
         Ok(result) => Ok(Some(result)),
         Err(error) if error["code"] == -32601 => Ok(None),
         Err(error) => Err(LspErr::Protocol(error.to_string()).into()),
