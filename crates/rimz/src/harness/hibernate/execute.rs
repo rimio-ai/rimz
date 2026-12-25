@@ -529,7 +529,7 @@ pub(crate) fn order_restart(
     store: &Store,
     agent: &AgentState,
     pane: &PaneId,
-    order: &crate::agents::state::RestartOrder,
+    order: &mut crate::agents::state::RestartOrder,
 ) -> Result<bool, HibernateErr> {
     let runtime = store.runtime_paths();
     release_frozen::release_frozen_if_legacy(store.paths())?;
@@ -583,6 +583,8 @@ pub(crate) fn order_restart(
             &jiff::Timestamp::now(),
         )?;
         let stops = standing.is_none();
+        let recorded_at = jiff::Timestamp::now();
+        order.ordered_at = recorded_at;
         let entry = standing.unwrap_or_else(|| {
             let wrapper_pid = agent
                 .pane
@@ -593,7 +595,7 @@ pub(crate) fn order_restart(
                 kind: agent.kind.clone(),
                 agent_id: agent.agent_id.clone(),
                 pane_id: pane.clone(),
-                since: jiff::Timestamp::now(),
+                since: recorded_at,
                 wake_error: None,
                 wake_retry: None,
                 restart: None,
