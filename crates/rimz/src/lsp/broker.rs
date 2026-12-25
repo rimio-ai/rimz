@@ -8,7 +8,7 @@ mod router;
 mod socket;
 mod transport;
 mod watch;
-pub(super) mod watchdog;
+mod watchdog;
 
 use super::server::{self, Server};
 use super::{LspErr, Result, admission::ServeRequest, history, memory, registry};
