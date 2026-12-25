@@ -295,14 +295,7 @@ pub(super) fn is_daemon_owned(agent: &AgentState, daemon_pids: &BTreeSet<u32>) -
     })
 }
 
-pub(super) fn pane_admits_card(
-    pane: &PaneRef,
-    exclude: Option<&PaneId>,
-    bindings: &PaneBindingIndex<'_>,
-) -> bool {
-    if exclude.is_some_and(|excluded| pane.pane_id == *excluded) {
-        return false;
-    }
+pub(super) fn pane_admits_card(pane: &PaneRef, bindings: &PaneBindingIndex<'_>) -> bool {
     if pane.is_rimz_sidebar() {
         return false;
     }
