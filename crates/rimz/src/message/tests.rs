@@ -807,8 +807,13 @@ fn unverified_fallback_and_unknown_kinds_resolve_executable_keys_without_chords(
             "{raw} interrupt"
         );
         assert_eq!(
-            super::resolve_submit_keys(&kind, DeliverRequest::SendNow, true, Some(&waiting))
-                .unwrap(),
+            super::resolve_submit_keys(
+                &kind,
+                DeliverRequest::SendNow,
+                DeliveryKind::Steer,
+                Some(&waiting),
+            )
+            .unwrap(),
             enter,
             "{raw} waiting steer"
         );

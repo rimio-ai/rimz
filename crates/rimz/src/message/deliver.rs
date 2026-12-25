@@ -49,6 +49,14 @@ pub enum DeliveryPolicy {
 }
 
 impl DeliveryPolicy {
+    pub(super) fn new(kind: DeliveryKind, force: bool) -> Self {
+        match kind {
+            DeliveryKind::Boundary => Self::Boundary,
+            DeliveryKind::Steer => Self::Steer { force },
+            DeliveryKind::Interrupt => Self::Interrupt { force },
+        }
+    }
+
     fn from_typing_hold(hold: TypingHold) -> Option<Self> {
         Some(match hold.replay? {
             TypingHoldReplay::Steer => Self::Steer { force: hold.force },
@@ -62,6 +70,21 @@ impl DeliveryPolicy {
             Self::Steer { .. } => DeliveryKind::Steer,
             Self::Interrupt { .. } => DeliveryKind::Interrupt,
         }
+    }
+
+    fn force(self) -> bool {
+        matches!(
+            self,
+            Self::Steer { force: true } | Self::Interrupt { force: true }
+        )
+    }
+}
+
+fn typing_hold_replay(kind: DeliveryKind) -> Option<TypingHoldReplay> {
+    match kind {
+        DeliveryKind::Boundary => None,
+        DeliveryKind::Steer => Some(TypingHoldReplay::Steer),
+        DeliveryKind::Interrupt => Some(TypingHoldReplay::Interrupt),
     }
 }
 
@@ -456,20 +479,13 @@ fn attempt_delivery(
                 {
                     return Ok(DeliveryReport::Refused(wait));
                 }
-                let replay = match (&verdict, policy) {
-                    (DeliveryVerdict::TypingHeld { .. }, DeliveryPolicy::Steer { force }) => {
-                        Some((TypingHoldReplay::Steer, force))
-                    }
-                    (DeliveryVerdict::TypingHeld { .. }, DeliveryPolicy::Interrupt { force }) => {
-                        Some((TypingHoldReplay::Interrupt, force))
-                    }
-                    _ => None,
-                };
-                if let Some((replay, force)) = replay {
+                if matches!(verdict, DeliveryVerdict::TypingHeld { .. })
+                    && let Some(replay) = typing_hold_replay(policy.kind())
+                {
                     store.record_typing_hold_replay(
                         message_id,
                         replay,
-                        force,
+                        policy.force(),
                         &workspace.session_name,
                     )?;
                 }
@@ -507,14 +523,7 @@ fn attempt_delivery(
     };
     // Hook delivery handles one claimed batch; the caller's settle owns any pre-delivery spacing,
     // so this pacer's first tick stays a no-op.
-    let mut live_send = send::LiveSend::new(
-        first.force
-            || matches!(
-                policy,
-                DeliveryPolicy::Steer { force: true } | DeliveryPolicy::Interrupt { force: true }
-            ),
-        policy.kind(),
-    );
+    let mut live_send = send::LiveSend::new(first.force || policy.force(), policy.kind());
     live_send.past_typing_hold = first.forced_keepalive;
     let batch_id = (send_messages.len() > 1 && first.body == MessageBody::Prompt)
         .then(|| first.message_id.clone());
@@ -660,11 +669,7 @@ pub(super) fn execute_attempt(
             if !source.has_durable_receiver() {
                 return fail_pane_only(to, records, send::SendErr::TypingHeld { until });
             }
-            let replay = match live_send.kind {
-                DeliveryKind::Boundary => None,
-                DeliveryKind::Steer => Some(TypingHoldReplay::Steer),
-                DeliveryKind::Interrupt => Some(TypingHoldReplay::Interrupt),
-            };
+            let replay = typing_hold_replay(live_send.kind);
             let (head_slice, tail_slice) =
                 if head.body == MessageBody::Command && records.len() > 1 && replay.is_some() {
                     records.split_at(1)
@@ -1650,12 +1655,7 @@ fn delivery_candidate<'a>(
     {
         return refused(check.gate.provider_wait());
     }
-    if (check.ask.waiting || check.register_by.is_some())
-        && !matches!(
-            policy,
-            DeliveryPolicy::Steer { force: true } | DeliveryPolicy::Interrupt { force: true }
-        )
-    {
+    if (check.ask.waiting || check.register_by.is_some()) && !policy.force() {
         return refused(check.verdict());
     }
     let (Some(status), Some(binding)) = (check.gate.status, binding) else {

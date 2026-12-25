@@ -626,10 +626,7 @@ fn attempt(
     pane_id: &PaneId,
     hard: bool,
 ) -> Result<Attempted> {
-    let steers = crate::agents::plan_compact(&agent.kind, crate::agents::CompactRequest::Plain)
-        .recipe()
-        .is_some_and(|recipe| recipe.mid_turn == crate::agents::CompactMidTurn::Steer);
-    let policy = match (hard, steers) {
+    let policy = match (hard, super::steers_compact_command(&agent.kind)) {
         (false, _) => DeliveryPolicy::Boundary,
         (true, true) => DeliveryPolicy::Steer { force: false },
         (true, false) => DeliveryPolicy::Interrupt { force: false },

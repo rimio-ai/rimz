@@ -1310,7 +1310,7 @@ fn wake_parked_pane(
                     state.store,
                     &outcome.message_id,
                     Some(pane_id.mux()),
-                    fallback_delivery_policy(mode),
+                    deliver::DeliveryPolicy::new(mode.kind, mode.draft.force),
                 )?
             {
                 outcome.status = DispatchStatus::Sent { interrupt };
@@ -1479,18 +1479,6 @@ fn dispatch_targets_with_wake(
         wake_warnings,
         refusal,
     })
-}
-
-fn fallback_delivery_policy(mode: &PreparedMode) -> deliver::DeliveryPolicy {
-    match mode.kind {
-        DeliveryKind::Boundary => deliver::DeliveryPolicy::Boundary,
-        DeliveryKind::Steer => deliver::DeliveryPolicy::Steer {
-            force: mode.draft.force,
-        },
-        DeliveryKind::Interrupt => deliver::DeliveryPolicy::Interrupt {
-            force: mode.draft.force,
-        },
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
