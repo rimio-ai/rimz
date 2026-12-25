@@ -74,7 +74,7 @@ pub fn send_stall_interrupt(
         workspace,
         store,
         &message.message_id,
-        Some(send.pane_id),
+        send.pane_id,
         DeliveryPolicy::Interrupt { force: false },
         DeliveryFailureDisposition::Retry,
         "stall interrupt delivery gate closed",

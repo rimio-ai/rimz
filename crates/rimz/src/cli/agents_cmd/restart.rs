@@ -577,16 +577,13 @@ fn notify_parent_restarted(
     ctx.store
         .queue_message(&message, &ctx.workspace.session_name)
         .context("queueing the restart notice")?;
-    if let Some(pane) = &parent.pane {
-        rimz::message::deliver::deliver_one(
-            &ctx.workspace,
-            &ctx.store,
-            &message.message_id,
-            Some(pane.pane_id.mux()),
-            rimz::message::deliver::DeliveryPolicy::Boundary,
-        )
-        .context("delivering the restart notice")?;
-    }
+    rimz::message::deliver::deliver_queued(
+        &ctx.workspace,
+        &ctx.store,
+        &message.message_id,
+        parent.pane.as_ref().map(|pane| &pane.pane_id),
+    )
+    .context("delivering the restart notice")?;
     Ok(())
 }
 

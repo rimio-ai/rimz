@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use rimz::harness::assist_log::{Assist, AssistRecord};
 use rimz::harness::stall_notice::{StallNoticeRequest, text, unnoticed_stall};
-use rimz::message::deliver::{DeliveryPolicy, deliver_one};
+use rimz::message::deliver::deliver_queued;
 use rimz::message::synthetic::SyntheticMessage;
 use rimz::store::message::{DeliveryGate, HarnessNotice, MessageSender};
 
@@ -70,17 +70,13 @@ pub(super) fn run(request: StallNoticeRequest) -> Result<()> {
         let _ = rimz::harness::run::release_stall_notice(paths, &run.run_id, now);
         return Err(err).context("queueing stall notice");
     }
-    let outcome = match &stall.parent.pane {
-        Some(pane) => deliver_one(
-            &ctx.workspace,
-            &ctx.store,
-            &message.message_id,
-            Some(pane.pane_id.mux()),
-            DeliveryPolicy::Boundary,
-        )
-        .context("delivering stall notice"),
-        None => Ok(false),
-    };
+    let outcome = deliver_queued(
+        &ctx.workspace,
+        &ctx.store,
+        &message.message_id,
+        stall.parent.pane.as_ref().map(|pane| &pane.pane_id),
+    )
+    .context("delivering stall notice");
     rimz::harness::assist_log::append(&AssistRecord {
         at: Timestamp::now(),
         assist: Assist::StallNotice {

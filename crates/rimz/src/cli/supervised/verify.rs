@@ -57,7 +57,7 @@ pub(super) fn deliver_reprompt(
         workspace,
         store,
         &message,
-        Some(&pane.pane_id),
+        &pane.pane_id,
         DeliveryFailureDisposition::Retry,
         "verify re-prompt delivery gate closed",
     )

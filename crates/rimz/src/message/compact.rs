@@ -95,7 +95,24 @@ pub struct CompactRequest<'a> {
     pub hard: bool,
 }
 
-pub fn refuse_repeat(store: &Store, agent: &AgentState, now: Timestamp) -> Result<()> {
+pub fn idle_compaction_spent(
+    store: &Store,
+    agent: &AgentState,
+    occupied_tokens: u64,
+) -> Result<bool> {
+    if super::send::already_compacted_at(store, agent, occupied_tokens) {
+        return Ok(true);
+    }
+    match refuse_repeat(store, agent, Timestamp::now()) {
+        Ok(()) => Ok(false),
+        Err(CompactErr::Compacting | CompactErr::Pending { .. } | CompactErr::Repeated { .. }) => {
+            Ok(true)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn refuse_repeat(store: &Store, agent: &AgentState, now: Timestamp) -> Result<()> {
     if agent.is_compacting(now) {
         return Err(CompactErr::Compacting);
     }
@@ -629,7 +646,7 @@ fn attempt(
         workspace,
         store,
         command_id,
-        Some(pane_id),
+        pane_id,
         policy,
         DeliveryFailureDisposition::Retry,
         "compaction delivery gate closed",

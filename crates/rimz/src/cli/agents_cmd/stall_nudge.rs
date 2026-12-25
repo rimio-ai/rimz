@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use rimz::config::MachineConfig;
 use rimz::harness::assist_log::{Assist, AssistRecord};
 use rimz::harness::stall_nudge::StallNudgeRequest;
-use rimz::message::deliver::{DeliveryPolicy, deliver_one};
+use rimz::message::deliver::deliver_queued;
 
 use super::Ctx;
 
@@ -24,17 +24,13 @@ pub(super) fn run(request: StallNudgeRequest) -> Result<()> {
     else {
         return Ok(());
     };
-    let outcome = match &pane {
-        Some(pane) => deliver_one(
-            &ctx.workspace,
-            &ctx.store,
-            &message.message_id,
-            Some(pane.mux()),
-            DeliveryPolicy::Boundary,
-        )
-        .context("delivering team stall nudge"),
-        None => Ok(false),
-    };
+    let outcome = deliver_queued(
+        &ctx.workspace,
+        &ctx.store,
+        &message.message_id,
+        pane.as_ref(),
+    )
+    .context("delivering team stall nudge");
     rimz::harness::assist_log::append(&AssistRecord {
         at: Timestamp::now(),
         assist: Assist::StallNudge {

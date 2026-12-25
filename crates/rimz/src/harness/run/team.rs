@@ -13,7 +13,7 @@ use crate::disk::lock::WorkspaceLock;
 use crate::disk::paths::StatePaths;
 use crate::disk::summary::FileSummary;
 use crate::ids::{MessageId, TeamInstanceId};
-use crate::message::deliver::{DeliveryPolicy, deliver_one};
+use crate::message::deliver::deliver_queued;
 use crate::message::synthetic::SyntheticMessage;
 use crate::store::message::{DeliveryGate, HarnessNotice, MessageSender};
 use crate::store::run::{ReportTo, RunStatus, TeamRun};
@@ -356,16 +356,7 @@ fn report_settled(
         )?;
         return Ok(TeamReportOutcome::NotOwed);
     }
-    let delivered = match pane_id {
-        Some(pane_id) => deliver_one(
-            workspace,
-            store,
-            &message_id,
-            Some(pane_id.mux()),
-            DeliveryPolicy::Boundary,
-        )?,
-        None => false,
-    };
+    let delivered = deliver_queued(workspace, store, &message_id, pane_id)?;
     Ok(TeamReportOutcome::Queued {
         launcher: launcher
             .name
