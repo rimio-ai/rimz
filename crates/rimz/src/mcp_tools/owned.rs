@@ -202,8 +202,6 @@ pub(super) enum Named<'a> {
     Wait {
         target: Option<&'a AgentState>,
     },
-    /// The caller's own raised ask, or `None` when none with this id is held (replaced or never
-    /// raised); an answered ask is pruned by `withdraw_audited`, which answers `ended`.
     Ask(Option<AskId>),
     /// A wait, schedule, or team with no live record: one that ended leaves none, so it cannot
     /// be told from a name that never existed.

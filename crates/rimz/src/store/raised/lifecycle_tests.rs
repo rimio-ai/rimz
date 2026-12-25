@@ -309,7 +309,14 @@ fn delivered_human_messages_close_but_automated_turns_leave_questions_open() {
         )
         .unwrap();
         let record = read(&paths);
-        assert_eq!(record.is_open(&record.asks[0]), !closes, "{prompt}");
+        if closes {
+            assert!(
+                record.asks.is_empty(),
+                "a closing human turn prunes the answered ask immediately: {prompt}"
+            );
+        } else {
+            assert!(record.is_open(&record.asks[0]), "{prompt}");
+        }
         if !closes {
             observe(
                 &paths,
@@ -338,7 +345,10 @@ fn human_stamp_is_a_replay_safe_max_and_closes_both_race_orders_but_not_ties() {
     assert_eq!(close.0.ask_id, ask.value.ask_id);
     assert_eq!(close.1, CloseCause::UserTurn);
     let record = read(&paths);
-    assert!(!record.is_open(&record.asks[0]));
+    assert!(
+        record.asks.is_empty(),
+        "a closing human turn prunes the answered ask immediately"
+    );
     assert!(
         observe(&paths, &ask.kind, &obs, later, true, None)
             .unwrap()

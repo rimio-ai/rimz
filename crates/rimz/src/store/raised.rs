@@ -233,7 +233,7 @@ fn prepare_raise(
         let since = agent
             .last_prompt_at
             .or(agent.registered_at)
-            .ok_or(RaisedErr::NoBasis)?;
+            .unwrap_or(basis_at);
         Some(
             crate::transcript::latest_assistant(paths, &agent.kind, &agent.agent_id, since)?
                 .ok_or(RaisedErr::NoReply)?
@@ -566,10 +566,10 @@ pub(crate) fn observe(
                 return Ok(None);
             }
         }
+        record.prune_closed(kind, agent_id);
         if was_open && record.answered(&prior) {
             return Ok(Some((prior.value, CloseCause::UserTurn)));
         }
-        record.prune_closed(kind, agent_id);
         Ok(None)
     })
 }
