@@ -3,8 +3,6 @@ use crate::agents::AgentStatus;
 use crate::ids::WorkspaceId;
 use crate::store::message::DeliveryGate;
 
-/// The head check reads the card's row only for a record that carries a premise: with the
-/// event log unreadable, a plain record still passes and a premised one fails the read.
 #[test]
 fn head_check_reads_no_row_for_a_record_without_premises() {
     let dir = tempfile::tempdir().unwrap();
@@ -39,7 +37,6 @@ fn head_check_reads_no_row_for_a_record_without_premises() {
     assert!(withdraw_before_candidacy(&workspace, &store, &idle).is_err());
 }
 
-/// A continue finds its untyped command in history however many records ended after it.
 #[test]
 fn a_continue_finds_its_untyped_command_past_the_newest_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -84,8 +81,6 @@ fn a_continue_finds_its_untyped_command_past_the_newest_history() {
     );
 }
 
-/// A result-file run's reminder notice holds only while that run's reminder is unspent and
-/// still names it.
 #[test]
 fn a_result_reminder_notice_is_withdrawn_once_its_reminder_is_spent_or_replaced() {
     use crate::store::run::{ParkCause, ResultReminder, RunRecord, RunStatus};
@@ -138,8 +133,6 @@ fn a_result_reminder_notice_is_withdrawn_once_its_reminder_is_spent_or_replaced(
     assert_eq!(judge(None), spent);
 }
 
-/// A continue parked on the agent's provider limit reads the park under its holder's own kind
-/// and session, which a molt to another kind moved.
 #[test]
 fn a_continue_reads_the_park_of_its_holder_across_a_molt() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,8 +195,6 @@ fn an_unparseable_park_record_holds_provider_park_premise() {
     assert_eq!(ended_park(&store, &resume, Some(&holder)), None);
 }
 
-/// The head check judges a premised record on its agent's holder, never on the session a
-/// swap replaced.
 #[test]
 fn head_check_judges_a_premise_on_the_holder_not_the_replaced_session() {
     use crate::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope};
@@ -312,10 +303,6 @@ fn head_check_judges_a_premise_on_the_holder_not_the_replaced_session() {
     assert!(!withdraw_before_candidacy(&workspace, &store, &premised).unwrap());
 }
 
-/// The head check's hand-off cache check reads both the activity heartbeat (`last_tool_at`)
-/// and the published accounts cache (`sign_in`): a tool-bearing Claude turn and a Codex
-/// subscription receiver resting past 30m hold while warm and withdraw once cold, and an
-/// Antigravity receiver, which declares no lifetime, holds past an hour.
 #[test]
 fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
@@ -610,7 +597,6 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
     )
     .unwrap();
 
-    // Confirm the sidebar's fold parks this exact Running row and reads it at rest.
     let mut sidebar_snapshot = store.snapshot_cached().unwrap();
     sidebar_snapshot.now = now;
     sidebar_snapshot = sidebar_snapshot.with_agent_activity(&crate::agent_activity::read_for_keys(
@@ -646,8 +632,6 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
         .push(Premise::OverHandOffLimit { threshold: 100_000 });
     store.queue_message(&compact, "room").unwrap();
 
-    // Confirm the sidebar's own row withdraws the cold hand-off compaction, while an infinite
-    // lifetime holds it past expiry.
     assert_eq!(
         compact
             .lapsed_hand_off(
@@ -692,8 +676,6 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
     );
 }
 
-/// Missing or corrupt sidecars, out-of-catalog logins, older/newer touches, and TTL precedence all
-/// follow the sidebar's rules without failing delivery.
 #[test]
 fn delivery_row_handles_missing_inputs_and_precedence() {
     use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
@@ -725,8 +707,6 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
     let mut base = AgentState::stub("codex", "sess", AgentStatus::Idle);
     base.last_activity = base_at;
 
-    // 1. Missing heartbeat, missing accounts cache, missing budget ledger, and absent
-    // workspace_record leave the row untouched.
     let missing = super::super::delivery_row(&workspace, &store, base.clone(), base_at);
     assert_eq!(missing.last_activity, base_at);
     assert_eq!(missing.last_tool_at, None);
@@ -734,8 +714,6 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
     assert_eq!(missing.sign_in, None);
     assert_eq!(missing.budget_park, None);
 
-    // 2. A touch older than `last_activity` sets `last_tool_at` and leaves `last_activity` and
-    // `tool_repeat` untouched; a newer touch advances all three.
     let older = base_at - Duration::from_secs(60);
     crate::agent_activity::touch(
         store.runtime_paths(),
@@ -779,9 +757,6 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
         Some(("Bash", "d1", 2))
     );
 
-    // 3. A named login outside the room's resolved catalog leaves `sign_in` unset even when
-    // `accounts.json` holds an entry for it, while the room's default login resolves to
-    // `SignIn::Subscription`.
     let mut logins = BTreeMap::new();
     let record = ProviderRecord {
         login: Some(RecordedLogin::LoggedIn),
@@ -822,7 +797,6 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
         Some(Duration::from_secs(12 * 3600))
     );
 
-    // 4. Plain `prompt_cache_ttl.codex` and an observed split cache write still win over `sign_in`.
     let plain_cfg: HarnessConfig = toml::from_str("[prompt_cache_ttl]\ncodex = '15m'").unwrap();
     assert_eq!(
         plain_cfg.prompt_cache_lifetime(&default_sub),

@@ -1,10 +1,3 @@
-//! A blocking wait's check for prompts queued for the agent running it.
-//!
-//! An agent blocked in a wait is idle, so a person's or an agent's prompt
-//! queued for it would sit until the wait returns. [`WaitCaller::queued`]
-//! lets each wait loop stop instead: it finds those prompts, stamps each one
-//! `announced_at` once, and leaves the text to the turn-end paste.
-
 use jiff::Timestamp;
 
 use crate::Store;
@@ -12,24 +5,17 @@ use crate::agents::AgentState;
 use crate::harness::ancestry::CallerIdentity;
 use crate::store::message::{MessageRecord, MessageSender};
 
-/// The caller of a blocking wait, and the instant that wait started.
 pub struct WaitCaller {
     since: Timestamp,
     caller: Caller,
 }
 
-/// Who runs the wait, as far as a snapshot has told.
 enum Caller {
-    /// No snapshot has been read yet; the next poll tries again.
     Unresolved,
-    /// A person's shell, which has no identity: its wait reads nothing it
-    /// did not read before.
     Person,
     Agent(CallerIdentity),
 }
 
-/// Prompts queued for a wait's caller: how many, and their distinct senders
-/// in queue order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     pub count: usize,
@@ -37,9 +23,6 @@ pub struct Announcement {
 }
 
 impl WaitCaller {
-    /// Stamp the wait's start; call it at the wait's entry, before any target
-    /// or queue read, so a prompt queued during those reads still counts. The
-    /// caller itself resolves at the first poll whose snapshot read succeeds.
     pub fn starting_now() -> Self {
         Self {
             since: Timestamp::now(),
@@ -47,12 +30,6 @@ impl WaitCaller {
         }
     }
 
-    /// The prompts a person or an agent queued for the caller's live card that
-    /// this wait announces: those `MessageRecord::announces_to` the card,
-    /// not announced before this wait started. Stamps the unannounced ones
-    /// under the queue lock; writes nothing when there are none or all are
-    /// already stamped. A read or write error skips this poll's check, since
-    /// the prompts still arrive at the caller's turn end.
     pub fn queued(&mut self, store: &Store, session_name: &str) -> Option<Announcement> {
         let skip = |error: &dyn std::fmt::Display| {
             tracing::debug!(%error, "skipped the wait's queued-message check");
@@ -116,8 +93,6 @@ impl Announcement {
     }
 }
 
-/// One clause naming how many messages wait, from whom, and when they arrive:
-/// `"1 message from @coder arrives when you end your turn"`.
 impl std::fmt::Display for Announcement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let senders = self

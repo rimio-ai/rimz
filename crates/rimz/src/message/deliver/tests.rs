@@ -519,7 +519,6 @@ fn resume_follow_up_waits_for_the_provider_session_under_every_unforced_policy()
 #[test]
 fn resume_follow_up_to_a_kind_whose_resume_reports_no_start_keeps_the_timed_hold() {
     let now = Timestamp::from_second(10_000).unwrap();
-    // Codex registers lazily, at its first prompt; Droid reports nothing on resume.
     for (kind, resumed_ago, boundary_waits) in [
         ("droid", 0, true),
         ("droid", 3_600, false),
@@ -763,8 +762,6 @@ fn receiver_readiness_unifies_gate_waiting_and_force() {
     assert!(receiver_readiness(&waiting, DeliveryGate::Done, true, now).accepts_prompt());
 }
 
-/// A resting receiver on `model` whose keep-warm ping, opened at `now - 120s`, the provider
-/// refused `marker_age` before `now`.
 fn refused_ping(model: &str, now: Timestamp, marker_age: Duration) -> AgentState {
     let mut receiver = agent("sess-refused", AgentStatus::Success);
     receiver.model = Some(model.to_owned());
@@ -967,8 +964,6 @@ fn receiver_readiness_holds_a_refused_or_unconfirmed_receiver_at_every_gate_and_
     }
 }
 
-/// A raw-failed turn that ended on a limit marker stamped on a refused model, from an agent
-/// that has since moved to another model, rests idle and takes a `Done` send.
 #[test]
 fn leaving_a_refused_model_after_a_failed_limit_turn_opens_the_done_gate() {
     let now = Timestamp::from_second(100_000).unwrap();
@@ -1120,7 +1115,6 @@ fn a_stored_pane_never_filters_the_agents_current_pane() {
     let now = Timestamp::from_second(10_000).unwrap();
     let receiver = agent("sess-receiver", AgentStatus::Idle);
     let live = snapshot(receiver.clone(), true, now);
-    // A record queued before the rule keeps the pane it was written for on disk.
     let stale =
         message(&receiver, 1, "go").with_pane_id(PaneId::from_parts(MuxName::Zellij, "terminal_9"));
     let check = explain(&stale, std::slice::from_ref(&stale), &live, now);
@@ -1325,9 +1319,6 @@ fn when_evaluation_handles_exact_boundary_clock_skew_and_expiry() {
     assert_eq!(gone_update.archive_reason, Some(condition.expiry_reason()));
 }
 
-/// A condition keeps watching its agent across a molt onto another provider: the holder
-/// answers by launch, where kind and name no longer match. The condition's own message stays
-/// queued rather than archived as watching an absent card.
 #[test]
 fn when_and_after_conditions_watch_the_holder_after_a_cross_kind_molt() {
     let now = Timestamp::from_second(10_000).unwrap();
@@ -1563,9 +1554,6 @@ fn agent(id: &str, status: AgentStatus) -> AgentState {
     AgentState::stub("claude", id, status)
 }
 
-/// A replacement that fails after it bound ends the agent in either order of
-/// the two sessions' ends; the messages parked on the old session's card are
-/// archived once the agent has ended, and not before.
 #[test]
 fn a_replacement_failing_after_bind_archives_the_agents_messages_in_either_order() {
     use crate::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope};

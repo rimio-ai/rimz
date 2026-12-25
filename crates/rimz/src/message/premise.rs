@@ -1,12 +1,3 @@
-//! Whether a queued message's premises still hold: the record's row premises, then the
-//! subjects only the harness or the queue can read (a linked run, a fleet digest's or team
-//! result's joins, a team stage visit, a provider-limit park, the original of a "still queued"
-//! warning, the compaction command a continue follows). The write check calls it on every
-//! batch member under the pane lock; a delivery attempt calls it once on its head before
-//! candidacy, since the write path wakes a hibernated receiver before it reaches the write
-//! check. The turn-start clear and each subject's owner
-//! withdraw through `Store::withdraw_messages` with the row-only half.
-
 use jiff::Timestamp;
 
 use crate::Store;
@@ -27,8 +18,6 @@ pub(super) fn withdraw(
     Ok(!withdrawn.is_empty())
 }
 
-/// Withdraw `message` before a delivery attempt claims it when a premise already broke, judged
-/// against its card's live row; whether it was withdrawn. A record without premises reads nothing.
 pub(super) fn withdraw_before_candidacy(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -49,8 +38,6 @@ pub(super) fn withdraw_before_candidacy(
     withdraw(workspace, store, &message.message_id, &reason)
 }
 
-/// The first premise of `message` that no longer holds, as its withdrawal reason. `row` is the
-/// receiver's live row as read under the pane lock. A subject that cannot be read holds.
 pub(super) fn broken(
     store: &Store,
     message: &MessageRecord,
@@ -111,10 +98,6 @@ pub(super) fn broken(
     }))
 }
 
-/// The withdrawal reason of a continue whose compaction command ended without reaching the
-/// pane, looked up in the whole queue and history. A command still in the queue, or one no
-/// record holds, keeps it; one that was typed keeps it whether or not a compaction hook confirmed
-/// it.
 pub(super) fn unsent_command(
     store: &Store,
     message: &MessageRecord,
@@ -135,7 +118,6 @@ pub(super) fn unsent_command(
     )
 }
 
-/// The withdrawal reason of a continue whose provider-limit park closed or was replaced.
 fn ended_park(store: &Store, message: &MessageRecord, row: Option<&AgentState>) -> Option<String> {
     let parked_since = message.premises.iter().find_map(|premise| match premise {
         Premise::ProviderPark { parked_since } => Some(*parked_since),
@@ -153,9 +135,6 @@ fn ended_park(store: &Store, message: &MessageRecord, row: Option<&AgentState>) 
     (!open).then(|| "provider-limit park closed before delivery".to_owned())
 }
 
-/// The withdrawal reason of a notice about a run that ended or is gone, of a deadline stop whose
-/// open run no longer holds the claimed stop rung (`harness::deadline::stop_claimed`), or of a
-/// result-file run's reminder notice that its run no longer waits on.
 fn ended_run(store: &Store, message: &MessageRecord) -> Option<String> {
     let run_id = message.about_run.as_ref()?;
     match crate::harness::run::load(store.paths(), run_id) {

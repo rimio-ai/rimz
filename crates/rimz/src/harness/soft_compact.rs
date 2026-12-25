@@ -426,8 +426,8 @@ fn record_withheld(
 }
 
 /// Whether RimZ's auto-compact ceiling watch is due for `agent`, returning the recorded ceiling
-/// token count. The helper rechecks this plus `message::compact::refuse_repeat` on fresh state
-/// before queueing.
+/// token count. The helper rechecks this and queues through `message::compact::compact_at_ceiling`
+/// on fresh state.
 pub fn ceiling_due(
     snapshot: &SidebarSnapshot,
     agent: &AgentState,

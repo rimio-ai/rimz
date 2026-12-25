@@ -51,7 +51,6 @@ fn a_compaction_queued_before_a_molt_types_the_holders_command() {
         compaction_for_receiver(&compact, Some(&hermes)).as_deref(),
         Some("/compress keep the open questions")
     );
-    // Trailing -> Bare uses Plain semantics so guidance is dropped rather than refused.
     assert_eq!(
         compaction_for_receiver(&queued_command("claude", "/compact keep x"), Some(&codex))
             .as_deref(),
@@ -186,10 +185,6 @@ fn decide_now_releases_compaction_continue_after_molt_to_separate_prompt_kind() 
         .cloned()
         .expect("registered codex holder");
 
-    // After the molt, an antigravity-kind command built from the pre-molt row is queued with a
-    // continue owed to the live codex holder on the same launch: claim_steer_batch pairs them from
-    // head.kind (InlineNextPrompt), and decide_now releases the tail because the live holder
-    // (SeparatePrompt) cannot fold it.
     let command = MessageRecord::new(
         workspace.workspace_id.clone(),
         &agy_row,
@@ -423,7 +418,6 @@ fn composed_preflight_refuses_partial_recipes_before_any_press() {
     use crate::agents::ActionPlan;
     use DeliverRequest::{Interrupt, SendNow, SlashCommand};
 
-    // A recipe here is the request it was planned for, so `Ok` names the first press.
     fn without(
         missing: DeliverRequest,
     ) -> impl Fn(&crate::ids::AgentKind, DeliverRequest) -> ActionPlan<DeliverRequest> {
@@ -467,7 +461,6 @@ fn composed_preflight_refuses_partial_recipes_before_any_press() {
     assert_refuses(interrupt(MessageBody::Command, SlashCommand), SlashCommand);
     assert_eq!(interrupt(MessageBody::Command, SendNow).unwrap(), Interrupt);
 
-    // A boundary send writes its prompts in a later attempt, after `CompactionPending`.
     assert_eq!(
         compact_first(DeliveryKind::Boundary, SendNow).unwrap(),
         SlashCommand

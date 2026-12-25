@@ -1,5 +1,3 @@
-//! RimZ-authored text for an agent card: composition, the boundary attempt, and the recorded miss.
-
 use crate::Store;
 use crate::agents::AgentState;
 use crate::ids::{MessageId, PaneId};
@@ -9,20 +7,15 @@ use crate::workspace::ResolvedWorkspace;
 
 use super::deliver::{self, DeliveryPolicy, DeliveryReport, Result};
 
-/// Text RimZ composes for one card. Every synthetic record carries the card's channel and submits
-/// (Enter); it carries no pane, so delivery writes to the pane the card holds then.
 pub struct SyntheticMessage<'a> {
     pub agent: &'a AgentState,
     pub text: String,
     pub sender: MessageSender,
     pub gate: DeliveryGate,
-    /// What must still hold for the text to be worth delivering; [`Premise::NONE`] when it
-    /// stays true until delivered.
     pub premises: Vec<Premise>,
 }
 
 impl SyntheticMessage<'_> {
-    /// Compose a record with the card's channel and the sender.
     pub fn record(self, workspace: &ResolvedWorkspace) -> MessageRecord {
         MessageRecord::new(
             workspace.workspace_id.clone(),
@@ -36,10 +29,6 @@ impl SyntheticMessage<'_> {
     }
 }
 
-/// Queue `message`, attempt one boundary delivery on the multiplexer of `pane`, the card's pane as
-/// the caller read it, and record a miss under `on_miss`.
-/// Returns whether the text reached the pane now (a miss whose record has meanwhile turned `Sent`
-/// counts as delivered).
 pub fn deliver_now(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -60,8 +49,6 @@ pub fn deliver_now(
     )
 }
 
-/// Attempt one delivery of an already queued record under `policy` and record a miss under
-/// `on_miss`. Whether it was typed.
 pub fn attempt_now(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -85,22 +72,17 @@ pub fn attempt_now(
     ))
 }
 
-/// What one attempt of a queued record did ([`attempt_now_report`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Attempted {
     Typed {
         interrupt: super::InterruptConfirmation,
     },
-    /// Nothing was typed; `pressed` when an interrupt pressed the receiver's key first,
-    /// and `reason` when the delivery report carried a refusal or withheld cause directly.
     Untyped {
         pressed: bool,
         reason: Option<String>,
     },
 }
 
-/// [`attempt_now`], carrying stop confirmation when typed and telling an untyped attempt that
-/// pressed the receiver's interrupt key from one that pressed none.
 pub(super) fn attempt_now_report(
     workspace: &ResolvedWorkspace,
     store: &Store,

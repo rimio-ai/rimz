@@ -1,5 +1,3 @@
-//! Message delivery assembly, schedule parsing, and pane dispatch.
-
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -18,7 +16,6 @@ pub mod stall_interrupt;
 pub mod synthetic;
 pub mod turn_wait;
 
-/// Delivery timing shared by dispatch and pane writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryKind {
     Boundary,
@@ -26,7 +23,6 @@ pub enum DeliveryKind {
     Interrupt,
 }
 
-/// Why native pane input is reserved, even when attention still reads running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputWait {
     Human,
@@ -62,20 +58,14 @@ impl std::fmt::Display for InputWait {
     }
 }
 
-/// Transient stop evidence, independent of the durable message receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterruptConfirmation {
-    /// No interrupt key was pressed: the receiver was resting, or the send was no interrupt.
     NotChecked,
-    /// The receiver's row showed the stop before the text was typed.
     Confirmed,
-    /// No stop showed within `window`; the text was typed anyway.
     NotConfirmed { window: Duration },
 }
 
 impl InterruptConfirmation {
-    /// The sender's warning for a stop that did not show, as every surface words it; `label` is
-    /// the receiver's address in the command it names.
     pub fn warning(self, label: &str) -> Option<String> {
         let Self::NotConfirmed { window } = self else {
             return None;
@@ -87,8 +77,6 @@ impl InterruptConfirmation {
     }
 }
 
-/// Why an interrupt's text was withheld, as every surface words it: whether its key went
-/// (`pressed`), the `cause`, and the command that sends the text.
 pub fn interrupt_withheld_detail(
     cause: &str,
     pressed: bool,
@@ -121,25 +109,19 @@ const MESSAGE_DURATION_UNITS: &[DurationUnit] = &[
 
 const DEFAULT_SETTLE: Duration = Duration::from_millis(400);
 const SETTLE_ENV: &str = "RIMZ_MESSAGE_SETTLE_MS";
-/// Default spacing between discrete message pane writes.
 const DEFAULT_MESSAGE_INTERVAL: Duration = Duration::from_secs(1);
 const MESSAGE_INTERVAL_ENV: &str = "RIMZ_MESSAGE_INTERVAL_MS";
-/// Default gap between raw-typed command segments and before submission,
-/// allowing composer paste-burst heuristics to flush.
 const DEFAULT_COMMAND_SUBMIT_DELAY: Duration = Duration::from_secs(1);
 const COMMAND_SUBMIT_DELAY_ENV: &str = "RIMZ_MESSAGE_COMMAND_SUBMIT_DELAY_MS";
-/// Default cap for unconfirmed `Sent` reconciliation attempts.
 const DEFAULT_MAX_DELIVERY_ATTEMPTS: u32 = 3;
 const MAX_DELIVERY_ATTEMPTS_ENV: &str = "RIMZ_MESSAGE_MAX_DELIVERY_ATTEMPTS";
 
-/// Trigger the card's FIFO head; the detached deliverer rechecks durable state before claiming.
 pub fn spawn_queued_head(
     workspace: &crate::ResolvedWorkspace,
     pending: &[MessageRecord],
     card: AgentCardRef<'_>,
     mut spawn: impl FnMut(&RefreshSpawn),
 ) {
-    // A stable name folds provisional and registered ids into the same queue.
     let Some(head) = crate::store::message::queue_head(pending.iter(), card, Timestamp::now())
     else {
         return;
@@ -156,9 +138,6 @@ pub fn spawn_queued_head(
     });
 }
 
-/// Split appended arguments from the adapter's declared compact command while
-/// keeping the separating space with the command. This keeps a slash out of a
-/// long chunk that a composer may classify as a paste.
 fn command_segments<'a>(text: &'a str, command: &str) -> (&'a str, Option<&'a str>) {
     match text
         .strip_prefix(command)
@@ -169,8 +148,6 @@ fn command_segments<'a>(text: &'a str, command: &str) -> (&'a str, Option<&'a st
     }
 }
 
-/// Everything one dispatch decides once and every recipient in the fan-out
-/// shares. Text and address vary per recipient and arrive at [`Self::record`].
 struct MessageDraft {
     body: MessageBody,
     gate: DeliveryGate,
@@ -198,7 +175,6 @@ enum Recipient<'a> {
 }
 
 impl MessageDraft {
-    /// Stamp this dispatch's decisions onto one recipient's durable record.
     fn record(
         &self,
         workspace_id: WorkspaceId,
@@ -263,7 +239,6 @@ fn synthetic_session_for_pane(pane_id: &PaneId) -> AgentSessionId {
 }
 
 pub fn parse_when_status(raw: &str) -> Result<AgentStatus, String> {
-    // Derived statuses (`paused`, `sleeping`) are not raw states.
     match raw {
         "running" => Ok(AgentStatus::Running),
         "waiting" => Ok(AgentStatus::Waiting),
@@ -286,14 +261,6 @@ pub fn parse_when_duration(raw: &str) -> Result<u64, String> {
     Ok(duration.as_secs())
 }
 
-/// Whether delivery of `kind` to `agent` waits for its provider to be ready.
-/// A stopping, hibernating, or resuming agent always waits across every delivery kind until it has
-/// been woken and its resumed provider reports. A record that awaits a resumed provider
-/// (`awaits_resume`: a follow-up carrying `register_by`, or a compaction command that can outrank
-/// one) to a kind whose resume reports its start waits until the provider reports, bounded by any
-/// follow-up's deadline in reconciliation; any other boundary record, and any boundary record to
-/// another kind, lazily registering kinds included, waits one delivery window from the resume
-/// stamp.
 fn provider_start_pending(
     agent: &AgentState,
     kind: DeliveryKind,
@@ -308,9 +275,6 @@ fn provider_start_pending(
                 .is_some_and(|resumed_at| now < resumed_at + MessageBody::Prompt.delivery_window()))
 }
 
-/// `SendNow` without its leading `Queue` prefix, when a chord follows it: the keys of a forced
-/// steer onto an open prompt, which could take the `Queue` key as its answer. Grok's remaining
-/// chord is itself a delayed Enter, which an open card takes as its answer under `--force`.
 fn prompt_chord(kind: &crate::ids::AgentKind) -> Option<&'static [crate::pane::keys::KeyStep]> {
     let send_now =
         crate::agents::plan_deliver(kind, crate::agents::DeliverRequest::SendNow).recipe()?;
@@ -320,8 +284,6 @@ fn prompt_chord(kind: &crate::ids::AgentKind) -> Option<&'static [crate::pane::k
         .filter(|chord| !chord.is_empty())
 }
 
-/// Resolve the timed key sequence for one delivery request, failing with
-/// [`send::SendErr::Unsupported`] when the adapter cannot perform that request variant.
 fn deliver_keys(
     kind: &crate::ids::AgentKind,
     request: crate::agents::DeliverRequest,
@@ -424,17 +386,14 @@ pub fn settle_duration_from_env() -> Duration {
     env_ms(SETTLE_ENV).unwrap_or(DEFAULT_SETTLE)
 }
 
-/// How long an interrupt waits after its key for the receiver's row to show the stop.
 fn interrupt_confirmation_window_from_env() -> Duration {
     env_ms("RIMZ_MESSAGE_INTERRUPT_CONFIRM_MS").unwrap_or(Duration::from_secs(5))
 }
 
-/// Spacing between discrete message pane writes.
 fn message_interval_from_env() -> Duration {
     env_ms(MESSAGE_INTERVAL_ENV).unwrap_or(DEFAULT_MESSAGE_INTERVAL)
 }
 
-/// Gap between raw-typed command text and its submit keystroke.
 fn command_submit_delay_from_env() -> Duration {
     env_ms(COMMAND_SUBMIT_DELAY_ENV).unwrap_or(DEFAULT_COMMAND_SUBMIT_DELAY)
 }
@@ -466,17 +425,12 @@ fn live_holder_row<'a>(
         })
 }
 
-/// Fold this row's runtime activity heartbeat straight from disk, matching
-/// [`SidebarSnapshot::with_agent_activity`] without touching the sidebar's parse cache. A missing,
-/// corrupt, or identity-mismatched file leaves the row as the store gave it.
 fn attach_delivery_activity(runtime: &crate::RuntimePaths, row: &mut AgentState) {
     if let Some(touch) = crate::agent_activity::read_direct(runtime, &row.kind, &row.agent_id) {
         row.apply_activity(&touch);
     }
 }
 
-/// Stamp the judgment-only fields (`sign_in` and `budget_park`) onto a live receiver row that
-/// already carries its context and activity heartbeat.
 fn attach_delivery_judgments(
     workspace: &crate::ResolvedWorkspace,
     store: &crate::Store,
@@ -505,8 +459,6 @@ fn attach_delivery_judgments(
     );
 }
 
-/// Enrich a live receiver row for delivery's decision checks with its runtime activity heartbeat,
-/// resolved account sign-in, and displayed budget park, matching the sidebar fold's inputs.
 fn delivery_row(
     workspace: &crate::ResolvedWorkspace,
     store: &crate::Store,

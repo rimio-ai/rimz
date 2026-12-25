@@ -1,13 +1,3 @@
-//! Once-per-turn stall interrupt delivery through the durable message queue.
-//!
-//! Queues a `STALL_INTERRUPT` note under `StillStalled` and a 30-second
-//! `Lifespan`, attempts one unforced interrupt against the live pane, and
-//! withdraws the note immediately whenever no interrupt key was pressed so no
-//! stall note sits parked for a later sweep or keeps the row's mark spent. An
-//! attempt that pressed the interrupt key without typing the note leaves the
-//! record under its lifespan (whose `key_pressed` flag keeps the row's mark
-//! spent across expiry) and reports [`StallInterruptOutcome::StoppedNotTyped`].
-
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -24,11 +14,8 @@ use super::InterruptConfirmation;
 use super::deliver::{self, DeliveryPolicy};
 use super::synthetic::{self, Attempted, SyntheticMessage};
 
-/// Upper bound for a stall-interrupt note if its helper exits before withdrawing
-/// or if a note waits past an interrupt key press.
 const STALL_INTERRUPT_LIFESPAN: Duration = Duration::from_secs(30);
 
-/// Inputs for sending one automated stall interrupt to an agent's live pane.
 pub struct StallInterruptSend<'a> {
     pub message_id: MessageId,
     pub agent: &'a AgentState,
@@ -38,12 +25,6 @@ pub struct StallInterruptSend<'a> {
     pub now: Timestamp,
 }
 
-/// Queue and attempt one unforced automated stall interrupt for `send.agent`.
-///
-/// An attempt that pressed no interrupt key withdraws the record immediately so
-/// the fold drops the row's mark and the next host pass can try again. An
-/// attempt that pressed the interrupt key without typing the note leaves the
-/// record on its lifespan and returns [`StallInterruptOutcome::StoppedNotTyped`].
 pub fn send_stall_interrupt(
     workspace: &ResolvedWorkspace,
     store: &Store,

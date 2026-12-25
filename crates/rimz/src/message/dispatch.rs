@@ -1,11 +1,3 @@
-//! Resolve one owned message request, persist it, and order target fan-out.
-//!
-//! This module owns live-plus-durable target resolution, rollup-only selection,
-//! context folding, condition binding, hook preflight, turn causality, record
-//! construction, and the park-vs-live decision. Live attempts delegate receiver
-//! recovery to [`super::deliver`]. Agent-originated broadcasts exclude the
-//! caller after address resolution, before any fan-out work begins.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -72,8 +64,6 @@ impl DispatchMode {
 }
 
 pub struct DispatchRequest {
-    /// The address the dispatch resolves; unread when `selected` names the
-    /// recipients.
     pub target: String,
     pub text: String,
     pub target_scope: Option<String>,
@@ -84,40 +74,22 @@ pub struct DispatchRequest {
     pub allow_fanout: bool,
     pub mux: Option<MuxName>,
     pub force: bool,
-    /// An explicit threshold for this dispatch; `None` inherits the
-    /// recipient's seat line at enqueue, falling back to `[harness] smart_compact`.
     pub auto_compact: Option<AutoCompact>,
     pub mode: DispatchMode,
     pub resuming_recipient: Option<AgentState>,
-    /// Stamped on every recipient's record for its header to say the sender
-    /// wants a message back; nothing else reads it.
     pub reply_wanted: bool,
-    /// What must still hold for the text to be worth delivering; [`Premise::NONE`] when it
-    /// stays true until delivered.
     pub premises: Vec<Premise>,
-    /// The run the text is about; delivery withdraws it once that run ends.
     pub about_run: Option<crate::ids::RunId>,
-    /// Recipients chosen one by one (`message --filter`, or addresses on
-    /// stdin), each resolved here to exactly one agent and sent as one send:
-    /// no fan-out consent, no group prefix. Empty for a send to `target`.
     pub selected: Vec<crate::address::selector::Selected>,
 }
 
 pub struct DispatchResult {
     pub outcomes: Vec<DispatchOutcome>,
     pub compacted: Vec<String>,
-    /// Each recipient the send left out, with why: a selected address that resolved to no
-    /// single agent it named, a receiver `drop_unacknowledged_targets` refused, or a
-    /// per-target preflight or pane failure inside `dispatch_targets` while the other
-    /// targets proceeded.
     pub missed: Vec<(String, String)>,
-    /// Each recipient whose message was queued in a fan-out or selection, with why waking
-    /// its hibernating pane failed while the other targets proceeded.
     pub wake_warnings: Vec<(String, String)>,
 }
 
-/// Each outcome carries the target's bare address as `label` and the agent's name,
-/// `None` for a pane-only target, beside it for a receipt to print the two together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DispatchOutcome {
     pub label: String,
@@ -148,7 +120,6 @@ pub enum ParkReason {
     Status(AgentStatus),
     WaitingOnPrompt,
     PaneHeld,
-    /// The provider refuses the receiver's model, or a refusal awaits its usage read.
     ModelHeld(crate::agents::ModelHold),
     ProviderStarting,
     WakeRefused {
@@ -168,12 +139,9 @@ pub enum ParkReason {
     },
     Behind(MessageId),
     NoPane,
-    /// The hosting lookup does not answer the receiver's bound pane; `blocker` says why.
     NotHosted {
         blocker: String,
     },
-    /// An interrupt's receiver left the claim's pane before its text: `cause` says how, and
-    /// `pressed` whether the interrupt key went first.
     InterruptWithheld {
         cause: &'static str,
         pressed: bool,
@@ -181,7 +149,6 @@ pub enum ParkReason {
 }
 
 impl ParkReason {
-    /// The park a fresh send takes for a lookup's no-pane wait.
     fn from_verdict(verdict: deliver::DeliveryVerdict) -> Self {
         match verdict {
             deliver::DeliveryVerdict::NotHosted { blocker } => Self::NotHosted { blocker },
@@ -198,14 +165,9 @@ impl ParkReason {
     }
 }
 
-/// When a resumed child's follow-up is typed, by what the receiver's kind reports on resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResumeStart {
-    /// The kind reports its provider's session start, so delivery waits for it until
-    /// `register_by`.
     Reported,
-    /// The follow-up is typed one delivery window after the resumed pane is up, or once its
-    /// provider reports sooner.
     Timed,
 }
 
@@ -265,8 +227,6 @@ type Result<T> = std::result::Result<T, DispatchErr>;
 
 #[derive(Debug)]
 pub struct FanoutMatch {
-    /// What the user pastes in place of the target: an agent's paste address or a sessionless
-    /// pane's id.
     pub address: String,
     pub agent: Option<AgentState>,
 }
@@ -289,7 +249,6 @@ pub enum DispatchErr {
     Fanout {
         target: String,
         matches: Vec<FanoutMatch>,
-        /// The matches came from the durable (audit) fallback, not the live snapshot.
         recorded: bool,
     },
     #[error(transparent)]
@@ -379,7 +338,6 @@ fn dispatch_inner(
             })
         })
         .transpose()?;
-    // A selection resolves each address on its own, over the live read.
     let rollup_only = resuming
         || !selecting
             && cached_snapshot.as_ref().is_some_and(|snapshot| {
@@ -400,13 +358,10 @@ fn dispatch_inner(
     } else {
         crate::sidebar::produce::resolution_snapshot(workspace, store, request.mux)?
     };
-    // The live read attaches rest certificates only; a limit pause, like every other status
-    // the gate reads, needs the context records whoever sends.
     if !rollup_only || resuming {
         snapshot = snapshot
             .with_agent_context(crate::store::agent_context::read_all(store.runtime_paths()));
     }
-    // Ordinary delivery excludes ended rows; only the resume doorway names one explicitly.
     snapshot.agents = snapshot
         .agents
         .iter()
@@ -481,7 +436,6 @@ fn dispatch_inner(
         });
     }
 
-    // Decided before a refused receiver leaves: the rest still read a group message.
     let grouped =
         !selecting && (targets.len() > 1 || crate::address::is_broadcast(&request.target));
     let mut refusal = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
@@ -561,9 +515,6 @@ impl ResolvedTarget {
         }
     }
 
-    /// The target's full address. The send receipt prints it, and the record stores it as
-    /// `MessageRecord.address` and as the address of each after/when condition, so it stays a
-    /// bare, resolvable address: a reader-facing name goes beside it, never inside it.
     fn label(&self, snapshot: &SidebarSnapshot) -> String {
         if let Some(agent) = self.agent.as_ref() {
             let peers = crate::address::addressable_agents(snapshot);
@@ -740,9 +691,6 @@ impl ResolutionView<'_> {
         }
     }
 
-    /// Resolve each selected address to exactly one target, the agent it was
-    /// selected as when one was named, once per agent; every other address
-    /// lands in `missed` with why.
     fn resolve_selected(
         &self,
         selected: &[crate::address::selector::Selected],
@@ -1149,9 +1097,6 @@ impl DispatchState<'_> {
                 Some(handle),
             )
             .with_in_reply_to(self.in_reply_to.to_vec());
-        // The steer itself is forced by its `LiveSend`. Its retry, or its delivery to a child it
-        // resumes, is a boundary send, whose keys could answer a prompt the steer's chord spares,
-        // so the record keeps no force.
         if mode.kind == DeliveryKind::Steer && super::prompt_chord(&message.kind).is_some() {
             message.force = false;
         }
@@ -1205,9 +1150,6 @@ impl DispatchState<'_> {
     }
 }
 
-/// Moves each target whose kind lacks a native `turn_started` signal out of `targets` and into
-/// `missed`, and returns the last refusal: no hook acknowledges the pane write, so the record
-/// would stay unconfirmed and be typed again on every retry.
 fn drop_unacknowledged_targets(
     targets: &mut Vec<ResolvedTarget>,
     snapshot: &SidebarSnapshot,
@@ -1393,8 +1335,6 @@ fn dispatch_targets_with_wake(
                 }),
                 Some(pane),
             ) => {
-                // Read before the enqueue-and-claim: a receiver the lookup does not answer in
-                // its bound pane parks, as one with no pane does.
                 if let Some(wait) = deliver::hosting_wait(&state.live_target(pane, bound)) {
                     DispatchDecision::Parked {
                         reason: Some(ParkReason::from_verdict(wait)),
