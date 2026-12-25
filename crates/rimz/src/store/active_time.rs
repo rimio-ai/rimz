@@ -155,23 +155,22 @@ fn update_record(
                 active: false,
                 release: Some(ReleaseWatermark { credited_ms: 0, at }),
             });
-            let initialized = record.release.is_none();
             let watermark = *record.release.get_or_insert(ReleaseWatermark {
                 credited_ms: record.credited_ms,
-                at,
+                at: at.max(record.last_progress),
             });
             let fresh = at > record.last_progress;
             let changed = update(&mut record, existed);
             if release_on_stop || (fresh && at.duration_since(watermark.at) >= RELEASE_INTERVAL) {
                 released = record.credited_ms.saturating_sub(watermark.credited_ms);
-                if released > 0 {
+                if changed || released > 0 {
                     record.release = Some(ReleaseWatermark {
                         credited_ms: record.credited_ms,
-                        at,
+                        at: at.max(watermark.at).max(record.last_progress),
                     });
                 }
             }
-            (changed || initialized || released > 0).then_some(record)
+            (changed || released > 0).then_some(record)
         },
     )?;
     Ok((changed, released))
@@ -512,5 +511,98 @@ mod tests {
         .unwrap();
 
         assert_eq!(record(&runtime).credited_ms, 0);
+    }
+
+    #[test]
+    fn out_of_order_stop_does_not_move_release_clock_backward() {
+        let (_dir, runtime) = runtime();
+        record_progress(&runtime, "claude", "sess-1", at(0), 1_000).unwrap();
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(600), 1_000).unwrap(),
+            600_000
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(650), 1_000).unwrap(),
+            0
+        );
+        assert_eq!(
+            record_stop(&runtime, "claude", "sess-1", at(500), 1_000).unwrap(),
+            50_000
+        );
+        assert_eq!(
+            record(&runtime).release,
+            Some(ReleaseWatermark {
+                credited_ms: 650_000,
+                at: at(650),
+            })
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(700), 1_000).unwrap(),
+            0
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(1_150), 1_000).unwrap(),
+            0
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(1_250), 1_000).unwrap(),
+            550_000
+        );
+    }
+
+    #[test]
+    fn no_op_pulse_on_legacy_record_does_not_rewrite_or_report_change() {
+        let (_dir, runtime) = runtime();
+        std::fs::create_dir_all(&runtime.active_time_dir).unwrap();
+        let path = sidecar::path(&runtime.active_time_dir, "active", "claude", "sess-1");
+        let raw = br#"{"kind":"claude","agent_id":"sess-1","credited_ms":600000,"last_progress":"1970-01-01T00:10:00Z","active":false}  "#;
+        std::fs::write(&path, raw).unwrap();
+
+        assert_eq!(
+            record_pulse(&runtime, "claude", "sess-1", at(605), GRACE).unwrap(),
+            (false, 0)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+
+        let active_raw = br#"{"kind":"claude","agent_id":"sess-1","credited_ms":600000,"last_progress":"1970-01-01T00:10:00Z","active":true}  "#;
+        std::fs::write(&path, active_raw).unwrap();
+        assert_eq!(
+            record_pulse(&runtime, "claude", "sess-1", at(500), GRACE).unwrap(),
+            (false, 0)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), active_raw);
+    }
+
+    #[test]
+    fn progress_after_ten_idle_minutes_advances_release_watermark() {
+        let (_dir, runtime) = runtime();
+        record_progress(&runtime, "claude", "sess-1", at(0), GRACE).unwrap();
+        assert_eq!(
+            record_stop(&runtime, "claude", "sess-1", at(10), GRACE).unwrap(),
+            10_000
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(700), GRACE).unwrap(),
+            0
+        );
+        assert_eq!(
+            record(&runtime).release,
+            Some(ReleaseWatermark {
+                credited_ms: 10_000,
+                at: at(700),
+            })
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(701), GRACE).unwrap(),
+            0
+        );
+        assert_eq!(
+            record_pulse(&runtime, "claude", "sess-1", at(702), GRACE).unwrap(),
+            (true, 0)
+        );
+        assert_eq!(
+            record_progress(&runtime, "claude", "sess-1", at(1_300), 1_000).unwrap(),
+            600_000
+        );
     }
 }
