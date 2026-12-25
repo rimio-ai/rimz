@@ -36,14 +36,19 @@ pub(super) fn check(policy: &crate::config::LspConfig) -> Result<()> {
             return Ok(());
         }
         stop_victim(&entry, StopReason::MemoryPressure, true)?;
-        crate::diag::lsp::append(&kill_record(
-            &entry,
-            before,
-            memory::sample()?,
-            reading.rss_kb,
-            floor,
-            crate::proc::memory::pressure(),
-        ));
+        crate::lsp::record_event(
+            &entry.root,
+            &entry.server,
+            "killed",
+            kill_details(
+                &entry,
+                before,
+                memory::sample()?,
+                reading.rss_kb,
+                floor,
+                crate::proc::memory::pressure(),
+            ),
+        );
     }
     Ok(())
 }
@@ -99,6 +104,18 @@ pub(in crate::lsp) fn stop_victim(
     })
 }
 
+fn kill_details(
+    entry: &registry::Entry,
+    before: Memory,
+    after: Memory,
+    victim_rss_kb: u64,
+    reserve_bytes: u64,
+    pressure: Option<Pressure>,
+) -> serde_json::Value {
+    serde_json::json!({"reason": StopReason::MemoryPressure, "peak_rss_kb": entry.peak_rss_kb, "free_before_bytes": before.available_bytes, "free_after_bytes": after.available_bytes, "swap_free_before_bytes": before.swap_free_bytes, "swap_free_after_bytes": after.swap_free_bytes, "victim_rss_kb": victim_rss_kb, "reserve_bytes": reserve_bytes, "pressure_some_avg10": pressure.map(|p| p.some_avg10), "pressure_full_avg10": pressure.map(|p| p.full_avg10)})
+}
+
+#[cfg(test)]
 fn kill_record(
     entry: &registry::Entry,
     before: Memory,
@@ -112,7 +129,7 @@ fn kill_record(
         root: entry.root.clone(),
         server: entry.server.clone(),
         event: "killed".into(),
-        details: serde_json::json!({"reason": StopReason::MemoryPressure, "peak_rss_kb": entry.peak_rss_kb, "free_before_bytes": before.available_bytes, "free_after_bytes": after.available_bytes, "swap_free_before_bytes": before.swap_free_bytes, "swap_free_after_bytes": after.swap_free_bytes, "victim_rss_kb": victim_rss_kb, "reserve_bytes": reserve_bytes, "pressure_some_avg10": pressure.map(|p| p.some_avg10), "pressure_full_avg10": pressure.map(|p| p.full_avg10)}),
+        details: kill_details(entry, before, after, victim_rss_kb, reserve_bytes, pressure),
     }
 }
 

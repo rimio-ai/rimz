@@ -40,7 +40,7 @@ pub enum LspErr {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Held(#[from] crate::trust::HeldItemRefusal),
+    Held(crate::trust::HeldItemRefusal),
     #[error("invalid language-server configuration: {0}")]
     Configuration(String),
     #[error("language-server protocol: {0}")]
@@ -140,3 +140,13 @@ pub enum LspErr {
 }
 
 type Result<T> = std::result::Result<T, LspErr>;
+
+fn record_event(root: &std::path::Path, server: &str, event: &str, details: serde_json::Value) {
+    crate::diag::lsp::append(&crate::diag::lsp::Record {
+        at: jiff::Timestamp::now(),
+        root: root.to_owned(),
+        server: server.to_owned(),
+        event: event.to_owned(),
+        details,
+    });
+}

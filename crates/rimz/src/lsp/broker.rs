@@ -267,13 +267,7 @@ pub fn serve(mut request: ServeRequest) -> Result<()> {
             details["error"] = json!(message);
         }
     }
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: request.root,
-        server: request.server,
-        event: "broker_exited".into(),
-        details,
-    });
+    super::record_event(&request.root, &request.server, "broker_exited", details);
     match result {
         Ok(result) => result.map(|_| ()),
         Err(payload) => std::panic::resume_unwind(payload),
@@ -344,19 +338,18 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
-            crate::diag::lsp::append(&crate::diag::lsp::Record {
-                at: jiff::Timestamp::now(),
-                root: root.clone(),
-                server: request.server.clone(),
-                event: "revived".into(),
-                details: json!({
+            super::record_event(
+                &root,
+                &request.server,
+                "revived",
+                json!({
                     "broker_pid": previous.broker_pid,
                     "state": previous.state,
                     "last_crash": previous.last_crash,
                     "leases": previous.leases.len(),
                     "has_live_lease_holder": previous.has_live_lease_holder(),
                 }),
-            });
+            );
             entry.leases = previous.leases;
         }
     }
@@ -962,13 +955,7 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
         recycled
     };
     if let Some(details) = recycled {
-        crate::diag::lsp::append(&crate::diag::lsp::Record {
-            at: jiff::Timestamp::now(),
-            root: request.root.clone(),
-            server: request.server.clone(),
-            event: "recycled".into(),
-            details,
-        });
+        super::record_event(&request.root, &request.server, "recycled", details);
     }
     if let Err(error) = watchdog::check(&request.policy) {
         tracing::warn!(%error, "language-server pressure check failed");
@@ -977,13 +964,12 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
 }
 
 fn watch_error(request: &ServeRequest, path: &std::path::Path, error: &str) {
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: request.root.clone(),
-        server: request.server.clone(),
-        event: "watch_error".into(),
-        details: json!({"path": path, "error": error}),
-    });
+    super::record_event(
+        &request.root,
+        &request.server,
+        "watch_error",
+        json!({"path": path, "error": error}),
+    );
 }
 
 fn record_stop(entry: &Entry, peak_rss_kb: u64, dormant_ms: Option<u64>) {
@@ -1012,13 +998,7 @@ fn record_stop(entry: &Entry, peak_rss_kb: u64, dormant_ms: Option<u64>) {
         let mut details = json!(entry.last_crash);
         details["reason"] = json!(reason);
         details["peak_rss_kb"] = json!(peak_rss_kb);
-        crate::diag::lsp::append(&crate::diag::lsp::Record {
-            at: jiff::Timestamp::now(),
-            root: entry.root.clone(),
-            server: entry.server.clone(),
-            event: "crashed".into(),
-            details,
-        });
+        super::record_event(&entry.root, &entry.server, "crashed", details);
     }
 }
 
