@@ -31,6 +31,7 @@ fn query_server_names_include_config_and_checkout_rows_only() {
         servers: std::collections::BTreeMap::from([("configured".into(), config)]),
         held_servers: BTreeMap::new(),
         usage: None,
+        server: None,
         surface: query::Surface::Cli,
     };
     let error = context.validate_server(Some("nope")).unwrap_err();
@@ -244,6 +245,7 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         servers: BTreeMap::from([("rust".into(), rust_cfg)]),
         held_servers: BTreeMap::new(),
         usage: None,
+        server: None,
         surface: query::Surface::Mcp,
     };
 
@@ -253,7 +255,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         &context,
         Verb::Def,
         &["a.rs:1:1".into(), "b.rs:1:1".into()],
-        None,
         false,
         query::Scope::Checkout.into(),
         |chunk| {
@@ -268,7 +269,6 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         &context,
         Verb::Def,
         &["a.rs:1:1".into(), "readme.md:1:1".into()],
-        None,
         false,
         query::Scope::Checkout.into(),
         |chunk| {
@@ -319,27 +319,21 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
     .unwrap();
 
     // Show: all blocks end 3 -> failure carrying per-target text.
-    let show_all = show(&context, &["a.rs::a".into(), "b.rs::b".into()], false, None).unwrap();
+    let show_all = show(&context, &["a.rs::a".into(), "b.rs::b".into()], false).unwrap();
     // Show: mixed (usable bare line exit 0 + exit 3) -> success text.
-    let show_mixed_ok = show(&context, &["a.rs::a".into(), "b.rs:1".into()], false, None).unwrap();
+    let show_mixed_ok = show(&context, &["a.rs::a".into(), "b.rs:1".into()], false).unwrap();
     // Show: mixed (verdict exit 5 + exit 3) -> success text.
-    let show_mixed_verdict = show(
-        &context,
-        &["missing.rs:1".into(), "a.rs::a".into()],
-        false,
-        None,
-    )
-    .unwrap();
+    let show_mixed_verdict =
+        show(&context, &["missing.rs:1".into(), "a.rs::a".into()], false).unwrap();
     // Show: all-verdict batch (both exit 5) -> success text.
     let show_verdicts = show(
         &context,
         &["missing1.rs:1".into(), "missing2.rs:1".into()],
         false,
-        None,
     )
     .unwrap();
     // Show: lone target verdict (exit 5) -> still Failure (D2).
-    let show_lone_verdict = show(&context, &["missing1.rs:1".into()], false, None).unwrap();
+    let show_lone_verdict = show(&context, &["missing1.rs:1".into()], false).unwrap();
 
     assert_eq!(
         (
@@ -503,10 +497,11 @@ fn show_lone_anchor_with_multiple_failing_blocks_stays_text() {
         servers: BTreeMap::from([("rust".into(), rust_cfg)]),
         held_servers: BTreeMap::new(),
         usage: None,
+        server: None,
         surface: query::Surface::Mcp,
     };
 
-    let shown = show(&context, &["Dup".into()], false, None).unwrap();
+    let shown = show(&context, &["Dup".into()], false).unwrap();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     server.join().unwrap();
 
@@ -608,6 +603,7 @@ fn columnless_outline_server_error_records_no_usage_and_next_target_replays_it()
         servers: BTreeMap::from([("rust".into(), rust_cfg)]),
         held_servers: BTreeMap::new(),
         usage: Some(usage::Log::new(&paths)),
+        server: None,
         surface: query::Surface::Cli,
     };
 
@@ -617,7 +613,6 @@ fn columnless_outline_server_error_records_no_usage_and_next_target_replays_it()
             &context,
             Verb::Def,
             targets,
-            None,
             false,
             query::Scope::Checkout.into(),
             |chunk| {
@@ -710,6 +705,7 @@ fn check_test_context(root: &Path, with_rust_server: bool) -> QueryContext {
         servers,
         held_servers: BTreeMap::new(),
         usage: None,
+        server: None,
         surface: query::Surface::Mcp,
     }
 }

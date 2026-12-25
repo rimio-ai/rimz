@@ -202,18 +202,14 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
             full,
             server,
         } => {
-            let context = query_context(globals)?;
-            context
-                .validate_server(server.as_deref())
-                .map_err(server_select_error)?;
-            let invoke::Shown { text, code, .. } =
-                match invoke::show(&context, &anchors, full, server.as_deref()) {
-                    Ok(shown) => shown,
-                    Err(error) => {
-                        writeln!(render::err(), "{error}")?;
-                        std::process::exit(2);
-                    }
-                };
+            let context = query_context(globals, server)?;
+            let invoke::Shown { text, code, .. } = match invoke::show(&context, &anchors, full) {
+                Ok(shown) => shown,
+                Err(error) => {
+                    writeln!(render::err(), "{error}")?;
+                    std::process::exit(2);
+                }
+            };
             let mut out = render::out();
             write!(out, "{text}")?;
             out.flush()?;
@@ -223,7 +219,7 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
             return Ok(());
         }
         Command::Check { files, json, fix } => {
-            let context = query_context(globals)?;
+            let context = query_context(globals, None)?;
             let mut out = render::out();
             let answered = invoke::check(&context, &files, json, fix, |text| {
                 Ok(write!(out, "{text}")?)
@@ -256,20 +252,11 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
         Command::Symbols(args) => (Verb::Symbols, args),
         Command::Find(args) => (Verb::Find, args.query),
     };
-    let context = query_context(globals)?;
-    context
-        .validate_server(args.server.as_deref())
-        .map_err(server_select_error)?;
+    let context = query_context(globals, args.server)?;
     let mut out = render::out();
-    let answered = invoke::query(
-        &context,
-        verb,
-        &args.targets,
-        args.server.as_deref(),
-        args.json,
-        options,
-        |text| render::finish(out.write_all(text.as_bytes()).and_then(|()| out.flush())),
-    )?;
+    let answered = invoke::query(&context, verb, &args.targets, args.json, options, |text| {
+        render::finish(out.write_all(text.as_bytes()).and_then(|()| out.flush()))
+    })?;
     if let Some(error) = answered.error {
         return query_error(error);
     }
@@ -290,7 +277,7 @@ fn usage_error(error: invoke::UnknownServer) -> anyhow::Error {
     super::usage::UsageError::new(error.to_string()).into()
 }
 
-fn query_context(globals: &GlobalFlags) -> Result<invoke::QueryContext> {
+fn query_context(globals: &GlobalFlags, server: Option<String>) -> Result<invoke::QueryContext> {
     let pinned_room = match globals.root {
         None => super::pinned_room_root(),
         Some(_) => None,
@@ -299,8 +286,13 @@ fn query_context(globals: &GlobalFlags) -> Result<invoke::QueryContext> {
         Path::new("."),
         globals.root.clone(),
         pinned_room,
+        server,
         query::Surface::Cli,
     )
+    .map_err(|error| match error.downcast::<invoke::ServerSelectErr>() {
+        Ok(error) => server_select_error(error),
+        Err(error) => error,
+    })
 }
 
 /// The usage log of the participant room, the one `list` reads. A verified pane pin names it

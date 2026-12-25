@@ -3,32 +3,13 @@
 use super::super::protocol::{Position, Range};
 use super::*;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the CLI's query context and flags arrive as separate borrows"
-)]
 pub(in crate::lsp) fn show(
+    query: &QueryContext,
     arguments: &[String],
     full: bool,
-    root: &Path,
-    folder: &Path,
-    entries: &[registry::Entry],
-    servers: &BTreeMap<String, crate::config::LspServerConfig>,
-    server: Option<&str>,
-    usage: Option<&super::super::usage::Log>,
-    surface: query::Surface,
 ) -> super::super::Result<Vec<(String, i32)>> {
     let parsed = parse_arguments(arguments)?;
-    let usage = usage.map(|log| (log, "show"));
-    let mut context = match Context::new(
-        root,
-        entries,
-        servers,
-        server,
-        usage,
-        surface,
-        Some(surface),
-    ) {
+    let mut context = match Context::new(query, "show", Some(query.surface)) {
         Ok(context) => context,
         Err(error) => {
             return Ok(arguments
@@ -41,7 +22,7 @@ pub(in crate::lsp) fn show(
         &mut context,
         arguments,
         parsed,
-        folder,
+        &query.folder,
         full,
         |context, name| context.definitions(name),
     ))
@@ -101,7 +82,7 @@ fn read_definitions(
     output: Result<query::Output, query::QueryErr>,
     full: bool,
 ) -> Vec<(String, i32)> {
-    let root = context.checkout;
+    let root = &context.query.root;
     let result = match output {
         Ok(query::Output::Answer { result, .. }) => result,
         Ok(output) => {
@@ -145,7 +126,7 @@ fn read(
     folder: &Path,
     full: bool,
 ) -> (String, i32) {
-    let checkout = context.checkout;
+    let checkout = &context.query.root;
     let line_target = is_line_target(&anchor);
     let needs_outline = anchor.symbol.is_some() || position.is_some() || line_target;
     let (anchor, path) = match resolve_argument(context, anchor, folder) {
@@ -159,7 +140,7 @@ fn read(
             return failure(argument, status, &verdict.detail, code);
         }
     };
-    let surface = context.surface;
+    let surface = context.query.surface;
     let outline = if needs_outline {
         match context.outline(&path) {
             Ok(Some(file)) => Some(file),
@@ -204,7 +185,7 @@ fn resolve_argument(
             .resolve(anchor)
             .map(|(anchor, path, _)| (anchor, path));
     }
-    let error = match query::typed_path(context.checkout, folder, Path::new(&anchor.path)) {
+    let error = match query::typed_path(&context.query.root, folder, Path::new(&anchor.path)) {
         Ok(path) => return Ok((anchor, path)),
         Err(error) => error,
     };

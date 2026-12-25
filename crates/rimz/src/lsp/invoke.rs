@@ -14,15 +14,16 @@ use super::{registry, usage};
 
 /// The checkout a call queries, its language servers, and the room usage log it counts in.
 pub struct QueryContext {
-    root: PathBuf,
-    entries: Vec<registry::Entry>,
-    servers: BTreeMap<String, crate::config::LspServerConfig>,
-    held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
-    usage: Option<usage::Log>,
+    pub(super) root: PathBuf,
+    pub(super) entries: Vec<registry::Entry>,
+    pub(super) servers: BTreeMap<String, crate::config::LspServerConfig>,
+    pub(super) held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
+    pub(super) usage: Option<usage::Log>,
     /// The call's directory below `root`, which relative targets resolve against.
-    folder: PathBuf,
-    dir: PathBuf,
-    surface: query::Surface,
+    pub(super) folder: PathBuf,
+    pub(super) dir: PathBuf,
+    pub(super) server: Option<String>,
+    pub(super) surface: query::Surface,
 }
 
 /// The checkout `cwd` lies in, the launch repository root owning its config and trust, the
@@ -153,6 +154,7 @@ impl QueryContext {
         dir: &Path,
         root_override: Option<PathBuf>,
         pinned_room: Option<PathBuf>,
+        server: Option<String>,
         surface: query::Surface,
     ) -> Result<Self> {
         let cwd = std::fs::canonicalize(root_override.clone().unwrap_or_else(|| dir.to_owned()))?;
@@ -171,7 +173,7 @@ impl QueryContext {
             Some(_) => cwd,
         };
         let folder = query_folder(&root, std::fs::canonicalize(dir));
-        Ok(Self {
+        let context = Self {
             root,
             entries,
             servers,
@@ -179,8 +181,11 @@ impl QueryContext {
             usage: room_usage(&room),
             folder,
             dir: dir.to_owned(),
+            server,
             surface,
-        })
+        };
+        context.validate_server(context.server.as_deref())?;
+        Ok(context)
     }
 
     /// Reconcile live brokers and respawn a dormant broker for each lost leased row of the
@@ -196,10 +201,7 @@ impl QueryContext {
         checkout.reconcile_and_revive().map(drop)
     }
 
-    pub fn validate_server(
-        &self,
-        server: Option<&str>,
-    ) -> std::result::Result<(), ServerSelectErr> {
+    fn validate_server(&self, server: Option<&str>) -> std::result::Result<(), ServerSelectErr> {
         let Some(server) = server else {
             return Ok(());
         };
@@ -297,7 +299,6 @@ pub fn query(
     context: &QueryContext,
     verb: Verb,
     targets: &[String],
-    server: Option<&str>,
     json: bool,
     options: ListOptions,
     mut emit: impl FnMut(&str) -> Result<()>,
@@ -305,6 +306,7 @@ pub fn query(
     let kind: String = serde_json::from_value(serde_json::to_value(verb)?)?;
     let root = &context.root;
     let folder = &context.folder;
+    let server = context.server.as_deref();
     let multiple = targets.len() > 1;
     let mut all_server_failed = multiple;
     let mut failures = QueryFailures::default();
@@ -510,16 +512,7 @@ pub fn check(
             ExpandedTarget::Error(_, _) => None,
         })
         .collect();
-    let reports = match check::run(
-        &check_files,
-        &context.dir,
-        &context.root,
-        &context.entries,
-        &context.servers,
-        fix,
-        context.usage.as_ref(),
-        context.surface,
-    ) {
+    let reports = match check::run(context, &check_files, fix) {
         Ok(reports) => reports,
         Err(error) => {
             return Ok(Answered {
@@ -599,23 +592,8 @@ pub struct Shown {
 }
 
 /// Show the code each of `anchors` names, as one text with a blank line between blocks.
-pub fn show(
-    context: &QueryContext,
-    anchors: &[String],
-    full: bool,
-    server: Option<&str>,
-) -> super::Result<Shown> {
-    let blocks = check::show(
-        anchors,
-        full,
-        &context.root,
-        &context.folder,
-        &context.entries,
-        &context.servers,
-        server,
-        context.usage.as_ref(),
-        context.surface,
-    )?;
+pub fn show(context: &QueryContext, anchors: &[String], full: bool) -> super::Result<Shown> {
+    let blocks = check::show(context, anchors, full)?;
     let mut text = String::new();
     let mut code = 0;
     for (index, (block, exit)) in blocks.iter().enumerate() {
