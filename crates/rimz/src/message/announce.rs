@@ -171,4 +171,40 @@ mod tests {
             "2 messages from @coder, user arrive when you end your turn"
         );
     }
+
+    #[test]
+    fn announcement_keeps_distinct_senders_in_queue_order() {
+        let workspace_id = crate::ids::WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+        let receiver = AgentState::stub("claude", "receiver", crate::agents::AgentStatus::Idle);
+        let coder = MessageSender::Agent {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: None,
+            name: Some("swift-oak".into()),
+            profile: None,
+            role: Some("coder".into()),
+            channel: None,
+        };
+        let make = |text: &str, sender: MessageSender| {
+            MessageRecord::new(
+                workspace_id.clone(),
+                &receiver,
+                text.to_owned(),
+                crate::store::message::DeliveryGate::Done,
+            )
+            .with_sender(sender)
+        };
+        let messages = [
+            make("first", coder.clone()),
+            make("second", MessageSender::Human),
+            make("third", coder.clone()),
+        ];
+
+        assert_eq!(
+            Announcement::of(&messages),
+            Some(Announcement {
+                count: 3,
+                senders: vec![coder, MessageSender::Human],
+            })
+        );
+    }
 }

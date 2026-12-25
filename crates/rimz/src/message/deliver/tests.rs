@@ -1999,3 +1999,14 @@ fn after_condition_with_a_stamp_stays_met_without_restamping() {
     );
     assert!(update.after_indices.is_empty());
 }
+
+#[test]
+fn the_no_pane_recognizer_claims_not_hosted_and_leaves_send_errors_alone() {
+    for blocker in [
+        "stuck: receiver in pane tmux:%2, not its bound pane tmux:%1",
+        "stuck: receiver pane unreadable: mux unavailable",
+    ] {
+        assert!(is_no_pane_blocker(blocker), "{blocker}");
+    }
+    assert!(!is_no_pane_blocker("mux send failed"));
+}
