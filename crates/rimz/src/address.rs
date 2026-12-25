@@ -449,24 +449,19 @@ impl<'a> Candidate<'a> for &'a PaneAgent {
     }
 }
 
-/// Resolve a target to exactly one rollup agent. `@all` or a kind that fans out
-/// to several agents is [`TargetErr::Ambiguous`] here — pick a more specific
-/// mention. Used by the single-agent management commands (`show`/`focus`/`wait`/
-/// `stop`, `message clear`/`list`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn resolve_one<'a>(
     snapshot: &'a SidebarSnapshot,
     raw: &str,
     worktree_flag: Option<&str>,
     current_channel: &AddressContext,
 ) -> Result<&'a AgentState, TargetErr> {
-    let matches = resolve_many(snapshot, raw, worktree_flag, current_channel)?;
-    match matches.as_slice() {
-        [one] => Ok(one),
-        many => Err(TargetErr::Ambiguous {
-            target: raw.to_owned(),
-            candidates: render_candidates(many, &addressable_agents(snapshot)),
-        }),
-    }
+    resolve_agent(
+        raw,
+        worktree_flag,
+        current_channel,
+        &addressable_agents(snapshot),
+    )
 }
 
 /// Resolve a target to every matching rollup agent (fan-out). Empty is an error.
