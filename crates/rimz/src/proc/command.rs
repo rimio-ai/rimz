@@ -557,18 +557,147 @@ fn launched_script<'p, 'a>(parsed: &'p ParsedCommand<'a>) -> Option<&'p Word<'a>
     launched_script_index(parsed).map(|index| &parsed.args[index])
 }
 
+fn pwsh_flag(word: &str) -> Option<&str> {
+    word.strip_prefix("--").or_else(|| word.strip_prefix('-'))
+}
+
+fn pwsh_matches_prefix(flag: &str, full: &str, min_len: usize) -> bool {
+    flag.len() >= min_len
+        && flag.len() <= full.len()
+        && full.as_bytes()[..flag.len()].eq_ignore_ascii_case(flag.as_bytes())
+}
+
+fn pwsh_is_noexit(word: &str) -> bool {
+    pwsh_flag(word).is_some_and(|flag| pwsh_matches_prefix(flag, "noexit", 3))
+}
+
+fn pwsh_takes_value(word: &str) -> bool {
+    let Some(flag) = pwsh_flag(word) else {
+        return false;
+    };
+    flag.eq_ignore_ascii_case("wd")
+        || flag.eq_ignore_ascii_case("ep")
+        || flag.eq_ignore_ascii_case("if")
+        || flag.eq_ignore_ascii_case("of")
+        || flag.eq_ignore_ascii_case("ea")
+        || flag.eq_ignore_ascii_case("configurationfile")
+        || pwsh_matches_prefix(flag, "workingdirectory", 2)
+        || pwsh_matches_prefix(flag, "windowstyle", 1)
+        || pwsh_matches_prefix(flag, "executionpolicy", 2)
+        || pwsh_matches_prefix(flag, "configurationname", 6)
+        || pwsh_matches_prefix(flag, "settingsfile", 8)
+        || pwsh_matches_prefix(flag, "custompipename", 3)
+        || pwsh_matches_prefix(flag, "inputformat", 3)
+        || pwsh_matches_prefix(flag, "outputformat", 1)
+        || pwsh_matches_prefix(flag, "encodedarguments", 8)
+}
+
 fn shell_script_index(parsed: &ParsedCommand<'_>) -> Option<usize> {
+    const SHELLS: &[&str] = &[
+        "zsh", "bash", "fish", "sh", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh",
+    ];
     let program = basename(parsed.program.text);
-    let is_shell = WRAPPERS
-        .iter()
-        .any(|(name, wrapper)| *name == program && matches!(wrapper, Wrapper::Shell));
-    if !is_shell {
+    if !SHELLS.contains(&program) {
         return None;
     }
-    parsed
-        .args
-        .iter()
-        .position(|word| !word.text.starts_with(['-', '+']))
+    let mut index = 0;
+    while let Some(word) = parsed.args.get(index) {
+        if matches!(word.text, "--" | "-")
+            || (program == "zsh" && matches!(word.text, "-b" | "+b"))
+            || (program == "tcsh" && word.text == "-b")
+        {
+            return (index + 1 < parsed.args.len()).then_some(index + 1);
+        }
+        if !word.text.starts_with(['-', '+']) {
+            return Some(index);
+        }
+        if program == "pwsh" && pwsh_is_noexit(word.text) {
+            return None;
+        }
+        let greedy_value = match program {
+            "nu" => matches!(
+                word.text,
+                "--log-include" | "--log-exclude" | "--mcp-allowed-hosts" | "--mcp-allowed-origins"
+            ),
+            "xonsh" => word.text == "--rc",
+            _ => false,
+        };
+        if greedy_value {
+            index += 1;
+            while parsed
+                .args
+                .get(index)
+                .is_some_and(|next| !next.text.starts_with('-'))
+            {
+                index += 1;
+            }
+            continue;
+        }
+        let takes_value = match program {
+            "bash" => {
+                matches!(word.text, "--rcfile" | "--init-file")
+                    || (!word.text.starts_with("--")
+                        && !word.text.contains('c')
+                        && word.text.ends_with(['o', 'O']))
+            }
+            "sh" | "dash" => {
+                !word.text.starts_with("--") && !word.text.contains('c') && word.text.ends_with('o')
+            }
+            "zsh" => {
+                word.text == "--emulate"
+                    || (!word.text.starts_with("--")
+                        && !word.text.contains('c')
+                        && word.text.ends_with('o'))
+            }
+            "ksh" => {
+                matches!(word.text, "-T" | "-R")
+                    || (!word.text.starts_with("--")
+                        && !word.text.contains('c')
+                        && word.text.ends_with('o'))
+            }
+            "fish" => {
+                matches!(
+                    word.text,
+                    "--init-command"
+                        | "--debug"
+                        | "--debug-output"
+                        | "--features"
+                        | "--profile"
+                        | "--profile-startup"
+                        | "--debug-stack-frames"
+                ) || (word.text.starts_with('-')
+                    && !word.text.starts_with("--")
+                    && !word.text.contains('c')
+                    && word.text.ends_with(['C', 'd', 'o', 'f', 'p', 'D']))
+            }
+            "nu" => matches!(
+                word.text,
+                "-e" | "--execute"
+                    | "-I"
+                    | "--include-path"
+                    | "-m"
+                    | "--table-mode"
+                    | "--error-style"
+                    | "--config"
+                    | "--env-config"
+                    | "--config-home"
+                    | "--plugin-config"
+                    | "--plugins"
+                    | "--log-level"
+                    | "--log-target"
+                    | "--log-file"
+                    | "--experimental-options"
+                    | "--mcp-transport"
+                    | "--mcp-port"
+                    | "--mcp-host"
+            ),
+            "pwsh" => pwsh_takes_value(word.text),
+            "xonsh" => matches!(word.text, "-D" | "-st" | "--shell-type"),
+            _ => false,
+        };
+        index += 1 + usize::from(takes_value);
+    }
+    None
 }
 
 fn launched_script_index(parsed: &ParsedCommand<'_>) -> Option<usize> {
@@ -997,6 +1126,82 @@ mod tests {
             let argv = effective_argv(command);
             assert_eq!(argv.words, expected_words, "{command}");
             assert_eq!(argv.from_launcher, expected_launcher, "{command}");
+        }
+    }
+
+    #[test]
+    fn effective_argv_skips_shell_value_flags_and_handles_separator() {
+        for (command, expected_words) in [
+            ("bash --rcfile /tmp/rc", vec!["bash", "--rcfile", "/tmp/rc"]),
+            ("bash --rcfile /tmp/rc build.sh", vec!["build.sh"]),
+            ("bash -euo pipefail ./build.sh", vec!["./build.sh"]),
+            ("bash -euo pipefail", vec!["bash", "-euo", "pipefail"]),
+            ("bash -- -weird.sh", vec!["-weird.sh"]),
+            ("bash --", vec!["bash", "--"]),
+            (
+                "fish -C 'set -g fish_greeting'",
+                vec!["fish", "-C", "set -g fish_greeting"],
+            ),
+            ("fish -d 3", vec!["fish", "-d", "3"]),
+            (
+                "fish --features qmark-noglob",
+                vec!["fish", "--features", "qmark-noglob"],
+            ),
+            ("zsh --emulate sh", vec!["zsh", "--emulate", "sh"]),
+            ("zsh --emulate sh build.sh", vec!["build.sh"]),
+            ("zsh -b -weird.zsh", vec!["-weird.zsh"]),
+            ("ksh build.ksh", vec!["build.ksh"]),
+            ("ksh -o vi", vec!["ksh", "-o", "vi"]),
+            ("nu -e 'ls'", vec!["nu", "-e", "ls"]),
+            ("nu --execute 'use x' build.nu", vec!["build.nu"]),
+            (
+                "nu --error-style plain",
+                vec!["nu", "--error-style", "plain"],
+            ),
+            (
+                "nu --log-include nu_cli nu_engine",
+                vec!["nu", "--log-include", "nu_cli", "nu_engine"],
+            ),
+            (
+                "pwsh -WorkingDirectory /repo",
+                vec!["pwsh", "-WorkingDirectory", "/repo"],
+            ),
+            (
+                "pwsh -NoExit -Command 'Import-Module foo'",
+                vec!["pwsh", "-NoExit", "-Command", "Import-Module foo"],
+            ),
+            (
+                "pwsh -NoExit -File profile.ps1",
+                vec!["pwsh", "-NoExit", "-File", "profile.ps1"],
+            ),
+            (
+                "pwsh -NoLogo -NoExit -WindowStyle Hidden",
+                vec!["pwsh", "-NoLogo", "-NoExit", "-WindowStyle", "Hidden"],
+            ),
+            (
+                "pwsh -InputFormat Text -OutputFormat XML -CustomPipeName mypipe",
+                vec![
+                    "pwsh",
+                    "-InputFormat",
+                    "Text",
+                    "-OutputFormat",
+                    "XML",
+                    "-CustomPipeName",
+                    "mypipe",
+                ],
+            ),
+            ("pwsh -File build.ps1", vec!["build.ps1"]),
+            (
+                "xonsh --rc /tmp/a.xsh /tmp/b.xsh",
+                vec!["xonsh", "--rc", "/tmp/a.xsh", "/tmp/b.xsh"],
+            ),
+            ("xonsh --rc /tmp/a.xsh -- build.xsh", vec!["build.xsh"]),
+            (
+                "xonsh -st prompt_toolkit",
+                vec!["xonsh", "-st", "prompt_toolkit"],
+            ),
+        ] {
+            assert_eq!(effective_argv(command).words, expected_words, "{command}");
         }
     }
 }
