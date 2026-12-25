@@ -106,31 +106,19 @@ impl Store {
     /// match that product boundary.
     #[must_use = "durability barrier; check the result"]
     pub fn reset_records(&self, hard: bool) -> Result<ResetRecordsOutcome> {
-        self.reset_records_with(hard, true, event_log::rotate)
+        self.reset_records_with(hard, true, event_log::rotate, count_dir_entries_recursive)
     }
 
     /// Soft-reset records for a recovery that rebuilds the same room, keeping
     /// its provider launch defaults in the same transaction.
     #[must_use = "durability barrier; check the result"]
     pub fn reset_records_keeping_logins(&self) -> Result<ResetRecordsOutcome> {
-        self.reset_records_with(false, false, event_log::rotate)
-    }
-
-    fn reset_records_with<F>(
-        &self,
-        hard: bool,
-        unfreeze_logins: bool,
-        rotate: F,
-    ) -> Result<ResetRecordsOutcome>
-    where
-        F: FnOnce(&Path, &Path, u64) -> event_log::Result<event_log::RotationOutcome>,
-    {
-        self.reset_records_counting_with(hard, unfreeze_logins, rotate, count_dir_entries_recursive)
+        self.reset_records_with(false, false, event_log::rotate, count_dir_entries_recursive)
     }
 
     /// `count` walks each removed directory after it is detached from its
     /// canonical path, so it never reads a tree another process can write.
-    fn reset_records_counting_with<F, C>(
+    fn reset_records_with<F, C>(
         &self,
         hard: bool,
         unfreeze_logins: bool,
@@ -426,7 +414,7 @@ mod tests {
         ready_rx.recv().unwrap();
         for hard in [false, true] {
             store
-                .reset_records_with(hard, true, event_log::rotate)
+                .reset_records_with(hard, true, event_log::rotate, count_dir_entries_recursive)
                 .unwrap();
             assert!(lock_path.exists());
             assert!(
@@ -461,14 +449,19 @@ mod tests {
 
         let rotate_called = Cell::new(false);
         store
-            .reset_records_with(false, true, |events_log, archive_dir, min_bytes| {
-                rotate_called.set(true);
-                assert!(
-                    paths.agents_carryover.exists(),
-                    "soft reset must persist carryover before archiving the only active-log copy"
-                );
-                event_log::rotate(events_log, archive_dir, min_bytes)
-            })
+            .reset_records_with(
+                false,
+                true,
+                |events_log, archive_dir, min_bytes| {
+                    rotate_called.set(true);
+                    assert!(
+                        paths.agents_carryover.exists(),
+                        "soft reset must persist carryover before archiving the only active-log copy"
+                    );
+                    event_log::rotate(events_log, archive_dir, min_bytes)
+                },
+                count_dir_entries_recursive,
+            )
             .expect("reset records");
 
         assert!(rotate_called.get(), "test rotate hook should run");
@@ -528,7 +521,7 @@ mod tests {
             let late = RefCell::new(Vec::new());
             let order = RefCell::new(Vec::new());
             let outcome = store
-                .reset_records_counting_with(
+                .reset_records_with(
                     hard,
                     true,
                     |events_log, archive_dir, min_bytes| {

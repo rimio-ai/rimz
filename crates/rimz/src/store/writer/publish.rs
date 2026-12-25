@@ -141,16 +141,7 @@ impl Store {
     pub(super) fn wake_sidebars_for_event_best_effort(&self, event: &EventEnvelope) {
         let agent_signal = match event.kind() {
             EventKind::AgentLifecycle(payload) => Some(payload.observation.signal.tag().to_owned()),
-            EventKind::AgentAttach(_)
-            | EventKind::AgentLaunchWarnings(_)
-            | EventKind::AgentTune(_)
-            | EventKind::AgentSoftCompactClaimed(_)
-            | EventKind::Signal(_)
-            | EventKind::AgentLaunch(_)
-            | EventKind::Message { .. }
-            | EventKind::SessionRebirth
-            | EventKind::SessionDeath(_)
-            | EventKind::Other { .. } => None,
+            _ => None,
         };
         if let Err(err) = crate::wakeup::broadcast(
             &self.inner.runtime,

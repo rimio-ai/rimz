@@ -26,28 +26,13 @@ fn reap_session_name(paths: &StatePaths) -> String {
 
 /// A derived end, stamped with the launch and epoch observed on its row so a
 /// swap that lands before the append leaves the row alone.
-struct EndedSession {
-    kind: crate::ids::AgentKind,
-    agent_id: crate::ids::AgentSessionId,
-    launch_id: Option<crate::ids::AgentSessionId>,
-    epoch: u32,
+struct EndedSession<'a> {
+    agent: &'a AgentState,
     event_name: &'static str,
 }
 
-impl EndedSession {
-    fn of(agent: &AgentState, event_name: &'static str) -> Self {
-        Self {
-            kind: agent.kind.clone(),
-            agent_id: agent.agent_id.clone(),
-            launch_id: agent.launch_id.clone(),
-            epoch: agent.epoch,
-            event_name,
-        }
-    }
-}
-
 impl Store {
-    fn append_ended_sessions(&self, victims: &[EndedSession]) -> Result<usize> {
+    fn append_ended_sessions(&self, victims: &[EndedSession<'_>]) -> Result<usize> {
         if victims.is_empty() {
             return Ok(0);
         }
@@ -55,15 +40,15 @@ impl Store {
         self.commit(|txn| {
             for victim in victims {
                 let mut observation = AgentLifecycleObservation::new(
-                    Some(victim.agent_id.clone()),
+                    Some(victim.agent.agent_id.clone()),
                     LifecycleSignal::Ended,
                 );
-                observation.launch_id = victim.launch_id.clone();
-                observation.launch.epoch = (victim.epoch > 0).then_some(victim.epoch);
+                observation.launch_id = victim.agent.launch_id.clone();
+                observation.launch.epoch = (victim.agent.epoch > 0).then_some(victim.agent.epoch);
                 txn.append(&EventEnvelope::agent_lifecycle(
                     txn.paths.workspace_id.clone(),
                     session_name.as_str(),
-                    victim.kind.as_str(),
+                    victim.agent.kind.as_str(),
                     victim.event_name,
                     &observation,
                 ))?;
@@ -96,7 +81,10 @@ impl Store {
                     AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
                 )
             })
-            .map(|agent| EndedSession::of(agent, "WorktreeRemoved"))
+            .map(|agent| EndedSession {
+                agent,
+                event_name: "WorktreeRemoved",
+            })
             .collect::<Vec<_>>();
         self.append_ended_sessions(&victims)
     }
@@ -152,7 +140,7 @@ impl Store {
                 } else {
                     return None;
                 };
-                Some(EndedSession::of(agent, event_name))
+                Some(EndedSession { agent, event_name })
             })
             .collect::<Vec<_>>();
         self.append_ended_sessions(&victims)
