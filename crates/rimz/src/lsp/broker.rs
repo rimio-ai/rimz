@@ -806,37 +806,23 @@ fn run(
             }
         }
         if initialized.is_none() {
-            let batch: Vec<_> = {
+            let batch = {
                 let mut model = shared.model();
                 if model.watch_due.is_some_and(|due| Instant::now() >= due) {
                     model.watch_due = None;
-                    events.try_iter().collect()
+                    Some(events.try_iter().collect())
                 } else {
-                    Vec::new()
+                    None
                 }
             };
-            let report = |path: &std::path::Path, error: &str| watch_error(request, path, error);
-            let batch = batch
-                .into_iter()
-                .filter_map(|event| match event {
-                    Ok(event) => Some(event),
-                    Err(error) => {
-                        report(&request.root, &error.to_string());
-                        None
-                    }
-                })
-                .collect();
-            let batch = watch::register_created(watcher, &request.root, batch, &report)?;
-            let changes = watch::changes(
-                shared.settings().kind,
-                &request.root,
-                &request.config.extensions,
-                &request.config.root_markers,
-                batch,
-            );
-            if changes["changes"]
-                .as_array()
-                .is_some_and(|changes| !changes.is_empty())
+            if let Some(batch) = batch
+                && let Some(changes) = watch::changes(
+                    watcher,
+                    &request.root,
+                    &request.config,
+                    batch,
+                    &|path, error| watch_error(request, path, error),
+                )?
             {
                 transport.notify("workspace/didChangeWatchedFiles", changes)?;
             }
