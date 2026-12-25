@@ -220,7 +220,7 @@ impl Txn<'_> {
             event.timestamp = *at;
         }
         if !self.staged {
-            event_log::append(&self.paths.events_log, &event)?;
+            event_log::append_batch(&self.paths.events_log, std::slice::from_ref(&event))?;
         }
         self.events.push(event);
         Ok(())
