@@ -68,7 +68,7 @@ fn directory_entries(
     Ok(entries.into_iter().flatten())
 }
 
-pub(super) fn register_created(
+fn register_created(
     watcher: &mut impl notify::Watcher,
     root: &Path,
     mut events: Vec<Event>,
@@ -116,14 +116,25 @@ pub(super) fn register_created(
 }
 
 pub(super) fn changes(
-    kind: crate::config::LspServerKind,
+    watcher: &mut impl notify::Watcher,
     root: &Path,
-    extensions: &[String],
-    root_markers: &[String],
-    events: impl IntoIterator<Item = Event>,
-) -> Value {
+    config: &crate::config::LspServerConfig,
+    batch: Vec<notify::Result<Event>>,
+    report: &impl Fn(&Path, &str),
+) -> crate::lsp::Result<Option<Value>> {
     use crate::config::LspServerKind;
-    let config_files: &[&str] = match kind {
+    let events = batch
+        .into_iter()
+        .filter_map(|event| match event {
+            Ok(event) => Some(event),
+            Err(error) => {
+                report(root, &error.to_string());
+                None
+            }
+        })
+        .collect();
+    let events = register_created(watcher, root, events, report)?;
+    let config_files: &[&str] = match config.resolved_kind() {
         LspServerKind::Pyright | LspServerKind::Basedpyright => {
             &["pyrightconfig.json", "pyproject.toml"]
         }
@@ -151,7 +162,8 @@ pub(super) fn changes(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
-                    config_files.contains(&name) || root_markers.iter().any(|marker| marker == name)
+                    config_files.contains(&name)
+                        || config.root_markers.iter().any(|marker| marker == name)
                 });
             if excluded(relative)
                 || (!deleted_tree
@@ -159,7 +171,9 @@ pub(super) fn changes(
                     && !path
                         .extension()
                         .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| extensions.iter().any(|configured| configured == ext)))
+                        .is_some_and(|ext| {
+                            config.extensions.iter().any(|configured| configured == ext)
+                        }))
             {
                 continue;
             }
@@ -183,13 +197,45 @@ pub(super) fn changes(
             }
         }
     }
-    json!({"changes": changes})
+    Ok((!changes.is_empty()).then(|| json!({"changes": changes})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fs_watch;
+
+    struct NoopWatcher;
+
+    impl notify::Watcher for NoopWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self)
+        }
+        fn watch(&mut self, _: &Path, _: notify::RecursiveMode) -> notify::Result<()> {
+            Ok(())
+        }
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::PollWatcher
+        }
+    }
+
+    fn config(
+        kind: crate::config::LspServerKind,
+        extensions: &[&str],
+        root_markers: &[&str],
+    ) -> crate::config::LspServerConfig {
+        let mut config: crate::config::LspServerConfig = serde_json::from_value(json!({
+            "command": ["stub"],
+            "extensions": extensions,
+            "root-markers": root_markers,
+        }))
+        .unwrap();
+        config.kind = Some(kind);
+        config
+    }
 
     #[test]
     fn python_arms_watch_configuration_basenames() {
@@ -201,15 +247,16 @@ mod tests {
             crate::config::LspServerKind::RustAnalyzer,
         ] {
             let output = changes(
-                kind,
+                &mut NoopWatcher,
                 Path::new("/checkout"),
-                &["py".into()],
-                &["Cargo.toml".into()],
-                [Event::new(EventKind::Modify(ModifyKind::Any))
-                    .add_path("/checkout/pyproject.toml".into())],
-            );
+                &config(kind, &["py"], &["Cargo.toml"]),
+                vec![Ok(Event::new(EventKind::Modify(ModifyKind::Any))
+                    .add_path("/checkout/pyproject.toml".into()))],
+                &|_, _| {},
+            )
+            .unwrap();
             assert_eq!(
-                output["changes"].as_array().unwrap().len(),
+                output.map_or(0, |output| output["changes"].as_array().unwrap().len()),
                 usize::from(kind != crate::config::LspServerKind::RustAnalyzer),
                 "{kind:?}"
             );
@@ -218,15 +265,16 @@ mod tests {
                 ("ruff.toml", kind == crate::config::LspServerKind::Ruff),
             ] {
                 let output = changes(
-                    kind,
+                    &mut NoopWatcher,
                     Path::new("/checkout"),
-                    &["py".into()],
-                    &[],
-                    [Event::new(EventKind::Modify(ModifyKind::Any))
-                        .add_path(Path::new("/checkout").join(basename))],
-                );
+                    &config(kind, &["py"], &[]),
+                    vec![Ok(Event::new(EventKind::Modify(ModifyKind::Any))
+                        .add_path(Path::new("/checkout").join(basename)))],
+                    &|_, _| {},
+                )
+                .unwrap();
                 assert_eq!(
-                    output["changes"].as_array().unwrap().len(),
+                    output.map_or(0, |output| output["changes"].as_array().unwrap().len()),
                     usize::from(expected),
                     "{kind}: {basename}"
                 );
@@ -314,23 +362,14 @@ mod tests {
         );
         let directory = root.path().join("new");
         std::fs::create_dir(&directory).unwrap();
-        let event = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
-        register_created(&mut watcher, root.path(), vec![event], &|_, _| {}).unwrap();
+        let config = config(crate::config::LspServerKind::RustAnalyzer, &["rs"], &[]);
+        let event = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        changes(&mut watcher, root.path(), &config, vec![event], &|_, _| {}).unwrap();
         std::fs::write(directory.join("saved.rs"), "fn saved() {}").unwrap();
-        let event = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+        let event = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let output = changes(&mut watcher, root.path(), &config, vec![event], &|_, _| {})
             .unwrap()
             .unwrap();
-        let output = changes(
-            crate::config::LspServerKind::RustAnalyzer,
-            root.path(),
-            &["rs".into()],
-            &[],
-            [event],
-        );
         assert!(
             output["changes"]
                 .as_array()
@@ -364,17 +403,22 @@ mod tests {
         ];
         assert_eq!(
             changes(
-                crate::config::LspServerKind::RustAnalyzer,
+                &mut NoopWatcher,
                 Path::new("/checkout"),
-                &["rs".into()],
-                &["Cargo.toml".into()],
-                events
-            ),
-            json!({"changes": [
+                &config(
+                    crate::config::LspServerKind::RustAnalyzer,
+                    &["rs"],
+                    &["Cargo.toml"],
+                ),
+                events.into_iter().map(Ok).collect(),
+                &|_, _| {},
+            )
+            .unwrap(),
+            Some(json!({"changes": [
                 {"uri": "file:///checkout/Cargo.toml", "type": 2},
                 {"uri": "file:///checkout/old", "type": 3},
                 {"uri": "file:///checkout/new.rs", "type": 1}, {"uri": "file:///checkout/lib.rs", "type": 2}, {"uri": "file:///checkout/old.rs", "type": 3}, {"uri": "file:///checkout/a.rs", "type": 3}, {"uri": "file:///checkout/b.rs", "type": 1}
-            ]})
+            ]}))
         );
     }
 }
