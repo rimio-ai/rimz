@@ -832,6 +832,189 @@ fn script_run_homes_go_once_aged_and_ended_owing_nothing_or_recordless() {
 }
 
 #[test]
+fn workflow_runs_sweep_removes_aged_stray_file_and_symlink_and_continues() {
+    use crate::store::workflow_run::{Ended, Ending, Record};
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let runs_dir = paths.workflow_runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
+    let set_old = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+    let stray_file = runs_dir.join(".DS_Store");
+    fs::write(&stray_file, b"stray").unwrap();
+    set_old(&stray_file);
+
+    let external_target = temp.path().join("external-target");
+    fs::create_dir_all(&external_target).unwrap();
+    let external_file = external_target.join("keep.txt");
+    fs::write(&external_file, b"keep").unwrap();
+    let stray_link = runs_dir.join("stray-link");
+    std::os::unix::fs::symlink(&external_target, &stray_link).unwrap();
+    let old_unix = nix::sys::time::TimeSpec::from_duration(
+        old.duration_since(SystemTime::UNIX_EPOCH).unwrap(),
+    );
+    nix::sys::stat::utimensat(
+        nix::fcntl::AT_FDCWD,
+        &stray_link,
+        &old_unix,
+        &old_unix,
+        nix::sys::stat::UtimensatFlags::NoFollowSymlink,
+    )
+    .unwrap();
+
+    let id = crate::ids::WorkflowRunId::new();
+    let finished_home = runs_dir.join(id.as_str());
+    fs::create_dir_all(&finished_home).unwrap();
+    let mut record = Record::sample(id, Path::new("/checkout"));
+    record.ended = Some(Ended {
+        ending: Ending::Canceled,
+        at: jiff::Timestamp::UNIX_EPOCH,
+        open: Vec::new(),
+    });
+    record.report = false;
+    record.owed = Vec::new();
+    let record_path = finished_home.join("record.json");
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    set_old(&record_path);
+    set_old(&finished_home);
+
+    collect_owned(&paths, &Vec::new().into(), &mut Sweep::new(false)).unwrap();
+    assert!(!stray_file.exists());
+    assert!(fs::symlink_metadata(&stray_link).is_err());
+    assert!(external_file.exists());
+    assert!(!finished_home.exists());
+}
+
+#[test]
+fn workflow_runs_tree_removal_releases_workspace_lock() {
+    use crate::store::workflow_run::{Ended, Ending, Record};
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
+    let set_old = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+    let id = crate::ids::WorkflowRunId::new();
+    let script_home = paths.workflow_runs_dir().join(id.as_str());
+    fs::create_dir_all(&script_home).unwrap();
+    let mut record = Record::sample(id, Path::new("/checkout"));
+    record.ended = Some(Ended {
+        ending: Ending::Canceled,
+        at: jiff::Timestamp::UNIX_EPOCH,
+        open: Vec::new(),
+    });
+    record.report = false;
+    record.owed = Vec::new();
+    let record_path = script_home.join("record.json");
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    set_old(&record_path);
+    set_old(&script_home);
+
+    let legacy_id = crate::ids::WorkflowRunId::new();
+    let legacy_home = paths.workflow(&legacy_id);
+    fs::create_dir_all(&legacy_home.home).unwrap();
+    fs::write(&legacy_home.record, b"{}").unwrap();
+    set_old(&legacy_home.record);
+    set_old(&legacy_home.home);
+
+    let mut removals = 0usize;
+    let mut sweep = Sweep::new(false);
+    collect_owned_with(&paths, &Vec::new().into(), &mut sweep, |sweep, path| {
+        removals += 1;
+        let acquired = crate::disk::lock::WorkspaceLock::try_acquire(&paths.workspace_lock)
+            .unwrap()
+            .is_some();
+        assert!(
+            acquired,
+            "workspace lock must be released before removing {}",
+            path.display()
+        );
+        sweep.remove_tree(path)
+    })
+    .unwrap();
+    assert_eq!(removals, 2);
+    assert!(!script_home.exists());
+    assert!(!legacy_home.home.exists());
+}
+
+#[test]
+fn workflow_runs_removal_error_continues_deleting_remaining_detached_trees() {
+    use crate::store::workflow_run::{Ended, Ending, Record};
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
+    let set_old = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+
+    for _ in 0..2 {
+        let id = crate::ids::WorkflowRunId::new();
+        let home = paths.workflow_runs_dir().join(id.as_str());
+        fs::create_dir_all(&home).unwrap();
+        let mut record = Record::sample(id, Path::new("/checkout"));
+        record.ended = Some(Ended {
+            ending: Ending::Canceled,
+            at: jiff::Timestamp::UNIX_EPOCH,
+            open: Vec::new(),
+        });
+        record.report = false;
+        record.owed = Vec::new();
+        let record_path = home.join("record.json");
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        set_old(&record_path);
+        set_old(&home);
+    }
+
+    let mut attempts = 0usize;
+    let err = collect_owned_with(
+        &paths,
+        &Vec::new().into(),
+        &mut Sweep::new(false),
+        |sweep, path| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(GcErr::io(path)(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "blocked first tree",
+                )));
+            }
+            sweep.remove_tree(path)
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("blocked first tree"), "{err}");
+    assert_eq!(
+        attempts, 2,
+        "a removal error on one detached workflow run must not abort remaining detached runs"
+    );
+    let remaining: Vec<_> = fs::read_dir(paths.workflow_runs_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(remaining.len(), 1, "remaining entries: {remaining:?}");
+    assert!(
+        remaining[0].starts_with(".gc-removing."),
+        "only the failed detached tree should remain: {remaining:?}"
+    );
+}
+
+#[test]
 fn older_workflow_homes_expire_by_age_whatever_wrote_them() {
     const TABLE_VERSION: u32 = 19;
     let temp = tempfile::tempdir().unwrap();

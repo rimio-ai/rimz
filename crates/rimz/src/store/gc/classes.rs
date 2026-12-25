@@ -284,8 +284,17 @@ fn collect_owned(
     agents: &crate::store::snapshot::AgentRollup,
     sweep: &mut Sweep,
 ) -> Result<()> {
+    collect_owned_with(paths, agents, sweep, Sweep::remove_tree)
+}
+
+fn collect_owned_with(
+    paths: &crate::StatePaths,
+    agents: &crate::store::snapshot::AgentRollup,
+    sweep: &mut Sweep,
+    mut remove_tree: impl FnMut(&mut Sweep, &Path) -> Result<()>,
+) -> Result<()> {
     collect_units(&paths.agents_dir, agents, sweep)?;
-    let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+    let guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
     for run in crate::store::run::listing(&paths.runs_dir)?.iter() {
         let path = crate::store::run::run_path(&paths.runs_dir, &run.run_id);
         if run.status.is_terminal() && super::collect::is_older_than(&path, retention::OWNED_GRACE)?
@@ -317,8 +326,20 @@ fn collect_owned(
         Err(error) => Err(error),
     }
     .map_err(GcErr::io(&runs_dir))?;
+    let mut workflow_run_removals = Vec::new();
     for entry in entries {
         let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(GcErr::io(&path)(error)),
+        };
+        if !file_type.is_dir() {
+            if super::collect::is_older_than(&path, retention::OWNED_GRACE)? {
+                sweep.remove_file_if_exists(&path)?;
+            }
+            continue;
+        }
         let id = entry
             .file_name()
             .to_str()
@@ -333,9 +354,36 @@ fn collect_owned(
             Some(_) => path.join("record.json"),
             None => path.clone(),
         };
-        if super::collect::is_older_than(&aged, retention::OWNED_GRACE)? {
-            sweep.remove_tree(&path)?;
+        if !super::collect::is_older_than(&aged, retention::OWNED_GRACE)? {
+            continue;
         }
+        if sweep.is_dry_run() {
+            workflow_run_removals.push(path);
+            continue;
+        }
+        let detached = runs_dir.join(format!(".gc-removing.{}", uuid::Uuid::now_v7().simple()));
+        match fs::rename(&path, &detached) {
+            Ok(()) => {
+                if let Ok(file) = fs::File::open(&detached) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                workflow_run_removals.push(detached);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(GcErr::io(&path)(error)),
+        }
+    }
+    drop(guard);
+    let mut first_error = None;
+    for path in workflow_run_removals {
+        if let Err(error) = remove_tree(sweep, &path)
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
     }
     for home in paths
         .workflow_runs()?
@@ -348,7 +396,7 @@ fn collect_owned(
             &home.home
         };
         if super::collect::is_older_than(aged, retention::OWNED_GRACE)? {
-            sweep.remove_tree(&home.home)?;
+            remove_tree(sweep, &home.home)?;
         }
     }
     Ok(())
