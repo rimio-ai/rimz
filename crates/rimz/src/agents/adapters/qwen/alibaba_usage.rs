@@ -182,7 +182,7 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
             &mut windows,
             quota,
             &["per5HourUsedQuota", "perFiveHourUsedQuota"],
-            &["per5HourTotalQuota", "perFiveHourTotalQuota"],
+            FIVE_HOUR_TOTAL_KEYS,
             &[
                 "per5HourQuotaNextRefreshTime",
                 "perFiveHourQuotaNextRefreshTime",
@@ -194,7 +194,7 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
             &mut windows,
             quota,
             &["perWeekUsedQuota"],
-            &["perWeekTotalQuota"],
+            WEEK_TOTAL_KEYS,
             &["perWeekQuotaNextRefreshTime"],
             10_080,
             observed_at,
@@ -203,7 +203,7 @@ fn parse_response(body: &str, observed_at: Timestamp) -> Result<AccountUsageSnap
             &mut windows,
             quota,
             &["perBillMonthUsedQuota", "perMonthUsedQuota"],
-            &["perBillMonthTotalQuota", "perMonthTotalQuota"],
+            MONTH_TOTAL_KEYS,
             &[
                 "perBillMonthQuotaNextRefreshTime",
                 "perMonthQuotaNextRefreshTime",
@@ -317,10 +317,23 @@ fn plan_name(object: &Map<String, Value>) -> Option<String> {
         .and_then(crate::agents::non_empty_trimmed)
 }
 
+const FIVE_HOUR_TOTAL_KEYS: &[&str] = &["per5HourTotalQuota", "perFiveHourTotalQuota"];
+const WEEK_TOTAL_KEYS: &[&str] = &["perWeekTotalQuota"];
+const MONTH_TOTAL_KEYS: &[&str] = &["perBillMonthTotalQuota", "perMonthTotalQuota"];
+
 fn quota_info(object: &Map<String, Value>) -> Option<&Map<String, Value>> {
     value_for(object, &["codingPlanQuotaInfo", "coding_plan_quota_info"])
         .and_then(Value::as_object)
-        .or_else(|| object.contains_key("per5HourTotalQuota").then_some(object))
+        .or_else(|| {
+            [FIVE_HOUR_TOTAL_KEYS, WEEK_TOTAL_KEYS, MONTH_TOTAL_KEYS]
+                .into_iter()
+                .any(|keys| {
+                    value_for(object, keys)
+                        .and_then(quota_amount)
+                        .is_some_and(|limit| limit > 0)
+                })
+                .then_some(object)
+        })
 }
 
 fn push_window(
@@ -360,8 +373,12 @@ fn value_for<'a>(object: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Va
 fn quota_amount(value: &Value) -> Option<u64> {
     value
         .as_u64()
-        .or_else(|| value.as_f64().map(|count| count as u64))
         .or_else(|| value.as_str()?.trim().parse().ok())
+        .or_else(|| {
+            number(value)
+                .filter(|count| *count >= 0.0 && *count < u64::MAX as f64)
+                .map(|count| count as u64)
+        })
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -385,7 +402,8 @@ fn timestamp(value: &Value) -> Option<Timestamp> {
 
 fn classify_response_error(object: &Map<String, Value>) -> Result<(), Error> {
     let status = value_for(object, &["statusCode", "status_code", "code"]);
-    if let Some(code) = status.and_then(number)
+    let numeric_status = status.and_then(number);
+    if let Some(code) = numeric_status
         && code != 0.0
         && code != 200.0
     {
@@ -398,9 +416,11 @@ fn classify_response_error(object: &Map<String, Value>) -> Result<(), Error> {
             },
         });
     }
+    let numeric_ok = matches!(numeric_status, Some(0.0 | 200.0));
     let code = status
         .and_then(Value::as_str)
         .unwrap_or_default()
+        .trim()
         .to_ascii_lowercase();
     let message = value_for(object, &["message", "msg", "statusMessage"])
         .and_then(Value::as_str)
@@ -428,7 +448,7 @@ fn classify_response_error(object: &Map<String, Value>) -> Result<(), Error> {
     {
         return Err(Error::Unsupported);
     }
-    if !code.is_empty() && code != "success" && code != "ok" && code != "0" && code != "200" {
+    if !numeric_ok && !code.is_empty() && code != "success" && code != "ok" {
         return Err(Error::Schema {
             shape: "provider-code".to_owned(),
         });
@@ -664,39 +684,63 @@ mod tests {
     fn negative_and_fractional_quota_amounts_follow_parser_rules() {
         let now = Timestamp::from_second(2_000_000_000).unwrap();
 
-        let neg_used = json!({"used": -5, "limit": 100});
-        let mut windows = Vec::new();
-        push_window(
-            &mut windows,
-            neg_used.as_object().unwrap(),
-            &["used"],
-            &["limit"],
-            &["reset"],
-            300,
-            now,
-        );
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].used_percentage, Some(0));
-        assert_eq!(
-            serde_json::to_value(&windows[0]).unwrap()["amount"],
-            json!({"used": 0, "limit": 100})
-        );
+        for neg_used in [json!(-5), json!("-5"), json!(-5.5)] {
+            let quota = json!({"used": neg_used, "limit": 100});
+            let mut windows = Vec::new();
+            push_window(
+                &mut windows,
+                quota.as_object().unwrap(),
+                &["used"],
+                &["limit"],
+                &["reset"],
+                300,
+                now,
+            );
+            assert_eq!(windows.len(), 1, "used={neg_used}");
+            assert_eq!(windows[0].used_percentage, None, "used={neg_used}");
+            assert_eq!(
+                serde_json::to_value(&windows[0]).unwrap()["amount"],
+                Value::Null,
+                "used={neg_used}"
+            );
+        }
 
-        let neg_limit = json!({"used": 5, "limit": -10});
-        let mut dropped = Vec::new();
-        push_window(
-            &mut dropped,
-            neg_limit.as_object().unwrap(),
-            &["used"],
-            &["limit"],
-            &["reset"],
-            300,
-            now,
-        );
-        assert!(dropped.is_empty());
+        for neg_limit in [json!(-10), json!("-10")] {
+            let quota = json!({"used": 5, "limit": neg_limit});
+            let mut dropped = Vec::new();
+            push_window(
+                &mut dropped,
+                quota.as_object().unwrap(),
+                &["used"],
+                &["limit"],
+                &["reset"],
+                300,
+                now,
+            );
+            assert!(dropped.is_empty(), "limit={neg_limit}");
+        }
 
-        for bad_str in ["-5", "12.5"] {
-            let quota = json!({"used": bad_str, "limit": 100});
+        for (used, limit, expected_pct, expected_amount) in [
+            (
+                json!("12.5"),
+                json!(100),
+                Some(12),
+                json!({"used": 12, "limit": 100}),
+            ),
+            (
+                json!(12.9),
+                json!(100),
+                Some(12),
+                json!({"used": 12, "limit": 100}),
+            ),
+            (
+                json!(10),
+                json!("100.5"),
+                Some(10),
+                json!({"used": 10, "limit": 100}),
+            ),
+        ] {
+            let quota = json!({"used": used, "limit": limit});
             let mut out = Vec::new();
             push_window(
                 &mut out,
@@ -707,29 +751,70 @@ mod tests {
                 300,
                 now,
             );
-            assert_eq!(out.len(), 1, "used={bad_str}");
-            assert_eq!(out[0].used_percentage, None, "used={bad_str}");
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].used_percentage, expected_pct);
             assert_eq!(
                 serde_json::to_value(&out[0]).unwrap()["amount"],
-                Value::Null,
-                "used={bad_str}"
+                expected_amount
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_padded_or_decimal_success_codes_and_inline_five_hour_quotas() {
+        for status_field in [
+            json!({"statusCode": " 200 "}),
+            json!({"statusCode": "200.0"}),
+            json!({"code": " 0 "}),
+            json!({"code": "0.0"}),
+            json!({"code": " success "}),
+        ] {
+            let mut body = status_field.as_object().unwrap().clone();
+            body.insert(
+                "codingPlanQuotaInfo".to_owned(),
+                json!({"per5HourUsedQuota": 5, "per5HourTotalQuota": 100}),
+            );
+            let snapshot =
+                parse_response(&Value::Object(body).to_string(), Timestamp::UNIX_EPOCH).unwrap();
+            assert_eq!(snapshot.rate_limits.unwrap().windows.len(), 1);
+        }
+
+        assert!(matches!(
+            parse_response(
+                r#"{"statusCode":" 200 ","message":"unauthorized","codingPlanQuotaInfo":{"per5HourUsedQuota":5,"per5HourTotalQuota":100}}"#,
+                Timestamp::UNIX_EPOCH,
+            ),
+            Err(Error::AuthRejected)
+        ));
+
+        for instance in [
+            json!({"status": "ACTIVE", "perFiveHourUsedQuota": 10, "perFiveHourTotalQuota": 100}),
+            json!({"status": "ACTIVE", "perWeekUsedQuota": 20, "perWeekTotalQuota": 200}),
+        ] {
+            let body = json!({"codingPlanInstanceInfos": [instance]}).to_string();
+            let snapshot = parse_response(&body, Timestamp::UNIX_EPOCH).unwrap();
+            assert_eq!(
+                snapshot.rate_limits.unwrap().windows.len(),
+                1,
+                "instance={body}"
             );
         }
 
-        let frac_num = json!({"used": 12.9, "limit": 100});
-        let mut frac_out = Vec::new();
-        push_window(
-            &mut frac_out,
-            frac_num.as_object().unwrap(),
-            &["used"],
-            &["limit"],
-            &["reset"],
-            300,
-            now,
-        );
+        let null_inline_body = json!({
+            "codingPlanInstanceInfos": [{"status": "ACTIVE", "perWeekTotalQuota": null}],
+            "codingPlanQuotaInfo": {"per5HourUsedQuota": 5, "per5HourTotalQuota": 100}
+        })
+        .to_string();
+        let fallback_snapshot = parse_response(&null_inline_body, Timestamp::UNIX_EPOCH).unwrap();
+        let fallback_windows = fallback_snapshot.rate_limits.unwrap().windows;
+        assert_eq!(fallback_windows.len(), 1);
+        assert_eq!(fallback_windows[0].duration_mins, Some(300));
         assert_eq!(
-            serde_json::to_value(&frac_out[0]).unwrap()["amount"],
-            json!({"used": 12, "limit": 100})
+            fallback_windows[0].amount,
+            Some(WindowAmount {
+                used: 5,
+                limit: 100,
+            })
         );
     }
 }
