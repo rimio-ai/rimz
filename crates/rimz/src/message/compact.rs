@@ -61,15 +61,11 @@ impl CompactErr {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "status", rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompactOutcome {
     /// The command was typed at once; `continues` when its continue stays queued behind it or,
     /// on a kind whose command takes the continue as its next prompt, was steered on its line.
-    Sent {
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        continues: bool,
-    },
+    Sent { continues: bool },
     /// The command waits for a turn boundary; `continues` when a continue is queued behind it.
     Queued { continues: bool },
 }

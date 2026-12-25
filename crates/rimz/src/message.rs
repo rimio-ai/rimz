@@ -197,45 +197,6 @@ enum Recipient<'a> {
     },
 }
 
-struct RecipientIdentity {
-    kind: AgentKind,
-    agent_id: AgentSessionId,
-    agent_name: Option<String>,
-    launch_id: Option<AgentSessionId>,
-    channel: Option<LaneName>,
-    pane_id: Option<PaneId>,
-}
-
-impl Recipient<'_> {
-    fn into_identity(self, scope_channel: Option<&LaneName>) -> RecipientIdentity {
-        match self {
-            Self::Agent { agent, pane } => RecipientIdentity {
-                kind: agent.kind.clone(),
-                agent_id: agent.agent_id.clone(),
-                agent_name: agent.name.clone(),
-                launch_id: agent.launch_id.clone(),
-                channel: agent.lane_name().or_else(|| {
-                    pane.and_then(|pane| recipient_channel(pane, Some(agent), scope_channel))
-                }),
-                pane_id: pane.map(|pane| pane.pane_id.clone()),
-            },
-            Self::Pane { pane, bound } => RecipientIdentity {
-                kind: pane.kind.clone(),
-                agent_id: bound
-                    .map(|agent| agent.agent_id.clone())
-                    .or_else(|| pane.agent_id.clone())
-                    .unwrap_or_else(|| synthetic_session_for_pane(&pane.pane_id)),
-                agent_name: bound
-                    .and_then(|agent| agent.name.clone())
-                    .or_else(|| pane.name.clone()),
-                launch_id: bound.and_then(|agent| agent.launch_id.clone()),
-                channel: recipient_channel(pane, bound, scope_channel),
-                pane_id: Some(pane.pane_id.clone()),
-            },
-        }
-    }
-}
-
 impl MessageDraft {
     /// Stamp this dispatch's decisions onto one recipient's durable record.
     fn record(
@@ -246,33 +207,49 @@ impl MessageDraft {
         text: &str,
         address: Option<&str>,
     ) -> MessageRecord {
-        let recipient = recipient.into_identity(scope_channel);
-        let mut record = MessageRecord::new_for_card(
-            workspace_id,
-            recipient.kind,
-            recipient.agent_id,
-            recipient.agent_name,
-            text.to_owned(),
-            self.gate,
-        )
-        .with_launch_id(recipient.launch_id)
-        .with_body(self.body)
-        .with_force(self.force)
-        .with_address(address.map(ToOwned::to_owned))
-        .with_channel(recipient.channel)
-        .with_sender(self.sender.clone())
-        .with_automated(self.automated)
-        .with_auto_compact(self.auto_compact)
-        .with_not_before(self.not_before)
-        .with_after(self.after.clone())
-        .with_when(self.when.clone())
-        .with_about_run(self.about_run.clone())
-        .with_premises(self.premises.clone());
+        let base = match recipient {
+            Recipient::Agent { agent, pane } => {
+                let channel = agent.lane_name().or_else(|| {
+                    pane.and_then(|pane| recipient_channel(pane, Some(agent), scope_channel))
+                });
+                let record = MessageRecord::new(workspace_id, agent, text.to_owned(), self.gate)
+                    .with_channel(channel);
+                match pane {
+                    Some(pane) => record.with_pane_id(pane.pane_id.clone()),
+                    None => record,
+                }
+            }
+            Recipient::Pane { pane, bound } => MessageRecord::new_for_card(
+                workspace_id,
+                pane.kind.clone(),
+                bound
+                    .map(|agent| agent.agent_id.clone())
+                    .or_else(|| pane.agent_id.clone())
+                    .unwrap_or_else(|| synthetic_session_for_pane(&pane.pane_id)),
+                bound
+                    .and_then(|agent| agent.name.clone())
+                    .or_else(|| pane.name.clone()),
+                text.to_owned(),
+                self.gate,
+            )
+            .with_launch_id(bound.and_then(|agent| agent.launch_id.clone()))
+            .with_channel(recipient_channel(pane, bound, scope_channel))
+            .with_pane_id(pane.pane_id.clone()),
+        };
+        let mut record = base
+            .with_body(self.body)
+            .with_force(self.force)
+            .with_address(address.map(ToOwned::to_owned))
+            .with_sender(self.sender.clone())
+            .with_automated(self.automated)
+            .with_auto_compact(self.auto_compact)
+            .with_not_before(self.not_before)
+            .with_after(self.after.clone())
+            .with_when(self.when.clone())
+            .with_about_run(self.about_run.clone())
+            .with_premises(self.premises.clone());
         record.reply_wanted = self.reply_wanted;
-        match recipient.pane_id {
-            Some(pane_id) => record.with_pane_id(pane_id),
-            None => record,
-        }
+        record
     }
 }
 
