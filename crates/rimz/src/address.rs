@@ -66,9 +66,9 @@ impl AddressContext {
     /// The ambient lane, trunk's own for a root caller.
     pub fn lane(&self) -> Option<LaneSelector> {
         if self.origin == ChannelOrigin::Root {
-            return Some(LaneSelector::trunk());
+            return Some(LaneSelector::Trunk);
         }
-        self.channel.clone().map(LaneSelector::named)
+        self.channel.clone().map(LaneSelector::Named)
     }
 }
 
@@ -77,9 +77,9 @@ impl AddressContext {
 ///
 /// [`LaneSelector::parse`] is the one place such a string becomes a lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LaneSelector {
-    trunk: bool,
-    name: Option<LaneName>,
+pub enum LaneSelector {
+    Trunk,
+    Named(LaneName),
 }
 
 impl LaneSelector {
@@ -87,54 +87,41 @@ impl LaneSelector {
     /// any other text is a lane name, made one the way a directory's name is.
     pub fn parse(raw: Option<&str>) -> Self {
         match raw.filter(|raw| !raw.is_empty()) {
-            None | Some(LaneName::TRUNK) => Self::trunk(),
-            Some(raw) => Self::named(LaneName::dashed(raw)),
-        }
-    }
-
-    /// Trunk's own lane.
-    pub fn trunk() -> Self {
-        Self {
-            trunk: true,
-            name: None,
-        }
-    }
-
-    /// A lane name read back from a typed value.
-    pub fn named(name: LaneName) -> Self {
-        Self {
-            trunk: false,
-            name: Some(name),
+            None | Some(LaneName::TRUNK) => Self::Trunk,
+            Some(raw) => Self::Named(LaneName::dashed(raw)),
         }
     }
 
     pub fn is_trunk(&self) -> bool {
-        self.trunk
+        matches!(self, Self::Trunk)
     }
 
     /// The lane name the text spelled, absent for trunk.
     pub fn name(&self) -> Option<&LaneName> {
-        self.name.as_ref()
+        match self {
+            Self::Trunk => None,
+            Self::Named(name) => Some(name),
+        }
     }
 
     /// The lane's name: `root` for trunk, else the name.
     pub fn label(&self) -> &str {
-        self.name.as_ref().map_or(LaneName::TRUNK, LaneName::as_str)
+        match self {
+            Self::Trunk => LaneName::TRUNK,
+            Self::Named(name) => name.as_str(),
+        }
     }
 
     /// Whether two selectors name one lane, a slash name and its dashed form
     /// included.
     pub fn same_lane(&self, other: &Self) -> bool {
-        if self.trunk || other.trunk {
-            return self.trunk && other.trunk;
+        match (self, other) {
+            (Self::Trunk, Self::Trunk) => true,
+            (Self::Named(left), Self::Named(right)) => {
+                self.holds(Some(right), false) || other.holds(Some(left), false)
+            }
+            _ => false,
         }
-        let holds = |lane: &Self, other: &Self| {
-            other
-                .name
-                .as_ref()
-                .is_some_and(|name| lane.holds(Some(name), false))
-        };
-        holds(self, other) || holds(other, self)
     }
 
     /// Whether a durable record stamped with lane name `recorded` is in the
@@ -145,24 +132,24 @@ impl LaneSelector {
         let Some(recorded) = recorded else {
             return false;
         };
-        if self.trunk {
-            return recorded.as_str() == LaneName::TRUNK;
+        match self {
+            Self::Trunk => recorded.as_str() == LaneName::TRUNK,
+            Self::Named(_) => self.holds(Some(recorded), false),
         }
-        self.holds(Some(recorded), false)
     }
 
     /// Whether a row of this lane name and trunk reading is in the lane:
     /// trunk's own lane for trunk, else a lane of the name or its dashed slash
     /// form that is not trunk's.
     fn holds(&self, name: Option<&LaneName>, trunk: bool) -> bool {
-        if self.trunk || trunk {
-            return self.trunk && trunk;
+        match self {
+            Self::Trunk => trunk,
+            Self::Named(filter) if !trunk => {
+                let dashed = crate::ids::dashed_name(filter.as_str());
+                name.is_some_and(|name| name == filter || name.as_str() == dashed)
+            }
+            Self::Named(_) => false,
         }
-        let Some(filter) = &self.name else {
-            return false;
-        };
-        let dashed = crate::ids::dashed_name(filter.as_str());
-        name.is_some_and(|name| name == filter || name.as_str() == dashed)
     }
 }
 

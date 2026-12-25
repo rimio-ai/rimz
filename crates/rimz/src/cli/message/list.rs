@@ -12,8 +12,8 @@ impl LaneScope {
     fn contains_channel(&self, channel: Option<&LaneName>) -> bool {
         match self {
             Self::All => channel.is_some(),
-            Self::Root => LaneSelector::trunk().holds_record(channel),
-            Self::Named(name) => LaneSelector::named(name.clone()).holds_record(channel),
+            Self::Root => LaneSelector::Trunk.holds_record(channel),
+            Self::Named(name) => LaneSelector::Named(name.clone()).holds_record(channel),
         }
     }
 
