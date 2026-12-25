@@ -701,26 +701,13 @@ struct ResolutionView<'a> {
 impl ResolutionView<'_> {
     fn resolve(&self, raw: &str) -> std::result::Result<(Vec<ResolvedTarget>, bool), TargetErr> {
         if crate::address::is_leader(raw) {
-            let mut machine = None;
             let project_root = self.project_root.or(self.snapshot.project_root.as_deref());
             let agent = crate::address::resolve_leader(
                 self.snapshot,
                 raw,
                 self.scope,
                 self.channel,
-                |cohort| {
-                    let machine =
-                        machine.get_or_insert_with(crate::config::MachineConfig::load_lenient);
-                    crate::config::effective::load_team_leader_seat(
-                        machine,
-                        project_root,
-                        cohort.team(),
-                        cohort
-                            .members
-                            .iter()
-                            .map(|member| member.profile.as_deref()),
-                    )
-                },
+                project_root,
             )?;
             let pane = (!self.rollup_only)
                 .then(|| {

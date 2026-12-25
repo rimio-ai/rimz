@@ -139,7 +139,7 @@ pub(crate) fn load_seat_tables(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TeamLeaderSeat {
+pub(crate) enum TeamLeaderSeat {
     Role(String),
     Ordinal { label: String, index: usize },
 }
@@ -231,7 +231,7 @@ fn load_effective_team_with_roots<'a>(
     Ok(None)
 }
 
-pub fn load_team_leader_seat<'a>(
+pub(crate) fn load_team_leader_seat<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
     name: &str,
