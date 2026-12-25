@@ -1770,15 +1770,10 @@ impl Store {
                 Default::default()
             };
             let pending_ingress = if stale_sent {
-                ingress::read_cursor(&self.inner.paths)
-                    .and_then(|cursor| {
-                        ingress::read_from_offset(&self.inner.paths, cursor.applied)
-                    })
-                    .map(|(frames, _)| frames)
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(%error, "cannot read pending ingress for message reconciliation");
-                        Vec::new()
-                    })
+                ingress::peek_pending(&self.inner.paths).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "cannot read pending ingress for message reconciliation");
+                    Vec::new()
+                })
             } else {
                 Vec::new()
             };
@@ -1895,7 +1890,7 @@ impl Store {
                 }
                 let last_sent_at = message.last_sent_at.unwrap_or(message.updated_at);
                 let window = message.body.delivery_window();
-                if pending_ingress.iter().any(|(frame, _)| {
+                if pending_ingress.iter().any(|frame| {
                     frame.source == message.kind
                         && (last_sent_at..last_sent_at + window).contains(&frame.ts)
                 }) {
