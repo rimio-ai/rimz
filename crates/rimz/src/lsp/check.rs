@@ -5,7 +5,10 @@ use super::{
     invoke::{Asker, QueryContext},
     registry,
 };
-use super::{protocol::Symbols, query};
+use super::{
+    protocol::{Symbols, walk_symbols},
+    query,
+};
 use pulldown_cmark::{Event, Parser};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -687,31 +690,23 @@ fn outline(value: serde_json::Value) -> super::Result<Vec<Candidate>> {
             }
         }
         Symbols::Tree(symbols) => {
-            let mut pending: Vec<_> = symbols
-                .into_iter()
-                .rev()
-                .map(|symbol| (symbol, Vec::new(), None))
-                .collect();
-            while let Some((symbol, mut path, parent)) = pending.pop() {
-                path.push(symbol.name);
+            let mut parents = Vec::new();
+            walk_symbols(&symbols, |symbol, ancestors| {
+                parents.truncate(ancestors.len());
+                let mut path: Vec<_> = ancestors.iter().map(|&name| name.to_owned()).collect();
+                path.push(symbol.name.clone());
                 let index = nodes.len();
                 nodes.push(Candidate {
                     name: path.join("::"),
-                    path: path.clone(),
+                    path,
                     kind: query::kind_name(symbol.kind),
                     range: query::span_lines(symbol.range),
                     extent: symbol.range,
                     selection: symbol.selection_range,
-                    parent,
+                    parent: parents.last().copied(),
                 });
-                pending.extend(
-                    symbol
-                        .children
-                        .into_iter()
-                        .rev()
-                        .map(|child| (child, path.clone(), Some(index))),
-                );
-            }
+                parents.push(index);
+            });
         }
     }
     Ok(nodes)
