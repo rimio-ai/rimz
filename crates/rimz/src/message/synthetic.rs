@@ -243,4 +243,45 @@ mod tests {
         assert_eq!(message.pane_id, None);
         assert_eq!(message.gate, DeliveryGate::Done);
     }
+
+    #[test]
+    fn attempt_now_counts_a_miss_whose_record_turned_sent_as_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = workspace(dir.path());
+        let store = Store::open(
+            crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+                .unwrap(),
+            crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+                .unwrap(),
+        )
+        .unwrap();
+        let agent = AgentState::stub("claude", "sess-sent", AgentStatus::Idle);
+        let message = SyntheticMessage {
+            agent: &agent,
+            text: "continue".to_owned(),
+            sender: MessageSender::System,
+            gate: DeliveryGate::Done,
+            premises: Premise::NONE,
+        }
+        .record(&workspace);
+        store
+            .queue_message(&message, &workspace.session_name)
+            .unwrap();
+        store
+            .record_sent_batch(std::slice::from_ref(&message), &workspace.session_name)
+            .unwrap();
+        let pane = PaneId::from_parts(crate::ids::MuxName::Zellij, "terminal_1");
+
+        let typed = attempt_now(
+            &workspace,
+            &store,
+            &message.message_id,
+            &pane,
+            DeliveryPolicy::Boundary,
+            DeliveryFailureDisposition::Retry,
+            "fallback",
+        )
+        .unwrap();
+        assert!(typed, "a miss whose record is already Sent counts as typed");
+    }
 }

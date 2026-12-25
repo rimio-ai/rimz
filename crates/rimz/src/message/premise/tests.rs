@@ -838,3 +838,70 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
         Some(Duration::from_secs(5 * 60))
     );
 }
+
+#[test]
+fn unsent_command_keeps_queued_missing_and_typed_unconfirmed_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+    let store = Store::open(
+        crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        crate::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+    )
+    .unwrap();
+    let receiver = AgentState::stub("claude", "receiver", AgentStatus::Idle);
+    let follow_for = |command_id: crate::ids::MessageId| {
+        let mut follow = MessageRecord::new(
+            workspace_id.clone(),
+            &receiver,
+            "continue".to_owned(),
+            DeliveryGate::Done,
+        );
+        follow.follows_command = Some(command_id);
+        follow
+    };
+
+    let queued = MessageRecord::new(
+        workspace_id.clone(),
+        &receiver,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_body(crate::store::message::MessageBody::Command);
+    store.queue_message(&queued, "room").unwrap();
+    assert_eq!(
+        unsent_command(&store, &follow_for(queued.message_id)).unwrap(),
+        None
+    );
+
+    let missing = crate::ids::MessageId::new();
+    assert_eq!(unsent_command(&store, &follow_for(missing)).unwrap(), None);
+
+    let typed = MessageRecord::new(
+        workspace_id.clone(),
+        &receiver,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_body(crate::store::message::MessageBody::Command);
+    store.queue_message(&typed, "room").unwrap();
+    store
+        .record_sent_batch(std::slice::from_ref(&typed), "room")
+        .unwrap();
+    store
+        .reconcile_stale_messages(
+            "room",
+            Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            3,
+        )
+        .unwrap();
+    let settled = crate::store::message::read_record(store.paths(), &typed.message_id)
+        .unwrap()
+        .expect("timed-out command in history");
+    assert_eq!(settled.status, MessageStatus::TimedOut);
+    assert!(settled.last_sent_at.is_some());
+    assert_eq!(settled.delivered_at, None);
+    assert_eq!(
+        unsent_command(&store, &follow_for(typed.message_id)).unwrap(),
+        None
+    );
+}
