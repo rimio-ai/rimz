@@ -133,6 +133,14 @@ pub struct Answered {
 }
 
 impl Answered {
+    fn error(error: QueryErr) -> Self {
+        Self {
+            code: 0,
+            error: Some(error),
+            batch_server_failure: false,
+        }
+    }
+
     /// The error text an MCP caller reports as `Failure`, or `None` when the call stays text:
     /// a lone-target error, or the per-target text of a batch where every target hit a server
     /// condition (`QueryErr::server_error`, exits 3 and 4).
@@ -263,11 +271,45 @@ fn room_usage(room: &Path) -> Option<usage::Log> {
 }
 
 /// The exit code of two outcomes together: the more telling of `current` and `next`.
-pub fn exit_rank(current: i32, next: i32) -> i32 {
+fn exit_rank(current: i32, next: i32) -> i32 {
     [3, 4, 1, 7, 6, 5, 0]
         .into_iter()
         .find(|code| *code == current || *code == next)
         .unwrap_or(0)
+}
+
+struct Batch {
+    multiple: bool,
+    code: i32,
+    all_server_failed: bool,
+    rows: Vec<serde_json::Value>,
+}
+
+impl Batch {
+    fn new(multiple: bool, has_items: bool) -> Self {
+        Self {
+            multiple,
+            code: 0,
+            all_server_failed: multiple && has_items,
+            rows: Vec::new(),
+        }
+    }
+
+    fn rank(&mut self, exit: i32, server_failure: bool) {
+        self.all_server_failed &= server_failure;
+        self.code = exit_rank(self.code, exit);
+    }
+
+    fn finish(self, json: bool, mut emit: impl FnMut(&str) -> Result<()>) -> Result<Answered> {
+        if self.multiple && json {
+            emit(&format!("{}\n", serde_json::to_string_pretty(&self.rows)?))?;
+        }
+        Ok(Answered {
+            code: self.code,
+            error: None,
+            batch_server_failure: self.all_server_failed,
+        })
+    }
 }
 
 pub(super) struct Asker<'a> {
@@ -396,11 +438,8 @@ pub fn query(
     let kind: String = serde_json::from_value(serde_json::to_value(verb)?)?;
     let root = &context.root;
     let folder = &context.folder;
-    let multiple = targets.len() > 1;
-    let mut all_server_failed = multiple;
+    let mut batch = Batch::new(targets.len() > 1, !targets.is_empty());
     let mut asker = Asker::new(context, &kind, Some(context.surface));
-    let mut code = 0;
-    let mut values = Vec::new();
     for (index, target) in targets.iter().enumerate() {
         let result = (|| {
             let target = match query::Target::locate(verb, target, root, folder) {
@@ -435,18 +474,15 @@ pub fn query(
         })();
         let text = match result {
             Err(error) => {
-                if !multiple {
-                    return Ok(Answered {
-                        code,
-                        error: Some(error),
-                        batch_server_failure: false,
-                    });
+                if !batch.multiple {
+                    return Ok(Answered::error(error));
                 }
-                all_server_failed &= error.server_error().is_some();
-                code = exit_rank(code, error.exit_code());
+                batch.rank(error.exit_code(), error.server_error().is_some());
                 if json {
-                    values.push(serde_json::json!({
-                        "target": target, "outcome": "error", "exit": error.exit_code(),
+                    batch.rows.push(serde_json::json!({
+                        "target": target,
+                        "outcome": "error",
+                        "exit": error.exit_code(),
                         "error": error.to_string(),
                     }));
                     continue;
@@ -454,8 +490,7 @@ pub fn query(
                 format!("error: {error}\n")
             }
             Ok((entry, output)) => {
-                all_server_failed = false;
-                code = exit_rank(code, output.exit_code());
+                batch.rank(output.exit_code(), false);
                 let output = match output {
                     query::Output::Answer {
                         result,
@@ -466,11 +501,11 @@ pub fn query(
                     },
                     output => output,
                 };
-                if multiple && json {
+                if batch.multiple && json {
                     let mut value = query::outcome_json(root, &output)?;
                     value["target"] = target.clone().into();
                     value["exit"] = output.exit_code().into();
-                    values.push(value);
+                    batch.rows.push(value);
                     continue;
                 }
                 let dirty = query::dirty_documents(&entry);
@@ -501,7 +536,7 @@ pub fn query(
                 }
             }
         };
-        if multiple {
+        if batch.multiple {
             emit(&format!(
                 "{}==> {target} <==\n",
                 if index == 0 { "" } else { "\n" }
@@ -509,14 +544,7 @@ pub fn query(
         }
         emit(&text)?;
     }
-    if multiple && json {
-        emit(&format!("{}\n", serde_json::to_string_pretty(&values)?))?;
-    }
-    Ok(Answered {
-        code,
-        error: None,
-        batch_server_failure: all_server_failed,
-    })
+    batch.finish(json, emit)
 }
 
 enum ExpandedTarget {
@@ -552,16 +580,10 @@ fn expand_check_targets(dir: &Path, files: &[PathBuf]) -> (Vec<ExpandedTarget>, 
                         expanded.push(ExpandedTarget::File(arg.join(name)));
                     }
                 }
-                Err(error) => {
-                    let io_error = std::io::Error::new(
-                        error.kind(),
-                        format!("cannot read {}: {error}", arg.display()),
-                    );
-                    expanded.push(ExpandedTarget::Error(
-                        arg.clone(),
-                        QueryErr::from(super::LspErr::from(io_error)),
-                    ));
-                }
+                Err(error) => expanded.push(ExpandedTarget::Error(
+                    arg.clone(),
+                    check::cannot_read(arg, error),
+                )),
             }
         } else {
             expanded.push(ExpandedTarget::File(arg.clone()));
@@ -587,18 +609,9 @@ pub fn check(
         .collect();
     let reports = match check::run(context, &check_files, fix) {
         Ok(reports) => reports,
-        Err(error) => {
-            return Ok(Answered {
-                code: 0,
-                error: Some(error),
-                batch_server_failure: false,
-            });
-        }
+        Err(error) => return Ok(Answered::error(error)),
     };
-    let multiple = files.len() > 1 || has_dir;
-    let mut all_server_failed = multiple && !expanded.is_empty();
-    let mut code = 0;
-    let mut values = Vec::new();
+    let mut batch = Batch::new(files.len() > 1 || has_dir, !expanded.is_empty());
     let mut reports = reports.into_iter();
     for target in expanded {
         let (file, result) = match target {
@@ -612,28 +625,22 @@ pub fn check(
         };
         match result {
             Ok(report) => {
-                all_server_failed = false;
-                code = exit_rank(code, report.exit_code());
-                if multiple && json {
+                batch.rank(report.exit_code(), false);
+                if batch.multiple && json {
                     let mut value = serde_json::to_value(&report)?;
                     value["exit"] = report.exit_code().into();
-                    values.push(value);
+                    batch.rows.push(value);
                 } else {
                     emit(&report.render(json)?)?;
                 }
             }
             Err(error) => {
-                if !multiple {
-                    return Ok(Answered {
-                        code,
-                        error: Some(error),
-                        batch_server_failure: false,
-                    });
+                if !batch.multiple {
+                    return Ok(Answered::error(error));
                 }
-                all_server_failed &= error.server_error().is_some();
-                code = exit_rank(code, error.exit_code());
+                batch.rank(error.exit_code(), error.server_error().is_some());
                 if json {
-                    values.push(serde_json::json!({
+                    batch.rows.push(serde_json::json!({
                         "notes": file.display().to_string(),
                         "exit": error.exit_code(),
                         "error": error.to_string(),
@@ -644,14 +651,7 @@ pub fn check(
             }
         }
     }
-    if multiple && json {
-        emit(&format!("{}\n", serde_json::to_string_pretty(&values)?))?;
-    }
-    Ok(Answered {
-        code,
-        error: None,
-        batch_server_failure: all_server_failed,
-    })
+    batch.finish(json, emit)
 }
 
 /// What `show` read: its blocks as one text, the exit code they rank to, and the MCP failure text:
