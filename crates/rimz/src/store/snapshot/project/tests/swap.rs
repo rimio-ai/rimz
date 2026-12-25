@@ -385,3 +385,103 @@ fn only_a_swap_reservation_takes_the_handle_through_its_launch() {
     let agents = reduce_agent_states(&events);
     assert_eq!(row(&agents, "launch_swap").name.as_deref(), Some("coder"));
 }
+
+#[test]
+fn unwrapped_pane_late_end_after_swap_is_stale_while_same_pane_and_post_end_revival_apply() {
+    let resumed_hook = raw_lifecycle_at(
+        "codex",
+        5,
+        json!({
+            "agent_id": "s1",
+            "agent_name": "coder",
+            "event_name": "rimz.agent-resumed",
+            "signal": { "signal": "registered" },
+            "pane_id": "tmux:%2",
+            "launch_id": LAUNCH,
+            "epoch": 1,
+        }),
+    );
+    let mut events = vec![
+        hook(0, "s1", None, "registered", Some("tmux:%1")),
+        launch(2, AgentLaunchState::Starting, "launch_b", 1, None),
+        launch(3, AgentLaunchState::Bound, "launch_b", 1, Some("tmux:%2")),
+        attach(4, "s1", Some(1), "tmux:%2"),
+        resumed_hook,
+    ];
+
+    let before_late_end = reduce_agent_states(&events);
+    let resumed_at = row(&before_late_end, "s1").resumed_at;
+    assert!(resumed_at.is_some());
+
+    events.push(hook(6, "s1", None, "ended", Some("tmux:%1")));
+    let after_late_end = reduce_agent_states(&events);
+    let kept = row(&after_late_end, "s1");
+    assert_eq!(kept.ended_at, None);
+    assert_eq!(kept.resumed_at, resumed_at);
+    assert_eq!(
+        kept.pane.as_ref().map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%2")
+    );
+
+    events.push(hook(7, "s1", None, "ended", Some("tmux:%2")));
+    let after_same_pane_end = reduce_agent_states(&events);
+    assert!(row(&after_same_pane_end, "s1").ended_at.is_some());
+
+    events.push(hook(8, "s1", None, "registered", Some("tmux:%3")));
+    let after_revival = reduce_agent_states(&events);
+    let revived = row(&after_revival, "s1");
+    assert_eq!(revived.ended_at, None);
+    assert_eq!(
+        revived.pane.as_ref().map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%3")
+    );
+}
+
+#[test]
+fn hand_resume_on_another_pane_moves_live_swapped_row_and_keeps_prior_pane_fenced() {
+    let mut events = vec![
+        hook(0, "s1", None, "registered", Some("tmux:%1")),
+        launch(2, AgentLaunchState::Starting, "launch_b", 1, None),
+        launch(3, AgentLaunchState::Bound, "launch_b", 1, Some("tmux:%2")),
+        attach(4, "s1", Some(1), "tmux:%2"),
+    ];
+
+    events.push(hook(5, "s1", None, "registered", Some("tmux:%3")));
+    let after_registered = reduce_agent_states(&events);
+    let moved = row(&after_registered, "s1");
+    assert_eq!(
+        moved.pane.as_ref().map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%3"),
+        "unstamped Registered from a hand resume must move the live row onto its new pane"
+    );
+
+    events.push(hook(6, "s1", None, "ended", Some("tmux:%2")));
+    let after_old_pane_end = reduce_agent_states(&events);
+    let still_live = row(&after_old_pane_end, "s1");
+    assert_eq!(still_live.ended_at, None);
+    assert_eq!(
+        still_live.pane.as_ref().map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%3")
+    );
+
+    events.push(hook(7, "s1", None, "turn_started", Some("tmux:%4")));
+    let after_lazy_resume = reduce_agent_states(&events);
+    let lazy_moved = row(&after_lazy_resume, "s1");
+    assert_eq!(lazy_moved.status, AgentStatus::Running);
+    assert_eq!(
+        lazy_moved.pane.as_ref().map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%4"),
+        "unstamped TurnStarted from a lazy-registering hand resume must also move the row"
+    );
+
+    events.push(hook(8, "s1", None, "ended", Some("tmux:%3")));
+    let after_stale_end = reduce_agent_states(&events);
+    assert_eq!(row(&after_stale_end, "s1").ended_at, None);
+    assert_eq!(
+        row(&after_stale_end, "s1")
+            .pane
+            .as_ref()
+            .map(|pane| pane.pane_id.as_str()),
+        Some("tmux:%4")
+    );
+}

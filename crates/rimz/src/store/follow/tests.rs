@@ -1033,3 +1033,119 @@ fn rotation_before_active_read_retries_after_boundary_and_mid_record_regrowth() 
     assert!(mid_second_warnings.is_empty(), "{mid_second_warnings:?}");
     assert!(extra2.is_empty());
 }
+
+#[test]
+fn unwrapped_pane_late_end_after_swap_is_not_followed_from_log_or_seed() {
+    let unstamped_on = |follower: &EventFollower, pane: &str, signal: LifecycleSignal| {
+        let mut observation =
+            crate::agents::AgentLifecycleObservation::new(Some(AgentSessionId::from("s1")), signal);
+        observation.pane_id = Some(crate::ids::PaneId::parse(pane).unwrap());
+        crate::store::event::EventEnvelope::agent_lifecycle(
+            follower.tail.paths.workspace_id.clone(),
+            "room",
+            "claude",
+            "test",
+            &observation,
+        )
+    };
+    let (_dir, _store, paths) = fixture();
+    let mut follower = EventFollower::open(paths.clone(), true).unwrap();
+    let opening = vec![
+        unstamped_on(&follower, "tmux:%1", LifecycleSignal::Registered),
+        resume_attach(&follower, 1),
+    ];
+    for event in &opening {
+        let _ = follower.agents.fold(event);
+    }
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(&follower, "tmux:%1", LifecycleSignal::Ended))
+            .is_none(),
+        "late unstamped end from replaced pane must be ignored"
+    );
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(&follower, "tmux:%2", LifecycleSignal::Ended))
+            .is_some(),
+        "unstamped end from current swapped pane must still be followed"
+    );
+
+    for event in &opening {
+        event_log::append(&paths.events_log, event).unwrap();
+    }
+    let mut seeded = EventFollower::open(paths, false).unwrap();
+    assert!(
+        seeded
+            .agents
+            .fold(&unstamped_on(&seeded, "tmux:%1", LifecycleSignal::Ended))
+            .is_none(),
+        "seeded follower must also ignore late unstamped end from replaced pane"
+    );
+}
+
+#[test]
+fn follower_allows_hand_resume_and_clears_pane_across_session_rebirth() {
+    let unstamped_on = |follower: &EventFollower, pane: &str, signal: LifecycleSignal| {
+        let mut observation =
+            crate::agents::AgentLifecycleObservation::new(Some(AgentSessionId::from("s1")), signal);
+        observation.pane_id = Some(crate::ids::PaneId::parse(pane).unwrap());
+        crate::store::event::EventEnvelope::agent_lifecycle(
+            follower.tail.paths.workspace_id.clone(),
+            "room",
+            "claude",
+            "test",
+            &observation,
+        )
+    };
+    let (_dir, _store, paths) = fixture();
+    let mut follower = EventFollower::open(paths.clone(), true).unwrap();
+    for event in [
+        unstamped_on(&follower, "tmux:%1", LifecycleSignal::Registered),
+        resume_attach(&follower, 1),
+    ] {
+        let _ = follower.agents.fold(&event);
+    }
+
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(
+                &follower,
+                "tmux:%3",
+                LifecycleSignal::Registered,
+            ))
+            .is_some(),
+        "hand resume Registered from another pane must be followed"
+    );
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(&follower, "tmux:%2", LifecycleSignal::Ended))
+            .is_none(),
+        "late unstamped end from prior swapped pane must still be ignored after hand resume"
+    );
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(
+                &follower,
+                "tmux:%4",
+                LifecycleSignal::TurnStarted { turn_id: None },
+            ))
+            .is_some(),
+        "lazy hand resume TurnStarted from another pane must be followed"
+    );
+
+    let rebirth =
+        crate::store::event::EventEnvelope::session_rebirth(paths.workspace_id.clone(), "room");
+    assert!(follower.agents.fold(&rebirth).is_none());
+    assert!(
+        follower
+            .agents
+            .fold(&unstamped_on(&follower, "tmux:%9", LifecycleSignal::Ended))
+            .is_some(),
+        "unstamped hook from a new pane after SessionRebirth must be followed"
+    );
+}

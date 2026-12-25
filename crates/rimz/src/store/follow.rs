@@ -6,7 +6,7 @@ use crate::agents::lifecycle::{
 };
 use crate::agents::{AgentState, AgentStatus, SessionOrigin};
 use crate::disk::paths::StatePaths;
-use crate::ids::{AgentKind, AgentSessionId};
+use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::ids::{EventId, WorkspaceId};
 use crate::store::event::{EventKind, SignalName, SignalSource};
 use crate::store::{event_log, session_death, snapshot};
@@ -150,6 +150,8 @@ struct FollowState {
     closed_turn_id: Option<String>,
     launch: Option<AgentSessionId>,
     epoch: u32,
+    pane_id: Option<PaneId>,
+    ended: bool,
     parent_agent_id: Option<AgentSessionId>,
 }
 
@@ -208,6 +210,8 @@ impl EventFollower {
                     closed_turn_id: agent.closed_turn_id.clone(),
                     launch: agent.launch_id.clone(),
                     epoch: agent.epoch,
+                    pane_id: agent.pane.as_ref().map(|pane| pane.pane_id.clone()),
+                    ended: agent.ended_at.is_some(),
                     parent_agent_id: agent.parent_agent_id.clone(),
                 };
                 (key, state)
@@ -255,6 +259,12 @@ impl FollowedAgents {
                 self.fold_attach(&envelope.source, &attach);
                 return None;
             }
+            EventKind::SessionRebirth => {
+                for state in self.states.values_mut() {
+                    state.pane_id = None;
+                }
+                return None;
+            }
             _ => return None,
         };
         let observation = &payload.observation;
@@ -266,7 +276,13 @@ impl FollowedAgents {
         let key = (kind.clone(), agent_id.clone());
         let prior = self.states.get(&key);
         if prior.is_some_and(|state| {
-            snapshot::observation_stale_at(observation, state.launch.as_ref(), state.epoch)
+            snapshot::observation_stale_at(
+                observation,
+                state.launch.as_ref(),
+                state.epoch,
+                state.pane_id.as_ref(),
+                state.ended,
+            )
         }) {
             return None;
         }
@@ -287,6 +303,9 @@ impl FollowedAgents {
                 .filter(|parent| !parent.is_empty())
                 .map(AgentSessionId::from),
         );
+        let pane_id = snapshot::observation_pane_id(observation)
+            .cloned()
+            .or_else(|| prior.and_then(|state| state.pane_id.clone()));
         if observation.is_state_snapshot() {
             let next = AgentState::snapshot_transition(
                 prior.map(|state| &state.lifecycle),
@@ -301,11 +320,15 @@ impl FollowedAgents {
                 closed_turn_id: None,
                 launch: None,
                 epoch: 0,
+                pane_id: None,
+                ended: false,
                 parent_agent_id: None,
             });
             state.lifecycle = next;
             state.open_ask_key = None;
             (state.launch, state.epoch) = (launch, epoch);
+            state.pane_id = pane_id;
+            state.ended = false;
             state.parent_agent_id = parent_agent_id;
             self.ended.retain(|ended| ended != &key);
             return None;
@@ -353,6 +376,7 @@ impl FollowedAgents {
         };
         let (started_turn_id, superseded_turn_id, closed_turn_id) =
             turn_ids_after(turn_ids, &observation.signal, transition.opened_turn);
+        let ended = matches!(observation.signal, LifecycleSignal::Ended);
         self.states.insert(
             key.clone(),
             FollowState {
@@ -363,11 +387,13 @@ impl FollowedAgents {
                 closed_turn_id,
                 launch,
                 epoch,
+                pane_id,
+                ended,
                 parent_agent_id,
             },
         );
         self.ended.retain(|ended| ended != &key);
-        if matches!(observation.signal, LifecycleSignal::Ended) {
+        if ended {
             self.ended.push_back(key);
         }
         self.prune_ended();
@@ -379,12 +405,20 @@ impl FollowedAgents {
         let Some(state) = self.states.get_mut(&key) else {
             return;
         };
+        let epoch = attach.epoch.unwrap_or(0);
+        if let Some(launch) = &attach.launch_id
+            && state.launch.as_ref() == Some(launch)
+            && state.epoch > epoch
+        {
+            return;
+        }
         if let Some(launch) = &attach.launch_id {
             state.launch = Some(launch.clone());
         }
         if let Some(epoch) = attach.epoch {
             state.epoch = state.epoch.max(epoch);
         }
+        state.pane_id = Some(attach.pane_id.clone());
     }
 }
 
