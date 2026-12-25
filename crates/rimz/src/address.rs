@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::agents::AgentState;
-use crate::agents::petname::{sender_handle, sender_label};
+use crate::agents::petname::sender_handle;
 use crate::ids::{AgentKind, AgentSessionId, LaneName, PaneId, TeamInstanceId};
 use crate::store::message::{MessageRecord, MessageSender, REPLY_WANTED_MARK};
 use crate::store::snapshot::{PaneAgent, SidebarSnapshot, find_agent};
@@ -1999,6 +1999,21 @@ fn header(
     Some(format!(
         "Type: AGENT_MESSAGE\nFrom: {handle}{label}{mark}\nContent:\n"
     ))
+}
+
+fn sender_label<'a>(
+    handle: &str,
+    profile: Option<&'a str>,
+    kind: &'a AgentKind,
+) -> Option<&'a str> {
+    let label = profile
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| kind.as_str(), crate::config::display_profile_name);
+    let base = selector_of(handle);
+    let role = profile
+        .and_then(|profile| profile.split_once('.'))
+        .map(|(_, role)| role);
+    (label != base && role != Some(base)).then_some(label)
 }
 
 fn live_sender<'a>(sender: &MessageSender, peers: &[&'a AgentState]) -> Option<&'a AgentState> {
