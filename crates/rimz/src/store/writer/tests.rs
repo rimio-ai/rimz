@@ -1554,13 +1554,17 @@ fn rotation_persists_generation_before_archive_prune_error() {
             Some(Duration::ZERO),
             |events_log, archive_dir, min_bytes| {
                 let outcome = event_log::rotate(events_log, archive_dir, min_bytes)?;
-                std::fs::create_dir(archive_dir.join("events.prune-trap.jsonl"))
-                    .expect("create archive prune trap");
+                std::fs::remove_dir_all(archive_dir).expect("remove archive dir");
+                std::fs::write(archive_dir, b"prune trap").expect("create archive prune trap");
                 Ok(outcome)
             },
         )
         .expect_err("archive prune trap fails after rotation");
-    assert!(error.to_string().contains("events.prune-trap.jsonl"));
+    assert!(
+        error
+            .to_string()
+            .contains(&paths.events_archive_dir.display().to_string())
+    );
 
     let cache: serde_json::Value = serde_json::from_slice(
         &std::fs::read(paths.rollup_cache().unwrap())

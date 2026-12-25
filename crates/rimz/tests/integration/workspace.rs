@@ -498,7 +498,7 @@ fn workspace_rotate_events_archives_and_preserves_agent_rollup() {
     std::fs::create_dir_all(&paths.events_archive_dir).expect("mkdir archive");
     let stale_archive = paths
         .events_archive_dir
-        .join("events.000000000000000000000000.jsonl");
+        .join("events.00000000000000000000000000000000.jsonl");
     std::fs::write(&stale_archive, b"old\n").expect("write stale archive");
     let old = SystemTime::now() - Duration::from_secs(21 * 86_400);
     std::fs::File::open(&stale_archive)

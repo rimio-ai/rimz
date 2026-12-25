@@ -73,13 +73,12 @@ fn rotate_syncs_the_log_before_renaming() {
 fn prune_archive_io_failure_preserves_display_and_source() {
     let dir = tempdir().unwrap();
     let archive_dir = dir.path().join("events.log.archive");
-    let trap = archive_dir.join(format!("events.{}.jsonl", uuid::Uuid::now_v7().simple()));
-    std::fs::create_dir_all(&trap).unwrap();
+    std::fs::write(&archive_dir, b"not a directory").unwrap();
 
     let error = prune_archive(&archive_dir, Duration::ZERO).unwrap_err();
     let message = error.to_string();
     assert!(message.starts_with("cannot access "), "{message}");
-    assert!(message.contains(trap.to_str().unwrap()), "{message}");
+    assert!(message.contains(archive_dir.to_str().unwrap()), "{message}");
     assert!(
         std::error::Error::source(&error)
             .unwrap()
@@ -123,4 +122,62 @@ fn prune_archive_removes_only_stale_files() {
         unrelated.exists(),
         "foreign files in archive dir are left alone"
     );
+}
+
+#[test]
+fn newest_archives_and_prune_ignore_non_uuid_names_and_directories() {
+    let dir = tempdir().unwrap();
+    let archive_dir = dir.path().join("events.log.archive");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+
+    let stale = archive_dir.join("events.00000000000000000000000000000001.jsonl");
+    let fresh = archive_dir.join("events.00000000000000000000000000000002.jsonl");
+    let overlap = archive_dir.join("events.jsonl");
+    let sorts_after = archive_dir.join("events.new.jsonl");
+    let short_hex = archive_dir.join("events.000000.jsonl");
+    let uppercase = archive_dir.join("events.0000000000000000000000000000000A.jsonl");
+    let dir_entry = archive_dir.join("events.ffffffffffffffffffffffffffffffff.jsonl");
+
+    for file in [
+        &stale,
+        &fresh,
+        &overlap,
+        &sorts_after,
+        &short_hex,
+        &uppercase,
+    ] {
+        std::fs::write(file, b"payload\n").unwrap();
+    }
+    std::fs::create_dir(&dir_entry).unwrap();
+
+    let old = SystemTime::now() - Duration::from_secs(7_200);
+    for aged in [&stale, &overlap, &sorts_after, &short_hex, &uppercase] {
+        std::fs::File::open(aged)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    assert_eq!(
+        newest_archives(&archive_dir, 1).unwrap(),
+        vec![fresh.clone()]
+    );
+    assert_eq!(
+        newest_archives(&archive_dir, 10).unwrap(),
+        vec![stale.clone(), fresh.clone()]
+    );
+
+    let outcome = prune_archive(&archive_dir, Duration::from_secs(3_600)).unwrap();
+    assert_eq!(outcome.files_removed, 1);
+    assert!(!stale.exists());
+    for kept in [
+        &fresh,
+        &overlap,
+        &sorts_after,
+        &short_hex,
+        &uppercase,
+        &dir_entry,
+    ] {
+        assert!(kept.exists(), "expected {} to survive", kept.display());
+    }
 }

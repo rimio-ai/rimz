@@ -39,7 +39,7 @@ fn seed_archive_history(h: &Harness, count: usize) -> u64 {
         .store
         .paths()
         .events_archive_dir
-        .join("events.000000.jsonl");
+        .join("events.00000000000000000000000000000000.jsonl");
     for i in 0..count {
         rimz::store::event_log::append(
             &archive,

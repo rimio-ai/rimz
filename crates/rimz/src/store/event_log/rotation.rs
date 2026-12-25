@@ -91,7 +91,15 @@ fn archive_paths(archive_dir: &Path) -> Result<impl Iterator<Item = Result<PathB
         .filter_map(move |entry| match entry {
             Ok(entry) => {
                 let path = entry.path();
-                is_archive_name(&path).then_some(Ok(path))
+                if !is_archive_name(&path) {
+                    return None;
+                }
+                match entry.file_type() {
+                    Ok(kind) if kind.is_file() => Some(Ok(path)),
+                    Ok(_) => None,
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                    Err(source) => Some(Err(EventLogErr::io(&path)(source))),
+                }
             }
             Err(source) => Some(Err(EventLogErr::io(archive_dir)(source))),
         }))
@@ -100,7 +108,14 @@ fn archive_paths(archive_dir: &Path) -> Result<impl Iterator<Item = Result<PathB
 fn is_archive_name(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("events.") && name.ends_with(".jsonl"))
+        .and_then(|name| name.strip_prefix("events."))
+        .and_then(|rest| rest.strip_suffix(".jsonl"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 pub fn newest_archives(archive_dir: &Path, limit: usize) -> Result<Vec<PathBuf>> {
