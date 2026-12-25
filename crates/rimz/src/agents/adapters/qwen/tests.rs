@@ -2451,3 +2451,142 @@ fn managed_launch_enforces_override_layers_and_stable_account_key_digest() {
         ManagedLaunchState::Unresolved
     );
 }
+
+#[test]
+fn decode_hook_skips_empty_context_observation_on_permission_mode_only_payloads() {
+    let empty_ctx = hook_output(
+        &QwenAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "s1",
+            "permission_mode": "default",
+            "tool_name": "read_file",
+        }),
+    );
+    assert!(empty_ctx.observed_context().is_none());
+
+    let session_start_with_string_model = hook_output(
+        &QwenAdapter,
+        "SessionStart",
+        &json!({
+            "session_id": "s1",
+            "model": "qwen3-coder-plus",
+            "permission_mode": "default",
+        }),
+    );
+    assert!(session_start_with_string_model.observed_context().is_none());
+
+    let with_statusline_window = hook_output(
+        &QwenAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "s1",
+            "permission_mode": "default",
+            "context_window": {"current_usage": 1200},
+        }),
+    );
+    assert!(with_statusline_window.observed_context().is_some());
+}
+
+#[test]
+fn blank_subagent_model_and_agent_type_fall_back_to_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects/project-a");
+    let transcript = project.join("chats/parent.jsonl");
+    let meta = project.join("subagents/parent/agent-child.meta.json");
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::create_dir_all(meta.parent().unwrap()).unwrap();
+    fs::write(&transcript, "").unwrap();
+    fs::write(
+        &meta,
+        r#"{
+            "agentId":"child",
+            "agentType":"explorer",
+            "description":"Inspect code",
+            "persistedCliFlags":{"model":"deepseek-v4-pro"}
+        }"#,
+    )
+    .unwrap();
+
+    for (blank_model, blank_type) in [("   ", "   "), ("", "")] {
+        let observation = hook_lifecycle(
+            &QwenAdapter,
+            "SubagentStart",
+            &json!({
+                "session_id": "parent",
+                "agent_id": "child",
+                "model": blank_model,
+                "agent_type": blank_type,
+                "transcript_path": transcript,
+            }),
+        );
+        assert_eq!(observation.launch.model.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(observation.task.as_deref(), Some("explorer"));
+    }
+}
+
+#[test]
+fn statusline_deserializes_null_and_coerced_context_window_fields_lossily() {
+    let null_window = QwenAdapter
+        .observe_context(
+            "qwen",
+            &json!({
+                "session_id": "s1",
+                "model": {"display_name": "[alibaba] qwen3-coder-plus"},
+                "context_window": null,
+            }),
+        )
+        .expect("null context_window must not discard payload")
+        .context;
+    assert_eq!(
+        null_window.model_display_name.as_deref(),
+        Some("qwen3-coder-plus")
+    );
+    assert!(null_window.tokens.is_none());
+
+    let coerced = QwenAdapter
+        .observe_context(
+            "qwen",
+            &json!({
+                "session_id": "s1",
+                "context_window": {
+                    "context_window_size": "200000",
+                    "used_percentage": "12.5",
+                }
+            }),
+        )
+        .expect("string window and percentage must parse")
+        .context;
+    let tokens = coerced.tokens.expect("tokens present");
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    assert_eq!(
+        tokens
+            .reading()
+            .and_then(|reading| reading.occupancy_percent()),
+        Some(12.5)
+    );
+
+    for bad_size in [json!(1.5), json!(-1), json!("bad")] {
+        let survived = QwenAdapter
+            .observe_context(
+                "qwen",
+                &json!({
+                    "session_id": "s1",
+                    "model": {"display_name": "qwen3-coder-plus"},
+                    "context_window": {
+                        "context_window_size": bad_size,
+                        "current_usage": 5000,
+                    }
+                }),
+            )
+            .expect("malformed context_window_size must not discard payload")
+            .context;
+        assert_eq!(
+            survived.model_display_name.as_deref(),
+            Some("qwen3-coder-plus")
+        );
+        let tokens = survived.tokens.expect("current_usage preserved");
+        assert_eq!(tokens.context_window_size, None);
+        assert_eq!(tokens.reading_tokens(), Some(5000));
+    }
+}

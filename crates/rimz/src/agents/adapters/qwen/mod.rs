@@ -400,9 +400,18 @@ fn qwen_lifecycle(
     observation.parent_agent_id = parent_agent_id;
     observation.transcript_path = transcript_path;
     observation.launch.model = start
-        .and_then(|value| value.common.model.clone())
-        .or_else(|| optional_payload_string(payload, &["model"]))
-        .or_else(|| accepted_usage.and_then(|usage| usage.model.clone()))
+        .and_then(|value| value.common.model.as_deref())
+        .and_then(non_empty_trimmed)
+        .or_else(|| {
+            optional_payload_string(payload, &["model"])
+                .as_deref()
+                .and_then(non_empty_trimmed)
+        })
+        .or_else(|| {
+            accepted_usage
+                .and_then(|usage| usage.model.as_deref())
+                .and_then(non_empty_trimmed)
+        })
         .or_else(|| {
             subagent_meta
                 .as_ref()
@@ -419,14 +428,18 @@ fn qwen_lifecycle(
         _ => None,
     };
     observation.task = if let Some(subagent) = subagent {
-        subagent.agent_type.clone().or_else(|| {
-            subagent_meta.as_ref().and_then(|meta| {
-                meta.agent_type
-                    .as_deref()
-                    .and_then(non_empty_trimmed)
-                    .or_else(|| meta.subagent_name.as_deref().and_then(non_empty_trimmed))
+        subagent
+            .agent_type
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .or_else(|| {
+                subagent_meta.as_ref().and_then(|meta| {
+                    meta.agent_type
+                        .as_deref()
+                        .and_then(non_empty_trimmed)
+                        .or_else(|| meta.subagent_name.as_deref().and_then(non_empty_trimmed))
+                })
             })
-        })
     } else {
         sanitize_user_prompt(optional_payload_string(payload, &["task"]).as_deref())
     };
@@ -714,7 +727,10 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
             )));
         }
         if payload_has_context_observation(payload) {
-            decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+            decoded.set_observed_context(
+                self.observe_context(self.spec().kind, payload)
+                    .filter(|obs| statusline::has_observed_context(&obs.context)),
+            );
         }
         decoded.set_final_message(
             optional_payload_string(payload, &["last_assistant_message", "assistant_message"])
