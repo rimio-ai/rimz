@@ -34,7 +34,9 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
     temp_owners: &impl Fn(&crate::store::snapshot::AgentRollup) -> Owner,
 ) -> Result<(Vec<super::ClassReport>, usize)> {
     let agents = {
-        let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+        let _guard = (!dry_run)
+            .then(|| crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock))
+            .transpose()?;
         match crate::store::snapshot::catch_up_rollup(paths) {
             Ok(rollup) => Some(rollup.agents),
             Err(err) => {
@@ -174,13 +176,19 @@ fn collect_team_notes(
     };
     let now = SystemTime::now();
     let folders = crate::store::notes::enumerate(dir).map_err(GcErr::read_dir(dir))?;
-    let closed_guard = |run: &Path| -> Result<Option<crate::disk::lock::WorkspaceLock>> {
+    let dry_run = sweep.is_dry_run();
+    let closed_guard = |run: &Path| -> Result<Option<Option<crate::disk::lock::WorkspaceLock>>> {
         let Ok(manifest) = crate::store::notes::Manifest::read(run) else {
             return Ok(None);
         };
-        let runtime = crate::RuntimePaths::for_state(paths)?;
-        let guard =
-            crate::disk::lock::WorkspaceLock::acquire(&runtime.board_lock(&manifest.checkout))?;
+        let guard = if dry_run {
+            None
+        } else {
+            let runtime = crate::RuntimePaths::for_state(paths)?;
+            Some(crate::disk::lock::WorkspaceLock::acquire(
+                &runtime.board_lock(&manifest.checkout),
+            )?)
+        };
         Ok((!is_open(run)).then_some(guard))
     };
     for path in folders.runs {
@@ -294,7 +302,9 @@ fn collect_owned_with(
     mut remove_tree: impl FnMut(&mut Sweep, &Path) -> Result<()>,
 ) -> Result<()> {
     collect_units(&paths.agents_dir, agents, sweep)?;
-    let guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+    let guard = (!sweep.is_dry_run())
+        .then(|| crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock))
+        .transpose()?;
     for run in crate::store::run::listing(&paths.runs_dir)?.iter() {
         let path = crate::store::run::run_path(&paths.runs_dir, &run.run_id);
         if run.status.is_terminal() && super::collect::is_older_than(&path, retention::OWNED_GRACE)?
@@ -485,7 +495,9 @@ fn collect_out(
     waits_removed: &mut usize,
 ) -> Result<()> {
     let runs = {
-        let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+        let _guard = (!sweep.is_dry_run())
+            .then(|| crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock))
+            .transpose()?;
         crate::store::run::listing(&paths.runs_dir)?
     };
     let now = SystemTime::now();

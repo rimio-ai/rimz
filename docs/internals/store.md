@@ -688,7 +688,7 @@ Teardown removes the runtime `sock/`, `live/`, and `lanes/` classes and no state
 
 Layout-1 rooms differ by scope. Room scope refuses a layout-1 current room with the layout error, which names `rimz start` or `rimz reset` as the fix. Machine scope prunes every layout-1 room and its runtime tree as `incompatible_layout`, the current room included, before any class sweep (`crates/rimz/src/store/gc/prune.rs::classify_workspace`). `rimz list` omits layout-1 rooms.
 
-`--dry-run` plans removals without deleting files, and skips the mutating store maintenance below. The lock sweep then acquires nothing and reports `locks_would_check` instead of removals. State sweeps still take `workspace.lock`, a duration team-notes retention still takes board locks, and machine-scope room enumeration may still canonicalize `workspace.json` under a try-lock. `--older-than` sets the TTL for `live/`, for orphan atomic-write temps, and in machine scope for stale provider probe markers. It never changes the temp-unit grace, owned or audit retention, or either history retention setting.
+`--dry-run` plans removals without deleting files, and skips the mutating store maintenance below. The lock sweep then acquires nothing and reports `locks_would_check` instead of removals. State sweeps skip `workspace.lock` and team-notes board locks, and machine-scope room enumeration reads `workspace.json` without canonicalizing it. `--older-than` sets the TTL for `live/`, for orphan atomic-write temps, and in machine scope for stale provider probe markers. It never changes the temp-unit grace, owned or audit retention, or either history retention setting.
 
 The two scopes differ in reach:
 
