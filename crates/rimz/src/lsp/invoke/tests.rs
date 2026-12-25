@@ -269,7 +269,7 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         Verb::Def,
         &["a.rs:1:1".into(), "b.rs:1:1".into()],
         false,
-        query::Scope::Checkout.into(),
+        query::ListOptions::default(),
         |chunk| {
             query_all_text.push_str(chunk);
             Ok(())
@@ -283,7 +283,7 @@ fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
         Verb::Def,
         &["a.rs:1:1".into(), "readme.md:1:1".into()],
         false,
-        query::Scope::Checkout.into(),
+        query::ListOptions::default(),
         |chunk| {
             query_mixed_text.push_str(chunk);
             Ok(())
@@ -627,7 +627,7 @@ fn columnless_outline_server_error_records_no_usage_and_next_target_replays_it()
             Verb::Def,
             targets,
             false,
-            query::Scope::Checkout.into(),
+            query::ListOptions::default(),
             |chunk| {
                 text.push_str(chunk);
                 Ok(())

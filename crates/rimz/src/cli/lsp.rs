@@ -164,27 +164,20 @@ struct ReferencesQuery {
 }
 
 pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
-    let mut options = match &args.command {
-        Command::Refs(ReferencesQuery { list: args, .. })
-        | Command::Callers(ReferencesQuery { list: args, .. })
-        | Command::Impl(args)
-        | Command::Callees(args)
-        | Command::Find(args) => {
-            let scope = if args.external {
-                query::Scope::External
-            } else {
-                query::Scope::Checkout
-            };
-            let mut options = query::ListOptions::from(scope);
-            options.limit = if args.all {
-                None
-            } else {
-                args.limit.or(options.limit)
-            };
-            options
-        }
-        _ => query::Scope::Checkout.into(),
-    };
+    let mut options = query::ListOptions::default();
+    if let Command::Refs(ReferencesQuery { list: args, .. })
+    | Command::Callers(ReferencesQuery { list: args, .. })
+    | Command::Impl(args)
+    | Command::Callees(args)
+    | Command::Find(args) = &args.command
+    {
+        options.external = args.external;
+        options.limit = if args.all {
+            None
+        } else {
+            args.limit.or(options.limit)
+        };
+    }
     if let Command::Refs(args) | Command::Callers(args) = &args.command {
         options.no_tests = args.no_tests;
     }
