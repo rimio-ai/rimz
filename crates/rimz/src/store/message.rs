@@ -1665,9 +1665,12 @@ pub(in crate::store) fn prompt_is_harness_delivered(prompt: &str) -> bool {
 
 fn all_sections_match(prompt: &str, matches: impl Fn(HeaderKind) -> bool) -> bool {
     !prompt.trim().is_empty()
-        && split_batched_prompt(prompt).into_iter().all(|section| {
-            parse_message_header(section.trim_start()).is_some_and(|(kind, ..)| matches(kind))
-        })
+        && split_batched_prompt(prompt)
+            .into_iter()
+            .filter(|section| !section.trim().is_empty())
+            .all(|section| {
+                parse_message_header(section.trim_start()).is_some_and(|(kind, ..)| matches(kind))
+            })
 }
 
 pub fn prompt_is_keepalive_only(prompt: &str) -> bool {
