@@ -545,11 +545,10 @@ pub fn execute(
                     )?)?)
                 })
             };
-            let mut unresolved = 0;
-            let resolution = match resolution {
+            let (resolution, unresolved) = match resolution {
                 SymbolResolution::Missing { mut candidates } => {
                     if let Some(recovered) = recover_outline(entry, name, &mut outlines)? {
-                        recovered
+                        (recovered, 0)
                     } else {
                         for symbol in &mut candidates {
                             let outline = outlines.get(&symbol.location.uri);
@@ -565,7 +564,10 @@ pub fn execute(
                         });
                     }
                 }
-                SymbolResolution::Unique(symbol) => collapse_symbols(vec![symbol], definition)?,
+                SymbolResolution::Unique(symbol) => {
+                    let definitions = definition(std::slice::from_ref(&symbol))?;
+                    (collapse_symbols(vec![symbol], definitions), 0)
+                }
                 SymbolResolution::Ambiguous(mut symbols) => {
                     if !enriched {
                         let outlines = request_outlines(
@@ -576,25 +578,19 @@ pub fn execute(
                             symbols = prefer_exact(&entry.root, name, symbols)?;
                         }
                     }
-                    let (resolution, remaining) =
-                        collapse_ranked(&entry.root, name, symbols, definition)?;
-                    unresolved = remaining;
-                    resolution
+                    collapse_ranked(&entry.root, name, symbols, definition)?
                 }
             };
             match resolution {
-                SymbolResolution::Missing { .. } => {
-                    unreachable!("collapse_symbols receives a nonempty match set")
-                }
-                SymbolResolution::Ambiguous(symbols) => {
-                    return Ok(Output::Ambiguous {
-                        name: name.clone(),
-                        symbols,
-                        unresolved,
-                    });
-                }
                 SymbolResolution::Unique(symbol) => {
                     (symbol.location.uri, symbol.location.range.start)
+                }
+                resolution => {
+                    return Ok(Output::Ambiguous {
+                        name: name.clone(),
+                        symbols: resolution.into_symbols(),
+                        unresolved,
+                    });
                 }
             }
         }

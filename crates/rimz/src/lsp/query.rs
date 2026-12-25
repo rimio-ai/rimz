@@ -726,9 +726,8 @@ fn outline_candidates(uri: &str, name: &str, outline: &Symbols) -> Vec<SymbolInf
 
 fn collapse_symbols(
     symbols: Vec<SymbolInformation>,
-    definition: impl FnOnce(&[SymbolInformation]) -> std::result::Result<Vec<Vec<Location>>, QueryErr>,
-) -> std::result::Result<SymbolResolution, QueryErr> {
-    let definitions = definition(&symbols)?;
+    definitions: Vec<Vec<Location>>,
+) -> SymbolResolution {
     let mut groups = BTreeMap::new();
     for (symbol, definition) in symbols.into_iter().zip(definitions) {
         let resolved = <[Location; 1]>::try_from(definition)
@@ -746,20 +745,13 @@ fn collapse_symbols(
             .or_insert((symbol, resolved));
     }
     let mut symbols: Vec<_> = groups.into_values().collect();
-    Ok(if symbols.len() == 1 {
+    if symbols.len() == 1 {
         let (mut symbol, definition) = symbols.remove(0);
         symbol.location = definition;
         SymbolResolution::Unique(symbol)
     } else {
         SymbolResolution::Ambiguous(symbols.into_iter().map(|(symbol, _)| symbol).collect())
-    })
-}
-
-fn collapse_candidates(
-    symbols: Vec<SymbolInformation>,
-    definition: impl FnOnce(&[SymbolInformation]) -> std::result::Result<Vec<Vec<Location>>, QueryErr>,
-) -> std::result::Result<Vec<SymbolInformation>, QueryErr> {
-    Ok(collapse_symbols(symbols, definition)?.into_symbols())
+    }
 }
 
 // Resolve a fixed head, leaving room for aliases beyond the 20 displayed candidates.
@@ -791,11 +783,9 @@ fn collapse_ranked(
     resolved.sort_by_key(|(index, _)| *index);
     let (head, definitions): (Vec<_>, Vec<_>) =
         resolved.into_iter().map(|(_, result)| result).unzip();
-    let mut symbols = collapse_candidates(head, |_| Ok(definitions))?;
-    let resolution = if symbols.len() == 1 && unresolved == 0 {
-        SymbolResolution::Unique(symbols.remove(0))
-    } else {
-        SymbolResolution::Ambiguous(symbols)
+    let resolution = match collapse_symbols(head, definitions) {
+        SymbolResolution::Unique(symbol) if unresolved == 0 => SymbolResolution::Unique(symbol),
+        resolution => SymbolResolution::Ambiguous(resolution.into_symbols()),
     };
     Ok((resolution, unresolved))
 }
