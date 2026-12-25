@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 
 use crate::agents::{AgentCardRef, AgentState, AgentStatus};
-use crate::ids::{AgentKind, AgentSessionId, LaneName, MessageId};
+use crate::ids::{AgentSessionId, LaneName, MessageId};
 use crate::store::event::{EventEnvelope, MessageEventMethod};
 use crate::store::message::{
     AutoCompact, DeliveryGate, HarnessNotice, MAX_DELIVERY_ATTEMPTS, MessageBody, MessageRecord,
@@ -1495,10 +1495,11 @@ impl Store {
         })
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use = "durability barrier; check the result"]
     pub fn confirm_delivered_for_card(
         &self,
-        kind: &AgentKind,
+        kind: &crate::ids::AgentKind,
         agent_id: &AgentSessionId,
         agent_name: Option<&str>,
         ack: DeliveryAck<'_>,
@@ -1703,32 +1704,6 @@ impl Store {
                         .collect(),
                 })
                 .collect())
-        })
-    }
-
-    #[must_use = "durability barrier; check the result"]
-    pub fn mark_message_timed_out(
-        &self,
-        message_id: &MessageId,
-        session_name: &str,
-        reason: Option<&str>,
-    ) -> Result<Option<MessageRecord>> {
-        self.commit_queue(|queue| {
-            let mut message = match queue.get(message_id) {
-                Some(message) if message.status == MessageStatus::Sent => message,
-                Some(_) | None => return Ok(None),
-            };
-            let now = Timestamp::now();
-            let reason = reason.unwrap_or("delivery window elapsed");
-            message.last_error = Some(reason.to_owned());
-            let message = queue.terminalize(
-                message,
-                MessageStatus::TimedOut,
-                session_name,
-                Some(reason),
-                now,
-            );
-            Ok(Some(message))
         })
     }
 
@@ -2103,30 +2078,6 @@ impl Store {
                 let reason = broken(message);
                 withdraw_if(message, message.status.is_open(), reason)
             }))
-        })
-    }
-
-    /// Cancel an obsolete message even after its pane write, without changing terminal history.
-    #[must_use = "durability barrier; check the result"]
-    pub fn retire_message(
-        &self,
-        message_id: &MessageId,
-        session_name: &str,
-        reason: &str,
-    ) -> Result<bool> {
-        self.commit_queue(|queue| {
-            let message = match queue.get(message_id) {
-                Some(message) if !message.status.is_terminal() => message,
-                Some(_) | None => return Ok(false),
-            };
-            queue.terminalize(
-                message,
-                MessageStatus::Canceled,
-                session_name,
-                Some(reason),
-                Timestamp::now(),
-            );
-            Ok(true)
         })
     }
 
