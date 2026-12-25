@@ -162,3 +162,51 @@ fn team_only_manifest_still_names_its_team() {
     let result = read_team(temp.path());
     assert!(matches!(&result, Ok(team) if team == "forge"), "{result:?}");
 }
+
+#[test]
+fn legacy_publish_preserves_not_found_for_date_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    let legacy = paths.team_notes_dir.join("20261107T002336Z-forge-lane");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("run.json"), br#"{"version":1,"team":"forge"}"#).unwrap();
+
+    let mut calls = 0;
+    let (_, moved) = claim_run(
+        &paths,
+        Path::new("20261107"),
+        "002336Z-forge-lane",
+        |destination| {
+            calls += 1;
+            if calls == 1 {
+                fs::remove_dir(destination.parent().unwrap())?;
+            }
+            publish_legacy_run(&legacy, destination)
+        },
+    )
+    .expect("vanished date dir should be recreated once and move the legacy run");
+    assert_eq!(calls, 2);
+    assert!(moved.join("run.json").is_file());
+    assert!(!legacy.exists());
+
+    let err = publish_legacy_run(
+        &paths.team_notes_dir.join("missing-source"),
+        &paths.team_notes_dir.join("20261107/dest"),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn read_subdirectories_treats_vanished_root_as_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("vanished");
+    assert_eq!(
+        read_subdirectories(&missing).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+}

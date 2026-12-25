@@ -134,13 +134,20 @@ pub(crate) fn migrate_legacy(paths: &crate::StatePaths, run: &Path) -> io::Resul
     let base = format!("{}-{rest}", created_at.strftime("%H%M%SZ"));
     atomic::sync_tree(run).map_err(io::Error::other)?;
     let (_, moved) = claim_run(paths, &date, &base, |destination| {
-        atomic::publish_staged_no_replace(run, destination).map_err(|error| match error {
-            atomic::AtomicErr::Exists { .. } => io::Error::from(io::ErrorKind::AlreadyExists),
-            error => io::Error::other(error),
-        })
+        publish_legacy_run(run, destination)
     })?;
     atomic::sync_dir(&paths.team_notes_dir).map_err(io::Error::other)?;
     Ok(Some(moved))
+}
+
+fn publish_legacy_run(run: &Path, destination: &Path) -> io::Result<()> {
+    atomic::publish_staged_no_replace(run, destination).map_err(|error| match error {
+        atomic::AtomicErr::Exists { .. } => io::Error::from(io::ErrorKind::AlreadyExists),
+        atomic::AtomicErr::Io { path, source } => {
+            io::Error::new(source.kind(), atomic::AtomicErr::Io { path, source })
+        }
+        error => io::Error::other(error),
+    })
 }
 
 fn claim_run(
@@ -201,9 +208,22 @@ fn directories(root: &Path) -> io::Result<Vec<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     }
+    read_subdirectories(root)
+}
+
+fn read_subdirectories(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
     let mut directories = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => directories.push(entry.path()),
             Ok(_) => {}
