@@ -18,7 +18,7 @@ use registry::{Entry, State, StopReason};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 use transport::Transport;
 
@@ -134,6 +134,35 @@ enum Exit {
 }
 
 impl Shared {
+    fn new(
+        entry: Entry,
+        policy: HousekeepingPolicy,
+        settings: Settings,
+        router: mpsc::Sender<router::RouterEvent>,
+    ) -> Self {
+        Self {
+            policy,
+            settings: Arc::new(Mutex::new(settings)),
+            router,
+            model: Mutex::new(Model::new(entry)),
+            changed: Condvar::new(),
+            started: Instant::now(),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
+            requests: socket::Requests::default(),
+            #[cfg(feature = "testkit")]
+            ticks: Mutex::new(None),
+        }
+    }
+
+    fn model(&self) -> MutexGuard<'_, Model> {
+        self.model.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn settings(&self) -> MutexGuard<'_, Settings> {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[cfg(feature = "testkit")]
     fn tick(&self, event: u8) {
         use std::io::Write;
@@ -152,13 +181,46 @@ impl Shared {
     }
 
     fn stop(&self, reason: StopReason) {
-        let mut model = self.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = self.model();
         model.stop(reason);
         self.changed.notify_all();
     }
 }
 
 impl Model {
+    fn new(entry: Entry) -> Self {
+        Self {
+            not_ready_since_ms: entry.started_at_ms,
+            entry,
+            lifecycle: Lifecycle::default(),
+            readiness: Readiness::default(),
+            transport: None,
+            request_phase: RequestPhase::Serving,
+            start_requested: false,
+            retiring: false,
+            forced_retire: None,
+            refusal_epoch: 0,
+            stop_epoch: 0,
+            refusal: None,
+            lifetime_peak_kb: 0,
+            ready_footprint_kb: None,
+            dormant_ms: None,
+            watch_due: None,
+        }
+    }
+
+    fn exit(&self) -> Option<Exit> {
+        if let State::Stopped { reason, .. } = self.entry.state {
+            Some(Exit::Stopped(reason))
+        } else if let Some(reason) = self.forced_retire {
+            Some(Exit::Retired(Some(reason)))
+        } else if self.should_retire() {
+            Some(Exit::Retired(None))
+        } else {
+            None
+        }
+    }
+
     fn update_readiness(&mut self, elapsed: u64, now_ms: u64) -> bool {
         let state = self.readiness.state(elapsed);
         if state == self.entry.state {
@@ -243,15 +305,9 @@ pub fn serve(mut request: ServeRequest) -> Result<()> {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         serve_inner(&mut request, &mut shared)
     }));
-    let leases = shared.as_ref().map_or(0, |shared| {
-        shared
-            .model
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry
-            .leases
-            .len()
-    });
+    let leases = shared
+        .as_ref()
+        .map_or(0, |shared| shared.model().entry.leases.len());
     let mut details = json!({"broker_pid": std::process::id(), "leases": leases});
     match &result {
         Ok(Ok(Exit::Stopped(reason))) => details["reason"] = json!(reason),
@@ -357,49 +413,28 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
     let _socket = crate::sock::SocketGuard::new(path.clone());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let (router_tx, router_rx) = mpsc::channel();
-    let shared = Arc::new(Shared {
+    let shared = Arc::new(Shared::new(
+        entry,
         policy,
-        settings: Arc::new(Mutex::new(Settings {
+        Settings {
             kind,
             options: request.config.init_options.clone().unwrap_or(Value::Null),
             editor_check_on_save: request.config.editor_check_on_save.then_some(false),
-        })),
-        router: router_tx,
-        model: Mutex::new(Model {
-            not_ready_since_ms: entry.started_at_ms,
-            entry,
-            lifecycle: Lifecycle::default(),
-            readiness: Readiness::default(),
-            transport: None,
-            request_phase: RequestPhase::Serving,
-            start_requested: false,
-            retiring: false,
-            forced_retire: None,
-            refusal_epoch: 0,
-            stop_epoch: 0,
-            refusal: None,
-            lifetime_peak_kb: 0,
-            ready_footprint_kb: None,
-            dormant_ms: None,
-            watch_due: None,
-        }),
-        changed: Condvar::new(),
-        started: Instant::now(),
-        in_flight: std::sync::atomic::AtomicUsize::new(0),
-        editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
-        requests: socket::Requests::default(),
-        #[cfg(feature = "testkit")]
-        ticks: Mutex::new(
+        },
+        router_tx,
+    ));
+    #[cfg(feature = "testkit")]
+    {
+        *shared.ticks.lock().unwrap_or_else(|e| e.into_inner()) =
             crate::utils::env::var_os("RIMZ_TEST_LSP_BROKER_TICKS")
                 .map(std::os::unix::net::UnixStream::connect)
-                .transpose()?,
-        ),
-    });
+                .transpose()?;
+    }
     *exit_shared = Some(shared.clone());
     let routing = shared.clone();
     let router = std::thread::spawn(move || router::run(routing, router_rx));
     socket::listen(listener, shared.clone());
-    registry::publish(&shared.model.lock().unwrap_or_else(|e| e.into_inner()).entry)?;
+    registry::publish(&shared.model().entry)?;
 
     let mut eager = request.eager;
     let mut lifetime_epoch = 0;
@@ -410,25 +445,17 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             last_housekeeping = Instant::now();
         }
         {
-            let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
-            if let State::Stopped { reason, .. } = model.entry.state {
-                // A stop that landed between lifetimes has not been published yet.
+            let mut model = shared.model();
+            if let Some(exit) = model.exit() {
                 model.request_phase = RequestPhase::Closing;
-                if let Err(error) = registry::publish(&model.entry) {
+                // A stop that landed between lifetimes has not been published yet.
+                if matches!(exit, Exit::Stopped(_))
+                    && let Err(error) = registry::publish(&model.entry)
+                {
                     tracing::warn!(%error, "cannot publish the terminal stop");
                 }
                 shared.changed.notify_all();
-                break Exit::Stopped(reason);
-            }
-            if let Some(reason) = model.forced_retire {
-                model.request_phase = RequestPhase::Closing;
-                shared.changed.notify_all();
-                break Exit::Retired(Some(reason));
-            }
-            if model.should_retire() {
-                model.request_phase = RequestPhase::Closing;
-                shared.changed.notify_all();
-                break Exit::Retired(None);
+                break exit;
             }
             if !eager && !model.start_requested {
                 let remaining = (last_housekeeping + Duration::from_secs(5))
@@ -461,7 +488,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             tracing::warn!(%error, "language server stopped");
             shared.stop(StopReason::Crashed);
         }
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         model.transport = None;
         model.entry.server_pid = None;
         model.entry.server_start_token = None;
@@ -498,7 +525,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
     let _ = shared.router.send(router::RouterEvent::Close(close_reason));
     let _ = router.join();
     if let Exit::Retired(Some(_)) = reason {
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         if !model.entry.attached.is_empty() {
             model.entry.attached.clear();
             if let Err(error) = registry::publish(&model.entry) {
@@ -536,7 +563,7 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
     let _lock = if eager { None } else { Some(registry::lock()?) };
     let estimate = estimate(request)?;
     if !eager && let Some(shortfall) = super::admission::admit_query(request, estimate)? {
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         model.start_requested = false;
         if model.forced_retire.is_some() || model.request_phase == RequestPhase::Closing {
             return Ok(false);
@@ -547,7 +574,7 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         shared.changed.notify_all();
         return Ok(false);
     }
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     if matches!(model.entry.state, State::Stopped { .. })
         || model.forced_retire.is_some()
         || model.request_phase == RequestPhase::Closing
@@ -584,7 +611,7 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
 
 /// `Ok(false)`: a stop landed before the spawn, so no lifetime ran.
 fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<bool> {
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     if model.entry.state != State::Starting {
         return Ok(false);
     }
@@ -598,7 +625,7 @@ fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<
     if result.is_err() {
         shared.stop(StopReason::Crashed);
     }
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     model.lifetime_peak_kb = model
         .lifetime_peak_kb
         .max(memory::tree(server.child.id()).peak_kb);
@@ -665,28 +692,24 @@ fn initialize_and_run(
         move || {
             if let Some(wake) = wake.upgrade() {
                 // Pair transport closure with the supervisor's pre-wait model lock.
-                let _model = wake.model.lock().unwrap_or_else(|e| e.into_inner());
+                let _model = wake.model();
                 wake.changed.notify_all();
             }
         },
     );
     // Initialize from the broker's settings, the same state the transport answers configuration
     // from.
-    let settings = shared.settings.lock().unwrap_or_else(|e| e.into_inner());
+    let settings = shared.settings();
     params["initializationOptions"] = settings.options();
     params["capabilities"] = client_capabilities(settings.kind);
     let initial_check_on_save = settings.editor_check_on_save;
     drop(settings);
     let (_, initialized) = transport.request("initialize", params)?;
-    shared
-        .model
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .transport = Some(transport.clone());
+    shared.model().transport = Some(transport.clone());
     let (watch_tx, events) = mpsc::channel();
     let watching = shared.clone();
     let mut watcher = crate::fs_watch::recommended_watcher(move |event| {
-        let mut model = watching.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = watching.model();
         if watch_tx.send(event).is_ok() && model.watch_due.is_none() {
             model.watch_due = Some(Instant::now() + Duration::from_millis(50));
             watching.changed.notify_all();
@@ -747,12 +770,7 @@ fn run(
         if let Some(receiver) = &replaying {
             match receiver.try_recv() {
                 Ok(Ok(())) => {
-                    shared
-                        .model
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .readiness
-                        .initialized(shared.elapsed());
+                    shared.model().readiness.initialized(shared.elapsed());
                     replaying = None;
                 }
                 Ok(Err(error)) => return Err(error),
@@ -763,7 +781,7 @@ fn run(
             }
         }
         {
-            let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+            let mut model = shared.model();
             if matches!(
                 model.entry.state,
                 State::Stopped { .. } | State::Dormant { .. }
@@ -782,7 +800,7 @@ fn run(
         }
         if initialized.is_none() {
             let batch: Vec<_> = {
-                let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+                let mut model = shared.model();
                 if model.watch_due.is_some_and(|due| Instant::now() >= due) {
                     model.watch_due = None;
                     events.try_iter().collect()
@@ -803,11 +821,7 @@ fn run(
                 .collect();
             let batch = watch::register_created(watcher, &request.root, batch, &report)?;
             let changes = watch::changes(
-                shared
-                    .settings
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .kind,
+                shared.settings().kind,
                 &request.root,
                 &request.config.extensions,
                 &request.config.root_markers,
@@ -828,7 +842,7 @@ fn run(
             housekeeping(shared, request)?;
             last_housekeeping = Instant::now();
         }
-        let model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let model = shared.model();
         let now = Instant::now();
         let elapsed = shared.elapsed();
         if matches!(
@@ -882,7 +896,7 @@ fn run(
 
 fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
     let recycled = {
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         let model = &mut *model;
         model
             .lifecycle
@@ -1007,6 +1021,22 @@ fn should_replace_previous_socket(previous: &Entry) -> bool {
 }
 
 #[cfg(test)]
+fn test_shared(state: State, router: mpsc::Sender<router::RouterEvent>) -> Shared {
+    let mut entry: Entry = serde_json::from_value(json!({"root": "/checkout", "server": "rust", "nonce": "n", "broker_pid": 1, "broker_start_token": "t", "server_pid": null, "server_start_token": null, "state": "ready", "started_at_ms": 0, "ready_at_ms": null, "estimate_bytes": 0, "settings_hash": "s", "request_count": 0, "last_request_at_ms": null, "peak_rss_kb": 0, "leases": []})).unwrap();
+    entry.state = state;
+    Shared::new(
+        entry,
+        HousekeepingPolicy::default(),
+        Settings {
+            kind: LspServerKind::Generic,
+            options: Value::Null,
+            editor_check_on_save: None,
+        },
+        router,
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
@@ -1042,25 +1072,16 @@ mod tests {
     }
 
     fn dormant_model(reason: Option<StopReason>) -> Model {
-        let entry: Entry = serde_json::from_value(serde_json::json!({"root": "/checkout", "server": "rust", "nonce": "n", "broker_pid": 1, "broker_start_token": "t", "server_pid": null, "server_start_token": null, "state": {"dormant": {"since_ms": 42, "reason": reason}}, "started_at_ms": 0, "ready_at_ms": null, "estimate_bytes": 0, "settings_hash": "s", "request_count": 0, "last_request_at_ms": null, "peak_rss_kb": 0, "leases": []})).unwrap();
-        Model {
-            entry,
-            lifecycle: Lifecycle::default(),
-            readiness: Readiness::default(),
-            not_ready_since_ms: 0,
-            transport: None,
-            request_phase: RequestPhase::Serving,
-            start_requested: false,
-            retiring: false,
-            forced_retire: None,
-            refusal_epoch: 0,
-            stop_epoch: 0,
-            refusal: None,
-            lifetime_peak_kb: 0,
-            ready_footprint_kb: None,
-            dormant_ms: None,
-            watch_due: None,
-        }
+        test_shared(
+            State::Dormant {
+                since_ms: 42,
+                reason,
+            },
+            mpsc::channel().0,
+        )
+        .model
+        .into_inner()
+        .unwrap()
     }
 
     #[test]
@@ -1078,30 +1099,22 @@ mod tests {
             eager: true,
             settings_hash: "s".into(),
         };
-        let mut model = dormant_model(Some(StopReason::Idle));
-        model.entry.root = request.root.clone();
-        model.entry.started_at_ms = 1;
-        model.not_ready_since_ms = 2;
-        let shared = Shared {
-            policy: Default::default(),
-            settings: Arc::new(Mutex::new(Settings {
-                kind: LspServerKind::Generic,
-                options: Value::Null,
-                editor_check_on_save: None,
-            })),
-            router: mpsc::channel().0,
-            model: Mutex::new(model),
-            changed: Condvar::new(),
-            started: Instant::now(),
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
-            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
-            requests: socket::Requests::default(),
-            #[cfg(feature = "testkit")]
-            ticks: Mutex::new(None),
-        };
+        let shared = test_shared(
+            State::Dormant {
+                since_ms: 42,
+                reason: Some(StopReason::Idle),
+            },
+            mpsc::channel().0,
+        );
+        {
+            let mut model = shared.model();
+            model.entry.root = request.root.clone();
+            model.entry.started_at_ms = 1;
+            model.not_ready_since_ms = 2;
+        }
 
         assert!(prepare_start(&shared, &request, true).unwrap());
-        let model = shared.model.lock().unwrap();
+        let model = shared.model();
         assert_eq!(model.entry.state, State::Starting);
         assert!(model.entry.started_at_ms > 2);
         assert_eq!(model.not_ready_since_ms, model.entry.started_at_ms);
@@ -1124,43 +1137,34 @@ mod tests {
             eager: true,
             settings_hash: "s".into(),
         };
-        let mut model = dormant_model(Some(StopReason::Idle));
-        model.entry.root = request.root.clone();
-        model.start_requested = true;
-        assert!(model.force_retire(StopReason::Untrusted));
-        assert!(!model.start_requested);
-        assert_eq!(model.forced_retire, Some(StopReason::Untrusted));
-        assert!(model.request_phase == RequestPhase::Closing);
-        assert_eq!(model.stop_epoch, 1);
-        assert!(matches!(
-            model.entry.state,
+        let shared = test_shared(
             State::Dormant {
-                reason: Some(StopReason::Untrusted),
-                ..
-            }
-        ));
-        assert!(!model.force_retire(StopReason::Untrusted));
-
-        let shared = Shared {
-            policy: Default::default(),
-            settings: Arc::new(Mutex::new(Settings {
-                kind: LspServerKind::Generic,
-                options: Value::Null,
-                editor_check_on_save: None,
-            })),
-            router: mpsc::channel().0,
-            model: Mutex::new(model),
-            changed: Condvar::new(),
-            started: Instant::now(),
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
-            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
-            requests: socket::Requests::default(),
-            #[cfg(feature = "testkit")]
-            ticks: Mutex::new(None),
-        };
+                since_ms: 42,
+                reason: Some(StopReason::Idle),
+            },
+            mpsc::channel().0,
+        );
+        {
+            let mut model = shared.model();
+            model.entry.root = request.root.clone();
+            model.start_requested = true;
+            assert!(model.force_retire(StopReason::Untrusted));
+            assert!(!model.start_requested);
+            assert_eq!(model.forced_retire, Some(StopReason::Untrusted));
+            assert!(model.request_phase == RequestPhase::Closing);
+            assert_eq!(model.stop_epoch, 1);
+            assert!(matches!(
+                model.entry.state,
+                State::Dormant {
+                    reason: Some(StopReason::Untrusted),
+                    ..
+                }
+            ));
+            assert!(!model.force_retire(StopReason::Untrusted));
+        }
         assert!(!prepare_start(&shared, &request, true).unwrap());
         assert!(matches!(
-            shared.model.lock().unwrap().entry.state,
+            shared.model().entry.state,
             State::Dormant {
                 reason: Some(StopReason::Untrusted),
                 ..
@@ -1318,29 +1322,14 @@ mod tests {
             RegistryCleanup(registry::directory(&request.root, &request.server).unwrap());
 
         let pid = std::process::id();
-        let mut model = dormant_model(None);
-        model.entry.root = request.root.clone();
-        model.entry.broker_pid = pid;
-        model.entry.broker_start_token = crate::proc::process_start_token(pid).unwrap();
-        model.entry.state = State::Starting;
         let (router_tx, _router_rx) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            policy: Default::default(),
-            settings: Arc::new(Mutex::new(Settings {
-                kind: LspServerKind::Generic,
-                options: Value::Null,
-                editor_check_on_save: None,
-            })),
-            router: router_tx,
-            model: Mutex::new(model),
-            changed: Condvar::new(),
-            started: Instant::now(),
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
-            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
-            requests: socket::Requests::default(),
-            #[cfg(feature = "testkit")]
-            ticks: Mutex::new(None),
-        });
+        let shared = Arc::new(test_shared(State::Starting, router_tx));
+        {
+            let mut model = shared.model();
+            model.entry.root = request.root.clone();
+            model.entry.broker_pid = pid;
+            model.entry.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+        }
 
         let result = lifetime(&shared, &request, 1);
         assert!(
@@ -1348,7 +1337,7 @@ mod tests {
             "run must return an error when initialized fails on a closed transport: {result:?}"
         );
         let (write_error, crash) = {
-            let model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+            let model = shared.model();
             let write_error = model
                 .transport
                 .as_ref()

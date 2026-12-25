@@ -237,14 +237,7 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
         LspErr::Server { code, message } => json!({"error": {"code": code, "message": message}}),
         error => json!({"error": {"code": -32603, "message": error.to_string()}}),
     });
-    response["nonce"] = json!(
-        shared
-            .model
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry
-            .nonce
-    );
+    response["nonce"] = json!(shared.model().entry.nonce);
     let result = (|| {
         let mut reply = serde_json::to_vec(&response)?;
         reply.push(b'\n');
@@ -281,7 +274,7 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     } = operation
     {
         {
-            let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+            let mut model = shared.model();
             if model.request_phase == RequestPhase::Serving {
                 model.entry.last_request_at_ms = Some(crate::utils::time::unix_now_ms());
                 registry::publish(&model.entry)?;
@@ -292,7 +285,7 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     if let Operation::Stop { reason } = operation {
         // Publish under the stop's lock, before notifying: no waiter sees the stop ahead of the
         // registry.
-        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = shared.model();
         model.stop(reason);
         let published = if model.request_phase == RequestPhase::Serving {
             registry::publish(&model.entry)
@@ -303,7 +296,7 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
         published?;
         return Ok(json!({"ok": true}));
     }
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     if model.request_phase == RequestPhase::Closing
         && !matches!(
             operation,
@@ -393,7 +386,7 @@ fn query_with_answer_timeout(
 ) -> Result<Value> {
     let _: QueryRequest = serde_json::from_value(json!({"method": method, "params": params}))?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(110_000));
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     if let Some(reason) = model.forced_retire {
         return Ok(json!({"error": {"code": -32003, "message": reason}}));
     }
@@ -463,7 +456,7 @@ fn query_with_answer_timeout(
     if matches!(&response, Ok(Err(error)) if !matches!(error, LspErr::Server { .. })) {
         transport_failed(shared, &transport);
     }
-    let model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let model = shared.model();
     if let State::Stopped { reason, .. }
     | State::Dormant {
         reason: Some(reason),
@@ -490,7 +483,7 @@ impl Drop for QueryFlight<'_> {
 }
 
 fn transport_failed(shared: &Shared, transport: &Arc<super::Transport>) {
-    let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut model = shared.model();
     if model
         .transport
         .as_ref()
@@ -504,8 +497,6 @@ fn transport_failed(shared: &Shared, transport: &Arc<super::Transport>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsp::broker::{Lifecycle, Model, Readiness};
-    use crate::lsp::registry::Entry;
 
     #[test]
     fn drain_waits_for_owed_replies_and_gives_up_at_its_bound() {
@@ -537,42 +528,7 @@ mod tests {
     }
 
     fn shared(state: State) -> Shared {
-        let mut entry: Entry = serde_json::from_value(json!({"root": "/checkout", "server": "rust", "nonce": "n", "broker_pid": 1, "broker_start_token": "t", "server_pid": null, "server_start_token": null, "state": "indexing", "started_at_ms": 0, "ready_at_ms": null, "estimate_bytes": 0, "settings_hash": "s", "request_count": 0, "last_request_at_ms": null, "peak_rss_kb": 0, "leases": []})).unwrap();
-        entry.state = state;
-        Shared {
-            policy: Default::default(),
-            settings: Arc::new(Mutex::new(super::super::Settings {
-                kind: crate::config::LspServerKind::Generic,
-                options: Value::Null,
-                editor_check_on_save: None,
-            })),
-            router: std::sync::mpsc::channel().0,
-            model: Mutex::new(Model {
-                entry,
-                lifecycle: Lifecycle::default(),
-                readiness: Readiness::default(),
-                not_ready_since_ms: 0,
-                transport: None,
-                request_phase: RequestPhase::Serving,
-                start_requested: false,
-                retiring: false,
-                forced_retire: None,
-                refusal_epoch: 0,
-                stop_epoch: 0,
-                refusal: None,
-                lifetime_peak_kb: 0,
-                ready_footprint_kb: None,
-                dormant_ms: None,
-                watch_due: None,
-            }),
-            changed: Condvar::new(),
-            started: Instant::now(),
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
-            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
-            requests: Requests::default(),
-            #[cfg(feature = "testkit")]
-            ticks: Mutex::new(None),
-        }
+        super::super::test_shared(state, std::sync::mpsc::channel().0)
     }
 
     #[test]
