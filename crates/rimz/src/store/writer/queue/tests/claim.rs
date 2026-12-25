@@ -27,11 +27,9 @@ fn batch_hold_check_is_read_only_and_rejects_any_lost_claim() {
     }
     q.record_sent_batch(&held[1..], "session").unwrap();
     assert!(!q.message_claims_held(&held).unwrap());
-    q.clear_messages_for(
-        AgentCardRef::new(&first.kind, &first.agent_id, first.agent_name.as_deref()),
-        "session",
-    )
-    .unwrap();
+    let card = AgentCardRef::new(&first.kind, &first.agent_id, first.agent_name.as_deref());
+    q.clear_messages_matching(|message| message.same_card(card), "session")
+        .unwrap();
     assert!(!q.message_claims_held(&held).unwrap());
 }
 
@@ -1266,7 +1264,9 @@ fn a_molted_agents_holder_card_reaches_its_old_kind_records() {
     );
     let gone = |id: &MessageId| q.live().iter().all(|record| &record.message_id != id);
     assert!(gone(&watched.message_id));
-    let cleared = q.clear_messages_for(holder.card_ref(), "session").unwrap();
+    let cleared = q
+        .clear_messages_matching(|message| message.same_card(holder.card_ref()), "session")
+        .unwrap();
     assert!(
         cleared
             .iter()

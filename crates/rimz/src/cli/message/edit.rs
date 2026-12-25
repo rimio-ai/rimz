@@ -309,7 +309,10 @@ pub(super) fn clear_messages(
             worktree.as_deref().or(channel_flag.as_deref()),
             &ctx.address_context(),
         )?;
-        let canceled = store.clear_messages_for(agent.card_ref(), &workspace.session_name)?;
+        let canceled = store.clear_messages_matching(
+            |message| message.same_agent_card(agent),
+            &workspace.session_name,
+        )?;
         print_canceled_summary(&format!("for {target}"), &canceled);
         return Ok(());
     }
@@ -324,7 +327,10 @@ pub(super) fn clear_messages(
         })?;
     let selector = LaneSelector::parse(Some(lane));
     let canceled = match selector.name().filter(|_| !selector.is_trunk()) {
-        Some(name) => store.clear_channel_messages(name, &workspace.session_name)?,
+        Some(name) => store.clear_messages_matching(
+            |message| message.channel.as_ref() == Some(name),
+            &workspace.session_name,
+        )?,
         None => store.clear_messages_matching(
             |message| selector.holds_record(message.channel.as_ref()),
             &workspace.session_name,
