@@ -122,7 +122,7 @@ The desktop banner is a reachability channel, so it is targeted per backend:
 | Zellij, `reminder` | Its own tab is the watched tab, so one renderer writes one banner per reminder |
 | Zellij, any other kind | Its view holds a target pane |
 
-Under tmux, every renderer with an own view writes the banner, so it reaches the active client stream even when the agent sits in a background window. The mode then applies: `desktop = "auto"` skips the OSC under Zellij, `osc` writes it everywhere, and `off` never writes it. The text passes through `osc::osc_text`, which strips control bytes, turns newline, carriage return, and tab into spaces, and turns `;` into `:`.
+Under tmux, every renderer with an own view writes the banner, so it reaches the active client stream even when the agent sits in a background window. The mode then applies (`crates/rimz/src/osc.rs::desktop_notification_bytes`): `desktop = "auto"` skips the OSC under Zellij, `osc` writes it everywhere, and `off` never writes it. The text passes through `crates/rimz/src/osc.rs::osc_text`, which strips control bytes, turns newline, carriage return, and tab into spaces, and turns `;` into `:`.
 
 tmux forwards the wrapped payload (`ESC P tmux; ... ESC \`, inner escapes doubled) only when `allow-passthrough` is on, and RimZ turns it on for its rooms by default (`[tmux] allow_passthrough`). Passthrough from an inactive pane and delivery to a detached session are up to the multiplexer and client, so handlers are the deterministic path for a user who is away from the terminal.
 
@@ -138,7 +138,7 @@ A reminder spawns matching handlers once with kind `reminder`, title `RimZ: <N> 
 
 ## Remote link alerts
 
-The local `rimz remote connect` supervisor alerts on link loss itself, because a dead link cannot carry the remote sidebar's output. It writes its terminal bytes to stderr, only when stderr is a terminal, through `osc::local_terminal_notification_bytes`. That function detects tmux or Zellij from the environment, honours `enabled`, `desktop`, and `sound`, and writes a plain OSC outside any multiplexer.
+The local `rimz remote connect` supervisor alerts on link loss itself, because a dead link cannot carry the remote sidebar's output. It writes its terminal bytes to stderr, only when stderr is a terminal, through `crates/rimz/src/osc.rs::local_terminal_notification_bytes`. That function detects tmux or Zellij from the environment, honours `enabled`, `desktop`, and `sound`, DCS-wraps under tmux, and writes a plain OSC outside any multiplexer.
 
 | Event | Kind | Terminal bytes | Handlers |
 | --- | --- | --- | --- |
