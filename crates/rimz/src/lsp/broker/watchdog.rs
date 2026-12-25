@@ -1,5 +1,3 @@
-//! Machine-lock election and least-used-server pressure relief.
-
 use super::{memory, registry};
 use crate::lsp::Result;
 use crate::lsp::admission::{self, Headroom};

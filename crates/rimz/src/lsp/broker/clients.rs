@@ -1,8 +1,3 @@
-//! Pure editor routing. The driver allocates server request IDs through Transport::request_with.
-//! ToServer carries the originating client and its original ID; the driver retains that mapping for
-//! cancellation and replies. Server requests have already been acknowledged by the transport;
-//! editor replies to fan-out requests are discarded here.
-
 use super::super::{
     admission::Shortfall,
     query::{DocumentKey, QueryErr},
@@ -171,8 +166,6 @@ impl Clients {
                     out.push(Action::ToClient(id, frame));
                 }
             }
-            // Progress is kept: the server can create it after `initialized` but before this
-            // event reaches the router, and the previous lifetime's end already cleared it.
             Event::LifetimeStarted { initialize_result } => {
                 self.active = true;
                 self.initialized = Some(initialize_result);
@@ -463,7 +456,6 @@ impl Clients {
                     .is_some_and(|shown| shown != text)
                 {
                     self.shown.remove(&shown_key);
-                    // The server republishes for its owner's new text; a clear would only flicker.
                     if index != 0 && self.clients[&id].ready {
                         out.push(Action::ToClient(id, json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": holder.uri, "diagnostics": []}})));
                     }
@@ -625,7 +617,6 @@ impl Clients {
             }
             return;
         }
-        // A server view exists only for a held URI.
         let snapshot = Snapshot {
             frame: frame.clone(),
             text: self.documents[&key][0].text.clone(),

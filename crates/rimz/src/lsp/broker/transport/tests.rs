@@ -400,8 +400,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         },
     );
 
-    // Send the first frame on a helper thread so a synchronous writer fails by assertion rather
-    // than hanging the test.
     let (sent_tx, sent_rx) = mpsc::channel();
     let first_transport = transport.clone();
     std::thread::spawn(move || {
@@ -418,10 +416,7 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         .recv_timeout(Duration::from_secs(1))
         .expect("writer thread should enter write on the first frame");
 
-    // Slot 1: pending request that must fail once the queue saturates.
     let (_, pending_rx) = transport.request("pending", Value::Null).unwrap();
-    // Slot 2: request whose reply arrives after a server-initiated request, proving the reader
-    // thread's reply to the server request (slot 3) never blocks on the stalled writer.
     let (probe_id, probe_rx) = transport.request("probe", Value::Null).unwrap();
     send_frame(
         &server,
@@ -436,7 +431,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         .expect("reader thread must not block on stalled stdin when replying to server requests");
     assert_eq!(probe_reply.unwrap(), "reader-unblocked");
 
-    // Fill the remaining queue slots; every send must succeed without blocking.
     for index in 3..WRITER_QUEUE_CAPACITY {
         let result = transport.notify("fill", json!(index));
         assert!(
@@ -445,7 +439,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         );
     }
 
-    // One more frame saturates the queue and closes the transport.
     let overflow = transport.notify("overflow", Value::Null);
     assert!(
         matches!(overflow, Err(LspErr::Protocol(_))),
@@ -466,7 +459,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         "expected protocol error for pending request, got {pending_err:?}"
     );
 
-    // Every later send fails fast once closed.
     assert!(
         transport.notify("after-close", Value::Null).is_err(),
         "notify after close must fail fast"
@@ -480,7 +472,6 @@ fn stalled_writer_keeps_senders_unblocked_then_fails_closed() {
         "flush after close must fail fast"
     );
 
-    // Unblock the writer; it must drop without writing the queued frames after closure.
     release.release();
     dropped_rx
         .recv_timeout(Duration::from_secs(1))
@@ -520,10 +511,8 @@ fn write_error_closes_transport_and_wakes_on_close() {
     );
 
     let (_, pending_rx) = transport.request("first", Value::Null).unwrap();
-    // Wait until the first request has been written and flushed successfully.
     transport.flush(Duration::from_secs(1)).unwrap();
 
-    // The second write fails with BrokenPipe on the writer thread.
     let _ = transport.notify("second", Value::Null);
     closed_rx
         .recv_timeout(Duration::from_secs(1))
@@ -557,7 +546,6 @@ fn write_error_closes_transport_and_wakes_on_close() {
 
 #[test]
 fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
-    // Part A: FIFO order across notify, request, and request_with, visible immediately after flush.
     let (mut server, client) = UnixStream::pair().unwrap();
     server
         .set_read_timeout(Some(Duration::from_secs(1)))
@@ -609,7 +597,6 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
     drop(transport);
     drop(server);
 
-    // Part B: flush waits up to its bound when the writer is blocked, without closing transport.
     let (server, reader) = mpsc::channel();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -671,7 +658,6 @@ fn frames_arrive_in_fifo_order_and_flush_is_bounded() {
 
 #[test]
 fn writer_is_released_after_drop_and_after_child_death() {
-    // Case A: dropping Transport releases the writer object even while the reader stays open.
     let (server, reader) = mpsc::channel();
     let (dropped_tx, dropped_rx) = mpsc::channel();
     let transport = Transport::start(
@@ -693,7 +679,6 @@ fn writer_is_released_after_drop_and_after_child_death() {
     );
     drop(server);
 
-    // Case B: child death (reader EOF) releases the writer object while Transport is still held.
     let (server, reader) = mpsc::channel();
     let (dropped_tx, dropped_rx) = mpsc::channel();
     let transport = Transport::start(
@@ -718,4 +703,31 @@ fn writer_is_released_after_drop_and_after_child_death() {
         transport.notify("after-eof", Value::Null).is_err(),
         "notify must fail fast after child death"
     );
+}
+
+#[test]
+fn drop_drains_pending_without_invoking_on_close() {
+    let (server, reader) = mpsc::channel();
+    let on_close_called = Arc::new(AtomicBool::new(false));
+    let flag = on_close_called.clone();
+    let transport = Transport::start(
+        ChannelReader(reader),
+        Vec::<u8>::new(),
+        settings(),
+        |_| {},
+        move || {
+            flag.store(true, Ordering::SeqCst);
+        },
+    );
+    let (_, pending_rx) = transport.request("pending", Value::Null).unwrap();
+    drop(transport);
+    let pending_err = pending_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("pending request must fail when Transport drops");
+    assert!(matches!(pending_err, Err(LspErr::Protocol(_))));
+    assert!(
+        !on_close_called.load(Ordering::SeqCst),
+        "dropping Transport must not invoke on_close"
+    );
+    drop(server);
 }

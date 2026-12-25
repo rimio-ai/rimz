@@ -1,5 +1,3 @@
-//! Filter and batch saved-file changes without counting them as queries.
-
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind};
 use serde_json::{Value, json};
@@ -95,7 +93,6 @@ fn register_created(
             }
         }
     }
-    // Files can be saved before the new directory's watch is installed.
     while let Some(directory) = directories.pop() {
         for entry in directory_entries(&directory, report)? {
             let entry = entry?;
@@ -419,6 +416,37 @@ mod tests {
                 {"uri": "file:///checkout/old", "type": 3},
                 {"uri": "file:///checkout/new.rs", "type": 1}, {"uri": "file:///checkout/lib.rs", "type": 2}, {"uri": "file:///checkout/old.rs", "type": 3}, {"uri": "file:///checkout/a.rs", "type": 3}, {"uri": "file:///checkout/b.rs", "type": 1}
             ]}))
+        );
+    }
+
+    #[test]
+    fn new_directory_scan_forwards_files_saved_before_watch_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let new_dir = root.path().join("new");
+        let nested = new_dir.join("nested");
+        let ignored = new_dir.join("target");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&ignored).unwrap();
+        let early = nested.join("early.rs");
+        std::fs::write(&early, "fn early() {}").unwrap();
+        std::fs::write(ignored.join("ignored.rs"), "fn ignored() {}").unwrap();
+
+        let output = changes(
+            &mut NoopWatcher,
+            root.path(),
+            &config(crate::config::LspServerKind::RustAnalyzer, &["rs"], &[]),
+            vec![Ok(Event::new(EventKind::Create(
+                notify::event::CreateKind::Folder,
+            ))
+            .add_path(new_dir))],
+            &|_, _| {},
+        )
+        .unwrap()
+        .expect("backfill scan must forward pre-existing files in new directory");
+        let early_uri = url::Url::from_file_path(&early).unwrap();
+        assert_eq!(
+            output,
+            json!({"changes": [{"uri": early_uri.as_str(), "type": 1}]})
         );
     }
 }

@@ -509,7 +509,6 @@ fn queue_paths_keeps_fresh_foreign_ticket_and_expires_old_foreign_ticket() {
     assert!(!expired_path.exists());
     assert!(!dead_path.exists());
 
-    // Under host authority, a ticket from an exited child namespace is swept immediately.
     let kept_on_host =
         crate::proc::with_host_pid_ns_authority(true, || queue_paths_at_ms(dir.path(), now_ms))
             .unwrap();

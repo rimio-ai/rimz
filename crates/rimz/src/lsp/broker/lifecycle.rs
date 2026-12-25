@@ -1,5 +1,3 @@
-//! Lease graces and progress-driven query readiness.
-
 use crate::lsp::registry::{Lease, State, StopReason};
 use serde_json::Value;
 

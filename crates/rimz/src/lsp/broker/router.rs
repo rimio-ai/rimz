@@ -1,5 +1,3 @@
-//! The single editor-traffic writer; socket pumps never touch the server transport.
-
 use super::{
     RequestPhase, Shared, Transport,
     clients::{Action, ClientId, Clients, Event},
@@ -127,8 +125,6 @@ impl Router {
                     .clients
                     .event(Event::LifetimeStarted { initialize_result });
                 self.actions(shared, actions)?;
-                // Defer the replay ack until the writer flushes `initialized` and replayed frames
-                // to stdin without blocking the router thread.
                 return transport.enqueue_flush(replayed);
             }
             RouterEvent::Starting(epoch) => {
@@ -157,7 +153,6 @@ impl Router {
                     {
                         let _ = connection.stream.shutdown(Shutdown::Both);
                     }
-                    // The timeout bounds this send: a stalled writer fails and drops its queue.
                     let _ = connection.outbound.send(stopped.clone());
                     drop(connection.outbound);
                     let _ = connection.writer.join();
