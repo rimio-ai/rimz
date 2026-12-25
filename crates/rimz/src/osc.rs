@@ -1,10 +1,3 @@
-//! Terminal-local notification bytes.
-//!
-//! Desktop banners ride OSC 777. Under tmux the payload is DCS-wrapped so
-//! `allow-passthrough` forwards it to the client terminal; Zellij drops these
-//! notification OSCs today, so `auto` skips them there and the command channel
-//! remains the portable fallback.
-
 use crate::config::{DesktopNotificationMode, NotificationSoundMode, NotificationsPrefs};
 use crate::ids::MuxName;
 
@@ -27,8 +20,6 @@ pub(crate) fn sound_notification_bytes(sound: NotificationSoundMode) -> Vec<u8> 
     }
 }
 
-/// Notification bytes for a local process that is not itself a sidebar pane.
-/// It still honours tmux passthrough when the supervisor runs inside tmux.
 pub fn local_terminal_notification_bytes(
     prefs: &NotificationsPrefs,
     title: &str,
@@ -149,6 +140,30 @@ mod tests {
         };
         let bytes = local_terminal_notification_bytes_for(None, &prefs, "Title", "Body");
         assert_eq!(bytes, b"\x1b]777;notify;Title;Body\x07\x07".to_vec());
+    }
+
+    #[test]
+    fn local_terminal_wraps_osc_under_tmux_and_suppresses_when_disabled() {
+        let prefs = NotificationsPrefs {
+            desktop: DesktopNotificationMode::Auto,
+            sound: NotificationSoundMode::Bell,
+            ..NotificationsPrefs::default()
+        };
+        let bytes =
+            local_terminal_notification_bytes_for(Some(MuxName::Tmux), &prefs, "Title", "Body");
+        assert_eq!(
+            bytes,
+            b"\x1bPtmux;\x1b\x1b]777;notify;Title;Body\x07\x1b\\\x07".to_vec()
+        );
+
+        let disabled = NotificationsPrefs {
+            enabled: false,
+            ..prefs
+        };
+        assert!(
+            local_terminal_notification_bytes_for(Some(MuxName::Tmux), &disabled, "Title", "Body")
+                .is_empty()
+        );
     }
 
     #[test]
