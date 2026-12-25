@@ -726,7 +726,7 @@ impl Store {
         requests: &[AgentLaunchRequest],
         scope: AgentLaunchScope,
     ) -> Result<AgentLaunchBatch> {
-        self.reserve_agent_launch_batch(requests, scope, |_, _| Ok(()))
+        self.begin_agent_launch_batch_checked(requests, scope, |_, _| Ok(()))
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -736,7 +736,34 @@ impl Store {
         scope: AgentLaunchScope,
         check: impl FnOnce(&[&AgentState], jiff::Timestamp) -> std::result::Result<(), String>,
     ) -> Result<AgentLaunchBatch> {
-        self.reserve_agent_launch_batch(requests, scope, check)
+        let batch = self.commit(|txn| {
+            let base_agents = snapshot::catch_up_rollup(txn.paths)?.agents;
+            let launched_at = jiff::Timestamp::now();
+            let rows: Vec<&AgentState> = base_agents.iter().collect();
+            check(&rows, launched_at).map_err(StoreErr::AgentLaunchIdentity)?;
+            let accounts = if requests
+                .iter()
+                .any(|request| request.login == LaunchLogin::RoomDefault)
+            {
+                read_room_accounts(txn.paths).map_err(Box::new)?
+            } else {
+                crate::agents::RoomAccounts::default()
+            };
+            let identities = allocate_agent_launch_identities(requests, &base_agents, &accounts)?;
+            for identity in &identities {
+                txn.append(&self.starting_launch_event(identity, &scope, launched_at))?;
+            }
+            Ok(AgentLaunchBatch { identities, scope })
+        })?;
+        // No retained row held an allocated name, so whatever its directories
+        // hold belongs to an earlier, pruned agent. The committed row reserves
+        // the name, so the removal runs outside the workspace lock.
+        for identity in &batch.identities {
+            if let Err(err) = self.inner.paths.release_handle_dirs(&identity.name) {
+                warn!(error = %err, handle = %identity.name, "could not remove an earlier holder's temp and out dirs");
+            }
+        }
+        Ok(batch)
     }
 
     /// Reserve a RimZ swap of `source`'s agent: one Starting launch event
@@ -772,14 +799,10 @@ impl Store {
             let now = clock();
             let abandoned = abandoned_swaps(&base_agents, source, now);
             for row in &abandoned {
-                txn.append(&self.agent_launch_event(
+                txn.append(&self.failed_launch_event(
                     &reservation_identity(row),
-                    AgentLaunchState::Failed,
                     &scope.session_name,
                     &scope.cwd,
-                    None,
-                    None,
-                    None,
                     None,
                 ))?;
             }
@@ -789,26 +812,9 @@ impl Store {
                 snapshot::catch_up_rollup(txn.paths)?.agents
             };
             let identity = swap_identity(&base_agents, source, request, || {
-                crate::agents::room_accounts(
-                    &txn.paths.workspace_record,
-                    None,
-                    &crate::config::MachineConfig::load_lenient(),
-                )
-                .map_err(Box::new)
-                .map_err(StoreErr::from)
+                read_room_accounts(txn.paths)
             })?;
-            let mut event = self.agent_launch_event(
-                &identity,
-                AgentLaunchState::Starting,
-                &scope.session_name,
-                &scope.cwd,
-                scope.branch.as_deref(),
-                scope.description.as_deref(),
-                None,
-                None,
-            );
-            event.timestamp = now;
-            txn.append(&event)?;
+            txn.append(&self.starting_launch_event(&identity, &scope, now))?;
             Ok(AgentLaunchBatch {
                 identities: vec![identity],
                 scope,
@@ -832,22 +838,13 @@ impl Store {
             if crate::agents::state::epoch_stood(agents.iter(), identity.launch_id(), epoch) {
                 return Ok(SwapAbort::Bound);
             }
-            txn.append(&self.agent_launch_event(
+            txn.append(&self.failed_launch_event(
                 identity,
-                AgentLaunchState::Failed,
                 &scope.session_name,
                 &scope.cwd,
                 scope.branch.as_deref(),
-                None,
-                None,
-                None,
             ))?;
-            let cancelled = agents.iter().any(|row| {
-                row.launch_key() == identity.launch_id()
-                    && row.epoch == epoch
-                    && row.agent_id.is_provisional()
-                    && row.session_over()
-            });
+            let cancelled = has_ended_reservation(&agents, identity.launch_id(), epoch);
             Ok(if swap_source_ended(agents.iter(), identity) {
                 SwapAbort::Ended
             } else if cancelled {
@@ -862,64 +859,6 @@ impl Store {
     /// once it has ended the agent.
     pub fn swap_source_ended(&self, identity: &AgentLaunchIdentity) -> Result<bool> {
         Ok(swap_source_ended(self.audit_rows()?.iter(), identity))
-    }
-
-    fn reserve_agent_launch_batch(
-        &self,
-        requests: &[AgentLaunchRequest],
-        scope: AgentLaunchScope,
-        check: impl FnOnce(&[&AgentState], jiff::Timestamp) -> std::result::Result<(), String>,
-    ) -> Result<AgentLaunchBatch> {
-        let batch = self.commit(|txn| {
-            let base_agents = snapshot::catch_up_rollup(txn.paths)?.agents;
-            let launched_at = jiff::Timestamp::now();
-            let rows: Vec<&AgentState> = base_agents.iter().collect();
-            check(&rows, launched_at).map_err(StoreErr::AgentLaunchIdentity)?;
-            let accounts = if requests
-                .iter()
-                .any(|request| request.login == LaunchLogin::RoomDefault)
-            {
-                crate::agents::room_accounts(
-                    &txn.paths.workspace_record,
-                    None,
-                    &crate::config::MachineConfig::load_lenient(),
-                )
-                .map_err(Box::new)?
-            } else {
-                crate::agents::RoomAccounts::default()
-            };
-            let identities = allocate_agent_launch_identities(requests, &base_agents, &accounts)?;
-            let events = identities
-                .iter()
-                .map(|identity| {
-                    let mut event = self.agent_launch_event(
-                        identity,
-                        AgentLaunchState::Starting,
-                        &scope.session_name,
-                        &scope.cwd,
-                        scope.branch.as_deref(),
-                        scope.description.as_deref(),
-                        None,
-                        None,
-                    );
-                    event.timestamp = launched_at;
-                    event
-                })
-                .collect::<Vec<_>>();
-            for event in &events {
-                txn.append(event)?;
-            }
-            Ok(AgentLaunchBatch { identities, scope })
-        })?;
-        // No retained row held an allocated name, so whatever its directories
-        // hold belongs to an earlier, pruned agent. The committed row reserves
-        // the name, so the removal runs outside the workspace lock.
-        for identity in &batch.identities {
-            if let Err(err) = self.inner.paths.release_handle_dirs(&identity.name) {
-                warn!(error = %err, handle = %identity.name, "could not remove an earlier holder's temp and out dirs");
-            }
-        }
-        Ok(batch)
     }
 
     /// Mark every identity in a same-process launch batch failed. Each identity
@@ -947,15 +886,11 @@ impl Store {
         scope: &AgentLaunchScope,
     ) -> Result<()> {
         self.commit(|txn| {
-            txn.append(&self.agent_launch_event(
+            txn.append(&self.failed_launch_event(
                 identity,
-                AgentLaunchState::Failed,
                 &scope.session_name,
                 &scope.cwd,
                 scope.branch.as_deref(),
-                None,
-                None,
-                None,
             ))
         })
     }
@@ -1014,14 +949,10 @@ impl Store {
             if agent.status == crate::agents::AgentStatus::Failed {
                 return Ok(true);
             }
-            txn.append(&self.agent_launch_event(
+            txn.append(&self.failed_launch_event(
                 &reservation_identity(agent),
-                AgentLaunchState::Failed,
                 session_name,
                 cwd,
-                None,
-                None,
-                None,
                 None,
             ))?;
             Ok(true)
@@ -1057,10 +988,14 @@ impl Store {
                 AgentLaunchState::Bound,
                 session_name,
                 cwd,
-                None,
-                None,
-                Some(pane_id),
-                system_prompt_digest,
+                |payload| {
+                    payload.pane_id = Some(pane_id.clone());
+                    payload.runtime_owner = Some(runtime::current_process_owner(
+                        RuntimeOwnerKind::Agent,
+                        identity.agent_id.as_str(),
+                    ));
+                    payload.system_prompt_digest = system_prompt_digest.map(ToOwned::to_owned);
+                },
             ))
         })
     }
@@ -1095,12 +1030,7 @@ impl Store {
                 .zip(launch.and_then(|launch| launch.epoch))
                 .filter(|(_, epoch)| *epoch > 0)
                 && !crate::agents::state::epoch_stood(agents.iter(), launch_id, epoch)
-                && agents.iter().any(|row| {
-                    row.launch_key() == launch_id
-                        && row.epoch == epoch
-                        && row.agent_id.is_provisional()
-                        && row.session_over()
-                })
+                && has_ended_reservation(&agents, launch_id, epoch)
             {
                 return Err(StoreErr::AgentLaunchIdentity(SWAP_NEVER_BOUND.into()));
             }
@@ -1184,62 +1114,84 @@ impl Store {
         session_name: &str,
         cwd: &Path,
     ) -> Result<()> {
-        self.commit(|txn| {
-            txn.append(&self.agent_launch_event(
-                identity,
-                AgentLaunchState::Failed,
-                session_name,
-                cwd,
-                None,
-                None,
-                None,
-                None,
-            ))
-        })
+        self.commit(|txn| txn.append(&self.failed_launch_event(identity, session_name, cwd, None)))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn starting_launch_event(
+        &self,
+        identity: &AgentLaunchIdentity,
+        scope: &AgentLaunchScope,
+        at: jiff::Timestamp,
+    ) -> EventEnvelope {
+        let mut event = self.agent_launch_event(
+            identity,
+            AgentLaunchState::Starting,
+            &scope.session_name,
+            &scope.cwd,
+            |payload| {
+                payload.worktree_branch = scope.branch.clone();
+                payload.description = scope
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|description| !description.is_empty())
+                    .map(ToOwned::to_owned);
+            },
+        );
+        event.timestamp = at;
+        event
+    }
+
+    fn failed_launch_event(
+        &self,
+        identity: &AgentLaunchIdentity,
+        session_name: &str,
+        cwd: &Path,
+        branch: Option<&str>,
+    ) -> EventEnvelope {
+        self.agent_launch_event(
+            identity,
+            AgentLaunchState::Failed,
+            session_name,
+            cwd,
+            |payload| payload.worktree_branch = branch.map(ToOwned::to_owned),
+        )
+    }
+
     fn agent_launch_event(
         &self,
         identity: &AgentLaunchIdentity,
         state: AgentLaunchState,
         session_name: &str,
         cwd: &Path,
-        branch: Option<&str>,
-        description: Option<&str>,
-        pane_id: Option<&crate::ids::PaneId>,
-        system_prompt_digest: Option<&str>,
+        fill: impl FnOnce(&mut AgentLaunchPayload),
     ) -> EventEnvelope {
-        let runtime_owner = pane_id.map(|_| {
-            runtime::current_process_owner(RuntimeOwnerKind::Agent, identity.agent_id.as_str())
-        });
+        let mut payload = AgentLaunchPayload {
+            system_prompt_digest: None,
+            agent_id: identity.agent_id.clone(),
+            launch_id: Some(identity.launch_id().clone()),
+            agent_name: identity.name.clone(),
+            agent_name_explicit: identity.name_explicit,
+            launch: identity.launch.clone(),
+            state,
+            run_id: identity.run_id.clone(),
+            pane_id: None,
+            runtime_owner: None,
+            worktree_path: Some(cwd.to_string_lossy().into_owned()),
+            worktree_branch: None,
+            prompt: identity
+                .prompt
+                .as_deref()
+                .filter(|prompt| !prompt.trim().is_empty())
+                .map(ToOwned::to_owned),
+            description: None,
+        };
+        fill(&mut payload);
         EventEnvelope::agent_launched(
             self.inner.paths.workspace_id.clone(),
             session_name,
             &identity.kind,
-            AgentLaunchPayload {
-                system_prompt_digest: system_prompt_digest.map(ToOwned::to_owned),
-                agent_id: identity.agent_id.clone(),
-                launch_id: Some(identity.launch_id().clone()),
-                agent_name: identity.name.clone(),
-                agent_name_explicit: identity.name_explicit,
-                launch: identity.launch.clone(),
-                state,
-                run_id: identity.run_id.clone(),
-                pane_id: pane_id.cloned(),
-                runtime_owner,
-                worktree_path: Some(cwd.to_string_lossy().into_owned()),
-                worktree_branch: branch.map(ToOwned::to_owned),
-                prompt: identity
-                    .prompt
-                    .as_deref()
-                    .filter(|prompt| !prompt.trim().is_empty())
-                    .map(ToOwned::to_owned),
-                description: description
-                    .map(str::trim)
-                    .filter(|description| !description.is_empty())
-                    .map(ToOwned::to_owned),
-            },
+            payload,
         )
     }
 
@@ -1444,12 +1396,9 @@ fn allocate_agent_launch_identities(
             }
         };
         taken.insert(name.clone());
+        let login = resolve_launch_login(request, || accounts.name(&request.kind))?;
         let mut launch = request.launch.clone();
-        let login = match &request.login {
-            LaunchLogin::RoomDefault => accounts.name(&request.kind).map_err(Box::new)?,
-            LaunchLogin::Pinned(name) => name.clone(),
-        };
-        launch.login = (!login.is_default()).then_some(login);
+        launch.login = login;
         identities.push(AgentLaunchIdentity {
             kind: request.kind.clone(),
             agent_id: request.agent_id.clone(),
@@ -1477,6 +1426,41 @@ fn swap_source_ended<'a>(
         .all(AgentState::session_over)
 }
 
+fn read_room_accounts(
+    paths: &StatePaths,
+) -> std::result::Result<crate::agents::RoomAccounts, crate::agents::RoomLoginErr> {
+    crate::agents::room_accounts(
+        &paths.workspace_record,
+        None,
+        &crate::config::MachineConfig::load_lenient(),
+    )
+}
+
+fn resolve_launch_login(
+    request: &AgentLaunchRequest,
+    room_default: impl FnOnce()
+        -> std::result::Result<crate::ids::LoginName, crate::agents::RoomLoginErr>,
+) -> Result<Option<crate::ids::LoginName>> {
+    let login = match &request.login {
+        LaunchLogin::RoomDefault => room_default().map_err(Box::new)?,
+        LaunchLogin::Pinned(name) => name.clone(),
+    };
+    Ok((!login.is_default()).then_some(login))
+}
+
+fn has_ended_reservation(
+    agents: &snapshot::AgentRollup,
+    launch_id: &AgentSessionId,
+    epoch: u32,
+) -> bool {
+    agents.iter().any(|row| {
+        row.launch_key() == launch_id
+            && row.epoch == epoch
+            && row.agent_id.is_provisional()
+            && row.session_over()
+    })
+}
+
 /// The identity of a swap of `source`'s agent, decided over every retained
 /// row: the source must be a live holder row of a launch with no reservation
 /// still starting, and the new epoch is one past the highest on the launch.
@@ -1484,7 +1468,10 @@ fn swap_identity(
     agents: &snapshot::AgentRollup,
     source: &AgentState,
     request: &AgentLaunchRequest,
-    accounts: impl FnOnce() -> Result<crate::agents::RoomAccounts>,
+    accounts: impl FnOnce() -> std::result::Result<
+        crate::agents::RoomAccounts,
+        crate::agents::RoomLoginErr,
+    >,
 ) -> Result<AgentLaunchIdentity> {
     let handle = source
         .name
@@ -1512,12 +1499,9 @@ fn swap_identity(
         .ok_or_else(|| StoreErr::SwapEpochOverflow {
             agent: handle.clone(),
         })?;
-    let login = match &request.login {
-        LaunchLogin::RoomDefault => accounts()?.name(&request.kind).map_err(Box::new)?,
-        LaunchLogin::Pinned(name) => name.clone(),
-    };
+    let login = resolve_launch_login(request, || accounts()?.name(&request.kind))?;
     let mut params = request.launch.clone();
-    params.login = (!login.is_default()).then_some(login);
+    params.login = login;
     params.epoch = Some(epoch);
     Ok(AgentLaunchIdentity {
         kind: request.kind.clone(),
