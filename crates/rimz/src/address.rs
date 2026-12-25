@@ -35,6 +35,8 @@
 //! addressing the room from a bare directory workspace still reaches every
 //! agent.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::agents::AgentState;
@@ -493,21 +495,101 @@ pub fn resolve_many<'a>(
     Roster::of(snapshot).resolve_many(raw, worktree_flag, current_channel)
 }
 
-/// A snapshot's addressable agents and their launch occupants, built once for
-/// a caller that resolves or addresses many agents of one snapshot.
-struct Roster<'a> {
-    snapshot: &'a SidebarSnapshot,
-    candidates: Vec<&'a AgentState>,
-    launch_candidates: Vec<&'a AgentState>,
-    /// `candidates` and `launch_candidates` narrowed to each lane asked so far.
-    lanes: std::cell::RefCell<Vec<LaneCandidates<'a>>>,
+type LaneCandidates<C> = (Option<LaneSelector>, Vec<C>, Vec<C>);
+
+struct Pool<'p, C: Clone> {
+    candidates: Cow<'p, [C]>,
+    launch_candidates: Cow<'p, [C]>,
+    lanes: RefCell<Vec<LaneCandidates<C>>>,
 }
 
-type LaneCandidates<'a> = (
-    Option<LaneSelector>,
-    Vec<&'a AgentState>,
-    Vec<&'a AgentState>,
-);
+impl<'a, 'p, C: Candidate<'a>> Pool<'p, C> {
+    fn new(
+        candidates: impl Into<Cow<'p, [C]>>,
+        launch_candidates: impl Into<Cow<'p, [C]>>,
+    ) -> Self {
+        Self {
+            candidates: candidates.into(),
+            launch_candidates: launch_candidates.into(),
+            lanes: RefCell::default(),
+        }
+    }
+
+    fn select_in_lane(&self, selector: &AgentSelector, lane: Option<&LaneSelector>) -> Vec<C> {
+        let mut lanes = self.lanes.borrow_mut();
+        let index = lanes
+            .iter()
+            .position(|(known, ..)| known.as_ref() == lane)
+            .unwrap_or_else(|| {
+                lanes.push((
+                    lane.cloned(),
+                    channel_candidates(&self.candidates, lane),
+                    channel_candidates(&self.launch_candidates, lane),
+                ));
+                lanes.len() - 1
+            });
+        let (_, in_lane, launch_in_lane) = &lanes[index];
+        select_with_launch_candidates(selector, in_lane, launch_in_lane)
+    }
+
+    fn resolve(
+        &self,
+        raw: &str,
+        worktree_flag: Option<&str>,
+        current_channel: &AddressContext,
+    ) -> Result<Vec<C>, TargetErr> {
+        match parse_target(raw)? {
+            Target::Pane(pane) => {
+                resolve_by_pane(raw, &pane, &self.launch_candidates).map(|one| vec![one])
+            }
+            Target::Mention { selector, channel } => {
+                let origin = if channel.is_some() || worktree_flag.is_some() {
+                    ChannelOrigin::Explicit
+                } else {
+                    current_channel.origin
+                };
+                let channel = reconcile_channel(
+                    raw,
+                    channel.as_deref(),
+                    worktree_flag,
+                    current_channel.channel.as_ref().map(LaneName::as_str),
+                )?;
+                let lane = channel
+                    .as_deref()
+                    .map(|channel| LaneSelector::parse(Some(channel)));
+                let exact_session = exact_session_match(&selector, &self.candidates);
+                match exact_session.as_slice() {
+                    [one] => return Ok(vec![*one]),
+                    [] => {}
+                    many => {
+                        return Err(TargetErr::Ambiguous {
+                            target: raw.to_owned(),
+                            candidates: render_candidates(many, &self.candidates),
+                        });
+                    }
+                }
+                let matches = self.select_in_lane(&selector, lane.as_ref());
+                if !matches.is_empty() {
+                    return Ok(matches);
+                }
+                Err(no_match_error(
+                    &self.candidates,
+                    &self.launch_candidates,
+                    raw,
+                    &selector,
+                    lane.as_ref(),
+                    origin,
+                    worktree_flag.is_some(),
+                ))
+            }
+        }
+    }
+}
+
+struct Roster<'a> {
+    snapshot: &'a SidebarSnapshot,
+    pool: Pool<'a, &'a AgentState>,
+}
 
 impl<'a> Roster<'a> {
     fn of(snapshot: &'a SidebarSnapshot) -> Self {
@@ -515,40 +597,21 @@ impl<'a> Roster<'a> {
         let launch_candidates = launch_occupants(candidates.iter().copied());
         Self {
             snapshot,
-            candidates,
-            launch_candidates,
-            lanes: std::cell::RefCell::default(),
+            pool: Pool::new(candidates, launch_candidates),
         }
     }
 
-    fn in_lane(&self, lane: Option<&LaneSelector>) -> (Vec<&'a AgentState>, Vec<&'a AgentState>) {
-        let mut lanes = self.lanes.borrow_mut();
-        if let Some((_, in_lane, launch_in_lane)) =
-            lanes.iter().find(|(known, ..)| known.as_ref() == lane)
-        {
-            return (in_lane.clone(), launch_in_lane.clone());
-        }
-        let in_lane = channel_candidates(&self.candidates, lane);
-        let launch_in_lane = channel_candidates(&self.launch_candidates, lane);
-        lanes.push((lane.cloned(), in_lane.clone(), launch_in_lane.clone()));
-        (in_lane, launch_in_lane)
+    fn candidates(&self) -> &[&'a AgentState] {
+        &self.pool.candidates
     }
 
-    /// [`resolve_many`] over this roster.
     fn resolve_many(
         &self,
         raw: &str,
         worktree_flag: Option<&str>,
         current_channel: &AddressContext,
     ) -> Result<Vec<&'a AgentState>, TargetErr> {
-        resolve_in_lanes(
-            raw,
-            worktree_flag,
-            current_channel,
-            &self.candidates,
-            &self.launch_candidates,
-            |lane| self.in_lane(lane),
-        )
+        self.pool.resolve(raw, worktree_flag, current_channel)
     }
 
     fn first_unique_form(
@@ -563,9 +626,8 @@ impl<'a> Roster<'a> {
         })
     }
 
-    /// [`paste_address`] over this roster.
     fn paste_address(&self, agent: &AgentState, reader: &AddressContext) -> String {
-        let peers = &self.candidates;
+        let peers = self.candidates();
         let full = agent_handle(agent, peers, true);
         if !peers.contains(&agent) {
             return agent.session_id().map_or(full, |id| format!("@{id}"));
@@ -583,7 +645,6 @@ impl<'a> Roster<'a> {
         .unwrap_or(full)
     }
 
-    /// [`instance_address`] over this roster.
     fn instance_address(&self, agent: &AgentState, reader: &AddressContext) -> String {
         let named = agent
             .name
@@ -604,7 +665,7 @@ impl<'a> Roster<'a> {
             });
         let session = agent.session_id().map(|id| format!("@{id}"));
         let fallback = format!("@{}", agent.agent_id);
-        if !self.candidates.contains(&agent) {
+        if !self.candidates().contains(&agent) {
             return session.or(named).unwrap_or(fallback);
         }
         self.first_unique_form(
@@ -630,13 +691,7 @@ pub(crate) fn resolve_agents<'a>(
     candidates: &[&'a AgentState],
 ) -> Result<Vec<&'a AgentState>, TargetErr> {
     let launch_candidates = launch_occupants(candidates.iter().copied());
-    resolve_mentions_with_launch_candidates(
-        raw,
-        worktree_flag,
-        current_channel,
-        candidates,
-        &launch_candidates,
-    )
+    Pool::new(candidates, launch_candidates).resolve(raw, worktree_flag, current_channel)
 }
 
 /// Resolve a target to exactly one agent from a caller-supplied durable
@@ -668,7 +723,7 @@ pub fn resolve_targets<'a>(
     current_channel: &AddressContext,
 ) -> Result<Vec<&'a PaneAgent>, TargetErr> {
     let candidates: Vec<&PaneAgent> = snapshot.agent_panes.iter().collect();
-    resolve_mentions(raw, worktree_flag, current_channel, &candidates)
+    Pool::new(&candidates, &candidates).resolve(raw, worktree_flag, current_channel)
 }
 
 /// One resolved live pane and any lifecycle card it represents.
@@ -775,24 +830,6 @@ pub(crate) fn shadowed_by_pane_owner(snapshot: &SidebarSnapshot, agent: &AgentSt
     })
 }
 
-/// The shared mention/pane resolution over any candidate source. `candidates`
-/// are the roots in every channel; the channel narrows them for the match while
-/// the unfiltered set seeds the channel-aware miss.
-fn resolve_mentions<'a, C: Candidate<'a>>(
-    raw: &str,
-    worktree_flag: Option<&str>,
-    current_channel: &AddressContext,
-    candidates: &[C],
-) -> Result<Vec<C>, TargetErr> {
-    resolve_mentions_with_launch_candidates(
-        raw,
-        worktree_flag,
-        current_channel,
-        candidates,
-        candidates,
-    )
-}
-
 /// The candidates a mention without its own `#channel` selects from: those in
 /// `lane`, or every one when the caller stands outside every lane.
 fn channel_candidates<'a, C: Candidate<'a>>(
@@ -804,87 +841,6 @@ fn channel_candidates<'a, C: Candidate<'a>>(
         .copied()
         .filter(|candidate| lane.is_none_or(|lane| candidate.in_lane(lane)))
         .collect()
-}
-
-fn resolve_mentions_with_launch_candidates<'a, C: Candidate<'a>>(
-    raw: &str,
-    worktree_flag: Option<&str>,
-    current_channel: &AddressContext,
-    candidates: &[C],
-    launch_candidates: &[C],
-) -> Result<Vec<C>, TargetErr> {
-    resolve_in_lanes(
-        raw,
-        worktree_flag,
-        current_channel,
-        candidates,
-        launch_candidates,
-        |lane| {
-            (
-                channel_candidates(candidates, lane),
-                channel_candidates(launch_candidates, lane),
-            )
-        },
-    )
-}
-
-/// The resolution itself; `in_lane` gives `candidates` and `launch_candidates`
-/// narrowed to a lane, as [`channel_candidates`] narrows them.
-fn resolve_in_lanes<'a, C: Candidate<'a>>(
-    raw: &str,
-    worktree_flag: Option<&str>,
-    current_channel: &AddressContext,
-    candidates: &[C],
-    launch_candidates: &[C],
-    in_lane: impl FnOnce(Option<&LaneSelector>) -> (Vec<C>, Vec<C>),
-) -> Result<Vec<C>, TargetErr> {
-    match parse_target(raw)? {
-        Target::Pane(pane) => resolve_by_pane(raw, &pane, launch_candidates).map(|one| vec![one]),
-        Target::Mention { selector, channel } => {
-            let origin = if channel.is_some() || worktree_flag.is_some() {
-                ChannelOrigin::Explicit
-            } else {
-                current_channel.origin
-            };
-            let channel = reconcile_channel(
-                raw,
-                channel.as_deref(),
-                worktree_flag,
-                current_channel.channel.as_ref().map(LaneName::as_str),
-            )?;
-            let lane = channel
-                .as_deref()
-                .map(|channel| LaneSelector::parse(Some(channel)));
-            // A full session id is a pinned instance address, so it resolves
-            // across channels like a pane id. Short prefixes still use the
-            // channel-scoped selector path below.
-            let exact_session = exact_session_match(&selector, candidates);
-            match exact_session.as_slice() {
-                [one] => return Ok(vec![*one]),
-                [] => {}
-                many => {
-                    return Err(TargetErr::Ambiguous {
-                        target: raw.to_owned(),
-                        candidates: render_candidates(many, candidates),
-                    });
-                }
-            }
-            let (in_channel, launch_in_channel) = in_lane(lane.as_ref());
-            let matches = select_with_launch_candidates(&selector, &in_channel, &launch_in_channel);
-            if !matches.is_empty() {
-                return Ok(matches);
-            }
-            Err(no_match_error(
-                candidates,
-                launch_candidates,
-                raw,
-                &selector,
-                lane.as_ref(),
-                origin,
-                worktree_flag.is_some(),
-            ))
-        }
-    }
 }
 
 /// Choose the winning tier over `candidates`, then match against the tier's
@@ -1292,18 +1248,24 @@ fn classify_selector(selector: &str) -> AgentSelector {
     AgentSelector::NameOrSession(selector.to_owned())
 }
 
-fn select<'a, C: Candidate<'a>>(selector: &AgentSelector, candidates: &[C]) -> Vec<C> {
-    let Some(tier) = winning_tier(selector, candidates) else {
-        return Vec::new();
-    };
-    select_at_tier(tier, selector, candidates)
+impl AgentSelector {
+    const fn tiers(&self) -> &'static [SelectorTier] {
+        match self {
+            Self::All => &[SelectorTier::All],
+            Self::Leader => &[],
+            Self::Kind(_) => &[SelectorTier::Role, SelectorTier::Kind],
+            Self::KindOrdinal(..) => &[SelectorTier::KindOrdinal],
+            Self::NameOrSession(_) => &[
+                SelectorTier::Role,
+                SelectorTier::ExplicitName,
+                SelectorTier::Profile,
+                SelectorTier::Name,
+                SelectorTier::SessionPrefix,
+            ],
+        }
+    }
 }
 
-/// Select candidates matching `tier`. `ExplicitName` and `Name` skip rows
-/// marked `replaced` (from a `restart` or `molt` swap) so `@name` resolves to
-/// the launch holder in both [`select_with_launch_candidates`] and handle
-/// rendering ([`select`]), while co-resident non-replaced conversations of one
-/// launch keep their names and `SessionPrefix` keeps reading every row.
 fn select_at_tier<'a, C: Candidate<'a>>(
     tier: SelectorTier,
     selector: &AgentSelector,
@@ -1320,52 +1282,19 @@ fn select_at_tier<'a, C: Candidate<'a>>(
     if tier == SelectorTier::Role {
         matches = C::role_matches(matches);
     }
-    if let (SelectorTier::SessionPrefix, AgentSelector::NameOrSession(selector)) = (tier, selector)
-    {
-        matches = prefer_exact_session(selector, matches);
-    }
     matches
 }
 
-/// Returns `None` for [`AgentSelector::Leader`], which resolves only through
-/// [`resolve_leader`] and never matches stored agents directly.
 fn winning_tier<'a, C: Candidate<'a>>(
     selector: &AgentSelector,
     candidates: &[C],
 ) -> Option<SelectorTier> {
-    match selector {
-        AgentSelector::All => Some(SelectorTier::All),
-        AgentSelector::Leader => None,
-        AgentSelector::Kind(kind) => Some(
-            if candidates
-                .iter()
-                .copied()
-                .any(|candidate| candidate.role() == Some(kind.as_str()))
-            {
-                SelectorTier::Role
-            } else {
-                SelectorTier::Kind
-            },
-        ),
-        AgentSelector::KindOrdinal(..) => Some(SelectorTier::KindOrdinal),
-        AgentSelector::NameOrSession(_) => Some(
-            [
-                SelectorTier::Role,
-                SelectorTier::ExplicitName,
-                SelectorTier::Profile,
-                SelectorTier::Name,
-                SelectorTier::SessionPrefix,
-            ]
-            .into_iter()
-            .find(|tier| {
-                candidates
-                    .iter()
-                    .copied()
-                    .any(|candidate| tier_matches(*tier, selector, candidate))
-            })
-            .unwrap_or(SelectorTier::SessionPrefix),
-        ),
-    }
+    selector.tiers().iter().copied().find(|&tier| {
+        candidates
+            .iter()
+            .copied()
+            .any(|candidate| tier_matches(tier, selector, candidate))
+    })
 }
 
 fn tier_matches<'a, C: Candidate<'a>>(
@@ -1488,15 +1417,6 @@ pub fn role_holders<'a>(
             .filter(|member| !member.replaced)
             .collect(),
     )
-}
-
-fn prefer_exact_session<'a, C: Candidate<'a>>(selector: &str, candidates: Vec<C>) -> Vec<C> {
-    let exact: Vec<C> = candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.session_id() == Some(selector))
-        .collect();
-    if exact.is_empty() { candidates } else { exact }
 }
 
 /// Build the right miss for a mention that matched nothing. When a channel was
@@ -2182,7 +2102,7 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
         let selector = classify_selector(text);
         let exact = exact_session_match(&selector, candidates);
         let matches = if exact.is_empty() {
-            select(&selector, candidates)
+            select_with_launch_candidates(&selector, candidates, candidates)
         } else {
             exact
         };
