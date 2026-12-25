@@ -655,7 +655,7 @@ fn render_lsp_refusal(
         let mut text = format!(
             "needs {}, {}",
             bytes(shortfall.estimate_bytes),
-            shortfall.headroom()
+            shortfall.headroom
         );
         if !shortfall.holders.is_empty() {
             let holders = shortfall
