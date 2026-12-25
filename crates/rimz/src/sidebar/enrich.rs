@@ -272,13 +272,13 @@ fn disambiguate_group_labels(snapshot: &mut SidebarSnapshot) {
         .enumerate()
     {
         group.label_qualifier = None;
-        if group.kind == SidebarWorktreeKind::Channel {
-            continue;
-        }
         let Some(place) = &group.place else {
             continue;
         };
         group.label_qualifier = place.foreign_qualifier(&group.label);
+        if group.kind == SidebarWorktreeKind::Channel {
+            continue;
+        }
         let components = place
             .path
             .components()
