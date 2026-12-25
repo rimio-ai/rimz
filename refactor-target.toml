@@ -87,7 +87,7 @@ surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/lsp"
-surface-budget = 124
+surface-budget = 122
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"
@@ -2133,11 +2133,6 @@ reason = "Broker already depends on query error vocabulary, so keeping URI conve
 
 [[verdict]]
 kind = "item"
-key = "lsp::broker::initialize_and_run"
-reason = "Keep initializationOptions and capabilities overrides after initialize_params (pass 26a)."
-
-[[verdict]]
-kind = "item"
 key = "lsp::admission::RequiredDecision"
 reason = "Queue outcome remains distinct from policy and the memory fit predicate (pass 26a)."
 
@@ -2154,7 +2149,7 @@ reason = "Three decisions on one terminal status: supervised output prints run f
 [[verdict]]
 kind = "guard"
 key = "$0.wait_for_required.is_empty()"
-reason = "One admission outcome read three ways: lsp::admission releases the queue ticket, cli/lsp_admission skips the wait report, cli/lsp bails with no matching root-markers before polling; each site owns what an empty wait list means (pass 28a, after pass 26a's review of lsp)."
+reason = "One admission outcome read three ways: lsp::admission releases the queue ticket, launcher/lsp_admission skips the wait report, cli/lsp bails with no matching root-markers before polling; each site owns what an empty wait list means (pass 28a, after pass 26a's review of lsp)."
 
 [[verdict]]
 kind = "guard"
@@ -2605,3 +2600,8 @@ reason = "The case table from one lifecycle signal and its transition to the row
 kind = "item"
 key = "remote::tty::RelayScanner::feed"
 reason = "One byte-state machine: the plain-text branch, the escape grammar and the room-open sentinel match all act on the held sequence, the watching flag and release. Lifting the grammar or the text bookkeeping gives single-caller helpers over those same fields and shifts cx without deleting logic (atlas caveat 17) (pass r1-035)."
+
+[[verdict]]
+kind = "guard"
+key = "$0Some($1)=$2.forced_retire"
+reason = "One pending forced retirement answered three ways: lsp::broker::Model::exit ends the broker with its reason, lsp::broker::router::Router::attach refuses the editor before the connection is upgraded, and lsp::broker::socket::query_with_answer_timeout refuses the query. Each ranks it differently: exit puts a stopped entry first, while attach and query put the forced retirement ahead of the closing and stopped checks, so one helper would hide that order (pass r1-031)."
