@@ -141,7 +141,7 @@ pub enum Outcome {
 pub fn bridge(
     entry: &registry::Entry,
     input: impl Read + Send + 'static,
-    output: impl Write + Send + 'static,
+    mut output: impl Write + Send + 'static,
     first: &Value,
 ) -> Result<Outcome> {
     if crate::workspace::record::project_root_is_foreign_pid_ns(
@@ -204,12 +204,9 @@ pub fn bridge(
         .spawn(move || {
             let mut input = BufReader::new(input);
             let outcome = loop {
-                let frame = match input.fill_buf() {
-                    Ok([]) => break Outcome::EditorClosed,
-                    Ok(_) => match protocol::read_frame(&mut input) {
-                        Ok(frame) => frame,
-                        Err(error) => break Outcome::EditorFailed(error.to_string()),
-                    },
+                let frame = match read_next_frame(&mut input) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break Outcome::EditorClosed,
                     Err(error) => break Outcome::EditorFailed(error.to_string()),
                 };
                 let exit = frame["method"] == "exit";
@@ -230,7 +227,6 @@ pub fn bridge(
     std::thread::Builder::new()
         .name("lsp-editor-output".into())
         .spawn(move || {
-            let mut output = output;
             let closed = relay(&mut reader, &mut output);
             let outcome = if *exit_forwarded.lock().unwrap_or_else(|e| e.into_inner()) {
                 Outcome::EditorClosed
@@ -246,21 +242,21 @@ pub fn bridge(
     Ok(outcome)
 }
 
+fn read_next_frame(reader: &mut impl BufRead) -> Result<Option<Value>> {
+    if reader.fill_buf()?.is_empty() {
+        return Ok(None);
+    }
+    protocol::read_frame(reader).map(Some)
+}
+
 /// Copies broker frames to the editor until one side fails. A terminal stop
 /// sends its reason as the connection's last frame, before the broker closes it.
 fn relay(reader: &mut impl BufRead, output: &mut impl Write) -> Outcome {
     let mut stopped = None;
     loop {
-        let frame = match reader.fill_buf() {
-            Ok([]) => {
-                return Outcome::BrokerClosed(
-                    stopped.map_or_else(|| "closed".into(), |reason| format!("stopped: {reason}")),
-                );
-            }
-            Ok(_) => match protocol::read_frame(reader) {
-                Ok(frame) => frame,
-                Err(error) => return Outcome::BrokerClosed(error.to_string()),
-            },
+        let frame = match read_next_frame(reader) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
             Err(error) => return Outcome::BrokerClosed(error.to_string()),
         };
         if frame["method"] == protocol::STOPPED {
@@ -273,6 +269,9 @@ fn relay(reader: &mut impl BufRead, output: &mut impl Write) -> Outcome {
             return Outcome::EditorFailed(error.to_string());
         }
     }
+    Outcome::BrokerClosed(
+        stopped.map_or_else(|| "closed".into(), |reason| format!("stopped: {reason}")),
+    )
 }
 
 fn editor_root(root: Option<&Path>, first: &Value, cwd: &Path) -> Result<PathBuf> {
