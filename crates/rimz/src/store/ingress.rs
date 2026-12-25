@@ -117,6 +117,7 @@ pub fn append(
     event_log::log_len(&paths.hook_ingress_log)
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub fn read_from_offset(
     paths: &StatePaths,
     start: u64,
@@ -247,12 +248,15 @@ pub(crate) fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogEr
 }
 
 pub(crate) fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr> {
+    let _lock = SharedAppendLock::acquire(&paths.hook_ingress_lock)
+        .map_err(lock_error(&paths.hook_ingress_lock))?;
     let start = read_cursor(paths)?.applied;
+    let through = event_log::log_len(&paths.hook_ingress_log)?;
     let mut frames = Vec::new();
     event_log::visit_records_through_offset(
         &paths.hook_ingress_log,
         start,
-        event_log::log_len(&paths.hook_ingress_log)?,
+        through,
         false,
         |frame, _| frames.push(frame),
     )?;

@@ -719,3 +719,56 @@ fn ingress_reads_do_not_charge_event_log_fold_bytes() {
     assert!(crate::lane::event_log_bytes_read(lane) > lane_before);
     assert!(event_log::testkit::bytes_read() > global_before);
 }
+
+#[test]
+fn peek_pending_waits_for_truncation_and_sees_post_reset_frame() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let mut first = frame();
+    first.payload = "long-payload-".repeat(32);
+    let first_end = seed(&paths, &first);
+    let workspace = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
+    write_cursor(&paths, &cursor_at(first_end, &first, Some(1)), &workspace).unwrap();
+
+    let ingress = WorkspaceLock::acquire(&paths.hook_ingress_lock).unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let reader_paths = paths.clone();
+    let reader = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        result_tx.send(peek_pending(&reader_paths)).unwrap();
+    });
+
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let early = result_rx.recv_timeout(Duration::from_millis(100));
+
+    let mut second = frame();
+    second.payload = "short".into();
+    crate::disk::atomic::truncate_file(&paths.hook_ingress_log, 0).unwrap();
+    write_cursor_cache(
+        &paths,
+        &HookDrainCursor {
+            applied_frames: Some(0),
+            ..HookDrainCursor::default()
+        },
+        &workspace,
+    )
+    .unwrap();
+    event_log::append(&paths.hook_ingress_log, &second).unwrap();
+    assert!(event_log::log_len(&paths.hook_ingress_log).unwrap() < first_end);
+    drop(ingress);
+    drop(workspace);
+
+    let frames = match early {
+        Ok(result) => result.unwrap(),
+        Err(_) => result_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap(),
+    };
+    reader.join().unwrap();
+    assert_eq!(frames, vec![second]);
+}
