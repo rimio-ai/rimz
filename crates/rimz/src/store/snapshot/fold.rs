@@ -377,7 +377,7 @@ pub(crate) fn agent_rollup_with_carryover(
     .to_vec()
 }
 
-const ROLLUP_CACHE_VERSION: u32 = 108;
+const ROLLUP_CACHE_VERSION: u32 = 109;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RollupCache {

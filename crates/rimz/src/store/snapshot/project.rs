@@ -1581,13 +1581,6 @@ fn assemble_agent_state(
     );
     let worktree = worktree_projection(observation, prior, event_name);
     let runtime_owner = runtime_projection(observation, prior, agent_id);
-    let provider_subagent = parent_agent_id.is_some()
-        && (adopting_root || prior.is_none_or(|prior| prior.launch_depth.is_none()));
-    let task = task_projection(
-        observation,
-        (!adopting_root).then_some(prior).flatten(),
-        provider_subagent,
-    );
     state.ended_at = ended_at;
     state.end_reason = ended_at.and_then(|_| {
         observation.end_reason.or_else(|| {
@@ -1611,7 +1604,15 @@ fn assemble_agent_state(
         state.worktree_branches.insert(branch.clone());
         state.worktree_branch = Some(branch);
     }
-    state.task = task;
+    if adopting_root || (!state.ping_turn && transition.ping.is_none()) {
+        let provider_subagent = state.parent_agent_id.is_some()
+            && (adopting_root || prior.is_none_or(|prior| prior.launch_depth.is_none()));
+        state.task = task_projection(
+            observation,
+            (!adopting_root).then_some(prior).flatten(),
+            provider_subagent,
+        );
+    }
     if let Some(prompt) = observation.prompt.as_deref()
         && !state.ping_turn
     {
