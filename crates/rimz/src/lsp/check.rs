@@ -1,6 +1,10 @@
 //! Validate Markdown anchors against checkout files and language-server outlines.
 
-use super::{LspErr, invoke::QueryContext, registry};
+use super::{
+    LspErr,
+    invoke::{Asker, QueryContext},
+    registry,
+};
 use super::{protocol::Symbols, query};
 use pulldown_cmark::{Event, Parser};
 use serde::Serialize;
@@ -97,57 +101,9 @@ fn check_file(
 
 struct Context<'a> {
     query: &'a QueryContext,
+    asker: Asker<'a>,
     files: Vec<PathBuf>,
     outlines: BTreeMap<PathBuf, FileOutline>,
-    failures: BTreeMap<String, Failure>,
-    usage: Option<(&'a super::usage::Log, &'static str)>,
-    /// `None` for `check` (which takes no server argument on either surface).
-    server_hint: Option<query::Surface>,
-}
-
-/// A server failure replayed for later files in the same call. Only a failed request was a
-/// query, so only its replays record usage; a selection failure never reached the server.
-struct Failure {
-    error: query::ServerErr,
-    asked: bool,
-}
-
-/// The memoized failure of `entry`'s server, its usage recorded again when the server was
-/// asked.
-fn replay_failure(
-    failures: &BTreeMap<String, Failure>,
-    usage: Option<(&super::usage::Log, &'static str)>,
-    entry: &registry::Entry,
-) -> Option<query::QueryErr> {
-    let failure = failures.get(&entry.server)?;
-    let result: Result<query::Output, _> = Err(failure.error.clone().into());
-    if failure.asked
-        && let Some((usage, kind)) = usage
-    {
-        usage.record(entry, kind, &result);
-    }
-    result.err()
-}
-
-/// Record a request's usage and memo a server failure for the rest of the call.
-fn record_request(
-    failures: &mut BTreeMap<String, Failure>,
-    usage: Option<(&super::usage::Log, &'static str)>,
-    entry: &registry::Entry,
-    result: &Result<query::Output, query::QueryErr>,
-) {
-    if let Some((usage, kind)) = usage {
-        usage.record(entry, kind, result);
-    }
-    if let Err(error) = result
-        && let Some(error) = error.server_error()
-    {
-        let failure = Failure {
-            error: error.clone(),
-            asked: true,
-        };
-        failures.insert(entry.server.clone(), failure);
-    }
 }
 
 struct FileOutline {
@@ -192,11 +148,9 @@ impl<'a> Context<'a> {
         files.dedup();
         Ok(Self {
             query,
+            asker: Asker::new(query, usage_kind, server_hint),
             files,
             outlines: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            usage: query.usage.as_ref().map(|log| (log, usage_kind)),
-            server_hint,
         })
     }
 
@@ -253,19 +207,9 @@ impl<'a> Context<'a> {
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
-        let (query, server_hint) = (self.query, self.server_hint);
         self.outline_with(
             path,
-            || {
-                query::select(
-                    &query.root,
-                    &query.entries,
-                    &query.servers,
-                    query.server.as_deref(),
-                    Some(path),
-                    server_hint,
-                )
-            },
+            |asker| asker.select(Some(path)),
             |server, path| {
                 query::execute(
                     server,
@@ -278,27 +222,17 @@ impl<'a> Context<'a> {
 
     /// Look `name` up as `def` does, on the server this call selects with no path.
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
-        let entry = query::select(
-            &self.query.root,
-            &self.query.entries,
-            &self.query.servers,
-            self.query.server.as_deref(),
-            None,
-            self.server_hint,
-        )?;
-        if let Some(error) = replay_failure(&self.failures, self.usage, &entry) {
-            return Err(error);
-        }
+        let entry = self.asker.select(None)?;
         let target = query::Target::Symbol(name.to_owned());
-        let result = query::execute(&entry, query::Verb::Def, &target);
-        record_request(&mut self.failures, self.usage, &entry, &result);
-        result
+        self.asker.ask(&entry, true, || {
+            query::execute(&entry, query::Verb::Def, &target)
+        })
     }
 
     fn outline_with(
         &mut self,
         path: &Path,
-        select: impl FnOnce() -> Result<registry::Entry, query::QueryErr>,
+        select: impl FnOnce(&Asker<'_>) -> Result<registry::Entry, query::QueryErr>,
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
@@ -309,39 +243,9 @@ impl<'a> Context<'a> {
         let file = match self.outlines.entry(path.to_owned()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                // Selection probes broker liveness, so check the memo before selecting again.
-                let mut candidates = query::matching_entries(
-                    &self.query.root,
-                    &self.query.entries,
-                    &self.query.servers,
-                    self.query.server.as_deref(),
-                    Some(extension),
-                );
-                let server = candidates.next().filter(|_| candidates.next().is_none());
-                if let Some(server) = server
-                    && let Some(error) = replay_failure(&self.failures, self.usage, server)
-                {
-                    return Err(error);
-                }
-                let result = match select() {
-                    Ok(selected) => {
-                        let result = request(&selected, path);
-                        record_request(&mut self.failures, self.usage, &selected, &result);
-                        result
-                    }
-                    Err(error) => {
-                        if let Some(server) = server
-                            && let Some(error) = error.server_error()
-                        {
-                            let failure = Failure {
-                                error: error.clone(),
-                                asked: false,
-                            };
-                            self.failures.insert(server.server.clone(), failure);
-                        }
-                        Err(error)
-                    }
-                };
+                let result = self
+                    .asker
+                    .ask_file(extension, select, |selected| request(selected, path));
                 let query::Output::Answer { result, .. } = result? else {
                     return Err(LspErr::Protocol(
                         "document symbols returned a lookup outcome".into(),
