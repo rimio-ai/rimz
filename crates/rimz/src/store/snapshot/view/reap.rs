@@ -23,7 +23,7 @@ impl SidebarSnapshot {
             let bindings = PaneBindingIndex::new(&self.agents);
             panes
                 .iter()
-                .filter(|pane| pane_admits_card(pane, None, &bindings))
+                .filter(|pane| pane_admits_card(pane, &bindings))
                 .map(|pane| &pane.pane_id)
                 .collect::<HashSet<_>>()
         });

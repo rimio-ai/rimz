@@ -115,7 +115,7 @@ impl SidebarSnapshot {
         let binding_index = PaneBindingIndex::new(&self.agents);
         let admitted: Vec<&PaneRef> = panes
             .iter()
-            .filter(|pane| pane_admits_card(pane, None, &binding_index))
+            .filter(|pane| pane_admits_card(pane, &binding_index))
             .collect();
         let kinds: BTreeSet<_> = observations
             .iter()
@@ -253,7 +253,7 @@ impl SidebarSnapshot {
         let bindings = PaneBindingIndex::new(&self.agents);
         panes
             .into_iter()
-            .filter(|pane| pane_admits_card(pane, None, &bindings))
+            .filter(|pane| pane_admits_card(pane, &bindings))
             .collect()
     }
 
@@ -268,7 +268,7 @@ impl SidebarSnapshot {
         let bindings = PaneBindingIndex::new(&self.agents);
         let admitted: Vec<&PaneRef> = panes
             .iter()
-            .filter(|pane| pane_admits_card(pane, None, &bindings))
+            .filter(|pane| pane_admits_card(pane, &bindings))
             .collect();
         let mut projection = self.rows_from_admitted_panes(&admitted, bindings);
         if let Some(unread_row_ids) = unread_row_ids {

@@ -2551,7 +2551,7 @@ fn ensure_card_admission_predicate(root: &Path) -> Result<()> {
         );
     };
     let fold_body = &body[fold_start..];
-    if !fold_body.contains("pane_admits_card(pane, None, &bindings)") {
+    if !fold_body.contains("pane_admits_card(pane, &bindings)") {
         bail!("with_live_panes_and_diagnostics must filter rows through pane_admits_card");
     }
     let mut violations = Vec::new();

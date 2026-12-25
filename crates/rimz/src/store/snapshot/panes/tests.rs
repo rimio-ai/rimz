@@ -119,56 +119,41 @@ fn card_admission_names_card_blockers() {
         command: None,
         ..pane_cmd("terminal_2", "tab_0", "zsh", None)
     };
-    for (label, pane, exclude, expected) in [
-        ("working pane", working.clone(), None, true),
-        (
-            "excluded pane id",
-            working.clone(),
-            Some(working.pane_id.clone()),
-            false,
-        ),
+    for (label, pane, expected) in [
+        ("working pane", working, true),
         (
             "sidebar chrome",
             pane_cmd("terminal_3", "tab_0", "rimz-sidebar", None),
-            None,
             false,
         ),
         (
             "remote-control host",
             pane_cmd("terminal_4", "tab_0", "rimz codex app-server serve", None),
-            None,
             false,
         ),
-        ("identityless pane", unreadable, None, true),
+        ("identityless pane", unreadable, true),
         (
             "daemon view without stamp",
             pane_cmd("terminal_7", "tab_1", "claude", Some("rimzd")),
-            None,
             false,
         ),
         (
             "dashboard view without stamp",
             pane_cmd("terminal_8", "tab_2", "claude", Some("dashboard")),
-            None,
             false,
         ),
-        ("daemon view stamped root", root_pane.clone(), None, true),
-        ("daemon view stamped child", child_pane, None, true),
+        ("daemon view stamped root", root_pane.clone(), true),
+        ("daemon view stamped child", child_pane, true),
         (
             "stamped host remains excluded",
             PaneRef {
                 spawn_command: Some("claude remote-control".to_owned()),
                 ..root_pane
             },
-            None,
             false,
         ),
     ] {
-        assert_eq!(
-            pane_admits_card(&pane, exclude.as_ref(), &bindings),
-            expected,
-            "{label}"
-        );
+        assert_eq!(pane_admits_card(&pane, &bindings), expected, "{label}");
     }
 }
 
