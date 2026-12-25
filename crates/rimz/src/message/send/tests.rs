@@ -242,18 +242,15 @@ fn decide_now_releases_compaction_continue_after_molt_to_separate_prompt_kind() 
     };
     let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
     let send = LiveSend::new(false, DeliveryKind::Steer);
-    let decided = decide_now(
-        &workspace,
-        &store,
-        &snapshot,
-        &target,
-        None,
-        &card_status,
-        &claimed,
-        false,
-        &send,
-    )
-    .unwrap();
+    let to = LiveTarget {
+        workspace: &workspace,
+        store: &store,
+        snapshot: &snapshot,
+        pane: &target,
+        bound: None,
+        card_status: &card_status,
+    };
+    let decided = to.decide_now(&claimed, false, &send).unwrap();
     match decided {
         Decided::Write { row, batch, .. } => {
             assert_eq!(row.as_ref().map(|r| r.kind.as_str()), Some("codex"));
