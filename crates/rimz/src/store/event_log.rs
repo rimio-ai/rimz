@@ -174,7 +174,7 @@ pub(crate) fn visit_from_offset(
     start: u64,
     mut visit: impl FnMut(EventEnvelope),
 ) -> Result<u64> {
-    visit_records_through_offset(path, start, u64::MAX, |event, _| visit(event))
+    visit_records_through_offset(path, start, u64::MAX, true, |event, _| visit(event))
 }
 
 pub(super) fn visit_existing_from_offset(
@@ -198,7 +198,7 @@ pub(super) fn visit_existing_from_offset(
         .map_err(EventLogErr::io(path))?;
     let reader = BufReader::new(file);
     let mut scanned = 0;
-    let end = scan_records(path, start, reader, &mut scanned, |event, _| {
+    let end = scan_records(path, start, reader, &mut scanned, true, |event, _| {
         visit(event);
     });
     testkit::count_path_bytes_read(path, scanned);
@@ -209,6 +209,7 @@ pub(super) fn visit_records_through_offset<T: DeserializeOwned>(
     path: &Path,
     start: u64,
     through: u64,
+    count_event_log: bool,
     visit: impl FnMut(T, u64),
 ) -> Result<u64> {
     use std::io::{BufReader, Read as _, Seek, SeekFrom};
@@ -222,7 +223,7 @@ pub(super) fn visit_records_through_offset<T: DeserializeOwned>(
         .map_err(EventLogErr::io(path))?;
     let reader = BufReader::new(file.take(through.saturating_sub(start)));
     let mut scanned = 0;
-    let scanned_through = scan_records(path, start, reader, &mut scanned, visit);
+    let scanned_through = scan_records(path, start, reader, &mut scanned, count_event_log, visit);
     testkit::count_path_bytes_read(path, scanned);
     scanned_through
 }
@@ -232,6 +233,7 @@ fn scan_records<T: DeserializeOwned>(
     start: u64,
     mut reader: impl io::BufRead,
     scanned: &mut u64,
+    count_event_log: bool,
     mut visit: impl FnMut(T, u64),
 ) -> Result<u64> {
     let mut bytes = Vec::new();
@@ -244,7 +246,9 @@ fn scan_records<T: DeserializeOwned>(
         if read == 0 {
             return Ok(end);
         }
-        testkit::count_bytes_read(read as u64);
+        if count_event_log {
+            testkit::count_bytes_read(read as u64);
+        }
         *scanned += read as u64;
         if bytes.last() != Some(&b'\n') {
             debug!(offset = end, "stopping before an in-flight tail frame");

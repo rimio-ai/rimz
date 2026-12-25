@@ -98,6 +98,7 @@ fn terminated_corruption_is_hard_when_the_next_read_finds_an_append() {
         0,
         reader,
         &mut scanned,
+        true,
         |event, _| events.push(event),
     );
 

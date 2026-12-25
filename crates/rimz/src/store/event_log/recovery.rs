@@ -20,7 +20,7 @@ impl RepairOutcome {
 
 #[must_use = "durability barrier; check the result"]
 pub fn repair(path: &Path) -> Result<RepairOutcome> {
-    let rows = frame::read_rows(path, 0)?;
+    let rows = frame::read_rows(path, 0, true)?;
     let mut frames_kept = 0usize;
     let mut valid_end = 0u64;
     let mut invalid_at: Option<u64> = None;
