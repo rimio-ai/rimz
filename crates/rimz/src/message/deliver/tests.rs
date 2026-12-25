@@ -1909,3 +1909,93 @@ fn explain_and_explain_before_claim_agree_on_stopping_and_resuming_panes() {
     assert!(before_claim_resuming.gate.provider_start_pending);
     assert_eq!(plain_resuming.verdict(), before_claim_resuming_verdict);
 }
+
+#[test]
+fn when_condition_reports_mismatch_gone_and_preserves_latch() {
+    use crate::store::message::tests::{
+        after_condition, agent, condition_snapshot, when_condition,
+    };
+
+    let now = Timestamp::from_second(10_000).unwrap();
+    let watched = agent("watched", Some("coder"));
+    let pending = when_condition(&watched, AgentStatus::Running, 60, None);
+    let snapshot = condition_snapshot(vec![watched.clone()]);
+    let mismatch = evaluate_when_condition(&pending, &snapshot, now);
+    assert!(!mismatch.met);
+    assert_eq!(mismatch.trip_at, None);
+
+    let receiver = agent("receiver", None);
+    let blocked = MessageRecord::new(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-message")),
+        &receiver,
+        "next".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_after(vec![after_condition(&watched, Some(now))])
+    .with_when(vec![pending.clone()]);
+    let empty = condition_snapshot(Vec::new());
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let gone = condition_sweep_update(
+        &blocked,
+        &super::explain(
+            &blocked,
+            std::slice::from_ref(&blocked),
+            &empty,
+            now,
+            &card_status,
+        ),
+        now,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        gone.archive_reason.as_deref(),
+        Some(pending.expiry_reason().as_str())
+    );
+
+    let latched = when_condition(&watched, AgentStatus::Running, 60, Some(now));
+    assert!(evaluate_when_condition(&latched, &empty, now).met);
+
+    assert!(!blocked.is_deliverable(now));
+    assert!(blocked.with_when(vec![latched]).is_deliverable(now));
+}
+
+#[test]
+fn after_condition_with_a_stamp_stays_met_without_restamping() {
+    use crate::store::message::tests::{after_condition, agent, condition_snapshot};
+
+    let now = Timestamp::from_second(1_000).unwrap();
+    let mut upstream = agent("sess-upstream", Some("planner"));
+    upstream.status = AgentStatus::Running;
+    let condition = after_condition(&upstream, Some(now));
+    let snapshot = condition_snapshot(vec![upstream]);
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let latched = evaluate_after_condition(
+        &condition,
+        DeliveryGate::Any,
+        &[],
+        &snapshot,
+        now,
+        &card_status,
+    );
+    assert!(latched.met);
+    let record = MessageRecord::new(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-message")),
+        &agent("receiver", None),
+        "next".to_owned(),
+        DeliveryGate::Any,
+    )
+    .with_after(vec![condition]);
+    let update = condition_sweep_update(
+        &record,
+        &super::explain(
+            &record,
+            std::slice::from_ref(&record),
+            &snapshot,
+            now,
+            &card_status,
+        ),
+        now,
+        Duration::from_secs(30),
+    );
+    assert!(update.after_indices.is_empty());
+}

@@ -46,7 +46,7 @@ pub enum CompactErr {
 }
 
 impl CompactErr {
-    pub fn live_message(&self, now: Timestamp) -> String {
+    pub(crate) fn live_message(&self, now: Timestamp) -> String {
         match self {
             Self::Repeated { at } => {
                 let elapsed = crate::store::message::format_dwell(

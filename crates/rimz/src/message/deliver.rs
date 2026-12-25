@@ -99,7 +99,7 @@ pub(super) struct ReceiverReadiness {
 }
 
 impl ReceiverReadiness {
-    pub fn accepts_prompt(&self) -> bool {
+    pub(super) fn accepts_prompt(&self) -> bool {
         self.gate_open && !self.waiting && self.held.is_none()
     }
 }
@@ -1087,7 +1087,7 @@ fn evaluate_delivery_conditions(
     Ok(())
 }
 
-pub(super) fn condition_sweep_update(
+fn condition_sweep_update(
     message: &MessageRecord,
     check: &DeliveryCheck,
     now: Timestamp,
