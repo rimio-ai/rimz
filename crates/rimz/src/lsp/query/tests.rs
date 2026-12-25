@@ -1395,10 +1395,8 @@ fn not_found_candidates_collapse_re_exports_to_their_definition() {
     ]))
     .unwrap();
     let definition = symbols[1].location.clone();
-    let symbols = collapse_candidates(symbols, |symbols| {
-        Ok(vec![vec![definition.clone()]; symbols.len()])
-    })
-    .unwrap();
+    let definitions = vec![vec![definition]; symbols.len()];
+    let symbols = collapse_symbols(symbols, definitions).into_symbols();
     let missing = Output::NotFound {
         listed_symbols: 0,
         unresolved: 0,
@@ -1587,27 +1585,15 @@ fn aliases_collapse_to_definitions_without_guessing() {
             })
             .to_vec()
     };
-    let resolved = collapse_symbols(symbols(), |symbols| {
-        Ok(vec![vec![location("definition")]; symbols.len()])
-    })
-    .unwrap();
+    let resolved = collapse_symbols(symbols(), vec![vec![location("definition")]; 2]);
     assert!(
         matches!(resolved, SymbolResolution::Unique(found) if found.location == location("definition"))
     );
     for unresolved in [vec![], vec![location("one"), location("two")]] {
-        let resolved = collapse_symbols(symbols(), |symbols| {
-            Ok(symbols
-                .iter()
-                .map(|candidate| {
-                    if candidate.location.uri.ends_with("alias.rs") {
-                        unresolved.clone()
-                    } else {
-                        vec![location("definition")]
-                    }
-                })
-                .collect())
-        })
-        .unwrap();
+        let resolved = collapse_symbols(
+            symbols(),
+            vec![unresolved.clone(), vec![location("definition")]],
+        );
         let SymbolResolution::Ambiguous(symbols) = resolved else {
             panic!("distinct definitions");
         };
@@ -1763,20 +1749,18 @@ fn multiple_servers_name_the_root_without_configuration_prefix() {
 fn collapsed_candidates_keep_names_accepted_by_workspace_search() {
     let root = Path::new("/checkout");
     let indexed = json!(["alias", "other"].map(|file| json!({"name": "work", "kind": 12, "location": {"uri": format!("file:///checkout/src/{file}.rs"), "range": range()}})));
-    let symbols = serde_json::from_value(indexed.clone()).unwrap();
-    let SymbolResolution::Ambiguous(symbols) = collapse_symbols(symbols, |symbols| {
-        Ok(symbols
-            .iter()
-            .map(|symbol| {
-                let mut resolved = symbol.location.clone();
-                if resolved.uri.ends_with("/alias.rs") {
-                    resolved.uri = "file:///checkout/src/definition.rs".into();
-                }
-                vec![resolved]
-            })
-            .collect())
-    })
-    .unwrap() else {
+    let symbols: Vec<SymbolInformation> = serde_json::from_value(indexed.clone()).unwrap();
+    let definitions = symbols
+        .iter()
+        .map(|symbol| {
+            let mut resolved = symbol.location.clone();
+            if resolved.uri.ends_with("/alias.rs") {
+                resolved.uri = "file:///checkout/src/definition.rs".into();
+            }
+            vec![resolved]
+        })
+        .collect();
+    let SymbolResolution::Ambiguous(symbols) = collapse_symbols(symbols, definitions) else {
         panic!("two distinct definitions")
     };
     for symbol in symbols {
