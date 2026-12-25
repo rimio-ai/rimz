@@ -10338,7 +10338,7 @@ impl PaletteState {
         let mut removed_pin = is_pin;
         for key in &keys {
             match rimz::launch_history::forget(key) {
-                Ok(outcome) => removed_pin |= outcome.removed_pin,
+                Ok(removed) => removed_pin |= removed,
                 Err(err) => {
                     self.set_row_notice(Notice {
                         tone: NoticeTone::Alarm,

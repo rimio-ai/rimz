@@ -21,7 +21,7 @@ use crate::disk::paths;
 const FORMAT_VERSION: u32 = 1;
 const HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const MAX_COMBINATIONS: usize = 200;
-const RECORD_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const RECORD_LOCK_TIMEOUT: Option<Duration> = Some(Duration::from_secs(1));
 
 /// Environment marker stamped by `rimz palette` on launch child processes so the shared launch
 /// boundary distinguishes palette-spawned launches from direct shell launches.
@@ -105,13 +105,6 @@ pub struct LaunchHistoryView {
     pub recents: Vec<RecentCombination>,
 }
 
-/// Outcome of [`forget`], reporting what was removed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ForgetOutcome {
-    pub removed_record: bool,
-    pub removed_pin: bool,
-}
-
 /// Failure reading, locking, or updating the launch history record or pin config.
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchHistoryErr {
@@ -157,15 +150,6 @@ pub enum LaunchHistoryErr {
 struct LaunchHistoryFile {
     version: u32,
     combinations: Vec<CombinationRecord>,
-}
-
-impl LaunchHistoryFile {
-    fn empty() -> Self {
-        Self {
-            version: FORMAT_VERSION,
-            combinations: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -239,15 +223,6 @@ struct TeamHistoryFile {
     teams: Vec<TeamRecord>,
 }
 
-impl TeamHistoryFile {
-    fn empty() -> Self {
-        Self {
-            version: FORMAT_VERSION,
-            teams: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TeamRecord {
     team: String,
@@ -288,7 +263,7 @@ pub fn unpin(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
 ///
 /// The record delete and the pin removal are two separate locked edits, so a pin of the same key
 /// made between them is removed too.
-pub fn forget(key: &CombinationKey) -> Result<ForgetOutcome, LaunchHistoryErr> {
+pub fn forget(key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
     forget_with(&paths::rimz_home(), &ConfigEditor::machine(), key)
 }
 
@@ -317,16 +292,6 @@ fn record_team_under(
     origin: LaunchOrigin,
     now: Timestamp,
 ) -> Result<(), LaunchHistoryErr> {
-    record_team_under_with_timeout(home, team, origin, now, Some(RECORD_LOCK_TIMEOUT))
-}
-
-fn record_team_under_with_timeout(
-    home: &Path,
-    team: &str,
-    origin: LaunchOrigin,
-    now: Timestamp,
-    lock_timeout: Option<Duration>,
-) -> Result<(), LaunchHistoryErr> {
     let path = paths::team_launch_history_path_under(home);
     if !is_valid_team_name(team) {
         return Err(LaunchHistoryErr::Invalid {
@@ -334,7 +299,7 @@ fn record_team_under_with_timeout(
             reason: format!("invalid team name `{team}`"),
         });
     }
-    mutate_file_under(home, &path, lock_timeout, load_teams_from, |file| {
+    mutate_file_under(home, &path, RECORD_LOCK_TIMEOUT, load_teams_from, |file| {
         if let Some(entry) = file.teams.iter_mut().find(|entry| entry.team == team) {
             entry.usage.record_hit(origin, now);
         } else {
@@ -349,13 +314,17 @@ fn record_team_under_with_timeout(
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| entry.team != team)
-                .min_by(|(_, left), (_, right)| team_eviction_order(left, right, now))
+                .min_by(|(_, left), (_, right)| {
+                    left.usage
+                        .eviction_cmp(&right.usage, now)
+                        .then_with(|| right.team.cmp(&left.team))
+                })
             else {
                 break;
             };
             file.teams.remove(victim);
         }
-        ((), true)
+        true
     })
 }
 
@@ -387,17 +356,8 @@ fn record_under(
     origin: LaunchOrigin,
     now: Timestamp,
 ) -> Result<(), LaunchHistoryErr> {
-    record_under_with_timeout(home, key, origin, now, Some(RECORD_LOCK_TIMEOUT))
-}
-
-fn record_under_with_timeout(
-    home: &Path,
-    key: &CombinationKey,
-    origin: LaunchOrigin,
-    now: Timestamp,
-    lock_timeout: Option<Duration>,
-) -> Result<(), LaunchHistoryErr> {
-    mutate_under(home, lock_timeout, |file| {
+    let path = paths::launch_history_path_under(home);
+    mutate_file_under(home, &path, RECORD_LOCK_TIMEOUT, load_from, |file| {
         if let Some(entry) = file.combinations.iter_mut().find(|entry| entry.key == *key) {
             entry.usage.record_hit(origin, now);
         } else {
@@ -412,13 +372,18 @@ fn record_under_with_timeout(
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| entry.key != *key)
-                .min_by(|(_, left), (_, right)| eviction_order(left, right, now))
+                .min_by(|(_, left), (_, right)| {
+                    left.usage
+                        .eviction_cmp(&right.usage, now)
+                        .then_with(|| right.key.display_text().cmp(&left.key.display_text()))
+                        .then_with(|| canonical_key_cmp(&right.key, &left.key))
+                })
             else {
                 break;
             };
             file.combinations.remove(victim);
         }
-        ((), true)
+        true
     })
 }
 
@@ -491,38 +456,25 @@ fn forget_with(
     home: &Path,
     editor: &ConfigEditor,
     key: &CombinationKey,
-) -> Result<ForgetOutcome, LaunchHistoryErr> {
+) -> Result<bool, LaunchHistoryErr> {
     // Delete the record first so a newer or corrupt combinations.json refuses the whole
     // forget without removing the user's pin; the two locks are never held together.
-    let removed_record = mutate_under(home, None, |file| {
+    let path = paths::launch_history_path_under(home);
+    mutate_file_under(home, &path, None, load_from, |file| {
         let before = file.combinations.len();
         file.combinations.retain(|entry| entry.key != *key);
-        let changed = file.combinations.len() != before;
-        (changed, changed)
+        file.combinations.len() != before
     })?;
-    let removed_pin = editor.remove_pin(key)?;
-    Ok(ForgetOutcome {
-        removed_record,
-        removed_pin,
-    })
+    Ok(editor.remove_pin(key)?)
 }
 
-fn mutate_under<T>(
-    home: &Path,
-    lock_timeout: Option<Duration>,
-    edit: impl FnOnce(&mut LaunchHistoryFile) -> (T, bool),
-) -> Result<T, LaunchHistoryErr> {
-    let path = paths::launch_history_path_under(home);
-    mutate_file_under(home, &path, lock_timeout, load_from, edit)
-}
-
-fn mutate_file_under<F, T>(
+fn mutate_file_under<F>(
     home: &Path,
     path: &Path,
     lock_timeout: Option<Duration>,
     load: impl FnOnce(&Path) -> Result<F, LaunchHistoryErr>,
-    edit: impl FnOnce(&mut F) -> (T, bool),
-) -> Result<T, LaunchHistoryErr>
+    edit: impl FnOnce(&mut F) -> bool,
+) -> Result<(), LaunchHistoryErr>
 where
     F: Serialize,
 {
@@ -538,8 +490,7 @@ where
         source,
     })?;
     let mut file = load(path)?;
-    let (result, changed) = edit(&mut file);
-    if changed {
+    if edit(&mut file) {
         crate::disk::atomic::write_temp_then_rename(path, &file).map_err(|source| {
             LaunchHistoryErr::Write {
                 path: path.to_owned(),
@@ -547,7 +498,7 @@ where
             }
         })?;
     }
-    Ok(result)
+    Ok(())
 }
 
 fn load_versioned<T>(path: &Path, empty: impl FnOnce() -> T) -> Result<T, LaunchHistoryErr>
@@ -591,28 +542,43 @@ where
     serde_json::from_slice(&bytes).map_err(decode)
 }
 
+fn validate_row<'a, K: Eq + std::hash::Hash + std::fmt::Display>(
+    path: &Path,
+    seen: &mut HashSet<&'a K>,
+    key: &'a K,
+    usage: &UsageFields,
+    noun: &str,
+) -> Result<(), LaunchHistoryErr> {
+    let reason = if !usage.has_valid_score() {
+        format!("invalid score {} for `{key}`", usage.score)
+    } else if !seen.insert(key) {
+        format!("duplicate {noun} `{key}`")
+    } else {
+        return Ok(());
+    };
+    Err(LaunchHistoryErr::Invalid {
+        path: path.to_owned(),
+        reason,
+    })
+}
+
 fn load_from(path: &Path) -> Result<LaunchHistoryFile, LaunchHistoryErr> {
-    let parsed = load_versioned(path, LaunchHistoryFile::empty)?;
+    let parsed = load_versioned(path, || LaunchHistoryFile {
+        version: FORMAT_VERSION,
+        combinations: Vec::new(),
+    })?;
     let mut seen = HashSet::with_capacity(parsed.combinations.len());
     for entry in &parsed.combinations {
-        if !entry.usage.has_valid_score() {
-            return Err(LaunchHistoryErr::Invalid {
-                path: path.to_owned(),
-                reason: format!("invalid score {} for `{}`", entry.usage.score, entry.key),
-            });
-        }
-        if !seen.insert(&entry.key) {
-            return Err(LaunchHistoryErr::Invalid {
-                path: path.to_owned(),
-                reason: format!("duplicate combination `{}`", entry.key),
-            });
-        }
+        validate_row(path, &mut seen, &entry.key, &entry.usage, "combination")?;
     }
     Ok(parsed)
 }
 
 fn load_teams_from(path: &Path) -> Result<TeamHistoryFile, LaunchHistoryErr> {
-    let parsed = load_versioned(path, TeamHistoryFile::empty)?;
+    let parsed = load_versioned(path, || TeamHistoryFile {
+        version: FORMAT_VERSION,
+        teams: Vec::new(),
+    })?;
     let mut seen = HashSet::with_capacity(parsed.teams.len());
     for entry in &parsed.teams {
         if !is_valid_team_name(&entry.team) {
@@ -621,18 +587,7 @@ fn load_teams_from(path: &Path) -> Result<TeamHistoryFile, LaunchHistoryErr> {
                 reason: format!("invalid team name `{}`", entry.team),
             });
         }
-        if !entry.usage.has_valid_score() {
-            return Err(LaunchHistoryErr::Invalid {
-                path: path.to_owned(),
-                reason: format!("invalid score {} for `{}`", entry.usage.score, entry.team),
-            });
-        }
-        if !seen.insert(entry.team.as_str()) {
-            return Err(LaunchHistoryErr::Invalid {
-                path: path.to_owned(),
-                reason: format!("duplicate team `{}`", entry.team),
-            });
-        }
+        validate_row(path, &mut seen, &entry.team, &entry.usage, "team")?;
     }
     Ok(parsed)
 }
@@ -667,21 +622,6 @@ pub(crate) fn decayed_score(score: f64, score_at: Timestamp, now: Timestamp) -> 
     }
 }
 
-/// Ordering for eviction: smaller item is evicted first (lowest current score, then oldest
-/// `last_used`, then lowest count, then reverse ranking display order).
-fn eviction_order(left: &CombinationRecord, right: &CombinationRecord, now: Timestamp) -> Ordering {
-    left.usage
-        .eviction_cmp(&right.usage, now)
-        .then_with(|| right.key.display_text().cmp(&left.key.display_text()))
-        .then_with(|| canonical_key_cmp(&right.key, &left.key))
-}
-
-fn team_eviction_order(left: &TeamRecord, right: &TeamRecord, now: Timestamp) -> Ordering {
-    left.usage
-        .eviction_cmp(&right.usage, now)
-        .then_with(|| right.team.cmp(&left.team))
-}
-
 fn canonical_key_cmp(left: &CombinationKey, right: &CombinationKey) -> Ordering {
     left.profile()
         .cmp(right.profile())
@@ -695,26 +635,6 @@ fn canonical_key_cmp(left: &CombinationKey, right: &CombinationKey) -> Ordering 
                 .map(PermissionMode::rank)
                 .cmp(&right.mode().map(PermissionMode::rank))
         })
-}
-
-#[cfg(test)]
-fn editor_for_home(home: &Path) -> ConfigEditor {
-    ConfigEditor::for_home(home)
-}
-
-#[cfg(test)]
-fn pin_under(home: &Path, key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
-    Ok(editor_for_home(home).append_pin(key)?)
-}
-
-#[cfg(test)]
-fn unpin_under(home: &Path, key: &CombinationKey) -> Result<bool, LaunchHistoryErr> {
-    Ok(editor_for_home(home).remove_pin(key)?)
-}
-
-#[cfg(test)]
-fn forget_under(home: &Path, key: &CombinationKey) -> Result<ForgetOutcome, LaunchHistoryErr> {
-    forget_with(home, &editor_for_home(home), key)
 }
 
 #[cfg(test)]
