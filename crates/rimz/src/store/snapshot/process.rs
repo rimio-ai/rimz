@@ -3,7 +3,10 @@ use jiff::Timestamp;
 use super::row::{ProcessCard, ProcessState, RowCard, SidebarRow};
 use crate::agents::registry::command_agent_kind;
 use crate::pane::PaneRef;
-use crate::proc::command::{command_program_basename, program_label, rimz_exec_worktree_path};
+use crate::proc::command::{
+    basename, command_program_basename, effective_argv, effective_program_info, program_label,
+    rimz_exec_worktree_path,
+};
 
 pub(super) fn pane_command_is_known(pane: &PaneRef) -> bool {
     display_command(pane).is_some()
@@ -179,12 +182,25 @@ pub(crate) fn process_is_active(command: &str) -> bool {
     if command_agent_kind(command).is_some() {
         return false;
     }
-    const IDLE: &[&str] = &[
-        "zsh", "bash", "fish", "sh", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh", "node",
-        "vim", "nvim", "vi", "nano", "emacs", "helix", "hx", "less", "more", "most", "man", "top",
-        "htop", "btop", "btm", "atop", "lazygit", "gitui", "tig", "k9s",
+    const SHELLS: &[&str] = &[
+        "zsh", "bash", "fish", "sh", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh",
     ];
-    !IDLE.contains(&program_label(command).as_str())
+    const IDLE: &[&str] = &[
+        "node", "vim", "nvim", "vi", "nano", "emacs", "helix", "hx", "less", "more", "most", "man",
+        "top", "htop", "btop", "btm", "atop", "lazygit", "gitui", "tig", "k9s",
+    ];
+    let info = effective_program_info(command);
+    let label = basename(info.program);
+    if SHELLS.contains(&label) {
+        if info.from_exec_wrapper || info.root_program != info.program {
+            return true;
+        }
+        return effective_argv(command)
+            .words
+            .first()
+            .is_some_and(|word| *word != info.program && !word.trim().is_empty());
+    }
+    !IDLE.contains(&label)
 }
 
 #[cfg(test)]
@@ -264,6 +280,147 @@ mod tests {
         assert!(!process_is_active("sudo codex"));
         assert!(!process_is_active("zsh"));
         assert!(!process_is_active("nvim src/main.rs"));
+    }
+
+    #[test]
+    fn shell_running_script_reads_active_while_interactive_shell_stays_idle() {
+        for active in [
+            "bash build.sh",
+            "/bin/bash ./build.sh",
+            "bash -e build.sh arg1",
+            "bash -euo pipefail ./build.sh",
+            "bash --rcfile /tmp/rc build.sh",
+            "bash -- -weird.sh",
+            "bash ./bash",
+            "env FOO=1 bash build.sh",
+            "sudo -u root /bin/bash ./build.sh",
+            "sh -c 'cd /repo && bash build.sh'",
+            "sh script.sh -c cargo",
+            "sh -c 'while true; do sleep 1; done'",
+            "sh -c '(cd /repo && cargo build)'",
+            "sh -c '{ cargo build; }'",
+            "sh -c 'if [ -f x ]; then cargo build; fi'",
+            "zsh build.zsh",
+            "zsh --emulate sh build.sh",
+            "zsh -b -weird.zsh",
+            "dash build.sh",
+            "fish build.fish",
+            "fish -C 'set -g x 1' build.fish",
+            "fish -P build.fish",
+            "fish --features qmark-noglob build.fish",
+            "ksh build.ksh",
+            "ksh -c 'sleep 10'",
+            "csh build.csh",
+            "tcsh build.tcsh",
+            "tcsh -b -weird.tcsh",
+            "nu build.nu",
+            "nu -e 'use x' build.nu",
+            "nu -c 'sleep 10sec'",
+            "nu --commands 'sleep 10sec'",
+            "nu --log-include nu_cli -- build.nu",
+            "pwsh build.ps1",
+            "pwsh -File build.ps1",
+            "pwsh -WindowStyle Hidden -File build.ps1",
+            "pwsh -Command 'Start-Sleep 10'",
+            "pwsh -EncodedCommand ZQBjAGgAbwA=",
+            "pwsh -cwa 'echo $args' foo",
+            "xonsh build.xsh",
+            "xonsh --rc /tmp/a.xsh -- build.xsh",
+            "node /tmp/bash",
+        ] {
+            assert!(process_is_active(active), "expected active: {active}");
+        }
+
+        for idle in [
+            "bash",
+            "/bin/bash",
+            "bash -l",
+            "zsh -i",
+            "zsh --emulate sh",
+            "zsh -b",
+            "fish --login",
+            "bash --noprofile --norc",
+            "bash --",
+            "bash --rcfile /tmp/nix-shell/rc",
+            "bash --init-file /tmp/init.sh",
+            "bash -o vi",
+            "bash +o emacs",
+            "bash -O extglob",
+            "bash -euo pipefail",
+            "zsh -o INTERACTIVE_COMMENTS",
+            "sh -o errexit",
+            "fish -C 'set -g fish_greeting'",
+            "fish --init-command 'echo hi'",
+            "fish -d 3",
+            "fish --features qmark-noglob",
+            "fish -o /tmp/fish.log",
+            "fish -p /tmp/fish.prof",
+            "fish --profile-startup /tmp/fish.start",
+            "fish -D 5",
+            "ksh",
+            "ksh -l",
+            "ksh -o vi",
+            "ksh -T /dev/pts/3",
+            "csh -l",
+            "tcsh -l",
+            "tcsh -b",
+            "nu -l",
+            "nu -e 'ls'",
+            "nu --execute 'use x'",
+            "nu --config /tmp/c.nu",
+            "nu --config-home /tmp/nu",
+            "nu --error-style plain",
+            "nu --log-file /tmp/nu.log",
+            "nu --log-include nu_cli nu_engine",
+            "nu --plugins /tmp/p.nu",
+            "pwsh -NoLogo",
+            "pwsh -WorkingDirectory /repo",
+            "pwsh -NoExit -Command 'Import-Module foo'",
+            "pwsh -NoExit -File profile.ps1",
+            "pwsh -NoLogo -NoExit -WindowStyle Hidden",
+            "pwsh -noe -c 'echo hi'",
+            "pwsh -NoLogo -WindowStyle Hidden",
+            "pwsh -InputFormat Text -OutputFormat XML -CustomPipeName mypipe",
+            "pwsh -if Text -of XML -wd /repo -ep Bypass",
+            "xonsh --rc /tmp/rc.xsh",
+            "xonsh --rc /tmp/a.xsh /tmp/b.xsh",
+            "xonsh -st prompt_toolkit",
+            "xonsh --shell-type readline",
+            "sh -c ''",
+            "sh -c '   '",
+            "sh -c",
+            "sh -c 'exec zsh'",
+            "sh -c 'cd /repo && bash --rcfile /tmp/rc'",
+            "env X=1 bash",
+            "sudo zsh -l",
+        ] {
+            assert!(!process_is_active(idle), "expected idle: {idle}");
+        }
+
+        let mut tmux_script = pane("%11", "bash", "/repo");
+        tmux_script.foreground_cmdline = Some("/bin/bash ./build.sh".to_owned());
+        let tmux_row = row_from_process(&tmux_script, Timestamp::now());
+        assert_eq!(tmux_row.name, "bash");
+        assert_eq!(tmux_row.process_state(), Some(ProcessState::Busy));
+        assert_eq!(
+            tmux_row.as_process().unwrap().command_detail.as_deref(),
+            Some("bash ./build.sh")
+        );
+
+        let zellij_row = row_from_process(&pane("%12", "bash build.sh", "/repo"), Timestamp::now());
+        assert_eq!(zellij_row.name, "bash");
+        assert_eq!(zellij_row.process_state(), Some(ProcessState::Busy));
+        assert_eq!(
+            zellij_row.as_process().unwrap().command_detail.as_deref(),
+            Some("bash build.sh")
+        );
+
+        let mut tmux_rcfile = pane("%13", "bash", "/repo");
+        tmux_rcfile.foreground_cmdline = Some("/bin/bash --rcfile /tmp/nix-shell/rc".to_owned());
+        let rcfile_row = row_from_process(&tmux_rcfile, Timestamp::now());
+        assert_eq!(rcfile_row.name, "bash");
+        assert_eq!(rcfile_row.process_state(), Some(ProcessState::Idle));
+        assert_eq!(rcfile_row.as_process().unwrap().command_detail, None);
     }
 
     #[test]
