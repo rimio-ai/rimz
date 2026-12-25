@@ -1309,25 +1309,7 @@ impl Store {
         compacted: bool,
         session_name: &str,
     ) -> Result<Vec<MessageRecord>> {
-        self.commit_queue(|queue| {
-            let now = Timestamp::now();
-            let updated = queue.apply_all(session_name, now, |message| {
-                if !held.iter().any(|claim| holds(claim, message)) {
-                    return MessageUpdate::Keep;
-                }
-                message.attempts = message.attempts.saturating_sub(1);
-                message.last_attempt_at = None;
-                message.retry_after = None;
-                // A compact command that already fired must not fire again in
-                // the fresh window; one that never fired keeps its intent.
-                if compacted {
-                    message.auto_compact = None;
-                }
-                message.requeue(now, note);
-                MessageUpdate::rewrite(MessageEventMethod::Queued, note)
-            });
-            Ok(updated)
-        })
+        self.return_message_claims(held, note, None, compacted, session_name)
     }
 
     #[must_use = "durability barrier; check the result"]
@@ -1338,27 +1320,42 @@ impl Store {
         compacted: bool,
         session_name: &str,
     ) -> Result<Vec<MessageRecord>> {
+        let note = format!(
+            "someone is using the receiver's pane; retry at {}",
+            typing_hold.until
+        );
+        self.return_message_claims(held, &note, Some(typing_hold), compacted, session_name)
+    }
+
+    fn return_message_claims(
+        &self,
+        held: &[MessageRecord],
+        note: &str,
+        typing_hold: Option<TypingHold>,
+        compacted: bool,
+        session_name: &str,
+    ) -> Result<Vec<MessageRecord>> {
         self.commit_queue(|queue| {
             let now = Timestamp::now();
-            let note = format!(
-                "someone is using the receiver's pane; retry at {}",
-                typing_hold.until
-            );
             Ok(queue.apply_all(session_name, now, |message| {
                 if !held.iter().any(|claim| holds(claim, message)) {
                     return MessageUpdate::Keep;
                 }
-                message.requeue(now, &note);
+                message.requeue(now, note);
                 message.attempts = message.attempts.saturating_sub(1);
                 message.last_attempt_at = None;
-                message.retry_after = Some(typing_hold.until);
-                message.typing_hold = Some(message.typing_hold.map_or(typing_hold, |previous| {
-                    typing_hold.with_replay(previous.replay, previous.force)
-                }));
+                message.retry_after = typing_hold.map(|hold| hold.until);
+                if let Some(hold) = typing_hold {
+                    message.typing_hold = Some(message.typing_hold.map_or(hold, |previous| {
+                        hold.with_replay(previous.replay, previous.force)
+                    }));
+                }
+                // A compact command that already fired must not fire again in
+                // the fresh window; one that never fired keeps its intent.
                 if compacted {
                     message.auto_compact = None;
                 }
-                MessageUpdate::rewrite(MessageEventMethod::Queued, note.as_str())
+                MessageUpdate::rewrite(MessageEventMethod::Queued, note)
             }))
         })
     }
