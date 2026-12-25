@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use rimz::child_process::StderrTail;
-use rimz::remote::forward::{ForwardState, PortAction, PortSync, cancel_spec, open_spec};
+use rimz::remote::forward::{PortAction, cancel_spec, open_spec};
 use rimz::remote::link::{
     HostLine, LinkEvent, LinkMonitor, LinkProbe, PortsScope, SessionLinkAction, SessionLinkState,
     blackout_after_from_env, control_check_spec, parse_host_line, probe_interval_from_env,
@@ -2091,18 +2091,6 @@ fn reopen_port_forwards(
     apply_port_actions(sync, actions, target, control_path);
 }
 
-fn choose_local_forward_port(
-    sync: &mut PortSync,
-    now_ms: u64,
-    port: u16,
-    available: impl FnMut(u16) -> bool,
-    fallback: impl FnMut() -> Option<u16>,
-) -> (Option<u16>, bool) {
-    let was_exhausted = sync.state(port) == Some(&ForwardState::NoLocalPort);
-    let local = sync.choose_local_port(now_ms, port, available, fallback);
-    (local, local.is_none() && !was_exhausted)
-}
-
 fn apply_port_actions(
     sync: &Mutex<ForwardPublisher>,
     actions: Vec<PortAction>,
@@ -2112,23 +2100,16 @@ fn apply_port_actions(
     for action in actions {
         match action {
             PortAction::Open(port) | PortAction::Reopen(port) => {
-                let (tried, local, report_exhaustion) = {
-                    let mut publisher =
-                        sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let tried = publisher.local_port(port).unwrap_or(port);
-                    let (local, report_exhaustion) = publisher.update(|sync, now_ms| {
-                        choose_local_forward_port(
-                            sync,
-                            now_ms,
-                            port,
-                            local_forward_port_available,
-                            || rimz::remote::web::reserve_forward_port().ok(),
-                        )
+                let choice = sync
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .update(|sync, now_ms| {
+                        sync.choose_local_port(now_ms, port, local_forward_port_available, || {
+                            rimz::remote::web::reserve_forward_port().ok()
+                        })
                     });
-                    (tried, local, report_exhaustion)
-                };
-                let Some(local) = local else {
-                    if report_exhaustion {
+                let Some(local) = choice.local else {
+                    if choice.newly_exhausted {
                         tracing::warn!(port, "remote port auto-forward has no free local port");
                         record_port_forward(
                             action,
@@ -2148,8 +2129,8 @@ fn apply_port_actions(
                             .update(|sync, now_ms| sync.mark_opened(now_ms, port));
                         tracing::info!(port, local, "remote port auto-forward opened");
                         record_port_forward(action, target, Some(local), None);
-                        if local != tried {
-                            emit_remapped_port_forward_notice(port, local, tried);
+                        if local != choice.tried {
+                            emit_remapped_port_forward_notice(port, local, choice.tried);
                         }
                     }
                     Err(error) => {
