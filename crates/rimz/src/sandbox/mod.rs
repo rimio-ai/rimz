@@ -1,5 +1,3 @@
-//! Agent isolation admission and Linux mount views: temp units and profile-selected overlays.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -26,7 +24,6 @@ pub use view::{
 };
 
 const SANDBOX_TMP: &str = "/tmp";
-/// Where a scoped agent sees its temp unit: both host temp roots.
 const TMP_MOUNTS: [&str; 2] = [SANDBOX_TMP, "/var/tmp"];
 const BWRAP_PREFIX: [&str; 7] = [
     "--bind",
@@ -38,9 +35,6 @@ const BWRAP_PREFIX: [&str; 7] = [
     "--die-with-parent",
 ];
 
-/// Where an agent sees its temp unit: at both temp roots in a scoped view, at its
-/// host path otherwise. A path RimZ reports to a reader is never spelled through it, save a
-/// subagent's own result file in the texts that subagent reads.
 pub struct TmpView {
     unit_dir: PathBuf,
     sandboxed: bool,
@@ -54,7 +48,6 @@ impl TmpView {
         }
     }
 
-    /// Construct a scoped view directly from a host temp-unit directory.
     fn for_unit_dir(unit_dir: PathBuf) -> Self {
         Self {
             unit_dir,
@@ -62,7 +55,6 @@ impl TmpView {
         }
     }
 
-    /// The host path behind a path the agent names.
     fn host_path(&self, agent: &Path) -> PathBuf {
         let agent = crate::utils::path::normalize_path_lexical(agent);
         if !self.sandboxed {
@@ -77,7 +69,6 @@ impl TmpView {
             )
     }
 
-    /// The path the agent sees for a host path.
     pub fn agent_path(&self, host: &Path) -> PathBuf {
         match host.strip_prefix(&self.unit_dir) {
             Ok(rest) if self.sandboxed => Path::new(SANDBOX_TMP).join(rest).components().collect(),
@@ -148,10 +139,7 @@ pub struct SkillInputs<'a> {
     pub home: Option<PathBuf>,
     pub manual: ManualSkill,
     pub callable: Option<&'a [SkillName]>,
-    /// Skills marked user-only whatever the list says.
     pub withheld: &'a [&'a str],
-    /// The profile's `capabilities:` grant: the skill of each capability it leaves out is
-    /// withheld, and a view that cannot be prepared fails the launch as a list's would.
     pub grant: Option<&'a [crate::config::RimzEntry]>,
 }
 
@@ -160,7 +148,6 @@ pub struct SandboxInputs<'a> {
     pub cwd: &'a Path,
     pub project_root: &'a Path,
     pub worktree: Option<&'a Path>,
-    /// The enclosing Git checkout, resolved by the compiler; absent for empty-dir launches.
     pub checkout: Option<&'a Path>,
     pub add_dirs: &'a [String],
     pub tmp_dir: &'a Path,
@@ -169,14 +156,9 @@ pub struct SandboxInputs<'a> {
     pub ssh_config_copies_dir: &'a Path,
     pub provider_home: Option<ProviderHome>,
     pub provider_home_env_keys: &'a [&'a str],
-    /// The provider's own home that a named account's settings, and a shared
-    /// account's history, link into.
     pub default_home: Option<PathBuf>,
     pub skills: SkillInputs<'a>,
-    /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
     pub host_mnt_ns: Option<&'a str>,
-    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for
-    /// `explain`.
     pub host_relay: Option<&'a Path>,
 }
 
@@ -186,8 +168,6 @@ pub enum EnvPin {
     Unset,
 }
 
-/// Inputs for a named mounted-account view outside scoped isolation (`host` or provider
-/// `sandbox`), binding the account home or its login files plus the system SSH-config mirror.
 pub struct AccountViewInputs<'a> {
     pub account_dir: &'a Path,
     pub target: &'a Path,
@@ -196,7 +176,6 @@ pub struct AccountViewInputs<'a> {
     pub ssh_config_copies_dir: &'a Path,
 }
 
-/// Mount plan and optional system SSH-config mirror copy for a named mounted-account view.
 pub struct AccountView {
     pub plan: MountPlan,
     pub ssh_config_copy: Option<PlannedCopy>,
@@ -207,8 +186,6 @@ pub struct SandboxPlan {
     pub pins: BTreeMap<String, EnvPin>,
     pub skipped: Vec<SkippedSkill>,
     pub copies: Vec<PlannedCopy>,
-    /// The folder of project skills the provider reads by itself, and those of them the
-    /// launch's skill policy leaves out, which stay model-callable.
     pub ungoverned: Option<(PathBuf, Vec<String>)>,
     tmp_dir: PathBuf,
     file_bind_targets: Vec<PathBuf>,
@@ -266,8 +243,6 @@ impl std::fmt::Display for SkippedSkill {
 pub struct ProviderHome {
     pub source: PathBuf,
     pub target: PathBuf,
-    /// Login files overlaid onto `target` for a shared mounted-login account,
-    /// applied late so ancestor reachability mounts cannot cover them.
     pub file_binds: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -298,8 +273,6 @@ pub enum Mount {
         source: PathBuf,
         target: PathBuf,
     },
-    /// A read-only bind that bubblewrap skips when its source is absent at start: a protected
-    /// entry another process can remove between `plan` and the view's assembly.
     #[serde(rename = "ro-bind")]
     RoBindTry {
         source: PathBuf,
@@ -402,8 +375,6 @@ pub fn backstop_refusal() -> String {
 }
 
 impl SandboxErr {
-    /// The preflight failure worded for a mount view that host isolation cannot
-    /// drop, as a named account's: its fix never offers host isolation.
     pub fn required_mount_reason(&self) -> String {
         match self {
             Self::UnsupportedOs => "this host is not Linux".into(),
@@ -461,7 +432,6 @@ pub fn apply(plan: &SandboxPlan) -> Result<(), SandboxErr> {
     Ok(())
 }
 
-/// Materialize the system SSH-config mirror copy planned for an account-only view.
 pub fn apply_account_view(view: &AccountView) -> Result<(), SandboxErr> {
     if let Some(copy) = &view.ssh_config_copy {
         rewrite::apply(copy)?;
@@ -469,8 +439,6 @@ pub fn apply_account_view(view: &AccountView) -> Result<(), SandboxErr> {
     Ok(())
 }
 
-/// Reject a single-file bind destination that is not absent or a regular file
-/// (bubblewrap refuses to bind a file onto a symlink or directory).
 fn check_file_bind_target(target: &Path) -> Result<(), SandboxErr> {
     match std::fs::symlink_metadata(target) {
         Ok(meta) if meta.is_file() => Ok(()),
@@ -509,10 +477,6 @@ fn append_file_binds(
     Ok(())
 }
 
-/// Plan the mount view for a named mounted account at `host` or provider `sandbox` isolation:
-/// the directory or login-file binds in order, followed by the read-only system SSH-config
-/// mirror when `ssh_config_file` has a readable Include graph. Reads only and runs no
-/// bubblewrap probe.
 pub fn plan_account_view(inputs: &AccountViewInputs<'_>) -> Result<AccountView, SandboxErr> {
     let mut mounts = Vec::with_capacity(inputs.file_binds.len().max(1));
     if inputs.file_binds.is_empty() {
@@ -585,15 +549,12 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         );
     }
     pins.insert("TMPDIR".to_owned(), EnvPin::Set(SANDBOX_TMP.to_owned()));
-    // A host TMPDIR may not exist in the view; mux children here keep /tmp.
     for key in [
         crate::child_process::USER_TMPDIR_ENV,
         crate::child_process::TEMP_ROOT_KEYS_ENV,
     ] {
         pins.insert(key.to_owned(), EnvPin::Unset);
     }
-    // A shared sccache server runs rustc in the view that spawned it; client-side
-    // mode (sccache >= 0.17) compiles in this view and uses the server for storage.
     pins.insert(
         "SCCACHE_CLIENT_SIDE".to_owned(),
         EnvPin::Set("1".to_owned()),
@@ -624,9 +585,6 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         });
         required.push(home.source.clone());
     }
-    // A launch made inside the view resolves the account by the directory its
-    // login files come from, which a shared mounted-login account does not
-    // run on.
     required.extend(
         inputs
             .provider_home
@@ -635,8 +593,6 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
             .filter_map(|(source, _)| source.parent().map(Path::to_path_buf)),
     );
     validate_path(inputs.tmp_dir)?;
-    // bwrap resolves each bind source against the host root, so the second
-    // mount sees the unit and not the first mount.
     for mount in TMP_MOUNTS {
         mounts.push(Mount::Bind {
             source: inputs.tmp_dir.to_path_buf(),
@@ -701,8 +657,6 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
             .as_ref()
             .filter(|view| view.root.starts_with(&resolved))
         {
-            // Build the skill overlay before making its parent read-only; a late
-            // parent bind would hide the overlay and restore native discovery.
             mounts.push(Mount::Bind {
                 source: path.clone(),
                 target: path.clone(),
@@ -758,8 +712,7 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
     pins.insert(
         Isolation::SCOPED_HOST_PATHS_ENV.into(),
         EnvPin::Set(
-            // validate_path checks identity-bind sources; rewrite::plan uses a validated
-            // skills_dir for copy paths.
+            // Every identity-bind target is UTF-8 via validate_path or UTF-8 skill names.
             serde_json::to_string(&plan.host_bound_paths())
                 .expect("identity bind targets were validated as absolute UTF-8 paths"),
         ),
@@ -825,8 +778,6 @@ fn protected_paths(inputs: &SandboxInputs<'_>) -> BTreeSet<PathBuf> {
     for root in [inputs.checkout.unwrap_or(inputs.cwd), inputs.project_root] {
         paths.extend([".claude", ".codex", ".agents", ".mcp.json"].map(|entry| root.join(entry)));
     }
-    // Claude loads and hot-reloads this folder's code in every session of the
-    // account, the user's own outside the view included.
     paths.insert(crate::disk::paths::claude_mod_dir_in(inputs.env));
     paths
 }
@@ -1051,6 +1002,106 @@ mod tests {
             })
             .unwrap();
         assert!(reach < file_bind, "{mounts:?}");
+    }
+
+    #[test]
+    fn protected_skill_overlay_parent_remounts_ro_after_tmpfs() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        let parent = checkout.join(".agents");
+        let skill_root = parent.join("skills");
+        let library = base.join("agents/skills/lib");
+        std::fs::create_dir_all(&skill_root).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(
+            library.join("SKILL.md"),
+            "---\ndescription: Lib.\n---\nLib.\n",
+        )
+        .unwrap();
+        let env = BTreeMap::from([
+            ("HOME".into(), base.join("home").display().to_string()),
+            (
+                "RIMZ_AGENTS_HOME".into(),
+                base.join("agents").display().to_string(),
+            ),
+        ]);
+
+        let planned = plan(&SandboxInputs {
+            env: &env,
+            cwd: &checkout,
+            project_root: &checkout,
+            worktree: None,
+            checkout: Some(&checkout),
+            add_dirs: &[],
+            tmp_dir: &base.join("unit"),
+            skills_dir: &base.join("state/skills"),
+            ssh_config_file: Path::new("/state/missing-ssh-config"),
+            ssh_config_copies_dir: Path::new("/state/ssh-config-copies"),
+            provider_home: None,
+            provider_home_env_keys: &[],
+            default_home: None,
+            skills: SkillInputs {
+                kind: "codex",
+                home: Some(skill_root.clone()),
+                manual: ManualSkill::OpenAiPolicy,
+                withheld: &[],
+                callable: None,
+                grant: None,
+            },
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .unwrap();
+
+        let mounts = &planned.plan.mounts;
+        let parent_bind = mounts
+            .iter()
+            .position(|mount| {
+                mount
+                    == &Mount::Bind {
+                        source: parent.clone(),
+                        target: parent.clone(),
+                    }
+            })
+            .expect("writable parent bind");
+        let tmpfs = mounts
+            .iter()
+            .position(|mount| {
+                mount
+                    == &Mount::Tmpfs {
+                        target: skill_root.clone(),
+                    }
+            })
+            .expect("skill root tmpfs");
+        let remount_parent = mounts
+            .iter()
+            .position(|mount| {
+                mount
+                    == &Mount::RemountRo {
+                        target: parent.clone(),
+                    }
+            })
+            .expect("parent remount-ro");
+        let remount_root = mounts
+            .iter()
+            .position(|mount| {
+                mount
+                    == &Mount::RemountRo {
+                        target: skill_root.clone(),
+                    }
+            })
+            .expect("skill root remount-ro");
+        assert!(parent_bind < tmpfs, "{mounts:?}");
+        assert!(tmpfs < remount_parent, "{mounts:?}");
+        assert!(tmpfs < remount_root, "{mounts:?}");
+        assert!(
+            !mounts
+                .iter()
+                .any(|mount| matches!(mount, Mount::RoBindTry { target, .. } if target == &parent)),
+            "{mounts:?}"
+        );
+        assert!(!planned.guarded_entries().contains(&parent));
     }
 
     #[test]

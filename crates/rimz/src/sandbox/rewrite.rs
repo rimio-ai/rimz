@@ -1,5 +1,3 @@
-//! Immutable, content-addressed copies for skill policy and system SSH configuration.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -47,8 +45,6 @@ pub(super) fn plan(
 ) -> Result<PlannedCopy, MaterializeErr> {
     super::validate_path(skills_dir)?;
     let mut entries = Vec::new();
-    // A `confined` copy keeps only what lies inside the skill directory, so a link a project
-    // skill carries out of it copies nothing from outside.
     let root = confined
         .then(|| source.canonicalize())
         .transpose()
@@ -110,8 +106,6 @@ pub(super) fn plan_ssh_config(
         );
         files.insert(path, (metadata.permissions(), bytes, includes));
     }
-    // Only the root's includes reach other files, so fewer than two means no readable
-    // root or nothing it includes to mirror.
     if files.len() < 2 {
         return None;
     }
@@ -136,7 +130,6 @@ pub(super) fn plan_ssh_config(
             })
             .collect::<Vec<_>>()
     };
-    // A NUL cannot occur in a host path, so kept host paths cannot alias the placeholder.
     let target = parent_dir.join(tagged_digest(
         &capture(Path::new("/\0ssh-config")),
         b"ssh-config-v1",

@@ -1,5 +1,3 @@
-//! The inotify guard thread, view discovery, and the namespace-joining repair helper.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -192,7 +190,6 @@ fn watch(
     sink: impl Fn(BindRestore),
 ) {
     while !target.stop.load(Ordering::Acquire) {
-        // Before point, retain every event on the fd, including across the park.
         let flags = if target.pid.load(Ordering::Acquire) == 0 {
             PollFlags::empty()
         } else {
@@ -330,7 +327,6 @@ fn restore(
     let deadline = Instant::now() + VIEW_WAIT;
     let view = loop {
         let view = assembled_view(root, own_namespace);
-        // /proc reads can outlast the provider, including on the timeout path.
         if pid.load(Ordering::Acquire) != root
             || crate::proc::process_liveness(root, None) != crate::proc::ProcessLiveness::Live
         {
@@ -454,8 +450,7 @@ fn restore_entry(path: &Path) -> nix::Result<()> {
 }
 
 fn remount_flags(flags: StatVfsMountFlags) -> MsFlags {
-    // Linux statvfs uses ST_RELATIME (0x1000); rustix's raw backend exposes MS_RELATIME.
-    let relatime = StatVfsMountFlags::from_bits_retain(0x1000);
+    let st_relatime = StatVfsMountFlags::from_bits_retain(0x1000);
     let mut mount = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY;
     for (st, ms) in [
         (StatVfsMountFlags::NOSUID, MsFlags::MS_NOSUID),
@@ -463,7 +458,7 @@ fn remount_flags(flags: StatVfsMountFlags) -> MsFlags {
         (StatVfsMountFlags::NOEXEC, MsFlags::MS_NOEXEC),
         (StatVfsMountFlags::NOATIME, MsFlags::MS_NOATIME),
         (StatVfsMountFlags::NODIRATIME, MsFlags::MS_NODIRATIME),
-        (relatime, MsFlags::MS_RELATIME),
+        (st_relatime, MsFlags::MS_RELATIME),
     ] {
         if flags.contains(st) {
             mount |= ms;
@@ -574,6 +569,29 @@ mod tests {
         assert_eq!(
             remount_flags(StatVfsMountFlags::SYNCHRONOUS | StatVfsMountFlags::MANDLOCK),
             required
+        );
+    }
+
+    #[test]
+    fn restore_drops_work_when_pointed_pid_exited_or_retargeted() {
+        let self_pid = std::process::id();
+        let own_ns = namespace(self_pid).unwrap();
+        let retargeted = AtomicU32::new(self_pid.wrapping_add(1));
+        assert_eq!(
+            restore(
+                self_pid,
+                &retargeted,
+                Path::new("/nonexistent"),
+                &[],
+                own_ns
+            ),
+            None
+        );
+        let dead_pid = u32::MAX;
+        let dead = AtomicU32::new(dead_pid);
+        assert_eq!(
+            restore(dead_pid, &dead, Path::new("/nonexistent"), &[], own_ns),
+            None
         );
     }
 }

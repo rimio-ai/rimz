@@ -1,5 +1,3 @@
-//! Exact Linux mount-view detection and caller view-to-host path translation.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -13,26 +11,15 @@ use serde::{Deserialize, Serialize};
 use super::TmpView;
 use crate::harness::check_run::CheckOutcome;
 
-/// Per-launch host relay socket path pinned in a scoped mount view's environment.
-///
-/// Fixed across builds: a client and wrapper can come from different RimZ binaries.
 pub const HOST_RELAY_ENV: &str = "RIMZ_HOST_RELAY";
 
-/// Description of the calling agent's mount view, handed from the host wrapper to the
-/// host child once at request entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerView {
-    /// Host directory mounted at `/tmp` and `/var/tmp` in the caller's view, if any.
     pub temp_unit_dir: Option<PathBuf>,
-    /// Host-bound roots (`source == target` identity binds in the view).
     pub host_bound_paths: Vec<PathBuf>,
 }
 
 impl CallerView {
-    /// Translate a path spelled in the caller's view into the host path that backs it.
-    ///
-    /// Relative paths are returned unchanged so relative `PATH` entries (such as `../bin`
-    /// or `.`) keep their meaning.
     pub fn map_path(&self, path: &Path) -> PathBuf {
         if !path.is_absolute() {
             return path.to_path_buf();
@@ -58,7 +45,6 @@ impl CallerView {
         TmpView::for_unit_dir(unit_dir.clone()).agent_path(host)
     }
 
-    /// Translate a caller-named path, joining relative paths onto `view_cwd` before mapping.
     fn map_path_from(&self, path: &Path, view_cwd: Option<&Path>) -> PathBuf {
         if path.is_absolute() {
             return self.map_path(path);
@@ -102,8 +88,6 @@ impl CallerView {
         Ok(None)
     }
 
-    /// Translate view paths inside a UTF-8 environment map (`PATH`, comma-separated provider
-    /// config dirs, and any other absolute-path value except `TMUX`).
     pub fn map_env_map(&self, env: &mut BTreeMap<String, String>) -> Result<(), String> {
         for (key, value) in env {
             let Some(mapped) = self
@@ -119,7 +103,6 @@ impl CallerView {
         Ok(())
     }
 
-    /// Translate view paths inside an `OsString` environment list in place.
     pub(super) fn map_os_env(&self, env: &mut [(OsString, OsString)]) {
         for (key, value) in env {
             let Some(key_str) = key.to_str() else {
@@ -132,7 +115,6 @@ impl CallerView {
     }
 }
 
-/// Wire request sent from a host execution child to `host-relay` -> client for `--verify <CMD>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyRequestWire {
     pub cwd: PathBuf,
@@ -140,13 +122,11 @@ pub struct VerifyRequestWire {
     pub timeout_ms: u64,
 }
 
-/// Wire representation of [`CheckOutcome`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyOutcomeWire {
     pub outcome: CheckOutcome,
 }
 
-/// Wire reply sent from `host-relay` back to the host execution child for `--verify <CMD>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyReplyWire {
     pub outcome: Result<VerifyOutcomeWire, String>,
@@ -160,8 +140,6 @@ struct ForwardedSession {
 
 static FORWARDED_SESSION: OnceLock<ForwardedSession> = OnceLock::new();
 
-/// Install the caller-view description (and optional `--verify` callback channel) once at
-/// forwarded request entry. Nothing spawned by this process inherits it.
 pub fn install_forwarded_session(
     caller_view: CallerView,
     view_cwd: Option<PathBuf>,
@@ -174,15 +152,10 @@ pub fn install_forwarded_session(
     });
 }
 
-/// Whether this process is a host child serving a request forwarded from a scoped view.
 pub fn is_forwarded() -> bool {
     FORWARDED_SESSION.get().is_some()
 }
 
-/// Translate a caller-named path through the installed forwarded `CallerView`.
-///
-/// Relative paths join onto the caller's view cwd before mapping. Outside a
-/// forwarded request the path is returned unchanged.
 pub fn map_caller_path(path: &Path) -> PathBuf {
     match FORWARDED_SESSION.get() {
         Some(session) => session
@@ -192,8 +165,6 @@ pub fn map_caller_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Ask the in-view client to run a `--verify <CMD>` check in its view context, when this
-/// process is serving a forwarded CLI request with a verify channel.
 pub fn request_forwarded_verify(
     cwd: &Path,
     cmd: &str,
