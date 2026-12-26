@@ -123,7 +123,7 @@ fn reopen_daemon_view_for(
         &sidebar.session_name,
         target,
         codex_present,
-        || list_daemon_panes(backend, &sidebar.session_name, &sidebar.workspace_id),
+        || list_daemon_panes(backend, sidebar),
         resolve,
         |record| {
             if !crate::remote_control::room_config(&machine.remote_control, record)
@@ -479,20 +479,15 @@ pub(crate) fn open_background_view_for_birth(
     Some(backend.open_background_view(&opts))
 }
 
-enum AbsentOpen {
-    Outcome(RepairOutcome),
-    Present(Box<PaneListing>),
-}
-
 fn open_absent_view(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
     view: &DaemonView,
-) -> AbsentOpen {
+) -> Result<PaneListing, RepairOutcome> {
     let _guard = match acquire_background_view_lock(backend, sidebar, AUTO_OPEN_LOCK_WAIT) {
         Ok(guard) => guard,
         Err(crate::disk::lock::LockErr::Timeout { .. }) => {
-            return AbsentOpen::Outcome(RepairOutcome::Retry);
+            return Err(RepairOutcome::Retry);
         }
         Err(error) => {
             tracing::warn!(
@@ -501,24 +496,23 @@ fn open_absent_view(
                 %error,
                 "background view auto-open lock failed",
             );
-            return AbsentOpen::Outcome(RepairOutcome::Retry);
+            return Err(RepairOutcome::Retry);
         }
     };
-    let Ok(listing) = list_daemon_panes(backend, &sidebar.session_name, &sidebar.workspace_id)
-    else {
-        return AbsentOpen::Outcome(RepairOutcome::Retry);
+    let Ok(listing) = list_daemon_panes(backend, sidebar) else {
+        return Err(RepairOutcome::Retry);
     };
     if view_present(&listing.panes, &view.name) {
-        return AbsentOpen::Present(Box::new(listing));
+        return Ok(listing);
     }
     let opts = BackgroundViewOptions {
         view: view.clone(),
         sidebar: sidebar.clone(),
     };
     match backend.open_background_view(&opts) {
-        Ok(BackgroundViewLaunch::Launched) => AbsentOpen::Outcome(RepairOutcome::Converged),
+        Ok(BackgroundViewLaunch::Launched) => Err(RepairOutcome::Converged),
         Ok(BackgroundViewLaunch::AlreadyRunning | BackgroundViewLaunch::Deferred) => {
-            AbsentOpen::Outcome(RepairOutcome::Retry)
+            Err(RepairOutcome::Retry)
         }
         Err(error) => {
             tracing::warn!(
@@ -527,7 +521,7 @@ fn open_absent_view(
                 %error,
                 "background view auto-open failed",
             );
-            AbsentOpen::Outcome(RepairOutcome::Retry)
+            Err(RepairOutcome::Retry)
         }
     }
 }
@@ -544,9 +538,7 @@ pub fn repair_daemon_view(
     sidebar: &SidebarPaneOptions,
     view: &DaemonView,
 ) -> RepairOutcome {
-    let session_name = &sidebar.session_name;
-    let workspace_id = &sidebar.workspace_id;
-    let Ok(mut listing) = list_daemon_panes(backend, session_name, workspace_id) else {
+    let Ok(mut listing) = list_daemon_panes(backend, sidebar) else {
         return RepairOutcome::Retry;
     };
     if !view_present(&listing.panes, &view.name) {
@@ -554,20 +546,14 @@ pub fn repair_daemon_view(
             return RepairOutcome::Converged;
         }
         match open_absent_view(backend, sidebar, view) {
-            AbsentOpen::Outcome(outcome) => return outcome,
-            AbsentOpen::Present(fresh) => listing = *fresh,
+            Ok(fresh) => listing = fresh,
+            Err(outcome) => return outcome,
         }
     }
     let reconciliation = managed_pane_reconciliation(view, &listing.panes);
     let missing_count = reconciliation.spawn.len();
 
-    if !close_surplus_panes(
-        backend,
-        session_name,
-        workspace_id,
-        &view.name,
-        &reconciliation.close,
-    ) {
+    if !close_surplus_panes(backend, sidebar, &view.name, &reconciliation.close) {
         return RepairOutcome::Retry;
     }
     listing
@@ -589,20 +575,17 @@ pub fn repair_daemon_view(
         };
         if !split_managed_pane(
             backend,
-            session_name,
+            sidebar,
             &view.name,
-            &listing.panes,
             &pane,
             &anchor_pane_id,
             direction,
         ) {
             return RepairOutcome::Retry;
         }
-        let Some(settled) =
-            settle_managed_pane(backend, session_name, workspace_id, &view.name, &marker)
-        else {
+        let Some(settled) = settle_managed_pane(backend, sidebar, &view.name, &marker) else {
             tracing::debug!(
-                session = %session_name,
+                session = %sidebar.session_name,
                 view = %view.name,
                 argv = ?pane.argv,
                 "background view repair stopped; spawned pane did not settle",
@@ -620,20 +603,19 @@ pub fn repair_daemon_view(
 
 fn list_daemon_panes(
     backend: &dyn MuxBackend,
-    session_name: &str,
-    workspace_id: &WorkspaceId,
+    sidebar: &SidebarPaneOptions,
 ) -> crate::mux::Result<PaneListing> {
     backend
         .list_panes(PaneListOptions {
-            session_name: Some(session_name.to_owned()),
-            workspace_id: Some(workspace_id.clone()),
+            session_name: Some(sidebar.session_name.clone()),
+            workspace_id: Some(sidebar.workspace_id.clone()),
             command_timeout: Some(REPAIR_LIST_TIMEOUT),
             consistency: PaneReadConsistency::RequireAuthoritative,
             ..Default::default()
         })
         .inspect_err(|err| {
             tracing::debug!(
-                session = %session_name,
+                session = %sidebar.session_name,
                 error = err as &dyn std::error::Error,
                 "background view repair skipped; pane listing failed",
             );
@@ -642,15 +624,14 @@ fn list_daemon_panes(
 
 fn close_surplus_panes(
     backend: &dyn MuxBackend,
-    session_name: &str,
-    workspace_id: &WorkspaceId,
+    sidebar: &SidebarPaneOptions,
     view_name: &str,
     pane_ids: &[PaneId],
 ) -> bool {
     if pane_ids.is_empty() {
         return true;
     }
-    let Ok(paths) = StatePaths::for_workspace(workspace_id.clone()) else {
+    let Ok(paths) = StatePaths::for_workspace(sidebar.workspace_id.clone()) else {
         return false;
     };
     close_surplus_panes_with(
@@ -664,9 +645,9 @@ fn close_surplus_panes(
             }
         },
         |pane_id| {
-            if let Err(err) = backend.close_pane(session_name, pane_id) {
+            if let Err(err) = backend.close_pane(&sidebar.session_name, pane_id) {
                 tracing::warn!(
-                    session = %session_name,
+                    session = %sidebar.session_name,
                     view = %view_name,
                     pane = %pane_id,
                     error = &err as &dyn std::error::Error,
@@ -700,24 +681,17 @@ fn close_surplus_panes_with(
 
 fn split_managed_pane(
     backend: &dyn MuxBackend,
-    session_name: &str,
+    sidebar: &SidebarPaneOptions,
     view_name: &str,
-    panes: &[PaneRef],
     pane: &HostPane,
     anchor_pane_id: &PaneId,
     direction: SplitDirection,
 ) -> bool {
-    let Some(anchor) = panes
-        .iter()
-        .find(|candidate| &candidate.pane_id == anchor_pane_id)
-    else {
-        return false;
-    };
     let title = pane.argv.join(" ");
     match backend.split_pane(SplitPaneOptions {
         target: SplitTarget::SessionPane {
-            session_name: session_name.to_owned(),
-            pane_id: anchor.pane_id.clone(),
+            session_name: sidebar.session_name.clone(),
+            pane_id: anchor_pane_id.clone(),
         },
         cwd: Some(pane.cwd.to_string_lossy().into_owned()),
         command: Some(pane.argv.clone()),
@@ -731,7 +705,7 @@ fn split_managed_pane(
         Ok(_) => true,
         Err(err) => {
             tracing::warn!(
-                session = %session_name,
+                session = %sidebar.session_name,
                 view = %view_name,
                 argv = ?pane.argv,
                 error = &err as &dyn std::error::Error,
@@ -744,13 +718,12 @@ fn split_managed_pane(
 
 fn settle_managed_pane(
     backend: &dyn MuxBackend,
-    session_name: &str,
-    workspace_id: &WorkspaceId,
+    sidebar: &SidebarPaneOptions,
     view_name: &str,
     marker: &ManagedPaneMarker,
 ) -> Option<PaneListing> {
     for attempt in 0..SETTLE_ATTEMPTS {
-        let listing = list_daemon_panes(backend, session_name, workspace_id).ok()?;
+        let listing = list_daemon_panes(backend, sidebar).ok()?;
         if !matching_managed_panes(&listing.panes, view_name, marker).is_empty() {
             return Some(listing);
         }
@@ -774,15 +747,15 @@ fn spawn_anchor(
         return None;
     }
 
-    let markers = spec_markers(view);
+    let markers: Vec<_> = view.panes.iter().filter_map(host_marker).collect();
     if let Some(index) = markers.iter().position(|candidate| candidate == marker) {
         for candidate in markers[..index].iter().rev() {
-            if let Some(anchor) = oldest_matching_managed_pane(panes, &view.name, candidate) {
+            if let Some(anchor) = matching_managed_panes(panes, &view.name, candidate).first() {
                 return Some((anchor.pane_id.clone(), SplitDirection::Right));
             }
         }
         for candidate in &markers[index + 1..] {
-            if let Some(anchor) = oldest_matching_managed_pane(panes, &view.name, candidate) {
+            if let Some(anchor) = matching_managed_panes(panes, &view.name, candidate).first() {
                 return Some((anchor.pane_id.clone(), SplitDirection::Left));
             }
         }
@@ -795,10 +768,6 @@ fn spawn_anchor(
     Some((anchor.pane_id.clone(), SplitDirection::Right))
 }
 
-fn spec_markers(view: &DaemonView) -> Vec<ManagedPaneMarker> {
-    view.panes.iter().filter_map(host_marker).collect()
-}
-
 fn managed_pane_reconciliation(view: &DaemonView, panes: &[PaneRef]) -> ManagedPaneReconciliation {
     let managed = view
         .panes
@@ -808,13 +777,7 @@ fn managed_pane_reconciliation(view: &DaemonView, panes: &[PaneRef]) -> ManagedP
     let mut claude_enabled = false;
     for (marker, host) in managed {
         claude_enabled |= marker == ManagedPaneMarker::ClaudeRemoteControl;
-        let mut matches = matching_managed_panes(panes, &view.name, &marker);
-        matches.sort_by(|left, right| {
-            left.pane_id
-                .creation_ordinal()
-                .cmp(&right.pane_id.creation_ordinal())
-                .then_with(|| left.pane_id.raw().cmp(right.pane_id.raw()))
-        });
+        let matches = matching_managed_panes(panes, &view.name, &marker);
         if matches.is_empty() {
             reconciliation.spawn.push(host.clone());
         } else {
@@ -842,7 +805,7 @@ fn matching_managed_panes<'a>(
     view_name: &str,
     marker: &ManagedPaneMarker,
 ) -> Vec<&'a PaneRef> {
-    panes
+    let mut matches: Vec<_> = panes
         .iter()
         .filter(|pane| pane.view_name.as_deref() == Some(view_name))
         .filter(|pane| {
@@ -855,22 +818,14 @@ fn matching_managed_panes<'a>(
             .flatten()
             .any(|command| command_matches_marker(command, marker))
         })
-        .collect()
-}
-
-fn oldest_matching_managed_pane<'a>(
-    panes: &'a [PaneRef],
-    view_name: &str,
-    marker: &ManagedPaneMarker,
-) -> Option<&'a PaneRef> {
-    matching_managed_panes(panes, view_name, marker)
-        .into_iter()
-        .min_by(|left, right| {
-            left.pane_id
-                .creation_ordinal()
-                .cmp(&right.pane_id.creation_ordinal())
-                .then_with(|| left.pane_id.raw().cmp(right.pane_id.raw()))
-        })
+        .collect();
+    matches.sort_by(|left, right| {
+        left.pane_id
+            .creation_ordinal()
+            .cmp(&right.pane_id.creation_ordinal())
+            .then_with(|| left.pane_id.raw().cmp(right.pane_id.raw()))
+    });
+    matches
 }
 
 fn host_marker(host: &HostPane) -> Option<ManagedPaneMarker> {
