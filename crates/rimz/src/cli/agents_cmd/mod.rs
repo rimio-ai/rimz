@@ -1514,8 +1514,8 @@ fn append_fire_trigger(
             .prompt_mut()
             .filter(|prompt| !prompt.trim().is_empty())
     {
-        prompt.push_str("\n\n");
-        prompt.push_str(trigger);
+        let tag = rimz::agents::RimzBlock::SystemReminder.tag();
+        prompt.push_str(&format!("\n\n<{tag}>\n{trigger}\n</{tag}>"));
     }
 }
 
