@@ -745,7 +745,7 @@ fn initialize_and_run(
     .map_err(|error| LspErr::Protocol(error.to_string()))?;
     watch::register(&mut watcher, &request.root, &|path, error| {
         watch_error(request, path, error)
-    })?;
+    });
     run(
         shared,
         request,
@@ -842,7 +842,7 @@ fn run(
                     &request.config,
                     batch,
                     &|path, error| watch_error(request, path, error),
-                )?
+                )
             {
                 transport.notify("workspace/didChangeWatchedFiles", changes)?;
             }
