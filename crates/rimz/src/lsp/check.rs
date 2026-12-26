@@ -287,8 +287,14 @@ impl<'a> Context<'a> {
 }
 
 fn unchecked_detail(path: &Path) -> String {
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    format!("no navigating server configured for .{extension}")
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+    {
+        Some(extension) => format!("no navigating server configured for .{extension}"),
+        None => "no navigating server configured for files without an extension".into(),
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

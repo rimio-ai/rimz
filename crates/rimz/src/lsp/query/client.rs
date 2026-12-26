@@ -166,29 +166,32 @@ fn select_with_probe(
     server_hint: Option<Surface>,
     probe: impl FnOnce() -> bool,
 ) -> std::result::Result<Entry, QueryErr> {
-    let extension = path.and_then(Path::extension).and_then(|ext| ext.to_str());
+    let extension = path
+        .and_then(Path::extension)
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty());
     if server.is_none() && !servers.is_empty() {
-        match extension {
-            Some(extension) => {
-                if !covers_extension(servers, None, extension) {
-                    let coverage = servers
-                        .iter()
-                        .filter(|(_, config)| config.resolved_kind().supports_navigation())
-                        .map(|(name, config)| (name.clone(), config.extensions.clone()))
-                        .collect();
-                    return Err(QueryErr::UncoveredExtension {
-                        extension: extension.into(),
-                        coverage,
-                    });
-                }
+        match (path, extension) {
+            (Some(_), Some(extension)) if covers_extension(servers, None, extension) => {}
+            (Some(_), extension) => {
+                let coverage = servers
+                    .iter()
+                    .filter(|(_, config)| config.resolved_kind().supports_navigation())
+                    .map(|(name, config)| (name.clone(), config.extensions.clone()))
+                    .collect();
+                return Err(QueryErr::UncoveredExtension {
+                    extension: extension.map(str::to_owned),
+                    coverage,
+                });
             }
-            None if !servers
-                .values()
-                .any(|config| config.resolved_kind().supports_navigation()) =>
+            (None, _)
+                if !servers
+                    .values()
+                    .any(|config| config.resolved_kind().supports_navigation()) =>
             {
                 return Err(QueryErr::NoNavigatingServer { root: root.into() });
             }
-            None => {}
+            (None, _) => {}
         }
     }
     let matches: Vec<_> = matching_entries(root, entries, servers, server, extension).collect();
