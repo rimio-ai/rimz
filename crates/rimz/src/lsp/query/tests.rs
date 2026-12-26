@@ -2532,6 +2532,56 @@ fn test_only_lists_keep_counts_and_boundary() {
 }
 
 #[test]
+fn render_find_with_no_tests_counts_only_production_and_reports_hidden_tests() {
+    let items = json!([
+        list_item(Verb::Find, "file:///checkout/src/a.rs", 0),
+        list_item(Verb::Find, "file:///checkout/src/b.rs", 1),
+        list_item(Verb::Find, "file:///checkout/tests/c.rs", 2)
+    ]);
+    let truncated = render_with_source(
+        Surface::Cli,
+        Verb::Find,
+        Path::new("/checkout"),
+        None,
+        items.clone(),
+        ListOptions {
+            external: false,
+            limit: NonZeroUsize::new(1),
+            no_tests: true,
+        },
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!([])),
+    )
+    .unwrap();
+    assert_eq!(
+        truncated,
+        "2 symbols (showing 1)\nfunction a::work  src/a.rs:1:1\n1 more; add --limit N or --all\n1 test symbols hidden; drop --no-tests to show them\n"
+    );
+
+    let full = render_with_source(
+        Surface::Cli,
+        Verb::Find,
+        Path::new("/checkout"),
+        None,
+        items,
+        ListOptions {
+            external: false,
+            limit: NonZeroUsize::new(50),
+            no_tests: true,
+        },
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!([])),
+    )
+    .unwrap();
+    assert_eq!(
+        full,
+        "function a::work  src/a.rs:1:1\nfunction b::work  src/b.rs:2:1\n1 test symbols hidden; drop --no-tests to show them\n"
+    );
+}
+
+#[test]
 fn list_caps_count_locations_and_only_read_displayed_source() {
     for (verb, noun) in [
         (Verb::Refs, "references"),
