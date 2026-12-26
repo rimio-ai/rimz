@@ -52,13 +52,11 @@ fn project_park_matches_project_parks_without_consulting_or_pruning_memo() {
     let mut other = agent(2.0, AgentStatus::Running, Some(now));
     other.agent_id = AgentSessionId::from("sess-other");
 
-    // Missing ledger returns None.
     assert_eq!(
         project_park(&held, &runtime, Some(&state), &config, now),
         None
     );
 
-    // Unparked ledger returns None.
     let unparked = BudgetLedger::new("4".parse().unwrap());
     write_ledger(&runtime, &held.kind, &held.agent_id, &unparked).unwrap();
     assert_eq!(
@@ -66,7 +64,6 @@ fn project_park_matches_project_parks_without_consulting_or_pruning_memo() {
         None
     );
 
-    // Parked ledger matches `project_parks` exactly.
     let mut parked = unparked.clone();
     parked.parked = Some(BudgetParkStamp {
         at_cost: 5.0,
@@ -83,9 +80,6 @@ fn project_park_matches_project_parks_without_consulting_or_pruning_memo() {
         expected_park
     );
 
-    // Clear `held`'s ledger on disk and park `other`: `project_park` reads disk directly (sees
-    // None for `held` and Some for `other`) without consulting or pruning `held`'s entry in
-    // `PROJECTED_LEDGERS`.
     write_ledger(&runtime, &held.kind, &held.agent_id, &unparked).unwrap();
     let mut other_parked = BudgetLedger::new("1".parse().unwrap());
     other_parked.parked = Some(BudgetParkStamp {
@@ -99,7 +93,6 @@ fn project_park_matches_project_parks_without_consulting_or_pruning_memo() {
     );
     assert!(project_park(&other, &runtime, Some(&state), &config, now).is_some());
 
-    // A deferred sidebar pass for `held` still observes its memoized park in `PROJECTED_LEDGERS`.
     let mut deferred_snapshot =
         SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![held], now);
     project_parks(
@@ -204,6 +197,7 @@ fn budget_spec_accepts_canonical_forms_and_rejects_bad_values() {
         "NaN",
         "5/week",
         "10/month",
+        "10/turn",
         "1/day/nope",
     ] {
         assert!(raw.parse::<BudgetSpec>().is_err(), "{raw}");
@@ -2352,7 +2346,6 @@ fn accounts_of_one_pool_share_a_ledger_and_park_together() {
     let keys: Vec<_> = agents.iter().map(AgentState::login_key).collect();
     let pool = LoginKey::default_for(agents[0].kind.clone());
     let mut snapshot = SidebarSnapshot::build_with_agents(workspace_id, agents, now);
-    // The walk publishes by pool: the shared accounts' spend is the default's.
     let provider = ProviderSpendingCache {
         day_cutoff_secs: cutoff,
         day_by_login: BTreeMap::from([
@@ -2418,8 +2411,6 @@ fn state_paths(runtime: &RuntimePaths) -> crate::StatePaths {
     crate::StatePaths::under_named(runtime.workspace_id.clone(), runtime.dir_name.clone(), home)
 }
 
-/// Runtime paths whose ledgers and ledger locks live in different directories,
-/// as in production.
 fn split_shared_roots() -> (tempfile::TempDir, RuntimePaths) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut runtime = RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
@@ -2901,4 +2892,165 @@ fn clearing_an_agent_cap_leaves_last_interrupt_at() {
     evaluate(&state, &mut ledger, now, &TimeZone::UTC, None);
     assert_eq!(ledger.parked, None);
     assert_eq!(ledger.last_interrupt_at, Some(interrupted));
+}
+
+#[test]
+fn enforce_agent_rereads_fresh_bytes_before_writing_or_interrupting() {
+    use std::io::Write as _;
+
+    let (_dir, runtime) = split_shared_roots();
+    let config = MachineConfig::default();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+    let mut state = agent(2.0, AgentStatus::Running, Some(now));
+    state.budget = Some("10".to_owned());
+    let mut initial = BudgetLedger::new("10".parse().unwrap());
+    initial.raised_cap_usd = Some(10.0);
+    write_ledger(&runtime, &state.kind, &state.agent_id, &initial).unwrap();
+
+    let snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![state.clone()], now);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+
+    let path = budget_ledger_path(&runtime, &state.kind, &state.agent_id);
+    let orig_meta = std::fs::metadata(&path).unwrap();
+    let orig_mtime = orig_meta.modified().unwrap();
+    let mut raised = initial.clone();
+    raised.raised_cap_usd = Some(99.0);
+    let mut fresh_bytes = serde_json::to_vec_pretty(&raised).unwrap();
+    fresh_bytes.push(b'\n');
+    assert_eq!(
+        fresh_bytes.len() as u64,
+        orig_meta.len(),
+        "same-length rewrite keeps FileStamp identical ({} vs {})",
+        fresh_bytes.len(),
+        orig_meta.len()
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(&fresh_bytes).unwrap();
+    file.set_modified(orig_mtime).unwrap();
+    drop(file);
+
+    assert_eq!(
+        cached_ledger(&runtime, &state.kind, &state.agent_id)
+            .and_then(|ledger| ledger.raised_cap_usd),
+        Some(10.0),
+        "parse cache must still hold the pre-rewrite ledger"
+    );
+
+    let mut over_cached = agent(12.0, AgentStatus::Running, Some(now));
+    over_cached.budget = Some("10".to_owned());
+    let snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![over_cached], now);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+
+    let saved = read_ledger(&runtime, &state.kind, &state.agent_id).unwrap();
+    assert_eq!(
+        saved.raised_cap_usd,
+        Some(99.0),
+        "fresh reread must preserve the raised cap: {saved:?}"
+    );
+    assert_eq!(
+        saved.parked, None,
+        "fresh reread must not park against the stale cached cap: {saved:?}"
+    );
+
+    let mut parked_state = agent(12.0, AgentStatus::Idle, Some(now));
+    parked_state.agent_id = AgentSessionId::from("sess-interrupt");
+    parked_state.budget = Some("10".to_owned());
+    let mut already_parked = BudgetLedger::new("10".parse().unwrap());
+    already_parked.raised_cap_usd = Some(10.0);
+    already_parked.parked = Some(BudgetParkStamp {
+        at_cost: 12.0,
+        at: now,
+    });
+    write_ledger(
+        &runtime,
+        &parked_state.kind,
+        &parked_state.agent_id,
+        &already_parked,
+    )
+    .unwrap();
+
+    let snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![parked_state.clone()],
+        now,
+    );
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+
+    let parked_path = budget_ledger_path(&runtime, &parked_state.kind, &parked_state.agent_id);
+    let orig_meta = std::fs::metadata(&parked_path).unwrap();
+    let orig_mtime = orig_meta.modified().unwrap();
+    let mut raised_parked = already_parked.clone();
+    raised_parked.raised_cap_usd = Some(99.0);
+    let mut fresh_bytes = serde_json::to_vec_pretty(&raised_parked).unwrap();
+    fresh_bytes.push(b'\n');
+    assert_eq!(
+        fresh_bytes.len() as u64,
+        orig_meta.len(),
+        "same-length rewrite keeps FileStamp identical ({} vs {})",
+        fresh_bytes.len(),
+        orig_meta.len()
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&parked_path)
+        .unwrap();
+    file.write_all(&fresh_bytes).unwrap();
+    file.set_modified(orig_mtime).unwrap();
+    drop(file);
+
+    assert_eq!(
+        cached_ledger(&runtime, &parked_state.kind, &parked_state.agent_id)
+            .and_then(|ledger| ledger.raised_cap_usd),
+        Some(10.0),
+        "parse cache must still hold the pre-rewrite parked ledger"
+    );
+
+    let mut running_parked = parked_state.clone();
+    running_parked.status = AgentStatus::Running;
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![running_parked.clone()],
+        now,
+    );
+    snapshot.agent_panes = vec![crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: running_parked.kind.clone(),
+        kind_ordinal: running_parked.kind_ordinal,
+        name: running_parked.name.clone(),
+        name_explicit: running_parked.name_explicit,
+        profile: running_parked.profile.clone(),
+        role: running_parked.role.clone(),
+        channel: running_parked.channel.clone(),
+        agent_id: Some(running_parked.agent_id.clone()),
+        pane_id: PaneId::from_parts(crate::MuxName::Tmux, "%1"),
+        pane_pid: None,
+        worktree_path: None,
+        worktree_branch: None,
+    }]
+    .into();
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+
+    let saved = read_ledger(&runtime, &running_parked.kind, &running_parked.agent_id).unwrap();
+    assert_eq!(
+        saved.raised_cap_usd,
+        Some(99.0),
+        "due interrupt must reread fresh bytes even when parsed ledger did not change: {saved:?}"
+    );
+    assert_eq!(
+        saved.parked, None,
+        "fresh reread on due interrupt must clear park under raised cap: {saved:?}"
+    );
+    assert_eq!(
+        saved.last_interrupt_at, None,
+        "fresh reread on due interrupt must not interrupt under raised cap: {saved:?}"
+    );
 }

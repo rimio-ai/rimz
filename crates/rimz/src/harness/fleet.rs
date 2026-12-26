@@ -1,22 +1,15 @@
-//! Shared settlement rules for a launcher's fleet runs.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::agents::AgentState;
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::run::{ReportTo, RunRecord};
 
-/// Newest run of one launched child.
 pub(super) fn newest_run<'a>(child: &AgentState, runs: &'a [RunRecord]) -> Option<&'a RunRecord> {
     runs.iter()
         .filter(|run| run.matches_agent(child))
         .max_by_key(|run| run.started_at)
 }
 
-/// Who `agent`'s settled work reports to: its launcher, else, for a launch a loop fire
-/// started, the booker (the booking chain's first link). A booking stamps no launcher, so the
-/// fire's work keeps its own lifecycle and reaches the booker through this rule alone; the
-/// booking's `on` narrows which outcomes do ([`reports_outcome`]).
 pub fn report_recipient(agent: &AgentState) -> Option<(&AgentKind, &AgentSessionId)> {
     agent.launcher().or_else(|| {
         agent.loop_fire.as_ref()?;
@@ -25,9 +18,6 @@ pub fn report_recipient(agent: &AgentState) -> Option<(&AgentKind, &AgentSession
     })
 }
 
-/// Whether `agent`'s settled work ending `status` reaches [`report_recipient`]: every end of a
-/// launcher's child, and of a fire's work the ends its booking's `on` keeps, a delivered report
-/// (`Completed`) being a success and any other end a failure.
 pub fn reports_outcome(agent: &AgentState, status: crate::store::run::RunStatus) -> bool {
     if agent.launcher().is_some() {
         return true;
@@ -40,7 +30,6 @@ pub fn reports_outcome(agent: &AgentState, status: crate::store::run::RunStatus)
     }
 }
 
-/// [`AgentState::launcher_is`] on [`report_recipient`].
 pub fn reports_to(agent: &AgentState, candidate: &AgentState) -> bool {
     report_recipient(agent).is_some_and(|(kind, id)| {
         candidate.launch_id.as_ref() == Some(id)
@@ -48,9 +37,6 @@ pub fn reports_to(agent: &AgentState, candidate: &AgentState) -> bool {
     })
 }
 
-/// Whether `run`'s settled report is guaranteed to reach `caller` however `row` ends: the run
-/// reports to its launcher (`ReportTo::Launcher`), `row` reports to `caller`, and every outcome
-/// reaches that recipient.
 pub(crate) fn run_reports_to_caller(
     run: &RunRecord,
     row: &AgentState,
@@ -62,8 +48,6 @@ pub(crate) fn run_reports_to_caller(
         && reports_outcome(row, crate::store::run::RunStatus::Failed)
 }
 
-/// Non-team-seat agents reporting to `launcher` or its launch members (what `launcher` launched
-/// plus what its bookings' fires launched), in registration order.
 pub fn reporting_fleet<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     launcher: &AgentState,
@@ -81,9 +65,6 @@ pub fn reporting_fleet<'a>(
     fleet
 }
 
-/// Newest non-peer run and all open or unclaimed peer turns per member, deduplicated by run id and
-/// ordered as [`reporting_fleet`] orders its members. A member whose selected run reports to nobody
-/// has no row.
 pub struct FleetRuns<'a>(Vec<(&'a AgentState, &'a RunRecord)>);
 
 fn push_unique(bucket: &mut Vec<usize>, index: usize) {
@@ -168,7 +149,6 @@ impl<'a> LaunchRows<'a> {
     }
 }
 
-/// One projection's keyed fleet joins; member and run order match [`FleetRuns::of`].
 pub(super) struct FleetRunIndex<'a> {
     agents: &'a [AgentState],
     runs: &'a [RunRecord],
@@ -300,7 +280,6 @@ impl<'a> FleetRunIndex<'a> {
     }
 }
 
-/// Open team runs report once at Done, separately from the per-member fleet digest.
 fn open_team_runs<'a, 'agents>(
     agents: impl IntoIterator<Item = &'agents AgentState> + Clone,
     runs: &'a [RunRecord],
@@ -318,7 +297,6 @@ fn open_team_runs<'a, 'agents>(
         .collect()
 }
 
-/// Open team runs whose Done the launcher is still owed; a `ReportTo::Nobody` team owes none.
 pub(super) fn owed_team_runs<'a, 'agents>(
     agents: impl IntoIterator<Item = &'agents AgentState> + Clone,
     runs: &'a [RunRecord],
@@ -344,13 +322,10 @@ fn team_cohort_gone<'a>(
         })
 }
 
-/// A hand-edited Done board leaves its run open with no report coming.
 pub(super) fn team_stage_pending(stage: Option<&str>) -> bool {
     stage != Some(crate::config::DONE_STAGE)
 }
 
-/// Open runs reporting to this launcher whose whole cohort has ended, a booked fire's team
-/// included.
 pub fn ended_team_runs<'a, 'agents>(
     agents: impl IntoIterator<Item = &'agents AgentState> + Clone,
     runs: &'a [RunRecord],
@@ -367,15 +342,10 @@ pub fn ended_team_runs<'a, 'agents>(
 }
 
 impl<'a> FleetRuns<'a> {
-    /// A run held open for its provider's refill: `run::claim_limit_hold` stores the
-    /// hold, and the child's next turn, a newer pausing stop (a limit or an overload)
-    /// or a reopen clears it; a terminal run keeps it.
     pub fn is_held(run: &RunRecord) -> bool {
         !run.status.is_terminal() && run.limit_hold.is_some()
     }
 
-    /// A run whose answers its launcher's report carries; a `ReportTo::Nobody` run reports to
-    /// nobody.
     pub(super) fn reports_to_launcher(run: &RunRecord) -> bool {
         run.report_to == ReportTo::Launcher
     }
@@ -396,21 +366,16 @@ impl<'a> FleetRuns<'a> {
         self.0.iter().any(|(_, run)| !run.status.is_terminal())
     }
 
-    /// Whether an open run is still working, not held for its provider's refill. A fire's
-    /// work holds back no digest of its booker's own launches.
     pub fn any_working(&self) -> bool {
         self.0.iter().any(|(child, run)| {
             Self::holds(child) && !run.status.is_terminal() && !Self::is_held(run)
         })
     }
 
-    /// Whether `child`'s run can hold its recipient: a fire's work reports to its booker
-    /// and never holds it, since the booking stamped no launcher.
     fn holds(child: &AgentState) -> bool {
         child.launcher().is_some()
     }
 
-    /// Open rows held for a provider's refill, in member order.
     pub fn held(&self) -> Vec<(&'a AgentState, &'a RunRecord)> {
         self.0
             .iter()
@@ -429,7 +394,6 @@ impl<'a> FleetRuns<'a> {
             .collect()
     }
 
-    /// Terminal rows in member order; claimed peer turns have left the fleet.
     pub fn settled(&self) -> Vec<(&'a AgentState, &'a RunRecord)> {
         self.0
             .iter()
@@ -438,7 +402,6 @@ impl<'a> FleetRuns<'a> {
             .collect()
     }
 
-    /// Settled rows no digest carried and no caller joined, in member order.
     pub fn unreported(&self) -> Vec<(&'a AgentState, &'a RunRecord)> {
         self.0
             .iter()

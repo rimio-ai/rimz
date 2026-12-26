@@ -275,8 +275,6 @@ fn polled_watch_probe_runs_to_exit() {
     assert!(!output.timed_out);
 }
 
-/// A watch with a timeout is killed whole once the timeout passes, its background children
-/// included, and reads timed out.
 #[test]
 fn a_watch_past_its_timeout_is_killed_whole() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,8 +298,6 @@ fn a_watch_past_its_timeout_is_killed_whole() {
     );
 }
 
-/// A shell that exits at once while its background child holds the output pipe is still
-/// bounded by its timeout: the group is killed at the deadline and the watch reads timed out.
 #[test]
 fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,7 +370,6 @@ fn check_capture_bounds_chatty_chunks_before_decoding() {
     assert_eq!(capture.tail, vec![b'c'; WAIT_TAIL_CAP]);
 }
 
-/// Whether `pid` exits within `grace`, polled as the scheduler's stop ladder polls a holder.
 fn wait_for_process_exit(pid: u32, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
     while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live {
@@ -462,4 +457,180 @@ fn drop_room_identity_removes_every_inherited_room_and_waker_key() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(stdout, "leaked=|keep=kept-value");
+    assert_eq!(crate::sandbox::HOST_RELAY_ENV, "RIMZ_HOST_RELAY");
+}
+
+#[test]
+#[cfg(unix)]
+fn dropping_signal_guard_restores_default_sigterm_termination() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    const CHILD_ENV: &str = "RIMZ_TEST_CHECK_SIGNAL_DEFAULT_CHILD";
+    let test_name = concat!(
+        "harness::check_run::tests::",
+        "dropping_signal_guard_restores_default_sigterm_termination"
+    );
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.signal(),
+            Some(signal_hook::consts::SIGTERM),
+            "status={:?}\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let signals = CheckSignals::new(&[signal_hook::consts::SIGTERM]).unwrap();
+    drop(signals);
+    nix::sys::signal::raise(Signal::SIGTERM).unwrap();
+    panic!("SIGTERM remained ignored after dropping CheckSignals");
+}
+
+#[test]
+#[cfg(all(unix, feature = "testkit"))]
+fn kill_after_check_reads_stop_before_exit_and_keeps_completed_status() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+
+    const CHILD_ENV: &str = "RIMZ_TEST_CHECK_STOP_BEFORE_EXIT_CHILD";
+    const DIR_ENV: &str = "RIMZ_TEST_CHECK_STOP_BEFORE_EXIT_DIR";
+    let test_name = concat!(
+        "harness::check_run::tests::",
+        "kill_after_check_reads_stop_before_exit_and_keeps_completed_status"
+    );
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("before-signal.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let fifo_path = dir.path().join("go.fifo");
+        nix::unistd::mkfifo(
+            &fifo_path,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, "1")
+            .env(DIR_ENV, dir.path())
+            .env("RIMZ_TEST_CHECK_BEFORE_SIGNAL_READ", &sock_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let (mut conn, _) = listener.accept().unwrap();
+        let pid_path = dir.path().join("shell.pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let shell_pid: u32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "shell did not record its pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut fifo = File::create(&fifo_path).unwrap();
+        fifo.write_all(b"go\n").unwrap();
+        drop(fifo);
+
+        assert!(
+            wait_for_process_exit(shell_pid, Duration::from_secs(5)),
+            "shell {shell_pid} did not exit after FIFO release"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        nix::sys::signal::kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        conn.write_all(&[1]).unwrap();
+        drop(conn);
+
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "status={:?}\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let dir = std::path::PathBuf::from(std::env::var_os(DIR_ENV).unwrap());
+    let outcome = run_command(
+        &dir,
+        "printf '%s' \"$$\" > shell.pid; read _ < go.fifo; exit 7",
+        WatchDeadline::KillAfter(Duration::from_secs(5)),
+        CheckEcho::Capture,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(outcome.code, Some(7), "outcome={outcome:?}");
+    assert!(!outcome.interrupted, "outcome={outcome:?}");
+    assert!(!outcome.terminated, "outcome={outcome:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn terminated_check_keeps_leader_unreaped_until_group_closes_pipes() {
+    const CHILD_ENV: &str = "RIMZ_TEST_CHECK_TERMINATED_DRAIN_CHILD";
+    const DIR_ENV: &str = "RIMZ_TEST_CHECK_TERMINATED_DRAIN_DIR";
+    let test_name = concat!(
+        "harness::check_run::tests::",
+        "terminated_check_keeps_leader_unreaped_until_group_closes_pipes"
+    );
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, "1")
+            .env(DIR_ENV, dir.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let ready_path = dir.path().join("ready.flag");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready_path.is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "check child did not become ready"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        nix::sys::signal::kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "status={:?}\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let dir = std::path::PathBuf::from(std::env::var_os(DIR_ENV).unwrap());
+    let outcome = run_command(
+        &dir,
+        "(trap 'sleep 1.4; printf cleaned; exit 0' TERM; printf ready > ready.flag; sleep 30 & wait) & wait",
+        WatchDeadline::KillAfter(Duration::from_secs(5)),
+        CheckEcho::Capture,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(outcome.terminated, "outcome={outcome:?}");
+    assert!(outcome.interrupted, "outcome={outcome:?}");
+    assert!(
+        outcome.output.contains("cleaned"),
+        "terminated check must hold the leader until TERM handlers close pipes: {outcome:?}"
+    );
 }
