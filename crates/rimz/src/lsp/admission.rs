@@ -422,10 +422,7 @@ pub(super) fn admit_query(
         .pop() else {
             continue;
         };
-        let rss = victim
-            .server_pid
-            .and_then(crate::proc::tree_totals)
-            .map_or(0, |totals| totals.rss_kb);
+        let rss = tree_rss_kb(&victim);
         if stop_victim(&victim, registry::StopReason::Evicted, false)? {
             let mut details = relief_details(
                 registry::StopReason::Evicted,
@@ -537,7 +534,7 @@ fn running_holders(entries: &[registry::Entry]) -> Vec<Holder> {
         .collect()
 }
 
-fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
+fn tree_rss_kb(entry: &registry::Entry) -> u64 {
     entry
         .server_pid
         .filter(|pid| {
@@ -545,7 +542,11 @@ fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
                 == crate::proc::ProcessLiveness::Live
         })
         .and_then(crate::proc::tree_totals)
-        .map_or(0, |totals| totals.rss_kb.saturating_mul(1024))
+        .map_or(0, |totals| totals.rss_kb)
+}
+
+fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
+    tree_rss_kb(entry).saturating_mul(1024)
 }
 
 fn pending_growth(entries: &[registry::Entry], shortfall: &Shortfall) -> u64 {

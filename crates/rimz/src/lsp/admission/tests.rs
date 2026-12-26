@@ -784,3 +784,138 @@ fn queue_paths_skips_corrupt_ticket_without_blocking_live_tickets() {
     assert_eq!(paths, vec![valid]);
     assert!(corrupt.exists());
 }
+
+#[test]
+fn admit_query_ignores_victim_rss_when_server_pid_start_token_is_stale() {
+    use std::collections::BTreeMap;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let bin_dir = sandbox.path().join("bin");
+    let home = sandbox.path().join("home");
+    let runtime = sandbox.path().join("runtime");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), bin_dir.join("rimz")).unwrap();
+
+    let mut env = BTreeMap::new();
+    env.insert("HOME".into(), home.display().to_string());
+    env.insert("RIMZ_HOME".into(), home.join(".rimz").display().to_string());
+    env.insert("XDG_RUNTIME_DIR".into(), runtime.display().to_string());
+    let path = match std::env::var("PATH") {
+        Ok(existing) if !existing.is_empty() => format!("{}:{existing}", bin_dir.display()),
+        _ => bin_dir.display().to_string(),
+    };
+    env.insert("PATH".into(), path);
+
+    crate::utils::env::with_frame(env, sandbox.path().to_path_buf(), || {
+        assert!(crate::lsp::installed::may_stop());
+        let pid = std::process::id();
+        let token = crate::proc::process_start_token(pid).unwrap();
+        assert_ne!(token, "0");
+        assert!(
+            crate::proc::tree_totals(pid).is_some_and(|totals| totals.rss_kb > 0),
+            "test process must have nonzero tree RSS"
+        );
+
+        let victim_root = sandbox.path().join("victim");
+        let caller_root = sandbox.path().join("caller");
+        std::fs::create_dir_all(&victim_root).unwrap();
+        std::fs::create_dir_all(&caller_root).unwrap();
+        let victim_root = victim_root.canonicalize().unwrap();
+        let caller_root = caller_root.canonicalize().unwrap();
+
+        let victim_dir = registry::directory(&victim_root, "rust").unwrap();
+        std::fs::create_dir_all(&victim_dir).unwrap();
+        let listener = UnixListener::bind(victim_dir.join("sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let victim_entry: registry::Entry = serde_json::from_value(serde_json::json!({
+            "root": victim_root,
+            "server": "rust",
+            "nonce": "victim",
+            "broker_pid": pid,
+            "broker_start_token": token,
+            "server_pid": pid,
+            "server_start_token": "0",
+            "state": "ready",
+            "started_at_ms": 1,
+            "ready_at_ms": 1,
+            "estimate_bytes": 1,
+            "settings_hash": "s",
+            "request_count": 0,
+            "last_request_at_ms": 1,
+            "peak_rss_kb": 0,
+            "leases": []
+        }))
+        .unwrap();
+        registry::publish(&victim_entry).unwrap();
+
+        let broker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "timed out waiting for eviction");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("accept failed: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            writeln!(stream, r#"{{"ok":true,"nonce":"victim"}}"#).unwrap();
+        });
+
+        let request = ServeRequest {
+            root: caller_root.clone(),
+            project: caller_root,
+            server: "rust".into(),
+            config: serde_json::from_value(serde_json::json!({
+                "command": ["stub"],
+                "extensions": ["rs"],
+                "root-markers": ["Cargo.toml"]
+            }))
+            .unwrap(),
+            policy: crate::config::LspConfig {
+                reserve_percent: 100,
+                reserve_min: "1000000000GB".into(),
+                ..Default::default()
+            },
+            eager: false,
+            settings_hash: "s".into(),
+        };
+        let _lock = registry::lock().unwrap();
+        let shortfall = admit_query(&request, 1).unwrap();
+        assert!(shortfall.is_some());
+        broker.join().unwrap();
+
+        let log_path = crate::disk::paths::rimz_home().join("logs/lsp.log.jsonl");
+        let evicted: Vec<serde_json::Value> = std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|record| {
+                record["event"] == "evicted" && record["root"] == serde_json::json!(victim_root)
+            })
+            .collect();
+        assert_eq!(evicted.len(), 1, "expected one evicted event: {evicted:?}");
+        assert_eq!(
+            evicted[0]["details"]["victim_rss_kb"].as_u64(),
+            Some(0),
+            "stale server_start_token must report 0 victim_rss_kb: {:?}",
+            evicted[0]
+        );
+        let mut live_entry = victim_entry;
+        live_entry.server_start_token = Some(token);
+        assert!(
+            tree_rss_kb(&live_entry) > 0,
+            "matching server_start_token must report nonzero tree RSS"
+        );
+    });
+}
