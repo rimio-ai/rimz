@@ -80,7 +80,7 @@ pub fn write_session_sync(target: Option<(&str, &str)>) -> io::Result<()> {
 }
 
 pub(crate) fn pixel_ttyd_pids() -> Vec<u32> {
-    [ttyd::pixel_daemon_record(), ttyd::pixel_broadcast_record()]
+    ttyd::pixel_records()
         .into_iter()
         .flatten()
         .filter_map(|(pid, protocol)| (protocol == TTYD_PIXEL_PROTOCOL).then_some(pid))
@@ -544,10 +544,7 @@ pub fn status(config: &MachineConfig) -> Result<WebStatusPayload> {
 }
 
 pub fn stop_daemons() -> Result<WebStopOutcome> {
-    Ok(WebStopOutcome {
-        writable: ttyd::stop_daemon()?,
-        broadcast: ttyd::stop_broadcast()?,
-    })
+    ttyd::stop_daemons()
 }
 
 pub fn share_session(session: &str, config: &MachineConfig) -> Result<WebShareOutcome> {
