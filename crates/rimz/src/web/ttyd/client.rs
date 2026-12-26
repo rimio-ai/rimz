@@ -71,32 +71,22 @@ pub(super) fn profile(
         profile
             .args
             .extend(["-t".to_owned(), format!("fontFamily={family},monospace")]);
-        match WebClientColors::from_palette(&crate::config::resolve_inline_palette(&config.theme)) {
-            Some(colors) => match serde_json::to_string(&colors.to_xterm_theme()) {
-                Ok(theme) => profile
-                    .args
-                    .extend(["-t".to_owned(), format!("theme={theme}")]),
-                Err(err) => profile
-                    .warnings
-                    .push(WebWarning::BrowserThemeSkipped(format!(
-                        "could not serialize browser theme: {err}"
-                    ))),
-            },
+        match xterm_theme(&crate::config::resolve_inline_palette(&config.theme)) {
+            Some(theme) => profile
+                .args
+                .extend(["-t".to_owned(), format!("theme={theme}")]),
             None => profile.warnings.push(WebWarning::BrowserThemeSkipped(
                 "scheme palette is incomplete or malformed".to_owned(),
             )),
         }
 
-        let resolution = resolve_font(family, config.web.font_source.as_deref());
-        profile.warnings.extend(
-            resolution
-                .warnings
-                .into_iter()
-                .map(WebWarning::BrowserFontSkipped),
-        );
-        if !resolution.faces.is_empty() {
+        let (faces, warnings) = resolve_font(family, config.web.font_source.as_deref());
+        profile
+            .warnings
+            .extend(warnings.into_iter().map(WebWarning::BrowserFontSkipped));
+        if !faces.is_empty() {
             font_family = Some(family.as_str());
-            font_faces = resolution.faces;
+            font_faces = faces;
         }
     }
 
@@ -130,7 +120,8 @@ fn ensure_custom_index(
     family: Option<&str>,
     faces: &[FontFace],
 ) -> Result<Option<(PathBuf, String)>, String> {
-    let key = custom_index_key(ttyd_version, family, faces);
+    let bootstrap = client_bootstrap(family);
+    let key = custom_index_key(&bootstrap, ttyd_version, family, faces);
     let path = paths::cache_dir()
         .join(INDEX_CACHE_DIR)
         .join(format!("index-{key}.html"));
@@ -139,7 +130,7 @@ fn ensure_custom_index(
     }
 
     let stock = fetch_stock_index(program)?;
-    let Some(rendered) = inject_client_profile(&stock, family, faces) else {
+    let Some(rendered) = inject_client_profile(&stock, &bootstrap, family, faces) else {
         return Ok(None);
     };
     atomic::write_cache_bytes_atomically(&path, rendered.as_bytes()).map_err(|err| {
@@ -205,46 +196,35 @@ fn get_stock_index(port: u16, secret: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|err| format!("stock ttyd index is not UTF-8: {err}"))
 }
 
-fn custom_index_key(ttyd_version: &str, family: Option<&str>, faces: &[FontFace]) -> String {
-    custom_index_key_with_schema(CUSTOM_INDEX_SCHEMA, ttyd_version, family, faces)
-}
-
-fn custom_index_key_with_schema(
-    schema: &str,
-    ttyd_version: &str,
-    family: Option<&str>,
-    faces: &[FontFace],
-) -> String {
-    let bootstrap = client_bootstrap(family);
-    custom_index_key_with_bootstrap(schema, &bootstrap, ttyd_version, family, faces)
-}
-
-fn custom_index_key_with_bootstrap(
-    schema: &str,
+fn custom_index_key(
     bootstrap: &str,
     ttyd_version: &str,
     family: Option<&str>,
     faces: &[FontFace],
 ) -> String {
     let mut hasher = Sha256::new();
-    hash_index_part(&mut hasher, schema.as_bytes());
-    hash_index_part(&mut hasher, bootstrap.as_bytes());
-    hash_index_part(&mut hasher, ttyd_version.as_bytes());
-    hash_index_part(&mut hasher, family.unwrap_or_default().as_bytes());
+    let mut update = |value: &[u8]| {
+        hasher.update((value.len() as u64).to_le_bytes());
+        hasher.update(value);
+    };
+    update(CUSTOM_INDEX_SCHEMA.as_bytes());
+    update(bootstrap.as_bytes());
+    update(ttyd_version.as_bytes());
+    update(family.unwrap_or_default().as_bytes());
     for face in faces {
-        hash_index_part(&mut hasher, face.extension.as_bytes());
-        hash_index_part(&mut hasher, &face.weight.to_le_bytes());
-        hash_index_part(&mut hasher, &Sha256::digest(&face.bytes));
+        update(face.extension.as_bytes());
+        update(&face.weight.to_le_bytes());
+        update(&Sha256::digest(&face.bytes));
     }
     hex::encode(&hasher.finalize()[..16])
 }
 
-fn hash_index_part(hasher: &mut Sha256, value: &[u8]) {
-    hasher.update((value.len() as u64).to_le_bytes());
-    hasher.update(value);
-}
-
-fn inject_client_profile(stock: &str, family: Option<&str>, faces: &[FontFace]) -> Option<String> {
+fn inject_client_profile(
+    stock: &str,
+    bootstrap: &str,
+    family: Option<&str>,
+    faces: &[FontFace],
+) -> Option<String> {
     let head_marker = stock.find("</head>")?;
     let body_marker = stock.rfind("</body>")?;
     if body_marker < head_marker {
@@ -270,13 +250,12 @@ fn inject_client_profile(stock: &str, family: Option<&str>, faces: &[FontFace]) 
         ".xterm .rimz-overlay{{top:50% !important;left:50% !important;transform:translate(-50%,-50%);padding:10px 18px !important;border-radius:10px !important;background:rgba(13,15,20,.78) !important;color:#e6e8ee !important;font:500 13px/1.4 {overlay_family} !important;letter-spacing:.04em;border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 32px rgba(0,0,0,.45);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}}"
     ));
     style.push_str("</style>");
-    let bootstrap = client_bootstrap(family);
 
     let mut rendered = String::with_capacity(stock.len() + style.len() + bootstrap.len());
     rendered.push_str(&stock[..head_marker]);
     rendered.push_str(&style);
     rendered.push_str(&stock[head_marker..body_marker]);
-    rendered.push_str(&bootstrap);
+    rendered.push_str(bootstrap);
     rendered.push_str(&stock[body_marker..]);
     Some(rendered)
 }
@@ -466,177 +445,95 @@ fn css_string(value: &str) -> String {
 }
 
 fn js_string(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\u{08}' => escaped.push_str("\\b"),
-            '\u{0c}' => escaped.push_str("\\f"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            '<' => escaped.push_str("\\u003c"),
-            '\u{2028}' => escaped.push_str("\\u2028"),
-            '\u{2029}' => escaped.push_str("\\u2029"),
-            ch if ch <= '\u{1f}' => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let value = ch as usize;
-                escaped.push_str("\\u00");
-                escaped.push(HEX[value >> 4] as char);
-                escaped.push(HEX[value & 0x0f] as char);
-            }
-            ch => escaped.push(ch),
-        }
+    Value::String(value.to_owned())
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn xterm_theme(palette: &InlinePalette) -> Option<Value> {
+    let required = |value: Option<&str>| parse_hex(value?).ok();
+    let optional = |value: Option<&str>| value.map(parse_hex).transpose().ok();
+
+    let primary = palette.primary.as_ref()?;
+    let normal_cfg = palette.normal.as_ref()?;
+    let bg = required(primary.background.as_deref())?;
+    let fg = required(primary.foreground.as_deref())?;
+    let normal = [
+        optional(normal_cfg.black.as_deref())?.unwrap_or(bg),
+        required(normal_cfg.red.as_deref())?,
+        required(normal_cfg.green.as_deref())?,
+        required(normal_cfg.yellow.as_deref())?,
+        required(normal_cfg.blue.as_deref())?,
+        required(normal_cfg.magenta.as_deref())?,
+        required(normal_cfg.cyan.as_deref())?,
+        optional(normal_cfg.white.as_deref())?.unwrap_or(fg),
+    ];
+    let cursor = palette.cursor.as_ref();
+    let selection = palette.selection.as_ref();
+    let bright_values = palette.bright.as_ref().map(|bright| {
+        [
+            bright.black.as_deref(),
+            bright.red.as_deref(),
+            bright.green.as_deref(),
+            bright.yellow.as_deref(),
+            bright.blue.as_deref(),
+            bright.magenta.as_deref(),
+            bright.cyan.as_deref(),
+            bright.white.as_deref(),
+        ]
+    });
+
+    let mut theme = Map::new();
+    let mut insert = |name: &str, (red, green, blue): (u8, u8, u8)| {
+        theme.insert(
+            name.to_owned(),
+            Value::String(format!("#{red:02x}{green:02x}{blue:02x}")),
+        );
+    };
+    insert("background", bg);
+    insert("foreground", fg);
+    insert(
+        "cursor",
+        optional(cursor.and_then(|c| c.cursor.as_deref()))?.unwrap_or(fg),
+    );
+    insert(
+        "cursorAccent",
+        optional(cursor.and_then(|c| c.text.as_deref()))?.unwrap_or(bg),
+    );
+    if let Some(rgb) = optional(selection.and_then(|s| s.background.as_deref()))? {
+        insert("selectionBackground", rgb);
     }
-    escaped.push('"');
-    escaped
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct WebClientColors {
-    background: (u8, u8, u8),
-    foreground: (u8, u8, u8),
-    cursor: (u8, u8, u8),
-    cursor_accent: (u8, u8, u8),
-    normal: [(u8, u8, u8); 8],
-    bright: [(u8, u8, u8); 8],
-    selection_background: Option<(u8, u8, u8)>,
-    selection_foreground: Option<(u8, u8, u8)>,
-}
-
-impl WebClientColors {
-    fn from_palette(palette: &InlinePalette) -> Option<Self> {
-        let primary = palette.primary.as_ref()?;
-        let normal = palette.normal.as_ref()?;
-        let background = parse_required_color(primary.background.as_deref())?;
-        let foreground = parse_required_color(primary.foreground.as_deref())?;
-        let normal = [
-            parse_optional_color(normal.black.as_deref())?.unwrap_or(background),
-            parse_required_color(normal.red.as_deref())?,
-            parse_required_color(normal.green.as_deref())?,
-            parse_required_color(normal.yellow.as_deref())?,
-            parse_required_color(normal.blue.as_deref())?,
-            parse_required_color(normal.magenta.as_deref())?,
-            parse_required_color(normal.cyan.as_deref())?,
-            parse_optional_color(normal.white.as_deref())?.unwrap_or(foreground),
-        ];
-        let bright = match palette.bright.as_ref() {
-            Some(bright) => [
-                parse_optional_color(bright.black.as_deref())?.unwrap_or(normal[0]),
-                parse_optional_color(bright.red.as_deref())?.unwrap_or(normal[1]),
-                parse_optional_color(bright.green.as_deref())?.unwrap_or(normal[2]),
-                parse_optional_color(bright.yellow.as_deref())?.unwrap_or(normal[3]),
-                parse_optional_color(bright.blue.as_deref())?.unwrap_or(normal[4]),
-                parse_optional_color(bright.magenta.as_deref())?.unwrap_or(normal[5]),
-                parse_optional_color(bright.cyan.as_deref())?.unwrap_or(normal[6]),
-                parse_optional_color(bright.white.as_deref())?.unwrap_or(normal[7]),
-            ],
-            None => normal,
-        };
-        let cursor = palette.cursor.as_ref();
-        let cursor_color = parse_optional_color(cursor.and_then(|color| color.cursor.as_deref()))?
-            .unwrap_or(foreground);
-        let cursor_accent = parse_optional_color(cursor.and_then(|color| color.text.as_deref()))?
-            .unwrap_or(background);
-        let selection = palette.selection.as_ref();
-        Some(Self {
-            background,
-            foreground,
-            cursor: cursor_color,
-            cursor_accent,
-            normal,
-            bright,
-            selection_background: parse_optional_color(
-                selection.and_then(|color| color.background.as_deref()),
-            )?,
-            selection_foreground: parse_optional_color(
-                selection.and_then(|color| color.text.as_deref()),
-            )?,
-        })
+    if let Some(rgb) = optional(selection.and_then(|s| s.text.as_deref()))? {
+        insert("selectionForeground", rgb);
     }
-
-    fn to_xterm_theme(&self) -> Value {
-        let mut theme = Map::new();
-        for (name, rgb) in [
-            ("background", self.background),
-            ("foreground", self.foreground),
-            ("cursor", self.cursor),
-            ("cursorAccent", self.cursor_accent),
-        ] {
-            theme.insert(name.to_owned(), Value::String(hex_color(rgb)));
-        }
-        if let Some(rgb) = self.selection_background {
-            theme.insert(
-                "selectionBackground".to_owned(),
-                Value::String(hex_color(rgb)),
-            );
-        }
-        if let Some(rgb) = self.selection_foreground {
-            theme.insert(
-                "selectionForeground".to_owned(),
-                Value::String(hex_color(rgb)),
-            );
-        }
-        for (name, rgb) in XTERM_NORMAL_COLOR_NAMES
-            .iter()
-            .copied()
-            .zip(self.normal.iter().copied())
-            .chain(
-                XTERM_BRIGHT_COLOR_NAMES
-                    .iter()
-                    .copied()
-                    .zip(self.bright.iter().copied()),
-            )
-        {
-            theme.insert(name.to_owned(), Value::String(hex_color(rgb)));
-        }
-        Value::Object(theme)
+    for (idx, ((name, bright_name), rgb)) in [
+        ("black", "brightBlack"),
+        ("red", "brightRed"),
+        ("green", "brightGreen"),
+        ("yellow", "brightYellow"),
+        ("blue", "brightBlue"),
+        ("magenta", "brightMagenta"),
+        ("cyan", "brightCyan"),
+        ("white", "brightWhite"),
+    ]
+    .into_iter()
+    .zip(normal)
+    .enumerate()
+    {
+        insert(name, rgb);
+        let bright = optional(bright_values.and_then(|values| values[idx]))?.unwrap_or(rgb);
+        insert(bright_name, bright);
     }
+    Some(Value::Object(theme))
 }
-
-fn parse_required_color(value: Option<&str>) -> Option<(u8, u8, u8)> {
-    parse_hex(value?).ok()
-}
-
-fn parse_optional_color(value: Option<&str>) -> Option<Option<(u8, u8, u8)>> {
-    match value {
-        Some(value) => parse_hex(value).ok().map(Some),
-        None => Some(None),
-    }
-}
-
-fn hex_color((red, green, blue): (u8, u8, u8)) -> String {
-    format!("#{red:02x}{green:02x}{blue:02x}")
-}
-
-const XTERM_NORMAL_COLOR_NAMES: [&str; 8] = [
-    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
-];
-
-const XTERM_BRIGHT_COLOR_NAMES: [&str; 8] = [
-    "brightBlack",
-    "brightRed",
-    "brightGreen",
-    "brightYellow",
-    "brightBlue",
-    "brightMagenta",
-    "brightCyan",
-    "brightWhite",
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FontFace {
     bytes: Vec<u8>,
     extension: String,
     weight: u16,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct FontResolution {
-    faces: Vec<FontFace>,
-    warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -689,20 +586,34 @@ const FONT_PRESETS: &[FontPreset] = &[
     },
 ];
 
-fn resolve_font(family: &str, source: Option<&str>) -> FontResolution {
-    match source.map(str::trim).filter(|source| !source.is_empty()) {
-        Some(source) => match resolve_custom_font(source) {
-            Ok(face) => FontResolution {
-                faces: vec![face],
-                warnings: Vec::new(),
-            },
-            Err(err) => FontResolution {
-                faces: Vec::new(),
-                warnings: vec![err],
-            },
-        },
-        None => resolve_preset(family),
+fn resolve_font(family: &str, source: Option<&str>) -> (Vec<FontFace>, Vec<String>) {
+    if let Some(source) = source.map(str::trim).filter(|source| !source.is_empty()) {
+        return match resolve_custom_font(source) {
+            Ok(face) => (vec![face], Vec::new()),
+            Err(err) => (Vec::new(), vec![err]),
+        };
     }
+    let Some(preset) = FONT_PRESETS.iter().find(|preset| preset.family == family) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut faces = Vec::new();
+    let mut warnings = Vec::new();
+    for face in preset.faces {
+        let file = face.url.rsplit('/').next().unwrap_or(face.url);
+        let path = font_cache_dir().join(file);
+        let resolved = extension_from_path(Path::new(file)).and_then(|extension| {
+            Ok(FontFace {
+                bytes: cached_font_bytes(face.url, file, &path, Some(face.sha256))?,
+                extension,
+                weight: face.weight,
+            })
+        });
+        match resolved {
+            Ok(face) => faces.push(face),
+            Err(err) => warnings.push(err),
+        }
+    }
+    (faces, warnings)
 }
 
 fn resolve_custom_font(source: &str) -> Result<FontFace, String> {
@@ -710,31 +621,8 @@ fn resolve_custom_font(source: &str) -> Result<FontFace, String> {
         let url =
             Url::parse(source).map_err(|err| format!("invalid font URL `{source}`: {err}"))?;
         let extension = extension_from_path(Path::new(url.path()))?;
-        let path = font_cache_dir().join(format!(
-            "{}.{}",
-            hex::encode(Sha256::digest(source.as_bytes())),
-            extension
-        ));
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if offline() {
-                    return Err(format!(
-                        "font `{source}` is not cached and {OFFLINE_ENV} is set"
-                    ));
-                }
-                let bytes = fetch_font(source)?;
-                atomic::write_cache_bytes_atomically(&path, &bytes)
-                    .map_err(|err| format!("could not cache font `{}`: {err}", path.display()))?;
-                bytes
-            }
-            Err(err) => {
-                return Err(format!(
-                    "could not read font cache `{}`: {err}",
-                    path.display()
-                ));
-            }
-        };
+        let path = font_cache_dir().join(format!("{}.{extension}", sha256_hex(source.as_bytes())));
+        let bytes = cached_font_bytes(source, source, &path, None)?;
         validate_size(source, bytes.len() as u64)?;
         return Ok(FontFace {
             bytes,
@@ -760,34 +648,16 @@ fn resolve_custom_font(source: &str) -> Result<FontFace, String> {
     })
 }
 
-fn resolve_preset(family: &str) -> FontResolution {
-    let Some(preset) = FONT_PRESETS.iter().find(|preset| preset.family == family) else {
-        return FontResolution::default();
-    };
-    let mut resolution = FontResolution::default();
-    for face in preset.faces {
-        match resolve_preset_face(*face) {
-            Ok(face) => resolution.faces.push(face),
-            Err(err) => resolution.warnings.push(err),
-        }
-    }
-    resolution
-}
-
-fn resolve_preset_face(face: PresetFace) -> Result<FontFace, String> {
-    let url = Url::parse(face.url).map_err(|err| format!("invalid built-in font URL: {err}"))?;
-    let file = Path::new(url.path())
-        .file_name()
-        .ok_or_else(|| format!("built-in font URL has no filename: {}", face.url))?;
-    let extension = extension_from_path(Path::new(file))?;
-    let path = font_cache_dir().join(file);
-    match fs::read(&path) {
-        Ok(bytes) if sha256_hex(&bytes) == face.sha256 => {
-            return Ok(FontFace {
-                bytes,
-                extension,
-                weight: face.weight,
-            });
+fn cached_font_bytes(
+    url: &str,
+    label: &str,
+    path: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let offline = || crate::utils::env::var_os(OFFLINE_ENV).is_some();
+    match fs::read(path) {
+        Ok(bytes) if expected_sha256.is_none_or(|sha| sha256_hex(&bytes) == sha) => {
+            return Ok(bytes);
         }
         Ok(_) if offline() => {
             return Err(format!(
@@ -798,8 +668,7 @@ fn resolve_preset_face(face: PresetFace) -> Result<FontFace, String> {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound && offline() => {
             return Err(format!(
-                "font `{}` is not cached and {OFFLINE_ENV} is set",
-                preset_filename(face.url)
+                "font `{label}` is not cached and {OFFLINE_ENV} is set"
             ));
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -811,21 +680,15 @@ fn resolve_preset_face(face: PresetFace) -> Result<FontFace, String> {
         }
     }
 
-    let bytes = fetch_font(face.url)?;
-    let actual = sha256_hex(&bytes);
-    if actual != face.sha256 {
+    let bytes = fetch_font(url)?;
+    if expected_sha256.is_some_and(|sha| sha256_hex(&bytes) != sha) {
         return Err(format!(
-            "downloaded font `{}` failed checksum verification",
-            preset_filename(face.url)
+            "downloaded font `{label}` failed checksum verification"
         ));
     }
-    atomic::write_cache_bytes_atomically(&path, &bytes)
+    atomic::write_cache_bytes_atomically(path, &bytes)
         .map_err(|err| format!("could not cache font `{}`: {err}", path.display()))?;
-    Ok(FontFace {
-        bytes,
-        extension,
-        weight: face.weight,
-    })
+    Ok(bytes)
 }
 
 fn fetch_font(url: &str) -> Result<Vec<u8>, String> {
@@ -852,23 +715,16 @@ fn fetch_font(url: &str) -> Result<Vec<u8>, String> {
 }
 
 fn extension_from_path(path: &Path) -> Result<String, String> {
-    let extension = path
-        .extension()
+    path.extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
+        .filter(|ext| matches!(ext.as_str(), "ttf" | "otf" | "woff" | "woff2"))
         .ok_or_else(|| {
             format!(
                 "font source `{}` must end in .ttf, .otf, .woff, or .woff2",
                 path.display()
             )
-        })?;
-    match extension.as_str() {
-        "ttf" | "otf" | "woff" | "woff2" => Ok(extension),
-        _ => Err(format!(
-            "font source `{}` must end in .ttf, .otf, .woff, or .woff2",
-            path.display()
-        )),
-    }
+        })
 }
 
 fn validate_size(source: &str, size: u64) -> Result<(), String> {
@@ -899,14 +755,6 @@ fn expand_home(path: &Path) -> PathBuf {
 
 fn font_cache_dir() -> PathBuf {
     paths::cache_dir().join(FONT_CACHE_DIR)
-}
-
-fn offline() -> bool {
-    crate::utils::env::var_os(OFFLINE_ENV).is_some()
-}
-
-fn preset_filename(url: &str) -> &str {
-    url.rsplit('/').next().unwrap_or(url)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -967,8 +815,13 @@ mod tests {
 
     #[test]
     fn compatibility_profile_includes_browser_guards_without_client_styling() {
-        let rendered = inject_client_profile("<html><head></head><body></body></html>", None, &[])
-            .expect("document markers");
+        let rendered = inject_client_profile(
+            "<html><head></head><body></body></html>",
+            &client_bootstrap(None),
+            None,
+            &[],
+        )
+        .expect("document markers");
         assert!(rendered.contains("rimz-web-client"));
         assert!(rendered.contains("term.options.cursorBlink=false"));
         assert!(rendered.contains("optionsService.onOptionChange"));
@@ -1072,41 +925,27 @@ mod tests {
         }];
         let family = "RimZ \"Font\" </style></script>\n";
         assert_eq!(CUSTOM_INDEX_SCHEMA, "rimz.ttyd-index.v10");
-        let key = custom_index_key("ttyd 1.7.7", Some(family), &faces);
-        assert_eq!(key, custom_index_key("ttyd 1.7.7", Some(family), &faces));
-        assert_ne!(key, custom_index_key("ttyd 1.7.8", Some(family), &faces));
-        assert_ne!(key, custom_index_key("ttyd 1.7.7", None, &faces));
+        let bootstrap = client_bootstrap(Some(family));
+        let key = custom_index_key(&bootstrap, "ttyd 1.7.7", Some(family), &faces);
         assert_ne!(
             key,
-            custom_index_key_with_schema("rimz.ttyd-index.v9", "ttyd 1.7.7", Some(family), &faces)
+            custom_index_key(&bootstrap, "ttyd 1.7.8", Some(family), &faces)
+        );
+        assert_ne!(
+            key,
+            custom_index_key(&client_bootstrap(None), "ttyd 1.7.7", None, &faces)
         );
 
-        let bootstrap = client_bootstrap(Some(family));
         let mut changed_bootstrap = bootstrap.clone();
         changed_bootstrap.push_str("// changed");
-        assert_eq!(
-            key,
-            custom_index_key_with_bootstrap(
-                CUSTOM_INDEX_SCHEMA,
-                &bootstrap,
-                "ttyd 1.7.7",
-                Some(family),
-                &faces,
-            )
-        );
         assert_ne!(
             key,
-            custom_index_key_with_bootstrap(
-                CUSTOM_INDEX_SCHEMA,
-                &changed_bootstrap,
-                "ttyd 1.7.7",
-                Some(family),
-                &faces,
-            )
+            custom_index_key(&changed_bootstrap, "ttyd 1.7.7", Some(family), &faces)
         );
 
         let rendered = inject_client_profile(
             "<html><head><title>ttyd</title></head><body></body></html>",
+            &bootstrap,
             Some(family),
             &faces,
         )
@@ -1174,29 +1013,43 @@ mod tests {
         let head = rendered.find("</head>").unwrap();
         assert!(style < overlay_rule && overlay_rule < head);
         assert!(rendered.find("rimz-web-client").unwrap() < rendered.find("</body>").unwrap());
-        let default_style =
-            inject_client_profile("<html><head></head><body></body></html>", None, &faces)
-                .expect("document markers");
+        let default_style = inject_client_profile(
+            "<html><head></head><body></body></html>",
+            &client_bootstrap(None),
+            None,
+            &faces,
+        )
+        .expect("document markers");
         assert!(default_style.contains("font:500 13px/1.4 monospace !important"));
         assert_eq!(
-            inject_client_profile("<html></html>", Some("font"), &faces),
+            inject_client_profile(
+                "<html></html>",
+                &client_bootstrap(Some("font")),
+                Some("font"),
+                &faces
+            ),
             None
         );
     }
 
     #[test]
     fn xterm_theme_uses_hex_keys_and_omits_absent_selection_colors() {
-        let colors = WebClientColors {
-            background: (1, 2, 3),
-            foreground: (4, 5, 6),
-            cursor: (7, 8, 9),
-            cursor_accent: (10, 11, 12),
-            normal: [(13, 14, 15); 8],
-            bright: [(16, 17, 18); 8],
-            selection_background: None,
-            selection_foreground: None,
-        };
-        let theme = colors.to_xterm_theme();
+        let palette: InlinePalette = serde_json::from_str(
+            r##"{
+                "primary": {"background": "#010203", "foreground": "#040506"},
+                "normal": {
+                    "black": "#0d0e0f", "red": "#0d0e0f", "green": "#0d0e0f", "yellow": "#0d0e0f",
+                    "blue": "#0d0e0f", "magenta": "#0d0e0f", "cyan": "#0d0e0f", "white": "#0d0e0f"
+                },
+                "bright": {
+                    "black": "#101112", "red": "#101112", "green": "#101112", "yellow": "#101112",
+                    "blue": "#101112", "magenta": "#101112", "cyan": "#101112", "white": "#101112"
+                },
+                "cursor": {"cursor": "#070809", "text": "#0a0b0c"}
+            }"##,
+        )
+        .expect("palette");
+        let theme = xterm_theme(&palette).expect("theme");
 
         assert_eq!(theme["background"], "#010203");
         assert_eq!(theme["cursorAccent"], "#0a0b0c");
@@ -1224,13 +1077,24 @@ mod tests {
             }),
             ..InlinePalette::default()
         };
-        let colors = WebClientColors::from_palette(&palette).expect("colors");
-        assert_eq!(colors.normal[0], colors.background);
-        assert_eq!(colors.normal[7], colors.foreground);
-        assert_eq!(colors.bright, colors.normal);
+        let theme = xterm_theme(&palette).expect("theme");
+        assert_eq!(theme["black"], theme["background"]);
+        assert_eq!(theme["white"], theme["foreground"]);
+        for (normal, bright) in [
+            ("black", "brightBlack"),
+            ("red", "brightRed"),
+            ("green", "brightGreen"),
+            ("yellow", "brightYellow"),
+            ("blue", "brightBlue"),
+            ("magenta", "brightMagenta"),
+            ("cyan", "brightCyan"),
+            ("white", "brightWhite"),
+        ] {
+            assert_eq!(theme[bright], theme[normal]);
+        }
 
         palette.normal.as_mut().expect("normal").green = Some("bad".to_owned());
-        assert_eq!(WebClientColors::from_palette(&palette), None);
+        assert_eq!(xterm_theme(&palette), None);
     }
 
     #[test]
@@ -1267,18 +1131,8 @@ mod tests {
         assert!(extension_from_path(Path::new("font")).is_err());
     }
 
-    fn index_key_for(
-        bootstrap: &str,
-        ttyd_version: &str,
-        family: Option<&str>,
-        faces: &[FontFace],
-    ) -> String {
-        custom_index_key_with_bootstrap(CUSTOM_INDEX_SCHEMA, bootstrap, ttyd_version, family, faces)
-    }
-
     fn palette_xterm_theme_json(palette: &InlinePalette) -> Option<String> {
-        WebClientColors::from_palette(palette)
-            .map(|colors| serde_json::to_string(&colors.to_xterm_theme()).expect("theme JSON"))
+        xterm_theme(palette).map(|theme| theme.to_string())
     }
 
     #[test]
@@ -1289,7 +1143,7 @@ mod tests {
             weight: 400,
         };
         assert_eq!(
-            index_key_for(
+            custom_index_key(
                 "<script>bootstrap</script>",
                 "ttyd version 1.7.7",
                 Some("RimZ Mono"),
@@ -1298,7 +1152,7 @@ mod tests {
             "be2759e5d11c5060fe4cec6fd6813cf4"
         );
         assert_eq!(
-            index_key_for(
+            custom_index_key(
                 "<script>bootstrap</script>",
                 "ttyd version 1.7.7",
                 None,
