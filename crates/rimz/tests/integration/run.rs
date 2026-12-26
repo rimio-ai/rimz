@@ -1580,6 +1580,31 @@ fn supervised_birth_records_warnings_but_live_runs_leave_them_untouched() {
 
     // Into the live room, a launch re-reads its accounts from the record.
     std::fs::write(env.rimz_home().join("config.toml"), "").unwrap();
+    let hibernation_path = env.store().paths().hibernation.clone();
+    std::fs::create_dir_all(hibernation_path.parent().expect("hibernation parent"))
+        .expect("mkdir hibernation dir");
+    std::fs::write(
+        &hibernation_path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "entries": [{
+                "kind": "claude",
+                "agent_id": "sess-legacy",
+                "pane_id": "zellij:9",
+                "scope": "/tmp/legacy.scope",
+                "provider_pid": 4242,
+                "frozen_at": "2026-01-01T00:00:00Z",
+                "reclaimed_bytes": 4096,
+            }],
+        }))
+        .expect("serialize legacy hibernation"),
+    )
+    .expect("seed legacy hibernation");
+    assert_eq!(
+        rimz::store::hibernate::read_with_legacy(env.store().paths()),
+        Some((Vec::new(), true)),
+        "seeded legacy hibernation entry must be visible before live launch"
+    );
     let live = env
         .rimz()
         .args([
@@ -1613,6 +1638,23 @@ fn supervised_birth_records_warnings_but_live_runs_leave_them_untouched() {
     assert_eq!(
         live_record["skipped"], record["skipped"],
         "a live supervised run does not judge the room"
+    );
+    let live_events = env.read_events();
+    let rebirth_count = live_events
+        .iter()
+        .filter(|event| matches!(event.kind(), rimz::store::event::EventKind::SessionRebirth))
+        .count();
+    assert_eq!(
+        rebirth_count, 1,
+        "a live supervised run must not append a second SessionRebirth: {live_events:?}"
+    );
+    let hibernation_after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&hibernation_path).expect("read hibernation"))
+            .expect("parse hibernation");
+    assert_eq!(
+        rimz::store::hibernate::read_with_legacy(env.store().paths()),
+        Some((Vec::new(), false)),
+        "a live supervised run must release seeded legacy hibernation entries: {hibernation_after}"
     );
     let runs = rimz::harness::run::list(env.store().paths()).expect("list runs");
     assert_eq!(runs.len(), 2);

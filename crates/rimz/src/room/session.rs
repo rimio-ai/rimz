@@ -714,19 +714,7 @@ mod tests {
         write_workspace_record(&state_root, stale_id.clone(), session, "/repo/stale");
         write_workspace_record(&state_root, live_id.clone(), session, "/repo/live");
 
-        let runtime = RuntimePaths::under(live_id.clone(), &runtime_root).unwrap();
-        runtime.ensure_dirs().unwrap();
-        let instance = crate::SidebarInstanceId::new();
-        let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
-            live_id.clone(),
-            instance.clone(),
-            MuxName::Zellij,
-            session,
-            runtime.sock_dir.join("sidebar.sock"),
-            None,
-        );
-        let path = runtime.sidebar_heartbeat_path(&instance);
-        std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
+        let path = write_sidebar_heartbeat(&runtime_root, &live_id, session, None);
 
         let record = workspace_record_for_session_under(session, &state_root, &runtime_root)
             .unwrap()
@@ -753,11 +741,70 @@ mod tests {
         write_workspace_record(&state_root, fallback_id.clone(), session, "/repo/fallback");
         write_workspace_record(&state_root, expired_id.clone(), session, "/repo/expired");
 
-        let runtime = RuntimePaths::under(expired_id.clone(), &runtime_root).unwrap();
+        write_sidebar_heartbeat(
+            &runtime_root,
+            &expired_id,
+            session,
+            Some(
+                SystemTime::now()
+                    - crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL
+                    - Duration::from_secs(5),
+            ),
+        );
+
+        let record = workspace_record_for_session_under(session, &state_root, &runtime_root)
+            .unwrap()
+            .expect("session record");
+
+        assert_eq!(record.workspace_id, fallback_id);
+    }
+
+    #[test]
+    fn workspace_record_for_session_prefers_newest_live_heartbeat_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_root = dir.path().join("state");
+        let runtime_root = dir.path().join("run");
+        let first_id = WorkspaceId::parse("ws_000000000000000000000001").unwrap();
+        let second_id = WorkspaceId::parse("ws_ffffffffffffffffffffffff").unwrap();
+        let session = "rimz-room";
+
+        write_workspace_record(&state_root, first_id.clone(), session, "/repo/first");
+        write_workspace_record(&state_root, second_id.clone(), session, "/repo/second");
+
+        let older = SystemTime::now() + Duration::from_secs(60);
+        let newer = SystemTime::now() + Duration::from_secs(120);
+        let first_hb = write_sidebar_heartbeat(&runtime_root, &first_id, session, Some(older));
+        let second_hb = write_sidebar_heartbeat(&runtime_root, &second_id, session, Some(newer));
+        let winner = workspace_record_for_session_under(session, &state_root, &runtime_root)
+            .unwrap()
+            .expect("session record");
+        assert_eq!(winner.workspace_id, second_id);
+
+        for (path, modified) in [(&first_hb, newer), (&second_hb, older)] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        let winner = workspace_record_for_session_under(session, &state_root, &runtime_root)
+            .unwrap()
+            .expect("session record");
+        assert_eq!(winner.workspace_id, first_id);
+    }
+
+    fn write_sidebar_heartbeat(
+        runtime_root: &Path,
+        workspace_id: &WorkspaceId,
+        session: &str,
+        modified: Option<SystemTime>,
+    ) -> PathBuf {
+        let runtime = RuntimePaths::under(workspace_id.clone(), runtime_root).unwrap();
         runtime.ensure_dirs().unwrap();
         let instance = crate::SidebarInstanceId::new();
         let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
-            expired_id,
+            workspace_id.clone(),
             instance.clone(),
             MuxName::Zellij,
             session,
@@ -766,22 +813,15 @@ mod tests {
         );
         let path = runtime.sidebar_heartbeat_path(&instance);
         std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(
-                SystemTime::now()
-                    - crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL
-                    - Duration::from_secs(5),
-            )
-            .unwrap();
-
-        let record = workspace_record_for_session_under(session, &state_root, &runtime_root)
-            .unwrap()
-            .expect("session record");
-
-        assert_eq!(record.workspace_id, fallback_id);
+        if let Some(modified) = modified {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        path
     }
 
     fn write_workspace_record(
