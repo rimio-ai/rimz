@@ -20,7 +20,7 @@ use crate::harness::ancestry::{
 };
 use crate::harness::block::{
     self, Booked, Caller, On, Schedule, ScheduleOverlap, ScheduleTool, ScheduleTrigger, Stay,
-    flag_refusal, nul_refusal,
+    flag_refusal, installed_workflow_refusal, nul_refusal,
 };
 use crate::harness::schedule::arm::task_label;
 use crate::harness::schedule::book::{BookErr, BookRequest, BookTarget};
@@ -107,29 +107,12 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
 impl Booked for ScriptBookedWorkflow {
     fn parse_call(object: Value) -> Result<Self, String> {
         let parsed = serde_json::from_value::<Self>(object).map_err(|err| err.to_string())?;
-        let mut components = Path::new(&parsed.name).components();
-        if !matches!(
-            (components.next(), components.next()),
-            (Some(std::path::Component::Normal(_)), None)
+        if let Some(reason) = installed_workflow_refusal(
+            &parsed.name,
+            parsed.worktree.as_deref(),
+            parsed.cwd.as_deref(),
         ) {
-            return Err("`name` is an installed workflow's name, not a path".to_owned());
-        }
-        if parsed.worktree.is_some() && parsed.cwd.is_some() {
-            return Err("give at most one of `worktree` and `cwd`".to_owned());
-        }
-        if parsed
-            .cwd
-            .as_deref()
-            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
-        {
-            return Err("`cwd` is blank".to_owned());
-        }
-        if parsed
-            .worktree
-            .as_deref()
-            .is_some_and(|worktree| worktree.trim().is_empty())
-        {
-            return Err("`worktree` is blank".to_owned());
+            return Err(reason);
         }
         Ok(parsed)
     }

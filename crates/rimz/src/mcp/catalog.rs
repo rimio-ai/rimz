@@ -10,7 +10,8 @@ use super::Failure;
 use super::wording::Wording;
 use crate::harness::block::{
     Agent, Block, Booked, Caller, On, Schedule, ScheduleOverlap, ScheduleTool, ScheduleTrigger,
-    Shell, Stay, Team, Watch, flag_refusal, nul_refusal, schema,
+    Shell, Stay, Team, Watch, blank_field, flag_refusal, installed_workflow_refusal, nul_refusal,
+    schema,
 };
 
 pub const SERVER_NAME: &str = "rimz";
@@ -933,13 +934,6 @@ impl Booked for TeamArgs {
     }
 }
 
-fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
-    fields
-        .iter()
-        .find(|(_, value)| value.trim().is_empty())
-        .map(|(field, _)| format!("`{field}` is blank"))
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowArgs {
@@ -971,35 +965,18 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
 
 impl ToolArgs for WorkflowArgs {
     fn refusal(&self) -> Option<String> {
-        if self.name.trim().is_empty() {
-            return Some("`name` is blank".to_owned());
-        }
-        let mut components = std::path::Path::new(&self.name).components();
-        if !matches!(
-            (components.next(), components.next()),
-            (Some(std::path::Component::Normal(_)), None)
-        ) {
-            return Some("`name` is an installed workflow's name, not a path".to_owned());
-        }
-        if self.worktree.is_some() && self.cwd.is_some() {
-            return Some("give at most one of `worktree` and `cwd`".to_owned());
-        }
-        if self
-            .cwd
-            .as_deref()
-            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
-        {
-            return Some("`cwd` is blank".to_owned());
-        }
-        if self
-            .worktree
-            .as_deref()
-            .is_some_and(|worktree| worktree.trim().is_empty())
-        {
-            return Some("`worktree` is blank".to_owned());
-        }
-        let error = crate::harness::block::timeout(self.timeout.as_deref()?).err()?;
-        Some(format!("`timeout`: {error}"))
+        blank_field(&[("name", &self.name)])
+            .or_else(|| {
+                installed_workflow_refusal(
+                    &self.name,
+                    self.worktree.as_deref(),
+                    self.cwd.as_deref(),
+                )
+            })
+            .or_else(|| {
+                let error = crate::harness::block::timeout(self.timeout.as_deref()?).err()?;
+                Some(format!("`timeout`: {error}"))
+            })
     }
 }
 
@@ -1109,11 +1086,8 @@ pub struct Booking {
 
 fn parse_schedule(arguments: Value) -> Result<Call, serde_json::Error> {
     let args = serde_json::from_value::<ScheduleArgs>(arguments)?;
-    let mut schedule = Schedule::from(args);
-    let real_tool = std::mem::replace(&mut schedule.tool, ScheduleTool::Workflow);
-    let top_level = schedule.refusal(Caller::Tool);
-    schedule.tool = real_tool;
-    if let Some(reason) = top_level {
+    let schedule = Schedule::from(args);
+    if let Some(reason) = schedule.refusal(Caller::Tool) {
         return Err(serde::de::Error::custom(reason));
     }
     let target = match schedule.tool {

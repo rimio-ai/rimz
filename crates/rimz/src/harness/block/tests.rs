@@ -22,7 +22,19 @@ fn by_name(name: BlockName, object: Value, caller: Caller) -> Option<String> {
         BlockName::Shell => refusal::<Shell>(object, caller),
         BlockName::Watch => refusal::<Watch>(object, caller),
         BlockName::Workflow => refusal::<Workflow>(object, caller),
-        BlockName::Schedule => refusal::<Schedule>(object, caller),
+        BlockName::Schedule => match caller {
+            Caller::Script => refusal::<Schedule>(object, caller),
+            Caller::Tool => head(
+                parse::<Schedule>(object, caller)
+                    .and_then(|schedule| match schedule.tool {
+                        ScheduleTool::Agent => schedule.booked::<Agent>().map(|_| ()),
+                        ScheduleTool::Team => schedule.booked::<Team>().map(|_| ()),
+                        ScheduleTool::Shell => schedule.booked::<Shell>().map(|_| ()),
+                        ScheduleTool::Workflow => Ok(()),
+                    })
+                    .err(),
+            ),
+        },
         BlockName::Now => refusal::<Now>(object, caller),
         BlockName::Sleep => refusal::<Sleep>(object, caller),
     }
