@@ -476,3 +476,131 @@ fn composed_preflight_refuses_partial_recipes_before_any_press() {
         assert_refuses(compact_first(delivery, SlashCommand), SlashCommand);
     }
 }
+
+#[test]
+fn withdraw_broken_releases_surviving_claims_when_withdraw_fails() {
+    use crate::agents::{AgentLifecycleObservation, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
+    use crate::store::message::{DeliveryGate, MessageStatus};
+    use crate::store::writer::AgentLifecycleIntent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir.path()),
+        project_root: dir.path().into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+            .unwrap(),
+        crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+            .unwrap(),
+    )
+    .unwrap();
+    let pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let kind = AgentKind::new_unchecked("claude");
+    let session = AgentSessionId::from("sess-withdraw-fail");
+    let mut registered =
+        AgentLifecycleObservation::new(Some(session.clone()), LifecycleSignal::Registered);
+    registered.pane_id = Some(pane_id.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: kind.clone(),
+            event_name: "fixture",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let row = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == session)
+        .cloned()
+        .unwrap();
+
+    let broken = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        &row,
+        "expired premise".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_pane_id(pane_id.clone())
+    .with_premises(vec![Premise::Lifespan {
+        until: Timestamp::UNIX_EPOCH,
+    }]);
+    let survivor = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        &row,
+        "still valid".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_pane_id(pane_id.clone());
+    store
+        .queue_message(&broken, &workspace.session_name)
+        .unwrap();
+    store
+        .queue_message(&survivor, &workspace.session_name)
+        .unwrap();
+    let now = Timestamp::now();
+    let claimed_broken = store
+        .claim_message_for_steer(&broken.message_id, now)
+        .unwrap()
+        .unwrap();
+    let claimed_survivor = store
+        .claim_message_for_steer(&survivor.message_id, now)
+        .unwrap()
+        .unwrap();
+    let claimed = vec![claimed_broken, claimed_survivor];
+
+    let snapshot = store.snapshot_with_context(|_, _| false).unwrap();
+    let target = PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind,
+        kind_ordinal: Some(1),
+        name: None,
+        name_explicit: false,
+        profile: None,
+        role: None,
+        channel: None,
+        agent_id: Some(session),
+        pane_id,
+        pane_pid: None,
+        worktree_path: None,
+        worktree_branch: None,
+    };
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let to = LiveTarget {
+        workspace: &workspace,
+        store: &store,
+        snapshot: &snapshot,
+        pane: &target,
+        bound: Some(&row),
+        card_status: &card_status,
+    };
+
+    let _ = std::fs::remove_file(&store.paths().events_log);
+    std::fs::create_dir_all(&store.paths().events_log).unwrap();
+
+    let outcome = to.withdraw_broken(&claimed, Some(&row), false);
+    assert!(
+        matches!(outcome, Ok(Some(ref remaining)) if remaining.is_empty()),
+        "expected Ok(Some([])) on withdraw failure, got {outcome:?}"
+    );
+    let released = store
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .find(|message| message.message_id == survivor.message_id)
+        .expect("surviving message returned to queue");
+    assert_eq!(released.status, MessageStatus::Queued);
+    assert_eq!(released.attempts, 0);
+}

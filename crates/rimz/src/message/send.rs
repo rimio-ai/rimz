@@ -644,13 +644,32 @@ impl LiveTarget<'_> {
         }
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_MESSAGE_BEFORE_WITHDRAW");
-        self.store
+        if let Err(error) = self
+            .store
             .withdraw_messages(&self.workspace.session_name, |message| {
                 broken
                     .iter()
                     .find(|(id, _)| *id == message.message_id)
                     .map(|(_, reason)| reason.clone())
-            })?;
+            })
+        {
+            tracing::warn!(
+                %error,
+                "deferring message: cannot withdraw messages with broken premises"
+            );
+            if let Err(release_error) = self.store.release_message_claims(
+                batch,
+                "deferred: cannot withdraw messages with broken premises",
+                compacted,
+                &self.workspace.session_name,
+            ) {
+                tracing::warn!(
+                    error = %release_error,
+                    "cannot release claimed messages after premise withdrawal failed"
+                );
+            }
+            return Ok(Some(Vec::new()));
+        }
         let batch_id = (held.len() > 1 && held[0].body == MessageBody::Prompt)
             .then(|| held[0].message_id.clone());
         for message in &mut held {
