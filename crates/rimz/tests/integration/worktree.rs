@@ -2146,7 +2146,11 @@ fn worktree_merge_aborts_a_conflicting_rebase_without_advancing_main() {
             "rebase onto {} failed",
             git_stdout(&env.project_root, &["symbolic-ref", "--short", "HEAD"])
         )))
-        .stderr(contains("no commits were landed on main"));
+        .stderr(contains("no commits were landed on main"))
+        .stderr(contains("\r").not())
+        .stderr(contains("git rebase --continue").not())
+        .stderr(contains("git rebase --abort").not())
+        .stderr(contains("git rebase --skip").not());
 
     assert_eq!(
         git_stdout(&env.project_root, &["rev-parse", "HEAD"]),
