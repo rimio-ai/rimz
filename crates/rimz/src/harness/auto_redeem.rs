@@ -33,13 +33,13 @@ use crate::agents::account::{
     ProviderCapacity, RedeemHold, RedemptionCode, ResetCreditOffer, ResetCreditResult, WindowSpan,
     prepare_reset_credit_redemption,
 };
+use crate::agents::spending::quota::QuotaWindowReset;
 use crate::agents::{
     AccountUsageIdentity, AccountUsageSnapshot, ProviderLogin, RateLimitWindow, RedeemEffect,
     ResetCredits, ResetGrant, RoomLoginSet,
 };
 use crate::config::{AutoRedeemConfig, RedeemLevel, SpendOrder};
 use crate::disk::atomic::write_temp_then_rename_cache;
-use crate::harness::assist_log::AssistWindowReset;
 use crate::harness::auto_continue::limit_marker_active;
 use crate::harness::spend_ladder::SpendFacts;
 use crate::ids::{AgentKind, LoginKey, WorkspaceId};
@@ -274,7 +274,7 @@ pub struct RedeemReport {
     pub natural_reset: Option<Timestamp>,
     pub outcome: Option<RedemptionCode>,
     pub windows_reset: bool,
-    pub window_resets: Vec<AssistWindowReset>,
+    pub window_resets: Vec<QuotaWindowReset>,
     /// Unscoped windows of the offer read before consume, unprojected.
     pub before: Option<Vec<RateLimitWindow>>,
 }
@@ -1323,7 +1323,7 @@ fn finish_redemption(
                 .windows
                 .iter()
                 .filter(|window| window.scope.is_none())
-                .map(|window| AssistWindowReset {
+                .map(|window| QuotaWindowReset {
                     duration_mins: window.duration_mins.map(u64::from),
                     resets_at: window.resets_at,
                 })

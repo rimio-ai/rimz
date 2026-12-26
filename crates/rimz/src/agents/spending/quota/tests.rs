@@ -306,20 +306,26 @@ fn snapshot_writer_enforces_anchor_differences_order_and_torn_tail_recovery() {
 
 #[test]
 fn window_reset_keeps_the_assist_log_spelling() {
-    for (duration_mins, resets_at) in [(None, None), (Some(300), Some(ts("2026-06-01T10:00:00Z")))]
-    {
-        assert_eq!(
-            serde_json::to_value(QuotaWindowReset {
-                duration_mins,
-                resets_at,
-            })
-            .unwrap(),
-            serde_json::to_value(crate::harness::assist_log::AssistWindowReset {
-                duration_mins,
-                resets_at,
-            })
-            .unwrap()
-        );
+    for (reset, expected) in [
+        (
+            QuotaWindowReset {
+                duration_mins: None,
+                resets_at: None,
+            },
+            serde_json::json!({}),
+        ),
+        (
+            QuotaWindowReset {
+                duration_mins: Some(300),
+                resets_at: Some(ts("2026-06-01T10:00:00Z")),
+            },
+            serde_json::json!({
+                "duration_mins": 300,
+                "resets_at": "2026-06-01T10:00:00Z",
+            }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(reset).unwrap(), expected);
     }
 }
 

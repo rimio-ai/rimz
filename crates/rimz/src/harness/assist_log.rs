@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::spending::quota::QuotaWindowReset;
 use crate::disk::paths::logs_dir;
 use crate::harness::auto_redeem::RedeemReason;
 use crate::ids::{AgentKind, AgentSessionId};
@@ -208,7 +209,7 @@ pub enum Assist {
         outcome: Option<String>,
         windows_reset: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        window_resets: Vec<AssistWindowReset>,
+        window_resets: Vec<QuotaWindowReset>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -446,14 +447,6 @@ pub enum AutoApproveOutcome {
     Confirmed,
     Unconfirmed,
     Failed { reason: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssistWindowReset {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_mins: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<Timestamp>,
 }
 
 pub fn log_path(state_root: &Path) -> PathBuf {

@@ -17,7 +17,7 @@ fn redeem(at: i64, request_id: impl Into<String>) -> AssistRecord {
             natural_reset: Some(ts(40)),
             outcome: Some("reset".to_owned()),
             windows_reset: true,
-            window_resets: vec![AssistWindowReset {
+            window_resets: vec![QuotaWindowReset {
                 duration_mins: Some(300),
                 resets_at: Some(ts(50)),
             }],
