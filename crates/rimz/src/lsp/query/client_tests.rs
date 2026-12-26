@@ -562,3 +562,102 @@ fn extensionless_paths_are_rejected_without_explicit_server() {
         "rust"
     );
 }
+
+#[test]
+fn unconfigured_live_server_handles_both_file_and_symbol_queries() {
+    let root = Path::new("/checkout");
+    let empty = BTreeMap::new();
+    let stopped_row = |server: &str, kind: crate::config::LspServerKind| {
+        let mut row = entry(root);
+        row.server = server.into();
+        row.kind = Some(kind);
+        row.state = State::Stopped {
+            reason: registry::StopReason::MemoryPressure,
+            at_ms: 0,
+        };
+        row
+    };
+    let selected_server = |result: std::result::Result<Entry, QueryErr>| match result {
+        Err(QueryErr::Server(ServerErr::MemoryPressure { server, .. })) => server,
+        other => panic!("expected selection to reach stopped entry, got {other:?}"),
+    };
+
+    let rust = stopped_row("rust", crate::config::LspServerKind::RustAnalyzer);
+    for path in [Some(Path::new("src/lib.rs")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                std::slice::from_ref(&rust),
+                &empty,
+                None,
+                path,
+                Some(Surface::Cli),
+            )),
+            "rust",
+            "path={path:?}"
+        );
+    }
+
+    let ruff = stopped_row("ruff", crate::config::LspServerKind::Ruff);
+    for path in [Some(Path::new("app.py")), None] {
+        let error = select(
+            root,
+            std::slice::from_ref(&ruff),
+            &empty,
+            None,
+            path,
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                QueryErr::Server(ServerErr::Unavailable {
+                    reason: UnavailableReason::NoneConfigured,
+                    ..
+                })
+            ),
+            "non-navigating unconfigured row must not be selected for {path:?}: {error}"
+        );
+    }
+
+    let ts = stopped_row("ts", crate::config::LspServerKind::Generic);
+    for path in [Some(Path::new("src/lib.rs")), None] {
+        let error = select(
+            root,
+            &[rust.clone(), ts.clone()],
+            &empty,
+            None,
+            path,
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, QueryErr::MultipleServers { .. }),
+            "two unconfigured navigating rows must be ambiguous for {path:?}: {error}"
+        );
+    }
+
+    let mut dead = entry(root);
+    dead.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+    let dead_err = select_with_probe(
+        root,
+        &[dead],
+        &empty,
+        None,
+        Some(Path::new("src/lib.rs")),
+        Some(Surface::Cli),
+        || false,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            dead_err,
+            QueryErr::Server(ServerErr::Unavailable {
+                reason: UnavailableReason::Crashed,
+                ..
+            })
+        ),
+        "dead unconfigured row must still fail liveness: {dead_err}"
+    );
+}

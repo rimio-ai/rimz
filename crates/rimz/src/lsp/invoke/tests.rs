@@ -1206,3 +1206,56 @@ fn query_memoizes_failed_selection_across_targets() {
         "failed selection must be memoized across targets in invoke::query"
     );
 }
+
+#[test]
+fn held_unconfigured_server_is_never_selected_for_file_or_symbol_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let mut row = entry(&root.to_string_lossy(), "rust", State::Ready);
+    row.broker_pid = pid;
+    row.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    row.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+    let refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+        crate::trust::ItemState::New,
+        None,
+        None,
+    );
+    let checkout = Checkout {
+        root: root.clone(),
+        project: root.clone(),
+        entries: vec![row],
+        servers: BTreeMap::new(),
+        held_servers: BTreeMap::from([("rust".into(), refusal)]),
+        machine: crate::config::MachineConfig::default(),
+        runtime: crate::RuntimePaths::for_project_root(&root).unwrap(),
+    };
+    let reconciled = checkout.reconcile_and_revive().unwrap();
+    assert!(
+        reconciled.entries.is_empty(),
+        "held unconfigured row must be dropped before selection: {:?}",
+        reconciled.entries
+    );
+    for path in [Some(Path::new("src/lib.rs")), None] {
+        let error = query::select(
+            &root,
+            &reconciled.entries,
+            &reconciled.servers,
+            None,
+            path,
+            Some(query::Surface::Cli),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                QueryErr::Server(query::ServerErr::Unavailable {
+                    reason: query::UnavailableReason::NoneConfigured,
+                    ..
+                })
+            ),
+            "held server must never be selected for {path:?}: {error}"
+        );
+    }
+}

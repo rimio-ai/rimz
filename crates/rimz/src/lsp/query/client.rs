@@ -152,7 +152,9 @@ pub(in crate::lsp) fn matching_entries<'a>(
         if let Some(server) = server {
             return entry.server == server;
         }
-        extension.is_none_or(|extension| covers_extension(servers, Some(&entry.server), extension))
+        (servers.is_empty()
+            || extension
+                .is_none_or(|extension| covers_extension(servers, Some(&entry.server), extension)))
             && entry_navigates(entry, servers)
     })
 }
