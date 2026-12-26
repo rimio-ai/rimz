@@ -225,7 +225,7 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
     };
     let mut response = response.unwrap_or_else(|error| match error {
         LspErr::Server { code, message } => json!({"error": {"code": code, "message": message}}),
-        error => json!({"error": {"code": -32603, "message": error.to_string()}}),
+        error => json!({"error": {"code": -32603, "message": error.to_string(), "broker": true}}),
     });
     response["nonce"] = json!(shared.model().entry.nonce);
     let result = (|| {
