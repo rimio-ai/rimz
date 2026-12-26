@@ -2390,11 +2390,15 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
     let expected_snapshot = snapshot_reader
         .read_with_config(&state, std::sync::Arc::new(machine.clone()))
         .unwrap();
-    let expected_demotion = crate::harness::auto_continue::park_demotion(
+    let expected_logins =
+        crate::agents::RoomLoginSet::resolve(&state.workspace_record, None, &machine)
+            .with_agents(&expected_snapshot.agents);
+    let expected_demotion = crate::harness::auto_continue::park_demotion_for_logins(
+        |_| false,
         None,
-        &state,
         &runtime,
-        &machine,
+        &machine.resume,
+        &expected_logins,
         &expected_snapshot.agents,
         expected_snapshot
             .resume_outcomes

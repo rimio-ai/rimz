@@ -676,11 +676,18 @@ impl<'a> LaunchFactReader<'a> {
         };
         let store =
             crate::Store::open_existing(self.scope.state.clone(), self.scope.runtime.clone());
-        let demotion = crate::harness::auto_continue::park_demotion(
-            store.as_ref(),
-            self.scope.state,
-            self.scope.runtime,
+        let logins = crate::agents::RoomLoginSet::resolve(
+            &self.scope.state.workspace_record,
+            None,
             self.scope.machine,
+        )
+        .with_agents(&snapshot.agents);
+        let demotion = crate::harness::auto_continue::park_demotion_for_logins(
+            |_| false,
+            store.as_ref(),
+            self.scope.runtime,
+            &self.scope.machine.resume,
+            &logins,
             &snapshot.agents,
             snapshot.resume_outcomes.as_deref().unwrap_or_default(),
             self.now,

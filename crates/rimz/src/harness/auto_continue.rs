@@ -166,9 +166,7 @@ impl CardStatus {
             // A reader without a store already has fixed evidence in the cell.
             let store = self.store.as_ref().expect("fixed evidence is initialized");
             park_demotion(
-                Some(store),
-                store.paths(),
-                store.runtime_paths(),
+                store,
                 &crate::config::MachineConfig::load_lenient(),
                 &snapshot.agents,
                 snapshot.resume_outcomes.as_deref().unwrap_or_default(),
@@ -221,20 +219,19 @@ fn read_refusals(
 /// resume outcome with the live message queue. No store write or subprocess is needed, including
 /// before the room has a pane frame.
 pub fn park_demotion(
-    store: Option<&crate::Store>,
-    state: &crate::StatePaths,
-    runtime: &RuntimePaths,
+    store: &crate::Store,
     config: &crate::config::MachineConfig,
     agents: &[AgentState],
     outcomes: &[ResumeOutcome],
     now: Timestamp,
 ) -> crate::agents::ParkDemotion {
-    let logins = crate::agents::RoomLoginSet::resolve(&state.workspace_record, None, config)
-        .with_agents(agents);
+    let logins =
+        crate::agents::RoomLoginSet::resolve(&store.paths().workspace_record, None, config)
+            .with_agents(agents);
     park_demotion_for_logins(
         |_| false,
-        store,
-        runtime,
+        Some(store),
+        store.runtime_paths(),
         &config.resume,
         &logins,
         agents,

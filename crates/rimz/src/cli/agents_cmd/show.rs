@@ -144,9 +144,7 @@ fn collect_show_report(
     let me = SelfIdentity::from_env().resolve(snapshot);
     let now = jiff::Timestamp::now();
     let demotion = rimz::harness::park_demotion(
-        Some(store),
-        store.paths(),
-        runtime,
+        store,
         &crate::cli::machine_config(),
         &snapshot.agents,
         snapshot.resume_outcomes.as_deref().unwrap_or_default(),

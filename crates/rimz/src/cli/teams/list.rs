@@ -259,9 +259,7 @@ pub(super) fn load_catalog(
     crate::cli::report_project_definition_errors(&effective)?;
     let snapshot = ctx.published_snapshot()?;
     let demotion = rimz::harness::park_demotion(
-        Some(&ctx.store),
-        ctx.store.paths(),
-        ctx.runtime(),
+        &ctx.store,
         machine,
         &snapshot.agents,
         snapshot.resume_outcomes.as_deref().unwrap_or_default(),

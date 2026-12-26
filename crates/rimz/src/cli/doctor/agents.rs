@@ -443,9 +443,7 @@ pub(super) fn collect_agent_rollup(
     }
     let config = rimz::config::MachineConfig::load_lenient();
     let demotion = rimz::harness::park_demotion(
-        Some(&store),
-        store.paths(),
-        store.runtime_paths(),
+        &store,
         &config,
         &projection.agents,
         &projection.resume_outcomes,
