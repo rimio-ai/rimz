@@ -1,7 +1,8 @@
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 fn excluded(path: &Path) -> bool {
     path.components().any(|part| {
@@ -29,22 +30,42 @@ pub(super) fn register(
     directory: &Path,
     report: &impl Fn(&Path, &str),
 ) -> crate::lsp::Result<()> {
+    let mut watched = HashSet::new();
+    register_into(watcher, directory, report, &mut watched)
+}
+
+fn watch_directory(
+    watcher: &mut impl notify::Watcher,
+    directory: &Path,
+    report: &impl Fn(&Path, &str),
+) -> bool {
     if let Err(error) = watcher.watch(directory, notify::RecursiveMode::NonRecursive) {
         match &error.kind {
-            notify::ErrorKind::PathNotFound => return Ok(()),
-            notify::ErrorKind::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(());
-            }
-            _ => {
-                report(directory, &error.to_string());
-                return Ok(());
-            }
+            notify::ErrorKind::PathNotFound => {}
+            notify::ErrorKind::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => report(directory, &error.to_string()),
         }
+        return false;
+    }
+    true
+}
+
+fn register_into(
+    watcher: &mut impl notify::Watcher,
+    directory: &Path,
+    report: &impl Fn(&Path, &str),
+    watched: &mut HashSet<PathBuf>,
+) -> crate::lsp::Result<()> {
+    if !watched.insert(directory.to_path_buf()) {
+        return Ok(());
+    }
+    if !watch_directory(watcher, directory, report) {
+        return Ok(());
     }
     for entry in directory_entries(directory, report)? {
         let entry = entry?;
         if !excluded(Path::new(&entry.file_name())) && entry.file_type()?.is_dir() {
-            register(watcher, &entry.path(), report)?;
+            register_into(watcher, &entry.path(), report, watched)?;
         }
     }
     Ok(())
@@ -72,6 +93,7 @@ fn register_created(
     mut events: Vec<Event>,
     report: &impl Fn(&Path, &str),
 ) -> crate::lsp::Result<Vec<Event>> {
+    let mut watched = HashSet::new();
     let mut directories = Vec::new();
     for event in &events {
         if !matches!(
@@ -88,12 +110,15 @@ fn register_created(
                     .symlink_metadata()
                     .is_ok_and(|metadata| metadata.is_dir())
             {
-                register(watcher, path, report)?;
+                register_into(watcher, path, report, &mut watched)?;
                 directories.push(path.clone());
             }
         }
     }
     while let Some(directory) = directories.pop() {
+        if watched.insert(directory.clone()) {
+            watch_directory(watcher, &directory, report);
+        }
         for entry in directory_entries(&directory, report)? {
             let entry = entry?;
             if excluded(Path::new(&entry.file_name())) {
@@ -475,6 +500,83 @@ mod tests {
         assert_eq!(
             output,
             Some(json!({"changes": [{"uri": "file:///checkout/sub/Cargo.toml", "type": 2}]}))
+        );
+    }
+
+    #[test]
+    fn register_created_watches_subdirectories_created_during_scan() {
+        struct RacingWatcher {
+            trigger: std::path::PathBuf,
+            raced_sub: std::path::PathBuf,
+            watched: Vec<std::path::PathBuf>,
+        }
+
+        impl notify::Watcher for RacingWatcher {
+            fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+                unreachable!()
+            }
+            fn watch(&mut self, path: &Path, _: notify::RecursiveMode) -> notify::Result<()> {
+                self.watched.push(path.to_path_buf());
+                if path == self.trigger {
+                    let deep = self.raced_sub.join("deep");
+                    std::fs::create_dir_all(&deep).unwrap();
+                    std::fs::write(deep.join("late.rs"), "fn late() {}").unwrap();
+                }
+                Ok(())
+            }
+            fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+                Ok(())
+            }
+            fn kind() -> notify::WatcherKind {
+                notify::WatcherKind::PollWatcher
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let new_dir = root.path().join("new");
+        let trigger_dir = root.path().join("trigger");
+        let raced_sub = new_dir.join("raced_sub");
+        let deep = raced_sub.join("deep");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::create_dir_all(&trigger_dir).unwrap();
+
+        let mut watcher = RacingWatcher {
+            trigger: trigger_dir.clone(),
+            raced_sub: raced_sub.clone(),
+            watched: Vec::new(),
+        };
+        let output = changes(
+            &mut watcher,
+            root.path(),
+            &config(crate::config::LspServerKind::RustAnalyzer, &["rs"], &[]),
+            vec![
+                Ok(
+                    Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+                        .add_path(new_dir),
+                ),
+                Ok(
+                    Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+                        .add_path(trigger_dir),
+                ),
+            ],
+            &|_, _| {},
+        )
+        .unwrap()
+        .expect("backfill scan must forward late.rs");
+        let late_uri = url::Url::from_file_path(deep.join("late.rs")).unwrap();
+        assert_eq!(
+            output,
+            json!({"changes": [{"uri": late_uri.as_str(), "type": 1}]})
+        );
+        assert!(
+            watcher.watched.contains(&raced_sub),
+            "raced_sub created during scan must be watched: {:?}",
+            watcher.watched
+        );
+        assert!(
+            watcher.watched.contains(&deep),
+            "nested subdir created during scan must be watched: {:?}",
+            watcher.watched
         );
     }
 }
