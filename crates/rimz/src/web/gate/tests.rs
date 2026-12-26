@@ -6,29 +6,39 @@ fn parse(value: &str) -> Cidr {
     Cidr::parse(value).expect("valid CIDR")
 }
 
-struct TestAuth {
-    header_name: String,
-    allowed_users: Vec<String>,
-    authorization: String,
-}
-
-fn auth() -> TestAuth {
-    TestAuth {
-        header_name: "X-Forwarded-User".to_owned(),
-        allowed_users: Vec::new(),
-        authorization: "Basic cmltejphYmNk".to_owned(),
+fn trusted_auth(allowed_users: &[&str]) -> RequestAuth {
+    RequestAuth {
+        upstream_authorization: "Basic cmltejphYmNk".to_owned(),
+        sign_in: SignIn::TrustedHeader {
+            header: "X-Forwarded-User".to_owned(),
+            allowed_users: allowed_users
+                .iter()
+                .map(|user| (*user).to_owned())
+                .collect(),
+        },
     }
 }
 
+fn basic_auth(tokens: &[WebCredential]) -> RequestAuth {
+    RequestAuth {
+        upstream_authorization: "Basic upstream".to_owned(),
+        sign_in: SignIn::Tokens(tokens.to_vec()),
+    }
+}
+
+fn open_auth() -> RequestAuth {
+    RequestAuth {
+        upstream_authorization: "Basic cmltejphYmNk".to_owned(),
+        sign_in: SignIn::Open,
+    }
+}
+
+fn read_request_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    read_until_delimiter(reader, b"\r\n\r\n", MAX_REQUEST_HEAD, || Ok(()))
+}
+
 fn rewrite_trusted(head: &[u8]) -> RequestAction {
-    let auth = auth();
-    rewrite_request_head(
-        head,
-        Some(&auth.header_name),
-        &auth.allowed_users,
-        &auth.authorization,
-        None,
-    )
+    rewrite_request_head(head, &trusted_auth(&[]))
 }
 
 #[test]
@@ -72,13 +82,7 @@ fn public_basic_admission_preserves_each_modes_reach() {
         "admitted peers still need a token"
     );
     assert_eq!(
-        rewrite_request_head(
-            b"GET / HTTP/1.1\r\nHost: local\r\n\r\n",
-            None,
-            &[],
-            "Basic upstream",
-            Some(&[])
-        ),
+        rewrite_request_head(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n", &basic_auth(&[])),
         RequestAction::Unauthorized
     );
 }
@@ -103,10 +107,7 @@ fn basic_auth_requires_one_header_and_a_matching_named_token() {
     ));
     let RequestAction::Forward { head, .. } = rewrite_request_head(
         b"GET / HTTP/1.1\r\nAuthorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n",
-        None,
-        &[],
-        "Basic upstream",
-        Some(&tokens),
+        &basic_auth(&tokens),
     ) else {
         panic!("valid token forwards");
     };
@@ -175,38 +176,28 @@ fn trusted_header_rewrites_authorization_and_rejects_missing_or_chunked() {
 
 #[test]
 fn trusted_header_enforces_the_user_allowlist_and_single_occurrence() {
-    let mut allowlisted = auth();
-    allowlisted.allowed_users = vec!["alice".to_owned()];
+    let allowlisted = trusted_auth(&["alice"]);
 
     assert!(matches!(
         rewrite_request_head(
             b"GET / HTTP/1.1\r\nX-Forwarded-User:  alice \t\r\n\r\n",
-            Some(&allowlisted.header_name),
-            &allowlisted.allowed_users,
-            &allowlisted.authorization,
-            None,
+            &allowlisted,
         ),
         RequestAction::Forward { .. }
     ));
     assert_eq!(
         rewrite_request_head(
             b"GET / HTTP/1.1\r\nX-Forwarded-User: Alice\r\n\r\n",
-            Some(&allowlisted.header_name),
-            &allowlisted.allowed_users,
-            &allowlisted.authorization,
-            None,
+            &allowlisted,
         ),
         RequestAction::Unauthorized
     );
 
-    for auth in [auth(), allowlisted] {
+    for auth in [trusted_auth(&[]), allowlisted] {
         assert_eq!(
             rewrite_request_head(
                 b"GET / HTTP/1.1\r\nX-Forwarded-User: alice\r\nX-Forwarded-User: alice\r\n\r\n",
-                Some(&auth.header_name),
-                &auth.allowed_users,
-                &auth.authorization,
-                None,
+                &auth,
             ),
             RequestAction::Unauthorized
         );
@@ -215,13 +206,9 @@ fn trusted_header_enforces_the_user_allowlist_and_single_occurrence() {
 
 #[test]
 fn tunnel_relay_replaces_client_authorization_without_a_trusted_header() {
-    let ignored_allowlist = ["nobody".to_owned()];
     let RequestAction::Forward { head, .. } = rewrite_request_head(
         b"GET / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nX-Forwarded-User: alice\r\nAuthorization: Bearer attacker\r\n\r\n",
-        None,
-        &ignored_allowlist,
-        &auth().authorization,
-    None,
+        &open_auth(),
     ) else {
         panic!("tunnel request forwards");
     };
@@ -262,10 +249,7 @@ fn idle_client_times_out_without_connecting_upstream() {
                 let (upstream, _peer) = tcp_pair();
                 Ok(upstream)
             },
-            None,
-            &[],
-            "Basic upstream",
-            Some(&[]),
+            &basic_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_millis(30),
                 slot: None,
@@ -295,10 +279,7 @@ fn dripping_client_closes_at_the_whole_head_deadline() {
         relay_authorized(
             gate_client,
             || panic!("a head that never completes must not connect upstream"),
-            None,
-            &[],
-            "Basic upstream",
-            Some(&[]),
+            &basic_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_millis(100),
                 slot: None,
@@ -363,10 +344,7 @@ fn authorized_request_releases_its_unauthenticated_slot() {
                     .take()
                     .ok_or(io::ErrorKind::NotConnected.into())
             },
-            None,
-            &[],
-            "Basic upstream",
-            Some(&tokens),
+            &basic_auth(&tokens),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: Some(slot),
@@ -405,10 +383,7 @@ fn unauthorized_client_does_not_connect_upstream() {
                 let (upstream, _peer) = tcp_pair();
                 Ok(upstream)
             },
-            None,
-            &[],
-            "Basic upstream",
-            Some(&[]),
+            &basic_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_millis(30),
                 slot: None,
@@ -433,14 +408,10 @@ fn missing_trusted_header_returns_unauthorized() {
     let (mut client, gate_client) = tcp_pair();
     let (gate_upstream, upstream) = tcp_pair();
     let gate = std::thread::spawn(move || {
-        let auth = auth();
         relay_authorized(
             gate_client,
             || gate_upstream.try_clone(),
-            Some(&auth.header_name),
-            &auth.allowed_users,
-            &auth.authorization,
-            None,
+            &trusted_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
@@ -467,14 +438,10 @@ fn keep_alive_requests_are_each_rewritten() {
     let (mut client, gate_client) = tcp_pair();
     let (gate_upstream, mut upstream) = tcp_pair();
     let gate = std::thread::spawn(move || {
-        let auth = auth();
         relay_authorized(
             gate_client,
             || gate_upstream.try_clone(),
-            Some(&auth.header_name),
-            &auth.allowed_users,
-            &auth.authorization,
-            None,
+            &trusted_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
@@ -526,10 +493,7 @@ fn tunnel_relay_rewrites_each_keep_alive_request() {
         relay_authorized(
             gate_client,
             || gate_upstream.try_clone(),
-            None,
-            &[],
-            &auth().authorization,
-            None,
+            &open_auth(),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
@@ -568,14 +532,10 @@ fn rejected_websocket_upgrade_keeps_rewriting_requests() {
     let (mut client, gate_client) = tcp_pair();
     let (gate_upstream, mut upstream) = tcp_pair();
     let gate = std::thread::spawn(move || {
-        let auth = auth();
         relay_authorized(
             gate_client,
             || gate_upstream.try_clone(),
-            Some(&auth.header_name),
-            &auth.allowed_users,
-            &auth.authorization,
-            None,
+            &trusted_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
@@ -637,10 +597,7 @@ fn safari_websocket_without_authorization_is_injected_and_spliced() {
         relay_authorized(
             gate_client,
             || gate_upstream.try_clone(),
-            None,
-            &[],
-            &auth().authorization,
-            None,
+            &open_auth(),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
@@ -697,14 +654,10 @@ where
     F: FnMut() -> io::Result<TcpStream> + Send + 'static,
 {
     std::thread::spawn(move || {
-        let auth = auth();
         relay_authorized(
             gate_client,
             connect_upstream,
-            Some(&auth.header_name),
-            &auth.allowed_users,
-            &auth.authorization,
-            None,
+            &trusted_auth(&[]),
             HeadLimits {
                 deadline: Duration::from_secs(30),
                 slot: None,
