@@ -64,7 +64,7 @@ An `Auto` target is resolved again each time a snippet runs. If a same-named dir
 
 - A bracketed IPv6 host may open the string or follow the `@` that ends the user prefix (`crates/rimz/src/remote/mod.rs::parse_destination`). An `@[` after the first colon belongs to the suffix.
 - For a non-bracketed destination, `crates/rimz/src/remote/mod.rs::parse_destination` splits user from host at the last `@`, matching `ssh` so usernames containing `@` keep the host clean.
-- `~` and `~/…` normalize to `$HOME`, and `crates/rimz/src/remote/mod.rs::quote_remote_path` keeps a leading `$HOME` prefix outside the single quotes so the remote shell expands it.
+- `~` and `~/…` normalize to `$HOME`, and `crates/rimz/src/remote/mod.rs::quote_remote_path` keeps an exact `$HOME` or leading `$HOME/` component outside the single quotes so the remote shell expands it while paths like `$HOMEBREW/x` stay literal under remote `HOME`.
 - `~user` is rejected, because the single-quoted snippet would carry it literally into a junk path.
 
 `crates/rimz/src/remote/mod.rs::SshDestination::parse` handles the colon-less `[user@]host` form that `rimz remote setup` accepts.

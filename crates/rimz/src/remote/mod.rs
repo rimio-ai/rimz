@@ -575,9 +575,9 @@ fn normalize_tilde(target: &str) -> String {
 fn quote_remote_path(path: &str) -> String {
     match path.strip_prefix("$HOME") {
         Some("") => "\"$HOME\"".to_owned(),
-        Some(rest) => format!("\"$HOME\"{}", sh_quote(rest)),
-        None if path.starts_with('/') => sh_quote(path),
-        None => format!("\"$HOME\"/{}", sh_quote(path)),
+        Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", sh_quote(rest)),
+        _ if path.starts_with('/') => sh_quote(path),
+        _ => format!("\"$HOME\"/{}", sh_quote(path)),
     }
 }
 
