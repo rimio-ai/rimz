@@ -376,7 +376,7 @@ impl<'a> FleetRuns<'a> {
 
     /// A run whose answers its launcher's report carries; a `ReportTo::Nobody` run reports to
     /// nobody.
-    pub(crate) fn reports_to_launcher(run: &RunRecord) -> bool {
+    pub(super) fn reports_to_launcher(run: &RunRecord) -> bool {
         run.report_to == ReportTo::Launcher
     }
 
@@ -392,7 +392,7 @@ impl<'a> FleetRuns<'a> {
         self.0.is_empty()
     }
 
-    pub fn any_running(&self) -> bool {
+    pub(super) fn any_running(&self) -> bool {
         self.0.iter().any(|(_, run)| !run.status.is_terminal())
     }
 

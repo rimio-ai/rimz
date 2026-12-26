@@ -281,7 +281,7 @@ impl DailyBudgetScope {
         ledger.disabled = false;
     }
 
-    pub fn label(&self) -> String {
+    fn label(&self) -> String {
         match self {
             Self::Fleet => "fleet".to_owned(),
             Self::Account(key) => format!("{key} account"),
@@ -622,7 +622,7 @@ impl BudgetLedger {
         (!self.disabled).then_some(self.raised_cap_usd.unwrap_or(self.spec.cap_usd))
     }
 
-    pub fn spend_usd(&self, total_cost_usd: f64) -> f64 {
+    pub(crate) fn spend_usd(&self, total_cost_usd: f64) -> f64 {
         match self.spec.window {
             // Agent grammar never yields a turn or month cap.
             BudgetWindow::Session | BudgetWindow::Turn | BudgetWindow::Month => total_cost_usd,
@@ -691,12 +691,12 @@ pub fn total_cost_usd(agent: &AgentState) -> Option<f64> {
 
 /// Structured current spend and effective cap for one agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AgentBudgetSpend {
+pub(crate) struct AgentBudgetSpend {
     pub cap: Option<BudgetSpec>,
     pub spent_usd: Option<f64>,
 }
 
-pub fn agent_budget_spend(
+pub(crate) fn agent_budget_spend(
     runtime: &RuntimePaths,
     agent: &AgentState,
     session_cost: Option<f64>,
@@ -811,7 +811,7 @@ fn evaluate(
 /// This reads runtime caches and standing fleet choices without writing either; single-row
 /// delivery reads use `project_park` to share the per-row rule without touching
 /// `PROJECTED_LEDGERS`.
-pub fn project_parks(
+pub(crate) fn project_parks(
     mut deferred: impl FnMut(&AgentState) -> bool,
     snapshot: &mut SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -1772,7 +1772,7 @@ pub(crate) fn project_budget_views(
 
 /// Fail-fast guard for programmatic work. Interactive launches remain allowed;
 /// a delivered human message can waive their next parked turn.
-pub fn scope_gate(
+pub(crate) fn scope_gate(
     runtime: &RuntimePaths,
     state: &crate::StatePaths,
     login: Option<&LoginKey>,
@@ -1793,7 +1793,7 @@ pub fn scope_gate(
 }
 
 impl DailyBudgetScope {
-    pub(crate) fn exhausted(
+    pub(super) fn exhausted(
         &self,
         runtime: &RuntimePaths,
         state: &crate::StatePaths,

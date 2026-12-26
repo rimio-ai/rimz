@@ -80,7 +80,7 @@ impl CheckOutcome {
         self.terminated
     }
 
-    pub(crate) fn code(&self) -> Option<i32> {
+    pub(super) fn code(&self) -> Option<i32> {
         self.code
     }
 
@@ -88,12 +88,12 @@ impl CheckOutcome {
         self.signal
     }
 
-    pub(crate) fn interrupted(&self) -> bool {
+    pub(super) fn interrupted(&self) -> bool {
         self.interrupted
     }
 }
 
-pub enum CheckEcho {
+pub(super) enum CheckEcho {
     Capture,
     Tee {
         file: File,
@@ -116,7 +116,7 @@ pub fn run_check(dir: &Path, cmd: &str, timeout: Duration) -> Result<CheckOutcom
     )
 }
 
-pub(crate) enum WatchDeadline<'a> {
+pub(super) enum WatchDeadline<'a> {
     KillAfter(Duration),
     /// Run to exit without a timeout.
     Watch,
@@ -146,15 +146,6 @@ fn hosted_command(
 ) -> std::io::Result<Command> {
     // The trampoline's failed exec would read as the command's exit, so a missing program
     // fails here as a direct spawn would, against the child's PATH.
-    find_hosted_program(env, dir)?;
-    Ok(check_command(cmd))
-}
-
-#[cfg(not(test))]
-pub(in crate::harness) fn find_hosted_program(
-    env: &BTreeMap<String, String>,
-    dir: &Path,
-) -> std::io::Result<std::path::PathBuf> {
     let path = env
         .get("PATH")
         .map(std::ffi::OsString::from)
@@ -164,7 +155,8 @@ pub(in crate::harness) fn find_hosted_program(
         let searched = path.to_string_lossy();
         let reason = format!("cannot find `sh` on PATH \"{searched}\"");
         std::io::Error::new(std::io::ErrorKind::NotFound, reason)
-    })
+    })?;
+    Ok(check_command(cmd))
 }
 
 #[cfg(test)]
@@ -308,7 +300,7 @@ pub(crate) fn drop_room_identity(command: &mut Command) {
     }
 }
 
-pub(crate) fn run_command(
+pub(super) fn run_command(
     dir: &Path,
     cmd: &str,
     mut deadline: WatchDeadline<'_>,
