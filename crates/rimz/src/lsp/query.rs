@@ -708,10 +708,10 @@ fn outline_candidates(uri: &str, name: &str, outline: &Symbols) -> Vec<SymbolInf
     candidates
 }
 
-fn collapse_symbols(
+fn collapse_groups(
     symbols: Vec<SymbolInformation>,
     definitions: Vec<Vec<Location>>,
-) -> SymbolResolution {
+) -> Vec<(SymbolInformation, Location)> {
     let mut groups = BTreeMap::new();
     for (symbol, definition) in symbols.into_iter().zip(definitions) {
         let resolved = <[Location; 1]>::try_from(definition)
@@ -728,24 +728,31 @@ fn collapse_symbols(
             })
             .or_insert((symbol, resolved));
     }
-    let mut symbols: Vec<_> = groups.into_values().collect();
-    if symbols.len() == 1 {
-        let (mut symbol, definition) = symbols.remove(0);
+    groups.into_values().collect()
+}
+
+fn collapse_symbols(
+    symbols: Vec<SymbolInformation>,
+    definitions: Vec<Vec<Location>>,
+) -> SymbolResolution {
+    let mut groups = collapse_groups(symbols, definitions);
+    if groups.len() == 1 {
+        let (mut symbol, definition) = groups.remove(0);
         symbol.location = definition;
         SymbolResolution::Unique(symbol)
     } else {
-        SymbolResolution::Ambiguous(symbols.into_iter().map(|(symbol, _)| symbol).collect())
+        SymbolResolution::Ambiguous(groups.into_iter().map(|(symbol, _)| symbol).collect())
     }
 }
 
 const COLLAPSE_CAP: usize = 30;
 
-fn collapse_ranked(
+fn collapse_ranked_groups(
     root: &Path,
     name: &str,
     symbols: Vec<SymbolInformation>,
     definition: impl FnOnce(&[SymbolInformation]) -> std::result::Result<Vec<Vec<Location>>, QueryErr>,
-) -> std::result::Result<(SymbolResolution, usize), QueryErr> {
+) -> std::result::Result<(Vec<(SymbolInformation, Location)>, usize), QueryErr> {
     let ranked = rank_candidates(root, name, &symbols)?;
     let unresolved = symbols.len().saturating_sub(COLLAPSE_CAP);
     let indices: Vec<_> = ranked
@@ -765,11 +772,37 @@ fn collapse_ranked(
     resolved.sort_by_key(|(index, _)| *index);
     let (head, definitions): (Vec<_>, Vec<_>) =
         resolved.into_iter().map(|(_, result)| result).unzip();
-    let resolution = match collapse_symbols(head, definitions) {
-        SymbolResolution::Unique(symbol) if unresolved == 0 => SymbolResolution::Unique(symbol),
-        resolution => SymbolResolution::Ambiguous(resolution.into_symbols()),
+    Ok((collapse_groups(head, definitions), unresolved))
+}
+
+fn collapse_ranked(
+    root: &Path,
+    name: &str,
+    symbols: Vec<SymbolInformation>,
+    definition: impl FnOnce(&[SymbolInformation]) -> std::result::Result<Vec<Vec<Location>>, QueryErr>,
+) -> std::result::Result<(SymbolResolution, usize), QueryErr> {
+    let (mut groups, unresolved) = collapse_ranked_groups(root, name, symbols, definition)?;
+    let resolution = if unresolved == 0 && groups.len() == 1 {
+        let (mut symbol, definition) = groups.remove(0);
+        symbol.location = definition;
+        SymbolResolution::Unique(symbol)
+    } else {
+        SymbolResolution::Ambiguous(groups.into_iter().map(|(symbol, _)| symbol).collect())
     };
     Ok((resolution, unresolved))
+}
+
+fn collapse_candidates(
+    root: &Path,
+    name: &str,
+    symbols: Vec<SymbolInformation>,
+    definition: impl FnOnce(&[SymbolInformation]) -> std::result::Result<Vec<Vec<Location>>, QueryErr>,
+) -> std::result::Result<(Vec<SymbolInformation>, usize), QueryErr> {
+    let (groups, unresolved) = collapse_ranked_groups(root, name, symbols, definition)?;
+    Ok((
+        groups.into_iter().map(|(symbol, _)| symbol).collect(),
+        unresolved,
+    ))
 }
 
 pub(super) fn without_generics(raw: &str) -> String {

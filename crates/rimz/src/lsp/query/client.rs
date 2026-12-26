@@ -548,11 +548,11 @@ pub(in crate::lsp) fn execute(
                             let outline = outlines.get(&symbol.location.uri);
                             enrich_available_container(symbol, outline);
                         }
-                        let (resolution, unresolved) =
-                            collapse_ranked(&entry.root, name, candidates, definition)?;
+                        let (symbols, unresolved) =
+                            collapse_candidates(&entry.root, name, candidates, definition)?;
                         return Ok(Output::NotFound {
                             name: name.clone(),
-                            symbols: resolution.into_symbols(),
+                            symbols,
                             unresolved,
                             listed_symbols,
                         });
