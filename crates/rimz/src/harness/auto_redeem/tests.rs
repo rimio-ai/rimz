@@ -898,9 +898,11 @@ fn manual_tail_bypasses_cooldown_and_reserves_before_consuming() {
     let redeemed = consume_manual_redemption(
         &runtime,
         &key,
-        manual_report(),
+        RedeemReport {
+            attempted_at: now,
+            ..manual_report()
+        },
         Some(&seen),
-        now,
         "manual",
         || {
             let reservation = read_stamp(&path).unwrap();
@@ -964,9 +966,11 @@ fn manual_tail_refuses_newer_attempts_and_live_reservations() {
         let result = consume_manual_redemption(
             &runtime,
             &key,
-            manual_report(),
+            RedeemReport {
+                attempted_at: now + Duration::from_secs(2),
+                ..manual_report()
+            },
             seen,
-            now + Duration::from_secs(2),
             "manual",
             || panic!("a racing helper must prevent consuming"),
         );
@@ -987,17 +991,15 @@ fn manual_failed_reservation_never_consumes_a_credit() {
     runtime.ensure_dirs().unwrap();
     let key = LoginKey::default_for(crate::ids::AgentKind::new_unchecked(CODEX_KIND));
     std::fs::create_dir_all(runtime.shared_auto_redeem_path(&key)).unwrap();
-    let result = consume_manual_redemption(
-        &runtime,
-        &key,
-        manual_report(),
-        None,
-        ts(10),
-        "manual",
-        || panic!("a failed reservation must prevent consuming"),
-    );
+    let report = RedeemReport {
+        attempted_at: ts(10),
+        ..manual_report()
+    };
+    let result = consume_manual_redemption(&runtime, &key, report.clone(), None, "manual", || {
+        panic!("a failed reservation must prevent consuming")
+    });
     let error = result.err().expect("must fail");
-    assert_eq!(error.attempted_report(), Some(&manual_report()));
+    assert_eq!(error.attempted_report(), Some(&report));
     assert!(error.to_string().contains("stamp"));
 }
 
@@ -1395,12 +1397,6 @@ fn failed_reservation_never_consumes_a_credit() {
     let dir = tempfile::tempdir().unwrap();
     let invalid_stamp_path = dir.path().join("parent-is-a-file").join("stamp.json");
     std::fs::write(dir.path().join("parent-is-a-file"), b"occupied").unwrap();
-    let stamp = RedeemStamp {
-        attempted_at: ts(1_700_000_000),
-        request_id: "request".to_owned(),
-        reason: RedeemReason::BlockedGain,
-        outcome: None,
-    };
     let report = RedeemReport {
         attempted_at: ts(1_700_000_000),
         reason: RedeemReason::BlockedGain,
@@ -1414,11 +1410,11 @@ fn failed_reservation_never_consumes_a_credit() {
     };
     let consumed = std::cell::Cell::new(false);
 
-    let result = consume_reserved_reset_credit(
+    let result = finish_redemption(
         &"codex@default".parse().unwrap(),
         &invalid_stamp_path,
-        &stamp,
-        &report,
+        "request",
+        report.clone(),
         RedeemReason::BlockedGain,
         || {
             consumed.set(true);
