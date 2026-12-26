@@ -22,7 +22,7 @@ fn launch_focus_preserves_agent_and_background_callers() {
 }
 
 #[test]
-fn launch_room_requires_matching_verified_pin_only_for_agents() {
+fn launch_room_refuses_only_a_different_room() {
     use crate::ids::{WorkspaceDirName, WorkspaceId};
     let root = std::path::Path::new("/tmp/x");
     let pinned_id = WorkspaceId::from_project_root(std::path::Path::new("/agents"));
@@ -40,7 +40,7 @@ fn launch_room_requires_matching_verified_pin_only_for_agents() {
         role: None,
     };
     for handle in ["prompter", "claude"] {
-        let error = check_launch_room(Some(&caller), Some(pinned), target, root)
+        let error = check_launch_room(&caller, pinned, target, root)
             .expect_err("different room must refuse");
         assert_eq!(
             error.to_string(),
@@ -50,9 +50,7 @@ fn launch_room_requires_matching_verified_pin_only_for_agents() {
         );
         caller.name = None;
     }
-    assert!(check_launch_room(Some(&caller), Some(pinned), pinned, root).is_ok());
-    assert!(check_launch_room(Some(&caller), None, target, root).is_ok());
-    assert!(check_launch_room(None, Some(pinned), target, root).is_ok());
+    assert!(check_launch_room(&caller, pinned, pinned, root).is_ok());
 }
 
 #[test]

@@ -118,8 +118,8 @@ pub fn check_launch_room(root: Option<&Path>) -> Result<()> {
         crate::StatePaths::for_workspace(crate::ids::WorkspaceId::from_project_root(&pinned))?;
     let target = crate::StatePaths::for_project_root(&workspace.project_root)?;
     crate::harness::ancestry::check_launch_room(
-        Some(&caller),
-        Some((&pinned.workspace_id, &pinned.dir_name)),
+        &caller,
+        (&pinned.workspace_id, &pinned.dir_name),
         (&target.workspace_id, &target.dir_name),
         root,
     )?;
