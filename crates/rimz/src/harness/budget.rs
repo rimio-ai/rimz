@@ -1061,14 +1061,12 @@ pub(crate) fn enforce(
     let now = snapshot.now;
     let zone = config.time_zone();
     let human_deliveries = delivered_human_messages(store);
-    let day_cutoff = local_day_cutoff_secs(now, &zone);
     let scopes = evaluate_scopes(
         snapshot,
         runtime,
         store.map(Store::paths),
         config,
         now,
-        day_cutoff,
         fleet_day_spend,
     );
     let mut scope_state = (*cached_scope_state(runtime)).clone();
@@ -1132,66 +1130,53 @@ fn evaluate_scopes(
     state: Option<&crate::StatePaths>,
     config: &MachineConfig,
     now: Timestamp,
-    day_cutoff: Option<u64>,
     fleet_day_spend: Option<(f64, u64)>,
 ) -> ScopeVerdicts {
-    let in_current_window = |parked: &BudgetParkStamp, window| {
-        window_cutoff_secs(window, now, &config.time_zone())
-            .is_none_or(|cutoff| parked.at.as_second() >= cutoff as i64)
-    };
-    let fleet_spend = match fleet_day_spend {
-        Some((usd, epoch)) if Some(epoch) == day_cutoff => usd,
-        _ => current_workspace_day(runtime, day_cutoff).unwrap_or_default(),
-    };
-    let fleet_scope = DailyBudgetScope::Fleet;
-    let mut fleet = fleet_scope.cached_ledger(runtime, state);
-    let fleet_parked_before = fleet.parked.clone();
-    fleet.parked = fleet
-        .parked
-        .filter(|park| in_current_window(park, BudgetWindow::Day));
-    let fleet_cap = fleet_scope.effective_cap(&fleet, config, runtime);
-    let fleet_verdict = evaluate_daily_scope(
-        &mut fleet.parked,
-        fleet_cap.map(|cap| cap.cap_usd),
-        fleet_spend,
-        now,
-    );
-
+    let zone = config.time_zone();
+    let day_cutoff = local_day_cutoff_secs(now, &zone);
     let provider =
         crate::agents::spending::cached_provider_spending(&runtime.shared_provider_spending_path());
     let catalog = account_catalog(config);
-    let account_scopes = snapshot
-        .agents
-        .iter()
-        .filter(|agent| !agent.is_provider_subagent())
-        .map(|agent| DailyBudgetScope::account(&catalog, &agent.login_key()))
-        .collect::<BTreeSet<_>>();
-    let mut daily = vec![DailyScopeVerdict {
-        scope: fleet_scope,
-        window: BudgetWindow::Day,
-        ledger: fleet,
-        parked_before: fleet_parked_before,
-        verdict: fleet_verdict,
-    }];
-    for scope in account_scopes {
-        let mut ledger = scope.cached_ledger(runtime, state);
-        let parked_before = ledger.parked.clone();
-        let cap = scope.effective_cap(&ledger, config, runtime);
-        let window = cap.map_or(BudgetWindow::Day, |cap| cap.window);
-        ledger.parked = ledger.parked.filter(|park| in_current_window(park, window));
-        let spend = scope
-            .spend_usd(runtime, config, now, Some(&provider), window)
-            .unwrap_or_default();
-        let verdict =
-            evaluate_daily_scope(&mut ledger.parked, cap.map(|cap| cap.cap_usd), spend, now);
-        daily.push(DailyScopeVerdict {
-            scope,
-            window,
-            ledger,
-            parked_before,
-            verdict,
-        });
-    }
+    let scopes: BTreeSet<DailyBudgetScope> = std::iter::once(DailyBudgetScope::Fleet)
+        .chain(
+            snapshot
+                .agents
+                .iter()
+                .filter(|agent| !agent.is_provider_subagent())
+                .map(|agent| DailyBudgetScope::account(&catalog, &agent.login_key())),
+        )
+        .collect();
+    let daily = scopes
+        .into_iter()
+        .map(|scope| {
+            let mut ledger = scope.cached_ledger(runtime, state);
+            let parked_before = ledger.parked.clone();
+            let cap = scope.effective_cap(&ledger, config, runtime);
+            let window = match scope {
+                DailyBudgetScope::Fleet => BudgetWindow::Day,
+                DailyBudgetScope::Account(_) => cap.map_or(BudgetWindow::Day, |cap| cap.window),
+            };
+            ledger.parked = ledger.parked.filter(|park| {
+                window_cutoff_secs(window, now, &zone)
+                    .is_none_or(|cutoff| park.at.as_second() >= cutoff as i64)
+            });
+            let spend = match (&scope, fleet_day_spend) {
+                (DailyBudgetScope::Fleet, Some((usd, epoch))) if Some(epoch) == day_cutoff => usd,
+                _ => scope
+                    .spend_usd(runtime, config, now, Some(&provider), window)
+                    .unwrap_or_default(),
+            };
+            let verdict =
+                evaluate_daily_scope(&mut ledger.parked, cap.map(|cap| cap.cap_usd), spend, now);
+            DailyScopeVerdict {
+                scope,
+                window,
+                ledger,
+                parked_before,
+                verdict,
+            }
+        })
+        .collect();
 
     ScopeVerdicts { daily, catalog }
 }

@@ -2169,7 +2169,6 @@ fn account_budget_isolates_logins_and_projects_the_room_account() {
         Some(&state_paths(&runtime)),
         &config,
         now,
-        Some(cutoff),
         None,
     );
     assert_eq!(binding_scope_park(&scopes, &default_key), None);
@@ -2202,7 +2201,6 @@ fn account_budget_isolates_logins_and_projects_the_room_account() {
         Some(&state_paths(&runtime)),
         &config,
         now,
-        Some(cutoff),
         None,
     );
     assert_eq!(scopes.daily.len(), 3);
@@ -2371,15 +2369,7 @@ fn accounts_of_one_pool_share_a_ledger_and_park_together() {
     write_provider_spending_cache(&runtime.shared_provider_spending_path(), &provider);
     let state = state_paths(&runtime);
 
-    let scopes = evaluate_scopes(
-        &snapshot,
-        &runtime,
-        Some(&state),
-        &config,
-        now,
-        Some(cutoff),
-        None,
-    );
+    let scopes = evaluate_scopes(&snapshot, &runtime, Some(&state), &config, now, None);
     assert_eq!(scopes.daily.len(), 3, "fleet, the pool, and the standalone");
     assert_eq!(binding_scope_park(&scopes, &keys[0]), Some(now));
     assert_eq!(binding_scope_park(&scopes, &keys[1]), Some(now));
