@@ -1486,6 +1486,25 @@ fn build_continue_failure(
     })
 }
 
+fn card_seat(card: &Candidate) -> Option<(&str, Option<&str>, &str)> {
+    let cohort = card.pane.as_ref().and(card.cohort.as_ref())?;
+    let role = card.role.as_deref()?;
+    Some((cohort.team.as_str(), cohort.lane.as_deref(), role))
+}
+
+fn closed_row_seat(row: &ClosedRow) -> Option<(&str, Option<&str>, &str)> {
+    if row.is_child() {
+        return None;
+    }
+    let instance = row.agent.team_instance.as_ref()?;
+    let role = row.agent.role.as_deref()?;
+    Some((
+        instance.team(),
+        instance.lane().map(rimz::ids::LaneName::as_str),
+        role,
+    ))
+}
+
 fn card_matches_seat(card: &Candidate, team: &str, role: &str, lane: &str) -> bool {
     if card.pane.is_none() {
         return false;
@@ -7082,6 +7101,10 @@ impl PaletteState {
         self.cards
             .iter()
             .find(|card| card.pane.is_some() && card.id == row.agent.session.as_str())
+            .or_else(|| {
+                let seat = closed_row_seat(row)?;
+                self.cards.iter().find(|card| card_seat(card) == Some(seat))
+            })
     }
 
     pub(super) fn visible_closed_rows(&self) -> Vec<&ClosedRow> {
@@ -7100,8 +7123,13 @@ impl PaletteState {
             .filter(|card| card.pane.is_some())
             .map(|card| card.id.as_str())
             .collect();
+        let live_seats: HashSet<(&str, Option<&str>, &str)> =
+            self.cards.iter().filter_map(card_seat).collect();
         rows.iter()
-            .filter(|row| !live_ids.contains(row.agent.session.as_str()))
+            .filter(|row| {
+                !live_ids.contains(row.agent.session.as_str())
+                    && closed_row_seat(row).is_none_or(|seat| !live_seats.contains(&seat))
+            })
             .collect()
     }
 
