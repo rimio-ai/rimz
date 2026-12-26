@@ -75,6 +75,7 @@ impl Server {
     fn stop(&mut self) -> Option<ExitStatus> {
         let group = self.group.take()?;
         let _ = killpg(group, Signal::SIGKILL);
+        let _ = self.child.kill();
         self.child.wait().ok()
     }
 }
@@ -264,6 +265,160 @@ mod tests {
                 expected,
                 "polled {polled:?}, reaped {reaped:?}"
             );
+        }
+    }
+
+    #[test]
+    fn stop_falls_back_to_pid_kill_when_process_group_is_missing() {
+        let child = crate::child_process::command("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(child.id() as i32);
+        let (pipe, _writer) = std::io::pipe().unwrap();
+        let mut server = Server {
+            child,
+            capture: Arc::new(StderrCapture {
+                pipe,
+                tail: Mutex::new(StderrTail::default()),
+            }),
+            group: Some(pid),
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let status = server.stop();
+            let _ = done_tx.send(status);
+        });
+        match done_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(status) => {
+                handle.join().unwrap();
+                assert_eq!(
+                    status.and_then(|status| status.signal()),
+                    Some(Signal::SIGKILL as i32)
+                );
+            }
+            Err(_) => {
+                let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
+                handle.join().unwrap();
+                panic!("Server::stop blocked when killpg returned ESRCH");
+            }
+        }
+    }
+
+    #[test]
+    fn stop_after_reaped_exit_does_not_signal_reused_pid() {
+        struct Guard(Child);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut helper = Guard(
+            crate::child_process::command("sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let helper_pid = Pid::from_raw(helper.0.id() as i32);
+        assert_ne!(
+            nix::unistd::getpgid(Some(helper_pid)).ok(),
+            Some(helper_pid),
+            "helper must not be its own process-group leader"
+        );
+
+        let mut exited = crate::child_process::command("sh")
+            .args(["-c", "exit 7"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let status = loop {
+            if let Some(status) = exited.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status.code(), Some(7));
+
+        let (pipe, _writer) = std::io::pipe().unwrap();
+        let mut server = Server {
+            child: exited,
+            capture: Arc::new(StderrCapture {
+                pipe,
+                tail: Mutex::new(StderrTail::default()),
+            }),
+            group: Some(helper_pid),
+        };
+        let stopped = server.stop();
+        assert_eq!(stopped.and_then(|s| s.code()), Some(7));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            helper.0.try_wait().unwrap().is_none(),
+            "stop must not signal an unrelated process after child was already reaped"
+        );
+    }
+
+    #[test]
+    fn stop_kills_child_outside_group_even_when_killpg_succeeds() {
+        let mut bystander = crate::child_process::command("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let bystander_group = Pid::from_raw(bystander.id() as i32);
+
+        let child = crate::child_process::command("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let child_pid = Pid::from_raw(child.id() as i32);
+        let (pipe, _writer) = std::io::pipe().unwrap();
+        let mut server = Server {
+            child,
+            capture: Arc::new(StderrCapture {
+                pipe,
+                tail: Mutex::new(StderrTail::default()),
+            }),
+            group: Some(bystander_group),
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let status = server.stop();
+            let _ = done_tx.send(status);
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(2));
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        match result {
+            Ok(status) => {
+                handle.join().unwrap();
+                assert_eq!(
+                    status.and_then(|status| status.signal()),
+                    Some(Signal::SIGKILL as i32)
+                );
+            }
+            Err(_) => {
+                let _ = nix::sys::signal::kill(child_pid, Signal::SIGKILL);
+                handle.join().unwrap();
+                panic!("Server::stop blocked when killpg succeeded on another group");
+            }
         }
     }
 }
