@@ -59,9 +59,7 @@ pub(crate) fn enforce(
 /// seat still live ([`super::call::live_seats`]). A launch that ended before its deadline is owed
 /// nothing, and neither is the agent revived from it under a new launch id.
 fn due(call: &CallRecord, agents: &[AgentState], now: Timestamp) -> bool {
-    call.timed_out_at.is_none()
-        && call.deadline.is_some_and(|deadline| deadline <= now)
-        && !super::call::live_seats(call, agents).is_empty()
+    super::call::deadline_due(call, now) && !super::call::live_seats(call, agents).is_empty()
 }
 
 #[cfg(test)]
