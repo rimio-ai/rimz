@@ -73,7 +73,7 @@ Aliases persist per machine at `$RIMZ_HOME/remote.toml` (`~/.rimz/remote.toml` b
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `name` | required | 1 to 64 ASCII alphanumerics, `-`, or `_`, never a leading `-`. Checked on every add, update, rename, load, and save. |
+| `name` | required | Unique 1 to 64 ASCII alphanumerics, `-`, or `_`, never a leading `-`. Syntax and uniqueness are checked on every add, update, rename, load, and save. |
 | `target` | required | Parsed through `RemoteTarget::parse` on add and update. Load checks names only, so a hand-edited bad target fails when `rimz remote connect` resolves it. |
 | `reconnect` | `true` | `false` runs `ssh` with no supervisor. |
 | `resume` | `true` | `false` passes `--no-resume` to the remote room. |
