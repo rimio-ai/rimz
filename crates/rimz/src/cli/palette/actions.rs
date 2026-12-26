@@ -744,7 +744,6 @@ fn command_target_action(
 
 fn build_reopen_action(row: &ClosedRow, label: &str) -> TargetAction {
     let mute = row.mute();
-    let action = row.reopen_action();
     let right = if let Some(mute) = mute {
         mute.footer_hint().to_owned()
     } else if row.is_child() {
@@ -766,7 +765,7 @@ fn build_reopen_action(row: &ClosedRow, label: &str) -> TargetAction {
         "in a new tab".to_owned()
     };
     let for_label = mute.is_none().then(|| "agents resume".to_owned());
-    let footer_command = FooterCommand::from_action(&action, mute.is_none());
+    let footer_command = row.reopen_footer_command();
     let footer_hint = mute.is_none().then_some("reopen");
     let invoke = match mute {
         Some(mute) => CardActionInvoke::Muted(mute.notice(label)),

@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  – closed 8h · no resumable session
- $ rimz agents resume @unbacked-01 --…  no resumable session
+ nothing to run  no resumable session  ⇥ actions  esc close
