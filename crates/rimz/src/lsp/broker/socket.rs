@@ -274,12 +274,15 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     }
     if let Operation::Stop { reason } = operation {
         let mut model = shared.model();
-        model.stop(reason);
+        let cancelled_start = model.stop(reason);
         let published = if model.request_phase == RequestPhase::Serving {
             registry::publish(&model.entry)
         } else {
             Ok(())
         };
+        if cancelled_start {
+            let _ = shared.router.send(RouterEvent::Ended(reason));
+        }
         shared.changed.notify_all();
         published?;
         return Ok(json!({"ok": true}));
@@ -471,8 +474,7 @@ fn transport_failed(shared: &Shared, transport: &Arc<super::Transport>) {
         .as_ref()
         .is_some_and(|current| Arc::ptr_eq(current, transport))
     {
-        model.stop(StopReason::Crashed);
-        shared.changed.notify_all();
+        shared.stop_locked(&mut model, StopReason::Crashed);
     }
 }
 

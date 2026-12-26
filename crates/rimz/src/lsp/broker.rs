@@ -211,10 +211,16 @@ impl Shared {
         self.started.elapsed().as_millis() as u64
     }
 
+    fn stop_locked(&self, model: &mut Model, reason: StopReason) {
+        if model.stop(reason) {
+            let _ = self.router.send(router::RouterEvent::Ended(reason));
+        }
+        self.changed.notify_all();
+    }
+
     fn stop(&self, reason: StopReason) {
         let mut model = self.model();
-        model.stop(reason);
-        self.changed.notify_all();
+        self.stop_locked(&mut model, reason);
     }
 }
 
@@ -295,8 +301,10 @@ impl Model {
         true
     }
 
-    fn stop(&mut self, reason: StopReason) {
-        if self.entry.state.is_alarm()
+    fn stop(&mut self, reason: StopReason) -> bool {
+        let was_start_requested = std::mem::replace(&mut self.start_requested, false);
+        if !was_start_requested
+            && self.entry.state.is_alarm()
             && reason == StopReason::StoppedByHand
             && self.transport.is_none()
             && let State::Dormant {
@@ -305,13 +313,18 @@ impl Model {
         {
             *dormant = Some(reason);
             self.last_stop_reason = Some(reason);
-            return;
+            return false;
         }
         if matches!(self.entry.state, State::Stopped { .. })
-            || (!reason.is_terminal() && matches!(self.entry.state, State::Dormant { .. }))
+            || (!reason.is_terminal()
+                && !was_start_requested
+                && matches!(self.entry.state, State::Dormant { .. }))
         {
-            return;
+            return false;
         }
+        let cancelled_dormant_start = was_start_requested
+            && !reason.is_terminal()
+            && matches!(self.entry.state, State::Dormant { .. });
         let now = crate::utils::time::unix_now_ms();
         self.stop_epoch += 1;
         self.last_stop_reason = Some(reason);
@@ -325,6 +338,7 @@ impl Model {
         };
         self.entry.server_pid = None;
         self.entry.server_start_token = None;
+        cancelled_dormant_start
     }
 
     fn stop_reason_since(&self, ready_stop_epoch: u64) -> Option<StopReason> {
@@ -941,8 +955,7 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
             None
         };
         if let Some(reason) = reason {
-            model.stop(reason);
-            shared.changed.notify_all();
+            shared.stop_locked(model, reason);
         }
         let recycled = recycle_ceiling.map(|ceiling| {
             json!({
