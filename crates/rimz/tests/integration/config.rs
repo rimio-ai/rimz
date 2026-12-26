@@ -1727,9 +1727,18 @@ fn remote_control_claude_config_set_leaves_config_unchanged_when_blocked() {
         String::from_utf8_lossy(&output.stdout),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let path = global.display();
+    let refusal = format!(
+        "error: Claude remote-control is enabled (`[remote_control] claude = true`) but \
+         `remoteDialogSeen` is not true in {path}.\n    - Set `remoteDialogSeen` to true in {path}\n"
+    );
     assert!(
-        stderr.contains("`remoteDialogSeen` is not true"),
-        "expected blocker text in stderr: {stderr}",
+        stderr.ends_with(&refusal),
+        "expected the full refusal in stderr: {stderr}",
+    );
+    assert!(
+        !stderr.contains("rimz config set"),
+        "blocked toggle must not suggest turning it off: {stderr}",
     );
     assert_eq!(
         std::fs::read_to_string(&config_path).expect("read config.toml"),
