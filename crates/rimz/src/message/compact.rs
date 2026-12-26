@@ -230,10 +230,10 @@ pub fn compact_agent(
         Err(CompactErr::Pending {
             message_id,
             status: MessageStatus::Queued,
-        }) => store
-            .list_messages()?
-            .iter()
-            .any(|queued| queued.message_id == *message_id && !queued.premises.is_empty()),
+        }) => store.list_messages()?.iter().any(|queued| {
+            queued.message_id == *message_id
+                && (!queued.premises.is_empty() || queued.idle_since.is_some())
+        }),
         _ => false,
     };
     let soft_because = if !ask.hard {
@@ -1050,5 +1050,48 @@ compact-command = "/compact"
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn hard_compact_falls_back_when_joining_an_idle_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, store) = room(dir.path());
+        let now = Timestamp::now();
+        let mut agent = AgentState::stub("claude", "sess-idle-hard", AgentStatus::Running);
+        agent.pane = Some(crate::pane::PaneRef::from_id(PaneId::from_parts(
+            crate::ids::MuxName::Zellij,
+            "terminal_4",
+        )));
+        agent.turn_started_at = Some(now);
+        let mut command = MessageRecord::new(
+            workspace.workspace_id.clone(),
+            &agent,
+            "/compact".to_owned(),
+            DeliveryGate::Done,
+        )
+        .with_body(MessageBody::Command)
+        .with_automated(true);
+        command.idle_since = Some(now);
+        store.queue_message(&command, "room").unwrap();
+
+        let receipt = compact_agent(
+            &workspace,
+            &store,
+            &agent,
+            "@agent",
+            None,
+            CompactAsk {
+                own: false,
+                no_continue: false,
+                hard: true,
+            },
+            MessageSender::Human,
+        )
+        .unwrap();
+
+        assert_eq!(receipt.message_id, command.message_id);
+        assert_eq!(receipt.outcome, ReceiptOutcome::Joined { continues: false });
+        assert_eq!(receipt.soft_because, Some(SoftBecause::PremisedCommand));
+        assert_eq!(store.list_messages().unwrap().len(), 1);
     }
 }
