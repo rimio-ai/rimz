@@ -2198,16 +2198,25 @@ mod parse {
             validate_report(&args.launch).unwrap();
             (args.launch.take_prompt(), args.launch.print)
         };
-        let evidence = Some("fix\n\nRule `ship` fired here. pr.state: merged".to_owned());
+        let evidence = Some(
+            "fix\n\n<system_reminder>\nRule `ship` fired here. pr.state: merged\n</system_reminder>"
+                .to_owned(),
+        );
         for argv in [
             &["rimz", "claude", "fix"][..],
             &["rimz", "claude", "fix", "--report=false"],
             &["rimz", "claude", "fix", "--bg"],
         ] {
+            let (prompt, print) = launch(argv, Some(&fire));
             assert_eq!(
-                launch(argv, Some(&fire)),
-                (evidence.clone(), false),
+                (&prompt, print),
+                (&evidence, false),
                 "{argv:?}: a fire's launch without -p stays a room launch"
+            );
+            assert_eq!(
+                rimz::agents::SanitizedPrompt::new(prompt.as_deref()).as_deref(),
+                Some("fix"),
+                "{argv:?}: trigger block peels off the user prompt"
             );
         }
         assert_eq!(
