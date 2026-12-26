@@ -607,14 +607,14 @@ fn remote_web_and_probe_snippets_share_home_directory_and_session_dispatch() {
             "web: {suffix}"
         );
         let probe = probe_stream_spec(&target, &env.home_root.join("control.sock"));
+        let probe_flag = if is_path { "--dir" } else { "--session" };
         assert_eq!(
             remote_argv(&run_remote_snippet(&env, snippet(&probe.args))),
             [
                 "remote",
                 "link-stats",
                 "ingest",
-                if is_path { "--dir" } else { "--session" },
-                &expected_target
+                &format!("{probe_flag}={expected_target}"),
             ],
             "probe: {suffix}"
         );

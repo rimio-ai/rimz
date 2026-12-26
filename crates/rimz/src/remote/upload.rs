@@ -161,7 +161,7 @@ mod tests {
                 "dev-box",
                 concat!(
                     "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; ",
-                    "exec rimz remote upload --dir '/srv/app'",
+                    "exec rimz remote upload --dir='/srv/app'",
                 ),
             ]
         );
@@ -233,5 +233,18 @@ mod tests {
         let failed = UploadLane::failed("t".to_owned(), 2, "full".to_owned(), 10_000);
         assert!(!failed.live_at(9_999));
         assert!(!failed.live_at(0));
+    }
+
+    #[test]
+    fn upload_channel_passes_leading_hyphen_sessions_with_equals() {
+        let target = RemoteTarget::parse("dev-box:session:-app").expect("target");
+        let spec = upload_stream_spec(&target, Path::new("/tmp/rimz-ctl"));
+        assert_eq!(
+            spec.args.last().map(String::as_str),
+            Some(concat!(
+                "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; ",
+                "exec rimz remote upload --session='-app'",
+            ))
+        );
     }
 }

@@ -153,14 +153,20 @@ impl RemoteTarget {
     }
 
     fn exec_snippet(&self, path_command: &str, session_command: &str) -> String {
+        self.exec_snippet_joined(path_command, session_command, ' ')
+    }
+
+    fn exec_snippet_joined(&self, path_command: &str, session_command: &str, sep: char) -> String {
         match &self.spec {
-            RemoteSpec::Path(path) => format!("exec {path_command} {}", quote_remote_path(path)),
-            RemoteSpec::Session(name) => format!("exec {session_command} {}", sh_quote(name)),
+            RemoteSpec::Path(path) => {
+                format!("exec {path_command}{sep}{}", quote_remote_path(path))
+            }
+            RemoteSpec::Session(name) => format!("exec {session_command}{sep}{}", sh_quote(name)),
             RemoteSpec::Auto(name) => {
                 let path = format!("\"$HOME\"/{}", sh_quote(name));
                 format!(
-                    "if test -d {path}; then exec {path_command} {path}; \
-                     else exec {session_command} {}; fi",
+                    "if test -d {path}; then exec {path_command}{sep}{path}; \
+                     else exec {session_command}{sep}{}; fi",
                     sh_quote(name),
                 )
             }
@@ -388,9 +394,10 @@ fn control_helper(
     let snippet = format!(
         "{}; {}",
         remote_path_prefix(),
-        target.exec_snippet(
+        target.exec_snippet_joined(
             &format!("rimz remote {helper} --dir"),
             &format!("rimz remote {helper} --session"),
+            '=',
         ),
     );
     CommandSpec::new(ssh_program())
