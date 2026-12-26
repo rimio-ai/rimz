@@ -178,7 +178,7 @@ pub(super) fn uris(value: &mut Value, map: &impl Fn(&str) -> Option<String>) {
     match value {
         Value::Object(object) => {
             for (key, child) in object {
-                if matches!(key.as_str(), "uri" | "targetUri")
+                if matches!(key.as_str(), "uri" | "targetUri" | "oldUri" | "newUri")
                     && let Some(mapped) = child.as_str().and_then(map)
                 {
                     *child = Value::String(mapped);
@@ -200,5 +200,40 @@ pub(super) fn uris(value: &mut Value, map: &impl Fn(&str) -> Option<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_rewrites_rename_file_old_and_new_uris() {
+        let mut workspace_edit = json!({
+            "documentChanges": [{
+                "kind": "rename",
+                "oldUri": "file:///a/b%40c/old.rs",
+                "newUri": "file:///a/b%40c/new.rs"
+            }]
+        });
+        let mut will_rename = json!({
+            "files": [{
+                "oldUri": "file:///a/b%40c/old.rs",
+                "newUri": "file:///a/b%40c/new.rs"
+            }]
+        });
+        let remap = |uri: &str| uri.contains("%40").then(|| uri.replace("%40", "@"));
+        uris(&mut workspace_edit, &remap);
+        uris(&mut will_rename, &remap);
+        assert_eq!(
+            workspace_edit["documentChanges"][0]["oldUri"],
+            "file:///a/b@c/old.rs"
+        );
+        assert_eq!(
+            workspace_edit["documentChanges"][0]["newUri"],
+            "file:///a/b@c/new.rs"
+        );
+        assert_eq!(will_rename["files"][0]["oldUri"], "file:///a/b@c/old.rs");
+        assert_eq!(will_rename["files"][0]["newUri"], "file:///a/b@c/new.rs");
     }
 }
