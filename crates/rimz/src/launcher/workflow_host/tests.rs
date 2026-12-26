@@ -4316,3 +4316,78 @@ fn workflow_room_book_omits_booked_tier_on_shell_rows() {
         "{captured_starter:?}"
     );
 }
+
+#[test]
+fn workflow_report_skips_rested_conversation_on_starter_launch() {
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, runtime, store, project) = test_room_store(tmp.path());
+
+    let kind = crate::ids::AgentKind::new_unchecked("claude");
+    for id in ["a-rested", "b-active"] {
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                state.workspace_id.clone(),
+                "test-session",
+                &kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: id.into(),
+                    launch_id: Some("starter-launch".into()),
+                    agent_name: id.to_owned(),
+                    agent_name_explicit: false,
+                    launch: crate::agents::LaunchParams::default(),
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(project.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let observation = crate::agents::AgentLifecycleObservation::new(
+            Some(id.into()),
+            crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+        );
+        store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: "test-session",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    let rest_at = Timestamp::now() + jiff::SignedDuration::from_secs(60);
+    let mut ctx = crate::agents::context::AgentContext::new(kind.as_str(), rest_at);
+    ctx.settle = Some(crate::agents::context::TurnSettle::new(
+        rest_at,
+        crate::agents::context::TurnSettleOutcome::Complete,
+    ));
+    crate::store::agent_context::write(&runtime, kind.as_str(), "a-rested", &ctx, None, false)
+        .unwrap();
+
+    let mut record = Record::sample(WorkflowRunId::new(), &project);
+    record.starter = Starter::Agent {
+        kind,
+        launch: "starter-launch".into(),
+        detach: false,
+    };
+    record.ended = Some(crate::store::workflow_run::Ended {
+        ending: Ending::Done {
+            result: serde_json::Value::Null,
+        },
+        at: Timestamp::now(),
+        open: Vec::new(),
+    });
+    report(&state, &record).unwrap();
+
+    let messages = store.list_messages().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].agent_id.as_str(), "b-active");
+}

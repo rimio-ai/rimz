@@ -284,7 +284,11 @@ fn report_settled(
         return Ok(TeamReportOutcome::Detached);
     }
     let instance = &team.instance;
-    let projection = store.runtime_projection(RuntimeScope::Audit)?;
+    let mut projection = store.runtime_projection(RuntimeScope::Audit)?;
+    crate::store::agent_context::attach_rest_certificates(
+        store.runtime_paths(),
+        &mut projection.agents,
+    );
     let agents = &projection.agents;
     let leader = crate::address::launch_row(agents, &record.kind, &team.launch_id);
     let launcher = leader
@@ -611,5 +615,126 @@ mod tests {
                 "{on:?} at {stage:?}: {settled:?}"
             );
         }
+    }
+
+    #[test]
+    fn report_settled_skips_rested_conversation_on_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = ResolvedWorkspace {
+            workspace_id: crate::WorkspaceId::from_project_root(dir.path()),
+            project_root: dir.path().into(),
+            cwd_project_root: None,
+            root_class: crate::workspace::RootClass::Directory,
+            worktree_root: dir.path().into(),
+            worktree_branch: None,
+            session_name: "room".into(),
+            mux_hint: None,
+        };
+        let store = Store::open(
+            crate::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap(),
+            crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt"))
+                .unwrap(),
+        )
+        .unwrap();
+        let kind = crate::ids::AgentKind::new_unchecked("claude");
+        let append_running = |id: &str, launch_id: &str, team: bool| {
+            let mut launch = crate::agents::LaunchParams::default();
+            if team {
+                launch.team = Some("forge".into());
+                launch.channel = Some("x".into());
+                launch.launched_by = Some(Box::new(crate::agents::LaunchedBy {
+                    kind: kind.clone(),
+                    agent_id: "boss-launch".into(),
+                }));
+            }
+            store
+                .append_event(&crate::store::event::EventEnvelope::agent_launched(
+                    workspace.workspace_id.clone(),
+                    "room",
+                    &kind,
+                    crate::store::event::AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: id.into(),
+                        launch_id: Some(launch_id.into()),
+                        agent_name: id.to_owned(),
+                        agent_name_explicit: false,
+                        launch,
+                        state: crate::store::event::AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: None,
+                        runtime_owner: None,
+                        worktree_path: Some(dir.path().display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .unwrap();
+            let observation = crate::agents::AgentLifecycleObservation::new(
+                Some(id.into()),
+                crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+            );
+            store
+                .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                    session_name: "room",
+                    agent_kind: kind.clone(),
+                    event_name: "test",
+                    observation: &observation,
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+        };
+        append_running("a-boss-rested", "boss-launch", false);
+        append_running("b-boss-active", "boss-launch", false);
+        append_running("a-lead-rested", "lead-launch", true);
+        append_running("b-lead-active", "lead-launch", true);
+
+        let rest_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60);
+        for rested in ["a-boss-rested", "a-lead-rested"] {
+            let mut ctx = crate::agents::context::AgentContext::new(kind.as_str(), rest_at);
+            ctx.settle = Some(crate::agents::context::TurnSettle::new(
+                rest_at,
+                crate::agents::context::TurnSettleOutcome::Complete,
+            ));
+            crate::store::agent_context::write(
+                store.runtime_paths(),
+                kind.as_str(),
+                rested,
+                &ctx,
+                None,
+                false,
+            )
+            .unwrap();
+        }
+
+        let mut record = RunRecord::new(
+            workspace.workspace_id.clone(),
+            kind,
+            crate::agents::PermissionMode::Auto,
+            "work".into(),
+            dir.path().into(),
+        );
+        record.team = Some(crate::store::run::TeamRun {
+            launch_id: "lead-launch".into(),
+            instance: "forge#x".parse().unwrap(),
+        });
+        record.agent_name = Some("lead".into());
+        record.last_message = Some("shipped".into());
+        record.report_to = ReportTo::Launcher;
+        crate::harness::run::create(store.paths(), &record).unwrap();
+
+        let board = dir.path().join("blackboard.md");
+        assert!(matches!(
+            report_team_run(&workspace, &store, &record, &board, Some(DONE_STAGE)).unwrap(),
+            TeamReportOutcome::Queued { .. }
+        ));
+        let messages = store.list_messages().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].agent_id.as_str(), "b-boss-active");
+        assert!(
+            messages[0].text.contains("@b-lead-active"),
+            "{}",
+            messages[0].text
+        );
     }
 }

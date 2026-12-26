@@ -524,7 +524,11 @@ pub(super) fn report(state: &StatePaths, record: &Record) -> Result<()> {
     let Some(store) = Store::open_existing(state.clone(), runtime) else {
         return Ok(());
     };
-    let projection = store.runtime_projection(crate::store::runtime::RuntimeScope::Audit)?;
+    let mut projection = store.runtime_projection(crate::store::runtime::RuntimeScope::Audit)?;
+    crate::store::agent_context::attach_rest_certificates(
+        store.runtime_paths(),
+        &mut projection.agents,
+    );
     let Some(agent) = crate::address::launch_row(&projection.agents, kind, launch)
         .filter(|agent| agent.ended_at.is_none())
     else {
