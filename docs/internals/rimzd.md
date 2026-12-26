@@ -181,7 +181,7 @@ A rebuilt specification always gets one authoritative repair. With a stable stam
 
 - is for this session
 - is fresh within `EVENT_PANE_TTL` (10 seconds)
-- satisfies both `specs.dashboard` and `specs.daemons` (`classify_daemon_frame`, including auto-opening an absent `rimzd` when daemons are scheduled)
+- satisfies both `specs.dashboard` and `specs.daemons` (`daemon_frame_is_settled`, including auto-opening an absent `rimzd` when daemons are scheduled)
 - has the same set of pane ids across `dashboard` and `rimzd` as the last pass
 
 Anything else escalates to `repair_background_views`, and a `Retry` outcome on either view keeps the repair outstanding until a later tick converges. When the workspace's state paths or record cannot be read, the tick is skipped.

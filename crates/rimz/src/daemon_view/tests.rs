@@ -3,12 +3,12 @@ use crate::agents::runtime_control::RuntimeControlReadiness;
 use crate::ids::MuxName;
 use std::path::PathBuf;
 
-fn reopen_record(build: &str) -> record::WorkspaceRecord {
+fn reopen_record(build: &str, project_root: &str) -> record::WorkspaceRecord {
     serde_json::from_value(serde_json::json!({
         "layout": 2,
         "workspace_id": "ws_0123456789abcdef01234567",
         "session_name": "room",
-        "project_root": "/project",
+        "project_root": project_root,
         "updated_at": "2026-01-01T00:00:00Z",
         "rimz_build": build,
     }))
@@ -30,27 +30,27 @@ fn reopen_listing(panes: Vec<PaneRef>, authoritative: bool) -> PaneListing {
 
 #[test]
 fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
-    let resolve = || Some((reopen_record("current"), PathBuf::from("/build/rimz")));
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let resolve = || {
+        Some((
+            reopen_record("current", "/project"),
+            PathBuf::from("/build/rimz"),
+        ))
+    };
     let prepare =
         |_: &record::WorkspaceRecord| Some(crate::remote_control::ReadinessSnapshot::disabled());
-    let build_dashboard = |_: &record::WorkspaceRecord, _: &Path| dashboard_view();
-    let build_daemons =
-        |_: &record::WorkspaceRecord, _: &Path, _: &crate::remote_control::ReadinessSnapshot| {
-            Some(daemons_view())
-        };
-    let no_daemons =
-        |_: &record::WorkspaceRecord, _: &Path, _: &crate::remote_control::ReadinessSnapshot| None;
 
     // Dashboard target does not probe readiness and opens only dashboard.
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Dashboard,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             |_| panic!("dashboard reopen must not probe daemon readiness"),
-            build_daemons,
-            build_dashboard,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -71,12 +71,13 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     ] {
         assert_eq!(
             reopen_daemon_view_with(
+                &workspace_id,
+                "room",
                 ReopenTarget::Dashboard,
+                true,
                 || std::mem::replace(&mut current, Ok(reopen_listing(Vec::new(), false))),
                 resolve,
                 prepare,
-                build_daemons,
-                build_dashboard,
                 |_, _| panic!("must not open a present or unknown view"),
             ),
             ReopenOutcome::None,
@@ -86,12 +87,13 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     // Daemons target refuses with NoDaemons when no host is scheduled.
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Daemons,
+            false,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            no_daemons,
-            build_dashboard,
             |_, _| panic!("must not open empty daemons tab"),
         ),
         ReopenOutcome::NoDaemons,
@@ -101,12 +103,13 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Daemons,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            build_daemons,
-            build_dashboard,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -120,12 +123,13 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::All,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            build_daemons,
-            build_dashboard,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -139,12 +143,13 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::All,
+            false,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            no_daemons,
-            build_dashboard,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -157,15 +162,16 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     // All target returns None when dashboard is open and no daemon is scheduled.
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::All,
+            false,
             || Ok(reopen_listing(
                 vec![pane(None, Some(DASHBOARD_VIEW_NAME))],
                 true,
             )),
             resolve,
             prepare,
-            no_daemons,
-            build_dashboard,
             |_, _| panic!("must not open anything"),
         ),
         ReopenOutcome::None,
@@ -174,36 +180,39 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     // Launch error, AlreadyRunning, and Deferred outcomes propagate.
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Dashboard,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            build_daemons,
-            build_dashboard,
             |_, _| Err(crate::mux::MuxErr::NoSessionToAddress),
         ),
         ReopenOutcome::Failed,
     );
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Dashboard,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            build_daemons,
-            build_dashboard,
             |_, _| Ok(BackgroundViewLaunch::AlreadyRunning),
         ),
         ReopenOutcome::None,
     );
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Dashboard,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            build_daemons,
-            build_dashboard,
             |_, _| Ok(BackgroundViewLaunch::Deferred),
         ),
         ReopenOutcome::Deferred,
@@ -269,7 +278,10 @@ fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled()
             false,
             || {
                 resolves += 1;
-                Some((reopen_record("current"), PathBuf::from("/build/rimz")))
+                Some((
+                    reopen_record("current", "/project"),
+                    PathBuf::from("/build/rimz"),
+                ))
             },
             &machine,
         ),
@@ -286,15 +298,19 @@ fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled()
 fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
     use std::cell::Cell;
 
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
     let ready = Cell::new(false);
     let mut opened = None;
     let outcome = reopen_daemon_view_with(
+        &workspace_id,
+        "room",
         ReopenTarget::Daemons,
+        true,
         || Ok(reopen_listing(Vec::new(), true)),
         || {
             let build = if ready.get() { "new" } else { "old" };
             Some((
-                reopen_record(build),
+                reopen_record(build, &format!("/project-{build}")),
                 PathBuf::from(format!("/{build}/rimz")),
             ))
         },
@@ -303,17 +319,23 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
             ready.set(true);
             Some(crate::remote_control::ReadinessSnapshot::disabled())
         },
-        |record, binary, _| {
-            opened = Some((record.rimz_build.clone(), binary.to_path_buf()));
-            Some(daemons_view())
+        |view, binary| {
+            opened = Some((
+                view.panes[0].argv[0].clone(),
+                view.panes[0].cwd.clone(),
+                binary.to_path_buf(),
+            ));
+            Ok(BackgroundViewLaunch::Launched)
         },
-        |_, _| dashboard_view(),
-        |_, _| Ok(BackgroundViewLaunch::Launched),
     );
     assert_eq!(outcome, ReopenOutcome::Reopened);
     assert_eq!(
         opened,
-        Some((Some("new".into()), PathBuf::from("/new/rimz")))
+        Some((
+            "/new/rimz".to_owned(),
+            PathBuf::from("/project-new"),
+            PathBuf::from("/new/rimz"),
+        ))
     );
 }
 
@@ -321,10 +343,14 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
 fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
     use std::cell::Cell;
 
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
     let ready = Cell::new(false);
     let mut opened = Vec::new();
     let outcome = reopen_daemon_view_with(
+        &workspace_id,
+        "room",
         ReopenTarget::All,
+        true,
         || {
             let panes = if ready.get() {
                 vec![pane(None, Some(DAEMONS_VIEW_NAME))]
@@ -335,22 +361,15 @@ fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
         },
         || {
             let build = if ready.get() { "new" } else { "old" };
-            let mut record = reopen_record(build);
-            record.project_root = PathBuf::from(format!("/project-{build}"));
-            Some((record, PathBuf::from(format!("/{build}/rimz"))))
+            Some((
+                reopen_record(build, &format!("/project-{build}")),
+                PathBuf::from(format!("/{build}/rimz")),
+            ))
         },
         |record| {
             assert_eq!(record.rimz_build.as_deref(), Some("old"));
             ready.set(true);
             Some(crate::remote_control::ReadinessSnapshot::disabled())
-        },
-        |record, rimz_bin, readiness| {
-            ViewRoom::recorded(&record.workspace_id, &record.session_name, record, rimz_bin)
-                .daemons(readiness, true)
-        },
-        |record, rimz_bin| {
-            ViewRoom::recorded(&record.workspace_id, &record.session_name, record, rimz_bin)
-                .dashboard()
         },
         |view, rimz_bin| {
             opened.push((
@@ -376,18 +395,21 @@ fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
 
 #[test]
 fn explicit_reopen_refuses_inputs_that_become_unavailable_during_readiness() {
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
     let ready = std::cell::Cell::new(false);
     assert_eq!(
         reopen_daemon_view_with(
+            &workspace_id,
+            "room",
             ReopenTarget::Daemons,
+            true,
             || Ok(reopen_listing(Vec::new(), true)),
-            || (!ready.get()).then(|| (reopen_record("old"), PathBuf::from("/old/rimz"))),
+            || (!ready.get())
+                .then(|| (reopen_record("old", "/project"), PathBuf::from("/old/rimz"))),
             |_| {
                 ready.set(true);
                 Some(crate::remote_control::ReadinessSnapshot::disabled())
             },
-            |_, _, _| Some(daemons_view()),
-            |_, _| dashboard_view(),
             |_, _| Ok(BackgroundViewLaunch::Launched),
         ),
         ReopenOutcome::Failed,
@@ -1127,7 +1149,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(background_specs())
+            background_specs()
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -1143,7 +1165,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(background_specs())
+            background_specs()
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -1184,7 +1206,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(background_specs())
+            background_specs()
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -1223,10 +1245,12 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
     };
     for mux in [MuxName::Tmux, MuxName::Zellij] {
         let healthy = healthy_background_frame(now_ms, mux);
-        assert_eq!(
-            classify_daemon_frame(Some(&healthy), "rimz-demo", &specs, now_ms),
-            DaemonFrameAction::Skip,
-        );
+        assert!(daemon_frame_is_settled(
+            Some(&healthy),
+            "rimz-demo",
+            &specs,
+            now_ms
+        ));
 
         let mut missing = healthy.clone();
         // Removing one pane directly is the backend-neutral missing case.
@@ -1237,23 +1261,24 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
             .unwrap()
             .panes
             .pop();
-        assert_eq!(
-            classify_daemon_frame(Some(&missing), "rimz-demo", &specs, now_ms),
-            DaemonFrameAction::Repair,
-        );
-        assert_eq!(
-            classify_daemon_frame(Some(&healthy), "other", &specs, now_ms),
-            DaemonFrameAction::Repair,
-        );
-        assert_eq!(
-            classify_daemon_frame(
-                Some(&healthy),
-                "rimz-demo",
-                &specs,
-                now_ms + crate::sidebar::timing::EVENT_PANE_TTL.as_millis() as u64 + 1,
-            ),
-            DaemonFrameAction::Repair,
-        );
+        assert!(!daemon_frame_is_settled(
+            Some(&missing),
+            "rimz-demo",
+            &specs,
+            now_ms
+        ));
+        assert!(!daemon_frame_is_settled(
+            Some(&healthy),
+            "other",
+            &specs,
+            now_ms
+        ));
+        assert!(!daemon_frame_is_settled(
+            Some(&healthy),
+            "rimz-demo",
+            &specs,
+            now_ms + crate::sidebar::timing::EVENT_PANE_TTL.as_millis() as u64 + 1,
+        ));
 
         // Both background views closed: skips when no daemons are scheduled
         // (dashboard stays closed), repairs to auto-open rimzd when daemons
@@ -1263,24 +1288,30 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
             now_ms,
             "rimz-demo".to_owned(),
         );
-        assert_eq!(
-            classify_daemon_frame(Some(&both_closed), "rimz-demo", &no_daemons, now_ms),
-            DaemonFrameAction::Skip,
-        );
-        assert_eq!(
-            classify_daemon_frame(Some(&both_closed), "rimz-demo", &specs, now_ms),
-            DaemonFrameAction::Repair,
-        );
+        assert!(daemon_frame_is_settled(
+            Some(&both_closed),
+            "rimz-demo",
+            &no_daemons,
+            now_ms
+        ));
+        assert!(!daemon_frame_is_settled(
+            Some(&both_closed),
+            "rimz-demo",
+            &specs,
+            now_ms
+        ));
 
         // Only dashboard closed while rimzd is healthy: stays closed (Skip).
         let mut only_dashboard_closed = healthy.clone();
         only_dashboard_closed
             .tabs
             .retain(|tab| tab.name.as_deref() != Some(DASHBOARD_VIEW_NAME));
-        assert_eq!(
-            classify_daemon_frame(Some(&only_dashboard_closed), "rimz-demo", &specs, now_ms),
-            DaemonFrameAction::Skip,
-        );
+        assert!(daemon_frame_is_settled(
+            Some(&only_dashboard_closed),
+            "rimz-demo",
+            &specs,
+            now_ms
+        ));
     }
 }
 
