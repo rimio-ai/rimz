@@ -5,8 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use rimz::config::Isolation;
-
 use crate::common::{CommandTimeoutExt, Env, path_with_front, write_hook_firing_agent};
 
 /// The host temp unit of the team seat playing `role`, once its row names it.
@@ -35,7 +33,7 @@ fn tmux_sandbox_subagent_skills_are_judged_from_host_truth() {
         crate::common::skip("tmux not on PATH");
         return;
     }
-    if let Err(err) = rimz::sandbox::preflight(Isolation::Scoped) {
+    if let Err(err) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {err}"));
         return;
     }
@@ -217,7 +215,7 @@ fn tmux_sandbox_team_consumes_message_and_subagent_shared_tmp() {
         crate::common::skip("tmux not on PATH");
         return;
     }
-    if let Err(err) = rimz::sandbox::preflight(Isolation::Scoped) {
+    if let Err(err) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {err}"));
         return;
     }

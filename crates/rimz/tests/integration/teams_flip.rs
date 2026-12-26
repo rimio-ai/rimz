@@ -5185,9 +5185,8 @@ fn detached_team_follows_its_board_and_reports_to_nobody() {
 #[cfg(target_os = "linux")]
 #[test]
 fn pid_namespaced_commit_resolves_caller_without_reaping_or_overwriting_host_snapshot() {
-    let bwrap = match rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
-        Ok(Some(path)) => path,
-        Ok(None) => return,
+    let bwrap = match rimz::sandbox::preflight() {
+        Ok(path) => path,
         Err(err) => {
             crate::common::skip(&format!("bubblewrap unusable: {err}"));
             return;

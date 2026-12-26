@@ -6415,7 +6415,7 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
             .expect("bwrap argv has --chdir");
         argv[start..end].to_vec()
     };
-    if let Ok(Some(bwrap_path)) = sandbox::preflight(Isolation::Scoped) {
+    if let Ok(bwrap_path) = sandbox::preflight() {
         let mut results = Vec::new();
         for isolation in [Isolation::Host, Isolation::Sandbox] {
             for (login_name, shared) in [("work", true), ("solo", false)] {
@@ -6652,7 +6652,7 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
 
     // Host-isolation compile also refuses a symlinked default token destination. It probes
     // bubblewrap first, so a host without user namespaces refuses before the target check.
-    if sandbox::preflight(Isolation::Scoped).is_ok() {
+    if sandbox::preflight().is_ok() {
         let state = StatePaths::for_project_root(root.path()).unwrap();
         let runtime = RuntimePaths::for_state(&state).unwrap();
         let host_compile_err = match compile(LaunchPlanInputs {

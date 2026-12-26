@@ -146,7 +146,7 @@ fn set(args: SetArgs) -> Result<()> {
             .parse::<rimz::config::Isolation>()
             .is_ok_and(rimz::config::Isolation::is_scoped)
     {
-        rimz::sandbox::preflight(rimz::config::Isolation::Scoped)?;
+        rimz::sandbox::preflight()?;
     }
     let shell = if args.key == "agents.shell" {
         let shell = args

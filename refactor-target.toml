@@ -788,7 +788,7 @@ allowed-dependencies = [
     "proc",
     "sandbox",
     "trust",
-    # Resolves agent shells and mount-view diagnostic argv through the env accessor.
+    # Resolves agent shells through the env accessor.
     "utils::env",
     "workspace",
     # Launch compilation supplies linked-checkout trust roots to provider permission selection.

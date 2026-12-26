@@ -1095,12 +1095,7 @@ pub(super) fn prepare(
     {
         interaction.notice(Notice::Warning(&warning.to_string()))?;
     }
-    crate::sandbox::preflight_launch(
-        isolation,
-        &agent_cell.kind,
-        agent_cell.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    crate::sandbox::preflight_launch(isolation, &agent_cell.kind, agent_cell.skills.is_some())?;
     let prompt = supervised_prompt(request, adapter, agent_cell);
     let hook_fix = || {
         let profile = agent_cell.launch.profile.as_deref();

@@ -2093,12 +2093,7 @@ fn check_cell(
 ) -> Result<Option<crate::agents::empty_dir::Prepared>> {
     let adapter = crate::agents::find_definition(cell.kind.as_str())
         .ok_or_else(|| anyhow::anyhow!("unknown agent kind `{}`", cell.kind))?;
-    crate::sandbox::preflight_launch(
-        isolation,
-        &cell.kind,
-        cell.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    crate::sandbox::preflight_launch(isolation, &cell.kind, cell.skills.is_some())?;
     let mut request =
         crate::harness::launch::ExecRequest::bare_launch(cell.kind.clone(), Vec::new());
     let prepared = match empty_dir {

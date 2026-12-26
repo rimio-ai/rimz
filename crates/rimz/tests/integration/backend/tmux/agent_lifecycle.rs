@@ -21,7 +21,7 @@ fn parked_wrapper_holds_under_4_mib() {
 
 #[test]
 fn scoped_parked_wrapper_holds_host_budget_plus_bind_guard() {
-    if let Err(error) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+    if let Err(error) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {error}"));
         return;
     }
@@ -453,7 +453,7 @@ fn in_place_profile_launch_names_the_tab_instead_of_the_wrapper() {
     require_tmux!();
     for isolation in ["host", "scoped"] {
         if isolation == "scoped"
-            && let Err(err) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped)
+            && let Err(err) = rimz::sandbox::preflight()
         {
             crate::common::skip(&format!("bubblewrap unusable: {err}"));
             continue;

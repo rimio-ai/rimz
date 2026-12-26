@@ -647,12 +647,7 @@ fn resume_selected(
     let adapter = rimz::agents::find_definition(kind.as_str())
         .with_context(|| format!("unknown agent kind `{kind}`"))?;
     if let Some(facts) = &facts {
-        rimz::sandbox::preflight_launch(
-            facts.isolation,
-            kind,
-            facts.skills,
-            adapter.manual_skill(),
-        )?;
+        rimz::sandbox::preflight_launch(facts.isolation, kind, facts.skills)?;
     }
     crate::cli::launch_interaction::admit_lsp(&tab.cwd, &machine)?;
     rimz::harness::launch::preflight_agent_kind(&workspace.project_root, kind.as_str(), &tab.cwd)?;
@@ -1045,13 +1040,12 @@ pub(super) fn resume_lane(
             preflight_target(&cwd, repo_root.as_deref(), &login, None)?;
         }
         for seat in &fresh_seats {
-            let adapter = rimz::agents::find_definition(seat.cell.kind.as_str())
+            rimz::agents::find_definition(seat.cell.kind.as_str())
                 .with_context(|| format!("unknown agent kind `{}`", seat.cell.kind))?;
             rimz::sandbox::preflight_launch(
                 seat.isolation,
                 &seat.cell.kind,
                 seat.cell.skills.is_some(),
-                adapter.manual_skill(),
             )?;
             rimz::harness::plan::ResumeLaunchPosture::from(&seat.cell)
                 .validate_fresh_agent_file_lists(&seat.cell.kind)?;

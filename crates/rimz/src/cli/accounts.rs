@@ -760,7 +760,7 @@ fn require_mount_view(
     {
         return Ok(());
     }
-    rimz::sandbox::preflight(rimz::config::Isolation::Scoped)
+    rimz::sandbox::preflight()
         .map_err(|error| anyhow::anyhow!(error.required_mount_reason()))
         .with_context(|| {
             format!("{kind} accounts run in a mount view, which needs Linux and bubblewrap")

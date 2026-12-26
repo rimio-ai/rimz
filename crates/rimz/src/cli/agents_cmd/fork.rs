@@ -113,12 +113,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     seed.launch.isolation = evaluated.requested_isolation;
     seed.launch.profile = evaluated.profile;
     let isolation = evaluated.isolation;
-    rimz::sandbox::preflight_launch(
-        isolation,
-        &seed.kind,
-        posture.launch.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    rimz::sandbox::preflight_launch(isolation, &seed.kind, posture.launch.skills.is_some())?;
     if let Some(reason) = &posture.degraded {
         writeln!(
             crate::cli::render::err(),

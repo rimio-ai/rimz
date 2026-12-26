@@ -1246,14 +1246,9 @@ fn plan_recovery(
         }
         sandbox
             .get_or_insert_with(|| {
-                crate::sandbox::preflight_launch(
-                    isolation,
-                    kind,
-                    false,
-                    crate::agents::ManualSkill::Unsupported,
-                )
-                .err()
-                .map(|error| error.to_string())
+                crate::sandbox::preflight_launch(isolation, kind, false)
+                    .err()
+                    .map(|error| error.to_string())
             })
             .as_ref()
             .map(|error| (ResumeSkipReason::SandboxUnavailable, error.clone()))

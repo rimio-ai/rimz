@@ -3050,7 +3050,6 @@ const PROCESS_ENV_ADMITTED_CALLERS: &[&str] = &[
     "crates/rimz/src/build_id.rs",
     "crates/rimz/src/child_process.rs",
     "crates/rimz/src/config/agents.rs",
-    "crates/rimz/src/harness/launch.rs",
     "crates/rimz/src/hook_drain/apply.rs",
     "crates/rimz/src/mcp/server.rs",
     "crates/rimz/src/mcp_tools/mod.rs",

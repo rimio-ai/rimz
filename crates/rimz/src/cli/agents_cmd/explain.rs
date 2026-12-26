@@ -265,19 +265,15 @@ fn explain(
             tuning,
         )
     };
-    let adapter = rimz::agents::find_definition(request.kind.as_str())
+    rimz::agents::find_definition(request.kind.as_str())
         .ok_or_else(|| anyhow::anyhow!("unknown agent kind `{}`", request.kind))?;
     let isolation = Isolation::resolve(
         request.identity.params.isolation,
         request.isolation_default,
         machine.agents.isolation,
     );
-    let bwrap = rimz::sandbox::preflight_launch(
-        isolation,
-        &request.kind,
-        request.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    let bwrap =
+        rimz::sandbox::preflight_launch(isolation, &request.kind, request.skills.is_some())?;
     let ambient_env = rimz::agents::ambient_env();
     // As in the exec wrapper, only a child reads durable rows, and a failed read
     // becomes the plan's warning instead of failing the preview.

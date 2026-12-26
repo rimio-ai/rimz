@@ -189,12 +189,7 @@ pub(in crate::cli) fn restart_resolved(
         posture.launch.isolation_default,
         machine_config.agents.isolation,
     );
-    rimz::sandbox::preflight_launch(
-        isolation,
-        &agent.kind,
-        posture.launch.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    rimz::sandbox::preflight_launch(isolation, &agent.kind, posture.launch.skills.is_some())?;
     let mut cell = restart_cell(agent, &posture);
     if let Cell::Agent(cell) = &mut cell {
         let profile = match (agent.team.as_deref(), agent.role.as_deref()) {

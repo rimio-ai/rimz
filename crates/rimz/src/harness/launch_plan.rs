@@ -442,14 +442,7 @@ fn prepare_exec_in(
             machine.agents.isolation,
         );
         let adapter = crate::agents::find_definition(request.kind.as_str());
-        let bwrap = sandbox::preflight_launch(
-            isolation,
-            &request.kind,
-            request.skills.is_some(),
-            adapter.map_or(crate::agents::ManualSkill::Unsupported, |adapter| {
-                adapter.manual_skill()
-            }),
-        )?;
+        let bwrap = sandbox::preflight_launch(isolation, &request.kind, request.skills.is_some())?;
         let mut request = envelope.materialize().map_err(LaunchPlanErr::Materialize)?;
         let state = StatePaths::for_project_root(project_root)?;
         let runtime = RuntimePaths::for_state(&state)?;
@@ -1451,12 +1444,10 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         && let (Some(target), Some(source), AgentProcessStage::Ready(process)) =
             (mounted_home, login.home(), &mut stage)
     {
-        let bwrap = sandbox::preflight(Isolation::Scoped)
-            .map_err(|error| LaunchPlanErr::AccountMount {
-                login: login.key().to_string(),
-                reason: error.required_mount_reason(),
-            })?
-            .expect("a scoped preflight answers with bwrap or an error");
+        let bwrap = sandbox::preflight().map_err(|error| LaunchPlanErr::AccountMount {
+            login: login.key().to_string(),
+            reason: error.required_mount_reason(),
+        })?;
         let view = sandbox::plan_account_view(&sandbox::AccountViewInputs {
             account_dir: source,
             target: &target,
