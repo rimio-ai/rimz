@@ -542,19 +542,34 @@ fn acknowledge_all(
     entries: impl IntoIterator<Item = Entry>,
     operation: &serde_json::Value,
 ) -> Result<()> {
+    acknowledge_all_at(&crate::disk::paths::lsp_runtime_dir(), entries, operation)
+}
+
+fn acknowledge_all_at(
+    base: &Path,
+    entries: impl IntoIterator<Item = Entry>,
+    operation: &serde_json::Value,
+) -> Result<()> {
     let mut first_error = None;
     for entry in entries {
-        let response = request(&entry, operation, Duration::from_secs(2)).and_then(|response| {
-            if response.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-                Ok(())
-            } else {
-                Err(LspErr::Protocol(format!(
-                    "{} did not acknowledge {}",
-                    entry.server, operation["op"]
-                )))
-            }
-        });
+        if entry.broker_liveness() == crate::proc::ProcessLiveness::Dead {
+            continue;
+        }
+        let response =
+            request_at(base, &entry, operation, Duration::from_secs(2)).and_then(|response| {
+                if response.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                    Ok(())
+                } else {
+                    Err(LspErr::Protocol(format!(
+                        "{} did not acknowledge {}",
+                        entry.server, operation["op"]
+                    )))
+                }
+            });
         if let Err(error) = response {
+            if entry.broker_liveness() == crate::proc::ProcessLiveness::Dead {
+                continue;
+            }
             first_error.get_or_insert(error);
         }
     }
@@ -1026,5 +1041,32 @@ mod tests {
             matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock),
             "sweep_at must not connect to a live local broker socket"
         );
+    }
+
+    #[test]
+    fn acknowledge_all_skips_dead_brokers() {
+        use std::os::unix::net::UnixListener;
+        let base = tempfile::tempdir().unwrap();
+        let mut dead = sample_entry();
+        dead.server = "dead".into();
+        dead.broker_pid = std::process::id();
+        dead.broker_start_token = "old".into();
+        let mut live = sample_entry();
+        live.broker_pid = std::process::id();
+        live.broker_start_token = crate::proc::process_start_token(live.broker_pid).unwrap();
+        let row = directory_at(base.path(), &live.root, &live.server).unwrap();
+        std::fs::create_dir_all(&row).unwrap();
+        let listener = UnixListener::bind(row.join("sock")).unwrap();
+        let nonce = live.nonce.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            writeln!(stream, "{{\"ok\":true,\"nonce\":\"{nonce}\"}}").unwrap();
+            line
+        });
+        let op = serde_json::json!({"op": "release", "launch_id": null, "pid": 1});
+        acknowledge_all_at(base.path(), [dead, live], &op).unwrap();
+        assert!(server.join().unwrap().contains("\"release\""));
     }
 }
