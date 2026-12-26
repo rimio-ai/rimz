@@ -1071,6 +1071,47 @@ fn bare_ranges_after_symbol_anchors_remain_prose() {
 }
 
 #[test]
+fn prose_quantities_after_anchors_are_not_hints_or_rewritten() {
+    for source in [
+        "`a.rs::Type::method` ~10ms",
+        "`a.rs::Type::method` ~50%",
+        "`a.rs::Type::method` ~1.5s",
+        "`a.rs::Type::method` ~1.5",
+        "`a.rs::Type::method` ~10-20ms",
+        "`a.rs::Type::method` ~10_000",
+        "`a.rs::Type::method` ~10,000 rows",
+        "`a.rs::Type::method` ~10..20",
+        "`a.rs::Type::method` ~10..=20",
+        "`a.rs::Type::method` ~10/s",
+        "`a.rs::Type::method ~10ms`",
+        "`a.rs::Type::method :10ms`",
+    ] {
+        let anchors = extract(source);
+        assert_eq!(anchors.len(), 1, "{source}");
+        assert_eq!(anchors[0].hint, None, "{source}");
+        let (updated, fixes) = rewrite_with(source, false);
+        assert_eq!(updated, source, "{source}");
+        assert!(fixes.is_empty(), "{source}");
+    }
+    for (source, expected) in [
+        (
+            "`a.rs::Type::method` ~90, then",
+            "`a.rs::Type::method` ~11, then",
+        ),
+        ("`a.rs::Type::method` ~90.", "`a.rs::Type::method` ~11."),
+        ("`a.rs::Type::method` ~90...", "`a.rs::Type::method` ~11..."),
+        (
+            "(see `a.rs::Type::method` ~90)",
+            "(see `a.rs::Type::method` ~11)",
+        ),
+    ] {
+        let (updated, fixes) = rewrite_with(source, false);
+        assert_eq!(updated, expected, "{source}");
+        assert_eq!(fixes.len(), 1, "{source}");
+    }
+}
+
+#[test]
 fn pasted_definition_span_is_a_line_anchor() {
     let anchors = extract("`src/lib.rs:124:12 (120-184)`");
     assert_eq!(anchors.len(), 1, "pasted definition must be recognized");

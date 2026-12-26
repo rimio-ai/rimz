@@ -605,6 +605,8 @@ fn parse_hint(raw: &str, line_only: bool) -> Option<(Hint, usize)> {
     }
     if parenthesized {
         tail = tail.strip_prefix(')')?;
+    } else if !line_only && !valid_hint_boundary(tail) {
+        return None;
     }
     if line_only && !tail.trim().is_empty() {
         return None;
@@ -616,6 +618,26 @@ fn parse_hint(raw: &str, line_only: bool) -> Option<(Hint, usize)> {
         },
         raw.len() - tail.len(),
     ))
+}
+
+fn valid_hint_boundary(tail: &str) -> bool {
+    match tail.chars().next() {
+        None => true,
+        Some(ch) if ch.is_whitespace() => true,
+        Some('.') => {
+            let rest = &tail[1..];
+            if rest.starts_with(|ch: char| ch.is_alphanumeric()) {
+                false
+            } else if let Some(after_dots) = rest.strip_prefix('.') {
+                !after_dots.starts_with(|ch: char| ch.is_ascii_digit() || ch == '=')
+            } else {
+                true
+            }
+        }
+        Some(',') => !tail[1..].starts_with(|ch: char| ch.is_ascii_digit()),
+        Some(';' | ')' | ']' | '}' | '*' | '!' | '?' | '|') => true,
+        Some(_) => false,
+    }
 }
 
 fn segments(name: &str) -> Vec<String> {
