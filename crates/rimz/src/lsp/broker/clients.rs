@@ -609,6 +609,7 @@ impl Clients {
         };
         if frame["params"]
             .get("version")
+            .filter(|version| !version.is_null())
             .is_some_and(|version| *version != json!(view.version))
         {
             if self.clients.get(&view.owner).is_some_and(|c| c.ready) {

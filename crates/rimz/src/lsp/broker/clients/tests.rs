@@ -197,6 +197,32 @@ fn diagnostics_use_holder_spellings_on_every_delivery_path() {
 }
 
 #[test]
+fn diagnostics_with_null_version_deliver_to_all_holders_and_cache_for_replay() {
+    let mut c = ready();
+    let d = ClientId(4);
+    attach(&mut c, d, true);
+    open(&mut c, A, "same", 1);
+    open(&mut c, B, "same", 8);
+    let out = c.event(Event::ServerMessage(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {
+            "uri": "file:///u",
+            "version": null,
+            "diagnostics": [{"message": "error"}]
+        }
+    })));
+    assert_eq!(recipient(&out, A).len(), 1);
+    assert_eq!(recipient(&out, B).len(), 1);
+    assert_eq!(recipient(&out, B)[0]["params"]["version"], 8);
+    assert_eq!(recipient(&out, C).len(), 1);
+    assert!(recipient(&out, C)[0]["params"].get("version").is_none());
+    let replay = open(&mut c, d, "same", 3);
+    assert_eq!(recipient(&replay, d).len(), 1);
+    assert_eq!(recipient(&replay, d)[0]["params"]["version"], 3);
+}
+
+#[test]
 fn replies_and_cancellation_keep_client_identity() {
     let mut c = ready();
     for id in [A, B] {
