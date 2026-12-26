@@ -2066,14 +2066,24 @@ fn gt_2_1_0_pr_list_ranks_rows_and_filters_open_set() {
         {"base":"main","created_at":"2026-09-20T13:00:00Z","head":"forked","head_repo":"alice/repo","number":5,"state":"open"},
         {"base":"main","created_at":"2026-09-20T14:00:00Z","head":"null-repo","head_repo":null,"number":6,"state":"open"},
         {"base":"main","created_at":"2026-09-20T15:00:00Z","head":"empty-repo","head_repo":"","number":7,"state":"open"},
-        {"base":"","created_at":"2026-09-20T16:00:00Z","head":"empty-base","head_repo":"org/repo","number":8,"state":"open"}
+        {"base":"","created_at":"2026-09-20T16:00:00Z","head":"empty-base","head_repo":"org/repo","number":8,"state":"open"},
+        {"base":"main","created_at":"2026-09-20T17:00:00Z","head":"reopened","head_repo":"org/repo","number":9,"state":"closed"},
+        {"base":"main","created_at":"2026-09-20T18:00:00Z","head":"reopened","head_repo":"org/repo","number":10,"state":"open"}
     ]"#;
 
     let (links, open) = parse_gt_pr_list(payload, Some("org/repo")).unwrap();
     assert_eq!(
         links.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["empty-base", "empty-repo", "forked", "multi", "null-repo"]
+        [
+            "empty-base",
+            "empty-repo",
+            "forked",
+            "multi",
+            "null-repo",
+            "reopened"
+        ]
     );
+    assert_eq!(links["reopened"].number, 10);
     assert_eq!(
         links["multi"],
         PrCandidate {
@@ -2092,7 +2102,10 @@ fn gt_2_1_0_pr_list_ranks_rows_and_filters_open_set() {
     assert_eq!(links["empty-repo"].cross_repo, Some(true));
     assert_eq!(links["empty-base"].number, 8);
     assert_eq!(links["empty-base"].cross_repo, Some(false));
-    assert_eq!(open, vec![open_pr(2, "multi", "main")]);
+    assert_eq!(
+        open,
+        vec![open_pr(2, "multi", "main"), open_pr(10, "reopened", "main")]
+    );
 
     let (links_no_slug, open_no_slug) = parse_gt_pr_list(payload, None).unwrap();
     assert_eq!(links_no_slug["multi"].number, 3);
