@@ -114,7 +114,7 @@ rimz web unshare --all                            # revoke every room
 
 `share` needs a room that is running now. It adds that one room to a list on disk, starts the broadcast daemon (a second ttyd process, on `127.0.0.1:8201`), and prints its viewer URL. That daemon has no password prompt and drops every keystroke, and it serves only the rooms on the list: a viewer who edits `?room=` gets the same `this room is not shared` for a name that is unknown, stopped, or merely unshared, so the list cannot be probed.
 
-tmux viewers attach read-only and with `ignore-size`, so they can neither type nor pull the layout to their own window size. Zellij has neither mode: dropped input is the only barrier there, and a viewer resizing their window can change the shared room's geometry.
+tmux viewers attach read-only and with `ignore-size`, so they cannot type, and the layout keeps your window size as long as you have the room open too. When only viewers are attached, the room takes a viewer's size. RimZ sets neither in a Zellij room: dropped input is the only barrier there, and a viewer resizing their window can change the shared room's geometry.
 
 `unshare` on one room while others stay shared stops and restarts the broadcast daemon, which disconnects every viewer; tabs on still-shared rooms reconnect on their own. Removing the last room, or `--all`, stops the daemon outright. The list itself survives `rimz web stop` and a reboot, so the next `share` or `rimz web restart` serves the same rooms again if `[web] enabled = true`, and `rimz web status` prints it whether or not the daemon is up.
 
@@ -126,7 +126,7 @@ The browser room inherits your RimZ [theme](./theme.md) and a font RimZ provisio
 
 When a face cannot be fetched or read, RimZ warns on stderr and leaves your family first in the browser's font stack, so the tab falls back to a locally installed copy and only then to monospace. `style_client = false` drops the colors and the downloaded font while keeping the input handling.
 
-RimZ serves its own page in front of xterm.js so that browser keys behave like terminal keys. Shift+Enter reaches an agent as a soft newline, macOS Option chords arrive as Meta rather than as composed accents, tmux copy-mode yanks and Shift-drag selections reach the system clipboard, and the cursor holds the shape the pane asked for instead of blinking. Drag selection and pane-border resizes stay responsive under heavy tmux output, and the scroll wheel stops turning into arrow keys mid-attach. In tmux rooms that meet the [pixel tier](./pets.md#crisp-pixels-and-cell-art)'s requirements, the page also draws pets, context meters, provider budget bars, and provider logos as crisp pixels rather than cell art. [Web internals](../internals/web.md#what-the-bootstrap-does) lists everything it installs.
+RimZ serves its own page in front of xterm.js so that browser keys behave like terminal keys. Shift+Enter reaches an agent as a soft newline, macOS Option chords arrive as Meta rather than as composed accents, tmux copy-mode yanks and Shift-drag selections reach the system clipboard, and the cursor holds the shape the pane asked for instead of blinking. Drag selection and pane-border resizes stay responsive under heavy tmux output, and the scroll wheel stops turning into arrow keys mid-attach. In tmux rooms that meet the [pixel tier](./pets.md#crisp-pixels-and-cell-art)'s requirements, the page also draws pets, context meters, provider budget bars, and provider logos as crisp pixels rather than cell art. [Web internals](../internals/web.md#what-the-bootstrap-does) covers the xterm.js internals it relies on.
 
 When RimZ cannot build that page it warns as the daemon starts (`rimz: skipping browser terminal fixes: ...`) and ttyd serves its stock one instead: no theme, no downloaded font, none of the input handling, and `?room=` ignored, so every room link lands in the [session manager](#session-manager) and you pick the room from there.
 
@@ -195,4 +195,4 @@ browser -> HTTPS authenticating proxy -> RimZ gate -> Basic-authenticated loopba
 - [Configuration](./configuration.md#web-access): the `[web]` keys and their defaults.
 - [Security](./security.md#browser-listener): the browser listener's trust boundary in full.
 - [Troubleshooting](./troubleshooting.md#ttyd-is-missing-too-old-or-a-browser-room-will-not-start): a browser room that will not come up.
-- [Web internals](../internals/web.md): the daemon argv, its state files, and the remote wire format.
+- [Web internals](../internals/web.md): daemon lifecycle, the authorization gate, browser workarounds, and security boundaries.
