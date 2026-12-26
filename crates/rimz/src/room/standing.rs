@@ -108,9 +108,13 @@ impl AccountStanding {
         }
     }
 
+    fn accounts(&self) -> Option<&crate::agents::RoomAccounts> {
+        self.accounts.as_ref().ok()
+    }
+
     /// The kind's current account, or none when that kind cannot launch here.
     pub fn active(&self, kind: &AgentKind) -> Option<LoginName> {
-        self.accounts.as_ref().ok()?.name(kind).ok()
+        self.accounts()?.name(kind).ok()
     }
 
     pub fn selection(&self, account: &LoginKey) -> AccountSelection {
@@ -119,7 +123,7 @@ impl AccountStanding {
 
     /// The layer a launch of this kind follows.
     pub fn deciding(&self, kind: &AgentKind) -> Option<Deciding> {
-        Some(match self.accounts.as_ref().ok()?.source(kind).ok()? {
+        Some(match self.accounts()?.source(kind).ok()? {
             crate::agents::LoginSource::Pinned => Deciding::Room,
             crate::agents::LoginSource::Project => Deciding::Project,
             crate::agents::LoginSource::Machine | crate::agents::LoginSource::Provider => {
@@ -131,24 +135,13 @@ impl AccountStanding {
     /// The layers that explicitly select `name` for `kind`.
     pub fn scopes(&self, kind: &AgentKind, name: &LoginName) -> Scopes {
         let mut scopes = BTreeSet::new();
-        if self
-            .accounts
-            .as_ref()
-            .ok()
-            .and_then(|accounts| accounts.pin(kind))
-            == Some(name)
-        {
-            scopes.insert(Scope::ThisRoom);
-        }
-        if self
-            .accounts
-            .as_ref()
-            .ok()
-            .and_then(crate::agents::RoomAccounts::project)
-            .and_then(|project| project.applied(kind))
-            == Some(name)
-        {
-            scopes.insert(Scope::ThisProject);
+        if let Some(accounts) = self.accounts() {
+            if accounts.pin(kind) == Some(name) {
+                scopes.insert(Scope::ThisRoom);
+            }
+            if accounts.project().and_then(|project| project.applied(kind)) == Some(name) {
+                scopes.insert(Scope::ThisProject);
+            }
         }
         if self.machine.get(kind).cloned().unwrap_or_default() == *name {
             scopes.insert(Scope::NewRooms);
@@ -159,15 +152,11 @@ impl AccountStanding {
     /// Every account a layer names, declared or not.
     pub fn selected(&self) -> BTreeSet<LoginKey> {
         let pins = self
-            .accounts
-            .as_ref()
-            .ok()
+            .accounts()
             .map(crate::agents::RoomAccounts::pinned_names)
             .unwrap_or_default();
         let project = self
-            .accounts
-            .as_ref()
-            .ok()
+            .accounts()
             .and_then(crate::agents::RoomAccounts::project)
             .into_iter()
             .flat_map(crate::trust::ProjectLogins::applied_entries);
@@ -185,7 +174,7 @@ impl AccountStanding {
 
     /// The kind-specific refusals, without hiding other kinds' active accounts.
     pub fn blocked(&self) -> Option<String> {
-        let accounts = self.accounts.as_ref().ok()?;
+        let accounts = self.accounts()?;
         let mut problems: BTreeSet<_> = crate::agents::known_kinds()
             .filter_map(|kind| {
                 accounts

@@ -117,16 +117,13 @@ impl RoomOwnership {
     }
 
     pub fn legacy_stamp_acceptable(&self) -> bool {
+        let rival = match self.selected {
+            MuxName::Zellij => &self.tmux,
+            MuxName::Tmux => &self.zellij,
+        };
         matches!(self.selected_state(), BackendRoomState::Live)
-            && definitively_not_live(match self.selected {
-                MuxName::Zellij => &self.tmux,
-                MuxName::Tmux => &self.zellij,
-            })
+            && matches!(rival, BackendRoomState::Absent | BackendRoomState::Exited)
     }
-}
-
-fn definitively_not_live(state: &BackendRoomState) -> bool {
-    matches!(state, BackendRoomState::Absent | BackendRoomState::Exited)
 }
 
 /// Probe the workspace room on both backends without collapsing command
@@ -342,12 +339,12 @@ fn workspace_record_for_session_under(
     if matches.len() <= 1 {
         return Ok(matches.into_iter().next());
     }
-    Ok(Some(prefer_live_session_record(
+    Ok(prefer_live_session_record(
         session,
         matches,
         state_root,
         runtime_root,
-    )))
+    ))
 }
 
 fn prefer_live_session_record(
@@ -355,27 +352,19 @@ fn prefer_live_session_record(
     records: Vec<WorkspaceRecord>,
     state_root: &Path,
     runtime_root: &Path,
-) -> WorkspaceRecord {
-    let mut fallback = None;
-    let mut live = None;
+) -> Option<WorkspaceRecord> {
+    let mut records = records.into_iter();
+    let mut best = records.next()?;
+    let mut best_seen =
+        freshest_matching_sidebar_heartbeat(session, &best, state_root, runtime_root);
     for record in records {
-        if fallback.is_none() {
-            fallback = Some(record.clone());
-        }
-        if let Some(last_seen) =
-            freshest_matching_sidebar_heartbeat(session, &record, state_root, runtime_root)
-        {
-            let replace = live
-                .as_ref()
-                .is_none_or(|(prior, _): &(SystemTime, WorkspaceRecord)| last_seen > *prior);
-            if replace {
-                live = Some((last_seen, record));
-            }
+        let seen = freshest_matching_sidebar_heartbeat(session, &record, state_root, runtime_root);
+        if seen > best_seen {
+            best = record;
+            best_seen = seen;
         }
     }
-    live.map(|(_, record)| record)
-        .or(fallback)
-        .expect("caller only passes non-empty records")
+    Some(best)
 }
 
 fn freshest_matching_sidebar_heartbeat(
