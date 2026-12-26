@@ -644,6 +644,10 @@ fn builds_github_bulk_query_with_ordered_escaped_aliases() {
     assert!(sha_segment.contains(suites_fields), "{with_ref}");
     assert!(!pr_segment.contains("checkSuites"), "{with_ref}");
     assert_eq!(with_ref.matches("checkSuites(").count(), 2, "{with_ref}");
+    assert_eq!(
+        github_bulk_query(false, "org/repo", &[], &[], &[]),
+        r#"query { repository(owner: "org", name: "repo") { id } }"#
+    );
 }
 
 #[test]
@@ -1607,6 +1611,18 @@ fn gt_combined_status_without_statuses_has_no_verdict() {
             "total_count": count,
             "statuses": statuses,
         });
+        assert_eq!(
+            parse_gt_combined_status(&raw.to_string()).unwrap(),
+            (Some(WorktreeCi::Pending), Some("head".to_owned())),
+            "{raw}"
+        );
+    }
+
+    for raw in [
+        serde_json::json!({"state": "pending", "sha": "head", "statuses": []}),
+        serde_json::json!({"state": "pending", "sha": "head", "statuses": serde_json::Value::Null}),
+        serde_json::json!({"state": "pending", "sha": "head"}),
+    ] {
         assert_eq!(
             parse_gt_combined_status(&raw.to_string()).unwrap(),
             (Some(WorktreeCi::Pending), Some("head".to_owned())),
