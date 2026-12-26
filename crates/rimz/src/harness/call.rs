@@ -296,6 +296,10 @@ submitting one. Hand in the answer as one JSON value that fits the schema in you
 with the `submit` tool (or `rimz submit '<answer>'` if you do not have that tool), then end your \
 turn. Your session stays open until a turn ends with the answer handed in.";
 
+pub(super) fn deadline_due(call: &CallRecord, now: Timestamp) -> bool {
+    call.timed_out_at.is_none() && call.deadline.is_some_and(|deadline| deadline <= now)
+}
+
 /// Claim the deadline's stop of launch `launch_id` at `now`, once: the record as claimed, or
 /// none when it has no deadline, its deadline has not passed, or an earlier claim took it.
 pub fn claim_timeout(
@@ -304,8 +308,7 @@ pub fn claim_timeout(
     now: Timestamp,
 ) -> Result<Option<CallRecord>, CallStoreErr> {
     Ok(crate::store::call::update(paths, launch_id, |call| {
-        (call.timed_out_at.is_none() && call.deadline.is_some_and(|deadline| deadline <= now))
-            .then(|| call.timed_out_at = Some(now))
+        deadline_due(call, now).then(|| call.timed_out_at = Some(now))
     })?
     .map(|(call, ())| call))
 }
