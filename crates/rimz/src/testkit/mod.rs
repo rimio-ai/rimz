@@ -39,15 +39,7 @@ pub fn park_demotion(
     config: &crate::config::MachineConfig,
     agents: &[crate::agents::AgentState],
 ) -> crate::agents::ParkDemotion {
-    crate::harness::auto_continue::park_demotion(
-        Some(store),
-        store.paths(),
-        store.runtime_paths(),
-        config,
-        agents,
-        &[],
-        jiff::Timestamp::now(),
-    )
+    crate::harness::auto_continue::park_demotion(store, config, agents, &[], jiff::Timestamp::now())
 }
 
 pub fn resume_parked(

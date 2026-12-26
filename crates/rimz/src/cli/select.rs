@@ -9,12 +9,12 @@ use std::io::{BufRead, Write as _};
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 
+use rimz::Store;
 use rimz::address::LaneSelector;
 pub(crate) use rimz::address::selector::Selected;
 use rimz::address::selector::{self, LaneScope, Query};
 use rimz::agents::{AgentState, ParkDemotion};
 use rimz::store::snapshot::SidebarSnapshot;
-use rimz::{RuntimePaths, StatePaths, Store};
 
 use super::{Ctx, UsageError, render};
 
@@ -175,15 +175,11 @@ pub(crate) fn no_match_line(lane: Option<&str>) -> String {
 /// The parked-agent demotion the selector's status reads.
 pub(crate) fn park_demotion(
     store: &Store,
-    state: &StatePaths,
-    runtime: &RuntimePaths,
     snapshot: &SidebarSnapshot,
     now: Timestamp,
 ) -> ParkDemotion {
     rimz::harness::park_demotion(
-        Some(store),
-        state,
-        runtime,
+        store,
         &super::machine_config(),
         &snapshot.agents,
         snapshot.resume_outcomes.as_deref().unwrap_or_default(),
@@ -197,7 +193,7 @@ pub(crate) fn park_demotion(
 fn filter_rows(ctx: &Ctx, query: &Query, scope: LaneScope<&str>) -> Result<Vec<Selected>> {
     let snapshot = ctx.published_snapshot()?;
     let now = Timestamp::now();
-    let demotion = park_demotion(&ctx.store, ctx.store.paths(), ctx.runtime(), &snapshot, now);
+    let demotion = park_demotion(&ctx.store, &snapshot, now);
     let audit = if query.reads_closed() {
         let agents = ctx
             .store

@@ -3145,6 +3145,7 @@ fn exhausted_resume_attempts_report_actionable_key() {
 fn park_demotion_counts_delivered_outcomes_without_live_messages() {
     let (dir, runtime) = temp_runtime();
     let state = crate::StatePaths::under(runtime.workspace_id.clone(), dir.path()).unwrap();
+    let store = crate::Store::open(state, runtime.clone()).unwrap();
     let mut agent = parked_agent(6_001, 6_002, TurnErrorClass::PausedRateLimit, "usage limit");
     agent.user_turn_started_at = Some(ts(6_001));
     let mut record = rate_record(5_000, 6_001, Some(6_000), 0);
@@ -3165,9 +3166,7 @@ fn park_demotion_counts_delivered_outcomes_without_live_messages() {
     config.resume.auto_continue = true;
     config.resume.auto_continue_max_retries = 3;
     let demotion = park_demotion(
-        None,
-        &state,
-        &runtime,
+        &store,
         &config,
         std::slice::from_ref(&agent),
         &outcomes,
@@ -3176,9 +3175,7 @@ fn park_demotion_counts_delivered_outcomes_without_live_messages() {
     assert!(demotion.is_spent(&agent, TurnErrorClass::PausedRateLimit));
     config.resume.auto_continue_max_retries = 4;
     let demotion = park_demotion(
-        None,
-        &state,
-        &runtime,
+        &store,
         &config,
         std::slice::from_ref(&agent),
         &outcomes,
@@ -3188,9 +3185,7 @@ fn park_demotion_counts_delivered_outcomes_without_live_messages() {
     config.resume.auto_continue_max_retries = 3;
     config.resume.auto_continue = false;
     let demotion = park_demotion(
-        None,
-        &state,
-        &runtime,
+        &store,
         &config,
         std::slice::from_ref(&agent),
         &outcomes,
@@ -3249,9 +3244,7 @@ fn terminal_resume_outcomes_exhaust_park_through_store_projection() {
             .runtime_projection(crate::store::runtime::RuntimeScope::Runtime)
             .unwrap();
         let demotion = park_demotion(
-            Some(&store),
-            &state,
-            &runtime,
+            &store,
             &config,
             std::slice::from_ref(&agent),
             &projection.resume_outcomes,

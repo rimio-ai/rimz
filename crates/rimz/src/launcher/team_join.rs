@@ -245,9 +245,7 @@ fn poll(
                     Some(_) => &no_demotion,
                     None => &*demotion.get_or_insert_with(|| {
                         crate::harness::park_demotion(
-                            Some(store),
-                            store.paths(),
-                            store.runtime_paths(),
+                            store,
                             machine,
                             &snapshot.agents,
                             snapshot.resume_outcomes.as_deref().unwrap_or_default(),

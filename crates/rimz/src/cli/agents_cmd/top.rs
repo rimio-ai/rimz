@@ -48,36 +48,18 @@ pub(super) fn run_top(args: TopArgs, globals: &GlobalFlags) -> Result<()> {
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
     let store = crate::cli::require_existing_store(&workspace)?;
     let _mux = rimz::room::require_live_mux(globals.mux, &workspace)?;
-    let runtime = rimz::RuntimePaths::for_project_root(&workspace.project_root)
-        .context("preparing runtime paths")?;
-    let state = rimz::StatePaths::for_project_root(&workspace.project_root)
-        .context("preparing state paths")?;
     let mut reader = rimz::sidebar::consumer::PublishedSnapshotReader::new(
-        runtime.clone(),
+        store.runtime_paths().clone(),
         workspace.session_name.clone(),
         None,
     );
     let interval = args.interval.unwrap_or(DEFAULT_INTERVAL);
     let filter = channel_filter(args.all, args.worktree.as_deref(), &workspace);
     let address_reader = crate::cli::current_channel(&workspace, Some(&store)).address_context();
-    let first = sample(
-        &state,
-        &runtime,
-        &store,
-        &mut reader,
-        filter.as_deref(),
-        &address_reader,
-    )?;
+    let first = sample(&store, &mut reader, filter.as_deref(), &address_reader)?;
     refuse_empty_scope(&first, args.worktree.as_deref(), &store, &workspace)?;
     std::thread::sleep(FIRST_SAMPLE_DELAY);
-    let mut current = sample(
-        &state,
-        &runtime,
-        &store,
-        &mut reader,
-        filter.as_deref(),
-        &address_reader,
-    )?;
+    let mut current = sample(&store, &mut reader, filter.as_deref(), &address_reader)?;
     if args.once {
         let rows = top_rows(&first, &current, FIRST_SAMPLE_DELAY);
         let mut out = render::out();
@@ -94,31 +76,22 @@ pub(super) fn run_top(args: TopArgs, globals: &GlobalFlags) -> Result<()> {
             return Ok(());
         }
         previous = current;
-        current = sample(
-            &state,
-            &runtime,
-            &store,
-            &mut reader,
-            filter.as_deref(),
-            &address_reader,
-        )?;
+        current = sample(&store, &mut reader, filter.as_deref(), &address_reader)?;
         elapsed_hint = interval;
     }
 }
 
 fn sample(
-    state: &rimz::StatePaths,
-    runtime: &rimz::RuntimePaths,
     store: &rimz::Store,
     reader: &mut rimz::sidebar::consumer::PublishedSnapshotReader,
     channel: Option<&str>,
     address_reader: &address::AddressContext,
 ) -> Result<TopSample> {
-    let snapshot = reader.read(state).context("reading the room snapshot")?;
+    let snapshot = reader
+        .read(store.paths())
+        .context("reading the room snapshot")?;
     let demotion = rimz::harness::park_demotion(
-        Some(store),
-        state,
-        runtime,
+        store,
         &crate::cli::machine_config(),
         &snapshot.agents,
         snapshot.resume_outcomes.as_deref().unwrap_or_default(),

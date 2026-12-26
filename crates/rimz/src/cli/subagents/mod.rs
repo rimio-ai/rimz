@@ -915,9 +915,7 @@ fn list_children(json: bool, quiet: bool, filters: &[String], globals: &GlobalFl
         .agents;
     let now = jiff::Timestamp::now();
     let demotion = rimz::harness::park_demotion(
-        Some(&ctx.store),
-        ctx.store.paths(),
-        ctx.runtime(),
+        &ctx.store,
         &crate::cli::machine_config(),
         &snapshot.agents,
         snapshot.resume_outcomes.as_deref().unwrap_or_default(),

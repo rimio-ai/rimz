@@ -37,16 +37,12 @@ pub(super) fn list_agents(
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
     let store = crate::cli::require_existing_store(&workspace)?;
     let _mux = rimz::room::require_live_mux(globals.mux, &workspace)?;
-    let runtime = rimz::RuntimePaths::for_project_root(&workspace.project_root)
-        .context("preparing runtime paths")?;
-    let state = rimz::StatePaths::for_project_root(&workspace.project_root)
-        .context("preparing state paths")?;
     let snapshot = rimz::sidebar::consumer::PublishedSnapshotReader::new(
-        runtime.clone(),
+        store.runtime_paths().clone(),
         workspace.session_name.clone(),
         None,
     )
-    .read(&state)
+    .read(store.paths())
     .context("reading the room snapshot")?;
 
     let channel = list_channel_filter(all, scope.as_deref(), &workspace);
@@ -60,7 +56,7 @@ pub(super) fn list_agents(
     let query = crate::cli::select::bind_caller(query, &store, &snapshot, &reader)?;
     let now = jiff::Timestamp::now();
     let machine_config = crate::cli::machine_config();
-    let demotion = crate::cli::select::park_demotion(&store, &state, &runtime, &snapshot, now);
+    let demotion = crate::cli::select::park_demotion(&store, &snapshot, now);
     let audit = if json || query.reads_closed() {
         store
             .runtime_projection(rimz::RuntimeScope::Audit)
@@ -71,7 +67,7 @@ pub(super) fn list_agents(
     };
     let audit_snapshot = query
         .reads_closed()
-        .then(|| rimz::address::closed::closed_snapshot(&runtime, audit.clone(), now));
+        .then(|| rimz::address::closed::closed_snapshot(store.runtime_paths(), audit.clone(), now));
     let lane = lane_scope.map(|lane| rimz::address::LaneSelector::parse(Some(&lane)));
     let rows = selector::rows_in_scope(
         &snapshot,
@@ -120,7 +116,7 @@ pub(super) fn list_agents(
         render::warn_unreadable_lanes(&lifetimes);
         let slots = rimz::agents::attribution::slot_groups(&refs, &lifetimes);
         let active_secs = rimz::store::active_time::display_secs_for_keys(
-            &runtime,
+            store.runtime_paths(),
             agents
                 .iter()
                 .flat_map(|agent| slot_records_for_agent(&slots, agent))
@@ -137,7 +133,7 @@ pub(super) fn list_agents(
             &snapshot,
             &row_refs,
             now,
-            Some(&runtime),
+            Some(store.runtime_paths()),
             &slots,
             &active_secs,
             me.as_ref(),
