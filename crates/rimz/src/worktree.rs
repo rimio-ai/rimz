@@ -910,39 +910,51 @@ impl RemovalOutcome {
     }
 }
 
+fn worktree_signal(
+    event: &str,
+    name: &str,
+    branch: &str,
+    path: &Path,
+    repo: &Path,
+    extra: (&str, serde_json::Value),
+    from_pr: Option<u64>,
+) -> crate::harness::signal::Signal {
+    let mut payload = serde_json::Map::from_iter([
+        ("name".into(), serde_json::json!(name)),
+        ("branch".into(), serde_json::json!(branch)),
+        ("path".into(), serde_json::json!(path.to_string_lossy())),
+        ("repo".into(), serde_json::json!(repo.to_string_lossy())),
+        (extra.0.into(), extra.1),
+    ]);
+    if let Some(number) = from_pr {
+        payload.insert("from_pr".into(), serde_json::json!(number));
+    }
+    crate::harness::signal::Signal {
+        name: event.parse().expect("built-in signal name is valid"),
+        payload,
+        source: crate::store::event::SignalSource::Worktree,
+        watch: None,
+    }
+}
+
 /// Announce one freshly created managed worktree as a `worktree.created` signal.
 pub fn emit_worktree_created(
     store: &crate::Store,
     workspace: &crate::ResolvedWorkspace,
     marker: &WorktreeMarker,
 ) {
-    let mut payload = serde_json::Map::from_iter([
-        ("name".into(), serde_json::json!(marker.name)),
-        ("branch".into(), serde_json::json!(marker.branch)),
+    let signal = worktree_signal(
+        "worktree.created",
+        &marker.name,
+        &marker.branch,
+        &marker.worktree_path,
+        &marker.repo_root,
         (
-            "path".into(),
-            serde_json::json!(marker.worktree_path.to_string_lossy()),
-        ),
-        (
-            "repo".into(),
-            serde_json::json!(marker.repo_root.to_string_lossy()),
-        ),
-        (
-            "base".into(),
+            "base",
             serde_json::json!(marker.base_branch.as_deref().unwrap_or(&marker.base_ref)),
         ),
-    ]);
-    if let Some(number) = marker.from_pr {
-        payload.insert("from_pr".into(), serde_json::json!(number));
-    }
-    let signal = crate::harness::signal::Signal {
-        name: "worktree.created"
-            .parse()
-            .expect("built-in signal name is valid"),
-        payload,
-        source: crate::store::event::SignalSource::Worktree,
-        watch: None,
-    };
+        marker.from_pr,
+    );
     crate::harness::schedule::signal::emit_in_process(
         store,
         &workspace.session_name,
@@ -968,34 +980,18 @@ pub fn retire_removal(
     );
     let message_archival =
         store.archive_channel_messages(&lane.routing_name(), "worktree removed", session_name);
-    let mut signal = crate::harness::signal::Signal {
-        name: "worktree.removed"
-            .parse()
-            .expect("built-in signal name is valid"),
-        payload: serde_json::Map::from_iter([
-            ("name".into(), serde_json::json!(removed.worktree_name)),
-            ("branch".into(), serde_json::json!(removed.branch)),
-            (
-                "path".into(),
-                serde_json::json!(removed.removed_path.to_string_lossy()),
-            ),
-            (
-                "repo".into(),
-                serde_json::json!(removed.repo_root.to_string_lossy()),
-            ),
-            (
-                "branch_deleted".into(),
-                serde_json::json!(removed.branch_deletion == BranchDeletion::Deleted),
-            ),
-        ]),
-        source: crate::store::event::SignalSource::Worktree,
-        watch: None,
-    };
-    if let Some(number) = removed.from_pr {
-        signal
-            .payload
-            .insert("from_pr".into(), serde_json::json!(number));
-    }
+    let signal = worktree_signal(
+        "worktree.removed",
+        &removed.worktree_name,
+        &removed.branch,
+        &removed.removed_path,
+        &removed.repo_root,
+        (
+            "branch_deleted",
+            serde_json::json!(removed.branch_deletion == BranchDeletion::Deleted),
+        ),
+        removed.from_pr,
+    );
     crate::harness::schedule::signal::emit_in_process(
         store,
         session_name,
@@ -1784,12 +1780,19 @@ struct OwnedWorktreeRows {
     rows: Vec<WorktreeRow>,
 }
 
+impl OwnedWorktreeRows {
+    fn is_fresh(&self, stamp: Option<crate::disk::parse_cache::FileStamp>, now: Instant) -> bool {
+        self.stamp == stamp
+            && now.saturating_duration_since(self.observed_at) < OWNED_WORKTREE_ROWS_TTL
+    }
+}
+
 static OWNED_WORKTREE_ROWS: LazyLock<Mutex<HashMap<PathBuf, OwnedWorktreeRows>>> =
     LazyLock::new(Mutex::default);
 
 /// Reuse Git enumeration for host polling, revalidating ownership markers by stat each call.
 pub(crate) fn discover_owned_cached(repo_root: &Path) -> Result<Vec<ManagedWorktree>> {
-    discover_owned_cached_at(repo_root, Instant::now())
+    owned_worktrees(&worktree_rows_cached_at(repo_root, Instant::now())?)
 }
 
 /// The checkout whose branch is `branch`, primary or linked, owned or not, from the same
@@ -1830,9 +1833,7 @@ fn checkout_on_branch_if_cached_at(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let cached = cache.get(repo_root)?;
-    if cached.stamp != stamp
-        || now.saturating_duration_since(cached.observed_at) >= OWNED_WORKTREE_ROWS_TTL
-    {
+    if !cached.is_fresh(stamp, now) {
         return None;
     }
     cached
@@ -1840,10 +1841,6 @@ fn checkout_on_branch_if_cached_at(
         .iter()
         .find(|row| row.branch.as_deref() == Some(branch))
         .map(|row| row.path.clone())
-}
-
-fn discover_owned_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<ManagedWorktree>> {
-    owned_worktrees(&worktree_rows_cached_at(repo_root, now)?)
 }
 
 fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<WorktreeRow>> {
@@ -1854,10 +1851,9 @@ fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<Worktre
     let mut cache = OWNED_WORKTREE_ROWS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let fresh = cache.get(repo_root).is_some_and(|cached| {
-        cached.stamp == stamp
-            && now.saturating_duration_since(cached.observed_at) < OWNED_WORKTREE_ROWS_TTL
-    });
+    let fresh = cache
+        .get(repo_root)
+        .is_some_and(|cached| cached.is_fresh(stamp, now));
     if !fresh {
         ensure_repo(repo_root)?;
         let rows = list_worktrees(repo_root)?;
@@ -2708,25 +2704,17 @@ pub(crate) fn resolve_trunk_with<T>(
         }
     }
     for branch in candidates {
-        let local_ref = format!("refs/heads/{branch}");
-        if let Some(value) = lookup_ref(&local_ref) {
-            return Some((
-                ResolvedTrunk {
-                    default_branch: branch.to_owned(),
-                    full_ref: local_ref,
-                },
-                value,
-            ));
-        }
-        let remote_ref = format!("{ORIGIN_REMOTE_PREFIX}{branch}");
-        if let Some(value) = lookup_ref(&remote_ref) {
-            return Some((
-                ResolvedTrunk {
-                    default_branch: branch.to_owned(),
-                    full_ref: remote_ref,
-                },
-                value,
-            ));
+        for prefix in ["refs/heads/", ORIGIN_REMOTE_PREFIX] {
+            let full_ref = format!("{prefix}{branch}");
+            if let Some(value) = lookup_ref(&full_ref) {
+                return Some((
+                    ResolvedTrunk {
+                        default_branch: branch.to_owned(),
+                        full_ref,
+                    },
+                    value,
+                ));
+            }
         }
     }
     None
@@ -2788,140 +2776,138 @@ pub(crate) fn content_landed(
     cwd: &Path,
     comparison_ref: &str,
     head_ref: &str,
-    known_ahead: Option<u32>,
+    ahead: u32,
     timeout: Option<Duration>,
 ) -> LandedVerdict {
-    let Some(ancestry_count) = known_ahead
-        .or_else(|| rev_list_count_bounded(cwd, &format!("{comparison_ref}..{head_ref}"), timeout))
-    else {
-        return LandedVerdict::Unknown;
-    };
-    if ancestry_count == 0 {
-        return LandedVerdict::Landed;
-    }
-
-    let comparison_tree = match tree_id_bounded(cwd, comparison_ref, timeout) {
-        Ok(tree) => Some(tree),
-        Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
-        Err(_) => None,
-    };
-    let head_tree = match tree_id_bounded(cwd, head_ref, timeout) {
-        Ok(tree) => Some(tree),
-        Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
-        Err(_) => None,
-    };
-    if comparison_tree
-        .as_ref()
-        .zip(head_tree.as_ref())
-        .is_some_and(|(comparison, head)| comparison == head)
-    {
-        return LandedVerdict::Landed;
-    }
-
-    if let Some(tree) = comparison_tree.as_deref() {
-        match merge_absorbed_bounded(cwd, comparison_ref, head_ref, tree, timeout) {
-            Ok(true) => return LandedVerdict::Landed,
-            Ok(false) => {}
-            Err(err) if err.is_timeout() => return LandedVerdict::Unknown,
-            Err(_) => {}
+    fn unless_timeout<T>(result: std::result::Result<T, GitCallErr>) -> Option<Option<T>> {
+        match result {
+            Ok(value) => Some(Some(value)),
+            Err(err) if err.is_timeout() => None,
+            Err(_) => Some(None),
         }
     }
+    fn ladder(
+        cwd: &Path,
+        comparison_ref: &str,
+        head_ref: &str,
+        timeout: Option<Duration>,
+    ) -> Option<LandedVerdict> {
+        let comparison_tree = unless_timeout(tree_id_bounded(cwd, comparison_ref, timeout))?;
+        let head_tree = unless_timeout(tree_id_bounded(cwd, head_ref, timeout))?;
+        if comparison_tree
+            .as_ref()
+            .zip(head_tree.as_ref())
+            .is_some_and(|(comparison, head)| comparison == head)
+        {
+            return Some(LandedVerdict::Landed);
+        }
+        if let Some(tree) = comparison_tree.as_deref()
+            && unless_timeout(merge_absorbed_bounded(
+                cwd,
+                comparison_ref,
+                head_ref,
+                tree,
+                timeout,
+            ))? == Some(true)
+        {
+            return Some(LandedVerdict::Landed);
+        }
 
-    let range = format!("{comparison_ref}...{head_ref}");
-    let non_merge = match git_stdout_bounded(
-        cwd,
-        [
-            "log",
-            "--right-only",
-            "--cherry-pick",
-            "--no-merges",
-            "--format=%H",
-            range.as_str(),
-        ],
-        timeout,
-    ) {
-        Ok(output) => output,
-        Err(_) => return LandedVerdict::Unknown,
-    };
-    if non_merge.lines().any(|line| !line.trim().is_empty()) {
-        let Some(head_tree) = head_tree else {
-            // Fail closed if tree lookup violates the resolved-commit invariant.
-            return LandedVerdict::Unknown;
-        };
-        let exclusive_range = format!("{head_ref}..{comparison_ref}");
-        let comparison_trees = match git_stdout_bounded(
+        let range = format!("{comparison_ref}...{head_ref}");
+        let non_merge = git_stdout_bounded(
             cwd,
-            ["log", "--format=%T", exclusive_range.as_str()],
+            [
+                "log",
+                "--right-only",
+                "--cherry-pick",
+                "--no-merges",
+                "--format=%H",
+                range.as_str(),
+            ],
             timeout,
-        ) {
-            Ok(output) => output,
-            Err(_) => return LandedVerdict::Unknown,
-        };
-        return if comparison_trees
+        )
+        .ok()?;
+        if non_merge.lines().any(|line| !line.trim().is_empty()) {
+            // Fail closed if tree lookup violates the resolved-commit invariant.
+            let head_tree = head_tree?;
+            let exclusive_range = format!("{head_ref}..{comparison_ref}");
+            let comparison_trees = git_stdout_bounded(
+                cwd,
+                ["log", "--format=%T", exclusive_range.as_str()],
+                timeout,
+            )
+            .ok()?;
+            return Some(
+                if comparison_trees
+                    .lines()
+                    .map(str::trim)
+                    .any(|tree| tree == head_tree)
+                {
+                    LandedVerdict::Landed
+                } else {
+                    LandedVerdict::Unlanded
+                },
+            );
+        }
+
+        let merge_trees = git_stdout_bounded(
+            cwd,
+            [
+                "log",
+                "--right-only",
+                "--merges",
+                "--format=%T",
+                range.as_str(),
+            ],
+            timeout,
+        )
+        .ok()?;
+        let merge_trees: Vec<&str> = merge_trees
             .lines()
             .map(str::trim)
-            .any(|tree| tree == head_tree)
-        {
-            LandedVerdict::Landed
-        } else {
-            LandedVerdict::Unlanded
-        };
+            .filter(|line| !line.is_empty())
+            .collect();
+        if merge_trees.is_empty() {
+            return Some(LandedVerdict::Landed);
+        }
+
+        let cap = LANDED_BASE_SCAN_CAP.to_string();
+        let base_trees = git_stdout_bounded(
+            cwd,
+            ["log", "--format=%T", "-n", cap.as_str(), comparison_ref],
+            timeout,
+        )
+        .ok()?;
+        let base_trees: HashSet<&str> = base_trees
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        Some(
+            if merge_trees.iter().all(|tree| base_trees.contains(tree)) {
+                LandedVerdict::Landed
+            } else {
+                LandedVerdict::Unlanded
+            },
+        )
     }
 
-    let merge_trees = match git_stdout_bounded(
-        cwd,
-        [
-            "log",
-            "--right-only",
-            "--merges",
-            "--format=%T",
-            range.as_str(),
-        ],
-        timeout,
-    ) {
-        Ok(output) => output,
-        Err(_) => return LandedVerdict::Unknown,
-    };
-    let merge_trees: Vec<&str> = merge_trees
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if merge_trees.is_empty() {
+    if ahead == 0 {
         return LandedVerdict::Landed;
     }
-
-    let cap = LANDED_BASE_SCAN_CAP.to_string();
-    let base_trees = match git_stdout_bounded(
-        cwd,
-        ["log", "--format=%T", "-n", cap.as_str(), comparison_ref],
-        timeout,
-    ) {
-        Ok(output) => output,
-        Err(_) => return LandedVerdict::Unknown,
-    };
-    let base_trees: HashSet<&str> = base_trees
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if merge_trees.iter().all(|tree| base_trees.contains(tree)) {
-        LandedVerdict::Landed
-    } else {
-        LandedVerdict::Unlanded
-    }
+    ladder(cwd, comparison_ref, head_ref, timeout).unwrap_or(LandedVerdict::Unknown)
 }
 
 pub(crate) fn trunk_first_parent_commits(
     cwd: &Path,
     trunk: &str,
-    timeout: Option<Duration>,
+    timeout: Duration,
 ) -> Option<HashSet<String>> {
     let cap = LANDED_BASE_SCAN_CAP.to_string();
     let commits = git_stdout_bounded(
         cwd,
         ["rev-list", "--first-parent", "-n", cap.as_str(), trunk],
-        timeout,
+        Some(timeout),
     )
     .ok()?;
     Some(
@@ -3020,11 +3006,7 @@ fn merge_tree_in_bounded(
 }
 
 fn rev_list_count(cwd: &Path, range: &str) -> Option<u32> {
-    rev_list_count_bounded(cwd, range, None)
-}
-
-fn rev_list_count_bounded(cwd: &Path, range: &str, timeout: Option<Duration>) -> Option<u32> {
-    git_stdout_bounded(cwd, ["rev-list", "--count", range], timeout)
+    git_stdout(cwd, ["rev-list", "--count", range])
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map(|count| count.min(u64::from(u32::MAX)) as u32)
@@ -3107,21 +3089,25 @@ fn delete_branch(
     memo: &LandedMemo,
 ) -> Result<BranchDeletion> {
     let branch = marker.branch.as_str();
-    let flag = if force { "-D" } else { "-d" };
-    match git_run(repo_root, ["branch", flag, branch]) {
+    let run_delete = |flag| match git_run(repo_root, ["branch", flag, branch]) {
         Ok(()) => Ok(BranchDeletion::Deleted),
         Err(WorktreeErr::Git { stderr, .. }) if branch_already_gone(&stderr) => {
             Ok(BranchDeletion::Deleted)
         }
-        Err(err) if force => Err(err),
+        Err(err) => Err(err),
+    };
+    if force {
+        return run_delete("-D");
+    }
+    match run_delete("-d") {
         Err(WorktreeErr::Git { stderr, .. }) if branch_delete_failed_unmerged(&stderr) => {
             if branch_landed(repo_root, marker, memo) {
-                force_delete_branch(repo_root, branch)
+                run_delete("-D")
             } else {
                 Ok(BranchDeletion::KeptUnmerged)
             }
         }
-        Err(err) => Err(err),
+        result => result,
     }
 }
 
@@ -3138,16 +3124,6 @@ fn branch_landed(repo_root: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -
         return false;
     };
     memo.proof(repo_root, &comparison.git_ref, &marker.branch).0 == LandedVerdict::Landed
-}
-
-fn force_delete_branch(repo_root: &Path, branch: &str) -> Result<BranchDeletion> {
-    match git_run(repo_root, ["branch", "-D", branch]) {
-        Ok(()) => Ok(BranchDeletion::Deleted),
-        Err(WorktreeErr::Git { stderr, .. }) if branch_already_gone(&stderr) => {
-            Ok(BranchDeletion::Deleted)
-        }
-        Err(err) => Err(err),
-    }
 }
 
 enum GitCallErr {

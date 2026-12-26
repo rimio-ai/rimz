@@ -298,12 +298,8 @@ impl<'a> PassFirstParents<'a> {
             )
         };
         let commits = slot.get_or_init(|| {
-            worktree::trunk_first_parent_commits(
-                worktree,
-                trunk_sha,
-                Some(super::GIT_COMMAND_TIMEOUT),
-            )
-            .map(Arc::new)
+            worktree::trunk_first_parent_commits(worktree, trunk_sha, super::GIT_COMMAND_TIMEOUT)
+                .map(Arc::new)
         });
         commits.as_ref().map(|commits| commits.contains(head_sha))
     }
@@ -1448,7 +1444,7 @@ fn refresh_commit_facts(inputs: &CommitInputs<'_>, pass: &CommitRefreshPass<'_>)
                     inputs.worktree,
                     trunk,
                     head_rev,
-                    Some(ahead),
+                    ahead,
                     Some(super::GIT_COMMAND_TIMEOUT),
                 ),
             };
@@ -1479,7 +1475,7 @@ fn refresh_commit_facts(inputs: &CommitInputs<'_>, pass: &CommitRefreshPass<'_>)
                 (None, Some(trunk)) => match worktree::trunk_first_parent_commits(
                     inputs.worktree,
                     trunk,
-                    Some(super::GIT_COMMAND_TIMEOUT),
+                    super::GIT_COMMAND_TIMEOUT,
                 ) {
                     Some(commits) => (Some(!commits.contains(head)), true),
                     None => (None, false),

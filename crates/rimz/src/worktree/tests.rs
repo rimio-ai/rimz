@@ -1105,7 +1105,13 @@ fn content_landed_preserves_objects_with_shifted_context() {
 
     let before = object_files(&worktree);
     assert_eq!(
-        content_landed(&worktree, "main", "HEAD", None, None),
+        content_landed(
+            &worktree,
+            "main",
+            "HEAD",
+            rev_list_count(&worktree, "main..HEAD").unwrap(),
+            None
+        ),
         LandedVerdict::Landed
     );
     assert_eq!(
@@ -1124,7 +1130,13 @@ fn content_landed_preserves_objects_when_the_merge_builds_a_new_tree() {
 
     let before = object_files(&worktree);
     assert_eq!(
-        content_landed(&worktree, "main", "HEAD", None, None),
+        content_landed(
+            &worktree,
+            "main",
+            "HEAD",
+            rev_list_count(&worktree, "main..HEAD").unwrap(),
+            None
+        ),
         LandedVerdict::Unlanded
     );
     assert_eq!(
@@ -1370,13 +1382,7 @@ fn bounded_content_landed_timeout_is_unknown_and_not_memoized() {
     let memo_path = repo.join(".git/rimz-landed-memo.json");
 
     assert_eq!(
-        content_landed(
-            &worktree,
-            &main_oid,
-            &head_oid,
-            Some(1),
-            Some(Duration::ZERO)
-        ),
+        content_landed(&worktree, &main_oid, &head_oid, 1, Some(Duration::ZERO)),
         LandedVerdict::Unknown,
         "a zero-duration bounded ladder must return Unknown"
     );
@@ -1412,7 +1418,7 @@ fn bounded_content_landed_timeout_is_unknown_and_not_memoized() {
                 &worktree,
                 &main_oid,
                 &head_oid,
-                Some(1),
+                1,
                 Some(Duration::from_secs(10))
             ),
             LandedVerdict::Unknown,
@@ -1441,7 +1447,7 @@ fn bounded_content_landed_timeout_is_unknown_and_not_memoized() {
     assert!(!memo_path.exists());
 
     assert_eq!(
-        trunk_first_parent_commits(&worktree, "main", Some(Duration::ZERO)),
+        trunk_first_parent_commits(&worktree, "main", Duration::ZERO),
         None,
         "a timed-out first-parent scan must return None"
     );
@@ -2458,7 +2464,7 @@ fn host_discovery_reuses_rows_and_reads_markers_fresh() {
     let mut counts = Vec::new();
     let mut discover = |at| {
         let before = crate::proc::testkit::spawn_count();
-        let entries = discover_owned_cached_at(&repo, at).unwrap();
+        let entries = owned_worktrees(&worktree_rows_cached_at(&repo, at).unwrap()).unwrap();
         counts.push(crate::proc::testkit::spawn_count() - before);
         entries
     };
