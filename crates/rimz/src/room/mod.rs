@@ -158,11 +158,6 @@ pub enum RoomBirthSource<'a> {
     Recorded(&'a WorkspaceRecord),
 }
 
-enum BirthOwner {
-    Preserve,
-    Claim,
-}
-
 /// Owned managed-room identity and runtime configuration.
 pub struct RoomContext {
     workspace: ResolvedWorkspace,
@@ -173,8 +168,9 @@ pub struct RoomContext {
     width: SidebarWidth,
     detected_size: Option<(u16, u16)>,
     rimz_bin: PathBuf,
+    state: StatePaths,
     runtime: RuntimePaths,
-    birth_owner: BirthOwner,
+    claims_owner: bool,
     birth_logins: Option<crate::ids::RoomLogins>,
     birth_agent_shell: OnceLock<Option<crate::harness::launch::AgentShellResolution>>,
     agent_shell_persistence: AgentShellPersistence,
@@ -195,7 +191,7 @@ impl RoomContext {
             RoomBirthSource::Resolved(workspace) => {
                 let mut context =
                     Self::from_resolved(workspace, machine_config, mux, RoomSizing::Birth)?;
-                context.birth_owner = BirthOwner::Claim;
+                context.claims_owner = true;
                 context
             }
             RoomBirthSource::Recorded(record) => {
@@ -228,8 +224,7 @@ impl RoomContext {
     ) -> Result<Self> {
         let mut workspace = workspace.clone();
         workspace.mux_hint = Some(mux);
-        let rimz_bin = recorded_room_bin(&workspace.workspace_id);
-        Self::new(workspace, machine_config, mux, sizing, rimz_bin)
+        Self::new(workspace, machine_config, mux, sizing, None)
     }
 
     /// Build context from durable workspace identity.
@@ -245,10 +240,10 @@ impl RoomContext {
             machine_config,
             mux,
             sizing,
-            crate::workspace::resolve_recorded_rimz_bin(
+            Some(crate::workspace::resolve_recorded_rimz_bin(
                 &record.workspace_id,
                 record.rimz_bin.as_deref(),
-            ),
+            )),
         )
     }
 
@@ -273,10 +268,19 @@ impl RoomContext {
         machine_config: Arc<MachineConfig>,
         mux: MuxName,
         sizing: RoomSizing,
-        rimz_bin: PathBuf,
+        rimz_bin: Option<PathBuf>,
     ) -> Result<Self> {
         let state = StatePaths::for_project_root(&workspace.project_root)
             .context("preparing adapter store paths")?;
+        let rimz_bin = rimz_bin.unwrap_or_else(|| {
+            let recorded = record::read(&state.workspace_record)
+                .ok()
+                .and_then(|record| record.rimz_bin);
+            crate::workspace::resolve_recorded_rimz_bin(
+                &workspace.workspace_id,
+                recorded.as_deref(),
+            )
+        });
         let runtime = RuntimePaths::for_state(&state).context("preparing adapter runtime paths")?;
         runtime
             .ensure_runtime_dirs()
@@ -307,8 +311,9 @@ impl RoomContext {
             width,
             detected_size,
             rimz_bin,
+            state,
             runtime,
-            birth_owner: BirthOwner::Preserve,
+            claims_owner: false,
             birth_logins: None,
             birth_agent_shell: OnceLock::new(),
             agent_shell_persistence: AgentShellPersistence::Room,
@@ -317,13 +322,14 @@ impl RoomContext {
         })
     }
 
+    fn open_store(&self) -> crate::store::Result<Store> {
+        Store::open(self.state.clone(), self.runtime.clone())
+    }
+
     /// Claim this room for the running RimZ binary and durably record it.
     fn claim_owner(&mut self, pre_existed: bool) -> Result<()> {
         let staged = crate::reload::stage_current_build().context("staging room binary")?;
-        let paths = StatePaths::for_project_root(&self.workspace.project_root)
-            .context("preparing store paths")?;
-        let room_bin = paths.room_bin.clone();
-        let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
+        let store = self.open_store().context("opening store")?;
         let stamp_host_ns = if pre_existed {
             crate::mux::live_session_shares_pid_namespace(
                 self.backend.as_ref(),
@@ -341,7 +347,7 @@ impl RoomContext {
                 stamp_host_ns,
             )
             .context("recording room binary")?;
-        self.rimz_bin = room_bin;
+        self.rimz_bin = self.state.room_bin.clone();
         Ok(())
     }
 
@@ -371,9 +377,7 @@ impl RoomContext {
     }
 
     fn record_terminal_path(&self) -> Result<()> {
-        let paths = StatePaths::for_project_root(&self.workspace.project_root)
-            .context("preparing store paths")?;
-        let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
+        let store = self.open_store().context("opening store")?;
         let terminal_path = crate::utils::env::var("PATH")
             .ok()
             .filter(|path| !path.is_empty());
@@ -387,9 +391,7 @@ impl RoomContext {
         &self,
         off: std::collections::BTreeSet<crate::ids::AgentKind>,
     ) -> Result<()> {
-        let paths = StatePaths::for_project_root(&self.workspace.project_root)
-            .context("preparing store paths")?;
-        let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
+        let store = self.open_store().context("opening store")?;
         let agent_shell = self
             .birth_agent_shell()
             .filter(|_| self.agent_shell_persistence == AgentShellPersistence::Room)
@@ -412,10 +414,8 @@ impl RoomContext {
     }
 
     /// Pin explicitly requested accounts before any agent is seeded.
-    pub fn pin_room_logins(&self, logins: &crate::ids::RoomLogins) -> Result<()> {
-        let paths = StatePaths::for_project_root(&self.workspace.project_root)
-            .context("preparing store paths")?;
-        let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
+    fn pin_room_logins(&self, logins: &crate::ids::RoomLogins) -> Result<()> {
+        let store = self.open_store().context("opening store")?;
         store
             .pin_room_logins(&self.workspace, logins)
             .context("recording room accounts")?;
@@ -596,28 +596,22 @@ impl RoomContext {
         }
     }
 
-    fn presence_options(&self) -> Option<PresencePluginOptions> {
-        let wasm = crate::mux::zellij::presence_plugin_path()?;
-        Some(PresencePluginOptions::from_config(
-            &self.workspace.session_name,
-            &self.workspace.workspace_id,
-            wasm,
-            StatePaths::for_project_root(&self.workspace.project_root)
-                .ok()?
-                .room_bin,
-            &self.machine_config,
-            &self.workspace.project_root,
-        ))
-    }
-
     fn load_presence(&self) {
-        let Some(opts) = self.presence_options() else {
+        let Some(wasm) = crate::mux::zellij::presence_plugin_path() else {
             tracing::debug!(
                 session = %self.workspace.session_name,
                 "presence plugin unavailable; the producer keeps its pane poll",
             );
             return;
         };
+        let opts = PresencePluginOptions::from_config(
+            &self.workspace.session_name,
+            &self.workspace.workspace_id,
+            wasm,
+            self.state.room_bin.clone(),
+            &self.machine_config,
+            &self.workspace.project_root,
+        );
         if let Err(err) = self.backend.ensure_presence_plugin(&opts) {
             tracing::debug!(
                 session = %self.workspace.session_name,
@@ -743,14 +737,6 @@ fn browser_env(state: &StatePaths, rimz_bin: &Path) -> BTreeMap<String, String> 
             .ok()
             .as_deref(),
     )
-}
-
-fn recorded_room_bin(workspace_id: &WorkspaceId) -> PathBuf {
-    let recorded = StatePaths::for_workspace(workspace_id.clone())
-        .ok()
-        .and_then(|paths| record::read(&paths.workspace_record).ok())
-        .and_then(|record| record.rimz_bin);
-    crate::workspace::resolve_recorded_rimz_bin(workspace_id, recorded.as_deref())
 }
 
 #[cfg(test)]
@@ -930,7 +916,7 @@ mod tests {
                 Arc::new(MachineConfig::default()),
                 mux,
                 RoomSizing::OrdinaryTab,
-                PathBuf::from("rimz"),
+                Some(PathBuf::from("rimz")),
             )
             .expect("room context");
             let zellij = ctx.sidebar_options(dir.path());
