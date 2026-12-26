@@ -512,3 +512,183 @@ fn pid_guard_requires_ttyd_as_the_program() {
         "env A=b rimz web gate --listen 0.0.0.0:8200"
     )));
 }
+
+fn writable_record(
+    process: TtydProcessRecord,
+    auth: WebAuth,
+    auth_users: Vec<String>,
+    trusted_proxies: Vec<String>,
+    gate: Option<GateRecord>,
+    token_auth: bool,
+) -> WritableDaemonRecord {
+    WritableDaemonRecord {
+        process,
+        auth,
+        auth_users,
+        trusted_proxies,
+        gate,
+        token_auth,
+    }
+}
+
+fn gate_command(
+    program: &Path,
+    listen: SocketAddr,
+    upstream: SocketAddr,
+    allow: &[String],
+    auth: &WebAuth,
+    auth_users: &[String],
+) -> CommandSpec {
+    gate_spec(program, listen, upstream, allow, auth, auth_users)
+}
+
+#[test]
+fn daemon_records_match_exact_json_and_legacy_decode() {
+    let basic = writable_record(
+        TtydProcessRecord {
+            pid: 42,
+            port: 8200,
+            interface: "127.0.0.1".to_owned(),
+            launch_context_scrubbed: true,
+            pixel_protocol: None,
+            index_key: None,
+        },
+        WebAuth::Basic,
+        Vec::new(),
+        Vec::new(),
+        None,
+        true,
+    );
+    assert_eq!(
+        serde_json::to_string(&basic).expect("serialize basic record"),
+        r#"{"pid":42,"port":8200,"interface":"127.0.0.1","launch_context_scrubbed":true,"auth":{"mode":"basic"},"trusted_proxies":[],"gate":null,"token_auth":true}"#
+    );
+
+    let trusted = writable_record(
+        TtydProcessRecord {
+            pid: 42,
+            port: 8200,
+            interface: "0.0.0.0".to_owned(),
+            launch_context_scrubbed: true,
+            pixel_protocol: Some(crate::web::TTYD_PIXEL_PROTOCOL),
+            index_key: Some("deadbeef".to_owned()),
+        },
+        WebAuth::TrustedHeader {
+            header: "X-Forwarded-User".to_owned(),
+        },
+        vec!["alice".to_owned(), "bob".to_owned()],
+        vec!["10.0.0.0/8".to_owned(), "fd00::/8".to_owned()],
+        Some(GateRecord {
+            pid: 43,
+            upstream_port: 41820,
+        }),
+        true,
+    );
+    assert_eq!(
+        serde_json::to_string(&trusted).expect("serialize trusted record"),
+        r#"{"pid":42,"port":8200,"interface":"0.0.0.0","launch_context_scrubbed":true,"pixel_protocol":3,"index_key":"deadbeef","auth":{"mode":"trusted_header","header":"X-Forwarded-User"},"auth_users":["alice","bob"],"trusted_proxies":["10.0.0.0/8","fd00::/8"],"gate":{"pid":43,"upstream_port":41820},"token_auth":true}"#
+    );
+
+    let broadcast_minimal = TtydProcessRecord {
+        pid: 44,
+        port: 8201,
+        interface: "127.0.0.1".to_owned(),
+        launch_context_scrubbed: true,
+        pixel_protocol: None,
+        index_key: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&broadcast_minimal).expect("serialize minimal broadcast record"),
+        r#"{"pid":44,"port":8201,"interface":"127.0.0.1","launch_context_scrubbed":true}"#
+    );
+
+    let broadcast_full = TtydProcessRecord {
+        pid: 44,
+        port: 8201,
+        interface: "0.0.0.0".to_owned(),
+        launch_context_scrubbed: true,
+        pixel_protocol: Some(crate::web::TTYD_PIXEL_PROTOCOL),
+        index_key: Some("deadbeef".to_owned()),
+    };
+    assert_eq!(
+        serde_json::to_string(&broadcast_full).expect("serialize full broadcast record"),
+        r#"{"pid":44,"port":8201,"interface":"0.0.0.0","launch_context_scrubbed":true,"pixel_protocol":3,"index_key":"deadbeef"}"#
+    );
+
+    let without_policy: WritableDaemonRecord = serde_json::from_str(
+        r#"{"pid":42,"port":8200,"interface":"127.0.0.1","launch_context_scrubbed":true,"gate":{"pid":43,"upstream_port":41820},"token_auth":true}"#,
+    )
+    .expect("decode record without gate policy fields");
+    assert_eq!(
+        serde_json::to_string(&without_policy).expect("re-serialize legacy record"),
+        r#"{"pid":42,"port":8200,"interface":"127.0.0.1","launch_context_scrubbed":true,"auth":{"mode":"basic"},"trusted_proxies":[],"gate":{"pid":43,"upstream_port":41820},"token_auth":true}"#
+    );
+
+    for malformed in [
+        r#"{"pid":42,"port":8200,"auth":123}"#,
+        r#"{"pid":42,"port":8200,"auth_users":"alice"}"#,
+        r#"{"pid":42,"port":8200,"trusted_proxies":123}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<WritableDaemonRecord>(malformed).is_err(),
+            "wrong type should fail decode: {malformed}"
+        );
+    }
+}
+
+#[test]
+fn gate_argv_pins_basic_and_trusted_header_flag_order() {
+    let basic = gate_command(
+        Path::new("/opt/rimz/bin/rimz"),
+        "127.0.0.1:8200".parse().expect("listen"),
+        "127.0.0.1:41820".parse().expect("upstream"),
+        &[],
+        &WebAuth::Basic,
+        &[],
+    );
+    assert_eq!(basic.program, "/opt/rimz/bin/rimz");
+    assert_eq!(
+        basic.args,
+        [
+            "web",
+            "gate",
+            "--listen",
+            "127.0.0.1:8200",
+            "--upstream",
+            "127.0.0.1:41820",
+        ]
+    );
+
+    let trusted = gate_command(
+        Path::new("/opt/rimz/bin/rimz"),
+        "0.0.0.0:8200".parse().expect("listen"),
+        "127.0.0.1:41820".parse().expect("upstream"),
+        &["10.0.0.0/8".to_owned(), "fd00::/8".to_owned()],
+        &WebAuth::TrustedHeader {
+            header: "X-Forwarded-User".to_owned(),
+        },
+        &["alice".to_owned(), "bob".to_owned()],
+    );
+    assert_eq!(trusted.program, "/opt/rimz/bin/rimz");
+    assert_eq!(
+        trusted.args,
+        [
+            "web",
+            "gate",
+            "--listen",
+            "0.0.0.0:8200",
+            "--upstream",
+            "127.0.0.1:41820",
+            "--allow",
+            "10.0.0.0/8",
+            "--allow",
+            "fd00::/8",
+            "--auth-header",
+            "X-Forwarded-User",
+            "--auth-user",
+            "alice",
+            "--auth-user",
+            "bob",
+        ]
+    );
+}

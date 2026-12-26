@@ -1265,4 +1265,107 @@ mod tests {
         assert!(extension_from_path(Path::new("font.zip")).is_err());
         assert!(extension_from_path(Path::new("font")).is_err());
     }
+
+    fn index_key_for(
+        bootstrap: &str,
+        ttyd_version: &str,
+        family: Option<&str>,
+        faces: &[FontFace],
+    ) -> String {
+        custom_index_key_with_bootstrap(CUSTOM_INDEX_SCHEMA, bootstrap, ttyd_version, family, faces)
+    }
+
+    fn palette_xterm_theme_json(palette: &InlinePalette) -> Option<String> {
+        WebClientColors::from_palette(palette)
+            .map(|colors| serde_json::to_string(&colors.to_xterm_theme()).expect("theme JSON"))
+    }
+
+    #[test]
+    fn custom_index_key_matches_pinned_hex_digest() {
+        let face = FontFace {
+            bytes: b"font bytes".to_vec(),
+            extension: "woff2".to_owned(),
+            weight: 400,
+        };
+        assert_eq!(
+            index_key_for(
+                "<script>bootstrap</script>",
+                "ttyd version 1.7.7",
+                Some("RimZ Mono"),
+                &[face],
+            ),
+            "be2759e5d11c5060fe4cec6fd6813cf4"
+        );
+        assert_eq!(
+            index_key_for(
+                "<script>bootstrap</script>",
+                "ttyd version 1.7.7",
+                None,
+                &[]
+            ),
+            "561fab8178851c3e04300fb5e2e7537c"
+        );
+    }
+
+    #[test]
+    fn js_string_escapes_control_html_and_line_separators_literally() {
+        let input = "\"\\<\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}\u{2028}\u{2029}é";
+        let expected = concat!(
+            r#""\"\\\u003c\b\f\n\r\t\u0001\u001f"#,
+            "\u{7f}",
+            r#"\u2028\u2029é""#
+        );
+        assert_eq!(js_string(input), expected);
+    }
+
+    #[test]
+    fn xterm_theme_json_pins_full_and_fallback_palettes() {
+        let full: InlinePalette = serde_json::from_str(
+            r##"{
+                "primary": {"background": "#010203", "foreground": "#040506"},
+                "normal": {
+                    "black": "#101112", "red": "#111213", "green": "#121314", "yellow": "#131415",
+                    "blue": "#141516", "magenta": "#151617", "cyan": "#161718", "white": "#171819"
+                },
+                "bright": {
+                    "black": "#202122", "red": "#212223", "green": "#222324", "yellow": "#232425",
+                    "blue": "#242526", "magenta": "#252627", "cyan": "#262728", "white": "#272829"
+                },
+                "cursor": {"cursor": "#303132", "text": "#313233"},
+                "selection": {"background": "#404142", "text": "#41424C"}
+            }"##,
+        )
+        .expect("full palette");
+        assert_eq!(
+            palette_xterm_theme_json(&full).as_deref(),
+            Some(
+                r##"{"background":"#010203","black":"#101112","blue":"#141516","brightBlack":"#202122","brightBlue":"#242526","brightCyan":"#262728","brightGreen":"#222324","brightMagenta":"#252627","brightRed":"#212223","brightWhite":"#272829","brightYellow":"#232425","cursor":"#303132","cursorAccent":"#313233","cyan":"#161718","foreground":"#040506","green":"#121314","magenta":"#151617","red":"#111213","selectionBackground":"#404142","selectionForeground":"#41424c","white":"#171819","yellow":"#131415"}"##
+            )
+        );
+
+        let minimal: InlinePalette = serde_json::from_str(
+            r##"{
+                "primary": {"background": "#010203", "foreground": "#fafbfc"},
+                "normal": {
+                    "red": "#111213", "green": "#212223", "yellow": "#313233",
+                    "blue": "#414243", "magenta": "#515253", "cyan": "#616263"
+                }
+            }"##,
+        )
+        .expect("minimal palette");
+        assert_eq!(
+            palette_xterm_theme_json(&minimal).as_deref(),
+            Some(
+                r##"{"background":"#010203","black":"#010203","blue":"#414243","brightBlack":"#010203","brightBlue":"#414243","brightCyan":"#616263","brightGreen":"#212223","brightMagenta":"#515253","brightRed":"#111213","brightWhite":"#fafbfc","brightYellow":"#313233","cursor":"#fafbfc","cursorAccent":"#010203","cyan":"#616263","foreground":"#fafbfc","green":"#212223","magenta":"#515253","red":"#111213","white":"#fafbfc","yellow":"#313233"}"##
+            )
+        );
+
+        let mut malformed_selection = full;
+        malformed_selection
+            .selection
+            .as_mut()
+            .expect("selection")
+            .text = Some("bad".to_owned());
+        assert_eq!(palette_xterm_theme_json(&malformed_selection), None);
+    }
 }

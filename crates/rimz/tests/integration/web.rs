@@ -2323,3 +2323,181 @@ fn room_start_warns_without_failing_when_ttyd_is_too_old() {
     assert!(stderr.contains("ttyd 1.7.4 is too old"), "{stderr}");
     assert!(stderr.contains("requires ttyd 1.7.5 or newer"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn offline_font_warnings_report_uncached_and_corrupt_sources() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-font-warnings.log");
+    fixture.room.allow_no_trigger("daemon lifecycle only");
+
+    let https_source = "https://fonts.example/test.woff2";
+    write_machine_config(
+        &fixture.env,
+        &format!(
+            "[web]\nport = {}\nfont_source = \"{https_source}\"\n",
+            fixture.web_port
+        ),
+    );
+    let https_output = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start with uncached https font");
+    assert_success(&https_output, "start with uncached https font");
+    assert_eq!(
+        String::from_utf8_lossy(&https_output.stderr),
+        format!(
+            "rimz: skipping browser font: font `{https_source}` is not cached and RIMZ_WEB_FONTS_OFFLINE is set\n"
+        )
+    );
+
+    write_machine_config(
+        &fixture.env,
+        &format!("[web]\nport = {}\n", fixture.web_port),
+    );
+    let preset_output = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start with uncached preset font");
+    assert_success(&preset_output, "start with uncached preset font");
+    assert_eq!(
+        String::from_utf8_lossy(&preset_output.stderr),
+        "rimz: skipping browser font: font `JetBrainsMonoNerdFontMono-Regular.ttf` is not cached and RIMZ_WEB_FONTS_OFFLINE is set\n\
+         rimz: skipping browser font: font `JetBrainsMonoNerdFontMono-Bold.ttf` is not cached and RIMZ_WEB_FONTS_OFFLINE is set\n"
+    );
+
+    let font_cache_dir = fixture.env.rimz_home().join("cache/web-fonts");
+    std::fs::create_dir_all(&font_cache_dir).expect("mkdir font cache");
+    let corrupt_preset = font_cache_dir.join("JetBrainsMonoNerdFontMono-Regular.ttf");
+    std::fs::write(&corrupt_preset, b"wrong font bytes").expect("write corrupt cached preset");
+    let corrupt_output = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start with corrupt preset font cache");
+    assert_success(&corrupt_output, "start with corrupt preset font cache");
+    assert_eq!(
+        String::from_utf8_lossy(&corrupt_output.stderr),
+        format!(
+            "rimz: skipping browser font: cached font `{}` failed checksum verification and RIMZ_WEB_FONTS_OFFLINE is set\n\
+             rimz: skipping browser font: font `JetBrainsMonoNerdFontMono-Bold.ttf` is not cached and RIMZ_WEB_FONTS_OFFLINE is set\n",
+            corrupt_preset.display()
+        )
+    );
+
+    let stop = fixture
+        .command()
+        .args(["web", "stop"])
+        .bounded_output()
+        .expect("stop daemon");
+    assert_success(&stop, "stop daemon");
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_web_config_leaves_live_daemon_running_on_restart_and_reload() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-broken-config.log");
+    fixture.room.allow_no_trigger("daemon lifecycle only");
+    write_machine_config(
+        &fixture.env,
+        &format!("[web]\nport = {}\nstyle_client = false\n", fixture.web_port),
+    );
+
+    let start = fixture
+        .command_with_sessions("")
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start writable daemon");
+    assert_success(&start, "start writable daemon");
+
+    let daemon_path = fixture.env.rimz_home().join("web/web-ttyd.json");
+    let before_bytes =
+        std::fs::read(&daemon_path).expect("read daemon record before broken config");
+    let before: serde_json::Value =
+        serde_json::from_slice(&before_bytes).expect("parse daemon record");
+    let ttyd_pid = before["pid"].as_u64().expect("ttyd pid") as u32;
+    let gate_pid = before["gate"]["pid"].as_u64().expect("gate pid") as u32;
+
+    write_machine_config(&fixture.env, "[web]\ninterface = \"not-an-ip\"\n");
+
+    let assert_daemon_still_live = |action: &str| {
+        assert_eq!(
+            std::fs::read(&daemon_path).expect("daemon record survives"),
+            before_bytes,
+            "{action} altered web-ttyd.json"
+        );
+        let live = rimz::proc::list_processes();
+        assert!(
+            live.iter().any(|process| process.pid == ttyd_pid),
+            "{action} killed live ttyd pid {ttyd_pid}"
+        );
+        assert!(
+            live.iter().any(|process| process.pid == gate_pid),
+            "{action} killed live gate pid {gate_pid}"
+        );
+        std::net::TcpStream::connect(("127.0.0.1", fixture.web_port))
+            .unwrap_or_else(|err| panic!("{action} closed public web listener: {err}"));
+    };
+
+    let restart = fixture
+        .command_with_sessions("")
+        .args(["web", "restart"])
+        .bounded_output()
+        .expect("restart with broken web config");
+    assert!(
+        !restart.status.success(),
+        "restart with broken config should fail"
+    );
+    let restart_stderr = String::from_utf8_lossy(&restart.stderr);
+    assert!(
+        restart_stderr.contains(
+            "[web] interface `not-an-ip` is not an IP address; set it to an IPv4 or IPv6 address in `rimz config path`"
+        ),
+        "{restart_stderr}"
+    );
+    assert_daemon_still_live("rimz web restart");
+
+    let reload = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload with broken web config");
+    assert!(
+        !reload.status.success(),
+        "reload with broken config and live daemon should fail"
+    );
+    let reload_stdout = String::from_utf8_lossy(&reload.stdout);
+    let reload_flat = reload_stdout
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        reload_flat.contains(
+            "web daemon restart failed: [web] interface `not-an-ip` is not an IP address; set it to an IPv4 or IPv6 address in `rimz config path`"
+        ),
+        "{reload_stdout}"
+    );
+    assert_daemon_still_live("rimz reload");
+
+    let stop = fixture
+        .command_with_sessions("")
+        .args(["web", "stop"])
+        .bounded_output()
+        .expect("stop live daemon");
+    assert_success(&stop, "stop live daemon");
+
+    let offline_reload = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload offline with broken web config");
+    assert!(
+        offline_reload.status.success(),
+        "offline reload ignores broken web config\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&offline_reload.stdout),
+        String::from_utf8_lossy(&offline_reload.stderr),
+    );
+}

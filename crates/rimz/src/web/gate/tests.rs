@@ -682,3 +682,315 @@ fn tcp_pair() -> (TcpStream, TcpStream) {
     let (second, _) = listener.accept().expect("accept pair");
     (first, second)
 }
+
+fn spawn_trusted_relay<F>(
+    gate_client: TcpStream,
+    connect_upstream: F,
+) -> std::thread::JoinHandle<()>
+where
+    F: FnMut() -> io::Result<TcpStream> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let auth = auth();
+        relay_authorized(
+            gate_client,
+            connect_upstream,
+            Some(&auth.header_name),
+            &auth.allowed_users,
+            &auth.authorization,
+            None,
+            HeadLimits {
+                deadline: Duration::from_secs(30),
+                slot: None,
+            },
+        );
+    })
+}
+
+struct TestTunnelRelay(Arc<Mutex<RelayTarget>>);
+
+impl TestTunnelRelay {
+    fn spawn(listener: TcpListener, forward_port: u16, credential: &WebCredential) -> Self {
+        let target = Arc::new(Mutex::new(RelayTarget {
+            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
+            authorization: credential.authorization(),
+        }));
+        let served = Arc::clone(&target);
+        std::thread::spawn(move || {
+            let _ = serve_tunnel(listener, served);
+        });
+        Self(target)
+    }
+
+    fn retarget(&self, forward_port: u16, credential: &WebCredential) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = RelayTarget {
+            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
+            authorization: credential.authorization(),
+        };
+    }
+}
+
+#[test]
+fn gate_enforces_content_length_and_partial_chunk_line_framing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (mut client, gate_client) = tcp_pair();
+    let connected = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&connected);
+    let gate = spawn_trusted_relay(gate_client, move || {
+        connected.store(true, Ordering::SeqCst);
+        let (upstream, _peer) = tcp_pair();
+        Ok(upstream)
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(
+            b"POST /x HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nbody",
+        )
+        .expect("write conflicting request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read closed conflicting request");
+    gate.join().expect("gate");
+    assert_eq!(response, "");
+    assert!(
+        !observed.load(Ordering::SeqCst),
+        "conflicting request Content-Length must close before connecting upstream"
+    );
+
+    let (mut client, gate_client) = tcp_pair();
+    let (gate_upstream, mut upstream) = tcp_pair();
+    let gate = spawn_trusted_relay(gate_client, move || gate_upstream.try_clone());
+    let upstream_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(upstream.try_clone().expect("clone upstream"));
+        let head = read_request_head(&mut reader)
+            .expect("read request head")
+            .expect("request head");
+        let mut body = [0_u8; 4];
+        reader.read_exact(&mut body).expect("read request body");
+        upstream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .expect("write response");
+        (String::from_utf8(head).expect("request UTF-8"), body)
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(
+            b"POST /x HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nContent-Length: 4\r\nContent-Length:  4 \r\n\r\nbody",
+        )
+        .expect("write duplicate-length request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read duplicate-length response");
+    let (forwarded_head, forwarded_body) = upstream_thread.join().expect("upstream");
+    gate.join().expect("gate");
+    assert_eq!(
+        response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    );
+    assert!(
+        forwarded_head.starts_with("POST /x HTTP/1.1\r\n"),
+        "{forwarded_head}"
+    );
+    assert!(
+        forwarded_head.contains("Authorization: Basic cmltejphYmNk\r\n"),
+        "{forwarded_head}"
+    );
+    assert_eq!(&forwarded_body, b"body");
+
+    let (mut client, gate_client) = tcp_pair();
+    let (gate_upstream, mut upstream) = tcp_pair();
+    let gate = spawn_trusted_relay(gate_client, move || gate_upstream.try_clone());
+    let upstream_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(upstream.try_clone().expect("clone upstream"));
+        read_request_head(&mut reader)
+            .expect("read request")
+            .expect("request head");
+        upstream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nbody")
+            .expect("write conflicting response");
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\n\r\n")
+        .expect("write request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read closed conflicting response");
+    upstream_thread.join().expect("upstream");
+    gate.join().expect("gate");
+    assert_eq!(response, "");
+
+    let (mut client, gate_client) = tcp_pair();
+    let (gate_upstream, mut upstream) = tcp_pair();
+    let gate = spawn_trusted_relay(gate_client, move || gate_upstream.try_clone());
+    let upstream_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(upstream.try_clone().expect("clone upstream"));
+        read_request_head(&mut reader)
+            .expect("read request")
+            .expect("request head");
+        upstream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length:  4 \r\nConnection: close\r\n\r\nbody",
+            )
+            .expect("write duplicate response");
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\n\r\n")
+        .expect("write request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read duplicate response");
+    upstream_thread.join().expect("upstream");
+    gate.join().expect("gate");
+    assert_eq!(
+        response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length:  4 \r\nConnection: close\r\n\r\nbody"
+    );
+
+    let (mut client, gate_client) = tcp_pair();
+    let (gate_upstream, mut upstream) = tcp_pair();
+    let gate = spawn_trusted_relay(gate_client, move || gate_upstream.try_clone());
+    let upstream_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(upstream.try_clone().expect("clone upstream"));
+        read_request_head(&mut reader)
+            .expect("read request")
+            .expect("request head");
+        upstream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5;cut")
+            .expect("write truncated chunked response");
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\n\r\n")
+        .expect("write request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read truncated chunked response");
+    upstream_thread.join().expect("upstream");
+    gate.join().expect("gate");
+    assert_eq!(
+        response,
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n"
+    );
+}
+
+#[test]
+fn tunnel_relay_retarget_routes_next_connection_with_new_credential() {
+    let accept_one = |listener: TcpListener, body: &'static str| {
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept upstream");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone upstream"));
+            let head = read_request_head(&mut reader)
+                .expect("read forwarded head")
+                .expect("forwarded head");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("write upstream response");
+            String::from_utf8(head).expect("forwarded head UTF-8")
+        })
+    };
+
+    let relay_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind relay");
+    let relay_addr = relay_listener.local_addr().expect("relay addr");
+    let first_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind first upstream");
+    let first_port = first_listener.local_addr().expect("first addr").port();
+    let second_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind second upstream");
+    let second_port = second_listener.local_addr().expect("second addr").port();
+
+    let cred = |secret: String| WebCredential {
+        username: "rimz-upstream".to_owned(),
+        secret,
+    };
+    let first_cred = cred("first".to_owned());
+    let second_cred = cred("second".to_owned());
+    let first_auth = "Basic cmltei11cHN0cmVhbTpmaXJzdA==";
+    let second_auth = "Basic cmltei11cHN0cmVhbTpzZWNvbmQ=";
+
+    let first_upstream = accept_one(first_listener, "first");
+    let relay = TestTunnelRelay::spawn(relay_listener, first_port, &first_cred);
+
+    let mut first_client = TcpStream::connect(relay_addr).expect("connect first");
+    first_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    first_client
+        .write_all(
+            b"GET /one HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer stale\r\nConnection: close\r\n\r\n",
+        )
+        .expect("write first request");
+    first_client.shutdown(Shutdown::Write).expect("shutdown");
+    let mut first_response = String::new();
+    first_client
+        .read_to_string(&mut first_response)
+        .expect("read first response");
+    assert_eq!(
+        first_response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfirst"
+    );
+    let first_head = first_upstream.join().expect("first upstream");
+    assert!(
+        first_head.starts_with("GET /one HTTP/1.1\r\n"),
+        "{first_head}"
+    );
+    assert!(
+        first_head.contains(&format!("Authorization: {first_auth}\r\n")),
+        "{first_head}"
+    );
+    assert!(!first_head.contains("Bearer stale"), "{first_head}");
+
+    relay.retarget(second_port, &second_cred);
+    drop(relay);
+
+    let second_upstream = accept_one(second_listener, "second");
+    let mut second_client = TcpStream::connect(relay_addr).expect("connect second");
+    second_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    second_client
+        .write_all(b"GET /two HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        .expect("write second request");
+    second_client.shutdown(Shutdown::Write).expect("shutdown");
+    let mut second_response = String::new();
+    second_client
+        .read_to_string(&mut second_response)
+        .expect("read second response");
+    assert_eq!(
+        second_response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecond"
+    );
+    let second_head = second_upstream.join().expect("second upstream");
+    assert!(
+        second_head.starts_with("GET /two HTTP/1.1\r\n"),
+        "{second_head}"
+    );
+    assert!(
+        second_head.contains(&format!("Authorization: {second_auth}\r\n")),
+        "{second_head}"
+    );
+    assert!(!second_head.contains(first_auth), "{second_head}");
+}
