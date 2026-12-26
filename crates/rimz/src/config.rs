@@ -906,43 +906,24 @@ impl MachineConfig {
 
     fn reload_settings_lenient_from(core_path: &Path, theme_path: &Path) -> Arc<Self> {
         forget_core_memos();
-        let core = recover_parsed(
+        let mut core = recover_parsed(
             core_path,
             parse_core_text_collecting,
             &mut ConfigNotices::default(),
         )
         .value;
-        Self::assemble_settings_lenient(core, core_path, theme_path)
-    }
-
-    fn sanitize_notifications_lenient(&mut self, core_path: &Path) {
-        if let Err(err) = validate_notifications_config(&self.notifications, core_path) {
-            tracing::warn!(
-                error = %err,
-                "per-machine notifications config invalid; using built-in defaults",
-            );
-            let enabled = self.notifications.enabled;
-            self.notifications = NotificationsPrefs {
-                enabled,
-                ..NotificationsPrefs::default()
-            };
-        }
+        sanitize_core_notifications_lenient(&mut core, core_path);
+        Self::assemble_settings_lenient(core, theme_path)
     }
 
     fn load_settings_lenient_from(core_path: &Path, theme_path: &Path) -> Arc<Self> {
         let core = (*read_core_lenient(core_path)).clone();
-        Self::assemble_settings_lenient(core, core_path, theme_path)
+        Self::assemble_settings_lenient(core, theme_path)
     }
 
-    fn assemble_settings_lenient(
-        core: CoreConfig,
-        core_path: &Path,
-        theme_path: &Path,
-    ) -> Arc<Self> {
+    fn assemble_settings_lenient(core: CoreConfig, theme_path: &Path) -> Arc<Self> {
         let theme = ThemeConfig::load_lenient_from(theme_path);
-        let mut config = Self::assemble(core, theme, LoopConfig::default());
-        config.sanitize_notifications_lenient(core_path);
-        Arc::new(config)
+        Arc::new(Self::assemble(core, theme, LoopConfig::default()))
     }
 
     fn load_from(config_path: &Path, agents_home: &Path) -> Result<Self> {
@@ -1043,6 +1024,23 @@ impl MachineConfig {
         env: &BTreeMap<String, String>,
         in_mount_view: bool,
     ) -> (Self, AgentSpecSources) {
+        let (config, sources, _) = Self::load_lenient_with_sources_and_core_in_view(
+            config_path,
+            agents_home,
+            env,
+            in_mount_view,
+            false,
+        );
+        (config, sources)
+    }
+
+    fn load_lenient_with_sources_and_core_in_view(
+        config_path: &Path,
+        agents_home: &Path,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
+        keep_core: bool,
+    ) -> (Self, AgentSpecSources, Option<CoreConfig>) {
         #[cfg(feature = "testkit")]
         record_machine_config_load("lenient");
         let files = MachineConfigFiles::from_paths(config_path, agents_home);
@@ -1050,7 +1048,9 @@ impl MachineConfig {
         let loop_path = files.path(MachineConfigFileKind::Loop);
 
         let mut notices = ConfigNotices::default();
-        let core = recover_parsed(files.core_path(), parse_core_text_collecting, &mut notices);
+        let mut core = recover_parsed(files.core_path(), parse_core_text_collecting, &mut notices);
+        sanitize_core_notifications_lenient(&mut core.value, files.core_path());
+        let saved_core = keep_core.then(|| core.value.clone());
         let legacy = legacy_roots_without_core(config_path);
         if !legacy.is_empty() {
             let home = paths::rimz_home();
@@ -1075,12 +1075,11 @@ impl MachineConfig {
         notices.add_unknown_keys(&loop_path, loop_.unknown_keys);
         notices.add_loop_warnings(&loop_path, &loop_.value);
         let mut config = Self::assemble(core.value, theme.value, loop_.value);
-        config.sanitize_notifications_lenient(files.core_path());
         let sources =
             config.load_definitions(agents_home, config_path, env, in_mount_view, &mut notices);
         notices.add_key_bindings(&config);
         config.notices = notices;
-        (config, sources)
+        (config, sources, saved_core)
     }
 
     pub fn parse_text(path: &Path, text: &str, agents_home: &Path) -> Result<Self> {
@@ -1422,22 +1421,44 @@ impl MachineConfig {
         agents_home: &Path,
         in_mount_view: bool,
     ) -> Arc<Self> {
+        let key = LoadMemoKey::current(config_path, agents_home, in_mount_view);
         let mut env = None;
-        read_memoized(
+        let mut loaded_core = None;
+        let config = read_memoized(
             &LOAD_MEMO,
-            LoadMemoKey::current(config_path, agents_home, in_mount_view),
+            key.clone(),
             || ConfigStamp::from_inputs(config_path, agents_home),
             ConfigStamp::modified_within,
             || {
                 let env = env.get_or_insert_with(crate::agents::ambient_env);
-                Arc::new(Self::load_lenient_from_in_view(
+                let (config, _, core) = Self::load_lenient_with_sources_and_core_in_view(
                     config_path,
                     agents_home,
                     env,
                     in_mount_view,
-                ))
+                    true,
+                );
+                loaded_core = core.map(Arc::new);
+                Arc::new(config)
             },
-        )
+        );
+        if let Some(core) = loaded_core
+            && let Some((stamp, last_verified)) = LOAD_MEMO.lock().ok().and_then(|memo| {
+                memo.get(&key)
+                    .map(|cached| (cached.stamp.core.clone(), cached.last_verified))
+            })
+            && let Ok(mut memo) = CORE_MEMO.lock()
+        {
+            memo.insert(
+                (config_path.to_path_buf(), paths::rimz_home()),
+                MemoEntry {
+                    stamp,
+                    value: core,
+                    last_verified,
+                },
+            );
+        }
+        config
     }
 
     pub(crate) fn load_stamp_generation() -> u64 {
@@ -1846,12 +1867,41 @@ fn read_file_lenient<K: Eq + Hash, T: Default>(
     )
 }
 
+fn sanitize_core_notifications_lenient(core: &mut CoreConfig, core_path: &Path) {
+    if let Err(err) = validate_notifications_config(&core.notifications, core_path) {
+        tracing::warn!(
+            error = %err,
+            "per-machine notifications config invalid; using built-in defaults",
+        );
+        let enabled = core.notifications.enabled;
+        core.notifications = NotificationsPrefs {
+            enabled,
+            ..NotificationsPrefs::default()
+        };
+    }
+}
+
 fn read_core_lenient(path: &Path) -> Arc<CoreConfig> {
-    read_file_lenient(
-        (path.to_path_buf(), paths::rimz_home()),
-        path,
+    read_memoized(
         &CORE_MEMO,
-        parse_core_text_collecting,
+        (path.to_path_buf(), paths::rimz_home()),
+        || StampedPath::of(path),
+        |stamp, quiet| {
+            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                return true;
+            };
+            stamped_path_modified_within(stamp, now, quiet)
+        },
+        || {
+            let mut core = recover_parsed(
+                path,
+                parse_core_text_collecting,
+                &mut ConfigNotices::default(),
+            )
+            .value;
+            sanitize_core_notifications_lenient(&mut core, path);
+            Arc::new(core)
+        },
     )
 }
 
