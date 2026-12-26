@@ -1176,17 +1176,24 @@ fn rank_candidates(
     name: &str,
     symbols: &[SymbolInformation],
 ) -> Result<Vec<(usize, Candidate)>> {
-    let mut qualifier = name_segments(name);
+    let (files, chain) = file_qualified(name).map_or((None, name), |(file, chain)| {
+        (Some(NamedFiles::new(root, Path::new(file))), chain)
+    });
+    let mut qualifier = name_segments(chain);
     qualifier.pop();
     let mut candidates = Vec::new();
     for (index, symbol) in symbols.iter().enumerate() {
+        let file_match = match &files {
+            Some(files) => files.contains(root, &symbol.location.uri)?,
+            None => false,
+        };
         let path = symbol_path(root, symbol)?;
         let score = qualifier
             .iter()
             .filter(|segment| path.contains(segment))
             .count();
         candidates.push((
-            std::cmp::Reverse(score),
+            (!file_match, std::cmp::Reverse(score)),
             Candidate::new(root, symbol)?,
             index,
         ));
