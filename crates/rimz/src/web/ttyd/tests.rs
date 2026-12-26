@@ -8,9 +8,7 @@ fn gate_listener_does_not_inherit_the_room_pin() {
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1:8200".parse().unwrap(),
         "127.0.0.1:8201".parse().unwrap(),
-        &[],
-        &WebAuth::Basic,
-        &[],
+        &GatePolicy::default(),
     );
     assert!(spec.env_remove.contains(crate::workspace::ENV_WORKSPACE_ID));
 }
@@ -30,7 +28,7 @@ fn pixel_daemon_filter_requires_current_protocol_records() {
     let mut broadcast = writable.process.clone();
     broadcast.pid = 43;
     broadcast.port = 8201;
-    write_record(&writable).expect("writable record");
+    write_cache_json(&state_path(DAEMON_FILE), &writable).expect("writable record");
     write_cache_json(&state_path(SHARE_DAEMON_FILE), &broadcast).expect("broadcast record");
     assert_eq!(pids(), [42, 43]);
 
@@ -40,7 +38,7 @@ fn pixel_daemon_filter_requires_current_protocol_records() {
         None,
     ] {
         writable.process.pixel_protocol = protocol;
-        write_record(&writable).expect("writable record");
+        write_cache_json(&state_path(DAEMON_FILE), &writable).expect("writable record");
         assert_eq!(pids(), [43]);
         broadcast.pixel_protocol = protocol;
         write_cache_json(&state_path(SHARE_DAEMON_FILE), &broadcast).expect("broadcast record");
@@ -76,7 +74,7 @@ fn profile_with_index(index_key: Option<&str>) -> ClientProfile {
 
 #[test]
 fn broadcast_argv_has_no_write_or_auth_and_uses_share_shim() {
-    let spec = spawn_spec_for(
+    let spec = spawn_spec(
         Path::new("/tmp/ttyd"),
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
@@ -165,28 +163,25 @@ fn old_broadcast_state_defaults_to_unscrubbed_launch_context() {
 
 #[test]
 fn broadcast_reuse_requires_context_marker_and_generated_index_key() {
-    let desired = ListenerSpec {
-        port: 8201,
-        interface: "127.0.0.1".to_owned(),
-    };
+    let desired: SocketAddr = "127.0.0.1:8201".parse().expect("listener");
     let mut daemon = TtydProcessRecord {
         pid: 42,
-        port: desired.port,
-        interface: desired.interface.clone(),
+        port: desired.port(),
+        interface: desired.ip().to_string(),
         launch_context_scrubbed: true,
         pixel_protocol: None,
         index_key: None,
     };
 
-    assert!(daemon.matches(&desired, &profile_with_index(None)));
+    assert!(daemon.matches(desired, &profile_with_index(None)));
     daemon.launch_context_scrubbed = false;
-    assert!(!daemon.matches(&desired, &profile_with_index(None)));
+    assert!(!daemon.matches(desired, &profile_with_index(None)));
     daemon.launch_context_scrubbed = true;
-    assert!(!daemon.matches(&desired, &profile_with_index(Some("current"))));
+    assert!(!daemon.matches(desired, &profile_with_index(Some("current"))));
     daemon.index_key = Some("current".to_owned());
-    assert!(daemon.matches(&desired, &profile_with_index(Some("current"))));
+    assert!(daemon.matches(desired, &profile_with_index(Some("current"))));
     daemon.index_key = Some("stale".to_owned());
-    assert!(!daemon.matches(&desired, &profile_with_index(Some("current"))));
+    assert!(!daemon.matches(desired, &profile_with_index(Some("current"))));
 }
 
 #[test]
@@ -219,7 +214,7 @@ fn malformed_ttyd_versions_fail_with_the_reported_value() {
 
 #[test]
 fn argv_uses_loopback_auth_url_args_and_rimz_shim() {
-    let spec = spawn_spec_for(
+    let spec = spawn_spec(
         Path::new("/tmp/ttyd"),
         Path::new("/opt/rimz/bin/rimz"),
         IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -261,7 +256,7 @@ fn argv_uses_loopback_auth_url_args_and_rimz_shim() {
 
 #[test]
 fn argv_uses_basic_auth_for_a_trusted_header_daemon() {
-    let spec = spawn_spec_for(
+    let spec = spawn_spec(
         Path::new("/tmp/ttyd"),
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
@@ -291,7 +286,7 @@ fn styled_argv_keeps_all_client_options_before_rimz_shim() {
         "-I".to_owned(),
         "/cache/index.html".to_owned(),
     ];
-    let spec = spawn_spec_for(
+    let spec = spawn_spec(
         Path::new("/tmp/ttyd"),
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
@@ -352,11 +347,13 @@ fn daemon_state_roundtrips() {
             pixel_protocol: Some(crate::web::TTYD_PIXEL_PROTOCOL),
             index_key: Some("generated-index-key".to_owned()),
         },
-        auth: WebAuth::TrustedHeader {
-            header: "X-Forwarded-User".to_owned(),
+        policy: GatePolicy {
+            auth: WebAuth::TrustedHeader {
+                header: "X-Forwarded-User".to_owned(),
+            },
+            auth_users: vec!["alice".to_owned()],
+            trusted_proxies: vec!["10.0.0.0/8".to_owned()],
         },
-        auth_users: vec!["alice".to_owned()],
-        trusted_proxies: vec!["10.0.0.0/8".to_owned()],
         gate: Some(GateRecord {
             pid: u32::MAX - 1,
             upstream_port: 41820,
@@ -372,8 +369,8 @@ fn old_daemon_state_defaults_to_non_reusable_markers() {
     let daemon: WritableDaemonRecord =
         serde_json::from_str(r#"{"pid":42,"port":8200}"#).expect("old record");
     assert_eq!(daemon.process.pid, 42);
-    assert_eq!(daemon.auth, WebAuth::Basic);
-    assert!(daemon.auth_users.is_empty());
+    assert_eq!(daemon.policy.auth, WebAuth::Basic);
+    assert!(daemon.policy.auth_users.is_empty());
     assert!(daemon.gate.is_none());
     assert!(!daemon.token_auth);
     assert!(!daemon.process.launch_context_scrubbed);
@@ -418,21 +415,20 @@ fn desired_spec_validates_and_trims_auth_users() {
 
     config.web.auth_users = vec![" alice ".to_owned(), "bob".to_owned()];
     let desired = desired_spec(&config).expect("valid auth users");
-    assert_eq!(desired.auth_users, ["alice", "bob"]);
+    assert_eq!(desired.policy.auth_users, ["alice", "bob"]);
 }
 
 #[test]
 fn non_loopback_trusted_header_auth_warns_without_a_proxy_allowlist() {
     let spec = WritableDaemonSpec {
-        listener: ListenerSpec {
-            port: 8200,
-            interface: "0.0.0.0".to_owned(),
+        listener: "0.0.0.0:8200".parse().expect("listener"),
+        policy: GatePolicy {
+            auth: WebAuth::TrustedHeader {
+                header: "X-Forwarded-User".to_owned(),
+            },
+            auth_users: Vec::new(),
+            trusted_proxies: Vec::new(),
         },
-        auth: WebAuth::TrustedHeader {
-            header: "X-Forwarded-User".to_owned(),
-        },
-        auth_users: Vec::new(),
-        trusted_proxies: Vec::new(),
     };
     assert!(matches!(
         auth_warnings(&spec).as_slice(),
@@ -485,7 +481,7 @@ fn daemon_reuse_requires_context_marker_and_generated_index_key() {
     daemon.process.pixel_protocol = None;
     profile.index_key = None;
     assert!(record_matches(&daemon, &desired, &profile));
-    daemon.auth_users.push("alice".to_owned());
+    daemon.policy.auth_users.push("alice".to_owned());
     assert!(!record_matches(&daemon, &desired, &profile));
 }
 
@@ -541,23 +537,14 @@ fn writable_record(
 ) -> WritableDaemonRecord {
     WritableDaemonRecord {
         process,
-        auth,
-        auth_users,
-        trusted_proxies,
+        policy: GatePolicy {
+            auth,
+            auth_users,
+            trusted_proxies,
+        },
         gate,
         token_auth,
     }
-}
-
-fn gate_command(
-    program: &Path,
-    listen: SocketAddr,
-    upstream: SocketAddr,
-    allow: &[String],
-    auth: &WebAuth,
-    auth_users: &[String],
-) -> CommandSpec {
-    gate_spec(program, listen, upstream, allow, auth, auth_users)
 }
 
 #[test]
@@ -656,13 +643,11 @@ fn daemon_records_match_exact_json_and_legacy_decode() {
 
 #[test]
 fn gate_argv_pins_basic_and_trusted_header_flag_order() {
-    let basic = gate_command(
+    let basic = gate_spec(
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1:8200".parse().expect("listen"),
         "127.0.0.1:41820".parse().expect("upstream"),
-        &[],
-        &WebAuth::Basic,
-        &[],
+        &GatePolicy::default(),
     );
     assert_eq!(basic.program, "/opt/rimz/bin/rimz");
     assert_eq!(
@@ -677,15 +662,17 @@ fn gate_argv_pins_basic_and_trusted_header_flag_order() {
         ]
     );
 
-    let trusted = gate_command(
+    let trusted = gate_spec(
         Path::new("/opt/rimz/bin/rimz"),
         "0.0.0.0:8200".parse().expect("listen"),
         "127.0.0.1:41820".parse().expect("upstream"),
-        &["10.0.0.0/8".to_owned(), "fd00::/8".to_owned()],
-        &WebAuth::TrustedHeader {
-            header: "X-Forwarded-User".to_owned(),
+        &GatePolicy {
+            auth: WebAuth::TrustedHeader {
+                header: "X-Forwarded-User".to_owned(),
+            },
+            auth_users: vec!["alice".to_owned(), "bob".to_owned()],
+            trusted_proxies: vec!["10.0.0.0/8".to_owned(), "fd00::/8".to_owned()],
         },
-        &["alice".to_owned(), "bob".to_owned()],
     );
     assert_eq!(trusted.program, "/opt/rimz/bin/rimz");
     assert_eq!(

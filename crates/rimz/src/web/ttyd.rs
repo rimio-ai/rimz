@@ -173,24 +173,41 @@ pub(super) struct TtydProcessRecord {
 }
 
 impl TtydProcessRecord {
-    fn matches(&self, desired: &ListenerSpec, profile: &ClientProfile) -> bool {
+    fn matches(&self, desired: SocketAddr, profile: &ClientProfile) -> bool {
         self.launch_context_scrubbed
-            && self.port == desired.port
-            && self.interface == desired.interface
+            && self.port == desired.port()
+            && self.interface == desired.ip().to_string()
             && self.index_key == profile.index_key
+    }
+
+    fn listen_address(&self) -> Option<SocketAddr> {
+        self.interface
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, self.port))
+    }
+
+    fn probe_address(&self) -> Option<SocketAddr> {
+        self.listen_address().map(probe_address)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WritableDaemonRecord {
-    #[serde(flatten)]
-    process: TtydProcessRecord,
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct GatePolicy {
     #[serde(default)]
     auth: WebAuth,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     auth_users: Vec<String>,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WritableDaemonRecord {
+    #[serde(flatten)]
+    process: TtydProcessRecord,
+    #[serde(flatten)]
+    policy: GatePolicy,
     #[serde(default)]
     gate: Option<GateRecord>,
     #[serde(default)]
@@ -236,12 +253,6 @@ impl DaemonRecord for TtydProcessRecord {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ListenerSpec {
-    port: u16,
-    interface: String,
-}
-
 #[derive(Clone, Copy)]
 enum DaemonKind {
     Writable,
@@ -266,10 +277,8 @@ impl DaemonKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WritableDaemonSpec {
-    listener: ListenerSpec,
-    auth: WebAuth,
-    auth_users: Vec<String>,
-    trusted_proxies: Vec<String>,
+    listener: SocketAddr,
+    policy: GatePolicy,
 }
 
 pub(super) struct WritableDaemon {
@@ -379,9 +388,10 @@ pub(super) fn inspect_session(session: &str, config: &MachineConfig) -> Result<W
     let port = daemon
         .as_ref()
         .map_or(config.web.port, |record| record.process.port);
-    let auth = daemon
-        .as_ref()
-        .map_or_else(|| auth_from_config(config), |record| record.auth.clone());
+    let auth = daemon.as_ref().map_or_else(
+        || auth_from_config(config),
+        |record| record.policy.auth.clone(),
+    );
     let tunnel_port = daemon.as_ref().map(tunnel_port);
     let base_url = super::normalized_base_url(config.web.base_url.as_deref(), port);
     Ok(WebUrlPayload {
@@ -452,7 +462,7 @@ pub(super) fn ensure_daemon(config: &MachineConfig) -> Result<WritableDaemon> {
     let daemon = live_record_locked::<WritableDaemonRecord>()?;
     let prepared = prepare_fresh_start(
         config,
-        &validated.desired.listener,
+        validated.desired.listener,
         daemon.as_ref().map(|record| &record.process),
         validated.program,
         &validated.version,
@@ -491,7 +501,7 @@ fn running_daemon(
             interface: record.process.interface,
             warnings,
         },
-        auth: record.auth,
+        auth: record.policy.auth,
         credential,
         tunnel_port,
     }
@@ -536,22 +546,24 @@ fn desired_spec(config: &MachineConfig) -> Result<WritableDaemonSpec> {
     }
     Ok(WritableDaemonSpec {
         listener,
-        auth,
-        auth_users,
-        trusted_proxies: config.web.trusted_proxies.clone(),
+        policy: GatePolicy {
+            auth,
+            auth_users,
+            trusted_proxies: config.web.trusted_proxies.clone(),
+        },
     })
 }
 
-fn desired_listener(config: &MachineConfig, port: u16) -> Result<ListenerSpec> {
-    let interface = config
-        .web
-        .interface
-        .parse::<IpAddr>()
-        .map_err(|_| WebErr::InvalidInterface {
-            value: config.web.interface.clone(),
-        })?
-        .to_string();
-    Ok(ListenerSpec { port, interface })
+fn desired_listener(config: &MachineConfig, port: u16) -> Result<SocketAddr> {
+    let interface =
+        config
+            .web
+            .interface
+            .parse::<IpAddr>()
+            .map_err(|_| WebErr::InvalidInterface {
+                value: config.web.interface.clone(),
+            })?;
+    Ok(SocketAddr::new(interface, port))
 }
 
 fn record_matches(
@@ -560,24 +572,20 @@ fn record_matches(
     profile: &ClientProfile,
 ) -> bool {
     record.token_auth
-        && record.process.matches(&desired.listener, profile)
-        && record.auth == desired.auth
-        && record.auth_users == desired.auth_users
-        && record.trusted_proxies == desired.trusted_proxies
+        && record.process.matches(desired.listener, profile)
+        && record.policy == desired.policy
         && record.gate.is_some()
 }
 
 fn auth_warnings(desired: &WritableDaemonSpec) -> Vec<WebWarning> {
-    let Ok(interface) = desired.listener.interface.parse::<IpAddr>() else {
-        return Vec::new();
-    };
-    if matches!(desired.auth, WebAuth::TrustedHeader { .. })
-        && !interface.is_loopback()
-        && desired.trusted_proxies.is_empty()
+    if matches!(desired.policy.auth, WebAuth::TrustedHeader { .. })
+        && !desired.listener.ip().is_loopback()
+        && desired.policy.trusted_proxies.is_empty()
     {
         vec![WebWarning::HeaderAuthUnprotected(format!(
-            "trusted-header auth on {interface}:{} accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host",
-            desired.listener.port
+            "trusted-header auth on {}:{} accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host",
+            desired.listener.ip(),
+            desired.listener.port()
         ))]
     } else {
         Vec::new()
@@ -599,22 +607,20 @@ fn gate_spec(
     program: &Path,
     listen: SocketAddr,
     upstream: SocketAddr,
-    allow: &[String],
-    auth: &WebAuth,
-    auth_users: &[String],
+    policy: &GatePolicy,
 ) -> CommandSpec {
     let mut spec = CommandSpec::new(program.display().to_string())
         .args(["web", "gate", "--listen"])
         .arg(listen.to_string())
         .arg("--upstream")
         .arg(upstream.to_string());
-    for cidr in allow {
+    for cidr in &policy.trusted_proxies {
         spec = spec.arg("--allow").arg(cidr.clone());
     }
-    if let WebAuth::TrustedHeader { header } = auth {
+    if let WebAuth::TrustedHeader { header } = &policy.auth {
         spec = spec.arg("--auth-header").arg(header.clone());
     }
-    for user in auth_users {
+    for user in &policy.auth_users {
         spec = spec.arg("--auth-user").arg(user.clone());
     }
     super::without_ttyd_launch_context(spec)
@@ -710,30 +716,22 @@ impl ValidatedWritableStart {
 
 struct FreshStart {
     program: PathBuf,
-    address: SocketAddr,
     profile: ClientProfile,
 }
 
 fn prepare_fresh_start(
     config: &MachineConfig,
-    desired: &ListenerSpec,
+    desired: SocketAddr,
     daemon: Option<&TtydProcessRecord>,
     program: PathBuf,
     version: &str,
     kind: DaemonKind,
 ) -> Result<FreshStart> {
-    let address = socket_address(&desired.interface, desired.port)?;
-    if daemon
-        .is_none_or(|record| socket_address(&record.interface, record.port).ok() != Some(address))
-    {
-        ensure_port_available(address, kind)?;
+    if daemon.is_none_or(|record| record.listen_address() != Some(desired)) {
+        ensure_port_available(desired, kind)?;
     }
     let profile = client::profile(config, &program, version);
-    Ok(FreshStart {
-        program,
-        address,
-        profile,
-    })
+    Ok(FreshStart { program, profile })
 }
 
 fn replace_writable_locked(
@@ -744,7 +742,7 @@ fn replace_writable_locked(
 ) -> Result<WritableDaemon> {
     let prepared = prepare_fresh_start(
         config,
-        &validated.desired.listener,
+        validated.desired.listener,
         daemon.as_ref().map(|record| &record.process),
         validated.program,
         &validated.version,
@@ -767,7 +765,7 @@ fn start_fresh_locked(
     if let Some(record) = daemon {
         stop_daemon_record(&record)?;
     }
-    ensure_port_available(prepared.address, DaemonKind::Writable)?;
+    ensure_port_available(desired.listener, DaemonKind::Writable)?;
     let ttyd_port = choose_ephemeral_port().map_err(|source| WebErr::GateIo {
         action: "choosing the ttyd upstream port",
         source,
@@ -776,7 +774,7 @@ fn start_fresh_locked(
     let process = spawn_ttyd_process(
         &prepared.program,
         ttyd_address,
-        &desired.listener,
+        desired.listener,
         DaemonKind::Writable,
         Some(&credential),
         &prepared.profile,
@@ -785,11 +783,9 @@ fn start_fresh_locked(
     let gate_pid = match current_exe().and_then(|exe| {
         spawn_detached(gate_spec(
             &exe,
-            prepared.address,
+            desired.listener,
             ttyd_address,
-            &desired.trusted_proxies,
-            &desired.auth,
-            &desired.auth_users,
+            &desired.policy,
         ))
     }) {
         Ok(pid) => pid,
@@ -800,16 +796,14 @@ fn start_fresh_locked(
     };
     let record = WritableDaemonRecord {
         process,
-        auth: desired.auth.clone(),
-        auth_users: desired.auth_users.clone(),
-        trusted_proxies: desired.trusted_proxies.clone(),
+        policy: desired.policy.clone(),
         gate: Some(GateRecord {
             pid: gate_pid,
             upstream_port: ttyd_port,
         }),
         token_auth: true,
     };
-    let probe = probe_address(prepared.address);
+    let probe = probe_address(desired.listener);
     if !wait_for_address(probe, START_TIMEOUT) {
         let _ = stop_daemon_record(&record);
         return Err(WebErr::TtydStartTimeout { address: probe });
@@ -865,9 +859,10 @@ pub(super) fn writable_status(config: &MachineConfig) -> Result<WebWritableStatu
     Ok(WebWritableStatus {
         online: daemon.is_some(),
         url: super::normalized_base_url(config.web.base_url.as_deref(), port),
-        auth: daemon
-            .as_ref()
-            .map_or_else(|| auth_from_config(config), |record| record.auth.clone()),
+        auth: daemon.as_ref().map_or_else(
+            || auth_from_config(config),
+            |record| record.policy.auth.clone(),
+        ),
         pid: daemon.as_ref().map(|record| record.process.pid),
         gate_pid: daemon
             .as_ref()
@@ -909,7 +904,7 @@ fn live_record_locked<R: DaemonRecord>() -> Result<Option<R>> {
     let ttyd_live = processes
         .iter()
         .any(|process| process.pid == record.process().pid && is_ttyd_process(process));
-    let address = process_address(record.process()).ok();
+    let address = record.process().probe_address();
     let listening = address.is_some_and(|address| TcpStream::connect(address).is_ok());
     let gate_live = record.gate().is_none_or(|gate| {
         processes
@@ -921,11 +916,8 @@ fn live_record_locked<R: DaemonRecord>() -> Result<Option<R>> {
     }
     let gate_pid = record.gate().filter(|_| gate_live).map(|gate| gate.pid);
     let ttyd_pid = ttyd_live.then_some(record.process().pid);
-    match (gate_pid, ttyd_pid) {
-        (Some(gate), Some(ttyd)) => terminate_processes(&[gate, ttyd], address),
-        (Some(pid), None) | (None, Some(pid)) => terminate_processes(&[pid], address),
-        (None, None) => {}
-    }
+    let pids: Vec<u32> = gate_pid.into_iter().chain(ttyd_pid).collect();
+    terminate_processes(&pids, address);
     remove_optional(&path)?;
     Ok(None)
 }
@@ -961,11 +953,9 @@ fn stop_live_locked<R: DaemonRecord>() -> Result<bool> {
 }
 
 fn stop_daemon_record<R: DaemonRecord>(record: &R) -> Result<()> {
-    let address = process_address(record.process()).ok();
-    match record.gate() {
-        Some(gate) => terminate_processes(&[gate.pid, record.process().pid], address),
-        None => terminate_processes(&[record.process().pid], address),
-    }
+    let gate_pid = record.gate().map(|gate| gate.pid);
+    let pids: Vec<u32> = gate_pid.into_iter().chain([record.process().pid]).collect();
+    terminate_processes(&pids, record.process().probe_address());
     remove_optional(&state_path(R::STATE_FILE))?;
     Ok(())
 }
@@ -1002,7 +992,7 @@ fn terminate_processes(pids: &[u32], address: Option<SocketAddr>) {
     }
 }
 
-fn spawn_spec_for(
+fn spawn_spec(
     program: &Path,
     rimz_exe: &Path,
     interface: IpAddr,
@@ -1033,12 +1023,12 @@ fn spawn_spec_for(
 fn spawn_ttyd_process(
     program: &Path,
     listen: SocketAddr,
-    public_listener: &ListenerSpec,
+    public_listener: SocketAddr,
     kind: DaemonKind,
     credential: Option<&WebCredential>,
     profile: &ClientProfile,
 ) -> Result<TtydProcessRecord> {
-    let pid = spawn_detached(spawn_spec_for(
+    let pid = spawn_detached(spawn_spec(
         program,
         &current_exe()?,
         listen.ip(),
@@ -1053,8 +1043,8 @@ fn spawn_ttyd_process(
     }
     Ok(TtydProcessRecord {
         pid,
-        port: public_listener.port,
-        interface: public_listener.interface.clone(),
+        port: public_listener.port(),
+        interface: public_listener.ip().to_string(),
         launch_context_scrubbed: true,
         pixel_protocol: profile.pixel_protocol,
         index_key: profile.index_key.clone(),
@@ -1115,22 +1105,6 @@ fn wait_for_address_close(address: SocketAddr, timeout: Duration) {
     }
 }
 
-fn socket_address(interface: &str, port: u16) -> Result<SocketAddr> {
-    let interface = interface
-        .parse::<IpAddr>()
-        .map_err(|_| WebErr::InvalidInterface {
-            value: interface.to_owned(),
-        })?;
-    Ok(SocketAddr::new(interface, port))
-}
-
-fn process_address(record: &TtydProcessRecord) -> Result<SocketAddr> {
-    Ok(probe_address(socket_address(
-        &record.interface,
-        record.port,
-    )?))
-}
-
 fn probe_address(mut address: SocketAddr) -> SocketAddr {
     if address.ip().is_unspecified() {
         address.set_ip(match address.ip() {
@@ -1165,15 +1139,11 @@ fn random_secret() -> String {
 }
 
 fn publish_record<R: DaemonRecord>(record: &R) -> Result<()> {
-    if let Err(err) = write_record(record) {
+    if let Err(err) = write_cache_json(&state_path(R::STATE_FILE), record) {
         let _ = stop_daemon_record(record);
         return Err(err);
     }
     Ok(())
-}
-
-fn write_record<R: DaemonRecord>(record: &R) -> Result<()> {
-    write_cache_json(&state_path(R::STATE_FILE), record)
 }
 
 fn write_cache_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -1228,7 +1198,7 @@ pub(super) fn add_shared_session(session: &str, config: &MachineConfig) -> Resul
         normalize_sessions(&mut allowlist.sessions);
         write_allowlist(&allowlist)?;
     }
-    let daemon = match ensure_broadcast_locked(config, &desired) {
+    let daemon = match ensure_broadcast_locked(config, desired) {
         Ok(daemon) => daemon,
         Err(err) => {
             if changed && let Err(rollback) = write_allowlist(&previous) {
@@ -1327,13 +1297,13 @@ fn sync_broadcast_locked(config: &MachineConfig) -> Result<Option<WebDaemonOutco
     }
     let desired = desired_listener(config, config.web.share_port)?;
     let daemon = live_record_locked::<TtydProcessRecord>()?;
-    let prepared = prepare_broadcast_start(config, &desired, daemon.as_ref())?;
-    start_broadcast_prepared(config, &desired, daemon, prepared).map(Some)
+    let prepared = prepare_broadcast_start(config, desired, daemon.as_ref())?;
+    start_broadcast_prepared(config, desired, daemon, prepared).map(Some)
 }
 
 fn ensure_broadcast_locked(
     config: &MachineConfig,
-    desired: &ListenerSpec,
+    desired: SocketAddr,
 ) -> Result<WebDaemonOutcome> {
     let daemon = live_record_locked::<TtydProcessRecord>()?;
     let prepared = prepare_broadcast_start(config, desired, daemon.as_ref())?;
@@ -1352,7 +1322,7 @@ fn ensure_broadcast_locked(
 
 fn prepare_broadcast_start(
     config: &MachineConfig,
-    desired: &ListenerSpec,
+    desired: SocketAddr,
     daemon: Option<&TtydProcessRecord>,
 ) -> Result<FreshStart> {
     let (program, version) = required_program_with_version()?;
@@ -1368,17 +1338,17 @@ fn prepare_broadcast_start(
 
 fn start_broadcast_prepared(
     config: &MachineConfig,
-    desired: &ListenerSpec,
+    desired: SocketAddr,
     daemon: Option<TtydProcessRecord>,
     prepared: FreshStart,
 ) -> Result<WebDaemonOutcome> {
     if let Some(record) = daemon {
         stop_daemon_record(&record)?;
     }
-    ensure_port_available(prepared.address, DaemonKind::Broadcast)?;
+    ensure_port_available(desired, DaemonKind::Broadcast)?;
     let record = spawn_ttyd_process(
         &prepared.program,
-        prepared.address,
+        desired,
         desired,
         DaemonKind::Broadcast,
         None,
@@ -1396,17 +1366,14 @@ fn start_broadcast_prepared(
 fn running_broadcast(
     config: &MachineConfig,
     record: TtydProcessRecord,
-    desired: &ListenerSpec,
+    desired: SocketAddr,
     mut warnings: Vec<WebWarning>,
 ) -> WebDaemonOutcome {
-    if desired
-        .interface
-        .parse::<IpAddr>()
-        .is_ok_and(|interface| !interface.is_loopback())
-    {
+    if !desired.ip().is_loopback() {
         warnings.push(WebWarning::BroadcastUnauthenticated(format!(
             "broadcast is unauthenticated; anyone reaching {}:{} can watch",
-            desired.interface, desired.port
+            desired.ip(),
+            desired.port()
         )));
     }
     WebDaemonOutcome {
