@@ -96,6 +96,72 @@ fn completed_permission_cell_allows_unforced_steer_and_interrupt() {
 }
 
 #[test]
+fn prepare_mode_refuses_unforced_interrupt_for_turn_ended_reserved_pane() {
+    let mut receiver = agent("session", AgentStatus::Waiting);
+    receiver.kind = AgentKind::new_unchecked("claude");
+    receiver.last_activity = now() - Duration::from_secs(10);
+    receiver.waiting_since = Some(receiver.last_activity);
+    receiver.context = Some(crate::agents::AgentContext {
+        turn_error: Some(crate::agents::AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: crate::agents::TurnErrorClass::Failed,
+            at: receiver.last_activity + Duration::from_secs(5),
+            label: None,
+            refill_at: None,
+        }),
+        ..crate::agents::AgentContext::new("claude", now())
+    });
+    assert_eq!(receiver.effective_status(now()), AgentStatus::Failed);
+    assert!(receiver.is_awaiting_input());
+    assert!(!receiver.is_reviewing_permission(now()));
+
+    let snapshot = snapshot_with_panes(vec![receiver.clone()], Vec::new());
+    let channel = context(None);
+    let view = resolution(&snapshot, &[], &channel, false);
+    let targets = vec![ResolvedTarget {
+        pane: None,
+        agent: Some(receiver),
+    }];
+    let mut request = DispatchRequest {
+        about_run: None,
+        selected: Vec::new(),
+        reply_wanted: false,
+        premises: crate::store::message::Premise::NONE,
+        target: "@session".into(),
+        text: "continue".into(),
+        target_scope: None,
+        current_channel: channel.clone(),
+        caller: None,
+        sender: MessageSender::Human,
+        automated: false,
+        allow_fanout: false,
+        mux: None,
+        force: false,
+        auto_compact: None,
+        mode: DispatchMode::Interrupt,
+        resuming_recipient: None,
+    };
+
+    let err = prepare_mode(&request, &view, &targets, &[])
+        .err()
+        .expect("unforced interrupt must refuse a turn-ended reserved pane");
+    assert!(
+        matches!(
+            err,
+            DispatchErr::WaitingOnInput {
+                reason: crate::message::InputWait::TurnEnded,
+                ..
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    request.force = true;
+    assert!(prepare_mode(&request, &view, &targets, &[]).is_ok());
+}
+
+#[test]
 fn dispatch_copies_only_live_rows_and_the_resuming_child() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = ResolvedWorkspace {
@@ -1939,4 +2005,122 @@ setup-doc = "README.md"
             ("testbot", "pane_only", 1, None, Vec::new()),
         ]
     );
+}
+
+#[test]
+fn selecting_with_broadcast_target_does_not_exclude_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_config = dir.path().join("claude");
+    let claude_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            claude_config.to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .install_hooks(&claude_env, Default::default())
+        .unwrap();
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("CLAUDE_CONFIG_DIR", &claude_config);
+    }
+    let (workspace, store) = wake_test_store(dir.path());
+    let launch_id = AgentSessionId::from("launch-planner");
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        workspace.worktree_root.to_string_lossy().into_owned(),
+    )
+    .named(LaneName::dashed("project"));
+    store
+        .append_event(&crate::EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            crate::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from("caller"),
+                launch_id: Some(launch_id.clone()),
+                agent_name: "planner".to_owned(),
+                agent_name_explicit: true,
+                launch: crate::agents::LaunchParams {
+                    lane: Some(lane),
+                    ..Default::default()
+                },
+                state: crate::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(workspace.worktree_root.to_string_lossy().into_owned()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    store
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "UserPromptSubmit",
+            &crate::agents::AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("caller")),
+                crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+            ),
+        ))
+        .unwrap();
+    let caller = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "caller")
+        .cloned()
+        .expect("durable caller row");
+
+    let result = dispatch(
+        &workspace,
+        &store,
+        DispatchRequest {
+            about_run: None,
+            selected: vec![crate::address::selector::Selected {
+                address: "@planner".into(),
+                agent: Some((caller.kind.clone(), caller.agent_id.clone())),
+            }],
+            reply_wanted: false,
+            premises: crate::store::message::Premise::NONE,
+            resuming_recipient: None,
+            target: "@all".into(),
+            text: "self note".into(),
+            target_scope: None,
+            current_channel: context(Some("project")),
+            caller: Some(launch_caller("launch-planner")),
+            sender: MessageSender::Human,
+            automated: false,
+            allow_fanout: false,
+            mux: None,
+            force: false,
+            auto_compact: None,
+            mode: DispatchMode::Boundary {
+                gate: DeliveryGate::Done,
+                not_before: None,
+                after: Vec::new(),
+                when: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+
+    assert!(result.missed.is_empty());
+    assert_eq!(result.outcomes.len(), 1);
+    let queued = store.list_messages().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].message_id, result.outcomes[0].message_id);
+    assert_eq!(queued[0].agent_id, caller.agent_id);
 }

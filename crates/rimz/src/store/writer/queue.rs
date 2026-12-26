@@ -546,9 +546,13 @@ fn fail_delivery(
     message: &mut MessageRecord,
     disposition: DeliveryFailureDisposition,
     error: &str,
+    compacted: bool,
     now: Timestamp,
 ) -> MessageUpdate {
     message.requeue(now, error);
+    if compacted {
+        message.auto_compact = None;
+    }
     if disposition == DeliveryFailureDisposition::Retry {
         message.last_attempt_at = None;
     }
@@ -925,12 +929,17 @@ impl Store {
         session_name: &str,
     ) -> Result<Option<(bool, Option<MessageRecord>)>> {
         self.commit_queue(|queue| {
-            if !queue
-                .live()
-                .iter()
-                .any(|live| live.message_id == *command_id && live.status == MessageStatus::Queued)
-            {
+            let now = Timestamp::now();
+            let Some(mut command) = queue
+                .get(command_id)
+                .filter(|live| live.status == MessageStatus::Queued && !live.expired(now))
+            else {
                 return Ok(None);
+            };
+            if command.automated {
+                command.automated = false;
+                command.updated_at = now;
+                queue.upsert(command);
             }
             let mut replaced = None;
             if let Some(follower) = queue
@@ -946,7 +955,7 @@ impl Store {
                     MessageStatus::Canceled,
                     session_name,
                     Some("replaced by a continue owed past the stop that ends the turn now"),
-                    Timestamp::now(),
+                    now,
                 ));
             }
             let Some(tail) = tail else {
@@ -1432,14 +1441,18 @@ impl Store {
                             if let Some((leading, _, trailing)) =
                                 crate::store::message::align_submitted_prompt(rest, &batch)
                             {
-                                let leading_len = leading.map_or(0, str::len);
-                                if best.as_ref().is_none_or(|(_, best_leading, _)| {
-                                    leading_len < best_leading.map_or(0, str::len)
-                                }) {
+                                let rank =
+                                    (leading.map_or(0, str::len), trailing.map_or(0, str::len));
+                                if best
+                                    .as_ref()
+                                    .is_none_or(|(_, best_leading, best_trailing)| {
+                                        rank < (
+                                            best_leading.map_or(0, str::len),
+                                            best_trailing.map_or(0, str::len),
+                                        )
+                                    })
+                                {
                                     best = Some((batch, leading, trailing));
-                                    if leading.is_none() {
-                                        break;
-                                    }
                                 }
                             }
                         }
@@ -1663,7 +1676,7 @@ impl Store {
                 {
                     const REASON: &str = "claim expired; sender gone";
                     let update =
-                        fail_delivery(message, DeliveryFailureDisposition::Retry, REASON, now);
+                        fail_delivery(message, DeliveryFailureDisposition::Retry, REASON, false, now);
                     if matches!(update, MessageUpdate::Finalize { .. }) {
                         report.abandoned += 1;
                         return update;
@@ -1787,6 +1800,7 @@ impl Store {
         held: &[MessageRecord],
         disposition: DeliveryFailureDisposition,
         error: &str,
+        compacted: bool,
         session_name: &str,
     ) -> Result<DeliveryFailureResult> {
         self.commit_queue(|queue| {
@@ -1802,7 +1816,7 @@ impl Store {
                 if !held.iter().any(|claim| holds(claim, message)) {
                     return MessageUpdate::Keep;
                 }
-                fail_delivery(message, disposition, error, now)
+                fail_delivery(message, disposition, error, compacted, now)
             });
             Ok(result)
         })
@@ -1833,7 +1847,7 @@ impl Store {
                     message.last_error = Some(error.to_owned());
                     return MessageUpdate::finalize(MessageStatus::Canceled, error);
                 }
-                fail_delivery(message, disposition, error, now)
+                fail_delivery(message, disposition, error, false, now)
             });
             Ok(result)
         })

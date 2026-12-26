@@ -229,6 +229,7 @@ impl SingularQueueTestExt for Store {
             std::slice::from_ref(held),
             DeliveryFailureDisposition::Retry,
             error,
+            false,
             session_name,
         )
     }

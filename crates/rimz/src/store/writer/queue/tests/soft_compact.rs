@@ -400,3 +400,77 @@ fn soften_untyped_command_logs_hold_release_withdrawal_and_restore_in_order() {
         ]
     );
 }
+
+#[test]
+fn join_queued_command_clears_expiry_on_automatic_command() {
+    let q = Queue::new();
+    let command = q.queue_with(1, |record| {
+        record.body = MessageBody::Command;
+        record.sender = MessageSender::System;
+        record.automated = true;
+    });
+    assert!(command.expires_at().is_some());
+
+    assert_eq!(
+        q.join_queued_command(&command.message_id, None, "session")
+            .unwrap(),
+        Some((false, None))
+    );
+    let joined = q.by_id(&command.message_id);
+    assert!(!joined.automated);
+    assert_eq!(joined.expires_at(), None);
+    let report = q
+        .reconcile_stale_messages(
+            "session",
+            command.enqueued_at + crate::store::message::command_validity(),
+            3,
+        )
+        .unwrap();
+    assert_eq!(report.expired, 0);
+    assert_eq!(q.by_id(&command.message_id).status, MessageStatus::Queued);
+
+    let with_follower = Queue::new();
+    let command = with_follower.queue_with(1, |record| {
+        record.body = MessageBody::Command;
+        record.sender = MessageSender::System;
+        record.automated = true;
+    });
+    with_follower.queue_with(2, |record| {
+        record.soft_compact = Some(SoftCompactStep::Continue);
+        record.follows_command = Some(command.message_id.clone());
+        record.past_stop = false;
+    });
+    let mut tail = with_follower.record(3);
+    tail.soft_compact = Some(SoftCompactStep::Continue);
+    tail.follows_command = Some(command.message_id.clone());
+    tail.past_stop = false;
+
+    assert_eq!(
+        with_follower
+            .join_queued_command(&command.message_id, Some(&tail), "session")
+            .unwrap(),
+        Some((true, None))
+    );
+    let joined = with_follower.by_id(&command.message_id);
+    assert!(!joined.automated);
+    assert_eq!(joined.expires_at(), None);
+}
+
+#[test]
+fn join_queued_command_rejects_expired_automatic_command() {
+    let q = Queue::new();
+    let command = q.queue_with(1, |record| {
+        record.body = MessageBody::Command;
+        record.sender = MessageSender::System;
+        record.automated = true;
+        record.enqueued_at =
+            Timestamp::now() - crate::store::message::command_validity() - Duration::from_secs(1);
+    });
+    assert!(command.expired(Timestamp::now()));
+
+    assert_eq!(
+        q.join_queued_command(&command.message_id, None, "session")
+            .unwrap(),
+        None
+    );
+}

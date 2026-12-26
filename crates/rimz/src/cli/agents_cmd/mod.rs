@@ -140,7 +140,7 @@ use supervised::run::{run_print, run_supervised};
 use top::{TopArgs, run_top};
 use tune::{BudgetArgs, TuneArgs, run_tune};
 pub(in crate::cli) use wait::wait_agent;
-use wait::wait_references;
+use wait::{WaitOptions, wait_agent_with_options, wait_references};
 
 fn format_labels(labels: &BTreeSet<String>) -> String {
     labels
@@ -1340,6 +1340,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
             from_start,
             json,
         }) => {
+            let caller = rimz::message::announce::WaitCaller::starting_now();
             let Some(references) = wait_references(references, &filters, all, globals)? else {
                 return Ok(());
             };
@@ -1347,7 +1348,18 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
                 .into_iter()
                 .map(|reference| (reference.clone(), reference))
                 .collect();
-            return wait_agent(references, any, timeout, stream, from_start, json, globals);
+            return wait_agent_with_options(
+                references,
+                WaitOptions {
+                    any,
+                    timeout,
+                    stream_output: stream,
+                    from_start,
+                    json,
+                },
+                caller,
+                globals,
+            );
         }
         Some(AgentsSubcmd::Stop {
             reference,
@@ -1514,8 +1526,8 @@ fn append_fire_trigger(
             .prompt_mut()
             .filter(|prompt| !prompt.trim().is_empty())
     {
-        prompt.push_str("\n\n");
-        prompt.push_str(trigger);
+        let tag = rimz::agents::RimzBlock::SystemReminder.tag();
+        prompt.push_str(&format!("\n\n<{tag}>\n{trigger}\n</{tag}>"));
     }
 }
 

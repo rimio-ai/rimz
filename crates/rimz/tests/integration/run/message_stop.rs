@@ -480,3 +480,86 @@ fn a_subagents_join_stops_on_a_prompt_for_the_parent() {
     assert!(live(&env, &message.message_id).announced_at.is_some());
     assert_running(&env, &child.run_id);
 }
+
+#[test]
+fn agents_wait_stdin_stops_on_prompt_announced_during_target_selection() {
+    use std::io::Write as _;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    register_calling_agent(&env);
+    let otter = create_running_named_run(&env, &env.store(), "swift-otter");
+    let message = prompt_for(&env, "planner", "announced during stdin selection");
+    queue(&env, &message);
+
+    let hold = crate::common::DeliveryRendezvous::new(&env, "wait-stdin-select");
+    let mut child = agent_wait(&env)
+        .args(["agents", "wait", "-", "--timeout", "0s"])
+        .env("RIMZ_TEST_SELECT_AFTER_SELECTION", &hold.path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn agents wait -");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(b"swift-otter\n")
+        .expect("write target to stdin");
+
+    let mut held = hold.arrive();
+    let announced = env
+        .store()
+        .queue_announced(&card(&env, "planner"), Timestamp::now(), "rimz-test")
+        .expect("concurrent wait announces prompt");
+    assert_eq!(announced.len(), 1);
+    held.write_all(&[0]).expect("release selection hold");
+
+    let out = child.wait_with_output().expect("agents wait exits");
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    assert!(text(&out.stderr).ends_with(FROM_USER), "{out:?}");
+    assert_running(&env, &otter.run_id);
+}
+
+#[test]
+fn subagents_wait_stops_on_prompt_announced_during_target_reads() {
+    use std::io::Write as _;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let (mut child_run, parent_kind, parent_launch) = super::create_finished_subagent(&env, &store);
+    child_run.completed_at = None;
+    write_run_status(&store, &mut child_run, RunStatus::Running);
+    let message = prompt_for(
+        &env,
+        "parent",
+        "announced during subagents wait target reads",
+    );
+    queue(&env, &message);
+
+    let hold = crate::common::DeliveryRendezvous::new(&env, "subagents-wait-target");
+    let child = env
+        .rimz()
+        .args(["subagents", "wait", "quiet-fox", "--timeout", "0s"])
+        .env(rimz::harness::launch::ENV_AGENT_KIND, parent_kind.as_str())
+        .env(rimz::harness::launch::ENV_AGENT_ID, parent_launch.as_str())
+        .env("RIMZ_TEST_SUBAGENTS_WAIT_AFTER_TARGET_READS", &hold.path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn subagents wait");
+
+    let mut held = hold.arrive();
+    let announced = store
+        .queue_announced(&card(&env, "parent"), Timestamp::now(), "rimz-test")
+        .expect("concurrent wait announces prompt");
+    assert_eq!(announced.len(), 1);
+    held.write_all(&[0]).expect("release subagents wait hold");
+
+    let out = child.wait_with_output().expect("subagents wait exits");
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    assert!(text(&out.stderr).ends_with(FROM_USER), "{out:?}");
+    assert_running(&env, &child_run.run_id);
+}

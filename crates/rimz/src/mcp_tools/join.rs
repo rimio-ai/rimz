@@ -207,6 +207,7 @@ fn join_inner(
     args: &JoinArgs,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Answer, JoinErr> {
+    let mut announcer = WaitCaller::starting_now();
     let ids = dedupe_ids(&args.ids);
     let parsed: Vec<_> = ids
         .iter()
@@ -386,7 +387,8 @@ fn join_inner(
     if !failures.is_empty() {
         return Err(combine_id_failures(ids.len(), failures));
     }
-    let mut announcer = WaitCaller::starting_now();
+    #[cfg(feature = "testkit")]
+    crate::testkit::rendezvous("RIMZ_TEST_MCP_JOIN_AFTER_TARGET_READS");
     let session = room.workspace.session_name.clone();
     let store = &room.store;
     let run = execute_steps(steps, timeout, CLAIM_SETTLE, cancelled, || {

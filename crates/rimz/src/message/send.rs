@@ -60,36 +60,20 @@ impl std::fmt::Display for Deferral {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Receipt {
-    Sent {
-        compacted: bool,
-        interrupt: InterruptConfirmation,
-    },
+    Sent { interrupt: InterruptConfirmation },
     SkippedWaiting(super::InputWait),
     CompactionPending,
-    Released {
-        compacted: bool,
-        reason: &'static str,
-    },
-    TypingHeld {
-        until: Timestamp,
-        compacted: bool,
-    },
-    InterruptWithheld {
-        compacted: bool,
-        cause: &'static str,
-        pressed: bool,
-    },
+    Released { reason: &'static str },
+    TypingHeld { until: Timestamp },
+    InterruptWithheld { cause: &'static str, pressed: bool },
     Deferred(Deferral),
     CacheCold,
-    Withdrawn {
-        compacted: bool,
-    },
+    Withdrawn,
 }
 
 impl Receipt {
-    fn claim_lost(compacted: bool) -> Self {
+    fn claim_lost() -> Self {
         Self::Released {
-            compacted,
             reason: "pane write stopped: message claim no longer held",
         }
     }
@@ -100,6 +84,7 @@ pub(super) struct LiveSend {
     pub(super) kind: DeliveryKind,
     pub(super) past_typing_hold: bool,
     pub(super) key_pressed: bool,
+    pub(super) compacted: bool,
     pacer: Pacer,
     command_submit_delay: Duration,
 }
@@ -111,6 +96,7 @@ impl LiveSend {
             kind,
             past_typing_hold: false,
             key_pressed: false,
+            compacted: false,
             pacer: Pacer::from_env(),
             command_submit_delay: command_submit_delay_from_env(),
         }
@@ -181,10 +167,7 @@ impl LiveTarget<'_> {
             self.store.runtime_paths(),
             &self.pane.pane_id,
         ) {
-            return Ok(Receipt::TypingHeld {
-                until,
-                compacted: false,
-            });
+            return Ok(Receipt::TypingHeld { until });
         }
         match crate::harness::hibernate::wake_pane(
             self.store,
@@ -274,7 +257,7 @@ impl LiveTarget<'_> {
         send: &mut LiveSend,
         writer: &PaneWriter,
     ) -> Result<Receipt> {
-        let (fresh, fallback, batch) = match self.wait_and_decide(batch, false, send)? {
+        let (fresh, fallback, batch) = match self.wait_and_decide(batch, send)? {
             Decided::Write {
                 row,
                 fallback,
@@ -303,7 +286,7 @@ impl LiveTarget<'_> {
         }
         let (fresh, fallback, batch, interrupt) = match interrupted {
             Interrupted::NoKey => (fresh, fallback, batch, InterruptConfirmation::NotChecked),
-            Interrupted::Pressed(confirmation) => match self.decide_now(&batch, false, send)? {
+            Interrupted::Pressed(confirmation) => match self.decide_now(&batch, send)? {
                 Decided::Write {
                     row,
                     fallback,
@@ -312,20 +295,12 @@ impl LiveTarget<'_> {
                 Decided::Stop(receipt) => return Ok(receipt),
             },
             Interrupted::Withheld { cause, pressed } => {
-                return Ok(Receipt::InterruptWithheld {
-                    compacted: false,
-                    cause,
-                    pressed,
-                });
+                return Ok(Receipt::InterruptWithheld { cause, pressed });
             }
         };
         let head = batch
             .first()
             .expect("a write decision keeps at least one message");
-        let sent = |compacted| Receipt::Sent {
-            compacted,
-            interrupt,
-        };
         if head.body == MessageBody::Command {
             debug_assert!(
                 batch.len() == 1
@@ -333,7 +308,7 @@ impl LiveTarget<'_> {
                         && batch[1].follows_command.as_ref() == Some(&head.message_id))
             );
             self.write_text(writer, &batch, fresh.as_ref().or(fallback.as_ref()), send)?;
-            return Ok(sent(false));
+            return Ok(Receipt::Sent { interrupt });
         }
         debug_assert!(
             batch
@@ -349,7 +324,7 @@ impl LiveTarget<'_> {
             .flatten();
         let Some((command, threshold, agent)) = compact else {
             self.write_text(writer, &batch, fresh.as_ref().or(fallback.as_ref()), send)?;
-            return Ok(sent(false));
+            return Ok(Receipt::Sent { interrupt });
         };
         let receiver = fresh.as_ref().or(fallback.as_ref());
         let receiver_kind = receiver.map_or(&command.kind, |row| &row.kind);
@@ -377,6 +352,7 @@ impl LiveTarget<'_> {
             )?;
             return Err(err);
         }
+        send.compacted = true;
         let peers = crate::address::addressable_agents(self.snapshot);
         let handle_agent = peers
             .iter()
@@ -397,7 +373,7 @@ impl LiveTarget<'_> {
         if send.kind == DeliveryKind::Boundary {
             return Ok(Receipt::CompactionPending);
         }
-        let (fresh, fallback, batch) = match self.wait_and_decide(&batch, true, send)? {
+        let (fresh, fallback, batch) = match self.wait_and_decide(&batch, send)? {
             Decided::Write {
                 row,
                 fallback,
@@ -406,7 +382,7 @@ impl LiveTarget<'_> {
             Decided::Stop(receipt) => return Ok(receipt),
         };
         self.write_text(writer, &batch, fresh.as_ref().or(fallback.as_ref()), send)?;
-        Ok(sent(true))
+        Ok(Receipt::Sent { interrupt })
     }
 
     fn locate_receiver(&self) -> Option<std::result::Result<Option<AgentPane>, HostingErr>> {
@@ -451,12 +427,7 @@ impl LiveTarget<'_> {
         }
     }
 
-    fn wait_and_decide(
-        &self,
-        batch: &[MessageRecord],
-        compacted: bool,
-        send: &mut LiveSend,
-    ) -> Result<Decided> {
+    fn wait_and_decide(&self, batch: &[MessageRecord], send: &mut LiveSend) -> Result<Decided> {
         // Dispatch and delivery claims always pass a non-empty batch.
         let head = batch
             .first()
@@ -468,24 +439,18 @@ impl LiveTarget<'_> {
         if let Some(until) =
             send.typing_hold_until(self.workspace, self.store.runtime_paths(), pane)
         {
-            return Ok(Decided::Stop(Receipt::TypingHeld { until, compacted }));
+            return Ok(Decided::Stop(Receipt::TypingHeld { until }));
         }
-        self.decide_now(batch, compacted, send)
+        self.decide_now(batch, send)
     }
 
-    fn decide_now(
-        &self,
-        batch: &[MessageRecord],
-        compacted: bool,
-        send: &LiveSend,
-    ) -> Result<Decided> {
+    fn decide_now(&self, batch: &[MessageRecord], send: &LiveSend) -> Result<Decided> {
         let head = batch
             .first()
             .expect("decide_now requires at least one message");
         let pane = claimed_pane(head);
         let not_hosted = || {
             self.lookup_miss().map(|miss| Receipt::Released {
-                compacted,
                 reason: miss.release_reason(),
             })
         };
@@ -493,7 +458,7 @@ impl LiveTarget<'_> {
             return Ok(Decided::Stop(receipt));
         }
         if !self.store.message_claims_held(batch)? {
-            return Ok(Decided::Stop(Receipt::claim_lost(compacted)));
+            return Ok(Decided::Stop(Receipt::claim_lost()));
         }
         let enrich_judged = |fresh: &mut Option<AgentState>| -> Option<AgentState> {
             let now = Timestamp::now();
@@ -508,25 +473,25 @@ impl LiveTarget<'_> {
         };
         let mut fresh = row_under_lock(self.store, head)?;
         if claim_moved(head, fresh.as_ref(), pane) {
-            return Ok(Decided::Stop(Receipt::claim_lost(compacted)));
+            return Ok(Decided::Stop(Receipt::claim_lost()));
         }
         let mut fallback = enrich_judged(&mut fresh);
         let mut batch = batch.to_vec();
         while let Some(survivors) =
-            self.withdraw_broken(&batch, fresh.as_ref().or(fallback.as_ref()), compacted)?
+            self.withdraw_broken(&batch, fresh.as_ref().or(fallback.as_ref()), send.compacted)?
         {
             if survivors.is_empty() {
-                return Ok(Decided::Stop(Receipt::Withdrawn { compacted }));
+                return Ok(Decided::Stop(Receipt::Withdrawn));
             }
             if let Some(receipt) = not_hosted() {
                 return Ok(Decided::Stop(receipt));
             }
             if !self.store.message_claims_held(&survivors)? {
-                return Ok(Decided::Stop(Receipt::claim_lost(compacted)));
+                return Ok(Decided::Stop(Receipt::claim_lost()));
             }
             fresh = row_under_lock(self.store, &survivors[0])?;
             if claim_moved(head, fresh.as_ref(), pane) {
-                return Ok(Decided::Stop(Receipt::claim_lost(compacted)));
+                return Ok(Decided::Stop(Receipt::claim_lost()));
             }
             fallback = enrich_judged(&mut fresh);
             batch = survivors;
@@ -540,7 +505,7 @@ impl LiveTarget<'_> {
                 self.store.release_message_claims(
                     &batch[1..],
                     "deferred: receiver kind does not fold a compaction continue",
-                    compacted,
+                    send.compacted,
                     &self.workspace.session_name,
                 )?;
                 batch.truncate(1);
@@ -644,13 +609,32 @@ impl LiveTarget<'_> {
         }
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_MESSAGE_BEFORE_WITHDRAW");
-        self.store
+        if let Err(error) = self
+            .store
             .withdraw_messages(&self.workspace.session_name, |message| {
                 broken
                     .iter()
                     .find(|(id, _)| *id == message.message_id)
                     .map(|(_, reason)| reason.clone())
-            })?;
+            })
+        {
+            tracing::warn!(
+                %error,
+                "deferring message: cannot withdraw messages with broken premises"
+            );
+            if let Err(release_error) = self.store.release_message_claims(
+                batch,
+                "deferred: cannot withdraw messages with broken premises",
+                compacted,
+                &self.workspace.session_name,
+            ) {
+                tracing::warn!(
+                    error = %release_error,
+                    "cannot release claimed messages after premise withdrawal failed"
+                );
+            }
+            return Ok(Some(Vec::new()));
+        }
         let batch_id = (held.len() > 1 && held[0].body == MessageBody::Prompt)
             .then(|| held[0].message_id.clone());
         for message in &mut held {

@@ -14579,3 +14579,70 @@ fn join_multi_id_cancel_delivers_shell_outcome_consumed_under_claim() {
     kid.kill().ok();
     kid.wait().ok();
 }
+
+#[test]
+fn join_stops_on_prompt_announced_during_target_reads() {
+    use std::io::Write as _;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let mut kid = live_seat(&env, "busy-kid", 3, child_of_caller());
+    let _busy_run = seed_subagent_run(&env, "busy-kid");
+
+    let caller = env
+        .store()
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.launch_id.as_deref() == Some("launch-session"))
+        .cloned()
+        .expect("calling agent card");
+    let message = rimz::store::message::MessageRecord::new(
+        env.workspace_id.clone(),
+        &caller,
+        "announced during join target reads".to_owned(),
+        rimz::store::message::DeliveryGate::Done,
+    );
+    env.store().queue_message(&message, "rimz-test").unwrap();
+
+    let gate = crate::common::DeliveryRendezvous::new(&env, "join-target-reads");
+    let mut command = live_server(&env, &[3]);
+    command.env("RIMZ_TEST_MCP_JOIN_AFTER_TARGET_READS", &gate.path);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    server.start_call(
+        1,
+        "join",
+        json!({"ids": ["subagent:busy-kid"], "timeout": "1s"}),
+    );
+    let mut held = gate.arrive();
+    let announced = env
+        .store()
+        .queue_announced(&caller, jiff::Timestamp::now(), "rimz-test")
+        .unwrap();
+    assert_eq!(announced.len(), 1);
+    held.write_all(&[0]).unwrap();
+
+    let (joined, is_error) = tool_answer("join", &server.reply(&json!(1)));
+    assert!(!is_error, "{joined}");
+    assert_eq!(
+        joined,
+        json!({
+            "joined": [
+                {
+                    "id": "subagent:busy-kid",
+                    "status": "running",
+                    "hint": "1 message from user arrives when you end your turn",
+                }
+            ]
+        })
+    );
+
+    server.close();
+    kid.kill().ok();
+    kid.wait().ok();
+}
