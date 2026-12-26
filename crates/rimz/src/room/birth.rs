@@ -234,9 +234,9 @@ impl RoomContext {
         };
         let renamed = session_name != self.workspace.session_name;
         self.workspace.session_name = session_name;
-        if matches!(self.birth_owner, super::BirthOwner::Claim) {
+        if self.claims_owner {
             self.claim_owner(pre_existed)?;
-            self.birth_owner = super::BirthOwner::Preserve;
+            self.claims_owner = false;
         }
         if let Some(logins) = &self.birth_logins {
             self.pin_room_logins(logins)?;
@@ -250,9 +250,7 @@ impl RoomContext {
             }
             // Every team-notes reader accepts the legacy layout, so a failed move
             // costs only the dated path and must not keep the room from opening.
-            let paths = StatePaths::for_project_root(&self.workspace.project_root)
-                .context("preparing team notes paths for birth")?;
-            if let Err(error) = crate::harness::team_notes::migrate(&paths) {
+            if let Err(error) = crate::harness::team_notes::migrate(&self.state) {
                 tracing::warn!(
                     workspace = %self.workspace.workspace_id,
                     %error,
@@ -314,9 +312,7 @@ impl RoomContext {
             }
         }
         if renamed {
-            let paths = StatePaths::for_project_root(&self.workspace.project_root)
-                .context("preparing store paths for birth")?;
-            Store::open(paths, self.runtime.clone())
+            self.open_store()
                 .context("opening store for birth")?
                 .record_workspace(&self.workspace)
                 .context("recording the born session name")?;
@@ -326,8 +322,7 @@ impl RoomContext {
             Some(NormalRebirth::Fresh | NormalRebirth::Selected { .. })
         ) || (supervised && !pre_existed)
         {
-            let paths = StatePaths::for_workspace(self.workspace.workspace_id.clone())?;
-            crate::harness::rebirth::park_roster(&paths)?;
+            crate::harness::rebirth::park_roster(&self.state)?;
         }
         // Resumed agents stay pending until confirmation; the lock keeps an
         // attended start on the now-live room from settling them a second time.
@@ -373,10 +368,7 @@ impl RoomContext {
                         &self.workspace.workspace_id,
                         &self.workspace.session_name,
                     );
-                } else if let Ok(paths) =
-                    StatePaths::for_workspace(self.workspace.workspace_id.clone())
-                    && let Err(error) = crate::harness::hibernate::release_frozen(&paths)
-                {
+                } else if let Err(error) = crate::harness::hibernate::release_frozen(&self.state) {
                     tracing::warn!(
                         workspace = %self.workspace.workspace_id,
                         %error,
@@ -430,8 +422,7 @@ impl RoomContext {
             .unwrap_or_default();
         let reset = health?;
         let skipped = if let Some(judgment) = judgment {
-            let paths = StatePaths::for_project_root(&self.workspace.project_root)?;
-            Store::open(paths, self.runtime.clone())?
+            self.open_store()?
                 .set_skipped_settings(&self.workspace, judgment.skipped.clone())?;
             judgment.skipped
         } else {
@@ -471,29 +462,24 @@ impl RoomContext {
         sidebar: &SidebarPaneOptions,
         pre_existed: bool,
     ) {
-        match StatePaths::for_project_root(&self.workspace.project_root) {
-            Ok(state) => match crate::agents::room_account(
-                &state.workspace_record,
-                &self.machine_config,
-                &crate::ids::AgentKind::new_unchecked("codex"),
-            )
-            .map(|login| login.env(&crate::agents::ambient_env()))
-            {
-                Ok(login_env) => crate::agents::runtime_control::ensure(
-                    "codex",
-                    crate::remote_control::room_config_at(
-                        &self.machine_config.remote_control,
-                        &state.workspace_record,
-                    )
-                    .enabled_for("codex"),
-                    &login_env,
-                ),
-                Err(err) => {
-                    tracing::warn!(workspace = %self.workspace.workspace_id, error = %err, "Codex daemon account unavailable; skipping ensure")
-                }
-            },
+        match crate::agents::room_account(
+            &self.state.workspace_record,
+            &self.machine_config,
+            &crate::ids::AgentKind::new_unchecked("codex"),
+        )
+        .map(|login| login.env(&crate::agents::ambient_env()))
+        {
+            Ok(login_env) => crate::agents::runtime_control::ensure(
+                "codex",
+                crate::remote_control::room_config_at(
+                    &self.machine_config.remote_control,
+                    &self.state.workspace_record,
+                )
+                .enabled_for("codex"),
+                &login_env,
+            ),
             Err(err) => {
-                tracing::warn!(workspace = %self.workspace.workspace_id, error = %err, "Codex daemon state paths unavailable; skipping ensure")
+                tracing::warn!(workspace = %self.workspace.workspace_id, error = %err, "Codex daemon account unavailable; skipping ensure")
             }
         }
         for view in views {
@@ -631,18 +617,15 @@ impl RoomContext {
         )
             -> crate::store::Result<crate::store::writer::ResetRecordsOutcome>,
     ) -> Result<RoomResetReport> {
-        let paths = StatePaths::for_project_root(&self.workspace.project_root)
-            .context("preparing store paths for reset")?;
         let teardown = crate::room::teardown::teardown_room(
             self.backend.as_ref(),
             &self.workspace.workspace_id,
             &self.workspace.session_name,
             &self.runtime,
         );
-        let units = end_view_processes.then(|| paths.temp_unit_dirs());
+        let units = end_view_processes.then(|| self.state.temp_unit_dirs());
         let reset_store = || {
-            let store =
-                Store::open(paths, self.runtime.clone()).context("opening store for reset")?;
+            let store = self.open_store().context("opening store for reset")?;
             store
                 .record_workspace(&self.workspace)
                 .context("recording workspace metadata for reset")?;
