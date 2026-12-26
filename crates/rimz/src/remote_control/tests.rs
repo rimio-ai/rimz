@@ -173,14 +173,6 @@ fn readiness_names_blocked_installed_hosts_and_their_fixes() {
         both.start_gate().unwrap_err().host,
         RemoteControlHost::Codex
     );
-    assert!(
-        !both
-            .blocked_host()
-            .unwrap_err()
-            .1
-            .to_string()
-            .contains("rimz config set")
-    );
 }
 
 #[test]

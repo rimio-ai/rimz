@@ -1130,47 +1130,47 @@ fn daemon_readiness(
     let remote_control = crate::remote_control::room_config(&machine.remote_control, record);
     // Repair refills host preconditions before judging them, so a restorable
     // gap does not tear down a working host for the duration of one tick.
-    crate::remote_control::prepare_hosts(&remote_control, envs);
-    crate::remote_control::ReadinessSnapshot::probe(
+    crate::remote_control::ReadinessSnapshot::prepare_and_probe(
         &remote_control,
         envs,
         Some(&record.project_root),
     )
 }
 
-pub(crate) fn ensure_daemon_view_with_readiness(
+pub(crate) fn sync_daemons(
     backend: &dyn MuxBackend,
-    workspace_id: &WorkspaceId,
-    session_name: &str,
-    record: &record::WorkspaceRecord,
+    workspace: &crate::workspace::KnownWorkspace,
     machine: &crate::config::MachineConfig,
-    readiness: &crate::remote_control::ReadinessSnapshot,
-) {
-    let Ok(state) = StatePaths::for_workspace(workspace_id.clone()) else {
-        tracing::debug!(
-            workspace = %workspace_id,
-            "daemon host sync skipped; state paths unavailable",
-        );
-        return;
-    };
-    let Ok(runtime) = RuntimePaths::for_state(&state) else {
-        tracing::debug!(
-            workspace = %workspace_id,
-            "daemon host sync skipped; runtime paths unavailable",
-        );
-        return;
-    };
-    let rimz_bin =
-        crate::workspace::resolve_recorded_rimz_bin(workspace_id, record.rimz_bin.as_deref());
-    let room = ViewRoom::recorded(workspace_id, session_name, record, &rimz_bin);
+) -> anyhow::Result<()> {
+    let state = StatePaths::for_project_root(&workspace.project_root)?;
+    let record = record::read(&state.workspace_record)?;
+    let envs = crate::remote_control::HostLoginEnvs::for_room(&state.workspace_record, machine)?;
+    let remote_control = crate::remote_control::room_config(&machine.remote_control, &record);
+    let readiness = crate::remote_control::ReadinessSnapshot::prepare_and_probe(
+        &remote_control,
+        &envs,
+        Some(&record.project_root),
+    );
+    let runtime = RuntimePaths::for_state(&state)?;
+    let rimz_bin = crate::workspace::resolve_recorded_rimz_bin(
+        &workspace.workspace_id,
+        record.rimz_bin.as_deref(),
+    );
+    let room = ViewRoom::recorded(
+        &workspace.workspace_id,
+        &workspace.session_name,
+        &record,
+        &rimz_bin,
+    );
     let sidebar = room.sidebar(&runtime, machine);
     let view = room
         .daemons(
-            readiness,
+            &readiness,
             crate::agents::runtime_control::installed_broker_bin().is_some(),
         )
         .unwrap_or_else(empty_daemons_view);
     let _ = repair_daemon_view(backend, &sidebar, &view);
+    Ok(())
 }
 
 #[cfg(test)]
