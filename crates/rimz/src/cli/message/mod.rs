@@ -289,7 +289,7 @@ impl MessageArgs {
             && self
                 .target
                 .as_deref()
-                .is_some_and(|target| target.starts_with('@') || target.contains(':'));
+                .is_some_and(|target| rimz::address::require_mention(target).is_ok());
         Some(super::ForwardSpec {
             wants_stdin,
             warn_ignored_stdin,
@@ -349,7 +349,7 @@ pub fn run(mut args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
                 return list_messages(ListArgs::default(), globals);
             };
             let target = target.to_owned();
-            if !target.starts_with('@') && !target.contains(':') {
+            if let Err(err) = rimz::address::require_mention(&target) {
                 if target.starts_with("msg_") {
                     return Err(UsageError::new(format!(
                         "did you mean `rimz message show {target}`?"
@@ -361,8 +361,7 @@ pub fn run(mut args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
                 // and the fix is the one word `require_mention` names; a bare
                 // word with nothing to deliver is a mistyped subcommand.
                 if args.text.is_some() || args.send.stdin || args.send.file.is_some() {
-                    rimz::address::require_mention(&target)
-                        .map_err(|err| UsageError::new(err.to_string()))?;
+                    return Err(UsageError::new(err.to_string()).into());
                 }
                 return Err(UsageError::new(format!(
                     "unknown subcommand `{target}`; expected list, show <id>, edit <id>, steer <id>, interrupt <id>, requeue <id>, cancel <id>..., clear [target], or an @agent target"

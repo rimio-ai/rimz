@@ -1160,6 +1160,7 @@ fn forward_spec_matches_closed_cli_table() {
     // `send::warn_ignored_stdin` set `warn_ignored_stdin`, and only when not reading stdin.
     for argv in [
         &["message", "@coder", "hello"][..],
+        &["message", "@claude#work:1", "hello"][..],
         &["message", "channel:work", "hello"][..],
         &["agents", "claude", "hi", "-p"][..],
         &["agents", "launch", "claude", "hi", "-p"][..],
@@ -1173,6 +1174,7 @@ fn forward_spec_matches_closed_cli_table() {
     }
     for argv in [
         &["message", "@coder", "--stdin"][..],
+        &["message", "claude#work:1", "hello"][..],
         &["message", "-", "hello"][..],
         &["message", "--filter", "kind=claude", "hello"][..],
         &["agents", "claude"][..],

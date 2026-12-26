@@ -732,8 +732,14 @@ fn select_with_launch_candidates<'a, C: Candidate<'a>>(
     matches
 }
 
+pub fn is_pane_target(raw: &str) -> bool {
+    raw.split_once('#')
+        .map_or(raw, |(head, _)| head)
+        .contains(':')
+}
+
 pub fn require_mention(raw: &str) -> Result<(), TargetErr> {
-    if raw.contains(':') || raw.starts_with('@') {
+    if is_pane_target(raw) || raw.starts_with('@') {
         return Ok(());
     }
     Err(TargetErr::MissingSigil {
@@ -1032,7 +1038,7 @@ pub fn reconcile_channel(
 }
 
 fn parse_target(raw: &str) -> Result<Target, TargetErr> {
-    if raw.contains(':') {
+    if is_pane_target(raw) {
         let pane = PaneId::parse(raw).map_err(|err| TargetErr::InvalidPaneId(err.to_string()))?;
         return Ok(Target::Pane(pane));
     }
@@ -1765,11 +1771,11 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
     scoped: bool,
 ) -> Option<String> {
     let launch_occupant = launch_occupants.iter().any(|occupant| occupant.same(agent));
-    let resolves_in = |text: &str, candidates: &[C]| {
+    let resolves = |text: &str| {
         let selector = classify_selector(text);
-        let exact = exact_session_match(&selector, candidates);
+        let exact = exact_session_match(&selector, scoped_peers);
         let matches = if exact.is_empty() {
-            select_with_launch_candidates(&selector, candidates, candidates)
+            select_with_launch_candidates(&selector, scoped_peers, launch_occupants)
         } else {
             exact
         };
@@ -1777,18 +1783,18 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
     };
     if launch_occupant
         && let Some(role) = agent.role()
-        && resolves_in(role, launch_occupants)
+        && resolves(role)
     {
         return Some(format!("@{role}"));
     }
     if let Some(name) = agent.name().filter(|_| agent.name_explicit())
-        && resolves_in(name, scoped_peers)
+        && resolves(name)
     {
         return Some(format!("@{name}"));
     }
     if launch_occupant
         && let Some(profile) = agent.profile().map(crate::config::display_profile_name)
-        && resolves_in(profile, launch_occupants)
+        && resolves(profile)
     {
         return Some(format!("@{profile}"));
     }
@@ -1806,7 +1812,7 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
         agent.session_id(),
     ];
     for candidate in candidates.into_iter().flatten() {
-        if resolves_in(candidate, scoped_peers) {
+        if resolves(candidate) {
             return Some(format!("@{candidate}"));
         }
     }
