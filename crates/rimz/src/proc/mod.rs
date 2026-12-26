@@ -1659,6 +1659,7 @@ pub fn tree_totals(root_pid: u32) -> Option<TreeTotals> {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TreeMemory {
+    pub(crate) rss_kb: u64,
     pub(crate) peak_rss_kb: u64,
     pub(crate) swap_kb: u64,
 }
@@ -1676,6 +1677,7 @@ fn parse_tree_memory(status: &str) -> Option<TreeMemory> {
         })
     };
     Some(TreeMemory {
+        rss_kb: field("VmRSS").unwrap_or(0),
         peak_rss_kb: field("VmHWM")?,
         swap_kb: field("VmSwap").unwrap_or(0),
     })
@@ -1715,6 +1717,7 @@ fn tree_memory_kb_with(
         stack.extend(children(pid));
         match memory(pid) {
             Some(memory) => {
+                total.rss_kb = total.rss_kb.saturating_add(memory.rss_kb);
                 total.peak_rss_kb = total.peak_rss_kb.saturating_add(memory.peak_rss_kb);
                 total.swap_kb = total.swap_kb.saturating_add(memory.swap_kb);
             }

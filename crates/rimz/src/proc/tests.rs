@@ -253,6 +253,7 @@ fn tree_peak_reads_high_water_and_rejects_missing_key() {
     assert_eq!(
         super::parse_tree_memory("VmHWM:\t    1800 kB\nVmSwap: 400 kB\n"),
         Some(super::TreeMemory {
+            rss_kb: 0,
             peak_rss_kb: 1800,
             swap_kb: 400
         })
@@ -260,6 +261,7 @@ fn tree_peak_reads_high_water_and_rejects_missing_key() {
     assert_eq!(
         super::parse_tree_memory("VmHWM: 100 kB\n"),
         Some(super::TreeMemory {
+            rss_kb: 0,
             peak_rss_kb: 100,
             swap_kb: 0
         })
@@ -289,11 +291,36 @@ fn tree_peak_sums_descendants_and_skips_unreadable_children() {
     assert_eq!(
         super::tree_memory_kb_with(1, &memory, &children),
         Some(super::TreeMemory {
+            rss_kb: 0,
             peak_rss_kb: 400,
             swap_kb: 60
         })
     );
     assert_eq!(super::tree_memory_kb_with(2, &memory, &children), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tree_memory_reads_and_sums_rss_with_peak_and_swap() {
+    let children = |pid| match pid {
+        1 => vec![2],
+        _ => vec![],
+    };
+    let memory = |pid| {
+        let status = match pid {
+            1 => "VmHWM: 1800 kB\nVmRSS: 1200 kB\nVmSwap: 400 kB\n",
+            _ => "VmHWM: 500 kB\nVmRSS: 300 kB\nVmSwap: 100 kB\n",
+        };
+        super::parse_tree_memory(status)
+    };
+    assert_eq!(
+        super::tree_memory_kb_with(1, &memory, &children),
+        Some(super::TreeMemory {
+            rss_kb: 1500,
+            peak_rss_kb: 2300,
+            swap_kb: 500,
+        })
+    );
 }
 
 #[test]

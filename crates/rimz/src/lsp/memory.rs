@@ -31,14 +31,22 @@ fn tree_with(
     status: impl FnOnce(u32) -> Option<crate::proc::TreeMemory>,
     rss: impl FnOnce(u32) -> Option<u64>,
 ) -> Reading {
-    let status = status(pid).unwrap_or_default();
-    let rss_kb = rss(pid).unwrap_or(0);
-    Reading {
-        rss_kb,
-        swap_kb: status.swap_kb,
-        peak_kb: status
-            .peak_rss_kb
-            .max(rss_kb.saturating_add(status.swap_kb)),
+    match status(pid) {
+        Some(status) => Reading {
+            rss_kb: status.rss_kb,
+            swap_kb: status.swap_kb,
+            peak_kb: status
+                .peak_rss_kb
+                .max(status.rss_kb.saturating_add(status.swap_kb)),
+        },
+        None => {
+            let rss_kb = rss(pid).unwrap_or(0);
+            Reading {
+                rss_kb,
+                swap_kb: 0,
+                peak_kb: rss_kb,
+            }
+        }
     }
 }
 
@@ -84,10 +92,11 @@ mod tests {
                 tree_with(
                     1,
                     |_| peak.map(|peak_rss_kb| crate::proc::TreeMemory {
+                        rss_kb: rss.unwrap_or(0),
                         peak_rss_kb,
-                        swap_kb: 50
+                        swap_kb: 50,
                     }),
-                    |_| rss
+                    |_| rss,
                 ),
                 Reading {
                     rss_kb: rss.unwrap_or(0),
@@ -96,6 +105,29 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn tree_uses_status_rss_without_second_walk() {
+        let reading = tree_with(
+            1,
+            |_| {
+                Some(crate::proc::TreeMemory {
+                    rss_kb: 120,
+                    peak_rss_kb: 150,
+                    swap_kb: 40,
+                })
+            },
+            |_| panic!("fallback rss walk must not run when status walk succeeded"),
+        );
+        assert_eq!(
+            reading,
+            Reading {
+                rss_kb: 120,
+                swap_kb: 40,
+                peak_kb: 160,
+            }
+        );
     }
 
     #[test]
