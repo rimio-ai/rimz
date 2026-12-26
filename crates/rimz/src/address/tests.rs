@@ -4009,3 +4009,374 @@ fn profile_handle_avoids_explicit_name_on_non_occupant_without_pane_frame() {
         );
     }
 }
+
+#[test]
+fn foreign_checkout_named_root_prints_resolvable_handles_while_trunk_keeps_root() {
+    let mut trunk = agent("claude", "session-trunk", None, "terminal_1");
+    trunk.name = Some("trunk-bot".to_owned());
+    trunk.worktree_path = Some("/repo".to_owned());
+    trunk.lane = Some(Lane::own(LaneHome::Trunk, "/repo"));
+    trunk.root_lane = true;
+
+    let mut foreign = agent("claude", "session-foreign", None, "terminal_2");
+    foreign.name = Some("foreign-bot".to_owned());
+    foreign.worktree_path = Some("/tmp/root".to_owned());
+    foreign.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/root"));
+
+    let mut trunk_codex = agent("codex", "session-trunk-codex", None, "terminal_3");
+    trunk_codex.name = None;
+    trunk_codex.worktree_path = Some("/repo".to_owned());
+    trunk_codex.lane = Some(Lane::own(LaneHome::Trunk, "/repo"));
+    trunk_codex.root_lane = true;
+
+    let mut foreign_nameless = agent("codex", "session-foreign-codex", None, "terminal_4");
+    foreign_nameless.name = None;
+    foreign_nameless.worktree_path = Some("/tmp/root".to_owned());
+    foreign_nameless.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/root"));
+
+    let pane_for = |row: &AgentState| PaneAgent {
+        pane_id: row.pane.as_ref().unwrap().pane_id.clone(),
+        kind: row.kind.clone(),
+        agent_id: Some(row.agent_id.clone()),
+        name: row.name.clone(),
+        name_explicit: row.name_explicit,
+        profile: row.profile.clone(),
+        role: row.role.clone(),
+        kind_ordinal: row.kind_ordinal,
+        pane_pid: None,
+        worktree_path: row.worktree_path.clone(),
+        worktree_branch: row.worktree_branch.clone(),
+        checkout: row.checkout.clone(),
+        channel: row.channel.clone(),
+        lane: row.lane.clone(),
+        root_lane: row.root_lane,
+    };
+
+    let mut snapshot = empty_snapshot();
+    snapshot.agent_panes = vec![pane_for(&trunk), pane_for(&foreign)].into();
+    snapshot.agents = vec![trunk, foreign, trunk_codex, foreign_nameless].into();
+
+    let peers = addressable_agents(&snapshot);
+    let trunk_handle = agent_handle(peers[0], &peers, true);
+    assert_eq!(trunk_handle, "@claude#root");
+    assert_eq!(
+        resolve_one(&snapshot, &trunk_handle, None, &context(None))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-trunk"
+    );
+
+    let foreign_handle = agent_handle(peers[1], &peers, true);
+    assert!(!foreign_handle.contains("#root"), "{foreign_handle}");
+    assert_eq!(foreign_handle, "@foreign-bot");
+    assert_eq!(
+        resolve_one(&snapshot, &foreign_handle, None, &context(None))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-foreign"
+    );
+
+    let nameless_handle = agent_handle(peers[3], &peers, true);
+    assert!(!nameless_handle.contains("#root"), "{nameless_handle}");
+    assert_eq!(nameless_handle, "@session-foreign-codex");
+    assert_eq!(
+        resolve_one(&snapshot, &nameless_handle, None, &context(None))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-foreign-codex"
+    );
+
+    for reader in [context(None), context(Some("other")), context(Some("root"))] {
+        for addr in [
+            paste_address(peers[1], &snapshot, &reader),
+            instance_address(peers[1], &snapshot, &reader),
+            paste_address(peers[3], &snapshot, &reader),
+        ] {
+            assert!(!addr.contains("#root"), "{addr}");
+            let expected = if addr.contains("codex") {
+                "session-foreign-codex"
+            } else {
+                "session-foreign"
+            };
+            assert_eq!(
+                resolve_one(&snapshot, &addr, None, &reader)
+                    .unwrap()
+                    .agent_id
+                    .as_str(),
+                expected,
+                "{addr} under {reader:?}"
+            );
+        }
+        let trunk_paste = paste_address(peers[0], &snapshot, &reader);
+        assert_eq!(
+            resolve_one(&snapshot, &trunk_paste, None, &reader)
+                .unwrap()
+                .agent_id
+                .as_str(),
+            "session-trunk",
+            "{trunk_paste} under {reader:?}"
+        );
+    }
+
+    let foreign_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("foreign-bot".to_owned()),
+        role: None,
+        profile: None,
+        channel: Some(LaneName::trunk()),
+    };
+    for target_channel in [
+        Some(LaneName::dashed("other")),
+        Some(LaneName::trunk()),
+        None,
+    ] {
+        let foreign_sender_handle =
+            agent_sender_handle(&foreign_sender, &peers, target_channel.as_ref()).unwrap();
+        assert_eq!(foreign_sender_handle, "@session-foreign");
+        for reader in [context(None), context(Some("other")), context(Some("root"))] {
+            assert_eq!(
+                resolve_one(&snapshot, &foreign_sender_handle, None, &reader)
+                    .unwrap()
+                    .agent_id
+                    .as_str(),
+                "session-foreign",
+                "{foreign_sender_handle} under {reader:?}"
+            );
+        }
+    }
+    let trunk_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("trunk-bot".to_owned()),
+        role: None,
+        profile: None,
+        channel: Some(LaneName::trunk()),
+    };
+    let trunk_sender_handle =
+        agent_sender_handle(&trunk_sender, &peers, Some(&LaneName::dashed("other"))).unwrap();
+    assert_eq!(trunk_sender_handle, "@trunk-bot#root");
+    assert_eq!(
+        resolve_one(
+            &snapshot,
+            &trunk_sender_handle,
+            None,
+            &context(Some("other"))
+        )
+        .unwrap()
+        .agent_id
+        .as_str(),
+        "session-trunk"
+    );
+
+    let mut foreign_coder = agent("claude", "session-foreign-coder", None, "terminal_7");
+    foreign_coder.name = Some("foreign-coder".to_owned());
+    foreign_coder.role = Some("coder".to_owned());
+    foreign_coder.profile = Some("spot.coder".to_owned());
+    foreign_coder.worktree_path = Some("/tmp/root".to_owned());
+    foreign_coder.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/root"));
+
+    let mut other_coder = agent("claude", "session-other-coder", Some("other"), "terminal_8");
+    other_coder.name = Some("other-coder".to_owned());
+    other_coder.role = Some("coder".to_owned());
+    other_coder.worktree_path = Some("/repo/.wt/other".to_owned());
+    other_coder.lane = Some(Lane::own(LaneHome::Worktree, "/repo/.wt/other"));
+
+    let mut trunk_coder = agent("claude", "session-trunk-coder", None, "terminal_9");
+    trunk_coder.name = Some("trunk-coder".to_owned());
+    trunk_coder.role = Some("coder".to_owned());
+    trunk_coder.worktree_path = Some("/repo".to_owned());
+    trunk_coder.lane = Some(Lane::own(LaneHome::Trunk, "/repo"));
+    trunk_coder.root_lane = true;
+
+    let mut laneless = agent("claude", "session-laneless", None, "terminal_10");
+    laneless.name = Some("laneless-bot".to_owned());
+    laneless.worktree_path = None;
+    laneless.lane = None;
+
+    let mut foreign_provisional = agent("claude", "launch_foreign_root", None, "terminal_11");
+    foreign_provisional.name = Some("foreign-provisional".to_owned());
+    foreign_provisional.role = Some("reviewer".to_owned());
+    foreign_provisional.worktree_path = Some("/tmp/root".to_owned());
+    foreign_provisional.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/root"));
+
+    let mut sender_snapshot = empty_snapshot();
+    sender_snapshot.agents = vec![
+        foreign_coder,
+        other_coder,
+        trunk_coder,
+        laneless,
+        foreign_provisional,
+    ]
+    .into();
+    let sender_peers = addressable_agents(&sender_snapshot);
+
+    let foreign_coder_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("foreign-coder".to_owned()),
+        role: Some("coder".to_owned()),
+        profile: Some("spot.coder".to_owned()),
+        channel: Some(LaneName::trunk()),
+    };
+    for target_channel in [
+        Some(LaneName::dashed("other")),
+        Some(LaneName::trunk()),
+        None,
+    ] {
+        let handle = agent_sender_handle(
+            &foreign_coder_sender,
+            &sender_peers,
+            target_channel.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(handle, "@session-foreign-coder");
+        let rendered = message_header(
+            &foreign_coder_sender,
+            &sender_peers,
+            target_channel.as_ref(),
+        )
+        .unwrap();
+        let (_, parsed_from, _) = parse_message_header(&(rendered + "hi")).unwrap();
+        assert_eq!(parsed_from, "@session-foreign-coder");
+        for reader in [context(None), context(Some("other")), context(Some("root"))] {
+            assert_eq!(
+                resolve_one(&sender_snapshot, &parsed_from, None, &reader)
+                    .unwrap()
+                    .agent_id
+                    .as_str(),
+                "session-foreign-coder",
+                "{parsed_from} under {reader:?}"
+            );
+        }
+    }
+
+    let laneless_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("laneless-bot".to_owned()),
+        role: None,
+        profile: None,
+        channel: None,
+    };
+    assert_eq!(
+        agent_sender_handle(
+            &laneless_sender,
+            &sender_peers,
+            Some(&LaneName::dashed("other"))
+        )
+        .as_deref(),
+        Some("@laneless-bot")
+    );
+
+    let provisional_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("foreign-provisional".to_owned()),
+        role: Some("reviewer".to_owned()),
+        profile: None,
+        channel: Some(LaneName::trunk()),
+    };
+    assert_eq!(
+        agent_sender_handle(
+            &provisional_sender,
+            &sender_peers,
+            Some(&LaneName::dashed("other"))
+        )
+        .as_deref(),
+        Some("@reviewer")
+    );
+
+    let offline_sender = MessageSender::Agent {
+        agent_id: None,
+        kind: AgentKind::new_unchecked("claude"),
+        name: Some("offline-bot".to_owned()),
+        role: None,
+        profile: None,
+        channel: Some(LaneName::trunk()),
+    };
+    assert_eq!(
+        agent_sender_handle(
+            &offline_sender,
+            &sender_peers,
+            Some(&LaneName::dashed("other"))
+        )
+        .as_deref(),
+        Some("@offline-bot#root")
+    );
+
+    let mut trunk_team = agent(
+        "claude",
+        "session-trunk-team",
+        Some("trunk-lead"),
+        "terminal_5",
+    );
+    trunk_team.team = Some("alpha".to_owned());
+    trunk_team.role = Some("lead".to_owned());
+    trunk_team.worktree_path = Some("/repo".to_owned());
+    trunk_team.lane = Some(Lane::own(LaneHome::Trunk, "/repo"));
+    trunk_team.root_lane = true;
+    let mut foreign_team = agent(
+        "claude",
+        "session-foreign-team",
+        Some("foreign-lead"),
+        "terminal_6",
+    );
+    foreign_team.team = Some("beta".to_owned());
+    foreign_team.role = Some("lead".to_owned());
+    foreign_team.worktree_path = Some("/tmp/root".to_owned());
+    foreign_team.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/root"));
+    let cohorts = team_cohorts([&trunk_team, &foreign_team]);
+    let trunk_cohort = cohorts.iter().find(|c| c.team() == "alpha").unwrap();
+    let foreign_cohort = cohorts.iter().find(|c| c.team() == "beta").unwrap();
+    assert_eq!(
+        trunk_cohort.unique_leader_address(&cohorts).as_deref(),
+        Some("@leader#root")
+    );
+    assert_eq!(foreign_cohort.unique_leader_address(&cohorts), None);
+
+    let pane_peers: Vec<&PaneAgent> = snapshot.agent_panes.iter().collect();
+    let trunk_pane_addr = pane_peers[0].address(&pane_peers);
+    assert_eq!(trunk_pane_addr, "@claude#root");
+    assert_eq!(
+        resolve_targets(&snapshot, &trunk_pane_addr, None, &context(None)).unwrap()[0]
+            .agent_id
+            .as_deref(),
+        Some("session-trunk")
+    );
+    let foreign_pane_addr = pane_peers[1].address(&pane_peers);
+    assert!(!foreign_pane_addr.contains("#root"), "{foreign_pane_addr}");
+    assert_eq!(
+        resolve_targets(&snapshot, &foreign_pane_addr, None, &context(None)).unwrap()[0]
+            .agent_id
+            .as_deref(),
+        Some("session-foreign")
+    );
+
+    let err = resolve_one(&snapshot, "@foreign-bot", None, &context(Some("other"))).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TargetErr::NoMatchInChannel {
+                correction_channel: None,
+                ..
+            }
+        ),
+        "foreign root must not suggest #root: {err:?}"
+    );
+    let trunk_err =
+        resolve_one(&snapshot, "@trunk-bot", None, &context(Some("other"))).unwrap_err();
+    assert!(
+        matches!(
+            trunk_err,
+            TargetErr::NoMatchInChannel {
+                correction_channel: Some(ref ch),
+                ..
+            } if ch == "root"
+        ),
+        "trunk agent must keep #root correction: {trunk_err:?}"
+    );
+}

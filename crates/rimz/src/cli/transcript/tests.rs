@@ -295,6 +295,7 @@ fn render_entry(
         source: LineSource::Log {
             kind,
             agent: agent_key(),
+            sender: None,
             id: None,
             opener_hidden: false,
         },
@@ -2184,6 +2185,188 @@ fn focus_and_speaker_use_petname_sender_address() {
     assert_eq!(
         chat_entry_for_log_entry(&focal, &identities, false).from,
         "@calm-fox"
+    );
+}
+
+#[test]
+fn focus_keeps_messages_sent_with_session_id_from() {
+    let mut coder = log_entry(
+        "claude",
+        "sess-coder",
+        TranscriptKind::Assistant,
+        None,
+        "ready",
+    );
+    coder.role = Some("coder".to_owned());
+    coder.channel = Some(rimz::ids::LaneName::dashed("root"));
+    let mut rival = log_entry(
+        "claude",
+        "sess-rival",
+        TranscriptKind::Assistant,
+        None,
+        "rival",
+    );
+    rival.role = Some("coder".to_owned());
+    rival.channel = Some(rimz::ids::LaneName::dashed("root"));
+    let mut same_lane = log_entry(
+        "codex",
+        "sess-reviewer",
+        TranscriptKind::Message,
+        Some("@sess-coder"),
+        "please review",
+    );
+    same_lane.role = Some("reviewer".to_owned());
+    same_lane.channel = Some(rimz::ids::LaneName::dashed("root"));
+    let mut cross_lane = log_entry(
+        "codex",
+        "sess-other-reviewer",
+        TranscriptKind::Message,
+        Some("@sess-coder"),
+        "cross-lane note",
+    );
+    cross_lane.role = Some("reviewer".to_owned());
+    cross_lane.channel = Some(rimz::ids::LaneName::dashed("other"));
+
+    let identities = build_identities(&[
+        coder.clone(),
+        rival.clone(),
+        same_lane.clone(),
+        cross_lane.clone(),
+    ]);
+    let scope = Scope {
+        channel: Some("root".to_owned()),
+        focus: Some("@coder".to_owned()),
+        focus_keys: Some(BTreeSet::from([entry_key(&coder)])),
+        live_focus: None,
+        include_channel: false,
+    };
+    let same_lane_chat = chat_entry_for_log_entry(&same_lane, &identities, false);
+    let cross_lane_chat = chat_entry_for_log_entry(&cross_lane, &identities, true);
+
+    assert!(entry_matches_focus(
+        &same_lane,
+        &same_lane_chat,
+        &scope,
+        &identities
+    ));
+    assert!(sender_matches_focus(
+        &cross_lane_chat.from,
+        scope.focus_keys.as_ref().unwrap(),
+        &identities,
+        Some("other"),
+    ));
+    assert!(!sender_matches_focus(
+        &same_lane_chat.from,
+        &BTreeSet::from([entry_key(&rival)]),
+        &identities,
+        Some("root"),
+    ));
+
+    let without_sender_entries = build_identities(std::slice::from_ref(&same_lane));
+    assert!(sender_matches_focus(
+        &same_lane_chat.from,
+        scope.focus_keys.as_ref().unwrap(),
+        &without_sender_entries,
+        Some("root"),
+    ));
+}
+
+#[test]
+fn session_id_from_joins_reply_thread_and_keeps_sender_brand_color() {
+    let mut msg_1 = log_entry(
+        "codex",
+        "sess-reviewer",
+        TranscriptKind::Message,
+        Some("@sess-coder"),
+        "ready for review",
+    );
+    msg_1.at = ts("2026-06-28T04:00:00Z");
+    msg_1.role = Some("reviewer".to_owned());
+    msg_1.channel = Some(rimz::ids::LaneName::dashed("root"));
+    msg_1.message_id = Some(rimz::ids::MessageId::parse("msg_0000000000000001").unwrap());
+
+    let mut msg_2 = log_entry(
+        "claude",
+        "sess-coder",
+        TranscriptKind::Message,
+        Some("@sess-reviewer"),
+        "looks good",
+    );
+    msg_2.at = ts("2026-06-28T04:01:00Z");
+    msg_2.role = Some("coder".to_owned());
+    msg_2.channel = Some(rimz::ids::LaneName::dashed("root"));
+    msg_2.message_id = Some(rimz::ids::MessageId::parse("msg_0000000000000002").unwrap());
+    msg_2.reply_to = vec![rimz::ids::MessageId::parse("msg_0000000000000001").unwrap()];
+
+    let mut msg_3 = log_entry(
+        "gemini",
+        "sess-tester",
+        TranscriptKind::Message,
+        Some("@sess-reviewer"),
+        "please verify",
+    );
+    msg_3.at = ts("2026-06-28T04:02:00Z");
+    msg_3.role = Some("tester".to_owned());
+    msg_3.channel = Some(rimz::ids::LaneName::dashed("root"));
+    msg_3.message_id = Some(rimz::ids::MessageId::parse("msg_0000000000000003").unwrap());
+    msg_3.reply_to = vec![rimz::ids::MessageId::parse("msg_0000000000000001").unwrap()];
+
+    let mut swapped_reply = log_entry(
+        "claude",
+        "sess-coder-2",
+        TranscriptKind::Message,
+        Some("@sess-reviewer"),
+        "after swap",
+    );
+    swapped_reply.at = ts("2026-06-28T04:01:30Z");
+    swapped_reply.role = Some("coder".to_owned());
+    swapped_reply.channel = Some(rimz::ids::LaneName::dashed("root"));
+    swapped_reply.message_id = Some(rimz::ids::MessageId::parse("msg_0000000000000004").unwrap());
+    swapped_reply.reply_to = vec![rimz::ids::MessageId::parse("msg_0000000000000001").unwrap()];
+
+    let log = [
+        msg_1.clone(),
+        msg_2.clone(),
+        swapped_reply.clone(),
+        msg_3.clone(),
+    ];
+    let identities = build_identities(&log);
+    let r1 = render_entry_for_log_entry(&msg_1, &identities, false);
+    let r2 = render_entry_for_log_entry(&msg_2, &identities, false);
+    let r_swapped = render_entry_for_log_entry(&swapped_reply, &identities, false);
+    let r3 = render_entry_for_log_entry(&msg_3, &identities, false);
+
+    let display = assemble_threads(&[r1.clone(), r2, r_swapped, r3], 0, false);
+    assert!(display[0].lane.is_margin());
+    assert!(!display[1].lane.is_margin());
+    assert_eq!(display[1].block, display[0].block);
+    assert!(!display[2].lane.is_margin());
+    assert_eq!(display[2].block, display[0].block);
+    assert!(display[3].lane.is_margin());
+    assert_ne!(display[3].block, display[0].block);
+
+    let flip = flip_entry(
+        "2026-06-28T04:01:00Z",
+        "coder",
+        Some("Implement"),
+        "Review",
+        Some("ready"),
+    );
+    let flip_display = assemble_threads(&[r1.clone(), flip], 0, false);
+    assert_eq!(flip_display[1].block, flip_display[0].block);
+
+    let tz = TimeZone::get("America/New_York").expect("timezone");
+    let today = jiff::civil::date(2026, 6, 28);
+    let single = flat_entries(&[r1], 0);
+    let mut raw = Vec::new();
+    render_display_chat_to(&mut raw, None, &single, &tz, today, Prose::Raw).expect("render");
+    let raw = String::from_utf8(raw).expect("utf8");
+    assert!(
+        raw.contains(&render::paint(
+            render::palette::identity("claude").bold(),
+            "@sess-coder"
+        )),
+        "{raw:?}"
     );
 }
 

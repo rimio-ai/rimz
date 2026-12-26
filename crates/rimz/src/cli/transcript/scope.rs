@@ -95,7 +95,32 @@ pub(super) fn sender_matches_focus(
     channel_filter: Option<&str>,
 ) -> bool {
     let matches = matching_handle_keys(sender, channel_filter, identities);
-    !matches.is_empty() && matches.iter().all(|key| focus.contains(key))
+    if !matches.is_empty() {
+        return matches.iter().all(|key| focus.contains(key));
+    }
+    exact_session_handle(sender)
+        .is_some_and(|session_id| focus.iter().any(|key| key.1.as_str() == session_id))
+}
+
+pub(super) fn exact_session_handle(handle: &str) -> Option<&str> {
+    let (base, channel) = split_rendered_handle(handle);
+    channel
+        .is_none()
+        .then(|| base.strip_prefix('@'))
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
+
+pub(super) fn resolve_session_identity<'a>(
+    handle: &str,
+    identities: &'a HashMap<AgentKey, Identity>,
+) -> Option<(&'a AgentKey, &'a Identity)> {
+    let session_id = exact_session_handle(handle)?;
+    let mut matches = identities
+        .iter()
+        .filter(|(key, _)| key.1.as_str() == session_id);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 pub(super) fn matching_handle_keys<'a>(
@@ -103,6 +128,16 @@ pub(super) fn matching_handle_keys<'a>(
     channel_filter: Option<&str>,
     identities: &'a HashMap<AgentKey, Identity>,
 ) -> Vec<&'a AgentKey> {
+    if let Some(session_id) = exact_session_handle(handle) {
+        let mut exact: Vec<_> = identities
+            .keys()
+            .filter(|key| key.1.as_str() == session_id)
+            .collect();
+        if !exact.is_empty() {
+            exact.sort();
+            return exact;
+        }
+    }
     let (base, channel) = split_rendered_handle(handle);
     let mut matches: Vec<_> = identities
         .iter()

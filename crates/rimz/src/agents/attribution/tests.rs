@@ -2110,6 +2110,58 @@ fn same_handle_sent_messages_credit_the_seat_registered_before_each_send() {
 }
 
 #[test]
+fn session_id_sent_messages_credit_any_folded_session_across_lanes() {
+    let foreign_root = Path::new("/x/root");
+    let make_foreign = |id: &str, kind: &str, role: &str, registered: i64| {
+        let mut seat = agent(foreign_root, id, kind, registered);
+        seat.lane = Some(crate::ids::Lane::own(
+            crate::ids::LaneHome::Foreign,
+            foreign_root.to_string_lossy(),
+        ));
+        seat.team = Some("forge".to_owned());
+        seat.role = Some(role.to_owned());
+        seat
+    };
+    let coder_old = make_foreign("sess-coder-old", "claude", "coder", 10);
+    let coder_new = make_foreign("sess-coder-new", "claude", "coder", 100);
+    let mut other_coder = agent(Path::new("/repo/other"), "sess-other-coder", "claude", 10);
+    other_coder.team = Some("forge".to_owned());
+    other_coder.role = Some("coder".to_owned());
+    other_coder.tool_calls.insert("exec".to_owned(), 1);
+
+    let msg = |seconds: i64, receiver: &str, channel: &str, from: &str| {
+        let mut entry = TranscriptEntry::new(
+            at(seconds),
+            AgentKind::new_unchecked("codex"),
+            AgentSessionId::from(receiver),
+            TranscriptKind::Message,
+            "update".to_owned(),
+        );
+        entry.channel = Some(crate::ids::LaneName::dashed(channel));
+        entry.from = Some(from.to_owned());
+        entry
+    };
+    let transcript = [
+        msg(5, "sess-reviewer", "root", "@sess-coder-old"),
+        msg(50, "sess-reviewer", "root", "@sess-coder-old"),
+        msg(150, "sess-other-reviewer", "other", "@sess-coder-new"),
+    ];
+
+    let report = build_with(&[coder_old, coder_new, other_coder], &[], &transcript);
+    let members = &report.groups[0].members;
+    let foreign = members
+        .iter()
+        .find(|member| member.sessions == 2)
+        .expect("foreign root coder should stay in report via sent-message credit");
+    assert_eq!(foreign.messages.to_teammates, 2);
+    let other = members
+        .iter()
+        .find(|member| member.sessions == 1)
+        .expect("other lane coder");
+    assert_eq!(other.messages.to_teammates, 0);
+}
+
+#[test]
 fn member_prefers_context_model_and_effort_over_durable_scalars() {
     use crate::agents::AgentContext;
 

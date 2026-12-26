@@ -130,10 +130,17 @@ pub(crate) struct RenderEntry {
 }
 
 #[derive(Clone, Debug)]
+struct SenderIdentity {
+    kind: AgentKind,
+    base_handle: String,
+}
+
+#[derive(Clone, Debug)]
 enum LineSource {
     Log {
         kind: TranscriptKind,
         agent: AgentKey,
+        sender: Option<SenderIdentity>,
         id: Option<AskId>,
         /// The turn's latest-opener fallback pointed at a hidden harness
         /// opener, so no older visible opener may stand in for it.
@@ -155,6 +162,20 @@ impl RenderEntry {
             LineSource::Log { agent, .. } => Some(agent),
             LineSource::Stage => None,
         }
+    }
+
+    fn sender(&self) -> Option<&SenderIdentity> {
+        match &self.source {
+            LineSource::Log { sender, .. } => sender.as_ref(),
+            LineSource::Stage => None,
+        }
+    }
+
+    fn sender_base_handle(&self) -> &str {
+        self.sender().map_or_else(
+            || chat::base_handle(&self.chat.from),
+            |sender| sender.base_handle.as_str(),
+        )
     }
 
     fn is_harness(&self) -> bool {
