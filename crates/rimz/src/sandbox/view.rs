@@ -159,12 +159,10 @@ pub struct VerifyReplyWire {
 pub struct ForwardedSession {
     caller_view: CallerView,
     view_cwd: Option<PathBuf>,
-    #[cfg(unix)]
     verify_stream: Option<Mutex<std::os::unix::net::UnixStream>>,
 }
 
 impl ForwardedSession {
-    #[cfg(unix)]
     pub fn with_verify(
         caller_view: CallerView,
         view_cwd: Option<PathBuf>,
@@ -181,7 +179,6 @@ impl ForwardedSession {
         Self {
             caller_view,
             view_cwd,
-            #[cfg(unix)]
             verify_stream: None,
         }
     }
@@ -225,49 +222,41 @@ pub fn request_forwarded_verify(
     cmd: &str,
     cap: Duration,
 ) -> Option<Result<CheckOutcome, String>> {
-    #[cfg(not(unix))]
-    {
-        let _ = (cwd, cmd, cap);
-        None
+    let session = FORWARDED_SESSION.get()?;
+    let stream = session.verify_stream.as_ref()?;
+    let mut guard = stream
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let request = VerifyRequestWire {
+        cwd: cwd.to_path_buf(),
+        cmd: cmd.to_owned(),
+        timeout_ms: u64::try_from(cap.as_millis()).unwrap_or(u64::MAX),
+    };
+    let encoded = match serde_json::to_string(&request) {
+        Ok(encoded) => encoded,
+        Err(err) => return Some(Err(format!("encoding verify request: {err}"))),
+    };
+    if let Err(err) = writeln!(&mut *guard, "{encoded}") {
+        return Some(Err(format!("sending verify request to caller view: {err}")));
     }
-    #[cfg(unix)]
-    {
-        let session = FORWARDED_SESSION.get()?;
-        let stream = session.verify_stream.as_ref()?;
-        let mut guard = stream
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let request = VerifyRequestWire {
-            cwd: cwd.to_path_buf(),
-            cmd: cmd.to_owned(),
-            timeout_ms: u64::try_from(cap.as_millis()).unwrap_or(u64::MAX),
-        };
-        let encoded = match serde_json::to_string(&request) {
-            Ok(encoded) => encoded,
-            Err(err) => return Some(Err(format!("encoding verify request: {err}"))),
-        };
-        if let Err(err) = writeln!(&mut *guard, "{encoded}") {
-            return Some(Err(format!("sending verify request to caller view: {err}")));
-        }
-        if let Err(err) = guard.flush() {
-            return Some(Err(format!(
-                "flushing verify request to caller view: {err}"
-            )));
-        }
-        let mut line = String::new();
-        let mut reader = BufReader::new(&*guard);
-        match reader.read_line(&mut line) {
-            Ok(0) => Some(Err(
-                "caller view closed before answering verify check".to_owned()
-            )),
-            Ok(_) => match serde_json::from_str::<VerifyReplyWire>(line.trim()) {
-                Ok(reply) => Some(reply.outcome.map(VerifyOutcomeWire::into_outcome)),
-                Err(err) => Some(Err(format!(
-                    "decoding verify reply from caller view: {err}"
-                ))),
-            },
-            Err(err) => Some(Err(format!("reading verify reply from caller view: {err}"))),
-        }
+    if let Err(err) = guard.flush() {
+        return Some(Err(format!(
+            "flushing verify request to caller view: {err}"
+        )));
+    }
+    let mut line = String::new();
+    let mut reader = BufReader::new(&*guard);
+    match reader.read_line(&mut line) {
+        Ok(0) => Some(Err(
+            "caller view closed before answering verify check".to_owned()
+        )),
+        Ok(_) => match serde_json::from_str::<VerifyReplyWire>(line.trim()) {
+            Ok(reply) => Some(reply.outcome.map(VerifyOutcomeWire::into_outcome)),
+            Err(err) => Some(Err(format!(
+                "decoding verify reply from caller view: {err}"
+            ))),
+        },
+        Err(err) => Some(Err(format!("reading verify reply from caller view: {err}"))),
     }
 }
 
