@@ -12,7 +12,7 @@
 //! commit, and a note for maintainers goes in a `//` comment instead.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -880,29 +880,15 @@ impl Block for Workflow {
         if target.text().trim().is_empty() {
             return Some(format!("`{}` is blank", target.field()));
         }
-        if let WorkflowTarget::Name(name) = target {
-            let mut components = std::path::Path::new(name).components();
-            if !matches!(
-                (components.next(), components.next()),
-                (Some(std::path::Component::Normal(_)), None)
-            ) {
-                return Some(
-                    "`name` is an installed workflow's name, not a path; pass `path` instead"
-                        .to_owned(),
-                );
-            }
-        }
-        if self.worktree.is_some() && self.cwd.is_some() {
-            return Some("give at most one of `worktree` and `cwd`".to_owned());
-        }
-        if self
-            .cwd
-            .as_deref()
-            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
+        if let WorkflowTarget::Name(name) = target
+            && !is_installed_workflow_name(name)
         {
-            return Some("`cwd` is blank".to_owned());
+            return Some(
+                "`name` is an installed workflow's name, not a path; pass `path` instead"
+                    .to_owned(),
+            );
         }
-        blank_worktree(self.worktree.as_deref())
+        workflow_root_refusal(self.worktree.as_deref(), self.cwd.as_deref())
             .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))
             .or_else(|| {
                 let error = crate::harness::duration::parse_when(self.give_up.as_deref()?).err()?;
@@ -929,15 +915,12 @@ impl Block for Schedule {
         if self.overlap.is_some() && !self.repeats() {
             return Some("`overlap` takes a repeating trigger".to_owned());
         }
-        if let Some(name) = self.worktree.as_deref() {
-            if name.trim().is_empty() {
-                return Some("`worktree` is blank".to_owned());
-            }
-            if let Some(reason) =
-                flag_refusal("worktree", name).or_else(|| nul_refusal("worktree", Some(name)))
-            {
-                return Some(reason);
-            }
+        if let Some(name) = self.worktree.as_deref()
+            && let Some(reason) = blank_worktree(Some(name))
+                .or_else(|| flag_refusal("worktree", name))
+                .or_else(|| nul_refusal("worktree", Some(name)))
+        {
+            return Some(reason);
         }
         if let Some(reason) = nul_refusal("value", Some(&self.value))
             .or_else(|| nul_refusal("for", self.hold.as_deref()))
@@ -955,7 +938,11 @@ impl Block for Schedule {
         };
         value_refusal
             .or_else(|| delay_refusal("for", self.hold.as_deref()))
-            .or_else(|| self.carried_refusal(caller))
+            .or_else(|| {
+                (caller == Caller::Script)
+                    .then(|| self.carried_refusal())
+                    .flatten()
+            })
     }
 }
 
@@ -1001,15 +988,10 @@ impl Schedule {
         }
     }
 
-    fn carried_refusal(&self, caller: Caller) -> Option<String> {
+    fn carried_refusal(&self) -> Option<String> {
         match self.tool {
             ScheduleTool::Agent => self.booked::<Agent>().err(),
             ScheduleTool::Team => self.booked::<Team>().err(),
-            // For `Caller::Tool`, `mcp::catalog::parse_schedule` and
-            // `mcp_tools::schedule::book_for_run` parse the carried workflow arguments with their
-            // own booking types (`WorkflowArgs` and `ScriptBookedWorkflow`), which accept only an
-            // installed `name` (with optional `cwd`, mutually exclusive with top-level `worktree`).
-            ScheduleTool::Workflow if caller == Caller::Tool => None,
             ScheduleTool::Workflow => self.booked::<Workflow>().err(),
             ScheduleTool::Shell => self.booked::<Shell>().err(),
         }
@@ -1161,11 +1143,40 @@ fn carried_reason(reason: String) -> String {
     }
 }
 
-fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
+pub(crate) fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
     fields
         .iter()
         .find(|(_, value)| value.trim().is_empty())
         .map(|(field, _)| format!("`{field}` is blank"))
+}
+
+pub(crate) fn installed_workflow_refusal(
+    name: &str,
+    worktree: Option<&str>,
+    cwd: Option<&Path>,
+) -> Option<String> {
+    if !is_installed_workflow_name(name) {
+        return Some("`name` is an installed workflow's name, not a path".to_owned());
+    }
+    workflow_root_refusal(worktree, cwd)
+}
+
+fn is_installed_workflow_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+fn workflow_root_refusal(worktree: Option<&str>, cwd: Option<&Path>) -> Option<String> {
+    if worktree.is_some() && cwd.is_some() {
+        return Some("give at most one of `worktree` and `cwd`".to_owned());
+    }
+    if cwd.is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty())) {
+        return Some("`cwd` is blank".to_owned());
+    }
+    blank_worktree(worktree)
 }
 
 fn blank_worktree(worktree: Option<&str>) -> Option<String> {
