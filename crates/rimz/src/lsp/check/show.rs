@@ -209,6 +209,14 @@ fn resolve_argument(
 }
 
 fn parse_argument(argument: &str) -> super::super::Result<(Anchor, Option<Position>)> {
+    let mut anchors = extract(&format!("`{argument}`"));
+    let extracted = (anchors.len() == 1 && anchors[0].text == argument).then(|| anchors.remove(0));
+    let fallback = match extracted {
+        Some(anchor) if anchor.qualifier.is_some() || anchor.symbol.is_some() => {
+            return Ok((anchor, None));
+        }
+        other => other,
+    };
     if let Ok(query::Target::Position { path, position }) =
         query::Target::parse(query::Verb::Def, argument)
     {
@@ -222,9 +230,8 @@ fn parse_argument(argument: &str) -> super::super::Result<(Anchor, Option<Positi
             Some(position),
         ));
     }
-    let mut anchors = extract(&format!("`{argument}`"));
-    if anchors.len() == 1 && anchors[0].text == argument {
-        return Ok((anchors.remove(0), None));
+    if let Some(anchor) = fallback {
+        return Ok((anchor, None));
     }
     Err(LspErr::Protocol(format!(
         "invalid anchor {argument}; use path::Symbol, a symbol name, path:line, path:line:col, \
