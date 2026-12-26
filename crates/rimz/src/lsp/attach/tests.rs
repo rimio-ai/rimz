@@ -288,7 +288,8 @@ fn target_admit_refuses_surviving_untrusted_broker() {
     let dir = registry::directory(&root, "rust").unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     let _cleanup = Cleanup(dir.clone());
-    let listener = UnixListener::bind(dir.join("sock")).unwrap();
+    let sock_path = dir.join("sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
 
     let pid = std::process::id();
     let entry: registry::Entry = serde_json::from_value(json!({
@@ -313,18 +314,29 @@ fn target_admit_refuses_surviving_untrusted_broker() {
     registry::publish(&entry).unwrap();
 
     let broker = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let req: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(req["op"], "retire");
-        assert_eq!(req["reason"], "untrusted");
-        writeln!(
-            stream,
-            r#"{{"ok":true,"exiting":false,"nonce":"surviving-untrusted"}}"#
-        )
-        .unwrap();
+        let mut retires = 0;
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            if req["op"] == "done" {
+                break retires;
+            }
+            if req["op"] != "retire" {
+                let reply = json!({"ok": req["op"] == "hello", "nonce": "surviving-untrusted"});
+                let _ = writeln!(stream, "{reply}");
+                continue;
+            }
+            assert_eq!(req["reason"], "untrusted");
+            retires += 1;
+            writeln!(
+                stream,
+                r#"{{"ok":true,"exiting":false,"nonce":"surviving-untrusted"}}"#
+            )
+            .unwrap();
+        }
     });
 
     let machine_cfg: LspServerConfig = serde_json::from_value(json!({
@@ -354,7 +366,13 @@ fn target_admit_refuses_surviving_untrusted_broker() {
         .admit(&mut queue)
         .err()
         .expect("surviving untrusted broker must not be admitted");
-    broker.join().unwrap();
+    let mut stop = UnixStream::connect(&sock_path).unwrap();
+    writeln!(stop, r#"{{"op":"done"}}"#).unwrap();
+    assert_eq!(
+        broker.join().unwrap(),
+        1,
+        "admit must send exactly one retire"
+    );
     assert!(
         matches!(&err, LspErr::Held(got) if *got == refusal),
         "expected held refusal, got {err}"
