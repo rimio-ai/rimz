@@ -1672,15 +1672,7 @@ fn record_redeem_attempt(attempt: RedeemAttempt<'_>) {
         credits: attempt.report.credits,
         outcome,
         windows_reset: attempt.report.windows_reset,
-        window_resets: attempt
-            .report
-            .window_resets
-            .iter()
-            .map(|entry| rimz::agents::spending::quota::QuotaWindowReset {
-                duration_mins: entry.duration_mins,
-                resets_at: entry.resets_at,
-            })
-            .collect(),
+        window_resets: attempt.report.window_resets.clone(),
         soonest_expiry: attempt.report.soonest_expiry,
         natural_reset: attempt.report.natural_reset,
         error: attempt.error,

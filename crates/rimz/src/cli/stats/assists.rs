@@ -2,8 +2,9 @@ use super::panel::{kv, two_column};
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
+use rimz::agents::spending::quota::QuotaWindowReset;
 use rimz::harness::assist_log::{
-    self, Assist, AssistRecord, AssistWindowReset, AutoApproveOutcome, StallInterruptOutcome,
+    self, Assist, AssistRecord, AutoApproveOutcome, StallInterruptOutcome,
 };
 use rimz::harness::auto_redeem::RedeemReason;
 use rimz::ids::{AgentKind, AgentSessionId};
@@ -261,7 +262,7 @@ pub(super) enum AssistEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         outcome: Option<String>,
         windows_reset: bool,
-        window_resets: Vec<AssistWindowReset>,
+        window_resets: Vec<QuotaWindowReset>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -2947,7 +2948,7 @@ fn compact_threshold(threshold: AutoCompact) -> String {
     }
 }
 
-fn reset_facts(windows: &[AssistWindowReset], zone: &jiff::tz::TimeZone) -> String {
+fn reset_facts(windows: &[QuotaWindowReset], zone: &jiff::tz::TimeZone) -> String {
     let facts = windows
         .iter()
         .map(|window| {
