@@ -2538,16 +2538,9 @@ fn query_open_gt_prs(
 ) -> Result<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>), ProbeFailureReason> {
     let args = forge::gt_pr_list_args("open", &group.origin_url);
     let output = command(&group.worktree, "gt", &args).map_err(GtCommandErr::reason)?;
-    let links = forge::parse_gt_pr_list_links(&output, group.repo_slug.as_deref())
+    forge::parse_gt_pr_list(&output, group.repo_slug.as_deref())
         .inspect_err(|err| tracing::debug!(error = %err, "forge PR open-set parse failed"))
-        .map_err(|_| ProbeFailureReason::Error)?;
-    let open = match group.repo_slug.as_deref() {
-        Some(slug) => {
-            forge::parse_gt_open_prs(&output, slug).map_err(|_| ProbeFailureReason::Error)?
-        }
-        None => Vec::new(),
-    };
-    Ok((links, open))
+        .map_err(|_| ProbeFailureReason::Error)
 }
 
 struct ProbeState {
@@ -2632,14 +2625,13 @@ fn probe_gt_list_with(
     output: &str,
     detail: impl FnOnce(&Target, &str, u64) -> GtDetail,
 ) -> ProbeState {
-    let candidate =
-        match forge::parse_gt_pr_list_json(output, &target.branch, target.repo_slug.as_deref()) {
-            Ok(candidate) => candidate,
-            Err(err) => {
-                tracing::debug!(error = %err, "gitea PR state parse failed");
-                return ProbeState::failed(ProbeFailureReason::Error);
-            }
-        };
+    let candidate = match forge::parse_gt_pr_list(output, target.repo_slug.as_deref()) {
+        Ok((mut links, _)) => links.remove(&target.branch),
+        Err(err) => {
+            tracing::debug!(error = %err, "gitea PR state parse failed");
+            return ProbeState::failed(ProbeFailureReason::Error);
+        }
+    };
     let Some(candidate) = candidate else {
         return ProbeState::ok(None);
     };
