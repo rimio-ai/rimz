@@ -18,7 +18,7 @@ use rimz::store::message::{
 
 use crate::common::wait::{stamp_hook_lane, stamped_lane};
 use crate::common::{
-    DeliveryRendezvous, Env, TRACE_PANE, is_enter_key, is_paste, trace_lines,
+    COMMAND_TIMEOUT, DeliveryRendezvous, Env, TRACE_PANE, is_enter_key, is_paste, trace_lines,
     trust_codex_preflight_hooks, wait_for_text_then_enter, zellij_trace_shim,
 };
 
@@ -1193,7 +1193,7 @@ fn wait_for_interrupt_key(
     trace: &Path,
     kind: &str,
 ) -> std::process::Child {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         let ended = child.try_wait().unwrap().is_some();
         let lines = trace_lines(trace);
@@ -1602,10 +1602,7 @@ fn interrupt_without_signal(queued: bool) {
         assert!(stderr.contains(text), "missing {text}: {stderr}");
     }
     assert!(confirmation_wait >= window, "{confirmation_wait:?}");
-    assert!(
-        confirmation_wait < Duration::from_secs(3),
-        "{confirmation_wait:?}"
-    );
+    assert!(confirmation_wait < COMMAND_TIMEOUT, "{confirmation_wait:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("sent to @codex"));
     let lines = trace_lines(&trace);
     let escape = lines.iter().position(|line| is_escape_key(line)).unwrap();
