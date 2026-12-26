@@ -1384,77 +1384,139 @@ mod tests {
 
     #[test]
     fn relay_refusals_carry_contract_8_facts() {
-        let missing = RelayRefusal::MissingRelay {
-            handle: Some("scout".to_owned()),
-        };
-        let rendered = missing.to_string();
-        assert!(rendered.contains("started before RimZ ran pane launches on the host"));
-        assert!(rendered.contains("rimz agents restart @scout"));
-        assert!(rendered.contains("room terminal"));
-
-        let failure = missing.into_failure();
-        assert!(
-            failure
-                .error
-                .contains("started before RimZ ran pane launches on the host")
-        );
-        assert!(
-            !failure.error.contains("rimz agents restart"),
-            "MCP error should state the fact without repeating the hint: {:?}",
-            failure.error
-        );
-        let hint = failure.hint.as_deref().unwrap_or_default();
-        assert!(hint.contains("rimz agents restart @scout"));
-        assert!(hint.contains("room terminal"));
-
-        let mismatch = RelayRefusal::VersionMismatch {
-            handle: Some("scout".to_owned()),
-        };
-        let mismatch_rendered = mismatch.to_string();
-        assert!(
-            mismatch_rendered
-                .contains("RimZ on the host changed since this agent (@scout) started"),
-            "{mismatch_rendered:?}"
-        );
-        assert!(!mismatch_rendered.contains("started before RimZ ran pane launches"));
-        assert!(mismatch_rendered.contains("rimz agents restart @scout"));
-        let mismatch_failure = mismatch.into_failure();
-        assert_eq!(
-            mismatch_failure.error,
-            "RimZ on the host changed since this agent (@scout) started"
-        );
-        assert!(
-            mismatch_failure
-                .hint
-                .as_deref()
-                .unwrap_or_default()
-                .contains("rimz agents restart @scout")
-        );
-        assert!(
-            RelayRefusal::VersionMismatch { handle: None }
-                .to_string()
-                .starts_with("RimZ on the host changed since this agent started; ")
-        );
-
-        let dead = RelayRefusal::DeadRelay;
-        let dead_rendered = dead.to_string();
-        assert!(dead_rendered.contains("ended"));
-        assert!(dead_rendered.contains("room terminal"));
-        let dead_failure = dead.into_failure();
-        assert!(dead_failure.error.contains("ended"));
-        assert!(!dead_failure.error.contains("room terminal"));
-        assert!(
-            dead_failure
-                .hint
-                .as_deref()
-                .unwrap_or_default()
-                .contains("room terminal")
-        );
+        let cases = [
+            (
+                RelayRefusal::MissingRelay {
+                    handle: Some("scout".to_owned()),
+                },
+                "this agent (@scout) was started before RimZ ran pane launches on the host",
+                "run `rimz agents restart @scout` from a room terminal, or run this command there",
+            ),
+            (
+                RelayRefusal::MissingRelay { handle: None },
+                "this agent was started before RimZ ran pane launches on the host",
+                "run `rimz agents restart` from a room terminal, or run this command there",
+            ),
+            (
+                RelayRefusal::VersionMismatch {
+                    handle: Some("scout".to_owned()),
+                },
+                "RimZ on the host changed since this agent (@scout) started",
+                "run `rimz agents restart @scout` from a room terminal, or run this command there",
+            ),
+            (
+                RelayRefusal::VersionMismatch { handle: None },
+                "RimZ on the host changed since this agent started",
+                "run `rimz agents restart` from a room terminal, or run this command there",
+            ),
+            (
+                RelayRefusal::DeadRelay,
+                "the agent that owned this pane has ended",
+                "run this command from a room terminal",
+            ),
+            (
+                RelayRefusal::Io("x".to_owned()),
+                "communicating with the host launch relay failed: x",
+                "run this command from a room terminal",
+            ),
+        ];
+        for (refusal, fact, hint) in cases {
+            assert_eq!(refusal.to_string(), format!("{fact}; {hint}"));
+            let failure = refusal.into_failure();
+            assert_eq!(failure.error, fact);
+            assert_eq!(failure.hint.as_deref(), Some(hint));
+        }
 
         let backstop = backstop_refusal("rimz agents explain");
         assert!(backstop.contains("rimz agents explain"));
         assert!(backstop.contains("RimZ bug"));
         assert!(backstop.contains("room terminal"));
+    }
+
+    #[test]
+    fn build_host_env_uses_last_entry_for_agent_kind_and_loop_fire() {
+        let context = WrapperContext {
+            v: WRAPPER_EDGE_VERSION,
+            caller_view: CallerView {
+                temp_unit_dir: Some(PathBuf::from("/state/tmp/parent")),
+                host_bound_paths: Vec::new(),
+            },
+            wrapper_temp_env: BTreeMap::new(),
+            wrapper_identity_env: BTreeMap::from([
+                ("RIMZ_AGENT_KIND".to_owned(), "claude".to_owned()),
+                ("RIMZ_AGENT_ID".to_owned(), "wrapper-id".to_owned()),
+            ]),
+            agent_handle: None,
+        };
+        let valid_fire = crate::ids::FireId::new(&crate::ids::TaskId::new()).to_string();
+        let cases = [
+            (
+                vec![
+                    (OsString::from("RIMZ_AGENT_KIND"), OsString::from("codex")),
+                    (OsString::from("RIMZ_AGENT_KIND"), OsString::from("")),
+                ],
+                Some("wrapper-id"),
+                Some("claude"),
+            ),
+            (
+                vec![
+                    (OsString::from("RIMZ_AGENT_KIND"), OsString::from("")),
+                    (OsString::from("RIMZ_AGENT_KIND"), OsString::from("codex")),
+                ],
+                None,
+                Some("codex"),
+            ),
+            (
+                vec![
+                    (
+                        OsString::from("RIMZ_LOOP_FIRE"),
+                        OsString::from(&valid_fire),
+                    ),
+                    (OsString::from("RIMZ_LOOP_FIRE"), OsString::from("invalid")),
+                ],
+                Some("wrapper-id"),
+                Some("claude"),
+            ),
+            (
+                vec![
+                    (OsString::from("RIMZ_LOOP_FIRE"), OsString::from("invalid")),
+                    (
+                        OsString::from("RIMZ_LOOP_FIRE"),
+                        OsString::from(&valid_fire),
+                    ),
+                ],
+                None,
+                None,
+            ),
+        ];
+        for (client_env, expected_id, expected_kind) in cases {
+            let built: BTreeMap<String, String> = build_host_env(&client_env, &context)
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(built.get("RIMZ_AGENT_ID").map(String::as_str), expected_id);
+            assert_eq!(
+                built.get("RIMZ_AGENT_KIND").map(String::as_str),
+                expected_kind
+            );
+        }
+    }
+
+    #[test]
+    fn mint_relay_id_is_twelve_lowercase_hex_chars() {
+        for _ in 0..16 {
+            let id = mint_relay_id();
+            assert_eq!(id.len(), 12, "{id:?}");
+            assert!(
+                id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{id:?}"
+            );
+        }
     }
 
     #[test]

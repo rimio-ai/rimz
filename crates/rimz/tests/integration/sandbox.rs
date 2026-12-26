@@ -2092,6 +2092,76 @@ fn account_view_refuses_bad_targets_paths_and_blocked_copy() {
 }
 
 #[test]
+fn plan_and_plan_account_view_refuse_bad_login_file_source_before_bad_target() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let fixture = AccountViewFixture::new();
+    let state = fixture.env.store();
+    let vars = environment(&fixture.env);
+    let unit = state.paths().temp_unit_dir(None);
+    let missing_ssh = fixture.env.home_root.join("missing-ssh-config");
+
+    let cases = [
+        (PathBuf::from(""), PathBuf::from("relative-target")),
+        (
+            fixture.work_dir.join(OsStr::from_bytes(b"bad-\xff")),
+            PathBuf::from("relative-target"),
+        ),
+    ];
+
+    for (bad_source, bad_target) in cases {
+        let file_binds = vec![(bad_source.clone(), bad_target.clone())];
+        let plan_err = rimz::sandbox::plan(&SandboxInputs {
+            env: &vars,
+            cwd: &fixture.env.project_root,
+            project_root: &fixture.env.project_root,
+            worktree: None,
+            checkout: None,
+            add_dirs: &[],
+            tmp_dir: &unit,
+            skills_dir: &state.paths().skills_dir,
+            ssh_config_file: &missing_ssh,
+            ssh_config_copies_dir: &fixture.copies_dir,
+            provider_home: Some(rimz::sandbox::ProviderHome {
+                source: fixture.default_dir.clone(),
+                target: fixture.default_dir.clone(),
+                file_binds: file_binds.clone(),
+            }),
+            provider_home_env_keys: &[],
+            default_home: Some(fixture.default_dir.clone()),
+            skills: SkillInputs {
+                kind: "antigravity",
+                home: None,
+                manual: ManualSkill::Frontmatter,
+                withheld: &[],
+                callable: None,
+                grant: None,
+            },
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .err()
+        .expect("bad login-file source must fail plan");
+
+        let account_err = fixture
+            .plan(&fixture.work_dir, &file_binds, &missing_ssh)
+            .err()
+            .expect("bad login-file source must fail plan_account_view");
+
+        assert!(
+            matches!(&plan_err, SandboxErr::InvalidPath(path) if path == &bad_source),
+            "plan returned {plan_err:?}, expected InvalidPath({bad_source:?})"
+        );
+        assert!(
+            matches!(&account_err, SandboxErr::InvalidPath(path) if path == &bad_source),
+            "plan_account_view returned {account_err:?}, expected InvalidPath({bad_source:?})"
+        );
+        assert_eq!(plan_err.to_string(), account_err.to_string());
+    }
+}
+
+#[test]
 fn account_view_without_ssh_includes_keeps_account_binds_alone() {
     let fixture = AccountViewFixture::new();
     let plain_ssh = fixture.env.home_root.join("plain-ssh_config");
@@ -3295,6 +3365,65 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
         std::fs::read_to_string(provider.join("provider-write")).unwrap(),
         "writable"
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn bind_guard_handover_reports_ebadf_as_worker_and_closes_inherited_fd() {
+    use rimz::sandbox::{BindGuard, BindGuardErr};
+    use std::os::fd::AsRawFd as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("guarded");
+    std::fs::write(&watched, "v1").unwrap();
+
+    let pad_a = std::fs::File::open("/dev/null").unwrap();
+    let pad_b = std::fs::File::open("/dev/null").unwrap();
+    let probe = std::fs::File::open("/dev/null").unwrap();
+    let closed_fd = probe.as_raw_fd();
+    drop((pad_a, pad_b, probe));
+
+    let err = match BindGuard::handover(
+        Some(closed_fd),
+        std::slice::from_ref(&watched),
+        Path::new("/no/helper"),
+        |_| {},
+    ) {
+        Ok(_) => panic!("closed fd {closed_fd} must fail BindGuard::handover"),
+        Err(err) => err,
+    };
+    match err {
+        BindGuardErr::Worker(io_err) => {
+            assert_eq!(
+                io_err.raw_os_error(),
+                Some(nix::errno::Errno::EBADF as i32),
+                "expected EBADF, got {io_err:?}"
+            );
+        }
+        other => panic!("expected BindGuardErr::Worker(EBADF), got {other:?}"),
+    }
+
+    let pad_a = std::fs::File::open("/dev/null").unwrap();
+    let pad_b = std::fs::File::open("/dev/null").unwrap();
+    let mut guard = BindGuard::arm(
+        std::slice::from_ref(&watched),
+        Path::new("/no/helper"),
+        |_| {},
+    )
+    .unwrap()
+    .unwrap();
+    let fd = guard.prepare_handoff().unwrap();
+    std::mem::forget(guard);
+    drop((pad_a, pad_b));
+
+    let handed = BindGuard::handover(Some(fd), &[watched], Path::new("/no/helper"), |_| {})
+        .unwrap()
+        .unwrap();
+    assert!(
+        !Path::new(&format!("/proc/self/fd/{fd}")).exists(),
+        "BindGuard::handover must close the inherited fd {fd}"
+    );
+    drop(handed);
 }
 
 /// A stopped view needs nothing from the target process: SIGSTOP proves the repair joins the view
