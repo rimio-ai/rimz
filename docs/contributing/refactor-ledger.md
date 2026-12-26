@@ -18,7 +18,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 
 | module | status | sha | reopen at | note |
 | --- | --- | --- | --- | --- |
-| `address` | holds; landed pass-14; pass-r1-033 | `09e2b7d363` | 30 | grammar, renderer, pane binding and launch lineage at L4; one resolution body behind every entry, one channel reconciler. |
+| `address` | holds; landed pass-14; pass-r1-033 | `321b1b3767` | 30 | grammar, renderer, pane binding and launch lineage at L4; one resolution body behind every entry, one channel reconciler. |
 | `agents` | holds; landed pass-18a | `045e858e8` | 30 | root exports only outside-spelled names; hook representation private; install defaults stay trait defaults. |
 | `agents/(root)` | holds; landed pass-31b; pass-33h; pass-r1-013 | `1b1b8fa562` | 30 | outside-spelled facade with signature-floor exceptions, over children private unless code outside `agents` names them; one launch-dir refusal enum whose variants carry what they print, and refreshes built from `Default`. |
 | `agents/state` | holds; landed pass-31b; pass-33i; pass-r1-017 | `d78a44458b` | 30 | one displayed-status rung order (`walk_rungs`) for the agent and the sidebar row, reached from the store through `project_display`, one recursion entry for the child-activity lift, and one prompt rule and error-marker projection with direct current-layout decoding. |
@@ -219,26 +219,26 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `harness/launch_plan` | holds; landed pass-24c; pass-32b | `19681d1bf` | 30 | error and warning types floor `compile`/`apply`; `prepare_exec` is the exec wrapper's one launch-decision entry. |
 | `harness/(root)` | holds; landed pass-24c | `e083557ba` | 30 | declarations and re-exports. |
 | `ids` | holds; landed pass-5; pass-16; pass-24c; pass-34a | `ccd385fc2` | 30 | one `InvalidId` parse error (`FromStr::Err`, beside `UnknownMux`, `InvalidTeamInstanceId` and `InvalidLane`), shared string-trait and label macros, and crate-only lane helpers. |
-| `launch_history` | holds; landed pass-r1-031 | `f4c5626a91` | 30 | one versioned loader, one row check and one locked edit serve `combinations.json` and `teams.json`, while each file keeps its own find-or-insert and eviction loop because sharing them costs more lines than it removes; `advance_score` and `decayed_score` stay at crate reach for `command_history`. |
+| `launch_history` | holds; landed pass-r1-031 | `6017830903` | 30 | one versioned loader, one row check and one locked edit serve `combinations.json` and `teams.json`, while each file keeps its own find-or-insert and eviction loop because sharing them costs more lines than it removes; `advance_score` and `decayed_score` stay at crate reach for `command_history`. |
 | `lsp` | holds; landed pass-26a | `1ec086301` | 30 | one sweep, memory measure, parsed target and lease list; domain presentation and broker RAII hold. |
-| `lsp/(root)` | holds; landed pass-r1-031 | `f4c5626a91` | 30 | module declarations, the error type `LspErr`, and private `record_event`, through which admission and the broker append diagnostic records. |
-| `lsp/admission` | holds; landed pass-r1-031 | `f4c5626a91` | 30 | `Headroom` is the one memory reading, nested in the stored `Shortfall` and read by the watchdog; one `enqueue`; owns `stop_victim` and the keys `killed` and `evicted` records share, and names nothing in `lsp/broker`. |
-| `lsp/attach` | holds; landed pass-r1-031 | `f4c5626a91` | 30 | one frame reader tells the end of input from an error for both copy loops; `resolve`, `admit` and `bridge` stay separate because `cli/lsp` owns the polling and the exit codes. |
-| `lsp/broker` | holds; landed pass-r1-031 | `f4c5626a91` | 30 | `Settings` is the one source of the initialize parameters and the server-request replies, which reverses the pass-26a verdict that kept a second build and its override; `Transport::start` and `Transport::shutdown` serve the broker and the doctor probe; `Model::exit` decides when the broker ends. |
-| `lsp/check` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | `check` and `show` run on one `QueryContext` and share its asker, one Git listing, one resolution and one outline cache. |
-| `lsp/history` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | `Needs` owns the learned-peak window for admission, broker starts and status. |
-| `lsp/installed` | holds | `a7fe993ec5` | 30 | one stamped cache of the installed build id serves retirement, eviction and pressure stops. |
-| `lsp/invoke` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | `QueryContext::open` validates `--server`, `Asker` owns selection, failure replay and usage for every verb, and `Batch` ranks the target loops. |
-| `lsp/memory` | holds | `a7fe993ec5` | 30 | one process-tree reading serves list, status, doctor and the watchdog, and one host sample serves admission and the watchdog. |
-| `lsp/protocol` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | the LSP vocabulary owns the half-open `Range::contains` and the pre-order `walk_symbols`. |
-| `lsp/query` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | cloneable `ServerErr` names the server conditions, `query::client` holds one coverage rule, and `ListOptions` drives one grouped list; `query/alias` and the domain rendering hold. |
-| `lsp/reconcile` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | `Scope` stays the callers' vocabulary over one canonical `Filter`, and `reconcile_entry` records each outcome once. |
-| `lsp/registry` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | `read_entry` decodes a row and `wait_until` bounds an exit wait for `reconcile` and `retire`. |
-| `lsp/retire` | holds; landed pass-r1-032 | `a7fe993ec5` | 30 | the graceful `retire` request comes first, with the locked kill of a legacy broker behind it. |
-| `lsp/server` | holds | `a7fe993ec5` | 30 | `Server` owns its process group through `Drop` and bounds the stderr read after a crash. |
-| `lsp/usage` | holds | `a7fe993ec5` | 30 | one room-scoped append-and-compact `Log` maps query outcomes to counts. |
+| `lsp/(root)` | holds; landed pass-r1-031 | `6017830903` | 30 | module declarations, the error type `LspErr`, and private `record_event`, through which admission and the broker append diagnostic records. |
+| `lsp/admission` | holds; landed pass-r1-031 | `6017830903` | 30 | `Headroom` is the one memory reading, nested in the stored `Shortfall` and read by the watchdog; one `enqueue`; owns `stop_victim` and the keys `killed` and `evicted` records share, and names nothing in `lsp/broker`. |
+| `lsp/attach` | holds; landed pass-r1-031 | `6017830903` | 30 | one frame reader tells the end of input from an error for both copy loops; `resolve`, `admit` and `bridge` stay separate because `cli/lsp` owns the polling and the exit codes. |
+| `lsp/broker` | holds; landed pass-r1-031 | `6017830903` | 30 | `Settings` is the one source of the initialize parameters and the server-request replies, which reverses the pass-26a verdict that kept a second build and its override; `Transport::start` and `Transport::shutdown` serve the broker and the doctor probe; `Model::exit` decides when the broker ends. |
+| `lsp/check` | holds; landed pass-r1-032 | `78b114ce02` | 30 | `check` and `show` run on one `QueryContext` and share its asker, one Git listing, one resolution and one outline cache. |
+| `lsp/history` | holds; landed pass-r1-032 | `78b114ce02` | 30 | `Needs` owns the learned-peak window for admission, broker starts and status. |
+| `lsp/installed` | holds | `78b114ce02` | 30 | one stamped cache of the installed build id serves retirement, eviction and pressure stops. |
+| `lsp/invoke` | holds; landed pass-r1-032 | `78b114ce02` | 30 | `QueryContext::open` validates `--server`, `Asker` owns selection, failure replay and usage for every verb, and `Batch` ranks the target loops. |
+| `lsp/memory` | holds | `78b114ce02` | 30 | one process-tree reading serves list, status, doctor and the watchdog, and one host sample serves admission and the watchdog. |
+| `lsp/protocol` | holds; landed pass-r1-032 | `78b114ce02` | 30 | the LSP vocabulary owns the half-open `Range::contains` and the pre-order `walk_symbols`. |
+| `lsp/query` | holds; landed pass-r1-032 | `78b114ce02` | 30 | cloneable `ServerErr` names the server conditions, `query::client` holds one coverage rule, and `ListOptions` drives one grouped list; `query/alias` and the domain rendering hold. |
+| `lsp/reconcile` | holds; landed pass-r1-032 | `78b114ce02` | 30 | `Scope` stays the callers' vocabulary over one canonical `Filter`, and `reconcile_entry` records each outcome once. |
+| `lsp/registry` | holds; landed pass-r1-032 | `78b114ce02` | 30 | `read_entry` decodes a row and `wait_until` bounds an exit wait for `reconcile` and `retire`. |
+| `lsp/retire` | holds; landed pass-r1-032 | `78b114ce02` | 30 | the graceful `retire` request comes first, with the locked kill of a legacy broker behind it. |
+| `lsp/server` | holds | `78b114ce02` | 30 | `Server` owns its process group through `Drop` and bounds the stderr read after a crash. |
+| `lsp/usage` | holds | `78b114ce02` | 30 | one room-scoped append-and-compact `Log` maps query outcomes to counts. |
 | `mcp` | holds; landed pass-r1-005 | `c4679ab997` | 30 | catalog, wording, server, runner and launch_env stay behind one `Runner::run` seam, `Tool::call` returns `Failure`, `TOOLS` and `BUILT_IN` hold production data once, capability error names come from `Capability::ALL`, and module-internal helpers sit at `pub(super)` or private reach. |
-| `message` | holds; landed pass-31a; pass-33c; pass-r1-034 | `9631af75cd` | 30 | `LiveTarget` carries one live-write context through `send`, `deliver` judges a record once into `Candidacy` and settles each attempt's batch fate in `execute_attempt`, and `dispatch` returns one `DispatchOutcome` shape over `DispatchStatus`. |
+| `message` | holds; landed pass-31a; pass-33c; pass-r1-034 | `d94aadd1f6` | 30 | `LiveTarget` carries one live-write context through `send`, `deliver` judges a record once into `Candidacy` and settles each attempt's batch fate in `execute_attempt`, and `dispatch` returns one `DispatchOutcome` shape over `DispatchStatus`. |
 | `mux` | holds; landed pass-18c | `9ba3585b9` | 30 | planner verdicts private; `SplitPaneOptions::from_command` owns the pane-command projection. |
 | `mux/(root)` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | `MuxBackend` facade, shared `sidebar_serve_argv` builder and docked-only `TabOptions` narrowed to their readers. |
 | `mux/tmux` | holds; landed pass-34-mux | `f1f50e0afc` | 30 | imperative tmux backend with shared quoting, `output_error`, `room_option_commands`, `Layout::tiled_geometry` and `Option<ControlLine>` behind its adapter seam. |
@@ -265,7 +265,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `pane` | holds; landed pass-24a; pass-r1-003 | `03a73e5a81` | 30 | owns `ClientPaneView`; `proc` cycle by intent; typing-attention clock lives in `mux/typing`. |
 | `proc` | holds; landed pass-25; pass-r1-004 | `bc5f5592f` | 30 | platform seams, shared procfs readers, bounded execution and pane-probe abstention hold. |
 | `reload` | holds; landed pass-23c | `1830bd0c6` | 30 | one durable staged-build path. |
-| `remote` | holds; landed pass-21a; pass-29d; pass-r1-035 | `1b86184587` | 30 | pure transitions here, drivers in `cli/remote`; `SshAttachPlan::attach` compiles every terminal attach from one plain record, two private builders own the argv of every `ssh -S` command, and the recovery frame owns the panel's stage rows. |
+| `remote` | holds; landed pass-21a; pass-29d; pass-r1-035 | `11b68c9b9a` | 30 | pure transitions here, drivers in `cli/remote`; `SshAttachPlan::attach` compiles every terminal attach from one plain record, two private builders own the argv of every `ssh -S` command, and the recovery frame owns the panel's stage rows. |
 | `remote_control` | holds; landed pass-15c | `944c8120e` | 30 | one enable preflight; typed snapshot and batch toggle. |
 | `room` | holds; landed pass-28f | `f4084e548` | 30 | owns live-tab admission and managed birth with source-specific ownership. |
 | `sandbox` | holds; landed pass-28f; pass-31d | `2f84d791a` | 30 | launch preflight admits skills before probing isolation; callers run `plan` then `apply`. |
@@ -320,7 +320,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `store/snapshot/project` | holds; landed pass-r1-028 | `482c8d3c57` | 30 | single `reduce_agent_states_seeded_with_identity` entry taking `FoldCarryover`, unified `RowIndexes` over `RowIndex<K>`, direct `AgentLifecycleObservation` folding, and `CardIdentityAllocator` owning `AgentIdentityState`, with `assemble_agent_state` and `fold_lifecycle` recorded inherent by verdict. |
 | `store/snapshot/view` | holds; landed pass-33b; pass-33d; pass-r1-029 | `5aa8ab6557` | 30 | one fold context (`AgentProjectionIndex`) carries agents, clock, demotion and attention windows through the aggregate steps; a command overlay keeps a row whose tenant stays and starts a new tenant with only the pane slot; `SidebarProviderPanel::budget` is the one quota reading, derived per call over the panel. |
 | `store/snapshot/row` | holds; landed pass-33d; pass-r1-029 | `5aa8ab6557` | 30 | `AgentCard::context_reading` is the one join of sidecar and lifecycle readings behind the card's gauge and tokens, and `SidebarRow::session_key` is the one key that matches a row to its agent record. |
-| `store/writer` | holds; landed pass-27b; pass-r1-030 | `2e05bf1196` | 30 | one log boundary; one queue event step (`QueueTxn::stage_event`) and one terminal step (`QueueTxn::close`); one workspace-record rebuild behind every setter; one lifecycle staging path that closes its receipt. |
+| `store/writer` | holds; landed pass-27b; pass-r1-030 | `056231a272` | 30 | one log boundary; one queue event step (`QueueTxn::stage_event`) and one terminal step (`QueueTxn::close`); one workspace-record rebuild behind every setter; one lifecycle staging path that closes its receipt. |
 | `store/event` | holds; landed pass-21b; pass-r1-026 | `558175889f` | 30 | legacy `message.removed` parse holds; one private constructor turns a typed payload into an envelope, through `serde_json::Value` so the stored keys stay sorted. |
 | `store/message` | holds; landed pass-21b; pass-29g; pass-r1-027 | `66503ee6db` | 30 | submitted-prompt classifier, header grammar and codec hold in one module, since a split only moves code; `sender_notice` finds the sender and writes both notices; author vocabulary lives in `transcript`. |
 | `store/gc` | holds; landed pass-21b; pass-r1-026 | `558175889f` | 30 | exporter check pinned by `b58b6594c`; `Sweep` owns the dry-run flag, the planned set and the tally, so a sweep function returns only what is special to it. |
@@ -353,13 +353,13 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `workspace` | holds; landed pass-22b; pass-r1-003 | `03a73e5a81` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
-| `osc` | holds; landed pass-8; pass-24c | `1b86184587` | 30 | one escape writer. |
+| `osc` | holds; landed pass-8; pass-24c | `11b68c9b9a` | 30 | one escape writer. |
 | `build_id` | holds; landed pass-8; pass-24c; pass-34a | `ccd385fc2` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
 | `channel` | holds; landed pass-24c | `e083557ba` | 30 | record types named by `cli/channel.rs`. |
 | `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | stats supervisor and Claude host wrapper. |
 | `lane` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `WorkLane` and crate-internal counters are the observability lane's vocabulary. |
-| `observability` | holds; landed pass-24c | `1b86184587` | 30 | `main.rs` and `cli` reach the entry points, and other modules name only the two event targets. |
+| `observability` | holds; landed pass-24c | `11b68c9b9a` | 30 | `main.rs` and `cli` reach the entry points, and other modules name only the two event targets. |
 | `sock` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `SocketPathTooLong` is a `disk::paths` error variant; `SockBudget` checks AF_UNIX path bounds and `SocketGuard` removes the socket on drop. |
 | `tui` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `TuiLogWriter` built in `main.rs`; `TerminalModeGuard` holds its four exits behind one mouse-mode writer and private `restore_terminal`. |
 | `uninstall` | holds; landed pass-24c | `e083557ba` | 30 | machine-wide entry points `pub` for the CLI. |
