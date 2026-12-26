@@ -281,7 +281,7 @@ The broker and the transcript watcher build their watcher through `crates/rimz/s
 
 Non-recursive watches cover individual directories. Excluded directories are dropped before registration: `.git`, `target`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, and `.ruff_cache`, for every server kind. A package install into an excluded environment needs a stop and a lazy restart. On Linux, created or moved-in directories gain watches, and a scan in `crates/rimz/src/lsp/broker/watch.rs::register_created` also forwards files saved before the watch was registered.
 
-Files with a configured extension pass, and so do file names in `root-markers`, such as a `Cargo.toml` edit. Each Python kind adds its configuration files:
+Files with a configured extension pass, and so do entries in `root-markers`: single-component names match by file name anywhere in the checkout (such as `Cargo.toml`), while multi-segment entries match their checkout-relative path (such as `sub/Cargo.toml`). Each Python kind adds its configuration files:
 
 | Kind | Extra watched names |
 | --- | --- |
