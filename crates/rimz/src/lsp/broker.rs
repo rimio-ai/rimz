@@ -753,7 +753,7 @@ fn initialize_and_run(
     epoch: u64,
     server: &mut Server,
 ) -> Result<()> {
-    memory::raise_oom_score(server.child.id())?;
+    memory::raise_oom_score(server.child.id());
     let (params, initial_check_on_save) = {
         let settings = shared.settings();
         (initialize_params(&settings), settings.editor_check_on_save)
