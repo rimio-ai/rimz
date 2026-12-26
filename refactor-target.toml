@@ -219,7 +219,6 @@ surface-budget = 30
 path = "crates/rimz/src/config"
 upward-dependencies = [
     "agents",
-    "harness::auto_redeem",
     "harness::budget",
     "harness::name",
     "harness::schedule",

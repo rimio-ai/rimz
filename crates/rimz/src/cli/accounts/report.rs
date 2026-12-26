@@ -348,7 +348,7 @@ impl AutoRedeemPolicyView {
         if !rimz::harness::auto_redeem::supports_kind(kind) {
             return None;
         }
-        let policy = config.policy(kind);
+        let policy = rimz::harness::auto_redeem::redeem_policy(config, kind);
         Some(Self {
             level: policy.level,
             min_gain_secs: policy.min_gain.as_secs(),

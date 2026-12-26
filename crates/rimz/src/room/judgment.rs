@@ -238,7 +238,9 @@ fn judge_with_config_root(
     for (setting, message) in machine.accounts.capacity_warnings() {
         warn(setting, message);
     }
-    for (setting, message) in machine.harness.auto_redeem.provider_warnings() {
+    for (setting, message) in
+        crate::harness::auto_redeem::provider_warnings(&machine.harness.auto_redeem)
+    {
         warn(setting, message);
     }
     let (catalog, declarations) = crate::agents::LoginCatalog::room_view(&machine.accounts);

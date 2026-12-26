@@ -5,7 +5,6 @@ use std::time::Duration;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::ids::AgentKind;
 use crate::utils::time::{DurationUnit, parse_duration_units};
 
 const DEFAULT_MIN_GAIN: &str = "72h";
@@ -40,13 +39,13 @@ pub struct AutoRedeemConfig {
     pub min_gain: String,
     pub spend_order: SpendOrder,
     #[serde(flatten)]
-    providers: BTreeMap<String, ProviderRedeem>,
+    pub(crate) providers: BTreeMap<String, ProviderRedeem>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-struct ProviderRedeem {
+pub(crate) struct ProviderRedeem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    level: Option<RedeemLevel>,
+    pub(crate) level: Option<RedeemLevel>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -54,14 +53,7 @@ struct ProviderRedeem {
     )]
     min_gain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    spend_order: Option<SpendOrder>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RedeemPolicy {
-    pub level: RedeemLevel,
-    pub min_gain: Duration,
-    pub spend_order: SpendOrder,
+    pub(crate) spend_order: Option<SpendOrder>,
 }
 
 impl Default for AutoRedeemConfig {
@@ -76,58 +68,11 @@ impl Default for AutoRedeemConfig {
 }
 
 impl AutoRedeemConfig {
-    pub fn policy(&self, kind: &AgentKind) -> RedeemPolicy {
-        let provider = self
-            .providers
-            .get(kind.as_str())
-            .filter(|_| crate::harness::auto_redeem::supports_kind(kind));
+    pub(crate) fn min_gain_for(&self, provider: Option<&ProviderRedeem>) -> Duration {
         let min_gain = provider
             .and_then(|provider| provider.min_gain.as_deref())
             .unwrap_or(&self.min_gain);
-        let level = provider
-            .and_then(|provider| provider.level)
-            .unwrap_or(self.level);
-        RedeemPolicy {
-            level: if level == RedeemLevel::Paced && !crate::harness::auto_redeem::can_pace(kind) {
-                RedeemLevel::Gain
-            } else {
-                level
-            },
-            min_gain: parse_min_gain(min_gain).unwrap_or_else(|_| default_min_gain()),
-            spend_order: provider
-                .and_then(|provider| provider.spend_order)
-                .unwrap_or(self.spend_order),
-        }
-    }
-
-    pub(crate) fn provider_warnings(&self) -> Vec<(String, String)> {
-        self.providers
-            .iter()
-            .filter_map(|(kind, provider)| {
-                let agent = AgentKind::new_unchecked(kind.as_str());
-                if !crate::harness::auto_redeem::supports_kind(&agent) {
-                    return Some((
-                        format!("harness.auto_redeem.{kind}"),
-                        format!(
-                            "`[harness.auto_redeem.{kind}]` is ignored: {kind} has no automatic \
-                             reset-credit redemption; remove the table"
-                        ),
-                    ));
-                }
-                (provider.level == Some(RedeemLevel::Paced)
-                    && !crate::harness::auto_redeem::can_pace(&agent))
-                .then(|| {
-                    (
-                        format!("harness.auto_redeem.{kind}.level"),
-                        format!(
-                            "`harness.auto_redeem.{kind}.level = \"paced\"` runs as `gain`: \
-                                 a {kind} reset credit keeps the window's schedule, so there is \
-                                 nothing to pace"
-                        ),
-                    )
-                })
-            })
-            .collect()
+        parse_min_gain(min_gain).unwrap_or_else(|_| default_min_gain())
     }
 }
 
