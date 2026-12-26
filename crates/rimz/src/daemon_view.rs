@@ -142,16 +142,23 @@ fn reopen_daemon_view_for(
             Some(daemon_readiness(record, machine, &envs))
         },
         |record, rimz_bin, readiness| {
-            effective_daemons_spec(
+            ViewRoom::recorded(
                 &sidebar.workspace_id,
                 &sidebar.session_name,
                 record,
                 rimz_bin,
-                readiness,
-                codex_present,
             )
+            .daemons(readiness, codex_present)
         },
-        |record, rimz_bin| effective_dashboard_view(&sidebar.workspace_id, record, rimz_bin),
+        |record, rimz_bin| {
+            ViewRoom::recorded(
+                &sidebar.workspace_id,
+                &sidebar.session_name,
+                record,
+                rimz_bin,
+            )
+            .dashboard()
+        },
         |view, rimz_bin| {
             let mut launch_sidebar = sidebar.clone();
             launch_sidebar.rimz_bin = rimz_bin.to_path_buf();
@@ -278,39 +285,109 @@ fn reopen_daemon_view_with(
     outcome
 }
 
-/// Build the authoritative managed-pane specification for the `dashboard` view.
-pub fn dashboard_view_spec(
-    rimz_bin: &Path,
-    workspace_id: &WorkspaceId,
-    worktree_root: &Path,
-) -> DaemonView {
-    DaemonView {
-        name: DASHBOARD_VIEW_NAME.to_owned(),
-        panes: vec![dashboard_stats_pane(rimz_bin, worktree_root, workspace_id)],
-        lead: true,
+#[derive(Clone, Copy)]
+pub(crate) struct ViewRoom<'a> {
+    pub(crate) workspace_id: &'a WorkspaceId,
+    pub(crate) session_name: &'a str,
+    pub(crate) project_root: &'a Path,
+    pub(crate) worktree_root: &'a Path,
+    pub(crate) rimz_bin: &'a Path,
+}
+
+impl<'a> ViewRoom<'a> {
+    fn recorded(
+        workspace_id: &'a WorkspaceId,
+        session_name: &'a str,
+        record: &'a record::WorkspaceRecord,
+        rimz_bin: &'a Path,
+    ) -> Self {
+        Self {
+            workspace_id,
+            session_name,
+            project_root: &record.project_root,
+            worktree_root: record
+                .worktree_root
+                .as_deref()
+                .unwrap_or(&record.project_root),
+            rimz_bin,
+        }
     }
-}
 
-/// Inputs that determine the scheduled room daemons in the `rimzd` view.
-pub struct DaemonsViewSpecParams<'a> {
-    pub claude_host_argv: Option<&'a [String]>,
-    pub rimz_bin: &'a Path,
-    pub workspace_id: &'a WorkspaceId,
-    pub session_name: &'a str,
-    pub project_root: &'a Path,
-    pub worktree_root: &'a Path,
-    pub codex_present: bool,
-}
+    pub(crate) fn dashboard(&self) -> DaemonView {
+        DaemonView {
+            name: DASHBOARD_VIEW_NAME.to_owned(),
+            panes: vec![HostPane {
+                argv: vec![
+                    self.rimz_bin.to_string_lossy().into_owned(),
+                    "daemon".to_owned(),
+                    "content".to_owned(),
+                    "--workspace-id".to_owned(),
+                    self.workspace_id.as_str().to_owned(),
+                ],
+                cwd: self.worktree_root.to_path_buf(),
+            }],
+            lead: true,
+        }
+    }
 
-/// Build the authoritative managed-pane specification for the `rimzd` daemons
-/// view, returning `None` when no room daemon is scheduled.
-pub fn daemons_view_spec(params: DaemonsViewSpecParams<'_>) -> Option<DaemonView> {
-    let panes = daemon_hosts(&params);
-    (!panes.is_empty()).then(|| DaemonView {
-        name: DAEMONS_VIEW_NAME.to_owned(),
-        panes,
-        lead: false,
-    })
+    pub(crate) fn daemons(
+        &self,
+        readiness: &crate::remote_control::ReadinessSnapshot,
+        codex_present: bool,
+    ) -> Option<DaemonView> {
+        let mut panes = Vec::new();
+        if codex_present {
+            panes.push(HostPane {
+                argv: vec![
+                    self.rimz_bin.to_string_lossy().into_owned(),
+                    "codex".to_owned(),
+                    "app-server".to_owned(),
+                    "serve".to_owned(),
+                    "--workspace-id".to_owned(),
+                    self.workspace_id.as_str().to_owned(),
+                    "--session-name".to_owned(),
+                    self.session_name.to_owned(),
+                ],
+                cwd: self.worktree_root.to_path_buf(),
+            });
+        }
+        if let Some(argv) = readiness.claude_host_argv() {
+            let mut wrapped = vec![
+                self.rimz_bin.to_string_lossy().into_owned(),
+                "daemon".to_owned(),
+                "host".to_owned(),
+                "--workspace-id".to_owned(),
+                self.workspace_id.as_str().to_owned(),
+                "--".to_owned(),
+            ];
+            wrapped.extend_from_slice(argv);
+            panes.push(HostPane {
+                argv: wrapped,
+                cwd: self.project_root.to_path_buf(),
+            });
+        }
+        (!panes.is_empty()).then(|| DaemonView {
+            name: DAEMONS_VIEW_NAME.to_owned(),
+            panes,
+            lead: false,
+        })
+    }
+
+    fn sidebar(
+        &self,
+        runtime: &RuntimePaths,
+        machine: &crate::config::MachineConfig,
+    ) -> SidebarPaneOptions {
+        SidebarPaneOptions::for_recorded_room(
+            runtime,
+            self.workspace_id,
+            self.session_name,
+            self.project_root,
+            self.worktree_root,
+            machine,
+            self.rimz_bin.to_path_buf(),
+        )
+    }
 }
 
 /// An empty `rimzd` specification used by repair to retire disabled hosts when
@@ -320,58 +397,6 @@ pub(crate) fn empty_daemons_view() -> DaemonView {
         name: DAEMONS_VIEW_NAME.to_owned(),
         panes: Vec::new(),
         lead: false,
-    }
-}
-
-fn daemon_hosts(params: &DaemonsViewSpecParams<'_>) -> Vec<HostPane> {
-    let mut hosts = Vec::new();
-    if params.codex_present {
-        hosts.push(HostPane {
-            argv: vec![
-                params.rimz_bin.to_string_lossy().into_owned(),
-                "codex".to_owned(),
-                "app-server".to_owned(),
-                "serve".to_owned(),
-                "--workspace-id".to_owned(),
-                params.workspace_id.as_str().to_owned(),
-                "--session-name".to_owned(),
-                params.session_name.to_owned(),
-            ],
-            cwd: params.worktree_root.to_path_buf(),
-        });
-    }
-    if let Some(argv) = params.claude_host_argv {
-        let mut wrapped = vec![
-            params.rimz_bin.to_string_lossy().into_owned(),
-            "daemon".to_owned(),
-            "host".to_owned(),
-            "--workspace-id".to_owned(),
-            params.workspace_id.as_str().to_owned(),
-            "--".to_owned(),
-        ];
-        wrapped.extend_from_slice(argv);
-        hosts.push(HostPane {
-            argv: wrapped,
-            cwd: params.project_root.to_path_buf(),
-        });
-    }
-    hosts
-}
-
-fn dashboard_stats_pane(
-    rimz_bin: &Path,
-    worktree_root: &Path,
-    workspace_id: &WorkspaceId,
-) -> HostPane {
-    HostPane {
-        argv: vec![
-            rimz_bin.to_string_lossy().into_owned(),
-            "daemon".to_owned(),
-            "content".to_owned(),
-            "--workspace-id".to_owned(),
-            workspace_id.as_str().to_owned(),
-        ],
-        cwd: worktree_root.to_path_buf(),
     }
 }
 
@@ -1108,38 +1133,30 @@ impl DaemonRepairTracker {
             }
         };
         let machine = crate::config::MachineConfig::load_lenient();
-        let resolved = ResolvedDaemonInputs::read(&record, &state.workspace_record, &machine);
+        let ResolvedDaemonInputs {
+            stamp,
+            rimz_bin,
+            codex_present,
+            host_envs,
+        } = ResolvedDaemonInputs::read(&record, &state.workspace_record, &machine);
         let workspace_id = self.workspace_id.clone();
         let session_name = self.session_name.clone();
+        let room = ViewRoom::recorded(&workspace_id, &session_name, &record, &rimz_bin);
         self.maintain_with(
-            resolved.stamp,
+            stamp,
             frame,
             crate::utils::time::unix_now_ms(),
             || {
-                let readiness = daemon_readiness(&record, &machine, &resolved.host_envs);
-                Some(effective_background_views(
-                    &workspace_id,
-                    &session_name,
-                    &record,
-                    &resolved.rimz_bin,
-                    &readiness,
-                    resolved.codex_present,
-                ))
+                let readiness = daemon_readiness(&record, &machine, &host_envs);
+                Some(BackgroundViewSpecs {
+                    dashboard: room.dashboard(),
+                    daemons: room
+                        .daemons(&readiness, codex_present)
+                        .unwrap_or_else(empty_daemons_view),
+                })
             },
             |specs| {
-                let cwd = record
-                    .worktree_root
-                    .as_deref()
-                    .unwrap_or(&record.project_root);
-                let sidebar = SidebarPaneOptions::for_recorded_room(
-                    &runtime,
-                    &workspace_id,
-                    &session_name,
-                    &record.project_root,
-                    cwd,
-                    &machine,
-                    resolved.rimz_bin.clone(),
-                );
+                let sidebar = room.sidebar(&runtime, &machine);
                 repair_background_views(backend, &sidebar, specs)
             },
         );
@@ -1248,86 +1265,15 @@ pub(crate) fn ensure_daemon_view_with_readiness(
     };
     let rimz_bin =
         crate::workspace::resolve_recorded_rimz_bin(workspace_id, record.rimz_bin.as_deref());
-    let cwd = record
-        .worktree_root
-        .as_deref()
-        .unwrap_or(&record.project_root);
-    let sidebar = SidebarPaneOptions::for_recorded_room(
-        &runtime,
-        workspace_id,
-        session_name,
-        &record.project_root,
-        cwd,
-        machine,
-        rimz_bin.clone(),
-    );
-    let view = effective_daemons_spec(
-        workspace_id,
-        session_name,
-        record,
-        &rimz_bin,
-        readiness,
-        crate::agents::runtime_control::installed_broker_bin().is_some(),
-    )
-    .unwrap_or_else(empty_daemons_view);
-    let _ = repair_daemon_view(backend, &sidebar, &view);
-}
-
-fn effective_dashboard_view(
-    workspace_id: &WorkspaceId,
-    record: &record::WorkspaceRecord,
-    rimz_bin: &Path,
-) -> DaemonView {
-    let worktree_root = record
-        .worktree_root
-        .as_deref()
-        .unwrap_or(&record.project_root);
-    dashboard_view_spec(rimz_bin, workspace_id, worktree_root)
-}
-
-fn effective_daemons_spec(
-    workspace_id: &WorkspaceId,
-    session_name: &str,
-    record: &record::WorkspaceRecord,
-    rimz_bin: &Path,
-    readiness: &crate::remote_control::ReadinessSnapshot,
-    codex_present: bool,
-) -> Option<DaemonView> {
-    let worktree_root = record
-        .worktree_root
-        .as_deref()
-        .unwrap_or(&record.project_root);
-    daemons_view_spec(DaemonsViewSpecParams {
-        claude_host_argv: readiness.claude_host_argv(),
-        rimz_bin,
-        workspace_id,
-        session_name,
-        project_root: &record.project_root,
-        worktree_root,
-        codex_present,
-    })
-}
-
-fn effective_background_views(
-    workspace_id: &WorkspaceId,
-    session_name: &str,
-    record: &record::WorkspaceRecord,
-    rimz_bin: &Path,
-    readiness: &crate::remote_control::ReadinessSnapshot,
-    codex_present: bool,
-) -> BackgroundViewSpecs {
-    BackgroundViewSpecs {
-        dashboard: effective_dashboard_view(workspace_id, record, rimz_bin),
-        daemons: effective_daemons_spec(
-            workspace_id,
-            session_name,
-            record,
-            rimz_bin,
+    let room = ViewRoom::recorded(workspace_id, session_name, record, &rimz_bin);
+    let sidebar = room.sidebar(&runtime, machine);
+    let view = room
+        .daemons(
             readiness,
-            codex_present,
+            crate::agents::runtime_control::installed_broker_bin().is_some(),
         )
-        .unwrap_or_else(empty_daemons_view),
-    }
+        .unwrap_or_else(empty_daemons_view);
+    let _ = repair_daemon_view(backend, &sidebar, &view);
 }
 
 #[cfg(test)]

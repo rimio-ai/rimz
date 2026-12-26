@@ -345,16 +345,13 @@ fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
             Some(crate::remote_control::ReadinessSnapshot::disabled())
         },
         |record, rimz_bin, readiness| {
-            effective_daemons_spec(
-                &record.workspace_id,
-                &record.session_name,
-                record,
-                rimz_bin,
-                readiness,
-                true,
-            )
+            ViewRoom::recorded(&record.workspace_id, &record.session_name, record, rimz_bin)
+                .daemons(readiness, true)
         },
-        |record, rimz_bin| effective_dashboard_view(&record.workspace_id, record, rimz_bin),
+        |record, rimz_bin| {
+            ViewRoom::recorded(&record.workspace_id, &record.session_name, record, rimz_bin)
+                .dashboard()
+        },
         |view, rimz_bin| {
             opened.push((
                 view.name,
@@ -551,15 +548,9 @@ fn effective_daemons_keeps_a_healthy_host_when_its_sibling_account_fails() {
         ),
         Err(_) => crate::remote_control::ReadinessSnapshot::disabled(),
     };
-    let view = effective_daemons_spec(
-        &workspace_id,
-        "rimz-demo",
-        &record,
-        Path::new("/bin/rimz"),
-        &readiness,
-        false,
-    )
-    .expect("Claude host should keep the daemons view scheduled");
+    let view = ViewRoom::recorded(&workspace_id, "rimz-demo", &record, Path::new("/bin/rimz"))
+        .daemons(&readiness, false)
+        .expect("Claude host should keep the daemons view scheduled");
     assert!(
         view.panes
             .iter()
@@ -634,15 +625,14 @@ fn daemons_view_spec_orders_the_ungated_broker_then_claude_and_omits_empty_tab()
             claude,
             RuntimeControlReadiness::Disabled,
         );
-        daemons_view_spec(DaemonsViewSpecParams {
-            claude_host_argv: remote_control.claude_host_argv(),
-            rimz_bin,
+        ViewRoom {
             workspace_id: &workspace_id,
             session_name: "rimz-demo",
             project_root,
             worktree_root,
-            codex_present,
-        })
+            rimz_bin,
+        }
+        .daemons(&remote_control, codex_present)
     };
 
     assert!(spec(RuntimeControlReadiness::Disabled, false).is_none());
@@ -688,11 +678,14 @@ fn daemons_view_spec_orders_the_ungated_broker_then_claude_and_omits_empty_tab()
 #[test]
 fn dashboard_view_spec_leads_with_one_stats_supervisor_carrying_workspace_id() {
     let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
-    let view = dashboard_view_spec(
-        Path::new("/usr/bin/rimz"),
-        &workspace_id,
-        Path::new("/proj/wt"),
-    );
+    let view = ViewRoom {
+        workspace_id: &workspace_id,
+        session_name: "rimz-demo",
+        project_root: Path::new("/proj"),
+        worktree_root: Path::new("/proj/wt"),
+        rimz_bin: Path::new("/usr/bin/rimz"),
+    }
+    .dashboard();
     assert_eq!(view.name, DASHBOARD_VIEW_NAME);
     assert!(view.lead);
     assert_eq!(
@@ -1100,14 +1093,8 @@ fn a_waived_claude_host_gets_no_host_pane_though_machine_config_enables_it() {
                 }
             },
         );
-        effective_daemons_spec(
-            &workspace_id,
-            "rimz-demo",
-            record,
-            Path::new("/bin/rimz"),
-            &readiness,
-            false,
-        )
+        ViewRoom::recorded(&workspace_id, "rimz-demo", record, Path::new("/bin/rimz"))
+            .daemons(&readiness, false)
     };
 
     assert!(

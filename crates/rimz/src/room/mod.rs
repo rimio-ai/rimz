@@ -649,27 +649,18 @@ impl RoomContext {
         readiness: &ReadinessSnapshot,
         refresh_ms: Option<u16>,
     ) -> (Vec<crate::mux::DaemonView>, SidebarPaneOptions) {
-        let rimz_bin = self.rimz_bin.clone();
-        let mut views = vec![crate::daemon_view::dashboard_view_spec(
-            &rimz_bin,
-            &self.workspace.workspace_id,
-            &self.workspace.worktree_root,
-        )];
-        if let Some(daemons) =
-            crate::daemon_view::daemons_view_spec(crate::daemon_view::DaemonsViewSpecParams {
-                claude_host_argv: readiness.claude_host_argv(),
-                rimz_bin: &rimz_bin,
-                workspace_id: &self.workspace.workspace_id,
-                session_name: &self.workspace.session_name,
-                project_root: &self.workspace.project_root,
-                worktree_root: &self.workspace.worktree_root,
-                codex_present: crate::agents::runtime_control::installed_broker_bin().is_some(),
-            })
-        {
-            views.push(daemons);
-        }
-        let sidebar =
-            self.sidebar_options_with_resume(&self.workspace.worktree_root, Vec::new(), refresh_ms);
+        let ws = &self.workspace;
+        let room = crate::daemon_view::ViewRoom {
+            workspace_id: &ws.workspace_id,
+            session_name: &ws.session_name,
+            project_root: &ws.project_root,
+            worktree_root: &ws.worktree_root,
+            rimz_bin: &self.rimz_bin,
+        };
+        let codex_present = crate::agents::runtime_control::installed_broker_bin().is_some();
+        let mut views = vec![room.dashboard()];
+        views.extend(room.daemons(readiness, codex_present));
+        let sidebar = self.sidebar_options_with_resume(&ws.worktree_root, Vec::new(), refresh_ms);
         (views, sidebar)
     }
 }
