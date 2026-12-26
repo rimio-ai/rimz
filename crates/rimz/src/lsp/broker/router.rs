@@ -241,6 +241,8 @@ impl Router {
         })?;
         let since_ms = crate::utils::time::unix_now_ms();
         let model_ref = &mut *model;
+        let prev_lifecycle = model_ref.lifecycle;
+        let had_leases = !model_ref.entry.leases.is_empty();
         model_ref.lifecycle.register(
             &mut model_ref.entry.leases,
             Lease {
@@ -263,8 +265,62 @@ impl Router {
         let actions = self.clients.event(Event::Attach { id, pid, since_ms });
         model.entry.attached = self.clients.attached();
         drop(model);
-        self.actions(shared, actions)?;
+        if let Err(error) = self.actions(shared, actions) {
+            self.rollback_attach(shared, id, prev_lifecycle, had_leases);
+            return Err(error);
+        }
         Ok(id)
+    }
+
+    fn rollback_attach(
+        &mut self,
+        shared: &Shared,
+        id: ClientId,
+        prev_lifecycle: super::lifecycle::Lifecycle,
+        had_leases: bool,
+    ) {
+        if let Some(connection) = self.connections.remove(&id) {
+            drop(connection.outbound);
+            let _ = connection.writer.join();
+            if !self
+                .connections
+                .values()
+                .any(|other| other.pid == connection.pid)
+            {
+                let mut model = shared.model();
+                let model = &mut *model;
+                if had_leases {
+                    model
+                        .lifecycle
+                        .retain(&mut model.entry.leases, shared.elapsed(), |lease| {
+                            lease.launch_id.is_some() || lease.pid != connection.pid
+                        });
+                } else {
+                    model
+                        .entry
+                        .leases
+                        .retain(|lease| lease.launch_id.is_some() || lease.pid != connection.pid);
+                    if model.entry.leases.is_empty() {
+                        model.lifecycle = prev_lifecycle;
+                    }
+                }
+            }
+        }
+        let _ = self.clients.event(Event::Detach(id));
+        let check_on_save = {
+            let mut settings = shared.settings();
+            let next = settings
+                .editor_check_on_save
+                .map(|_| !self.connections.is_empty());
+            settings.editor_check_on_save = next;
+            next
+        };
+        let mut model = shared.model();
+        model.entry.attached = self.clients.attached();
+        model.entry.editor_check_on_save = check_on_save;
+        if model.should_retire() {
+            shared.changed.notify_all();
+        }
     }
 
     fn detach(&mut self, shared: &Shared, id: ClientId) {
@@ -665,5 +721,85 @@ mod tests {
         assert!(entry.attached.is_empty());
         assert!(entry.leases.is_empty());
         assert_eq!(entry.editor_check_on_save, Some(false));
+    }
+
+    #[test]
+    fn failed_attach_configuration_notify_rolls_back_client_and_keeps_stream_writable() {
+        use std::io::{BufRead, Write};
+
+        let root = tempfile::tempdir().unwrap();
+        let (router_tx, _router_rx) = mpsc::channel();
+        let shared = shared(router_tx);
+        {
+            let mut model = shared.model();
+            model.entry.root = root.path().to_path_buf();
+            model.entry.editor_check_on_save = Some(false);
+        }
+        shared.settings().editor_check_on_save = Some(false);
+        let directory = registry::directory(root.path(), "rust").unwrap();
+        struct RegistryCleanup(std::path::PathBuf);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RegistryCleanup(directory);
+
+        let closed_transport = Transport::start(
+            std::io::empty(),
+            Vec::<u8>::new(),
+            shared.settings.clone(),
+            |_| {},
+            || {},
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !closed_transport.is_closed() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let mut router = Router {
+            clients: Clients::new("rust".into()),
+            connections: BTreeMap::new(),
+            transport: Some(closed_transport),
+            pending: Vec::new(),
+            held: Vec::new(),
+            epoch: 0,
+            next_client: 0,
+        };
+        let (mut editor, stream) = UnixStream::pair().unwrap();
+        let mut reply_stream = stream.try_clone().unwrap();
+        let pid = std::process::id();
+        let token = crate::proc::process_start_token(pid).unwrap();
+        let err = router
+            .attach(&shared, stream, pid, token)
+            .expect_err("attach must fail when check-on-save notify fails");
+        assert!(!err.to_string().is_empty());
+        assert!(
+            router.connections.is_empty(),
+            "failed attach must not leak connection"
+        );
+        assert!(
+            router.clients.attached().is_empty(),
+            "failed attach must not leak client state"
+        );
+        {
+            let model = shared.model();
+            assert!(
+                model.entry.leases.is_empty(),
+                "failed attach must not leak process lease"
+            );
+            assert!(
+                model.entry.attached.is_empty(),
+                "failed attach must not leave attached entry"
+            );
+            assert_eq!(model.entry.editor_check_on_save, Some(false));
+        }
+        assert_eq!(shared.settings().editor_check_on_save, Some(false));
+
+        reply_stream.write_all(b"{\"error\":true}\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut editor).read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"error\":true}\n");
     }
 }

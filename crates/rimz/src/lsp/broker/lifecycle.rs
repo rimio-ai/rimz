@@ -31,7 +31,7 @@ pub(super) fn idle_expired(
         })
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Lifecycle {
     last_release: Option<u64>,
 }
