@@ -30387,14 +30387,37 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let unbacked_footer = state.footer_display();
     assert!(
-        !unbacked_footer.enabled,
-        "unbacked footer command must be muted"
+        !unbacked_footer.enabled && unbacked_footer.text == "nothing to run",
+        "no-session footer must show muted nothing to run, got {unbacked_footer:?}"
     );
     let unbacked_frame =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        unbacked_frame.contains("no resumable session"),
-        "unbacked muted row must show no resumable session:\n{unbacked_frame}"
+        unbacked_frame.contains("no resumable session")
+            && !unbacked_frame.contains("agents resume @"),
+        "unbacked muted row must show no resumable session without a resume command:\n{unbacked_frame}"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let reopen_footer = state.footer_display();
+    assert!(
+        !reopen_footer.enabled && reopen_footer.text == "nothing to run",
+        "no-session Reopen action footer must show muted nothing to run, got {reopen_footer:?}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    let gone_footer = state.footer_display();
+    assert!(
+        !gone_footer.enabled && gone_footer.text.starts_with("$ rimz agents resume @"),
+        "other muted closed rows must keep muted resume command, got {gone_footer:?}"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let gone_actions_footer = state.footer_display();
+    assert!(
+        !gone_actions_footer.enabled
+            && gone_actions_footer
+                .text
+                .starts_with("$ rimz agents resume @"),
+        "other muted Reopen actions must keep muted resume command, got {gone_actions_footer:?}"
     );
 }
 

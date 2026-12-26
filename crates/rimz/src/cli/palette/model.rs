@@ -584,10 +584,21 @@ impl ClosedRow {
         args
     }
 
-    pub(super) fn reopen_action(&self) -> Action {
-        Action {
-            args: self.reopen_args(),
-            effect: Effect::Launch,
+    pub(super) fn reopen_footer_command(&self) -> FooterCommand {
+        match self.mute() {
+            Some(ClosedMute::NoSession) => FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                muted_suffix: None,
+                enabled: false,
+            },
+            mute => FooterCommand::from_action(
+                &Action {
+                    args: self.reopen_args(),
+                    effect: Effect::Launch,
+                },
+                mute.is_none(),
+            ),
         }
     }
 }
@@ -12563,7 +12574,7 @@ impl PaletteState {
             && let Some(entry) = entries.get(self.selected)
             && let Some(row) = self.closed_entry_row(entry)
         {
-            return FooterCommand::from_action(&row.reopen_action(), row.mute().is_none());
+            return row.reopen_footer_command();
         }
         if self.mode() == Mode::Cards
             && let Some(group_key) = entries
