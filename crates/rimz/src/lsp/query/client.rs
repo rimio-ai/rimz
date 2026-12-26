@@ -19,22 +19,28 @@ fn bounded_map<T: Sync, R: Send, E: Send>(
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let results = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<_>>());
+    let frame = crate::utils::env::current_frame();
     std::thread::scope(|scope| {
+        let (next, failed, results, map) = (&next, &failed, &results, &map);
         for _ in 0..QUERY_WORKERS.min(items.len()) {
-            scope.spawn(|| {
-                while !failed.load(Ordering::Relaxed) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else {
-                        break;
-                    };
-                    let result = map(item);
-                    if result.is_err() {
-                        failed.store(true, Ordering::Relaxed);
+            let frame = frame.clone();
+            scope.spawn(move || {
+                crate::utils::env::with_scope(frame, || {
+                    while !failed.load(Ordering::Relaxed) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else {
+                            break;
+                        };
+                        let result = map(item);
+                        if result.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        results
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[index] =
+                            Some(result);
                     }
-                    results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
-                }
+                });
             });
         }
     });

@@ -338,3 +338,19 @@ fn pool_claims_no_new_items_after_an_error() {
     assert_eq!(result, Err(0));
     assert_eq!(*started.lock().unwrap(), QUERY_WORKERS);
 }
+
+#[test]
+fn pool_workers_inherit_the_scoped_env_frame() {
+    let mut env = BTreeMap::new();
+    env.insert("RIMZ_LSP_POOL_FRAME_TEST".into(), "inherited".into());
+    let values = crate::utils::env::with_frame(env, PathBuf::from("/tmp"), || {
+        bounded_map(
+            &[0, 1, 2, 3],
+            |_| -> std::result::Result<Option<String>, ()> {
+                Ok(crate::utils::env::var("RIMZ_LSP_POOL_FRAME_TEST").ok())
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(values, vec![Some("inherited".into()); 4]);
+}
