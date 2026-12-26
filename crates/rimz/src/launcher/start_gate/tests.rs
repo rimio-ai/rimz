@@ -12377,3 +12377,71 @@ fn plain_fully_live_team_launch_reports_member_ended_when_seat_exits_before_sett
         "{err:#}"
     );
 }
+
+#[test]
+fn supervised_prepare_discards_generated_worktree_on_launch_blocker_and_keeps_named() {
+    let name = concat!(
+        module_path!(),
+        "::supervised_prepare_discards_generated_worktree_on_launch_blocker_and_keeps_named"
+    );
+    if !run_isolated(
+        name,
+        "RIMZ_TEST_SUPERVISED_PREPARE_DISCARDS_BLOCKED_WT",
+        &[],
+    ) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let machine = room.write_config("");
+    room.setup_provider("qwen", "default", &machine);
+
+    let make_request = |worktree: &str| {
+        let mut req = SupervisedRunRequest::new(
+            crate::harness::seat::SeatRequest::for_profile("qwen"),
+            "check blocker".into(),
+            crate::agents::ManagedLaunchState::PendingResolution,
+        );
+        req.worktree = Some(worktree.to_owned());
+        req.passthrough = vec!["--safe-mode".to_owned()];
+        req.workflow_step = Some(crate::store::workflow_run::Pin {
+            run: crate::ids::WorkflowRunId::new(),
+            step: 1,
+            attempt: 1,
+        });
+        req
+    };
+
+    let err = prepare_supervised(
+        &make_request(""),
+        room.supervised_context(Arc::clone(&machine)),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("qwen --safe-mode must fail preflight_launch_blocker");
+    assert!(format!("{err:#}").contains("--safe-mode"), "{err:#}");
+    assert!(
+        crate::worktree::discover_owned(&room.repo)
+            .expect("discover owned worktrees")
+            .is_empty(),
+        "generated-name worktree must be discarded after launch blocker refusal"
+    );
+
+    let err = prepare_supervised(
+        &make_request("named"),
+        room.supervised_context(machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("qwen --safe-mode must fail preflight_launch_blocker for named tree");
+    assert!(format!("{err:#}").contains("--safe-mode"), "{err:#}");
+    let owned = crate::worktree::discover_owned(&room.repo).expect("discover owned worktrees");
+    assert_eq!(
+        owned.len(),
+        1,
+        "named worktree must stay on disk: {owned:?}"
+    );
+    assert_eq!(owned[0].marker.name, "named");
+}

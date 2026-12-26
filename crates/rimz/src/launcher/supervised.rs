@@ -1207,6 +1207,7 @@ pub(super) fn prepare(
         return Ok(Preparation::Handled(LaunchOutcome::Declined));
     };
     checkout::stamp_created_tree(&launch, request.loop_fire.as_ref());
+    let mut created_tree = CreatedTreeGuard::arm(&launch, &machine_config.agents.worktree.hooks);
     if cwd.is_some() {
         launch.repo_root = workspace.at_launch_dir(&launch.cwd)?.cwd_project_root;
     }
@@ -1336,7 +1337,6 @@ pub(super) fn prepare(
             hook_fix,
         );
         if !problems.is_empty() {
-            checkout::discard_created_tree(&launch, &machine_config.agents.worktree.hooks);
             return Err(trust::TrustRefusal(problems).into());
         }
     } else {
@@ -1470,6 +1470,7 @@ pub(super) fn prepare(
     } else {
         None
     };
+    created_tree.disarm();
     Ok(Preparation::Prepared(Box::new(PreparedLaunch {
         state: PreparedState::Ready(Box::new(FreshLaunch {
             context: LaunchContext {
@@ -1693,6 +1694,34 @@ fn preflight_launch_blocker(
         return Err(error.into());
     }
     Ok(())
+}
+
+struct CreatedTreeGuard {
+    launch: Option<crate::worktree::LaunchCheckout>,
+    hooks: crate::config::WorktreeHooks,
+}
+
+impl CreatedTreeGuard {
+    fn arm(launch: &crate::worktree::LaunchCheckout, hooks: &crate::config::WorktreeHooks) -> Self {
+        let launch =
+            (launch.created.is_some() && launch.generated_name().is_some()).then(|| launch.clone());
+        Self {
+            launch,
+            hooks: hooks.clone(),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.launch = None;
+    }
+}
+
+impl Drop for CreatedTreeGuard {
+    fn drop(&mut self) {
+        if let Some(launch) = self.launch.take() {
+            checkout::discard_created_tree(&launch, &self.hooks);
+        }
+    }
 }
 
 /// A subagent run's resolved deadline ladder, as its run record stores it.
