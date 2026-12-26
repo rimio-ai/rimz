@@ -385,7 +385,6 @@ fn query_with_answer_timeout(
     wait_ms: u64,
     answer_timeout: Duration,
 ) -> Result<Value> {
-    validate_query(method, &params)?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(110_000));
     let mut model = shared.model();
     if let Some(reason) = model.forced_retire {
@@ -398,6 +397,7 @@ fn query_with_answer_timeout(
     }
     let refusal_epoch = model.refusal_epoch;
     let stop_epoch = model.stop_epoch;
+    let wake_cancel_epoch = model.wake_cancel_epoch;
     let _in_flight = super::InFlight::enter(&shared.in_flight);
     if matches!(model.entry.state, State::Dormant { .. }) {
         model.start_requested = true;
@@ -416,6 +416,11 @@ fn query_with_answer_timeout(
             }
             State::Ready => break,
             _ => {}
+        }
+        if model.wake_cancel_epoch > wake_cancel_epoch
+            && let Some(reason) = model.wake_cancel_reason
+        {
+            return Err(super::unavailable(reason));
         }
         if model.refusal_epoch > refusal_epoch {
             return Ok(json!({"refused": model.refusal}));
