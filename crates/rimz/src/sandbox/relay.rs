@@ -371,7 +371,6 @@ pub fn mint_relay_id() -> String {
 ///
 /// Bound before starting the view, handed across park re-exec via `prepare_handoff` /
 /// `handover`, served on a thin background thread while parked, and unlinked on exit.
-#[cfg(unix)]
 pub struct HostRelayListener {
     listener: Option<std::os::unix::net::UnixListener>,
     path: PathBuf,
@@ -380,7 +379,6 @@ pub struct HostRelayListener {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(unix)]
 impl HostRelayListener {
     pub fn bind(path: PathBuf) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt as _;
@@ -495,7 +493,6 @@ impl HostRelayListener {
     }
 }
 
-#[cfg(unix)]
 impl Drop for HostRelayListener {
     fn drop(&mut self) {
         self.stop_worker();
@@ -506,7 +503,6 @@ impl Drop for HostRelayListener {
     }
 }
 
-#[cfg(unix)]
 fn serve_accept_loop(
     listener: std::os::unix::net::UnixListener,
     stop_rx: std::os::unix::net::UnixStream,
@@ -581,7 +577,6 @@ fn serve_accept_loop(
     children.retain_mut(|child| child.try_wait().ok().flatten().is_none());
 }
 
-#[cfg(unix)]
 fn connect_relay() -> Result<std::os::unix::net::UnixStream, RelayRefusal> {
     let handle = ambient_agent_handle();
     let Some(relay_path) = crate::utils::env::var_os(HOST_RELAY_ENV).filter(|v| !v.is_empty())
@@ -606,7 +601,6 @@ fn connect_relay() -> Result<std::os::unix::net::UnixStream, RelayRefusal> {
     }
 }
 
-#[cfg(unix)]
 fn write_json_line(stream: &mut impl io::Write, value: &impl Serialize) -> io::Result<()> {
     let line = serde_json::to_string(value).map_err(io::Error::other)?;
     writeln!(stream, "{line}")?;
@@ -615,11 +609,9 @@ fn write_json_line(stream: &mut impl io::Write, value: &impl Serialize) -> io::R
 
 /// Maximum time a client waits for the initial `ServerHello` frame before treating the relay as
 /// wedged or dead.
-#[cfg(unix)]
 const SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Read-timeout slice used while polling cancellation during framed relay reads.
-#[cfg(unix)]
 const RELAY_POLL_SLICE: Duration = Duration::from_millis(200);
 
 /// Forward one MCP tool call over `RIMZ_HOST_RELAY` to the requesting agent's host wrapper.
@@ -634,76 +626,60 @@ pub fn forward_mcp(
     ignore_hangup: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Answer, Failure> {
-    #[cfg(not(unix))]
-    {
-        let _ = (
-            tool,
+    let mut stream = connect_relay().map_err(RelayRefusal::into_failure)?;
+    let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| start_dir.to_path_buf());
+    let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
+    let hello = ClientHello {
+        v: CLIENT_PROTOCOL_VERSION,
+        request: ClientRequest::Mcp {
+            tool: tool.to_owned(),
             arguments,
-            start_dir,
-            pinned_room,
+            start_dir: start_dir.to_path_buf(),
+            pinned_room: pinned_room.map(Path::to_path_buf),
+            cwd,
+            env,
             ignore_hangup,
-            cancelled,
-        );
-        Err(RelayRefusal::DeadRelay.into_failure())
-    }
-    #[cfg(unix)]
-    {
-        let mut stream = connect_relay().map_err(RelayRefusal::into_failure)?;
-        let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| start_dir.to_path_buf());
-        let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
-        let hello = ClientHello {
-            v: CLIENT_PROTOCOL_VERSION,
-            request: ClientRequest::Mcp {
-                tool: tool.to_owned(),
-                arguments,
-                start_dir: start_dir.to_path_buf(),
-                pinned_room: pinned_room.map(Path::to_path_buf),
-                cwd,
-                env,
-                ignore_hangup,
-            },
+        },
+    };
+    write_client_hello(&mut stream, &hello).map_err(RelayRefusal::into_failure)?;
+
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|err| RelayRefusal::Io(err.to_string()).into_failure())?,
+    );
+    read_server_hello_with_timeout(&mut reader, &mut stream, cancelled, SERVER_HELLO_TIMEOUT)
+        .map_err(RelayRefusal::into_failure)?;
+    reader
+        .get_ref()
+        .set_read_timeout(Some(RELAY_POLL_SLICE))
+        .map_err(|err| RelayRefusal::Io(err.to_string()).into_failure())?;
+
+    loop {
+        let Some(frame): Option<ServerFrame> =
+            read_frame_with_cancel(&mut reader, &mut stream, cancelled)
+                .map_err(RelayRefusal::into_failure)?
+        else {
+            return Err(Failure::new("the host command ended without an answer")
+                .with_hint("run this command from a room terminal"));
         };
-        write_client_hello(&mut stream, &hello).map_err(RelayRefusal::into_failure)?;
-
-        let mut reader = BufReader::new(
-            stream
-                .try_clone()
-                .map_err(|err| RelayRefusal::Io(err.to_string()).into_failure())?,
-        );
-        read_server_hello_with_timeout(&mut reader, &mut stream, cancelled, SERVER_HELLO_TIMEOUT)
-            .map_err(RelayRefusal::into_failure)?;
-        reader
-            .get_ref()
-            .set_read_timeout(Some(RELAY_POLL_SLICE))
-            .map_err(|err| RelayRefusal::Io(err.to_string()).into_failure())?;
-
-        loop {
-            let Some(frame): Option<ServerFrame> =
-                read_frame_with_cancel(&mut reader, &mut stream, cancelled)
-                    .map_err(RelayRefusal::into_failure)?
-            else {
-                return Err(Failure::new("the host command ended without an answer")
-                    .with_hint("run this command from a room terminal"));
-            };
-            match frame {
-                ServerFrame::McpAnswer { answer } => return Ok(answer.into_answer()),
-                ServerFrame::Error { message } => return Err(Failure::new(message)),
-                ServerFrame::Exit { .. } => {
-                    return Err(Failure::new(
-                        "host relay exited without returning an MCP tool answer",
-                    ));
-                }
-                ServerFrame::Stdout { .. }
-                | ServerFrame::Stderr { .. }
-                | ServerFrame::VerifyRequest(_) => {}
+        match frame {
+            ServerFrame::McpAnswer { answer } => return Ok(answer.into_answer()),
+            ServerFrame::Error { message } => return Err(Failure::new(message)),
+            ServerFrame::Exit { .. } => {
+                return Err(Failure::new(
+                    "host relay exited without returning an MCP tool answer",
+                ));
             }
+            ServerFrame::Stdout { .. }
+            | ServerFrame::Stderr { .. }
+            | ServerFrame::VerifyRequest(_) => {}
         }
     }
 }
 
 /// A relay that closed before reading the hello is a helper that failed to start, the same event
 /// as an EOF before the server hello when the client's write wins the race.
-#[cfg(unix)]
 fn write_client_hello(
     stream: &mut std::os::unix::net::UnixStream,
     hello: &ClientHello,
@@ -718,7 +694,6 @@ fn write_client_hello(
     })
 }
 
-#[cfg(unix)]
 fn read_server_hello_with_timeout(
     reader: &mut BufReader<std::os::unix::net::UnixStream>,
     writer: &mut std::os::unix::net::UnixStream,
@@ -739,7 +714,6 @@ fn read_server_hello_with_timeout(
     parse_server_hello(&line)
 }
 
-#[cfg(unix)]
 fn parse_server_hello(line: &str) -> Result<(), RelayRefusal> {
     let raw: serde_json::Value =
         serde_json::from_str(line.trim()).map_err(|_| RelayRefusal::VersionMismatch {
@@ -771,7 +745,6 @@ fn parse_server_hello(line: &str) -> Result<(), RelayRefusal> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn read_line_with_cancel(
     reader: &mut BufReader<std::os::unix::net::UnixStream>,
     writer: &mut std::os::unix::net::UnixStream,
@@ -820,7 +793,6 @@ fn read_line_with_cancel(
 
 /// A host relay that exits with client bytes still unread resets the connection instead of
 /// closing it, so a reset reads as the end of the stream.
-#[cfg(unix)]
 fn reset_as_eof(read: io::Result<usize>) -> io::Result<usize> {
     match read {
         Err(err) if err.kind() == io::ErrorKind::ConnectionReset => Ok(0),
@@ -828,7 +800,6 @@ fn reset_as_eof(read: io::Result<usize>) -> io::Result<usize> {
     }
 }
 
-#[cfg(unix)]
 fn read_frame_with_cancel<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<std::os::unix::net::UnixStream>,
     writer: &mut std::os::unix::net::UnixStream,
@@ -849,176 +820,166 @@ pub fn forward_cli(
     ignore_hangup: bool,
     wants_stdin: bool,
 ) -> Result<i32, RelayRefusal> {
-    #[cfg(not(unix))]
-    {
-        let _ = (argv, ignore_hangup, wants_stdin);
-        Err(RelayRefusal::DeadRelay)
-    }
-    #[cfg(unix)]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-        let mut stream = connect_relay()?;
-        let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
-        let hello = ClientHello {
-            v: CLIENT_PROTOCOL_VERSION,
-            request: ClientRequest::Cli {
-                argv,
-                cwd,
-                env,
-                ignore_hangup,
-            },
-        };
-        write_client_hello(&mut stream, &hello)?;
+    let mut stream = connect_relay()?;
+    let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
+    let hello = ClientHello {
+        v: CLIENT_PROTOCOL_VERSION,
+        request: ClientRequest::Cli {
+            argv,
+            cwd,
+            env,
+            ignore_hangup,
+        },
+    };
+    write_client_hello(&mut stream, &hello)?;
 
-        let read_stream = stream
-            .try_clone()
-            .map_err(|err| RelayRefusal::Io(err.to_string()))?;
-        let mut reader = BufReader::new(read_stream);
-        read_server_hello_with_timeout(&mut reader, &mut stream, &|| false, SERVER_HELLO_TIMEOUT)?;
-        reader
-            .get_ref()
-            .set_read_timeout(None)
-            .map_err(|err| RelayRefusal::Io(err.to_string()))?;
+    let read_stream = stream
+        .try_clone()
+        .map_err(|err| RelayRefusal::Io(err.to_string()))?;
+    let mut reader = BufReader::new(read_stream);
+    read_server_hello_with_timeout(&mut reader, &mut stream, &|| false, SERVER_HELLO_TIMEOUT)?;
+    reader
+        .get_ref()
+        .set_read_timeout(None)
+        .map_err(|err| RelayRefusal::Io(err.to_string()))?;
 
-        let writer = Arc::new(Mutex::new(stream));
+    let writer = Arc::new(Mutex::new(stream));
 
-        // Relay SIGINT from client to host child.
-        let sigint_flag = Arc::new(AtomicBool::new(false));
-        let sigint_id =
-            signal_hook::flag::register(signal_hook::consts::signal::SIGINT, sigint_flag.clone())
-                .ok();
-        let sigint_done = Arc::new(AtomicBool::new(false));
-        let sigint_thread = {
-            let writer = writer.clone();
-            let flag = sigint_flag.clone();
-            let done = sigint_done.clone();
-            std::thread::Builder::new()
-                .name("relay-sigint".into())
-                .spawn(move || {
-                    while !done.load(Ordering::Acquire) {
-                        if flag.swap(false, Ordering::AcqRel) {
-                            let mut guard = writer
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let _ = write_json_line(&mut *guard, &ClientFrame::Interrupt);
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
+    // Relay SIGINT from client to host child.
+    let sigint_flag = Arc::new(AtomicBool::new(false));
+    let sigint_id =
+        signal_hook::flag::register(signal_hook::consts::signal::SIGINT, sigint_flag.clone()).ok();
+    let sigint_done = Arc::new(AtomicBool::new(false));
+    let sigint_thread = {
+        let writer = writer.clone();
+        let flag = sigint_flag.clone();
+        let done = sigint_done.clone();
+        std::thread::Builder::new()
+            .name("relay-sigint".into())
+            .spawn(move || {
+                while !done.load(Ordering::Acquire) {
+                    if flag.swap(false, Ordering::AcqRel) {
+                        let mut guard = writer
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let _ = write_json_line(&mut *guard, &ClientFrame::Interrupt);
                     }
-                })
-                .ok()
-        };
-
-        // Relay stdin only when the forwarded command reads it; otherwise send StdinEof
-        // immediately so non-stdin commands never touch a TTY or drain a parent shell's pipe.
-        let (stdin_stop_tx, stdin_stop_rx) = std::os::unix::net::UnixStream::pair()
-            .map_err(|err| RelayRefusal::Io(err.to_string()))?;
-        let stdin_thread = if wants_stdin {
-            let writer = writer.clone();
-            std::thread::Builder::new()
-                .name("relay-stdin".into())
-                .spawn(move || pump_stdin_to_relay(stdin_stop_rx, writer))
-                .ok()
-        } else {
-            drop(stdin_stop_rx);
-            let mut guard = writer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = write_json_line(&mut *guard, &ClientFrame::StdinEof);
-            None
-        };
-
-        let mut line = String::new();
-        let exit_code;
-        loop {
-            match reset_as_eof(reader.read_line(&mut line)) {
-                Ok(0) => {
-                    exit_code = 1;
-                    let _ = writeln!(
-                        io::stderr().lock(),
-                        "rimz: the host command ended without an answer"
-                    );
-                    break;
+                    std::thread::sleep(Duration::from_millis(20));
                 }
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => {
-                    exit_code = 1;
-                    let _ = writeln!(io::stderr().lock(), "rimz: host relay read failed: {err}");
-                    break;
-                }
+            })
+            .ok()
+    };
+
+    // Relay stdin only when the forwarded command reads it; otherwise send StdinEof
+    // immediately so non-stdin commands never touch a TTY or drain a parent shell's pipe.
+    let (stdin_stop_tx, stdin_stop_rx) =
+        std::os::unix::net::UnixStream::pair().map_err(|err| RelayRefusal::Io(err.to_string()))?;
+    let stdin_thread = if wants_stdin {
+        let writer = writer.clone();
+        std::thread::Builder::new()
+            .name("relay-stdin".into())
+            .spawn(move || pump_stdin_to_relay(stdin_stop_rx, writer))
+            .ok()
+    } else {
+        drop(stdin_stop_rx);
+        let mut guard = writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = write_json_line(&mut *guard, &ClientFrame::StdinEof);
+        None
+    };
+
+    let mut line = String::new();
+    let exit_code;
+    loop {
+        match reset_as_eof(reader.read_line(&mut line)) {
+            Ok(0) => {
+                exit_code = 1;
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "rimz: the host command ended without an answer"
+                );
+                break;
             }
-            let frame: ServerFrame = match serde_json::from_str(line.trim()) {
-                Ok(frame) => {
-                    line.clear();
-                    frame
-                }
-                Err(err) => {
-                    let _ = writeln!(
-                        io::stderr().lock(),
-                        "rimz: invalid frame from host relay: {err}"
-                    );
-                    exit_code = 1;
-                    break;
-                }
-            };
-            match frame {
-                ServerFrame::Stdout { data } => {
-                    let mut out = io::stdout().lock();
-                    let _ = out.write_all(&data);
-                    let _ = out.flush();
-                }
-                ServerFrame::Stderr { data } => {
-                    let mut err = io::stderr().lock();
-                    let _ = err.write_all(&data);
-                    let _ = err.flush();
-                }
-                ServerFrame::VerifyRequest(req) => {
-                    let outcome = crate::harness::check_run::run_check(
-                        &req.cwd,
-                        &req.cmd,
-                        Duration::from_millis(req.timeout_ms),
-                        crate::harness::check_run::CheckEcho::Capture,
-                        &BTreeMap::new(),
-                    )
-                    .map(|outcome| VerifyOutcomeWire::from_outcome(&outcome))
-                    .map_err(|err| format!("{err:#}"));
-                    let mut guard = writer
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let _ = write_json_line(&mut *guard, &ClientFrame::VerifyReply { outcome });
-                }
-                ServerFrame::Exit { code } => {
-                    exit_code = code;
-                    break;
-                }
-                ServerFrame::Error { message } => {
-                    let _ = writeln!(io::stderr().lock(), "error: {message}");
-                    exit_code = 1;
-                    break;
-                }
-                ServerFrame::McpAnswer { .. } => {}
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                exit_code = 1;
+                let _ = writeln!(io::stderr().lock(), "rimz: host relay read failed: {err}");
+                break;
             }
         }
-
-        sigint_done.store(true, Ordering::Release);
-        let _ = (&stdin_stop_tx).write_all(&[1]);
-        drop(stdin_stop_tx);
-        if let Some(id) = sigint_id {
-            signal_hook::low_level::unregister(id);
+        let frame: ServerFrame = match serde_json::from_str(line.trim()) {
+            Ok(frame) => {
+                line.clear();
+                frame
+            }
+            Err(err) => {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "rimz: invalid frame from host relay: {err}"
+                );
+                exit_code = 1;
+                break;
+            }
+        };
+        match frame {
+            ServerFrame::Stdout { data } => {
+                let mut out = io::stdout().lock();
+                let _ = out.write_all(&data);
+                let _ = out.flush();
+            }
+            ServerFrame::Stderr { data } => {
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(&data);
+                let _ = err.flush();
+            }
+            ServerFrame::VerifyRequest(req) => {
+                let outcome = crate::harness::check_run::run_check(
+                    &req.cwd,
+                    &req.cmd,
+                    Duration::from_millis(req.timeout_ms),
+                    crate::harness::check_run::CheckEcho::Capture,
+                    &BTreeMap::new(),
+                )
+                .map(|outcome| VerifyOutcomeWire::from_outcome(&outcome))
+                .map_err(|err| format!("{err:#}"));
+                let mut guard = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = write_json_line(&mut *guard, &ClientFrame::VerifyReply { outcome });
+            }
+            ServerFrame::Exit { code } => {
+                exit_code = code;
+                break;
+            }
+            ServerFrame::Error { message } => {
+                let _ = writeln!(io::stderr().lock(), "error: {message}");
+                exit_code = 1;
+                break;
+            }
+            ServerFrame::McpAnswer { .. } => {}
         }
-        if let Some(handle) = sigint_thread {
-            let _ = handle.join();
-        }
-        if let Some(handle) = stdin_thread {
-            let _ = handle.join();
-        }
-        Ok(exit_code)
     }
+
+    sigint_done.store(true, Ordering::Release);
+    let _ = (&stdin_stop_tx).write_all(&[1]);
+    drop(stdin_stop_tx);
+    if let Some(id) = sigint_id {
+        signal_hook::low_level::unregister(id);
+    }
+    if let Some(handle) = sigint_thread {
+        let _ = handle.join();
+    }
+    if let Some(handle) = stdin_thread {
+        let _ = handle.join();
+    }
+    Ok(exit_code)
 }
 
-#[cfg(unix)]
 fn pump_stdin_to_relay(
     stop_rx: std::os::unix::net::UnixStream,
     writer: Arc<Mutex<std::os::unix::net::UnixStream>>,
@@ -1282,7 +1243,6 @@ mod tests {
         assert_eq!(built.get("KEEP_ME").map(String::as_str), Some("yes"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_frame_with_cancel_preserves_partial_line_across_timeouts() {
         use std::os::unix::net::UnixStream;
@@ -1326,7 +1286,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn server_hello_read_times_out_as_dead_relay() {
         use std::os::unix::net::UnixStream;
@@ -1360,7 +1319,6 @@ mod tests {
         assert_eq!(result, Err(RelayRefusal::DeadRelay));
     }
 
-    #[cfg(unix)]
     #[test]
     fn client_hello_to_a_relay_that_closed_unread_is_a_version_mismatch() {
         let (mut client_end, server_end) = std::os::unix::net::UnixStream::pair().unwrap();
