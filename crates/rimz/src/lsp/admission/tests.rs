@@ -754,3 +754,33 @@ fn killed_record_carries_pressure_samples_and_victim_rss() {
     assert!(details["pressure_full_avg10"].is_null());
     assert_eq!(details.as_object().unwrap().len(), 10);
 }
+
+#[test]
+fn queue_paths_skips_corrupt_ticket_without_blocking_live_tickets() {
+    let dir = tempfile::tempdir().unwrap();
+    let now_ms = crate::utils::time::unix_now_ms();
+    let corrupt = dir
+        .path()
+        .join(format!("{:020}-{}", now_ms, uuid::Uuid::now_v7()));
+    std::fs::write(&corrupt, b"{not valid json").unwrap();
+    let valid = dir
+        .path()
+        .join(format!("{:020}-{}", now_ms + 1, uuid::Uuid::now_v7()));
+    let pid = std::process::id();
+    let token = crate::proc::process_start_token(pid).unwrap();
+    std::fs::write(
+        &valid,
+        serde_json::to_vec(&QueueRecord {
+            need_bytes: 1024,
+            pid,
+            start_token: token,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let paths = queue_paths_at_ms(dir.path(), now_ms + 2)
+        .expect("corrupt queue ticket must be skipped rather than failing queue discovery");
+    assert_eq!(paths, vec![valid]);
+    assert!(corrupt.exists());
+}

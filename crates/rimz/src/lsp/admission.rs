@@ -206,7 +206,17 @@ fn queue_paths_at_ms(directory: &Path, now_ms: u64) -> Result<Vec<PathBuf>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        let record: QueueRecord = serde_json::from_slice(&bytes)?;
+        let record: QueueRecord = match serde_json::from_slice(&bytes) {
+            Ok(record) => record,
+            Err(error) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "ignoring corrupt LSP queue ticket"
+                );
+                continue;
+            }
+        };
         let keep = match crate::proc::process_liveness(record.pid, Some(&record.start_token)) {
             crate::proc::ProcessLiveness::Live => true,
             crate::proc::ProcessLiveness::ForeignNamespace => {
