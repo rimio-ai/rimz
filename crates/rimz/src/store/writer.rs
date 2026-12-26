@@ -173,6 +173,8 @@ struct Txn<'a> {
     events: Vec<EventEnvelope>,
     force_publish: bool,
     staged: bool,
+    staged_queue: Option<Vec<message::MessageRecord>>,
+    staged_history: Vec<message::MessageRecord>,
 }
 
 impl Txn<'_> {
@@ -203,10 +205,18 @@ impl Txn<'_> {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct HookTransactionTail {
+    pub(super) events: Vec<EventEnvelope>,
+    pub(super) force_publish: bool,
+    pub(super) queue: Option<Vec<message::MessageRecord>>,
+    pub(super) history: Vec<message::MessageRecord>,
+}
+
 #[derive(Debug)]
 pub(super) struct HookTransaction {
     _lock: lock::WorkspaceLock,
-    pub(super) tail: std::sync::Mutex<(Vec<EventEnvelope>, bool)>,
+    pub(super) tail: std::sync::Mutex<HookTransactionTail>,
 }
 
 enum RollupInvalidation {
@@ -245,6 +255,35 @@ impl Store {
         }
     }
 
+    fn write_queue_and_history(
+        &self,
+        live: Option<&[message::MessageRecord]>,
+        history: &[message::MessageRecord],
+    ) -> Result<()> {
+        if let Some(live) = live {
+            message::write_queue(&self.inner.paths.messages_dir, live)?;
+            self.refresh_message_wake(live, jiff::Timestamp::now());
+        }
+        if !history.is_empty()
+            && let Err(error) =
+                message::append_history_many(&self.inner.paths.message_history_dir, history)
+        {
+            tracing::warn!(%error, "cannot append terminal message history");
+        }
+        Ok(())
+    }
+
+    fn staged_hook_queue(&self) -> Option<Vec<message::MessageRecord>> {
+        self.hook_transaction.as_ref().and_then(|transaction| {
+            transaction
+                .tail
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .queue
+                .clone()
+        })
+    }
+
     pub fn for_hook_ingress(&self, ingress: EventId, at: jiff::Timestamp) -> Self {
         Self {
             ingress: Some((ingress, at)),
@@ -263,7 +302,7 @@ impl Store {
         let transaction = std::sync::Arc::new(HookTransaction {
             _lock: lock::WorkspaceLock::acquire(&self.paths().workspace_lock)
                 .map_err(StoreErr::from)?,
-            tail: std::sync::Mutex::new((Vec::new(), false)),
+            tail: std::sync::Mutex::new(HookTransactionTail::default()),
         });
         let scoped = Self {
             hook_transaction: Some(transaction.clone()),
@@ -271,20 +310,21 @@ impl Store {
         };
         let result = apply(&scoped)?;
         drop(scoped);
-        let (events, force) = std::mem::take(
+        let tail = std::mem::take(
             &mut *transaction
                 .tail
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        event_log::append_batch(&self.paths().events_log, &events).map_err(StoreErr::from)?;
-        if !events.is_empty() {
+        self.write_queue_and_history(tail.queue.as_deref(), &tail.history)?;
+        event_log::append_batch(&self.paths().events_log, &tail.events).map_err(StoreErr::from)?;
+        if !tail.events.is_empty() {
             self.clear_frame_read();
         }
         drop(transaction);
         #[cfg(feature = "testkit")]
         crate::testkit::process_rendezvous("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY");
-        self.finish_commit(&events, force);
+        self.finish_commit(&tail.events, tail.force_publish);
         Ok(result)
     }
 
@@ -343,6 +383,8 @@ impl Store {
                 events: Vec::new(),
                 force_publish: false,
                 staged: self.hook_transaction.is_some(),
+                staged_queue: None,
+                staged_history: Vec::new(),
             };
             let out = f(&mut txn)?;
             (out, txn)
@@ -353,8 +395,12 @@ impl Store {
                 .tail
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            tail.0.extend(txn.events);
-            tail.1 |= txn.force_publish;
+            tail.events.extend(txn.events);
+            tail.force_publish |= txn.force_publish;
+            if let Some(queue) = txn.staged_queue {
+                tail.queue = Some(queue);
+            }
+            tail.history.extend(txn.staged_history);
             return Ok(out);
         }
 

@@ -220,6 +220,113 @@ fn hook_transaction_error_leaves_none_of_the_frames_events() {
 }
 
 #[test]
+fn hook_transaction_stages_queue_rebind_until_commit() {
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("claude");
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "rimz-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &observation(LifecycleSignal::Registered),
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let predecessor = store.snapshot().unwrap().agents[0].clone();
+    let queued = crate::store::message::MessageRecord::new(
+        store.paths().workspace_id.clone(),
+        &predecessor,
+        "stay on predecessor until commit".to_owned(),
+        crate::store::message::DeliveryGate::Any,
+    );
+    store.queue_message(&queued, "rimz-test").unwrap();
+    let events_before = store.read_events().unwrap().len();
+
+    let compaction = |from: &str, to: &str| {
+        let mut obs = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(to)),
+            LifecycleSignal::CompactionEnded {
+                auto: Some(true),
+                failed: false,
+                echo: false,
+            },
+        );
+        obs.compacted_from = Some(AgentSessionId::from(from));
+        obs
+    };
+
+    let aborted = store
+        .for_hook_ingress(EventId::new(), jiff::Timestamp::now())
+        .with_hook_transaction::<(), crate::store::StoreErr>(|scoped| {
+            scoped.append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "rimz-test",
+                agent_kind: kind.clone(),
+                event_name: "SessionStart",
+                observation: &compaction("sess-1", "sess-2"),
+                spawned_subagents: &[],
+            })?;
+            assert_eq!(
+                store.list_messages()?[0].agent_id,
+                "sess-1",
+                "a reader must not see a partial queue rebind before commit"
+            );
+            assert_eq!(
+                scoped.list_messages()?[0].agent_id,
+                "sess-2",
+                "the transaction must read its staged queue rebind"
+            );
+            Err(crate::store::StoreErr::Io {
+                path: scoped.paths().events_log.clone(),
+                source: std::io::Error::other("later step in hook frame failed"),
+            })
+        });
+    assert!(aborted.is_err());
+    assert_eq!(
+        store.list_messages().unwrap()[0].agent_id,
+        "sess-1",
+        "failure must not leave a queue rebind on disk"
+    );
+    assert_eq!(
+        store.read_events().unwrap().len(),
+        events_before,
+        "failure must leave no staged events"
+    );
+
+    store
+        .for_hook_ingress(EventId::new(), jiff::Timestamp::now())
+        .with_hook_transaction::<_, crate::store::StoreErr>(|scoped| {
+            for (from, to) in [("sess-1", "sess-2"), ("sess-2", "sess-3")] {
+                scoped.append_agent_lifecycle(AgentLifecycleIntent {
+                    session_name: "rimz-test",
+                    agent_kind: kind.clone(),
+                    event_name: "SessionStart",
+                    observation: &compaction(from, to),
+                    spawned_subagents: &[],
+                })?;
+                assert_eq!(store.list_messages()?[0].agent_id, "sess-1");
+                assert_eq!(scoped.list_messages()?[0].agent_id, to);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.list_messages().unwrap()[0].agent_id, "sess-3");
+    let events = store.read_events().unwrap();
+    let methods: Vec<&str> = events[events_before..]
+        .iter()
+        .map(|event| event.method.as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        vec![
+            "message.edited",
+            "agent.lifecycle",
+            "message.edited",
+            "agent.lifecycle",
+        ]
+    );
+}
+
+#[test]
 fn staged_hook_events_count_toward_rotation() {
     let (_dir, store) = test_store();
     store

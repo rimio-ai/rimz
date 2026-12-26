@@ -217,8 +217,15 @@ struct QueueTxn<'txn, 'paths> {
 }
 
 impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
-    fn new(txn: &'txn mut Txn<'paths>) -> Result<Self> {
-        let live = message::read_queue(&txn.paths.messages_dir)?;
+    fn new(store: &Store, txn: &'txn mut Txn<'paths>) -> Result<Self> {
+        let live = match txn
+            .staged_queue
+            .clone()
+            .or_else(|| store.staged_hook_queue())
+        {
+            Some(live) => live,
+            None => message::read_queue(&txn.paths.messages_dir)?,
+        };
         debug_assert!(
             live.windows(2)
                 .all(|pair| pair[0].message_id.as_str() <= pair[1].message_id.as_str())
@@ -473,14 +480,18 @@ impl<'txn, 'paths> QueueTxn<'txn, 'paths> {
             self.withdraw_timed_out_debts(Timestamp::now());
             self.withdraw_outlived_warnings(Timestamp::now());
         }
-        if self.live_changed {
-            message::write_queue(&self.txn.paths.messages_dir, &self.live)?;
-            store.refresh_message_wake(&self.live, Timestamp::now());
-        }
-        if let Err(error) =
-            message::append_history_many(&self.txn.paths.message_history_dir, &self.history)
-        {
-            tracing::warn!(%error, "cannot append terminal message history");
+        if self.txn.staged {
+            if self.live_changed {
+                self.live
+                    .sort_by(|a, b| a.message_id.as_str().cmp(b.message_id.as_str()));
+                self.txn.staged_queue = Some(self.live);
+            }
+            self.txn.staged_history.extend(self.history);
+        } else {
+            store.write_queue_and_history(
+                self.live_changed.then_some(self.live.as_slice()),
+                &self.history,
+            )?;
         }
         for event in &self.events {
             self.txn.append(event)?;
@@ -650,7 +661,7 @@ impl Store {
 
     fn commit_queue<T>(&self, f: impl FnOnce(&mut QueueTxn<'_, '_>) -> Result<T>) -> Result<T> {
         self.commit(|txn| {
-            let mut queue = QueueTxn::new(txn)?;
+            let mut queue = QueueTxn::new(self, txn)?;
             let result = f(&mut queue)?;
             if !queue.undelivered.is_empty() {
                 let agents = self.snapshot()?.agents;
@@ -672,6 +683,9 @@ impl Store {
     }
 
     pub fn list_messages(&self) -> Result<Vec<MessageRecord>> {
+        if let Some(live) = self.staged_hook_queue() {
+            return Ok(live);
+        }
         Ok(message::read_queue(&self.inner.paths.messages_dir)?)
     }
 
@@ -694,6 +708,12 @@ impl Store {
     }
 
     pub fn list_pending_messages(&self) -> Result<Vec<MessageRecord>> {
+        if let Some(live) = self.staged_hook_queue() {
+            return Ok(live
+                .into_iter()
+                .filter(|message| message.status == MessageStatus::Queued)
+                .collect());
+        }
         Ok(message::list_pending(&self.inner.paths.messages_dir)?)
     }
 
@@ -755,7 +775,7 @@ impl Store {
         successor: &AgentSessionId,
         session_name: &str,
     ) -> Result<()> {
-        let mut queue = QueueTxn::new(txn)?;
+        let mut queue = QueueTxn::new(self, txn)?;
         let now = Timestamp::now();
         queue.apply_all(session_name, now, |message| {
             if message.status != MessageStatus::Queued || !message.same_agent_card(predecessor) {
