@@ -411,7 +411,7 @@ Under `agents.isolation = "sandbox"`, Codex receives `--sandbox workspace-write`
 
 Codex Ask uses the human reviewer, and Auto uses Guardian. Yolo still bypasses both sandbox and approval checks. Codex validates the user's permissions at startup.
 
-Under `agents.isolation = "scoped"`, Codex keeps the same sandbox, network, and approval choices as under host isolation, including room-root grants. Claude's merged settings grant its sandbox room-root writes at either level and exclude the routine prefixes below when they are enabled. Scoped isolation also permits nesting. Muse alone receives `--disable-sandbox` under scoped isolation ([sandbox internals](../internals/sandbox.md#provider-command-sandboxes)).
+Under `agents.isolation = "scoped"`, Codex keeps the same sandbox, network, and approval choices as under host isolation, including room-root grants. Claude's merged settings grant its sandbox room-root writes at either level and exclude the routine prefixes below when they are enabled. Scoped isolation also permits nesting. Muse alone receives `--disable-sandbox` under scoped isolation ([Muse adapter](../internals/agents/adapter_muse.md#launch)).
 
 #### Routine RimZ commands
 
