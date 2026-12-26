@@ -730,7 +730,7 @@ A ping turn in which the agent does work folds into its parked supervised run as
 
 `harness.cache_keepalive_max` bounds any unbroken run of pings, sleeping or keep-warm alike. It also bounds how far off a launched child's provider-limit reset may fall for the child's run to be held to it ([a child parked on a provider limit](./subagents.md#a-child-parked-on-a-provider-limit)).
 
-Its clock is `AgentState::keepalive_since`, the agent's last request before the run of pings, which [any other turn start clears](../agents/model.md#keepalive-pings). `crates/rimz/src/harness/cache_keepalive.rs::run_reached_cap` reads stamps alone, so the producer and the helper's recheck agree. With no stamp the first ping of a sleep is always allowed, so a maximum shorter than the cache lifetime still yields one ping per sleep.
+Its clock is `AgentState::keepalive_since`, the agent's last request before the run of pings, which [any other turn start clears](../agents/model.md#keepalive-pings). `crates/rimz/src/harness/cache_keepalive.rs::run_reached_cap` reads stamps alone, so the producer and the helper's recheck agree. With no stamp the first ping of a sleep or keep-warm hold is always allowed, so a maximum shorter than the cache lifetime still yields one ping.
 
 The helper's final-ping line uses a different clock, the instant the helper decides (`crates/rimz/src/harness/cache_keepalive.rs::final_ping`). When that sits just under the threshold and the ping's recorded request lands just over it, the run ends without the final line.
 
