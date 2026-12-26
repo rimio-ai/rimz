@@ -370,6 +370,16 @@ fn broadcast_and_group_prefix_selectors() {
     assert!(!is_broadcast("@claude"));
     assert!(!is_broadcast("@planner"));
     assert!(!is_broadcast("tmux:%1"));
+    assert!(!is_broadcast("@all#"));
+    assert!(!is_broadcast("all#"));
+    assert!(!is_broadcast("@@all"));
+    assert_eq!(
+        parse_target("@all#"),
+        Ok(Target::Mention {
+            selector: AgentSelector::NameOrSession("all#".to_owned()),
+            channel: None,
+        })
+    );
 
     assert_eq!(group_prefixed("@all", "hi"), "@all, hi");
     assert_eq!(group_prefixed("@all#root", "hi"), "@all, hi");
