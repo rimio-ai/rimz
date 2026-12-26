@@ -157,8 +157,6 @@ fn write_rate_limits_cache(runtime: &RuntimePaths, cache: &RateLimitsCache) {
     .expect("write rate-limits cache");
 }
 
-/// A recovered 5-hour window, read at 5,995: after every limit marker these tests stamp, since
-/// only a read since the marker shows the limit lifted.
 fn write_recovered_window(runtime: &RuntimePaths) {
     write_recovered_window_read_at(runtime, 5_995);
 }
@@ -1383,7 +1381,94 @@ fn fire_if_due_keeps_records_when_activity_regresses() {
             resume_messages: &[],
         },
     );
+    assert_eq!(read_park(&path), Some(record.clone()));
+
+    let mut due_snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![agent(1_000)],
+        ts(6_000),
+    );
+    fire_if_due(
+        &due_snapshot.agents[0],
+        &path,
+        FireContext {
+            snapshot: &due_snapshot,
+            runtime: &runtime,
+            now: ts(6_000),
+            text: "continue",
+            config: &config,
+            resume_messages: &[],
+        },
+    );
+    assert_eq!(read_park(&path), Some(record.clone()));
+
+    due_snapshot.agent_panes = vec![live_pane()].into();
+    fire_if_due(
+        &due_snapshot.agents[0],
+        &path,
+        FireContext {
+            snapshot: &due_snapshot,
+            runtime: &runtime,
+            now: ts(6_000),
+            text: "",
+            config: &config,
+            resume_messages: &[],
+        },
+    );
+    assert_eq!(read_park(&path), Some(record.clone()));
+
+    struct FailDetachedGuard;
+    impl Drop for FailDetachedGuard {
+        fn drop(&mut self) {
+            crate::child_process::FAIL_DETACHED_RIMZ.set(false);
+        }
+    }
+    {
+        crate::child_process::FAIL_DETACHED_RIMZ.set(true);
+        let _fail = FailDetachedGuard;
+        fire_if_due(
+            &due_snapshot.agents[0],
+            &path,
+            FireContext {
+                snapshot: &due_snapshot,
+                runtime: &runtime,
+                now: ts(6_000),
+                text: "continue",
+                config: &config,
+                resume_messages: &[],
+            },
+        );
+    }
     assert_eq!(read_park(&path), Some(record));
+
+    fire_if_due(
+        &due_snapshot.agents[0],
+        &path,
+        FireContext {
+            snapshot: &due_snapshot,
+            runtime: &runtime,
+            now: ts(6_000),
+            text: "continue",
+            config: &config,
+            resume_messages: &[],
+        },
+    );
+    let nudged = rate_record(5_000, 1_000, Some(6_000), 1);
+    assert_eq!(read_park(&path), Some(nudged.clone()));
+
+    fire_if_due(
+        &due_snapshot.agents[0],
+        &path,
+        FireContext {
+            snapshot: &due_snapshot,
+            runtime: &runtime,
+            now: ts(6_060),
+            text: "continue",
+            config: &config,
+            resume_messages: &[],
+        },
+    );
+    assert_eq!(read_park(&path), Some(nudged));
 }
 
 #[test]
@@ -1673,8 +1758,6 @@ fn model_limit_waits_for_scoped_reset() {
             .windows
             .push(scoped);
         write_rate_limits_cache(&runtime, &cache);
-        // The reads at 5_995 fall past the refusal confirm window of the marker, so a limit on
-        // a model no window scopes waits out its reset instead of reading as refused.
         let mut agent = parked_agent(1_000, 5_300, TurnErrorClass::PausedRateLimit, "Fable limit");
         agent.model = Some(model.to_owned());
         let mut snapshot = SidebarSnapshot::build_with_agents(
@@ -1772,7 +1855,6 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
         auto_continue_max_retries: 3,
         ..ResumeConfig::default()
     };
-    // Accumulating delivered messages mirror the rollup's retained terminal outcomes.
     let mut messages = vec![resume_message(100, MessageStatus::Delivered, 800)];
     let mut nudges = Vec::new();
     let mut activity = 1_000;
@@ -1855,7 +1937,6 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
             let record = read_park(&park_path(&runtime)).unwrap();
             assert_eq!(record.attempts_since, Some(ts(1_000)));
             assert_eq!(record.retries, 3);
-            // Real progress clears this episode before another limit starts.
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].context = None;
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].status = AgentStatus::Idle;
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].last_activity = ts(now);
@@ -1870,9 +1951,7 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
             assert!(read_park(&park_path(&runtime)).is_none());
         }
     }
-    // The due-now re-arm at 6,000 waits out Claude's own resume grace.
     assert_eq!(nudges, vec![6_300, 6_420, 6_540]);
-    // The re-park at 7,001 recovers only on a read since it.
     write_recovered_window_read_at(&runtime, 7_002);
     let mut agent = parked_agent(7_000, 7_001, TurnErrorClass::PausedRateLimit, "usage limit");
     agent.user_turn_started_at = Some(ts(7_000));
@@ -1963,7 +2042,6 @@ fn nudged_turn_real_progress_clears_park_and_starts_fresh_allowance() {
         resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         assert!(read_park(&path).is_none(), "real progress kept the park");
 
-        // The re-park at 7,001 recovers only on a read since it.
         write_recovered_window_read_at(&runtime, 7_002);
         std::sync::Arc::make_mut(&mut snapshot.agents)[0] =
             parked_agent(7_000, 7_001, TurnErrorClass::PausedRateLimit, "usage limit");
@@ -2527,7 +2605,7 @@ fn recovered_budget_rearms_a_lost_limit_park() {
     let (_dir, runtime) = temp_runtime();
     let path = park_path(&runtime);
     write_recovered_window(&runtime);
-    let resume = |now: i64| {
+    let resume = |now: i64, config: &ResumeConfig| {
         let mut snapshot = SidebarSnapshot::build_with_agents(
             runtime.workspace_id.clone(),
             vec![parked_agent(
@@ -2546,19 +2624,26 @@ fn recovered_budget_rearms_a_lost_limit_park() {
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
-            &ResumeConfig {
-                auto_continue: true,
-                auto_continue_max_retries: 3,
-                ..ResumeConfig::default()
-            },
+            config,
         );
         read_park(&path)
     };
-    // Claude resumes itself at the reset, so the due-now re-arm also waits out its grace.
-    assert_eq!(resume(6_000), Some(rate_record(6_000, 1_000, None, 0)));
-    assert_eq!(resume(6_299), Some(rate_record(6_000, 1_000, None, 0)));
+    assert_eq!(resume(6_000, &ResumeConfig::default()), None);
+    let enabled = ResumeConfig {
+        auto_continue: true,
+        auto_continue_max_retries: 3,
+        ..ResumeConfig::default()
+    };
     assert_eq!(
-        resume(6_300),
+        resume(6_000, &enabled),
+        Some(rate_record(6_000, 1_000, None, 0))
+    );
+    assert_eq!(
+        resume(6_299, &enabled),
+        Some(rate_record(6_000, 1_000, None, 0))
+    );
+    assert_eq!(
+        resume(6_300, &enabled),
         Some(rate_record(6_000, 1_000, Some(6_300), 1))
     );
 }
@@ -2620,7 +2705,6 @@ fn a_stop_naming_its_refill_arms_at_it_and_holds_gate_and_nudge_until_then() {
                 read_park(&path),
             ));
         }
-        // Claude resumes itself at the reset, so the nudge also waits out its grace.
         let held = Some(rate_record(8_000, 1_000, None, 0));
         expected.extend([
             (case, 6_000, false, held.clone()),
@@ -2905,8 +2989,6 @@ fn a_refused_agent_opens_no_gate_and_arms_nothing_even_once_its_record_clears() 
     {
         error.model = parked.model.clone();
     }
-    // A sibling's success after the refusal clears the record; the refused agent itself still
-    // rests on the marker that raised it.
     for succeeded_at in [None, Some(ts(5_998))] {
         std::fs::write(
             runtime.shared_model_refusals_path(),
@@ -3290,8 +3372,6 @@ fn a_ping_the_provider_limit_rejected_never_arms_a_resume() {
             ..Default::default()
         },
     );
-    // A clean turn, then a keepalive the spent window rejects: Claude reports it with a
-    // pausing `StopFailure` and no `Stop`, whose errored end closes the ping turn.
     let ping = "Type: CACHE_KEEPALIVE\nFrom: @rimz\nContent:\nCache keepalive, no action needed.";
     let mut snapshot = folded_hook_frames(
         &runtime,
@@ -3400,8 +3480,6 @@ fn a_request_carries_the_producers_prompt_stamp_and_an_older_one_decodes_without
     );
 }
 
-/// The model refusal through the production lifecycle fold, the sidecar writers and the reads
-/// the card and the delivery gate make.
 mod refusal_fold {
     use jiff::Timestamp;
 
@@ -3423,8 +3501,6 @@ mod refusal_fold {
         LoginKey::default_for(AgentKind::new_unchecked("claude"))
     }
 
-    /// A store whose rows come from the production lifecycle fold, and the sidecar attach every
-    /// reader of a resting card uses.
     struct Fold {
         _dir: tempfile::TempDir,
         store: crate::Store,
@@ -3447,7 +3523,6 @@ mod refusal_fold {
             }
         }
 
-        /// One hook's lifecycle edge for `session`, carrying the model the hook reports.
         fn append(
             &self,
             session: &str,
@@ -3458,8 +3533,6 @@ mod refusal_fold {
             let mut observed = AgentLifecycleObservation::new(Some(session.into()), signal);
             observed.prompt = SanitizedPrompt::new(prompt);
             observed.launch.model = Some(model.to_owned());
-            // Each session sits in its own checkout, as siblings do: two paneless sessions of
-            // one checkout reap the older.
             observed.worktree_path = Some(format!("/work/{session}"));
             self.store
                 .append_agent_lifecycle(AgentLifecycleIntent {
@@ -3472,14 +3545,11 @@ mod refusal_fold {
                 .unwrap();
         }
 
-        /// A clean turn of `session` on `model`.
         fn clean_turn(&self, session: &str, id: &str, model: &str) {
             self.append(session, started(id), Some("do X"), model);
             self.append(session, end(id), None, model);
         }
 
-        /// The statusline push: the session's model id, and the provider's limit marker when one
-        /// is showing.
         fn statusline(&self, session: &str, at: Timestamp, turn_error: Option<AgentTurnError>) {
             let context = AgentContext {
                 model_id: Some("claude-fable-5-2".to_owned()),
@@ -3508,9 +3578,6 @@ mod refusal_fold {
             (snapshot, agents)
         }
 
-        /// The heavy pass's refusal step over the folded rows: its decision and its write, as
-        /// `sidebar::refresh::model_refusals::record_model_refusals` makes them (that step is
-        /// private to the sidebar's refresh lanes, and the sidebar's tests write no store).
         fn pass(&self, now: Timestamp) {
             let (_, agents) = self.rows();
             let logins = RoomLoginSet::native().with_agents(&agents);
@@ -3529,7 +3596,6 @@ mod refusal_fold {
                 .cloned()
         }
 
-        /// What the card and the delivery gate read for `session`.
         fn card(&self, session: &str, now: Timestamp) -> (AgentStatus, Option<ModelHold>) {
             let (snapshot, agents) = self.rows();
             let agent = agents
@@ -3572,7 +3638,6 @@ mod refusal_fold {
         }
     }
 
-    /// A usage read of the default Claude login at `observed`, its windows unspent.
     fn read_windows(runtime: &RuntimePaths, observed: Timestamp) {
         let window = |duration_mins, used| RateLimitWindow {
             used_percentage: Some(used),
@@ -3601,8 +3666,6 @@ mod refusal_fold {
         .unwrap();
     }
 
-    /// The incident through the production fold: a clean `Stop`, a keep-warm prompt that opens a
-    /// ping, then the statusline push writing the provider's limit marker inside that ping.
     #[test]
     fn the_incident_through_the_fold_holds_then_refuses_until_the_agents_own_next_prompt() {
         let fold = Fold::new();
@@ -3619,7 +3682,6 @@ mod refusal_fold {
         fold.statusline("sess", marker_at, Some(limit_marker(marker_at)));
         assert!(fold.rows().1[0].ping_turn, "the refused ping stays open");
 
-        // Before a read since the marker: the card rests, and a `Done` send would stay queued.
         read_windows(&fold.runtime, stale_read);
         let now = marker_at + second;
         fold.pass(now);
@@ -3638,9 +3700,6 @@ mod refusal_fold {
             )
         );
 
-        // A fresh unspent read inside ten minutes refuses the card from that read, before the
-        // heavy pass turns it into the record: the agent stays held, as refused on its last
-        // request rather than waiting for a read that has arrived.
         read_windows(&fold.runtime, marker_at + 2 * second);
         let now = marker_at + 3 * second;
         let (status, hold) = fold.card("sess", now);
@@ -3654,7 +3713,6 @@ mod refusal_fold {
         };
         assert_eq!(label.as_deref(), Some(SENTENCE));
 
-        // The pass records the refusal.
         fold.pass(now);
         let refusal = fold
             .record("claude 5.2 fable")
@@ -3667,8 +3725,6 @@ mod refusal_fold {
         };
         assert_eq!(label.as_deref(), Some(SENTENCE), "the sentence whole");
 
-        // A sibling's clean turn on the model clears the record; the refused agent stays failed on
-        // the marker that raised it, told its last request was refused, until its own next prompt.
         fold.clean_turn("sibling", "s1", model);
         let now = Timestamp::now() + 4 * second;
         fold.pass(now);
@@ -3695,10 +3751,6 @@ mod refusal_fold {
         );
     }
 
-    /// A fresh `--model fable` launch refused on its first prompt, before any model id reaches its
-    /// context: the fold gives the row the bare alias and the provider's marker no model, so the
-    /// record lands under the version-less key, and a clean turn on any version of the family
-    /// clears it.
     #[test]
     fn a_refusal_recorded_under_a_family_alias_clears_on_a_clean_turn_of_any_version() {
         let fold = Fold::new();
@@ -3732,9 +3784,6 @@ mod refusal_fold {
         );
     }
 
-    /// Every clean verdict the fold writes clears a standing record: a `Stop` parked on
-    /// background work (raw running, displayed as success), also on a row parked before the
-    /// refusal, whose next prompt opens no turn. A compaction at rest is no such verdict.
     #[test]
     fn a_parked_clean_turn_after_the_refusal_clears_the_record() {
         let second = jiff::SignedDuration::from_secs(1);
@@ -3767,8 +3816,6 @@ mod refusal_fold {
             "a clean Stop parked on background work clears it"
         );
 
-        // A row parked on background work before the refusal opens no turn at its next prompt:
-        // that prompt's clean Stop clears the record, and nothing before it does.
         let fold = Fold::new();
         let parked = |id: &str| LifecycleSignal::TurnEnded {
             errored: false,
@@ -3793,7 +3840,6 @@ mod refusal_fold {
             "the prompt's clean Stop clears it"
         );
 
-        // A manual compaction on a raw-idle row carries no clean verdict and clears nothing.
         let fold = Fold::new();
         refused(&fold);
         fold.append("sibling", LifecycleSignal::Registered, None, model);
@@ -3809,6 +3855,41 @@ mod refusal_fold {
             fold.record("claude 5.2 fable").unwrap().stands(),
             "a compaction at rest is no success"
         );
+    }
+
+    #[test]
+    fn held_now_reads_a_refusal_written_after_the_first_read_while_fixed_evidence_stays_fixed() {
+        let second = jiff::SignedDuration::from_secs(1);
+        let model = "claude-fable-5-2";
+        let fold = Fold::new();
+        fold.clean_turn("target", "t1", model);
+        let (snapshot, rows) = fold.rows();
+        let target = rows
+            .iter()
+            .find(|row| row.agent_id.as_str() == "target")
+            .unwrap();
+        let now = Timestamp::now();
+        let reader = CardStatus::new(&fold.store);
+        assert_eq!(reader.held(&snapshot, target, now), None);
+
+        fold.append("sibling", started("r1"), Some("do X"), model);
+        let marker_at = Timestamp::now();
+        fold.statusline("sibling", marker_at, Some(limit_marker(marker_at)));
+        read_windows(&fold.runtime, marker_at + second);
+        let later = marker_at + 2 * second;
+        fold.pass(later);
+
+        assert_eq!(
+            reader.held(&snapshot, target, later),
+            None,
+            "cached evidence stays at the first read"
+        );
+        assert!(
+            reader.held_now(&snapshot, target, later).is_some(),
+            "held_now must see a refusal recorded after the first read"
+        );
+        let fixed = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+        assert_eq!(fixed.held_now(&snapshot, target, later), None);
     }
 }
 

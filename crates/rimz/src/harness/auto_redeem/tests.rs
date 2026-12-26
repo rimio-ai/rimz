@@ -35,8 +35,6 @@ fn capacity_started_at(window_start: Timestamp, used_percentage: u8) -> Provider
     }])
 }
 
-/// Opens the window half of the gate without a blocked gain: a spent 5h window
-/// resetting two hours after `now`, nearer than the 12h `min_gain`.
 fn with_spent_five_hour(mut capacity: ProviderCapacity, now: Timestamp) -> ProviderCapacity {
     capacity.windows.push(RateLimitWindow {
         used_percentage: Some(100),
@@ -267,9 +265,6 @@ fn a_kept_schedule_redeems_doomed_credits_and_never_schedules() {
     assert_eq!(schedule(&keeping_schedule(chain)), None);
 }
 
-/// A due chain behind an open gate: the 5h window is spent and resets in 4h
-/// (under `min_gain`), the week is 40% used and resets in three days, and 13
-/// credits expire with the week.
 fn due_chain(now: Timestamp) -> (ProviderCapacity, ResetCredits) {
     let expiry = now + Duration::from_secs(3 * 86_400);
     let capacity = ProviderCapacity::from_windows(vec![
@@ -949,8 +944,6 @@ fn manual_tail_refuses_newer_attempts_and_live_reservations() {
         request_id: "auto".to_owned(),
         reason: RedeemReason::BlockedGain,
     };
-    // An attempt that landed after the preview, one already in flight at the
-    // preview that finished since, and a reservation the preview itself saw.
     for (seen, attempted_at, outcome) in [
         (None, now + SignedDuration::from_secs(1), Some("reset")),
         (None, now - SignedDuration::from_secs(5), Some("reset")),
@@ -1177,8 +1170,6 @@ fn an_idle_account_spawns_a_rescue_only_at_expiry_whatever_its_cached_windows_re
             rate_limit_entry(&[(300, 0), (10_080, 0)], now),
         ),
     ]);
-    // A fresh Codex 5h window reads 1% with its reset a full window out; the
-    // same 1% on a running clock is usage.
     for (name, five_hour_reset) in [("fresh", 300 * 60), ("running", 2 * 3_600)] {
         let mut entry = rate_limit_entry(&[(300, 1), (10_080, 0)], now);
         entry.limits.windows[0].resets_at = Some(now + Duration::from_secs(five_hour_reset));
@@ -1326,8 +1317,6 @@ fn redeem_keeps_a_live_old_login_continues_idle_once_it_ends_and_cancels_an_unde
     let (selected, idle) = redeem_login(&runtime, &key, "request", &in_use).unwrap();
     assert_eq!((selected.key(), idle), (key.clone(), false));
     assert!(idle_logins(&in_use).is_empty());
-    // A room whose record cannot be read knows no default of its own, so
-    // every declared login, `default` included, is idle: rescue only.
     let unreadable = crate::agents::RoomLoginSet::new(
         None,
         Some(crate::agents::LoginCatalog::from_config(&accounts).unwrap()),
@@ -1427,6 +1416,19 @@ fn failed_reservation_never_consumes_a_credit() {
 
     assert!(!consumed.get());
     assert_eq!(error.attempted_report(), Some(&report));
+
+    let stamp_path = dir.path().join("stamp.json");
+    let Err(consume_error) = finish_redemption(
+        &"codex@default".parse().unwrap(),
+        &stamp_path,
+        "request-consume",
+        report.clone(),
+        RedeemReason::BlockedGain,
+        || Err("provider boom".to_owned()),
+    ) else {
+        panic!("failed consume must return an attempted error")
+    };
+    assert_eq!(consume_error.attempted_report(), Some(&report));
 }
 
 fn open_capacity(now: Timestamp, week_reset: Duration) -> ProviderCapacity {
@@ -1665,8 +1667,6 @@ fn projection_forecasts_every_redeeming_panel_with_credits() {
     assert_eq!(forecasts(&snapshot), [None, Some(RedeemForecast::Manual)]);
 }
 
-/// A Claude pair: an unselected grant expiring `unselected` from now, and the
-/// selected grant clearing both windows a month out.
 fn claude_pair(now: Timestamp, unselected: Duration) -> ResetCredits {
     let selected = claude_credit(now, Duration::from_secs(30 * 86_400))
         .grants
@@ -1951,8 +1951,6 @@ fn a_held_offer_leaves_the_pending_stamp_that_throttles_the_next_spawn() {
     let mut panel = crate::sidebar::test_support::provider_panel("claude", Vec::new());
     panel.reset_credits = Some(credits);
     let mut spawned = 0;
-    // The spawned helper finds the offer held and declines: it leaves the
-    // producer's reservation as it stands.
     for tick in [now, now + Duration::from_secs(3 * 60)] {
         redeem_credits_with(
             std::slice::from_ref(&panel),
@@ -2188,6 +2186,30 @@ fn forecast_holds_while_paid_credit_precedes_resets() {
         redeem_forecast(&facts, &config, now),
         Some(RedeemForecast::Armed)
     );
+
+    let untimed = ProviderCapacity::from_windows(vec![RateLimitWindow {
+        used_percentage: Some(40),
+        resets_at: None,
+        duration_mins: Some(10_080),
+        observed_at: Some(now),
+        ..Default::default()
+    }]);
+    let untimed_facts = fresh_facts(
+        Some(&untimed),
+        &credits(now, None),
+        Some(crate::agents::ExtraCredits::known(None, Some(100.0), None)),
+        None,
+    );
+    let untimed_without_paid = fresh_facts(Some(&untimed), &credits(now, None), None, None);
+    config.spend_order = crate::config::SpendOrder::CreditsFirst;
+    assert_eq!(
+        redeem_forecast(&untimed_facts, &config, now),
+        Some(RedeemForecast::Holding)
+    );
+    assert_eq!(
+        redeem_forecast(&untimed_without_paid, &config, now),
+        Some(RedeemForecast::Armed)
+    );
 }
 
 #[test]
@@ -2246,14 +2268,12 @@ impl crate::agents::account::ResetCreditAction for NoConsume {
     }
 }
 
-/// Two dated windows: the 5h at 40%, the week at `week_used` resetting in three days.
 fn week_at(now: Timestamp, week_used: u8) -> ProviderCapacity {
     let mut capacity = open_capacity(now, Duration::from_secs(3 * 86_400));
     capacity.windows[1].used_percentage = Some(week_used);
     capacity
 }
 
-/// One claimable Claude grant clearing both windows, expiring `expiry` from now.
 fn claude_credit(now: Timestamp, expiry: Duration) -> ResetCredits {
     let at = now + expiry;
     ResetCredits {
@@ -2587,6 +2607,16 @@ fn the_users_marker_fails_closed_on_each_refusing_or_missing_fact() {
         marker("claude", &dry, &older_build),
         RedeemForecast::Manual,
         "a record an older build rewrote without its grants"
+    );
+    assert_eq!(
+        marker("antigravity", &dry, &older_build),
+        RedeemForecast::Manual,
+        "an unserved provider fails closed without a selected claimable grant"
+    );
+    assert_eq!(
+        marker("antigravity", &dry, &claude_credit(now, 5 * day)),
+        RedeemForecast::Now,
+        "an unserved provider lights when its selected grant is claimable"
     );
 }
 

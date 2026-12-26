@@ -1,12 +1,3 @@
-//! Producer-side automatic garbage collection: sweep stale state once a day
-//! from every open room.
-//!
-//! The room host reads the workspace's durable sweep stamp and spawns
-//! the detached `rimz gc --unattended` helper when a sweep is due. The helper
-//! owns the sweep, the assist record, and the stamp write.
-//! Heavy passes also probe free space and pace `rimz gc --tmp-floor`; that detached helper alone
-//! inventories and evicts units.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,7 +13,6 @@ use crate::{RuntimePaths, StatePaths};
 #[serde(rename_all = "snake_case")]
 pub enum GcScope {
     Room,
-    // Records written before scopes were introduced describe machine sweeps.
     #[default]
     Machine,
 }
@@ -33,21 +23,15 @@ pub(crate) fn sweep_runtime_claims(runtime: &RuntimePaths) {
     }
 }
 
-/// How often a workspace sweeps.
 const AUTO_GC_INTERVAL: Duration = Duration::from_secs(24 * 3_600);
-/// Producer age before its first sweep, so a reborn room finishes
-/// materializing panes before the worktree area judges them.
 const AUTO_GC_SETTLE: Duration = Duration::from_secs(5 * 60);
 const AUTO_GC_RESPAWN_THROTTLE: Duration = Duration::from_secs(10 * 60);
 
-/// Process-local pacing owned by one long-lived producer.
 #[derive(Debug, Default)]
 pub(crate) struct AutoGcMemo {
     producer_since: Option<Timestamp>,
     last_attempt: Option<Timestamp>,
     last_floor_attempt: Option<Timestamp>,
-    /// Stamps only move forward, so one read inside the interval settles the
-    /// rest of the day without touching disk.
     last_swept: Option<Timestamp>,
 }
 
@@ -56,7 +40,6 @@ struct Stamp {
     swept_at: Timestamp,
 }
 
-/// Spawn the unattended gc helper when this workspace's daily sweep is due.
 pub(crate) fn sweep_if_due(
     state_paths: &StatePaths,
     runtime: &RuntimePaths,
@@ -106,7 +89,6 @@ pub(crate) fn sweep_if_due(
     }
 }
 
-/// The stamp is read last, so an idle or opted-out tick never touches disk.
 fn due(
     auto: bool,
     last_swept: impl FnOnce() -> Option<Timestamp>,
@@ -184,7 +166,6 @@ fn floor_if_due(
     }
 }
 
-/// When an unattended sweep last ran; unreadable reads as never.
 fn read_stamp(path: &Path) -> Option<Timestamp> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice::<Stamp>(&bytes)
@@ -192,7 +173,6 @@ fn read_stamp(path: &Path) -> Option<Timestamp> {
         .map(|stamp| stamp.swept_at)
 }
 
-/// Record an unattended sweep attempt so the next one waits a full interval.
 pub fn write_stamp(paths: &StatePaths, swept_at: Timestamp) -> Result<()> {
     write_stamp_at(&paths.auto_gc_stamp, swept_at)
 }
@@ -202,7 +182,6 @@ fn write_stamp_at(path: &Path, swept_at: Timestamp) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Elect one helper for the daily machine sweep; hold the guard through stamping.
 pub fn claim_machine_sweep(now: Timestamp) -> Option<WorkspaceLock> {
     claim_machine_sweep_with(&crate::disk::paths::machine_auto_gc_stamp(), now, || {
         match WorkspaceLock::try_acquire(&RuntimePaths::shared().shared_auto_gc_lock()) {
@@ -215,7 +194,6 @@ pub fn claim_machine_sweep(now: Timestamp) -> Option<WorkspaceLock> {
     })
 }
 
-/// Record a machine sweep attempt, including failed attempts.
 pub fn write_machine_stamp(swept_at: Timestamp) -> Result<()> {
     write_stamp_at(&crate::disk::paths::machine_auto_gc_stamp(), swept_at)
 }
@@ -349,7 +327,7 @@ mod tests {
     #[test]
     fn due_waits_for_settle_interval_and_throttle() {
         let day = 24 * 60;
-        for (auto, swept, since, spawn, now, expected, case) in [
+        for (auto, swept, since, spawn, now, expected, expected_read, case) in [
             (
                 true,
                 None,
@@ -357,10 +335,20 @@ mod tests {
                 None,
                 at(5),
                 true,
+                true,
                 "first sweep after settle",
             ),
-            (true, None, at(0), None, at(4), false, "still settling"),
-            (false, None, at(0), None, at(60), false, "auto off"),
+            (
+                true,
+                None,
+                at(0),
+                None,
+                at(4),
+                false,
+                false,
+                "still settling",
+            ),
+            (false, None, at(0), None, at(60), false, false, "auto off"),
             (
                 true,
                 Some(at(0)),
@@ -368,6 +356,7 @@ mod tests {
                 None,
                 at(day - 1),
                 false,
+                true,
                 "swept today",
             ),
             (
@@ -376,6 +365,7 @@ mod tests {
                 at(0),
                 None,
                 at(day),
+                true,
                 true,
                 "a day since the sweep",
             ),
@@ -386,6 +376,7 @@ mod tests {
                 Some(at(10)),
                 at(19),
                 false,
+                false,
                 "helper still running",
             ),
             (
@@ -395,10 +386,23 @@ mod tests {
                 Some(at(10)),
                 at(20),
                 true,
+                true,
                 "throttle elapsed",
             ),
         ] {
-            assert_eq!(due(auto, || swept, since, spawn, now), expected, "{case}");
+            let read = std::cell::Cell::new(false);
+            let got = due(
+                auto,
+                || {
+                    read.set(true);
+                    swept
+                },
+                since,
+                spawn,
+                now,
+            );
+            assert_eq!(got, expected, "{case}");
+            assert_eq!(read.get(), expected_read, "{case}: stamp disk read");
         }
     }
 
@@ -570,6 +574,21 @@ mod tests {
                 third.exists(),
                 "{case}: daily stamp must suppress sweep after throttle elapses"
             );
+
+            std::fs::remove_file(&state_paths.auto_gc_stamp).expect("remove cached stamp");
+            sweep_if_due(
+                &state_paths,
+                &runtime,
+                project_root,
+                &config,
+                at(35),
+                &mut memo,
+            );
+            assert!(
+                third.exists(),
+                "{case}: cached stamp inside interval must suppress sweep without rereading disk"
+            );
+            write_stamp(&state_paths, at(15)).expect("restore daily stamp");
 
             sweep_if_due(
                 &state_paths,

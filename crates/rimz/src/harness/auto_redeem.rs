@@ -1,26 +1,3 @@
-//! Producer-side reset-credit policy and its detached helper action, for every
-//! provider `supports_kind` admits.
-//!
-//! The room host evaluates the shared spend ladder and spawns a hidden CLI
-//! helper when a reset is next, or a credit needs expiry rescue. The verdict
-//! branches on what a redemption does to the window's reset (the credit's
-//! `RedeemEffect`), never on the provider. The helper serializes provider-account
-//! attempts, refreshes capacity and credits, re-evaluates the ladder, and
-//! performs the provider-specific consume request. A provider that claims its
-//! selected grant (Claude) is judged on that grant alone, on every path:
-//! `claimed_verdict` is the one decision the producer, the helper, the ladder,
-//! and the marker share.
-//! An idle account, one the machine declares and no agent of this room runs
-//! on, gets the expiry rescue alone: the producer reads its cached credits
-//! from its caller, the helper resolves its login from the machine catalog,
-//! and the helper skips a window its fresh read shows unused.
-//! The sidebar's reset-credit marker reads the same ladder for every login with
-//! banked credits: RimZ's forecast where it redeems, and the user's own advice
-//! everywhere else, lit only from cached facts the provider would accept.
-//! Elected-producer and one-shot heavy refreshes may both advance the shared
-//! burn-rate cache; atomic replacement plus observation stamps make duplicate
-//! folds idempotent.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -47,38 +24,24 @@ use crate::store::snapshot::{RedeemForecast, SidebarProviderPanel, SidebarSnapsh
 
 const CODEX_KIND: &str = "codex";
 const EXPIRY_RESCUE_LEAD: Duration = Duration::from_secs(30 * 60);
-/// How long before a credit expires the marker tells the user to redeem it,
-/// long enough for a person to act.
 const MANUAL_EXPIRY_LEAD: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longest window's share left below which the marker says redeem soon.
 const SOON_LEFT_PCT: u8 = 10;
 const MIN_HOLD: Duration = Duration::from_secs(24 * 60 * 60);
 const ATTEMPT_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const POST_SUCCESS_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// How long a helper may hold a reservation before the ladder stops reading it
-/// as a redeem in flight.
 const RESERVATION_GRACE: Duration = Duration::from_secs(2 * 60);
 const RATE_HALF_LIFE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const RATE_FLOOR: f64 = 0.5;
 const T_MIN: Duration = Duration::from_secs(6 * 60 * 60);
 const SECONDS_PER_DAY: f64 = 24.0 * 60.0 * 60.0;
 
-/// The rule a redemption fired under, persisted in assist records and stamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemReason {
-    /// A credit deliberately spent by the user.
     Manual,
-    /// A credit within 30 minutes of expiry, with or without the opt-in. The
-    /// one rule an idle account is evaluated for, and the helper drops it
-    /// there when its fresh read shows the window unused.
     ExpiryRescue,
-    /// A spent window resets at least `min_gain` away.
     BlockedGain,
-    /// A credit that keeps the window's schedule would die within a day of the
-    /// spent window's reset. Never fired for a credit that restarts the window.
     DoomedCredit,
-    /// The paced chain deadline passed on a spent window.
     ScheduledRedeem,
 }
 
@@ -90,25 +53,17 @@ pub struct AutoRedeemRequest {
     pub request_id: uuid::Uuid,
 }
 
-/// Whether setup's away question has anything to act on here: the Codex CLI,
-/// the one provider whose credits that question paces, is installed on this
-/// machine.
 pub fn provider_located() -> bool {
     crate::agents::spec_by_kind(CODEX_KIND)
         .is_some_and(|spec| crate::agents::locate_binary(spec).is_some())
 }
 
-/// A provider the automatic path redeems for.
 struct Redeemer {
     kind: &'static str,
-    /// Its credits restart the window, the only kind pacing can space out.
     paces: bool,
-    /// A redemption claims the one grant the provider selects, not any credit.
     claims_selected_grant: bool,
 }
 
-/// The one list of providers automatic redemption serves, read by every redeem
-/// path and by config judgment.
 const REDEEMERS: [Redeemer; 2] = [
     Redeemer {
         kind: CODEX_KIND,
@@ -128,13 +83,10 @@ fn redeemer(kind: &AgentKind) -> Option<&'static Redeemer> {
         .find(|redeemer| redeemer.kind == kind.as_str())
 }
 
-/// Whether this provider is served by the automatic redemption path.
 pub fn supports_kind(kind: &AgentKind) -> bool {
     redeemer(kind).is_some()
 }
 
-/// Whether `paced` means more than `gain` for this provider: its credits
-/// restart the window.
 fn can_pace(kind: &AgentKind) -> bool {
     redeemer(kind).is_some_and(|redeemer| redeemer.paces)
 }
@@ -196,9 +148,6 @@ pub(crate) fn provider_warnings(config: &AutoRedeemConfig) -> Vec<(String, Strin
         .collect()
 }
 
-/// Whether a redemption claims the provider's selected grant. A provider
-/// automatic redemption does not serve is read as one, so its cached grants
-/// must show what a redemption would claim.
 fn claims_selected_grant(kind: &AgentKind) -> bool {
     redeemer(kind).is_none_or(|redeemer| redeemer.claims_selected_grant)
 }
@@ -266,7 +215,6 @@ impl AutoRedeemErr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RedeemReport {
-    /// Attempt instant taken before the consume call (the redeem stamp's time).
     pub attempted_at: Timestamp,
     pub reason: RedeemReason,
     pub credits: u32,
@@ -275,22 +223,17 @@ pub struct RedeemReport {
     pub outcome: Option<RedemptionCode>,
     pub windows_reset: bool,
     pub window_resets: Vec<QuotaWindowReset>,
-    /// Unscoped windows of the offer read before consume, unprojected.
     pub before: Option<Vec<RateLimitWindow>>,
 }
 
-/// A redemption result; the caller publishes `usage` before appending the report.
 pub struct Redeemed {
     pub report: RedeemReport,
     pub usage: Option<(AccountUsageIdentity, AccountUsageSnapshot)>,
-    /// A post-reset refresh failure: manual callers warn; auto-redeem returns an attempted error.
     pub refresh_error: Option<String>,
 }
 
-/// A manual redemption read from the provider, armed to consume.
 pub struct ManualRedeem {
     pub credits: ResetCredits,
-    /// The unscoped 5h and 7d windows projected to the read time.
     pub windows: Vec<RateLimitWindow>,
     pub natural_reset: Option<Timestamp>,
     pub forecast: Option<RedeemForecast>,
@@ -299,7 +242,6 @@ pub struct ManualRedeem {
     stamp_at_read: Option<RedeemStamp>,
 }
 
-/// Read one manual preview without reserving or locking the account.
 pub fn prepare_manual_redeem(
     runtime: &RuntimePaths,
     key: &LoginKey,
@@ -338,7 +280,6 @@ impl ManualRedeem {
         self.offer.hold.as_ref()
     }
 
-    /// Lock, apply the stamp race rule, reserve, consume one credit, stamp the outcome.
     pub fn consume(
         self,
         runtime: &RuntimePaths,
@@ -403,11 +344,6 @@ fn consume_manual_redemption(
     )
 }
 
-/// Decide whether current provider-neutral capacity and reset credits warrant
-/// one consume attempt. Expiry rescue, within `expiry_lead` of the soonest
-/// expiry, holds at every level; every other reason needs `gain` or above and
-/// a spent window with a future reset. What follows depends on what a
-/// redemption does to the window's reset, and only `paced` schedules.
 fn redeem_verdict(
     capacity: Option<&ProviderCapacity>,
     credits: &ResetCredits,
@@ -449,12 +385,6 @@ fn redeem_verdict(
     }
 }
 
-/// The verdict on the credit a redemption claims, the one decision the
-/// producer, the helper, the ladder, and the marker share. A provider that
-/// claims its selected grant is judged on that grant alone: its own expiry
-/// rescues and dooms, and the verdict holds only where the provider would
-/// accept the grant, against the spent window a limit reason is about, or for
-/// a rescue against any window it clears.
 pub(super) fn claimed_verdict(
     facts: &SpendFacts,
     min_gain: Duration,
@@ -489,9 +419,6 @@ pub(super) fn claimed_verdict(
     accepted.then_some(reason)
 }
 
-/// The automatic path's verdict at the login's own policy. A selected grant
-/// that does not clear the seven-day window (a Fable grant) is spent by the
-/// expiry rescue alone, at every level and every `min_gain`.
 pub(super) fn automatic_verdict(
     facts: &SpendFacts,
     config: &AutoRedeemConfig,
@@ -512,9 +439,6 @@ pub(super) fn automatic_verdict(
     claimed_verdict(facts, policy.min_gain, level, EXPIRY_RESCUE_LEAD, now)
 }
 
-/// Whether a redemption now refills every spent window: always for a pooled
-/// credit, and for a selected grant only when it is claimable and clears each
-/// one. Only then does the ladder step to a reset.
 pub(super) fn reset_refills_spent_windows(facts: &SpendFacts, now: Timestamp) -> bool {
     if !claims_selected_grant(&facts.kind) {
         return true;
@@ -529,8 +453,6 @@ pub(super) fn reset_refills_spent_windows(facts: &SpendFacts, now: Timestamp) ->
             .all(|window| provider_accepts(facts, Some(&window), true, now))
 }
 
-/// The verdict for an idle account, one no agent of this room runs on: the
-/// expiry rescue alone.
 fn idle_rescue(facts: &SpendFacts, now: Timestamp) -> Option<RedeemReason> {
     claimed_verdict(
         facts,
@@ -541,12 +463,6 @@ fn idle_rescue(facts: &SpendFacts, now: Timestamp) -> Option<RedeemReason> {
     )
 }
 
-/// The helper's verdict on its fresh provider read. An idle account is judged
-/// as one whatever evidence the request carried, and is not rescued when its
-/// window is known to be unused, where a redemption would only start a clock
-/// nobody is spending. Only this fresh read may skip: the producer's cached
-/// windows can predate usage from another machine. Unknown capacity is not
-/// evidence, so the rescue fires.
 fn fresh_verdict(
     idle: bool,
     facts: &SpendFacts,
@@ -566,9 +482,6 @@ fn fresh_verdict(
     facts.redemption(config, now)
 }
 
-/// The paced chain for a credit whose redemption restarts the window: spend
-/// the next credit once its deadline has passed, unless the free reset is near
-/// and the credit comfortably outlives it.
 fn scheduled_redeem(
     capacity: Option<&ProviderCapacity>,
     credits: &ResetCredits,
@@ -594,10 +507,6 @@ fn scheduled_redeem(
     Some(RedeemReason::ScheduledRedeem)
 }
 
-/// Forecast the shared ladder on a dry longest-duration window. Without known
-/// timing, auto mode remains armed unless paid credit demonstrably comes first.
-/// A provider that claims its selected grant holds while no grant is claimable
-/// at the limit, or while the grant would leave a spent window spent.
 fn redeem_forecast(
     facts: &SpendFacts,
     config: &AutoRedeemConfig,
@@ -633,7 +542,6 @@ fn redeem_forecast(
     })
 }
 
-/// `facts` with the longest unscoped window, `longest`, read as spent now.
 fn with_longest_spent(
     facts: &SpendFacts,
     capacity: &ProviderCapacity,
@@ -655,10 +563,6 @@ fn with_longest_spent(
     dry
 }
 
-/// The marker's answer for one login with banked credits: RimZ's forecast
-/// where it redeems at the limit (a provider served by auto-redeem at `gain`
-/// or `paced`), and the user's own advice everywhere else. `limit_stopped`
-/// says an agent on the login is stopped on a provider limit.
 fn marker_forecast(
     facts: &SpendFacts,
     config: &AutoRedeemConfig,
@@ -712,9 +616,6 @@ fn marker_forecast(
     })
 }
 
-/// `facts` with its credit expiry narrowed to the grant the provider's next
-/// redemption claims, the only one a redemption by hand reaches, so another
-/// grant's expiry neither rescues nor dooms. `None` when no grant is selected.
 fn claimed_facts(facts: &SpendFacts) -> Option<SpendFacts> {
     let mut claimed = facts.clone();
     let credits = claimed.reset_credits.as_mut()?;
@@ -724,8 +625,6 @@ fn claimed_facts(facts: &SpendFacts) -> Option<SpendFacts> {
     Some(claimed)
 }
 
-/// Whether the provider would accept the selected grant now against an
-/// unscoped window in use, so redeeming it before it expires saves it.
 fn accepted_on_a_window_in_use(
     facts: &SpendFacts,
     capacity: Option<&ProviderCapacity>,
@@ -745,9 +644,6 @@ fn accepted_on_a_window_in_use(
     })
 }
 
-/// Whether the provider would accept a rescue of the selected grant now: on
-/// an unscoped, enforced window it clears, or, where the windows are unknown,
-/// as claimable at all. Unknown capacity is not evidence against a rescue.
 fn rescue_accepted(facts: &SpendFacts, dry: bool, now: Timestamp) -> bool {
     let Some(capacity) = facts.capacity.as_ref() else {
         return claimable_grant(facts, dry, now).is_some();
@@ -758,11 +654,6 @@ fn rescue_accepted(facts: &SpendFacts, dry: bool, now: Timestamp) -> bool {
         .any(|window| provider_accepts(facts, Some(&window), dry, now))
 }
 
-/// Whether the provider would accept a redemption against `window` now, by
-/// the cached credit; `dry` says a window is spent now. A provider whose
-/// redemption claims no particular grant (Codex) caches no claim facts and is
-/// judged at its consume. Every other provider's selected grant must be
-/// claimable and clear `window`: a fact the cache lacks refuses.
 fn provider_accepts(
     facts: &SpendFacts,
     window: Option<&RateLimitWindow>,
@@ -779,8 +670,6 @@ fn provider_accepts(
     })
 }
 
-/// The selected grant when the provider would accept it now: no refusal, and,
-/// when it is usable only at the limit, a dry window.
 fn claimable_grant(facts: &SpendFacts, dry: bool, now: Timestamp) -> Option<&ResetGrant> {
     let credits = facts.reset_credits.as_ref()?;
     let grant = credits.selected_grant()?;
@@ -860,9 +749,6 @@ fn stamp_allows_attempt(stamp: Option<&RedeemStamp>, now: Timestamp) -> bool {
     now.as_second() - stamp.attempted_at.as_second() >= duration_seconds(cooldown)
 }
 
-/// Whether the last attempt failed inside the attempt cooldown. A reservation
-/// still without an outcome past `RESERVATION_GRACE` counts as failed: its
-/// helper declined, errored, or died, and none of those settles the stamp.
 pub(super) fn failed_attempt_cooling_down(stamp: Option<&RedeemStamp>, now: Timestamp) -> bool {
     stamp.is_some_and(|stamp| {
         let age = now.as_second() - stamp.attempted_at.as_second();
@@ -1010,9 +896,6 @@ fn cancel_attempt_reservation(runtime: &RuntimePaths, key: &LoginKey, request_id
     }
 }
 
-/// The idle accounts: every login of a redeeming provider the machine
-/// declares, `default` included, that no default or live agent of this room
-/// uses. An account config that did not load declares none.
 pub(crate) fn idle_logins(logins: &RoomLoginSet) -> Vec<ProviderLogin> {
     REDEEMERS
         .iter()
@@ -1026,10 +909,6 @@ pub(crate) fn idle_logins(logins: &RoomLoginSet) -> Vec<ProviderLogin> {
         .collect()
 }
 
-/// Evaluate the panel of each in-use login of a redeeming provider, then the
-/// cached credits of each idle account, and spawn the account-wide helper when
-/// due. `REDEEMERS` holds the provider choice; the verdict stays
-/// provider-neutral.
 pub(crate) fn redeem_credits(
     panels: &[SidebarProviderPanel],
     idle_credits: &BTreeMap<LoginKey, ResetCredits>,
@@ -1098,9 +977,6 @@ fn reserve_and_spawn(
     spawn: &mut impl FnMut(&RuntimePaths, &LoginKey, RedeemReason, uuid::Uuid) -> bool,
 ) {
     let request_id = uuid::Uuid::now_v7();
-    // A pending reservation deliberately uses the 10-minute attempt cooldown
-    // as its dead-helper lease. Redemption is rare and account-scoped, so the
-    // conservative backstop is preferable to a second freshness clock.
     if !reserve_attempt(runtime, key, reason, now, &request_id.to_string()) {
         return;
     }
@@ -1109,11 +985,6 @@ fn reserve_and_spawn(
     }
 }
 
-/// Project the reset-credit marker's answer onto each kind-wide panel that
-/// carries credits, reading the same capacity and burn-rate caches
-/// `redeem_credits` evaluates without writing either. Alternates and scoped
-/// credentials get none. A login reads as waiting while one of the room's live
-/// agents on it is stopped on a provider limit.
 pub(crate) fn project_redeem_forecasts(
     snapshot: &mut SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -1146,9 +1017,6 @@ pub(crate) fn project_redeem_forecasts(
     }
 }
 
-/// Run the provider-specific action behind the hidden helper. Silent no-ops
-/// return `None`; once the consume request starts, its evidence and outcome are
-/// retained in a report, including on an attempted error.
 pub fn execute_auto_redeem(
     runtime: &RuntimePaths,
     key: &LoginKey,
@@ -1183,8 +1051,6 @@ pub fn execute_auto_redeem(
         cached_rate(read_rate_stamp(&runtime.shared_auto_redeem_rate_path(key)).as_ref());
     let offer = prepare_reset_credit_redemption(key.kind.as_str(), &logins.env(&login))
         .map_err(AutoRedeemErr::Provider)?;
-    // A held offer binds no grant to claim: decline as a declining fresh
-    // verdict does, leaving the producer's reservation to throttle respawns.
     if let Some(hold) = &offer.hold {
         tracing::debug!(
             kind = key.kind.as_str(),
@@ -1232,8 +1098,6 @@ pub fn execute_auto_redeem(
     Ok(Some(redeemed))
 }
 
-/// The report of one redemption, carrying the expiry its verdict judged: the
-/// selected grant's own where the provider claims one.
 fn redemption_report(
     attempted_at: Timestamp,
     reason: RedeemReason,
@@ -1337,9 +1201,6 @@ fn finish_redemption(
     })
 }
 
-/// The login the helper redeems under, and whether it is idle. A login this
-/// room uses is read from the room; one it does not, from the machine catalog.
-/// A key neither holds cancels the reservation.
 fn redeem_login(
     runtime: &RuntimePaths,
     key: &LoginKey,
@@ -1407,8 +1268,6 @@ fn spawn_auto_redeem(
     true
 }
 
-/// The lock every redeem path for `key` takes: one per cached provider
-/// account, so logins sharing an account serialize; the login key otherwise.
 fn redeem_lock_path(runtime: &RuntimePaths, key: &LoginKey) -> std::path::PathBuf {
     let cache = crate::agents::credits::read_credits_cache(&runtime.shared_credits_path());
     let account = cache

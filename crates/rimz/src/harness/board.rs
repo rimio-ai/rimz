@@ -1,5 +1,3 @@
-//! Locked write-side mechanics for the team blackboard.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -10,7 +8,6 @@ use crate::disk::{atomic, lock::WorkspaceLock};
 
 use super::scratch::is_atx_heading;
 
-/// File name of a team's board inside its archived run.
 pub const BOARD_FILE: &str = "blackboard.md";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +49,6 @@ impl std::str::FromStr for BoardSection {
 pub struct RecordRequest<'a> {
     pub store: &'a Store,
     pub worktree: &'a Path,
-    /// The writing team; an unscoped human entry uses the linked run's owner.
     pub team: Option<&'a str>,
     pub section: BoardSection,
     pub by: &'a str,

@@ -37,14 +37,6 @@ fn clock_is_due(clock_start: Timestamp, now: Timestamp, delay: Duration) -> bool
     !elapsed.is_negative() && elapsed.unsigned_abs() >= delay
 }
 
-/// The open native blocking permission ask RimZ may confirm for `agent`, at
-/// any age. Uses [`AgentState::actionable_blocking_ask`] (matching
-/// [`AgentState::actionable_asks`]) so a row whose turn ended or whose ask
-/// settled is never selected. Never matches raised asks (`raised_ask`), async
-/// asks (`ask_queue`), questions, plan approvals, provider subagents, ended or
-/// hibernated rows, non-`AutoApprove` modes, ineligible adapters, or prompts
-/// whose hook did not report granted `auto` permission mode (so a provider
-/// Manual fallback stays manual).
 pub fn eligible_permission_ask(agent: &AgentState) -> Option<&OpenAsk> {
     if agent.ended_at.is_some()
         || agent.is_provider_subagent()
@@ -133,8 +125,6 @@ pub(crate) struct AutoApprover {
     observed_since: Timestamp,
     client_views: ClientViewTracker,
     seen_ms: HashMap<PaneId, u64>,
-    /// Open eligible asks with a settled durable claim in
-    /// `records/auto-approve.json`; pruned to open eligible asks on every pass.
     claimed: HashSet<AskId>,
     restarted_at: HashMap<AskId, Timestamp>,
     spawn: Box<dyn FnMut(&AutoApproveRequest) -> bool + Send>,
@@ -148,8 +138,6 @@ impl AutoApprover {
         })
     }
 
-    /// An approver that hands each request to `spawn`, which returns whether
-    /// the request was handed off.
     pub(crate) fn with_spawner(
         observed_since: Timestamp,
         spawn: impl FnMut(&AutoApproveRequest) -> bool + Send + 'static,

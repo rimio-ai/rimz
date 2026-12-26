@@ -1,7 +1,3 @@
-//! The TypeScript declarations `rimz workflow types` prints for the globals of a workflow
-//! script. Each block's object, its result, and the failure are printed from their schemas, so
-//! a field added to a block shows here without a second edit.
-
 use serde_json::{Map, Value};
 
 use super::{
@@ -191,10 +187,6 @@ declare function poll<T>(
 ): Promise<T>;
 ";
 
-/// The declarations of every global a workflow script reaches: `args`, `file`, `brief`,
-/// `pipeline`, `parallel`, `onCause`, `pool`, `dag`, `check`, `ms`, `reads`, `phase`, `log`,
-/// `describe`, `cases`, `poll`, the eight blocks and their objects and results, and the failure a
-/// call throws.
 pub fn typescript() -> String {
     let mut out = String::from(GLOBALS_HEAD);
     out.push('\n');
@@ -210,7 +202,6 @@ pub fn typescript() -> String {
     declare_block::<Now>(&mut out);
     declare_block::<Sleep>(&mut out);
     let mut failure = schema::<Failure>();
-    // `schema()` drops `null` from optional fields, while a `poll` timeout throws `block: null`.
     if let Some(values) = failure
         .get_mut("properties")
         .and_then(Value::as_object_mut)
@@ -236,7 +227,6 @@ fn declare_call_cause(out: &mut String) {
     out.push_str(&format!("type CallCause = {};\n", causes.join(" | ")));
 }
 
-/// A block's function, its object without the fields a script may not pass, and its result.
 fn declare_block<B: Block>(out: &mut String) {
     let name = B::NAME.as_str();
     let object = pascal(name);
@@ -303,8 +293,6 @@ fn interface(out: &mut String, name: &str, schema: &Value, extends: &str) {
     out.push('\n');
 }
 
-/// A type alias whose object requires exactly one of `exclusive` (forbidding the others with
-/// `never`) and intersects it with the remaining properties of `schema`.
 fn one_of_object(out: &mut String, name: &str, schema: &mut Value, exclusive: &[&str]) {
     let mut arms = Vec::with_capacity(exclusive.len());
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
@@ -334,7 +322,6 @@ fn one_of_object(out: &mut String, name: &str, schema: &mut Value, exclusive: &[
     out.push_str(";\n");
 }
 
-/// A schema's `description` as a doc comment at `indent`.
 fn doc(out: &mut String, schema: &Value, indent: &str) {
     let Some(description) = schema.get("description").and_then(Value::as_str) else {
         return;
@@ -351,8 +338,6 @@ fn doc(out: &mut String, schema: &Value, indent: &str) {
     out.push_str(&format!("{indent} */\n"));
 }
 
-/// An object schema with properties as a type literal: the required fields first, in the
-/// order the schema requires them, then the optional ones in the schema's order.
 fn object_type(schema: &Value, indent: &str) -> String {
     let empty = Map::new();
     let properties = schema
@@ -404,7 +389,6 @@ fn type_of(schema: &Value, indent: &str) -> String {
     }
 }
 
-/// The type of `schema` read as the one JSON type `kind`.
 fn kind_type(schema: &Value, kind: Option<&str>, indent: &str) -> String {
     let Some(map) = schema.as_object() else {
         return "unknown".to_owned();

@@ -1,9 +1,3 @@
-//! User-global history for system-initiated assistance.
-//!
-//! User-benefiting automation appends one best-effort JSONL record after its
-//! intervention. Readers fold the current file and its single rotated
-//! predecessor for the stats dashboard and forensic timeline.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -57,8 +51,6 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// A URL a remote room's `BROWSER` helper relayed, as the laptop opened it.
-    /// Names the URL's scheme and host only: its path and query can carry secrets.
     LinkOpen {
         host: String,
         scheme: String,
@@ -85,7 +77,6 @@ pub enum Assist {
     WorkflowEnd {
         run: crate::ids::WorkflowRunId,
         workflow: String,
-        /// `done`, `failed`, or `canceled`.
         state: String,
     },
     Molt {
@@ -158,7 +149,6 @@ pub enum Assist {
         checkout: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         condition: Option<super::when::ConditionEvidence>,
-        /// Handles of the checkout occupants the launch took over from.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stopped: Vec<String>,
         handles: Vec<String>,
@@ -194,8 +184,6 @@ pub enum Assist {
     },
     AutoRedeem {
         kind: String,
-        /// The account the credit was redeemed on; records older than the
-        /// field carry none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         login: Option<crate::ids::LoginName>,
         reason: RedeemReason,
@@ -242,10 +230,8 @@ pub enum Assist {
         threshold: crate::store::message::AutoCompact,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occupied_tokens: Option<u64>,
-        /// The wrap-up message an older binary steered; absent for a reminder a hook claimed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
-        /// The reminder rung a hook claimed; absent on a record an older binary wrote.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rung: Option<u8>,
         delivered: bool,
@@ -272,18 +258,14 @@ pub enum Assist {
         label: Option<String>,
         idle_secs: u64,
         waits: usize,
-        /// The keep-warm horizon that held the agent for this ping; `None` when only a pending
-        /// wait qualified it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         horizon_secs: Option<u64>,
         message_id: String,
         delivered: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// This ping told the agent the keepalive maximum was reached.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         capped: bool,
-        /// This ping was the fire before the cache's expiry, sent past the typing hold.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forced: bool,
     },
@@ -301,8 +283,6 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// A `stop --when-idle` request the helper acted on, whether or not the
-    /// stop went through.
     IdleStop {
         kind: AgentKind,
         agent_id: AgentSessionId,
@@ -351,22 +331,15 @@ pub enum Assist {
         label: String,
         refusals: u32,
     },
-    /// A fresh launch whose provider exited before opening a session, and one
-    /// relaunch the exec wrapper answered it with.
     LaunchRetry {
         kind: AgentKind,
         label: String,
-        /// The run every attempt shares; absent for a launch without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<crate::ids::RunId>,
-        /// Which relaunch of the launch this is, from 1; lines written before
-        /// the cap carry none and were the only one.
         #[serde(default = "first_attempt")]
         attempt: u8,
-        /// The exited process's exit code; absent when a signal killed it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
-        /// Spawn to exit of the exited process.
         startup_ms: u64,
         relaunched: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,13 +405,8 @@ pub enum Assist {
 pub enum StallInterruptOutcome {
     StopConfirmed,
     StopNotConfirmed,
-    /// The interrupt key was pressed, then the follow-up note was withheld or stopped.
-    StoppedNotTyped {
-        reason: String,
-    },
-    NotSent {
-        reason: String,
-    },
+    StoppedNotTyped { reason: String },
+    NotSent { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

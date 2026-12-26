@@ -3,7 +3,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 
-/// The refusal's head: the text before its first `: `, which names the field a grammar refused.
 fn head(refusal: Option<String>) -> Option<String> {
     refusal.map(|refusal| match refusal.split_once(": ") {
         Some((head, _)) => head.to_owned(),
@@ -40,7 +39,6 @@ fn by_name(name: BlockName, object: Value, caller: Caller) -> Option<String> {
     }
 }
 
-/// One object per block that parses for either caller, with the fields each requires.
 fn minimal() -> Vec<(BlockName, Value, &'static [&'static str])> {
     vec![
         (
@@ -256,6 +254,11 @@ fn every_duration_field_is_parsed() {
             "`check_in`",
         ),
         (
+            BlockName::Watch,
+            json!({ "when": "pr=merged", "check_in": "0s" }),
+            "`check_in`",
+        ),
+        (
             BlockName::Workflow,
             json!({ "name": "land", "timeout": "soon" }),
             "`timeout`",
@@ -463,7 +466,6 @@ fn an_answer_fits_its_schema_or_names_its_first_misfit() {
         misfit(json!({ "verdict": "pass", "notes": ["a"], "score": null, "extra": 1 })),
         None
     );
-    // A number with no fractional part is an integer, and number literals compare numerically.
     assert_eq!(
         misfit(json!({ "verdict": "pass", "notes": [], "score": 2.0, "rank": 1.0 })),
         None
@@ -722,6 +724,12 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Schedule,
+            booking(json!({ "arguments": { "profile": "launch", "prompt": "x" } })),
+            "`arguments.profile` `launch` is a `rimz agents` verb, which a fire's launch reads in \
+             place of a profile",
+        ),
+        (
+            BlockName::Schedule,
             booking(json!({ "arguments": { "profile": "p", "prompt": "x", "name": "a\u{0}b" } })),
             "`arguments.name` holds a NUL character, which a fire's launch cannot pass",
         ),
@@ -816,8 +824,6 @@ fn a_booking_takes_what_the_loop_scheduler_takes() {
         .collect();
     assert_eq!(got, vec![(None, None); 2]);
 
-    // Both callers take `name` in workflow booking arguments; `Caller::Tool` defers workflow
-    // argument parsing to the catalog / book-time parser, while `Caller::Script` refuses `source`.
     let named_workflow = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *",
                                  "tool": "workflow", "arguments": { "name": "held" } });
     let old_workflow = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *",

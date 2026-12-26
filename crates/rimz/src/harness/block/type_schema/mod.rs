@@ -1,6 +1,3 @@
-//! Compact TypeScript-style type strings: the one schema notation RimZ accepts for
-//! workflow `meta.args`, agent `schema`, and `rimz agents --schema`.
-
 use std::collections::HashSet;
 use std::fmt;
 
@@ -9,21 +6,16 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
-/// Refusal emitted when a JSON object value is supplied where a type string is expected.
 const JSON_SCHEMA_REFUSAL: &str = "JSON Schema is no longer accepted; write a type string such as \
                                    `{ verdict: 'pass' | 'fail' }`";
 
-/// Refusal emitted when text parses as a non-empty JSON object, which is rejected as JSON Schema.
 const JSON_OBJECT_TEXT_REFUSAL: &str = "JSON Schema is no longer accepted; write a type string \
                                         such as `{ verdict: 'pass' | 'fail' }` (text that parses \
                                         as a JSON object reads as JSON Schema; use unquoted keys \
                                         such as `{ kind: 'ping' }` for an object type of literals)";
 
-/// Bounds recursive nesting across `(…)`, `{…}`, and `[]` so hostile inputs cannot overflow
-/// the parser or checker stack.
 const MAX_DEPTH: usize = 64;
 
-/// A parsed type string that preserves the author's verbatim source text.
 #[derive(Clone, Debug)]
 pub struct Schema {
     raw: String,
@@ -68,9 +60,6 @@ struct Member {
 }
 
 impl Schema {
-    /// Parse a type string, refusing syntax errors with 1-based line and column positions,
-    /// non-empty JSON object text (read as JSON Schema), and unions with more than one object
-    /// or array member.
     pub fn parse(raw: &str) -> Result<Self, String> {
         if is_json_object_text(raw) {
             return Err(JSON_OBJECT_TEXT_REFUSAL.to_owned());
@@ -89,23 +78,18 @@ impl Schema {
         })
     }
 
-    /// The verbatim type text as given to [`Schema::parse`].
     pub fn as_str(&self) -> &str {
         &self.raw
     }
 
-    /// Why `answer` does not fit this schema, ignoring unknown keys on object shapes.
     pub(crate) fn answer_misfit(&self, answer: &Value) -> Option<String> {
         misfit_at(&self.ty, answer, "answer", false)
     }
 
-    /// Why `args` do not fit this schema, refusing unknown keys on object shapes while keeping
-    /// `object` open and `{}` closed to all keys.
     pub(in crate::harness) fn args_misfit(&self, args: &Value) -> Option<String> {
         misfit_at(&self.ty, args, "args", true)
     }
 
-    /// A placeholder JSON value derived from this type for `rimz workflow try`.
     pub(super) fn placeholder(&self) -> Value {
         self.ty.placeholder()
     }
@@ -184,7 +168,6 @@ impl<'a> Cursor<'a> {
         self.rest().chars().next()
     }
 
-    /// Advance past ASCII whitespace and `//` line comments; return whether a line break passed.
     fn skip_space(&mut self) -> bool {
         let mut saw_newline = false;
         while let Some(byte) = self.peek_byte() {
@@ -303,7 +286,6 @@ impl<'a> Cursor<'a> {
         let (first, mut reached) = self.parse_postfix(depth)?;
         push_flattened(&mut flat, first, first_start);
         loop {
-            // Restore when no `|` follows so newline separators between object fields survive.
             let saved = self.at;
             self.skip_space();
             if self.peek_byte() != Some(b'|') {
@@ -323,7 +305,6 @@ impl<'a> Cursor<'a> {
     fn parse_postfix(&mut self, depth: usize) -> Result<(Type, usize), String> {
         let (mut ty, mut reached) = self.parse_primary(depth)?;
         loop {
-            // Restore when no `[` follows so newline separators between object fields survive.
             let saved = self.at;
             self.skip_space();
             if self.peek_byte() != Some(b'[') {

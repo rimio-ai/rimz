@@ -1,40 +1,3 @@
-//! Producer-side auto-continue: resume a parked agent through the message queue
-//! after a rate limit refills or a retry backoff elapses.
-//!
-//! Opt-in ([`ResumeConfig::auto_continue`]). The producer arms the resume while
-//! the park is fresh, re-arms a lost limit record after budget recovery when
-//! the agent still carries a limit marker, and fires it once the class-specific
-//! clock is due. The durable record carries everything needed between arm and
-//! fire so the decision never depends on the ephemeral per-session context
-//! surviving the wait:
-//!
-//! - **Arm.** On each due agent check with a resumable park certificate ([`resume_park`]), the
-//!   producer writes a durable [`ParkRecord`] capturing the park class and the agent's frozen
-//!   `last_activity`. A rate-limit record captures the limit's refill as its deadline
-//!   ([`AgentState::limit_refill`]); a backoff record carries the turn-error marker time and retry
-//!   state.
-//! - **Fire.** Once the refill deadline or retry backoff is due and the agent is still idle
-//!   (`last_activity` has not advanced), the producer spawns the detached `rimz agents
-//!   auto-continue` helper that queues and delivers a gated message record (Done for budget resets,
-//!   Resume otherwise).
-//! - **Clear.** A rate-limit or overload record whose activity advanced is held while the reply is
-//!   unclassified (Running or Failed with no displayed error), even before the resume message
-//!   becomes visible. With a matching resume message, no root tool timestamp strictly after resume
-//!   enqueue and at or after the provider turn start (when known) identifies a bare reply. A tool
-//!   reopening the turn may equal its start, but an enqueue-time tie does not prove post-nudge
-//!   work. A same-class limit or overload reply then carries the activity baseline forward,
-//!   preserving the attempt anchor and retry state. An observed tool meeting those boundaries earns
-//!   a fresh allowance even if another limit follows; text-only work still counts as a reply. A
-//!   settled status with no marker or a delivered message with no turn start clears the record.
-//!   Every retained terminal outcome and the live resume queue evidence exhaustion, while helper
-//!   spawns only pace retries.
-//!
-//! This module owns only the durable record, the pane join, and the spawn — the
-//! arm decision is the pure, unit-tested [`resume_park`].
-//! The caller owns per-agent deferral. Projection and no-op arm/fire probes
-//! reuse stamped park parses. A write, removal, or helper spawn rereads fresh
-//! bytes and recomputes its decision first.
-
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -55,19 +18,8 @@ use crate::store::snapshot::PaneAgent;
 use crate::store::snapshot::ResumeOutcome;
 use crate::store::snapshot::SidebarSnapshot;
 
-/// Minimum gap between auto-continue nudges to one rate-limit-parked agent. One
-/// nudge resumes the turn within a frame, so this mostly bounds the brief window
-/// before the agent's first hook lands; if a nudge fails to wake a still-parked
-/// agent, RimZ retries on this cadence rather than typing every frame.
 const AUTO_CONTINUE_RETRY_INTERVAL: Duration = Duration::from_secs(120);
 
-/// Read card status with lazy evidence for spent provider pauses and model refusals.
-///
-/// One value serves one snapshot. Evidence is built at most once, from the
-/// snapshot and time of the first status read that needs it: a provider pause
-/// reads the whole park evidence, and a resting card only the room's account
-/// capacities, which carry its model refusals. Budget parks retain precedence
-/// over spent provider pauses.
 pub struct CardStatus {
     store: Option<crate::Store>,
     demotion: OnceCell<crate::agents::ParkDemotion>,
@@ -97,9 +49,6 @@ impl CardStatus {
         agent: &AgentState,
         now: Timestamp,
     ) -> AgentStatus {
-        // A budget park outranks the limit marker, as on the card. A marker on a model the agent
-        // has left rests as if it were gone, and the rested status is judged against the new
-        // model's refusal below.
         let status =
             if agent.budget_park.is_none() && self.refusals(snapshot, now).left_model(agent, now) {
                 match agent.status {
@@ -119,7 +68,6 @@ impl CardStatus {
         status
     }
 
-    /// Why RimZ types no message into `agent` now, at its effective status.
     pub fn held(
         &self,
         snapshot: &SidebarSnapshot,
@@ -130,10 +78,6 @@ impl CardStatus {
         self.refusals(snapshot, now).held(agent, status, now)
     }
 
-    /// [`CardStatus::held`] on the refusal record and usage reads as they stand now, not on the
-    /// evidence this reader cached at its first read: the check a write makes after its waits,
-    /// since a record can land for the agent's model meanwhile. A reader without a store has
-    /// only its fixed evidence.
     pub fn held_now(
         &self,
         snapshot: &SidebarSnapshot,
@@ -180,8 +124,6 @@ impl CardStatus {
         }
     }
 
-    /// The park evidence when a read already built it, else the room's account capacities
-    /// alone: model refusals need no retry or queue read.
     fn refusals(&self, snapshot: &SidebarSnapshot, now: Timestamp) -> &crate::agents::ParkDemotion {
         if let Some(demotion) = self.demotion.get() {
             return demotion;
@@ -199,7 +141,6 @@ impl CardStatus {
     }
 }
 
-/// The room's account capacities alone, which carry its model refusals.
 fn read_refusals(
     store: &crate::Store,
     snapshot: &SidebarSnapshot,
@@ -213,11 +154,6 @@ fn read_refusals(
     crate::agents::ParkDemotion::new(&capacities, BTreeSet::new(), now)
 }
 
-/// Read durable park evidence for the sidebar and rowless CLI projections.
-///
-/// Resolves room logins, reads cached capacity and park records, and merges every retained terminal
-/// resume outcome with the live message queue. No store write or subprocess is needed, including
-/// before the room has a pane frame.
 pub fn park_demotion(
     store: &crate::Store,
     config: &crate::config::MachineConfig,
@@ -240,7 +176,6 @@ pub fn park_demotion(
     )
 }
 
-/// [`park_demotion`] for a caller that already resolved the room's logins.
 #[expect(
     clippy::too_many_arguments,
     reason = "the read boundary also carries its caller's per-agent hold decision"
@@ -274,9 +209,6 @@ pub struct AutoContinueRequest {
     pub text: String,
     pub reason: String,
     pub label: Option<String>,
-    /// The receiver's `last_prompt_at` on the producer's row at its decision, so a prompt that
-    /// lands before the helper starts withdraws the continue. `None` on a request an older
-    /// producer wrote; the helper then copies the stamp from its own snapshot.
     #[serde(
         default,
         deserialize_with = "present",
@@ -285,7 +217,6 @@ pub struct AutoContinueRequest {
     pub last_prompt_at: Option<Option<Timestamp>>,
 }
 
-/// Decodes a field that is present, `null` included, as `Some`; an absent one defaults to `None`.
 fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -303,28 +234,14 @@ impl AutoContinueRequest {
     }
 }
 
-/// A durable record of one park: written while the park is fresh, read after its
-/// class-specific resume condition is due. It outlives the per-session context
-/// the park was first seen through, so a resume survives both an expired context
-/// sidecar and a fresh non-spent reading.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct ParkRecord {
-    /// The park class and its durable resume facts.
     kind: ParkKind,
-    /// Current activity baseline; a nudge's bare limit or overload reply advances it without
-    /// starting a new park.
     parked_at_activity: Timestamp,
-    /// Original baseline when a bare limit or overload reply rebases the activity stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attempts_since: Option<Timestamp>,
-    /// When the last auto-continue attempt fired, throttling re-nudges so a nudge
-    /// that fails to wake a still-parked agent is retried without spamming a
-    /// working one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_nudge_at: Option<Timestamp>,
-    /// Auto-continue helper spawns for this park. Rate-limit and backoff records
-    /// both use it for pacing and overload backoff steps; evidenced resume
-    /// messages own the retry cap.
     #[serde(default)]
     retries: u32,
 }
@@ -332,21 +249,10 @@ struct ParkRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "park")]
 enum ParkKind {
-    RateLimit {
-        deadline: Timestamp,
-    },
-    Overloaded {
-        /// The non-clocked turn-error marker timestamp. The first retry is
-        /// measured from this marker, so a late-observed park can fire
-        /// immediately.
-        overloaded_at: Timestamp,
-    },
-    Budget {
-        deadline: Timestamp,
-    },
-    BudgetMonth {
-        deadline: Timestamp,
-    },
+    RateLimit { deadline: Timestamp },
+    Overloaded { overloaded_at: Timestamp },
+    Budget { deadline: Timestamp },
+    BudgetMonth { deadline: Timestamp },
 }
 
 impl ParkKind {
@@ -372,7 +278,6 @@ impl ParkKind {
     }
 }
 
-/// Pure provider-park decision from normalized agent state and account capacity.
 fn resume_park(
     agent: &AgentState,
     capacity: Option<&ProviderCapacity>,
@@ -394,7 +299,6 @@ fn resume_park(
     }
 }
 
-/// Whether a hidden resume-gated message may enter a paused agent now.
 pub(crate) fn resume_gate_recovered(
     runtime: &RuntimePaths,
     agent: &AgentState,
@@ -420,12 +324,6 @@ pub(crate) fn resume_gate_recovered(
     }
 }
 
-/// Arm or fire each park when live auto-continue is enabled. Best-effort: an
-/// empty nudge text or an agent with no live pane waits without consuming a
-/// retry; a spawned helper paces the next attempt even if it dies before
-/// queueing. Producer-only —
-/// one room host drives one room, and the records live in that room's
-/// runtime dir, so one due condition nudges its agent once per retry.
 pub(crate) fn resume_parked(
     mut deferred: impl FnMut(&AgentState) -> bool,
     store: Option<&crate::Store>,
@@ -499,8 +397,6 @@ pub(crate) fn resume_parked(
                 write_park(&path, &record);
             }
         }
-        // No continue reaches a model its provider refuses on the account: it would only be
-        // refused again.
         let capacity = provider_capacities.get(&agent.login_key());
         if capacity.is_some_and(|capacity| {
             capacity
@@ -513,10 +409,6 @@ pub(crate) fn resume_parked(
             arm_park(&path, kind, agent.last_activity);
             fire_if_due(agent, &path, ctx);
         } else if limit_marker_active(agent, now) {
-            // No arm this frame means "no recovering window", not "forget
-            // the durable deadline". A still-active limit marker gets one
-            // chance to fire the persisted due record on the recovery
-            // frame; clear only stale records whose marker already moved on.
             if cached_park(&path).is_none()
                 && limit_recovered(capacity, agent, now)
                 && !recent_resume_attempt(&resume_messages, agent, now)
@@ -564,7 +456,6 @@ fn rebased_record(
 }
 
 fn nudged_turn_made_no_progress(agent: &AgentState, enqueued_at: Timestamp) -> bool {
-    // A tool hook can itself reopen the turn at the same ingress timestamp.
     let started_at = agent.turn_started_at.unwrap_or(enqueued_at);
     agent
         .last_tool_at
@@ -637,7 +528,6 @@ fn capacity_recovered(
     now: Timestamp,
 ) -> bool {
     let model = agent.current_model();
-    // Only a read since the limit marker shows the limit lifted: an older one predates it.
     let read_since_marker = |capacity: &ProviderCapacity| {
         agent
             .displayed_turn_error(now)
@@ -648,10 +538,6 @@ fn capacity_recovered(
     })
 }
 
-/// Whether `agent`'s limit reads lifted: [`capacity_recovered`], or the refill its displayed
-/// stop states has passed and no reading shows its model blocked
-/// ([`AgentState::stated_refill_lifted`]). A passed stated refill reads lifted as a spent
-/// window's passed reset does, with or without a read since.
 fn limit_recovered(
     capacity: Option<&ProviderCapacity>,
     agent: &AgentState,
@@ -661,20 +547,12 @@ fn limit_recovered(
         || agent.stated_refill_lifted(capacity, agent.current_model(), now)
 }
 
-/// Whether the row's displayed turn error is a provider limit: the one
-/// definition of "stopped on a limit" auto-continue, park-notice and the
-/// reset-credit marker share.
 pub(crate) fn limit_marker_active(agent: &AgentState, now: Timestamp) -> bool {
     agent
         .displayed_turn_error(now)
         .is_some_and(|(class, _)| class.is_limit())
 }
 
-/// Capture (or refresh) the park while the reading is still active. A new park
-/// baseline — the first arm, the agent acted and re-parked, or the park class
-/// changed — starts a fresh nudge throttle and retry count; a steady or
-/// regressed park keeps both and preserves the prior activity baseline.
-/// Write-if-changed, so a frozen park costs one write, not one per frame.
 fn arm_park(path: &Path, kind: ParkKind, last_activity: Timestamp) {
     let prior = cached_park(path);
     if prior.as_ref() == Some(&armed_record(prior.as_ref(), kind.clone(), last_activity)) {
@@ -733,10 +611,6 @@ struct FireContext<'a> {
     resume_messages: &'a [ResumeOutcome],
 }
 
-/// Fire a parked agent's resume when its recorded condition is due and it is
-/// still idle. A woken agent (activity advanced) clears the record; a pane that
-/// has not appeared yet, reserved input, a condition still ahead, or a recent
-/// nudge each waits.
 fn fire_if_due(agent: &AgentState, path: &Path, ctx: FireContext<'_>) {
     if cached_park(path).is_none_or(|record| park_action(&record, agent, ctx).is_none()) {
         return;
@@ -827,10 +701,6 @@ fn park_action(
     })
 }
 
-/// Whether the agent has done nothing since the park was armed. Equal or
-/// regressed rollup activity is the same park; only activity past the captured
-/// baseline means it woke (our nudge took, or it resumed on its own), so the
-/// record is stale.
 fn still_parked(record: &ParkRecord, last_activity: Timestamp) -> bool {
     last_activity <= record.parked_at_activity
 }
@@ -841,11 +711,6 @@ fn nudged_record(mut record: ParkRecord, now: Timestamp) -> ParkRecord {
     record
 }
 
-/// Whether a nudge is due for this park class. Rate limits wait for the captured
-/// deadline, plus `grace` for an agent that resumes itself at the reset, and
-/// budgets for theirs; both then throttle repeats. Backoff records wait from park
-/// time for the first try, then from the prior nudge for each retry step until
-/// the evidenced-attempt cap.
 fn nudge_due(
     record: &ParkRecord,
     attempts: u32,
@@ -864,8 +729,6 @@ fn nudge_due(
                 ParkKind::RateLimit { .. } => grace,
                 _ => Duration::ZERO,
             };
-            // At full precision: a stop's stated refill carries subseconds, and a nudge in its
-            // own second before it is refused at the gate and spends a retry.
             deadline.checked_add(grace).is_ok_and(|due| now >= due)
                 && record.last_nudge_at.is_none_or(|at| {
                     now.as_second() - at.as_second()
@@ -904,8 +767,6 @@ fn recent_resume_attempt(messages: &[ResumeOutcome], agent: &AgentState, now: Ti
     })
 }
 
-/// A `Canceled` continue was never typed: a broken premise withdrew it (or a user canceled
-/// it), so it is no attempt to count against the cap or to wait out before the next one.
 fn was_attempted(message: &ResumeOutcome) -> bool {
     message.status != MessageStatus::Canceled
 }
@@ -919,7 +780,6 @@ fn same_agent_card(message: &ResumeOutcome, agent: &AgentState) -> bool {
     .matches(agent.card_ref())
 }
 
-/// Merge every retained terminal resume outcome with the live resume prompt queue.
 fn read_resume_messages(
     store: Option<&crate::store::Store>,
     outcomes: &[ResumeOutcome],
@@ -1022,9 +882,6 @@ pub(super) fn arm_budget_park(
     );
 }
 
-/// Whether the provider-limit park of `kind`/`agent_id` whose episode began at or before
-/// `parked_since` is still open: its record exists and a later park has not replaced it. A record
-/// that cannot be parsed holds; a missing one is the park's close.
 pub(crate) fn park_episode_open(
     runtime: &RuntimePaths,
     kind: &AgentKind,
@@ -1050,7 +907,6 @@ pub fn clear_budget_park(runtime: &RuntimePaths, kind: &AgentKind, agent_id: &Ag
     }
 }
 
-/// Arm a session-budget park on `kind`/`agent_id` whose episode began at `last_activity`.
 #[cfg(test)]
 pub(crate) fn arm_test_park(
     runtime: &RuntimePaths,
@@ -1078,10 +934,6 @@ pub(crate) fn budget_park_armed(
         .is_some_and(|record| record.kind.is_budget())
 }
 
-/// Spawn the detached, fresh-stdio helper that queues or redelivers the
-/// gated message. Best-effort: a spawn failure is logged without
-/// consuming an attempt; a spawned helper that dies before queueing is still
-/// paced by the durable nudge stamp.
 fn spawn_auto_continue(runtime: &RuntimePaths, request: &AutoContinueRequest) -> bool {
     let args = crate::child_process::agent_helper_argv("auto-continue", request);
     tracing::info!(
@@ -1094,10 +946,6 @@ fn spawn_auto_continue(runtime: &RuntimePaths, request: &AutoContinueRequest) ->
     if let Err(err) =
         crate::child_process::spawn_detached_rimz(runtime, args, "agent-auto-continue")
     {
-        // Best-effort enrichment on a throttled producer path. The CWD anchor
-        // clears the gc'd-worktree ENOENT; a bad RIMZ_BIN/PATH is an
-        // environment fact, not a RimZ fault. Keep it at debug! so it never
-        // reaches Sentry.
         tracing::debug!(
             workspace = %runtime.workspace_id,
             tags.operation = "auto_continue.spawn",
