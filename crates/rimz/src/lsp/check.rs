@@ -514,12 +514,15 @@ fn parse_anchor(code: &str, line: usize) -> Option<Anchor> {
     }
     let (symbol, hint, hint_text) = if let Some(raw) = rest.strip_prefix(':') {
         let mut depth = 0_u32;
+        let mut previous = None;
         let end = raw
             .char_indices()
             .find_map(|(i, ch)| {
+                let was_dash = previous == Some('-');
+                previous = Some(ch);
                 match ch {
                     '<' => depth += 1,
-                    '>' => depth = depth.saturating_sub(1),
+                    '>' if !was_dash => depth = depth.saturating_sub(1),
                     _ if depth == 0
                         && (ch.is_whitespace()
                             || "({[,~#!=;".contains(ch)
