@@ -154,6 +154,8 @@ pub struct Entry {
     pub nonce: String,
     pub broker_pid: u32,
     pub broker_start_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_build_id: Option<String>,
     pub server_pid: Option<u32>,
     pub server_start_token: Option<String>,
     pub state: State,

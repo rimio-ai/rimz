@@ -153,6 +153,7 @@ fn sample_entry() -> Entry {
         nonce: "nonce".into(),
         broker_pid: 1,
         broker_start_token: "start".into(),
+        broker_build_id: None,
         server_pid: Some(2),
         server_start_token: Some("server-start".into()),
         state: State::Ready,
@@ -539,4 +540,36 @@ fn register_lease_sends_single_lease_request_without_hello_probe() {
 
     register_lease_at(base.path(), &root, Some("launch-1"), pid).unwrap();
     assert_eq!(server.join().unwrap(), ["lease"]);
+}
+
+#[test]
+fn entry_without_broker_build_id_parses_and_round_trips() {
+    let legacy: Entry = serde_json::from_value(serde_json::json!({
+        "root": "/checkout",
+        "server": "rust",
+        "nonce": "nonce",
+        "broker_pid": 1,
+        "broker_start_token": "start",
+        "server_pid": null,
+        "server_start_token": null,
+        "state": "ready",
+        "started_at_ms": 1,
+        "ready_at_ms": null,
+        "estimate_bytes": 0,
+        "settings_hash": "hash",
+        "request_count": 0,
+        "last_request_at_ms": null,
+        "peak_rss_kb": 0,
+        "leases": []
+    }))
+    .unwrap();
+    assert_eq!(legacy.broker_build_id, None);
+    let serialized = serde_json::to_value(&legacy).unwrap();
+    assert!(serialized.get("broker_build_id").is_none(), "{serialized}");
+
+    let mut stamped = legacy;
+    stamped.broker_build_id = Some("0123456789ab".into());
+    let round_trip: Entry =
+        serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
+    assert_eq!(round_trip.broker_build_id.as_deref(), Some("0123456789ab"));
 }

@@ -629,6 +629,7 @@ fn shared_language_servers_read_like_lsp_list() {
             nonce: String::new(),
             broker_pid: 1,
             broker_start_token: String::new(),
+            broker_build_id: None,
             server_pid: Some(2),
             server_start_token: None,
             state,

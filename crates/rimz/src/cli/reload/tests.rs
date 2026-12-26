@@ -370,6 +370,12 @@ machine_case!(
     |m: &mut MachineReload| m.brokers_unchecked = 1
 );
 machine_case!(
+    unknown_broker_build_names_broker_pid_and_leases,
+    "machine: 1 language-server broker with unknown build; not checked",
+    "kill broker pid (rimz lsp status) or end leases, then rimz reload",
+    |m: &mut MachineReload| m.brokers_unknown_build = 1
+);
+machine_case!(
     web_failure_names_restart,
     "machine: web daemon restart failed: refused",
     "rimz web restart",
@@ -389,6 +395,19 @@ fn machine_problems_join_the_same_closing_block_even_without_rooms() {
     );
     assert!(text.starts_with("No running sidebars to reload."), "{text}");
     assert_eq!(exit, 2);
+}
+
+#[test]
+fn unknown_broker_build_pluralizes_and_omits_path_blame() {
+    let mut report = result(vec![]);
+    report.machine.brokers_unknown_build = 2;
+    let (text, exit) = rendered(&report, 160);
+    assert!(
+        text.contains("2 language-server brokers with unknown build; not checked"),
+        "{text}"
+    );
+    assert!(!text.contains("PATH"), "{text}");
+    assert_eq!(exit, 1);
 }
 
 #[test]
