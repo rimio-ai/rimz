@@ -28,7 +28,7 @@ use crate::workspace::{ResolvedWorkspace, record};
 use crate::{RuntimePaths, StatePaths, Store, workspace::record::WorkspaceRecord};
 
 pub use birth::{
-    AttendedRecovery, BirthAdmission, BirthOutcome, NormalRebirth, ResetRecoveryError, RoomBirth,
+    AttendedRecovery, BirthAdmission, BirthOutcome, Rebirth, ResetRecoveryError, RoomBirth,
     RoomResetReport, admit_birth,
 };
 pub use recovery::ParkedRecoveryOutcome;
