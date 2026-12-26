@@ -49,7 +49,7 @@ use crate::config::ResumeConfig;
 use crate::disk::atomic::write_temp_then_rename_cache;
 use crate::disk::parse_cache::KeyedParseCache;
 use crate::ids::{AgentKind, AgentSessionId, MessageId, PaneId, WorkspaceId};
-use crate::store::message::{DeliveryGate, MessageBody, MessageRecord, MessageStatus};
+use crate::store::message::{DeliveryGate, MessageBody, MessageStatus};
 #[cfg(test)]
 use crate::store::snapshot::PaneAgent;
 use crate::store::snapshot::ResumeOutcome;
@@ -259,10 +259,9 @@ pub(crate) fn park_demotion_for_logins(
     now: Timestamp,
 ) -> crate::agents::ParkDemotion {
     let capacities = ProviderCapacity::read_all(runtime, logins);
-    let messages = read_resume_messages(store, config, outcomes);
     crate::agents::ParkDemotion::new(
         &capacities,
-        exhausted_parks(deferred, agents, runtime, config, &messages),
+        exhausted_parks(deferred, store, agents, outcomes, runtime, config),
         now,
     )
 }
@@ -370,13 +369,10 @@ impl ParkKind {
             Self::Budget { deadline }
         }
     }
-}
 
-/// How a parked root agent's turn may resume.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResumeArm {
-    RateLimit { deadline: Timestamp },
-    Overloaded { overloaded_at: Timestamp },
+    fn is_budget(&self) -> bool {
+        matches!(self, Self::Budget { .. } | Self::BudgetMonth { .. })
+    }
 }
 
 /// Pure provider-park decision from normalized agent state and account capacity.
@@ -384,7 +380,7 @@ fn resume_park(
     agent: &AgentState,
     capacity: Option<&ProviderCapacity>,
     now: Timestamp,
-) -> Option<ResumeArm> {
+) -> Option<ParkKind> {
     if agent.is_provider_subagent() || agent.agent_id.is_empty() {
         return None;
     }
@@ -392,9 +388,9 @@ fn resume_park(
     match class {
         TurnErrorClass::PausedRateLimit | TurnErrorClass::PausedSpendLimit => {
             let deadline = agent.limit_refill(capacity, agent.current_model(), now)?;
-            Some(ResumeArm::RateLimit { deadline })
+            Some(ParkKind::RateLimit { deadline })
         }
-        TurnErrorClass::PausedOverloaded => Some(ResumeArm::Overloaded {
+        TurnErrorClass::PausedOverloaded => Some(ParkKind::Overloaded {
             overloaded_at: error.at,
         }),
         TurnErrorClass::Unknown | TurnErrorClass::Failed | TurnErrorClass::NotEntitled => None,
@@ -421,8 +417,8 @@ pub(crate) fn resume_gate_recovered(
         return false;
     }
     match resume_park(agent, capacity.as_ref(), now) {
-        Some(ResumeArm::Overloaded { .. }) => true,
-        Some(ResumeArm::RateLimit { .. }) => false,
+        Some(ParkKind::Overloaded { .. }) => true,
+        Some(_) => false,
         None => limit_marker_active(agent, now) && limit_recovered(capacity.as_ref(), agent, now),
     }
 }
@@ -435,17 +431,21 @@ pub(crate) fn resume_gate_recovered(
 /// runtime dir, so one due condition nudges its agent once per retry.
 pub(crate) fn resume_parked(
     mut deferred: impl FnMut(&AgentState) -> bool,
+    store: Option<&crate::Store>,
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
     logins: &crate::agents::RoomLoginSet,
     config: &ResumeConfig,
-    resume_messages: &[ResumeMessage],
 ) {
     if !config.auto_continue {
         return;
     }
     let text = config.auto_continue_text.trim();
     let now = snapshot.now;
+    let resume_messages = read_resume_messages(
+        store,
+        snapshot.resume_outcomes.as_deref().unwrap_or_default(),
+    );
     let provider_capacities = ProviderCapacity::read_all(runtime, logins);
     let ctx = FireContext {
         snapshot,
@@ -453,7 +453,7 @@ pub(crate) fn resume_parked(
         now,
         text,
         config,
-        resume_messages,
+        resume_messages: &resume_messages,
     };
     for agent in snapshot.agents.iter() {
         if agent.is_provider_subagent() || agent.agent_id.is_empty() {
@@ -486,10 +486,7 @@ pub(crate) fn resume_parked(
         }
         clear_budget_park(runtime, &agent.kind, &agent.agent_id);
         if let Some(record) = cached_park(&path)
-            && matches!(
-                record.kind,
-                ParkKind::RateLimit { .. } | ParkKind::Overloaded { .. }
-            )
+            && !record.kind.is_budget()
             && !still_parked(&record, agent.last_activity)
         {
             let turn_error = agent.displayed_turn_error(now);
@@ -498,9 +495,9 @@ pub(crate) fn resume_parked(
             {
                 continue;
             }
-            if rebased_record(record, agent, resume_messages, now).is_some()
+            if rebased_record(record, agent, &resume_messages, now).is_some()
                 && let Some(record) = read_park(&path)
-                    .and_then(|record| rebased_record(record, agent, resume_messages, now))
+                    .and_then(|record| rebased_record(record, agent, &resume_messages, now))
             {
                 write_park(&path, &record);
             }
@@ -515,44 +512,31 @@ pub(crate) fn resume_parked(
         }) {
             continue;
         }
-        match resume_park(agent, capacity, now) {
-            Some(ResumeArm::RateLimit { deadline }) => {
-                arm_park(&path, ParkKind::RateLimit { deadline }, agent.last_activity);
-                fire_if_due(agent, &path, ctx);
-            }
-            Some(ResumeArm::Overloaded { overloaded_at }) => {
+        if let Some(kind) = resume_park(agent, capacity, now) {
+            arm_park(&path, kind, agent.last_activity);
+            fire_if_due(agent, &path, ctx);
+        } else if limit_marker_active(agent, now) {
+            // No arm this frame means "no recovering window", not "forget
+            // the durable deadline". A still-active limit marker gets one
+            // chance to fire the persisted due record on the recovery
+            // frame; clear only stale records whose marker already moved on.
+            if cached_park(&path).is_none()
+                && limit_recovered(capacity, agent, now)
+                && !recent_resume_attempt(&resume_messages, agent, now)
+            {
                 arm_park(
                     &path,
-                    ParkKind::Overloaded { overloaded_at },
+                    ParkKind::RateLimit { deadline: now },
                     agent.last_activity,
                 );
-                fire_if_due(agent, &path, ctx);
             }
-            _ => {
-                // No arm this frame means "no recovering window", not "forget
-                // the durable deadline". A still-active limit marker gets one
-                // chance to fire the persisted due record on the recovery
-                // frame; clear only stale records whose marker already moved on.
-                if limit_marker_active(agent, now) {
-                    if cached_park(&path).is_none()
-                        && limit_recovered(capacity, agent, now)
-                        && !recent_resume_attempt(resume_messages, agent, now)
-                    {
-                        arm_park(
-                            &path,
-                            ParkKind::RateLimit { deadline: now },
-                            agent.last_activity,
-                        );
-                    }
-                    fire_if_due(agent, &path, ctx);
-                } else if capacity_recovered(capacity, agent, now) {
-                    if cached_park(&path).is_some() && read_park(&path).is_some() {
-                        remove_park(&path);
-                    }
-                } else {
-                    fire_if_due(agent, &path, ctx);
-                }
+            fire_if_due(agent, &path, ctx);
+        } else if capacity_recovered(capacity, agent, now) {
+            if cached_park(&path).is_some() && read_park(&path).is_some() {
+                remove_park(&path);
             }
+        } else {
+            fire_if_due(agent, &path, ctx);
         }
     }
 }
@@ -560,13 +544,11 @@ pub(crate) fn resume_parked(
 fn rebased_record(
     mut record: ParkRecord,
     agent: &AgentState,
-    resume_messages: &[ResumeMessage],
+    resume_messages: &[ResumeOutcome],
     now: Timestamp,
 ) -> Option<ParkRecord> {
-    if !matches!(
-        record.kind,
-        ParkKind::RateLimit { .. } | ParkKind::Overloaded { .. }
-    ) || still_parked(&record, agent.last_activity)
+    if record.kind.is_budget()
+        || still_parked(&record, agent.last_activity)
         || !agent
             .displayed_turn_error(now)
             .is_some_and(|(class, _)| class.is_limit() || class == TurnErrorClass::PausedOverloaded)
@@ -594,16 +576,18 @@ fn nudged_turn_made_no_progress(agent: &AgentState, enqueued_at: Timestamp) -> b
 
 pub(crate) fn exhausted_parks(
     mut deferred: impl FnMut(&AgentState) -> bool,
+    store: Option<&crate::Store>,
     agents: &[AgentState],
+    outcomes: &[ResumeOutcome],
     runtime: &RuntimePaths,
     config: &ResumeConfig,
-    resume_messages: &[ResumeMessage],
 ) -> BTreeSet<(AgentKind, AgentSessionId)> {
     let mut exhausted = BTreeSet::new();
     if !config.auto_continue {
         PROJECTED_PARKS.with_borrow_mut(BTreeMap::clear);
         return exhausted;
     }
+    let resume_messages = read_resume_messages(store, outcomes);
     let needed: BTreeSet<_> = agents
         .iter()
         .filter(|agent| !agent.is_provider_subagent() && !agent.agent_id.is_empty())
@@ -621,12 +605,13 @@ pub(crate) fn exhausted_parks(
         if !still_parked(&record, agent.last_activity) {
             continue;
         }
-        if latest_resume_message(resume_messages, agent, &record)
+        if latest_resume_message(&resume_messages, agent, &record)
             .is_some_and(|message| message.status == MessageStatus::Delivered)
         {
             continue;
         }
-        if evidenced_attempts(resume_messages, agent, &record) >= config.auto_continue_max_retries {
+        if evidenced_attempts(&resume_messages, agent, &record) >= config.auto_continue_max_retries
+        {
             exhausted.insert((agent.kind.clone(), agent.agent_id.clone()));
         }
     }
@@ -738,11 +723,7 @@ fn same_park_class(left: &ParkKind, right: &ParkKind) -> bool {
         (left, right),
         (ParkKind::RateLimit { .. }, ParkKind::RateLimit { .. })
             | (ParkKind::Overloaded { .. }, ParkKind::Overloaded { .. })
-            | (
-                ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. },
-                ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. }
-            )
-    )
+    ) || (left.is_budget() && right.is_budget())
 }
 
 #[derive(Clone, Copy)]
@@ -752,7 +733,7 @@ struct FireContext<'a> {
     now: Timestamp,
     text: &'a str,
     config: &'a ResumeConfig,
-    resume_messages: &'a [ResumeMessage],
+    resume_messages: &'a [ResumeOutcome],
 }
 
 /// Fire a parked agent's resume when its recorded condition is due and it is
@@ -778,21 +759,19 @@ fn fire_if_due(agent: &AgentState, path: &Path, ctx: FireContext<'_>) {
         return;
     };
     let peers = crate::address::addressable_agents(ctx.snapshot);
-    let label = crate::address::agent_handle(agent, &peers, false);
-    if !spawn_auto_continue(
-        ctx.runtime,
-        &agent.kind,
-        &agent.agent_id,
-        &pane_id,
-        retry_message_id.as_ref(),
-        ctx.text,
-        AutoContinueFacts {
-            reason: record.kind.reason(),
-            parked_since: record.parked_at_activity,
-            label: Some(&label),
-            last_prompt_at: agent.last_prompt_at,
-        },
-    ) {
+    let request = AutoContinueRequest {
+        workspace_id: ctx.runtime.workspace_id.clone(),
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id,
+        message_id: retry_message_id,
+        parked_since: record.parked_at_activity,
+        text: ctx.text.to_owned(),
+        reason: record.kind.reason().to_owned(),
+        label: Some(crate::address::agent_handle(agent, &peers, false)),
+        last_prompt_at: Some(agent.last_prompt_at),
+    };
+    if !spawn_auto_continue(ctx.runtime, &request) {
         return;
     }
     write_park(path, &nudged_record(record, ctx.now));
@@ -851,13 +830,6 @@ fn park_action(
     })
 }
 
-struct AutoContinueFacts<'a> {
-    reason: &'a str,
-    parked_since: Timestamp,
-    label: Option<&'a str>,
-    last_prompt_at: Option<Timestamp>,
-}
-
 /// Whether the agent has done nothing since the park was armed. Equal or
 /// regressed rollup activity is the same park; only activity past the captured
 /// baseline means it woke (our nudge took, or it resumed on its own), so the
@@ -884,13 +856,13 @@ fn nudge_due(
     config: &ResumeConfig,
     grace: Duration,
 ) -> bool {
+    if attempts >= config.auto_continue_max_retries {
+        return false;
+    }
     match &record.kind {
         ParkKind::RateLimit { deadline }
         | ParkKind::Budget { deadline }
         | ParkKind::BudgetMonth { deadline } => {
-            if attempts >= config.auto_continue_max_retries {
-                return false;
-            }
             let grace = match record.kind {
                 ParkKind::RateLimit { .. } => grace,
                 _ => Duration::ZERO,
@@ -904,9 +876,6 @@ fn nudge_due(
                 })
         }
         ParkKind::Overloaded { overloaded_at } => {
-            if attempts >= config.auto_continue_max_retries {
-                return false;
-            }
             let anchor = record.last_nudge_at.unwrap_or(*overloaded_at);
             now.as_second() - anchor.as_second()
                 >= config.auto_continue_backoff(record.retries).as_secs() as i64
@@ -914,13 +883,13 @@ fn nudge_due(
     }
 }
 
-fn evidenced_attempts(messages: &[ResumeMessage], agent: &AgentState, record: &ParkRecord) -> u32 {
+fn evidenced_attempts(messages: &[ResumeOutcome], agent: &AgentState, record: &ParkRecord) -> u32 {
     let since = record.attempts_since.unwrap_or(record.parked_at_activity);
     let count = messages
         .iter()
         .filter(|message| {
-            message.was_attempted()
-                && message.same_agent_card(agent)
+            was_attempted(message)
+                && same_agent_card(message, agent)
                 && message.enqueued_at >= since
         })
         .map(|message| message.message_id.as_str())
@@ -929,98 +898,67 @@ fn evidenced_attempts(messages: &[ResumeMessage], agent: &AgentState, record: &P
     count.min(u32::MAX as usize) as u32
 }
 
-fn recent_resume_attempt(messages: &[ResumeMessage], agent: &AgentState, now: Timestamp) -> bool {
+fn recent_resume_attempt(messages: &[ResumeOutcome], agent: &AgentState, now: Timestamp) -> bool {
     messages.iter().any(|message| {
-        message.was_attempted()
-            && message.same_agent_card(agent)
+        was_attempted(message)
+            && same_agent_card(message, agent)
             && now.duration_since(message.enqueued_at)
                 < jiff::SignedDuration::from_secs(AUTO_CONTINUE_RETRY_INTERVAL.as_secs() as i64)
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResumeMessage {
-    message_id: MessageId,
-    kind: AgentKind,
-    agent_id: AgentSessionId,
-    agent_name: Option<String>,
-    status: MessageStatus,
-    enqueued_at: Timestamp,
-    updated_at: Timestamp,
+/// A `Canceled` continue was never typed: a broken premise withdrew it (or a user canceled
+/// it), so it is no attempt to count against the cap or to wait out before the next one.
+fn was_attempted(message: &ResumeOutcome) -> bool {
+    message.status != MessageStatus::Canceled
 }
 
-impl ResumeMessage {
-    fn from_record(message: &MessageRecord) -> Option<Self> {
-        (message.gate == DeliveryGate::Resume && message.body == MessageBody::Prompt).then(|| {
-            Self {
-                message_id: message.message_id.clone(),
-                kind: message.kind.clone(),
-                agent_id: message.agent_id.clone(),
-                agent_name: message.agent_name.clone(),
-                status: message.status,
-                enqueued_at: message.enqueued_at,
-                updated_at: message.updated_at,
-            }
-        })
-    }
-
-    fn from_outcome(outcome: &ResumeOutcome) -> Self {
-        Self {
-            message_id: outcome.message_id.clone(),
-            kind: outcome.kind.clone(),
-            agent_id: outcome.agent_id.clone(),
-            agent_name: outcome.agent_name.clone(),
-            status: outcome.status,
-            enqueued_at: outcome.enqueued_at,
-            updated_at: outcome.updated_at,
-        }
-    }
-
-    /// A `Canceled` continue was never typed: a broken premise withdrew it (or a user canceled
-    /// it), so it is no attempt to count against the cap or to wait out before the next one.
-    fn was_attempted(&self) -> bool {
-        self.status != MessageStatus::Canceled
-    }
-
-    fn same_agent_card(&self, agent: &AgentState) -> bool {
-        AgentCardRef::new(&self.kind, &self.agent_id, self.agent_name.as_deref())
-            .matches(agent.card_ref())
-    }
+fn same_agent_card(message: &ResumeOutcome, agent: &AgentState) -> bool {
+    AgentCardRef::new(
+        &message.kind,
+        &message.agent_id,
+        message.agent_name.as_deref(),
+    )
+    .matches(agent.card_ref())
 }
 
 /// Merge every retained terminal resume outcome with the live resume prompt queue.
-pub(crate) fn read_resume_messages(
+fn read_resume_messages(
     store: Option<&crate::store::Store>,
-    config: &ResumeConfig,
     outcomes: &[ResumeOutcome],
-) -> Vec<ResumeMessage> {
-    if !config.auto_continue {
-        return Vec::new();
-    }
-    let mut messages = outcomes
-        .iter()
-        .map(ResumeMessage::from_outcome)
-        .collect::<Vec<_>>();
+) -> Vec<ResumeOutcome> {
+    let mut messages = outcomes.to_vec();
     let Some(store) = store else {
         return messages;
     };
     messages.extend(
         crate::store::message::cached_messages(store.paths(), false)
             .iter()
-            .filter_map(|record| ResumeMessage::from_record(record)),
+            .filter(|record| {
+                record.gate == DeliveryGate::Resume && record.body == MessageBody::Prompt
+            })
+            .map(|record| ResumeOutcome {
+                message_id: record.message_id.clone(),
+                kind: record.kind.clone(),
+                agent_id: record.agent_id.clone(),
+                agent_name: record.agent_name.clone(),
+                status: record.status,
+                enqueued_at: record.enqueued_at,
+                updated_at: record.updated_at,
+            }),
     );
     messages
 }
 
 fn latest_resume_message<'a>(
-    messages: &'a [ResumeMessage],
+    messages: &'a [ResumeOutcome],
     agent: &AgentState,
     record: &ParkRecord,
-) -> Option<&'a ResumeMessage> {
+) -> Option<&'a ResumeOutcome> {
     messages
         .iter()
         .filter(|message| {
-            message.same_agent_card(agent) && message.enqueued_at >= record.parked_at_activity
+            same_agent_card(message, agent) && message.enqueued_at >= record.parked_at_activity
         })
         .max_by(|left, right| {
             left.enqueued_at
@@ -1107,20 +1045,10 @@ pub(crate) fn park_episode_open(
 
 pub fn clear_budget_park(runtime: &RuntimePaths, kind: &AgentKind, agent_id: &AgentSessionId) {
     let path = park_record_path(runtime, kind, agent_id);
-    if !cached_park(&path).is_some_and(|record| {
-        matches!(
-            record.kind,
-            ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. }
-        )
-    }) {
+    if !cached_park(&path).is_some_and(|record| record.kind.is_budget()) {
         return;
     }
-    if read_park(&path).is_some_and(|record| {
-        matches!(
-            record.kind,
-            ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. }
-        )
-    }) {
+    if read_park(&path).is_some_and(|record| record.kind.is_budget()) {
         remove_park(&path);
     }
 }
@@ -1149,45 +1077,21 @@ pub(crate) fn budget_park_armed(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> bool {
-    read_park(&park_record_path(runtime, kind, agent_id)).is_some_and(|record| {
-        matches!(
-            record.kind,
-            ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. }
-        )
-    })
+    read_park(&park_record_path(runtime, kind, agent_id))
+        .is_some_and(|record| record.kind.is_budget())
 }
 
 /// Spawn the detached, fresh-stdio helper that queues or redelivers the
 /// gated message. Best-effort: a spawn failure is logged without
 /// consuming an attempt; a spawned helper that dies before queueing is still
 /// paced by the durable nudge stamp.
-fn spawn_auto_continue(
-    runtime: &RuntimePaths,
-    kind: &AgentKind,
-    agent_id: &AgentSessionId,
-    pane_id: &PaneId,
-    message_id: Option<&MessageId>,
-    text: &str,
-    facts: AutoContinueFacts<'_>,
-) -> bool {
-    let request = AutoContinueRequest {
-        workspace_id: runtime.workspace_id.clone(),
-        kind: kind.clone(),
-        agent_id: agent_id.clone(),
-        pane_id: pane_id.clone(),
-        message_id: message_id.cloned(),
-        parked_since: facts.parked_since,
-        text: text.to_owned(),
-        reason: facts.reason.to_owned(),
-        label: facts.label.map(str::to_owned),
-        last_prompt_at: Some(facts.last_prompt_at),
-    };
-    let args = crate::child_process::agent_helper_argv("auto-continue", &request);
+fn spawn_auto_continue(runtime: &RuntimePaths, request: &AutoContinueRequest) -> bool {
+    let args = crate::child_process::agent_helper_argv("auto-continue", request);
     tracing::info!(
         target: crate::observability::BREADCRUMB_TARGET,
         workspace = %runtime.workspace_id,
-        kind = %kind,
-        reason = facts.reason,
+        kind = %request.kind,
+        reason = request.reason.as_str(),
         "sidebar: auto-continuing parked agent",
     );
     if let Err(err) =

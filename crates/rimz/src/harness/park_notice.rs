@@ -368,14 +368,13 @@ pub(super) fn continuation_reader<'a>(
             return Continuation::Off;
         }
         let exhausted = exhausted.get_or_init(|| {
-            let messages =
-                super::auto_continue::read_resume_messages(store, &config.resume, outcomes);
             super::auto_continue::exhausted_parks(
                 |_| false,
+                store,
                 agents,
+                outcomes,
                 runtime,
                 &config.resume,
-                &messages,
             )
         });
         if exhausted.contains(&(child.kind.clone(), child.agent_id.clone())) {
