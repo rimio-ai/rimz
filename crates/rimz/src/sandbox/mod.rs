@@ -28,6 +28,15 @@ pub use view::{
 const SANDBOX_TMP: &str = "/tmp";
 /// Where a scoped agent sees its temp unit: both host temp roots.
 const TMP_MOUNTS: [&str; 2] = [SANDBOX_TMP, "/var/tmp"];
+const BWRAP_PREFIX: [&str; 7] = [
+    "--bind",
+    "/",
+    "/",
+    "--dev-bind",
+    "/dev",
+    "/dev",
+    "--die-with-parent",
+];
 
 /// Where an agent sees its temp unit: at both temp roots in a scoped view, at its
 /// host path otherwise. A path RimZ reports to a reader is never spelled through it, save a
@@ -264,12 +273,11 @@ pub struct ProviderHome {
 
 struct DirView {
     root: PathBuf,
-    entries: Vec<DirEntry>,
+    entries: BTreeMap<String, DirEntry>,
     shadows: BTreeMap<PathBuf, PathBuf>,
 }
 
 struct DirEntry {
-    name: String,
     source: PathBuf,
     kind: DirEntryKind,
 }
@@ -485,31 +493,38 @@ fn check_file_bind_target(target: &Path) -> Result<(), SandboxErr> {
     }
 }
 
+fn append_file_binds(
+    mounts: &mut Vec<Mount>,
+    file_binds: &[(PathBuf, PathBuf)],
+) -> Result<(), SandboxErr> {
+    for (source, target) in file_binds {
+        validate_path(source)?;
+        validate_path(target)?;
+        check_file_bind_target(target)?;
+        mounts.push(Mount::Bind {
+            source: source.clone(),
+            target: target.clone(),
+        });
+    }
+    Ok(())
+}
+
 /// Plan the mount view for a named mounted account at `host` or provider `sandbox` isolation:
 /// the directory or login-file binds in order, followed by the read-only system SSH-config
 /// mirror when `ssh_config_file` has a readable Include graph. Reads only and runs no
 /// bubblewrap probe.
 pub fn plan_account_view(inputs: &AccountViewInputs<'_>) -> Result<AccountView, SandboxErr> {
-    let mut mounts = if inputs.file_binds.is_empty() {
+    let mut mounts = Vec::with_capacity(inputs.file_binds.len().max(1));
+    if inputs.file_binds.is_empty() {
         validate_path(inputs.account_dir)?;
         validate_path(inputs.target)?;
-        vec![Mount::Bind {
+        mounts.push(Mount::Bind {
             source: inputs.account_dir.to_path_buf(),
             target: inputs.target.to_path_buf(),
-        }]
+        });
     } else {
-        let mut binds = Vec::with_capacity(inputs.file_binds.len());
-        for (source, dest) in inputs.file_binds {
-            validate_path(source)?;
-            validate_path(dest)?;
-            check_file_bind_target(dest)?;
-            binds.push(Mount::Bind {
-                source: source.clone(),
-                target: dest.clone(),
-            });
-        }
-        binds
-    };
+        append_file_binds(&mut mounts, inputs.file_binds)?;
+    }
     let ssh_config_copy = append_ssh_config_mirror(
         &mut mounts,
         inputs.ssh_config_copies_dir,
@@ -558,10 +573,8 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         "XDG_RUNTIME_DIR",
         "RIMZ_AGENTS_HOME",
     ];
-    let mut keys: BTreeSet<&str> = root_keys.into_iter().collect();
-    keys.extend(["TMUX", "ZELLIJ_SOCKET_DIR"]);
-    keys.extend(inputs.provider_home_env_keys.iter().copied());
-    for key in keys {
+    let pin_keys = root_keys.into_iter().chain(["TMUX", "ZELLIJ_SOCKET_DIR"]);
+    for key in pin_keys.chain(inputs.provider_home_env_keys.iter().copied()) {
         pins.insert(
             key.to_owned(),
             inputs
@@ -709,8 +722,8 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         mounts.push(Mount::Tmpfs {
             target: view.root.clone(),
         });
-        for entry in view.entries {
-            let path = view.root.join(entry.name);
+        for (name, entry) in view.entries {
+            let path = view.root.join(name);
             mounts.push(match entry.kind {
                 DirEntryKind::Bind => Mount::RoBind {
                     source: entry.source,
@@ -730,16 +743,8 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
     );
     let mut file_bind_targets = Vec::new();
     if let Some(home) = &inputs.provider_home {
-        for (source, target) in &home.file_binds {
-            validate_path(source)?;
-            validate_path(target)?;
-            check_file_bind_target(target)?;
-            file_bind_targets.push(target.clone());
-            mounts.push(Mount::Bind {
-                source: source.clone(),
-                target: target.clone(),
-            });
-        }
+        append_file_binds(&mut mounts, &home.file_binds)?;
+        file_bind_targets.extend(home.file_binds.iter().map(|(_, target)| target.clone()));
     }
     let mut copies = views.copies;
     if let Some(copy) = append_ssh_config_mirror(
@@ -835,19 +840,7 @@ fn validate_path(path: &Path) -> Result<(), SandboxErr> {
 
 pub fn bwrap_argv(bwrap: &Path, plan: &MountPlan, cwd: &Path, inner: &[String]) -> Vec<String> {
     let mut argv = vec![bwrap.display().to_string()];
-    argv.extend(
-        [
-            "--bind",
-            "/",
-            "/",
-            "--dev-bind",
-            "/dev",
-            "/dev",
-            "--die-with-parent",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    );
+    argv.extend(BWRAP_PREFIX.into_iter().map(str::to_owned));
     for mount in &plan.mounts {
         match mount {
             Mount::Bind { source, target }

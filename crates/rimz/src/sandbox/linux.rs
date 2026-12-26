@@ -3,19 +3,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use super::{SandboxDiagnostic, SandboxErr};
-
-const PROBE_ARGV: &[&str] = &[
-    "--bind",
-    "/",
-    "/",
-    "--dev-bind",
-    "/dev",
-    "/dev",
-    "--die-with-parent",
-    "--",
-    "/usr/bin/true",
-];
+use super::{BWRAP_PREFIX, SandboxDiagnostic, SandboxErr};
 
 pub(super) fn probe() -> Result<PathBuf, SandboxErr> {
     let path = crate::utils::env::which("bwrap").map_err(|_| SandboxErr::MissingBwrap)?;
@@ -25,7 +13,8 @@ pub(super) fn probe() -> Result<PathBuf, SandboxErr> {
 
 fn probe_at(path: &std::path::Path) -> Result<(), SandboxErr> {
     let output = crate::child_process::command(path)
-        .args(PROBE_ARGV)
+        .args(BWRAP_PREFIX)
+        .args(["--", "/usr/bin/true"])
         .stdin(Stdio::null())
         .output()
         .map_err(|source| SandboxErr::Io {
