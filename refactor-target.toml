@@ -694,8 +694,6 @@ surface-budget = 27
 [[module]]
 path = "crates/rimz/src/harness/ancestry.rs"
 allowed-dependencies = [
-    "config",
-    "store::writer",
     "agents",
     "harness::launch",
     "address",

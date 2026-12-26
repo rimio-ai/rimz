@@ -862,11 +862,7 @@ const SIDEBAR_GRAPH_NEEDLES: [&str; 6] = [
 /// Harness files the sidebar graph reaches that carry a banned name in
 /// production code. Each is a finding of its own, left for its own change: the
 /// gate walks through these files and searches the rest of the graph.
-const SIDEBAR_GRAPH_EXEMPT: [(&str, &str); 4] = [
-    (
-        "crates/rimz/src/harness/ancestry.rs",
-        "adds a method to the store writer's launch login type",
-    ),
+const SIDEBAR_GRAPH_EXEMPT: [(&str, &str); 3] = [
     (
         "crates/rimz/src/harness/assist_log.rs",
         "takes the store writer's launch identity type",

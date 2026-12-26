@@ -51,21 +51,6 @@ pub enum LaunchAncestry {
     },
 }
 
-impl crate::store::writer::LaunchLogin {
-    /// Resolve a launch selection against the room defaults and machine accounts.
-    pub fn resolve(
-        &self,
-        kind: &AgentKind,
-        defaults: &crate::agents::RoomAccounts,
-        accounts: &crate::config::AccountsConfig,
-    ) -> Result<crate::agents::ProviderLogin, crate::agents::RoomLoginErr> {
-        match self {
-            Self::RoomDefault => defaults.login(kind, accounts),
-            Self::Pinned(name) => crate::agents::session_login(kind, Some(name), accounts),
-        }
-    }
-}
-
 /// Stable identity for the agent calling a RimZ command.
 ///
 /// A launch id is authoritative when present; process ancestry may supply a
@@ -106,12 +91,7 @@ impl CallerIdentity {
     ) -> Self {
         Self {
             kind: agent.kind.clone(),
-            launch_id: Some(
-                agent
-                    .launch_id
-                    .clone()
-                    .unwrap_or_else(|| agent.agent_id.clone()),
-            ),
+            launch_id: Some(agent.launch_key().clone()),
             pane_id: agent
                 .launch_id
                 .is_none()
@@ -229,21 +209,18 @@ pub enum LaunchAncestryError {
 
 /// Check an explicit launch root against the caller's verified room pin.
 pub fn check_launch_room(
-    caller: Option<&CallerIdentity>,
-    pinned: Option<(&crate::ids::WorkspaceId, &crate::ids::WorkspaceDirName)>,
+    caller: &CallerIdentity,
+    pinned: (&crate::ids::WorkspaceId, &crate::ids::WorkspaceDirName),
     target: (&crate::ids::WorkspaceId, &crate::ids::WorkspaceDirName),
     root: &std::path::Path,
 ) -> Result<(), LaunchAncestryError> {
-    let (Some(caller), Some((pinned_id, pinned_name))) = (caller, pinned) else {
-        return Ok(());
-    };
-    if pinned_id == target.0 {
+    if pinned.0 == target.0 {
         return Ok(());
     }
     Err(LaunchAncestryError::RoomMismatch {
         root: root.to_path_buf(),
         target: target.1.clone(),
-        pinned: pinned_name.clone(),
+        pinned: pinned.1.clone(),
         caller: caller
             .name
             .as_deref()
@@ -265,13 +242,9 @@ pub fn resolve_launch_ancestry(
         return Err(LaunchAncestryError::SubagentCaller);
     }
     let generation = caller.launch_depth.unwrap_or(0);
-    let caller_id = caller
-        .launch_id
-        .clone()
-        .unwrap_or_else(|| caller.agent_id.clone());
     if subagent {
         return Ok(Some(LaunchAncestry::Subagent {
-            parent_agent_id: caller_id,
+            parent_agent_id: caller.launch_key().clone(),
             parent_agent_kind: caller.kind.clone(),
             launch_generation: generation.saturating_add(1),
         }));
@@ -284,28 +257,8 @@ pub fn resolve_launch_ancestry(
     }
     Ok(Some(LaunchAncestry::Peer {
         launch_generation: generation.saturating_add(1),
-        launched_by: Some(crate::agents::LaunchedBy {
-            kind: caller.kind.clone(),
-            agent_id: caller_id,
-        }),
+        launched_by: Some(launch_link(caller)),
     }))
-}
-
-/// Resolve the launching process to its launch's current row. Kind
-/// corroborates the match so stale cross-provider environment cannot attach a
-/// child to the wrong durable row. An agent process already running across an
-/// upgrade has no launch id; only that missing-id case may use an unambiguous
-/// live pane stamp as legacy identity.
-pub fn resolve_launch_ancestry_here(
-    agents: &[crate::agents::AgentState],
-    subagent: bool,
-    max_chain_length: u8,
-) -> Result<Option<LaunchAncestry>, LaunchAncestryError> {
-    let Some(caller) = resolve_caller(agents) else {
-        return Ok(None);
-    };
-    let caller = resolve_launch_caller(agents, &caller)?;
-    resolve_launch_ancestry(Some(caller), subagent, max_chain_length)
 }
 
 /// Resolve the pane-backed agent that owns the current process environment.
@@ -404,10 +357,7 @@ fn extend(chain: &mut Vec<crate::agents::LaunchedBy>, link: crate::agents::Launc
 fn launch_link(agent: &crate::agents::AgentState) -> crate::agents::LaunchedBy {
     crate::agents::LaunchedBy {
         kind: agent.kind.clone(),
-        agent_id: agent
-            .launch_id
-            .clone()
-            .unwrap_or_else(|| agent.agent_id.clone()),
+        agent_id: agent.launch_key().clone(),
     }
 }
 

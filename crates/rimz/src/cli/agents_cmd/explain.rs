@@ -197,12 +197,17 @@ fn explain(
         let cell = single_agent_cell(&explained.layout, &args.target, "explain describes")?;
         // Explain launches nothing, so a refusal the real launch would raise
         // is reported and the plan renders without ancestry.
-        let ancestry = match projection.as_ref().map(|projection| {
-            rimz::harness::ancestry::resolve_launch_ancestry_here(
-                &projection.agents,
-                false,
-                machine.agents.max_chain_length,
-            )
+        let ancestry = match projection.as_ref().and_then(|projection| {
+            rimz::harness::ancestry::resolve_caller(&projection.agents).map(|caller| {
+                rimz::harness::ancestry::resolve_launch_caller(&projection.agents, &caller)
+                    .and_then(|caller| {
+                        rimz::harness::ancestry::resolve_launch_ancestry(
+                            Some(caller),
+                            false,
+                            machine.agents.max_chain_length,
+                        )
+                    })
+            })
         }) {
             Some(Ok(ancestry)) => ancestry,
             Some(Err(refusal)) => {
