@@ -517,19 +517,11 @@ fn housekeeping_skips_publish_and_watchdog_when_broker_is_exiting() {
 #[test]
 fn stop_cancels_pending_dormant_start_and_notifies_router() {
     for dormant_reason in [None, Some(StopReason::Crashed)] {
-        let (router_tx, router_rx) = mpsc::channel();
-        let shared = test_shared(
-            State::Dormant {
-                since_ms: 42,
-                reason: dormant_reason,
-            },
-            router_tx,
-        );
-        shared.model().start_requested = true;
+        let mut model = dormant_model(dormant_reason);
+        model.start_requested = true;
 
-        shared.stop(StopReason::StoppedByHand);
+        let notify_router = model.stop(StopReason::StoppedByHand);
 
-        let model = shared.model();
         assert!(
             !model.start_requested,
             "dormant {dormant_reason:?}: stop must clear pending start_requested"
@@ -550,25 +542,14 @@ fn stop_cancels_pending_dormant_start_and_notifies_router() {
             model.entry.state
         );
         assert!(
-            matches!(
-                router_rx.try_recv(),
-                Ok(router::RouterEvent::Ended(StopReason::StoppedByHand))
-            ),
-            "dormant {dormant_reason:?}: cancelling pending wake must notify router Ended"
+            notify_router,
+            "dormant {dormant_reason:?}: cancelling pending wake must request router Ended"
         );
     }
 
-    let (router_tx, router_rx) = mpsc::channel();
-    let shared = test_shared(
-        State::Dormant {
-            since_ms: 42,
-            reason: None,
-        },
-        router_tx,
-    );
-    shared.model().start_requested = true;
-    shared.stop(StopReason::CheckoutRemoved);
-    let model = shared.model();
+    let mut model = dormant_model(None);
+    model.start_requested = true;
+    let notify_router = model.stop(StopReason::CheckoutRemoved);
     assert!(!model.start_requested);
     assert_eq!(model.stop_epoch, 1);
     assert!(matches!(
@@ -579,7 +560,255 @@ fn stop_cancels_pending_dormant_start_and_notifies_router() {
         }
     ));
     assert!(
-        router_rx.try_recv().is_err(),
+        !notify_router,
         "terminal stop must leave Close notification to serve_inner rather than sending Ended"
     );
+}
+
+#[test]
+fn hand_stop_during_early_crash_before_transport_keeps_crashed_state() {
+    let root = tempfile::tempdir().unwrap();
+    let request = ServeRequest {
+        root: root.path().into(),
+        project: root.path().into(),
+        server: "rust".into(),
+        config: serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+        policy: Default::default(),
+        eager: true,
+        settings_hash: "s".into(),
+    };
+    let shared = test_shared(
+        State::Dormant {
+            since_ms: 42,
+            reason: None,
+        },
+        mpsc::channel().0,
+    );
+    shared.model().entry.root = request.root.clone();
+    let directory = registry::directory(&request.root, &request.server).unwrap();
+    struct RegistryCleanup(std::path::PathBuf);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RegistryCleanup(directory);
+
+    assert!(prepare_start(&shared, &request, true).unwrap());
+    assert!(shared.model().transport.is_none());
+    shared.stop(StopReason::Crashed);
+    shared.model().stop(StopReason::StoppedByHand);
+    assert!(
+        matches!(
+            shared.model().entry.state,
+            State::Dormant {
+                reason: Some(StopReason::Crashed),
+                ..
+            }
+        ),
+        "hand stop before lifetime teardown finishes must not relabel pre-transport crash, got {:?}",
+        shared.model().entry.state
+    );
+
+    shared.model().start_requested = true;
+    let epoch_before = shared.model().stop_epoch;
+    let notify_router = shared.model().stop(StopReason::StoppedByHand);
+    assert!(!notify_router);
+    assert!(!shared.model().start_requested);
+    assert_eq!(shared.model().stop_epoch, epoch_before);
+    assert!(
+        matches!(
+            shared.model().entry.state,
+            State::Dormant {
+                reason: Some(StopReason::Crashed),
+                ..
+            }
+        ),
+        "hand stop with pending wake before lifetime teardown finishes must keep crashed state, got {:?}",
+        shared.model().entry.state
+    );
+
+    shared.model().transport = Some(Transport::start(
+        std::io::empty(),
+        Vec::<u8>::new(),
+        shared.settings.clone(),
+        |_| {},
+        || {},
+    ));
+    shared.model().start_requested = true;
+    let notify_router = shared.model().stop(StopReason::StoppedByHand);
+    assert!(!notify_router);
+    assert!(!shared.model().start_requested);
+    assert!(
+        matches!(
+            shared.model().entry.state,
+            State::Dormant {
+                reason: Some(StopReason::Crashed),
+                ..
+            }
+        ),
+        "hand stop with pending wake while transport is tearing down must keep crashed state, got {:?}",
+        shared.model().entry.state
+    );
+
+    shared.model().transport = None;
+    shared.model().in_lifetime = false;
+    shared.model().stop(StopReason::StoppedByHand);
+    assert!(
+        matches!(
+            shared.model().entry.state,
+            State::Dormant {
+                reason: Some(StopReason::StoppedByHand),
+                ..
+            }
+        ),
+        "hand stop after lifetime teardown finishes must acknowledge dormant crash, got {:?}",
+        shared.model().entry.state
+    );
+}
+
+#[test]
+fn prepare_start_aborts_when_stop_cancels_wake_during_admission() {
+    for (label, reserve_min) in [("admitted", "0"), ("refused", "1000000G")] {
+        let root = tempfile::tempdir().unwrap();
+        let request = ServeRequest {
+            root: root.path().into(),
+            project: root.path().into(),
+            server: "rust".into(),
+            config: serde_json::from_value(json!({
+                "command": ["stub"],
+                "extensions": ["rs"],
+                "root-markers": [],
+                "memory-estimate": "1M"
+            }))
+            .unwrap(),
+            policy: crate::config::LspConfig {
+                reserve_percent: 0,
+                reserve_min: reserve_min.into(),
+                ..Default::default()
+            },
+            eager: false,
+            settings_hash: "s".into(),
+        };
+        let (router_tx, router_rx) = mpsc::channel();
+        let shared = Arc::new(test_shared(
+            State::Dormant {
+                since_ms: 42,
+                reason: Some(StopReason::Idle),
+            },
+            router_tx,
+        ));
+        shared.model().entry.root = request.root.clone();
+        shared.model().start_requested = true;
+
+        let directory = registry::directory(&request.root, &request.server).unwrap();
+        struct RegistryCleanup(std::path::PathBuf);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RegistryCleanup(directory);
+
+        let lock = registry::lock().unwrap();
+        let worker_shared = shared.clone();
+        let worker_request = request.clone();
+        let handle =
+            std::thread::spawn(move || prepare_start(&worker_shared, &worker_request, false));
+        assert!(shared.model().stop(StopReason::StoppedByHand));
+        drop(lock);
+
+        let admitted = handle.join().unwrap().unwrap();
+        let model = shared.model();
+        assert!(!admitted, "{label}: stop during admission must abort start");
+        assert!(
+            matches!(
+                model.entry.state,
+                State::Dormant {
+                    reason: Some(StopReason::StoppedByHand),
+                    ..
+                }
+            ),
+            "{label}: state must stay dormant stopped by hand, got {:?}",
+            model.entry.state
+        );
+        assert_eq!(model.entry.restarts, 0, "{label}: restarts must stay 0");
+        assert!(!model.in_lifetime, "{label}: must not enter lifetime");
+        assert_eq!(
+            model.refusal_epoch, 0,
+            "{label}: cancelled wake must not record memory refusal"
+        );
+        assert!(
+            router_rx.try_recv().is_err(),
+            "{label}: cancelled wake must not send Refused after stop"
+        );
+    }
+}
+
+#[test]
+fn internal_crash_on_dormant_entry_preserves_reason_and_pending_wake() {
+    let (router_tx, router_rx) = mpsc::channel();
+    let shared = test_shared(State::Ready, router_tx);
+    let transport = Transport::start(
+        std::io::empty(),
+        Vec::<u8>::new(),
+        shared.settings.clone(),
+        |_| {},
+        || {},
+    );
+    {
+        let mut model = shared.model();
+        model.in_lifetime = true;
+        model.transport = Some(transport);
+        model.stop(StopReason::StoppedByHand);
+        assert_eq!(model.stop_epoch, 1);
+        model.start_requested = true;
+    }
+
+    shared.stop(StopReason::Crashed);
+
+    {
+        let model = shared.model();
+        assert!(
+            model.start_requested,
+            "late Crashed report during clean stop teardown must preserve pending wake"
+        );
+        assert!(
+            matches!(
+                model.entry.state,
+                State::Dormant {
+                    reason: Some(StopReason::StoppedByHand),
+                    ..
+                }
+            ),
+            "late Crashed report must not overwrite clean stop reason, got {:?}",
+            model.entry.state
+        );
+        assert_eq!(model.stop_epoch, 1);
+        assert_eq!(model.last_stop_reason, Some(StopReason::StoppedByHand));
+        assert!(router_rx.try_recv().is_err());
+    }
+
+    let (router_tx, router_rx) = mpsc::channel();
+    let failed_start = test_shared(State::Starting, router_tx);
+    {
+        let mut model = failed_start.model();
+        model.in_lifetime = true;
+        failed_start.stop_locked(&mut model, StopReason::Crashed);
+        assert_eq!(model.stop_epoch, 1);
+        model.start_requested = true;
+    }
+
+    failed_start.stop(StopReason::Crashed);
+
+    let model = failed_start.model();
+    assert!(
+        model.start_requested,
+        "second internal Crashed report after failed start must not cancel new query wake"
+    );
+    assert_eq!(model.stop_epoch, 1);
+    assert!(router_rx.try_recv().is_err());
 }

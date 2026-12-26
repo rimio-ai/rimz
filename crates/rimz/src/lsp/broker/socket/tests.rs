@@ -598,3 +598,99 @@ fn query_reports_real_stop_reason_when_request_send_or_recv_fails_after_stop() {
         "transport close after restart must keep prior stop reason, got {recv_response:?}"
     );
 }
+
+#[test]
+fn hand_stop_during_crash_teardown_cancels_waiting_query_without_erasing_crash() {
+    let root = tempfile::tempdir().unwrap();
+    let (router_tx, router_rx) = std::sync::mpsc::channel();
+    let shared = super::super::test_shared(
+        State::Dormant {
+            since_ms: 42,
+            reason: Some(StopReason::Crashed),
+        },
+        router_tx,
+    );
+    shared.model().entry.root = root.path().to_path_buf();
+    shared.model().in_lifetime = true;
+    let directory = registry::directory(root.path(), "rust").unwrap();
+    struct RegistryCleanup(std::path::PathBuf);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RegistryCleanup(directory);
+
+    let response = std::thread::scope(|scope| {
+        let querying = scope.spawn(|| {
+            query_with_answer_timeout(
+                &shared,
+                "workspace/symbol",
+                json!({"query": "symbol"}),
+                5_000,
+                Duration::from_secs(5),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !shared.model().start_requested {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = respond(
+            Operation::Stop {
+                reason: StopReason::StoppedByHand,
+            },
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(stopped, json!({"ok": true}));
+        querying.join().unwrap()
+    });
+
+    assert!(
+        matches!(
+            response,
+            Err(LspErr::Server {
+                code: -32003,
+                ref message,
+            }) if message == "stopped by hand"
+        ),
+        "waiting query must fail immediately with stopped by hand, got {response:?}"
+    );
+    {
+        let model = shared.model();
+        assert!(!model.start_requested);
+        assert!(
+            matches!(
+                model.entry.state,
+                State::Dormant {
+                    since_ms: 42,
+                    reason: Some(StopReason::Crashed),
+                }
+            ),
+            "hand stop during crash teardown must preserve crashed state, got {:?}",
+            model.entry.state
+        );
+    }
+    assert!(
+        router_rx.try_recv().is_err(),
+        "teardown stop must leave RouterEvent::Ended to serve_inner"
+    );
+
+    shared.model().in_lifetime = false;
+    shared.model().start_requested = true;
+    respond(
+        Operation::Stop {
+            reason: StopReason::StoppedByHand,
+        },
+        &shared,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            router_rx.try_recv(),
+            Ok(RouterEvent::Ended(StopReason::StoppedByHand))
+        ),
+        "idle dormant stop cancelling a pending wake must notify router Ended"
+    );
+}

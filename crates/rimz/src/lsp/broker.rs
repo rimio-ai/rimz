@@ -126,10 +126,13 @@ struct Model {
     transport: Option<Arc<Transport>>,
     request_phase: RequestPhase,
     start_requested: bool,
+    in_lifetime: bool,
     retiring: bool,
     forced_retire: Option<StopReason>,
     refusal_epoch: u64,
     stop_epoch: u64,
+    wake_cancel_epoch: u64,
+    wake_cancel_reason: Option<StopReason>,
     last_stop_reason: Option<StopReason>,
     refusal: Option<super::admission::Shortfall>,
     lifetime_peak_kb: u64,
@@ -212,9 +215,7 @@ impl Shared {
     }
 
     fn stop_locked(&self, model: &mut Model, reason: StopReason) {
-        if model.stop(reason) {
-            let _ = self.router.send(router::RouterEvent::Ended(reason));
-        }
+        model.stop_internal(reason);
         self.changed.notify_all();
     }
 
@@ -234,10 +235,13 @@ impl Model {
             transport: None,
             request_phase: RequestPhase::Serving,
             start_requested: false,
+            in_lifetime: false,
             retiring: false,
             forced_retire: None,
             refusal_epoch: 0,
             stop_epoch: 0,
+            wake_cancel_epoch: 0,
+            wake_cancel_reason: None,
             last_stop_reason: None,
             refusal: None,
             lifetime_peak_kb: 0,
@@ -302,43 +306,74 @@ impl Model {
     }
 
     fn stop(&mut self, reason: StopReason) -> bool {
-        let was_start_requested = std::mem::replace(&mut self.start_requested, false);
-        if !was_start_requested
-            && self.entry.state.is_alarm()
-            && reason == StopReason::StoppedByHand
-            && self.transport.is_none()
-            && let State::Dormant {
-                reason: dormant, ..
-            } = &mut self.entry.state
-        {
-            *dormant = Some(reason);
+        self.stop_with(reason, true)
+    }
+
+    fn stop_internal(&mut self, reason: StopReason) {
+        let _ = self.stop_with(reason, false);
+    }
+
+    fn stop_with(&mut self, reason: StopReason, requested: bool) -> bool {
+        if matches!(self.entry.state, State::Stopped { .. }) {
+            self.start_requested = false;
+            return false;
+        }
+        if reason.is_terminal() {
+            self.start_requested = false;
+            let now = crate::utils::time::unix_now_ms();
+            self.stop_epoch += 1;
             self.last_stop_reason = Some(reason);
+            self.entry.state = State::Stopped { reason, at_ms: now };
+            self.entry.server_pid = None;
+            self.entry.server_start_token = None;
             return false;
         }
-        if matches!(self.entry.state, State::Stopped { .. })
-            || (!reason.is_terminal()
-                && !was_start_requested
-                && matches!(self.entry.state, State::Dormant { .. }))
-        {
+        if matches!(self.entry.state, State::Dormant { .. }) {
+            if !requested {
+                return false;
+            }
+            let was_start_requested = std::mem::replace(&mut self.start_requested, false);
+            if self.in_lifetime || self.transport.is_some() {
+                if was_start_requested {
+                    self.wake_cancel_epoch += 1;
+                    self.wake_cancel_reason = Some(reason);
+                }
+                return false;
+            }
+            if was_start_requested {
+                let now = crate::utils::time::unix_now_ms();
+                self.stop_epoch += 1;
+                self.last_stop_reason = Some(reason);
+                self.entry.state = State::Dormant {
+                    since_ms: now,
+                    reason: Some(reason),
+                };
+                self.entry.server_pid = None;
+                self.entry.server_start_token = None;
+                return true;
+            }
+            if self.entry.state.is_alarm()
+                && reason == StopReason::StoppedByHand
+                && let State::Dormant {
+                    reason: dormant, ..
+                } = &mut self.entry.state
+            {
+                *dormant = Some(reason);
+                self.last_stop_reason = Some(reason);
+            }
             return false;
         }
-        let cancelled_dormant_start = was_start_requested
-            && !reason.is_terminal()
-            && matches!(self.entry.state, State::Dormant { .. });
+        self.start_requested = false;
         let now = crate::utils::time::unix_now_ms();
         self.stop_epoch += 1;
         self.last_stop_reason = Some(reason);
-        self.entry.state = if reason.is_terminal() {
-            State::Stopped { reason, at_ms: now }
-        } else {
-            State::Dormant {
-                since_ms: now,
-                reason: Some(reason),
-            }
+        self.entry.state = State::Dormant {
+            since_ms: now,
+            reason: Some(reason),
         };
         self.entry.server_pid = None;
         self.entry.server_start_token = None;
-        cancelled_dormant_start
+        false
     }
 
     fn stop_reason_since(&self, ready_stop_epoch: u64) -> Option<StopReason> {
@@ -533,11 +568,11 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             .router
             .send(router::RouterEvent::Starting(lifetime_epoch));
         let result = lifetime(&shared, request, lifetime_epoch);
+        let mut model = shared.model();
         if let Err(error) = &result {
             tracing::warn!(%error, "language server stopped");
-            shared.stop(StopReason::Crashed);
+            shared.stop_locked(&mut model, StopReason::Crashed);
         }
-        let mut model = shared.model();
         model.transport = None;
         model.entry.server_pid = None;
         model.entry.server_start_token = None;
@@ -551,6 +586,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         };
         let _ = shared.router.send(router::RouterEvent::Ended(reason));
         if matches!(result, Ok(false)) {
+            model.in_lifetime = false;
             continue;
         }
         if reason == StopReason::Crashed && model.entry.last_crash.is_none() {
@@ -564,6 +600,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         }
         record_stop(&model.entry, model.lifetime_peak_kb, model.dormant_ms);
         registry::publish(&model.entry)?;
+        model.in_lifetime = false;
         shared.changed.notify_all();
     };
     let close_reason = match reason {
@@ -611,10 +648,15 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
     let estimate = estimate(request)?;
     if !eager && let Some(shortfall) = super::admission::admit_query(request, estimate)? {
         let mut model = shared.model();
-        model.start_requested = false;
-        if model.forced_retire.is_some() || model.request_phase == RequestPhase::Closing {
+        if !model.start_requested
+            || matches!(model.entry.state, State::Stopped { .. })
+            || model.forced_retire.is_some()
+            || model.request_phase == RequestPhase::Closing
+        {
+            model.start_requested = false;
             return Ok(false);
         }
+        model.start_requested = false;
         model.refusal_epoch += 1;
         model.refusal = Some(shortfall.clone());
         let _ = shared.router.send(router::RouterEvent::Refused(shortfall));
@@ -622,7 +664,8 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         return Ok(false);
     }
     let mut model = shared.model();
-    if matches!(model.entry.state, State::Stopped { .. })
+    if (!eager && !model.start_requested)
+        || matches!(model.entry.state, State::Stopped { .. })
         || model.forced_retire.is_some()
         || model.request_phase == RequestPhase::Closing
     {
@@ -641,6 +684,7 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         _ => None,
     };
     model.start_requested = false;
+    model.in_lifetime = true;
     model.entry.state = State::Starting;
     model.entry.last_crash = None;
     model.entry.started_at_ms = now;
@@ -668,10 +712,10 @@ fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<
     let published = registry::publish(&model.entry);
     drop(model);
     let result = published.and_then(|()| initialize_and_run(shared, request, epoch, &mut server));
-    if result.is_err() {
-        shared.stop(StopReason::Crashed);
-    }
     let mut model = shared.model();
+    if result.is_err() {
+        shared.stop_locked(&mut model, StopReason::Crashed);
+    }
     model.lifetime_peak_kb = model
         .lifetime_peak_kb
         .max(memory::tree(server.child.id()).peak_kb);
