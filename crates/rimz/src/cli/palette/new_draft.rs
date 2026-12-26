@@ -3881,7 +3881,7 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
         });
     }
 
-    if let Some(OwnedPlace::Worktree { name, from_trunk }) = &fields.place
+    if let Some(OwnedPlace::Worktree { name, .. }) = &fields.place
         && !name.is_empty()
     {
         match rimz::worktree::parse_requested_name(name) {
@@ -3893,9 +3893,7 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
             }
             Ok(req) => {
                 let is_existing = input.setup.tree_for(name).is_some();
-                if (*from_trunk || !is_existing)
-                    && let Err(err) = rimz::worktree::admit_fresh_name(&req.name)
-                {
+                if !is_existing && let Err(err) = rimz::worktree::admit_fresh_name(&req.name) {
                     return Some(DraftBlock::Error {
                         notice: err.to_string(),
                         hint: "fix the name",
