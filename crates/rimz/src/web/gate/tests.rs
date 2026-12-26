@@ -666,29 +666,6 @@ where
     })
 }
 
-struct TestTunnelRelay(Arc<Mutex<RelayTarget>>);
-
-impl TestTunnelRelay {
-    fn spawn(listener: TcpListener, forward_port: u16, credential: &WebCredential) -> Self {
-        let target = Arc::new(Mutex::new(RelayTarget {
-            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
-            authorization: credential.authorization(),
-        }));
-        let served = Arc::clone(&target);
-        std::thread::spawn(move || {
-            let _ = serve_tunnel(listener, served);
-        });
-        Self(target)
-    }
-
-    fn retarget(&self, forward_port: u16, credential: &WebCredential) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = RelayTarget {
-            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
-            authorization: credential.authorization(),
-        };
-    }
-}
-
 #[test]
 fn gate_enforces_content_length_and_partial_chunk_line_framing() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -891,7 +868,8 @@ fn tunnel_relay_retarget_routes_next_connection_with_new_credential() {
     let second_auth = "Basic cmltei11cHN0cmVhbTpzZWNvbmQ=";
 
     let first_upstream = accept_one(first_listener, "first");
-    let relay = TestTunnelRelay::spawn(relay_listener, first_port, &first_cred);
+    let relay =
+        TunnelRelay::spawn(relay_listener, first_port, &first_cred).expect("spawn tunnel relay");
 
     let mut first_client = TcpStream::connect(relay_addr).expect("connect first");
     first_client
