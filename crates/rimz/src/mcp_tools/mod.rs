@@ -253,9 +253,7 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
         return serde_json::to_string(&wire).map_err(|err| err.to_string());
     }
     if let Some(caller_view) = req.caller_view {
-        crate::sandbox::install_forwarded_session(
-            crate::sandbox::ForwardedSession::without_verify(caller_view, req.view_cwd),
-        );
+        crate::sandbox::install_forwarded_session(caller_view, req.view_cwd, None);
     }
     let Some(tool) = crate::mcp::catalog::find_tool(&req.tool) else {
         let wire = McpAnswerWire::from_answer(Answer::Failure(Failure::new(format!(

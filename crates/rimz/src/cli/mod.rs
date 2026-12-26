@@ -1063,11 +1063,7 @@ fn install_forwarded_relay_fd(fd: i32) -> Result<()> {
             .context("reading forwarded host-relay session init")?;
         let init: rimz::sandbox::relay::ForwardedInit = serde_json::from_str(line.trim())
             .context("decoding forwarded host-relay session init")?;
-        rimz::sandbox::install_forwarded_session(rimz::sandbox::ForwardedSession::with_verify(
-            init.caller_view,
-            init.view_cwd,
-            stream,
-        ));
+        rimz::sandbox::install_forwarded_session(init.caller_view, init.view_cwd, Some(stream));
         Ok(())
     }
 }

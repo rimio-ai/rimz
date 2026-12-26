@@ -913,7 +913,7 @@ pub fn forward_cli(
                     crate::harness::check_run::CheckEcho::Capture,
                     &BTreeMap::new(),
                 )
-                .map(|outcome| VerifyOutcomeWire::from_outcome(&outcome))
+                .map(|outcome| VerifyOutcomeWire { outcome })
                 .map_err(|err| format!("{err:#}"));
                 let _ = send_client_frame(&writer, &ClientFrame::VerifyReply { outcome });
             }

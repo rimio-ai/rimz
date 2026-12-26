@@ -20,7 +20,7 @@ use rimz::sandbox::relay::{
     WrapperContext, build_host_env,
 };
 #[cfg(target_os = "linux")]
-use rimz::sandbox::{TmpView, VerifyOutcomeWire, VerifyReplyWire, VerifyRequestWire};
+use rimz::sandbox::{VerifyOutcomeWire, VerifyReplyWire, VerifyRequestWire};
 
 #[derive(Debug, Args)]
 pub(super) struct HostRelayArgs {
@@ -419,7 +419,7 @@ fn serve_cli(
 
     let verify_thread = {
         let writer = writer.clone();
-        let unit_dir = context.caller_view.temp_unit_dir.clone();
+        let caller_view = context.caller_view.clone();
         std::thread::Builder::new()
             .name("host-relay-verify".into())
             .spawn(move || {
@@ -437,10 +437,7 @@ fn serve_cli(
                     let Ok(mut req) = serde_json::from_str::<VerifyRequestWire>(line.trim()) else {
                         break;
                     };
-                    if let Some(dir) = &unit_dir {
-                        let view = TmpView::for_unit_dir(dir.clone());
-                        req.cwd = view.agent_path(&req.cwd);
-                    }
+                    req.cwd = caller_view.agent_path(&req.cwd);
                     let outcome = if send_frame(&writer, &ServerFrame::VerifyRequest(req)).is_err()
                     {
                         Err("client disconnected before verify callback".to_owned())

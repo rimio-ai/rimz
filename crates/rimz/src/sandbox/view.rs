@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -48,6 +49,13 @@ impl CallerView {
             return normalized;
         }
         TmpView::for_unit_dir(unit_dir.clone()).host_path(&normalized)
+    }
+
+    pub fn agent_path(&self, host: &Path) -> PathBuf {
+        let Some(unit_dir) = &self.temp_unit_dir else {
+            return host.to_path_buf();
+        };
+        TmpView::for_unit_dir(unit_dir.clone()).agent_path(host)
     }
 
     /// Translate a caller-named path, joining relative paths onto `view_cwd` before mapping.
@@ -138,63 +146,32 @@ pub struct VerifyOutcomeWire {
     pub outcome: CheckOutcome,
 }
 
-impl VerifyOutcomeWire {
-    pub fn from_outcome(outcome: &CheckOutcome) -> Self {
-        Self {
-            outcome: outcome.clone(),
-        }
-    }
-
-    pub fn into_outcome(self) -> CheckOutcome {
-        self.outcome
-    }
-}
-
 /// Wire reply sent from `host-relay` back to the host execution child for `--verify <CMD>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyReplyWire {
     pub outcome: Result<VerifyOutcomeWire, String>,
 }
 
-pub struct ForwardedSession {
+struct ForwardedSession {
     caller_view: CallerView,
     view_cwd: Option<PathBuf>,
-    verify_stream: Option<Mutex<std::os::unix::net::UnixStream>>,
-}
-
-impl ForwardedSession {
-    pub fn with_verify(
-        caller_view: CallerView,
-        view_cwd: Option<PathBuf>,
-        verify_stream: std::os::unix::net::UnixStream,
-    ) -> Self {
-        Self {
-            caller_view,
-            view_cwd,
-            verify_stream: Some(Mutex::new(verify_stream)),
-        }
-    }
-
-    pub fn without_verify(caller_view: CallerView, view_cwd: Option<PathBuf>) -> Self {
-        Self {
-            caller_view,
-            view_cwd,
-            verify_stream: None,
-        }
-    }
+    verify_stream: Option<Mutex<UnixStream>>,
 }
 
 static FORWARDED_SESSION: OnceLock<ForwardedSession> = OnceLock::new();
 
 /// Install the caller-view description (and optional `--verify` callback channel) once at
 /// forwarded request entry. Nothing spawned by this process inherits it.
-pub fn install_forwarded_session(session: ForwardedSession) {
-    let _ = FORWARDED_SESSION.set(session);
-}
-
-/// The calling agent's mount view when this process is serving a forwarded request.
-pub fn current_caller_view() -> Option<&'static CallerView> {
-    FORWARDED_SESSION.get().map(|session| &session.caller_view)
+pub fn install_forwarded_session(
+    caller_view: CallerView,
+    view_cwd: Option<PathBuf>,
+    verify: Option<UnixStream>,
+) {
+    let _ = FORWARDED_SESSION.set(ForwardedSession {
+        caller_view,
+        view_cwd,
+        verify_stream: verify.map(Mutex::new),
+    });
 }
 
 /// Whether this process is a host child serving a request forwarded from a scoped view.
@@ -251,7 +228,7 @@ pub fn request_forwarded_verify(
             "caller view closed before answering verify check".to_owned()
         )),
         Ok(_) => match serde_json::from_str::<VerifyReplyWire>(line.trim()) {
-            Ok(reply) => Some(reply.outcome.map(VerifyOutcomeWire::into_outcome)),
+            Ok(reply) => Some(reply.outcome.map(|wire| wire.outcome)),
             Err(err) => Some(Err(format!(
                 "decoding verify reply from caller view: {err}"
             ))),
@@ -360,6 +337,34 @@ mod tests {
         assert_eq!(
             env["PATH"],
             "../bin:.:/state/tmp/parent/bin:/tmp/kept/bin:/usr/bin"
+        );
+    }
+
+    #[test]
+    fn caller_view_agent_path_maps_unit_ignoring_host_bound_paths() {
+        let view = CallerView {
+            temp_unit_dir: Some(PathBuf::from("/state/tmp/parent")),
+            host_bound_paths: vec![PathBuf::from("/state/tmp/parent/shared")],
+        };
+        assert_eq!(
+            view.agent_path(Path::new("/state/tmp/parent/work")),
+            PathBuf::from("/tmp/work")
+        );
+        assert_eq!(
+            view.agent_path(Path::new("/home/user/repo")),
+            PathBuf::from("/home/user/repo")
+        );
+        assert_eq!(
+            view.agent_path(Path::new("/state/tmp/parent/shared/sub")),
+            PathBuf::from("/tmp/shared/sub")
+        );
+        let no_tmp = CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: vec![PathBuf::from("/state/tmp/parent/shared")],
+        };
+        assert_eq!(
+            no_tmp.agent_path(Path::new("/state/tmp/parent/work")),
+            PathBuf::from("/state/tmp/parent/work")
         );
     }
 }

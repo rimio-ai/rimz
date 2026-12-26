@@ -642,13 +642,14 @@ fn forwarded_default_root_resolves_caller_workspace_and_explicit_relative_maps_a
     std::fs::create_dir_all(&sub_dir).unwrap();
 
     std::env::set_current_dir(caller_dir.path()).unwrap();
-    rimz::sandbox::install_forwarded_session(rimz::sandbox::ForwardedSession::without_verify(
+    rimz::sandbox::install_forwarded_session(
         rimz::sandbox::CallerView {
             temp_unit_dir: Some(outside_dir.path().to_path_buf()),
             host_bound_paths: Vec::new(),
         },
         Some(PathBuf::from("/tmp")),
-    ));
+        None,
+    );
 
     let caller_root = caller_dir.path().canonicalize().unwrap();
     let sub_root = sub_dir.canonicalize().unwrap();

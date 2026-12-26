@@ -21,9 +21,8 @@ pub use bind_guard::run_bind_helper;
 pub use bind_guard::{BindGuard, BindGuardErr, BindRestore};
 pub use rewrite::PlannedCopy;
 pub use view::{
-    CallerView, ForwardedSession, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyReplyWire,
-    VerifyRequestWire, current_caller_view, install_forwarded_session, is_forwarded,
-    map_caller_path, request_forwarded_verify,
+    CallerView, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyReplyWire, VerifyRequestWire,
+    install_forwarded_session, is_forwarded, map_caller_path, request_forwarded_verify,
 };
 
 const SANDBOX_TMP: &str = "/tmp";
@@ -47,19 +46,15 @@ impl TmpView {
     }
 
     /// Construct a scoped view directly from a host temp-unit directory.
-    pub fn for_unit_dir(unit_dir: PathBuf) -> Self {
+    fn for_unit_dir(unit_dir: PathBuf) -> Self {
         Self {
             unit_dir,
             sandboxed: true,
         }
     }
 
-    pub fn unit_dir(&self) -> &Path {
-        &self.unit_dir
-    }
-
     /// The host path behind a path the agent names.
-    pub fn host_path(&self, agent: &Path) -> PathBuf {
+    fn host_path(&self, agent: &Path) -> PathBuf {
         let agent = crate::utils::path::normalize_path_lexical(agent);
         if !self.sandboxed {
             return agent;
