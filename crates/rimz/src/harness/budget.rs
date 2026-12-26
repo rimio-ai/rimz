@@ -653,12 +653,11 @@ impl BudgetLedger {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum BudgetVerdict {
-    Under { spend_usd: f64, cap_usd: f64 },
-    Park { spend_usd: f64, cap_usd: f64 },
-    Waived { spend_usd: f64, cap_usd: f64 },
-    Disabled,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Under,
+    Park,
+    Waived,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -764,10 +763,10 @@ fn evaluate(
     now: Timestamp,
     zone: &TimeZone,
     latest_human_delivery: Option<Timestamp>,
-) -> BudgetVerdict {
+) -> Verdict {
     let Some(cap_usd) = ledger.effective_cap_usd() else {
         ledger.parked = None;
-        return BudgetVerdict::Disabled;
+        return Verdict::Under;
     };
     let total = total_cost_usd(agent).unwrap_or(0.0);
     let spend_usd = match ledger.spec.window {
@@ -797,7 +796,7 @@ fn evaluate(
     if spend_usd < cap_usd {
         ledger.parked = None;
         ledger.last_interrupt_at = None;
-        return BudgetVerdict::Under { spend_usd, cap_usd };
+        return Verdict::Under;
     }
 
     match waiver_step(
@@ -806,7 +805,7 @@ fn evaluate(
         &mut ledger.waived_delivery_at,
         latest_human_delivery,
     ) {
-        WaiverOutcome::Waived => return BudgetVerdict::Waived { spend_usd, cap_usd },
+        WaiverOutcome::Waived => return Verdict::Waived,
         WaiverOutcome::Consumed => {
             // Move the park past the consumed delivery so that message cannot
             // waive a second turn.
@@ -822,7 +821,7 @@ fn evaluate(
         at_cost: total,
         at: now,
     });
-    BudgetVerdict::Park { spend_usd, cap_usd }
+    Verdict::Park
 }
 
 /// Stamp ledger park projections onto every agent in `snapshot` for producer and consumer folds.
@@ -1119,7 +1118,7 @@ struct DailyScopeVerdict {
     window: BudgetWindow,
     ledger: DailyBudgetLedger,
     parked_before: Option<BudgetParkStamp>,
-    verdict: BudgetVerdict,
+    verdict: Verdict,
 }
 
 struct ScopeVerdicts {
@@ -1223,39 +1222,42 @@ fn enforce_agent(agent: &AgentState, ctx: &mut EnforceCtx<'_>) {
         .filter(|message| message.same_agent_card(agent))
         .filter_map(|message| message.delivered_at)
         .max();
-    let mut verdict = ledger.as_mut().map_or(BudgetVerdict::Disabled, |ledger| {
+    let agent_verdict = ledger.as_mut().map_or(Verdict::Under, |ledger| {
         evaluate(agent, ledger, ctx.now, ctx.zone, latest_delivery)
     });
     let key = scope_agent_key(agent);
     let mut turn_entry = ctx.scope_state.turn.remove(&key);
-    let turn_verdict = ctx
+    let turn = ctx
         .config
         .harness
         .turn_budget
-        .map_or(BudgetVerdict::Disabled, |cap| {
+        .map_or(Verdict::Under, |cap| {
             evaluate_turn_scope(agent, &mut turn_entry, cap.as_usd(), ctx.now)
         });
     if let Some(turn_entry) = turn_entry {
         ctx.scope_state.turn.insert(key, turn_entry);
     }
-    let scope_verdict = evaluate_scope_waiver(
+    let scope = evaluate_scope_waiver(
         agent,
         binding_scope_park(ctx.scopes, &agent.login_key()),
         latest_delivery,
         ctx.scope_state,
         ctx.now,
     );
-    let mut classification = classify_parks(&verdict, &turn_verdict, scope_verdict);
-    if ledger != before || park_interrupt_due(agent, &ledger, classification, ctx) {
+    let mut verdicts = AgentVerdicts {
+        agent: agent_verdict,
+        turn,
+        scope,
+    };
+    if ledger != before || park_interrupt_due(agent, &ledger, verdicts, ctx) {
         // A no-op can reuse the parse; a write or interrupt must use fresh bytes.
         ledger = ledger_for_agent(ctx.runtime, agent);
         before = ledger.clone();
-        verdict = ledger.as_mut().map_or(BudgetVerdict::Disabled, |ledger| {
+        verdicts.agent = ledger.as_mut().map_or(Verdict::Under, |ledger| {
             evaluate(agent, ledger, ctx.now, ctx.zone, latest_delivery)
         });
-        classification = classify_parks(&verdict, &turn_verdict, scope_verdict);
     }
-    apply_enforcement_effects(agent, &mut ledger, classification, ctx);
+    apply_enforcement_effects(agent, &mut ledger, verdicts, ctx);
     if ledger != before
         && let Some(ledger) = ledger.as_ref()
         && let Err(err) = write_ledger(ctx.runtime, &agent.kind, &agent.agent_id, ledger)
@@ -1265,61 +1267,52 @@ fn enforce_agent(agent: &AgentState, ctx: &mut EnforceCtx<'_>) {
 }
 
 #[derive(Clone, Copy)]
-struct ParkClassification {
-    agent_parked: bool,
-    turn_parked: bool,
-    scope_parked: bool,
-    all_under: bool,
+struct AgentVerdicts {
+    agent: Verdict,
+    turn: Verdict,
+    scope: Verdict,
 }
 
-fn classify_parks(
-    verdict: &BudgetVerdict,
-    turn_verdict: &BudgetVerdict,
-    scope_verdict: ScopeAgentVerdict,
-) -> ParkClassification {
-    ParkClassification {
-        agent_parked: matches!(verdict, BudgetVerdict::Park { .. }),
-        turn_parked: matches!(turn_verdict, BudgetVerdict::Park { .. }),
-        scope_parked: scope_verdict == ScopeAgentVerdict::Park,
-        all_under: matches!(
-            verdict,
-            BudgetVerdict::Under { .. } | BudgetVerdict::Disabled
-        ) && matches!(
-            turn_verdict,
-            BudgetVerdict::Under { .. } | BudgetVerdict::Disabled
-        ) && scope_verdict == ScopeAgentVerdict::Under,
+impl AgentVerdicts {
+    fn any_parked(self) -> bool {
+        [self.agent, self.turn, self.scope].contains(&Verdict::Park)
+    }
+
+    fn all_under(self) -> bool {
+        [self.agent, self.turn, self.scope] == [Verdict::Under; 3]
     }
 }
 
 fn apply_enforcement_effects(
     agent: &AgentState,
     ledger: &mut Option<BudgetLedger>,
-    classification: ParkClassification,
+    verdicts: AgentVerdicts,
     ctx: &mut EnforceCtx<'_>,
 ) {
-    if classification.all_under {
+    if verdicts.all_under() {
         crate::harness::auto_continue::clear_budget_park(ctx.runtime, &agent.kind, &agent.agent_id);
         return;
     }
-    if !classification.agent_parked && !classification.turn_parked && !classification.scope_parked {
+    if !verdicts.any_parked() {
         return;
     }
-    update_auto_continue(agent, ledger.as_ref(), classification, ctx);
-    interrupt_parked_agent(agent, ledger, classification, ctx);
+    update_auto_continue(agent, ledger.as_ref(), verdicts, ctx);
+    interrupt_parked_agent(agent, ledger, verdicts, ctx);
 }
 
 fn update_auto_continue(
     agent: &AgentState,
     ledger: Option<&BudgetLedger>,
-    classification: ParkClassification,
+    verdicts: AgentVerdicts,
     ctx: &EnforceCtx<'_>,
 ) {
-    let daily_park = classification.scope_parked
-        || (classification.agent_parked
-            && ledger.is_some_and(|ledger| ledger.spec.window == BudgetWindow::Day));
-    let interrupted = (classification.agent_parked
+    let agent_parked = verdicts.agent == Verdict::Park;
+    let scope_parked = verdicts.scope == Verdict::Park;
+    let daily_park = scope_parked
+        || (agent_parked && ledger.is_some_and(|ledger| ledger.spec.window == BudgetWindow::Day));
+    let interrupted = (agent_parked
         && ledger.is_some_and(|ledger| ledger.last_interrupt_at.is_some()))
-        || (classification.scope_parked && scope_interrupted(ctx.scope_state, agent));
+        || (scope_parked && scope_interrupted(ctx.scope_state, agent));
     if daily_park && pause_applies(agent, interrupted) {
         let account = DailyBudgetScope::account(&ctx.scopes.catalog, &agent.login_key());
         let scope_resets = ctx
@@ -1327,9 +1320,9 @@ fn update_auto_continue(
             .daily
             .iter()
             .filter(|daily| {
-                classification.scope_parked
+                scope_parked
                     && (daily.scope == DailyBudgetScope::Fleet || daily.scope == account)
-                    && matches!(daily.verdict, BudgetVerdict::Park { .. })
+                    && daily.verdict == Verdict::Park
             })
             .filter_map(|daily| {
                 let stamp = daily.ledger.parked.as_ref()?.at;
@@ -1337,7 +1330,7 @@ fn update_auto_continue(
                 Some((deadline, daily.window))
             });
         let agent_reset = ledger
-            .filter(|ledger| classification.agent_parked && ledger.spec.window == BudgetWindow::Day)
+            .filter(|ledger| agent_parked && ledger.spec.window == BudgetWindow::Day)
             .and_then(|ledger| ledger_day_reset(ledger, ctx.now, ctx.zone))
             .map(|at| (at, BudgetWindow::Day));
         if let Some((deadline, window)) = agent_reset
@@ -1362,10 +1355,10 @@ fn update_auto_continue(
 fn interrupt_parked_agent(
     agent: &AgentState,
     ledger: &mut Option<BudgetLedger>,
-    classification: ParkClassification,
+    verdicts: AgentVerdicts,
     ctx: &mut EnforceCtx<'_>,
 ) {
-    if !park_interrupt_due(agent, ledger, classification, ctx) {
+    if !park_interrupt_due(agent, ledger, verdicts, ctx) {
         return;
     }
     let Some(pane_id) = ctx.snapshot.live_agent_pane(&agent.kind, &agent.agent_id) else {
@@ -1382,17 +1375,17 @@ fn interrupt_parked_agent(
     }
     let key = scope_agent_key(agent);
     if spawn_budget_park(ctx.runtime, agent, &pane_id, at_cost) {
-        if classification.agent_parked
+        if verdicts.agent == Verdict::Park
             && let Some(ledger) = ledger.as_mut()
         {
             ledger.last_interrupt_at = Some(ctx.now);
         }
-        if classification.turn_parked
+        if verdicts.turn == Verdict::Park
             && let Some(entry) = ctx.scope_state.turn.get_mut(&key)
         {
             entry.last_interrupt_at = Some(ctx.now);
         }
-        if classification.scope_parked {
+        if verdicts.scope == Verdict::Park {
             ctx.scope_state.last_interrupt_at.insert(key, ctx.now);
         }
     }
@@ -1401,23 +1394,20 @@ fn interrupt_parked_agent(
 fn park_interrupt_due(
     agent: &AgentState,
     ledger: &Option<BudgetLedger>,
-    classification: ParkClassification,
+    verdicts: AgentVerdicts,
     ctx: &EnforceCtx<'_>,
 ) -> bool {
-    if !classification.agent_parked && !classification.turn_parked && !classification.scope_parked {
+    if !verdicts.any_parked() {
         return false;
     }
     let key = scope_agent_key(agent);
-    let agent_interrupt = classification
-        .agent_parked
+    let agent_interrupt = (verdicts.agent == Verdict::Park)
         .then(|| ledger.as_ref().and_then(|ledger| ledger.last_interrupt_at))
         .flatten();
-    let scope_interrupt = classification
-        .scope_parked
+    let scope_interrupt = (verdicts.scope == Verdict::Park)
         .then(|| ctx.scope_state.last_interrupt_at.get(&key).copied())
         .flatten();
-    let turn_interrupt = classification
-        .turn_parked
+    let turn_interrupt = (verdicts.turn == Verdict::Park)
         .then(|| {
             ctx.scope_state
                 .turn
@@ -1434,25 +1424,15 @@ fn park_interrupt_due(
         && interrupt_due(last_interrupt, ctx.now)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScopeAgentVerdict {
-    Under,
-    Park,
-    Waived,
-}
-
 fn evaluate_turn_scope(
     agent: &AgentState,
     entry: &mut Option<TurnScopeEntry>,
     cap_usd: f64,
     now: Timestamp,
-) -> BudgetVerdict {
+) -> Verdict {
     let Some(turn_started_at) = agent.turn_started_at else {
         *entry = None;
-        return BudgetVerdict::Under {
-            spend_usd: 0.0,
-            cap_usd,
-        };
+        return Verdict::Under;
     };
     let total = total_cost_usd(agent).unwrap_or(0.0);
     let entry = match entry {
@@ -1468,13 +1448,13 @@ fn evaluate_turn_scope(
     if spend_usd < cap_usd {
         entry.parked = None;
         entry.last_interrupt_at = None;
-        return BudgetVerdict::Under { spend_usd, cap_usd };
+        return Verdict::Under;
     }
     entry.parked.get_or_insert(BudgetParkStamp {
         at_cost: total,
         at: now,
     });
-    BudgetVerdict::Park { spend_usd, cap_usd }
+    Verdict::Park
 }
 
 fn evaluate_daily_scope(
@@ -1482,20 +1462,16 @@ fn evaluate_daily_scope(
     cap_usd: Option<f64>,
     spend_usd: f64,
     now: Timestamp,
-) -> BudgetVerdict {
-    let Some(cap_usd) = cap_usd else {
+) -> Verdict {
+    if cap_usd.is_none_or(|cap_usd| spend_usd < cap_usd) {
         *parked = None;
-        return BudgetVerdict::Disabled;
-    };
-    if spend_usd < cap_usd {
-        *parked = None;
-        return BudgetVerdict::Under { spend_usd, cap_usd };
+        return Verdict::Under;
     }
     parked.get_or_insert(BudgetParkStamp {
         at_cost: spend_usd,
         at: now,
     });
-    BudgetVerdict::Park { spend_usd, cap_usd }
+    Verdict::Park
 }
 
 fn evaluate_scope_waiver(
@@ -1504,13 +1480,13 @@ fn evaluate_scope_waiver(
     latest_delivery: Option<Timestamp>,
     state: &mut BudgetScopeState,
     now: Timestamp,
-) -> ScopeAgentVerdict {
+) -> Verdict {
     let key = scope_agent_key(agent);
     let Some(parked_at) = parked_at else {
         state.waivers.remove(&key);
         state.parked_at.remove(&key);
         state.last_interrupt_at.remove(&key);
-        return ScopeAgentVerdict::Under;
+        return Verdict::Under;
     };
     let threshold = *state
         .parked_at
@@ -1528,12 +1504,12 @@ fn evaluate_scope_waiver(
         }
     }
     match outcome {
-        WaiverOutcome::Waived => ScopeAgentVerdict::Waived,
+        WaiverOutcome::Waived => Verdict::Waived,
         WaiverOutcome::Consumed => {
             state.parked_at.insert(key, now);
-            ScopeAgentVerdict::Park
+            Verdict::Park
         }
-        WaiverOutcome::Parked => ScopeAgentVerdict::Park,
+        WaiverOutcome::Parked => Verdict::Park,
     }
 }
 
@@ -1541,7 +1517,7 @@ fn binding_scope_park(scopes: &ScopeVerdicts, key: &LoginKey) -> Option<Timestam
     let account = DailyBudgetScope::account(&scopes.catalog, key);
     scopes.daily.iter().find_map(|daily| {
         let applies = matches!(daily.scope, DailyBudgetScope::Fleet) || daily.scope == account;
-        (applies && matches!(daily.verdict, BudgetVerdict::Park { .. }))
+        (applies && daily.verdict == Verdict::Park)
             .then(|| daily.ledger.parked.as_ref().map(|park| park.at))
             .flatten()
     })

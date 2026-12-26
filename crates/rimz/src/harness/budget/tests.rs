@@ -674,10 +674,14 @@ fn current_usage_cost_cannot_trigger_budget_enforcement() {
     let mut ledger = BudgetLedger::new("1".parse().expect("spec"));
 
     assert_eq!(total_cost_usd(&current_usage), None);
-    assert!(matches!(
+    assert_eq!(
         evaluate(&current_usage, &mut ledger, now, &TimeZone::UTC, None),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
+        Verdict::Under
+    );
+    assert_eq!(
+        ledger.spend_usd(total_cost_usd(&current_usage).unwrap_or(0.0)),
+        0.0
+    );
     assert!(ledger.parked.is_none());
 }
 
@@ -695,10 +699,14 @@ fn session_cost_triggers_budget_enforcement() {
     let mut ledger = BudgetLedger::new("1".parse().expect("spec"));
 
     assert_eq!(total_cost_usd(&priced), Some(99.0));
-    assert!(matches!(
+    assert_eq!(
         evaluate(&priced, &mut ledger, now, &TimeZone::UTC, None),
-        BudgetVerdict::Park { spend_usd, .. } if spend_usd == 99.0
-    ));
+        Verdict::Park
+    );
+    assert_eq!(
+        ledger.spend_usd(total_cost_usd(&priced).unwrap_or(0.0)),
+        99.0
+    );
 }
 
 #[test]
@@ -751,13 +759,13 @@ fn absolute_budget_parks_and_one_human_delivery_waives_one_turn() {
     let now = Timestamp::from_second(200).expect("timestamp");
     let mut ledger = BudgetLedger::new("5".parse().expect("spec"));
     let idle = agent(6.0, AgentStatus::Idle, Some(now));
-    assert!(matches!(
+    assert_eq!(
         evaluate(&idle, &mut ledger, now, &zone, None),
-        BudgetVerdict::Park { .. }
-    ));
+        Verdict::Park
+    );
     let delivered = Timestamp::from_second(201).expect("timestamp");
     let running = agent(6.0, AgentStatus::Running, Some(delivered));
-    assert!(matches!(
+    assert_eq!(
         evaluate(
             &running,
             &mut ledger,
@@ -765,10 +773,10 @@ fn absolute_budget_parks_and_one_human_delivery_waives_one_turn() {
             &zone,
             Some(delivered)
         ),
-        BudgetVerdict::Waived { .. }
-    ));
+        Verdict::Waived
+    );
     let idle = agent(6.0, AgentStatus::Idle, Some(delivered));
-    assert!(matches!(
+    assert_eq!(
         evaluate(
             &idle,
             &mut ledger,
@@ -776,8 +784,8 @@ fn absolute_budget_parks_and_one_human_delivery_waives_one_turn() {
             &zone,
             Some(delivered)
         ),
-        BudgetVerdict::Park { .. }
-    ));
+        Verdict::Park
+    );
     assert!(
         ledger
             .parked
@@ -793,20 +801,22 @@ fn day_budget_rebases_on_first_sight_and_when_local_date_advances() {
     let next = "2026-06-02T00:01:00Z".parse().expect("timestamp");
     let mut ledger = BudgetLedger::new("5/day".parse().expect("spec"));
     let resumed = agent(6.0, AgentStatus::Running, Some(first));
-    assert!(matches!(
+    assert_eq!(
         evaluate(&resumed, &mut ledger, first, &zone, None),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
+        Verdict::Under
+    );
+    assert_eq!(ledger.spend_usd(6.0), 0.0);
     let over = agent(12.0, AgentStatus::Running, Some(first));
-    assert!(matches!(
+    assert_eq!(
         evaluate(&over, &mut ledger, first, &zone, None),
-        BudgetVerdict::Park { .. }
-    ));
+        Verdict::Park
+    );
     let reset = agent(12.5, AgentStatus::Idle, Some(next));
-    assert!(matches!(
+    assert_eq!(
         evaluate(&reset, &mut ledger, next, &zone, None),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
+        Verdict::Under
+    );
+    assert_eq!(ledger.spend_usd(12.5), 0.0);
     assert!(ledger.parked.is_none());
 }
 
@@ -817,35 +827,37 @@ fn turn_budget_parks_at_cap_and_rebases_on_a_new_turn() {
     let now = Timestamp::from_second(201).expect("now");
     let mut entry = None;
 
-    assert!(matches!(
+    assert_eq!(
         evaluate_turn_scope(
             &agent(10.0, AgentStatus::Running, Some(first)),
             &mut entry,
             3.0,
             first,
         ),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
-    assert!(matches!(
+        Verdict::Under
+    );
+    assert_eq!(entry.as_ref().expect("turn entry").baseline_cost_usd, 10.0);
+    assert_eq!(
         evaluate_turn_scope(
             &agent(13.0, AgentStatus::Running, Some(first)),
             &mut entry,
             3.0,
             now,
         ),
-        BudgetVerdict::Park { spend_usd, .. } if spend_usd == 3.0
-    ));
+        Verdict::Park
+    );
+    assert_eq!(entry.as_ref().expect("turn entry").baseline_cost_usd, 10.0);
     entry.as_mut().expect("turn entry").last_interrupt_at = Some(now);
 
-    assert!(matches!(
+    assert_eq!(
         evaluate_turn_scope(
             &agent(13.5, AgentStatus::Running, Some(second)),
             &mut entry,
             3.0,
             second,
         ),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
+        Verdict::Under
+    );
     let entry = entry.expect("rebased turn entry");
     assert_eq!(entry.baseline_cost_usd, 13.5);
     assert!(entry.parked.is_none());
@@ -866,15 +878,15 @@ fn first_tick_of_a_new_turn_cannot_reinterrupt_prior_turn_spend() {
         last_interrupt_at: Some(first),
     });
 
-    assert!(matches!(
+    assert_eq!(
         evaluate_turn_scope(
             &agent(50.25, AgentStatus::Running, Some(second)),
             &mut entry,
             3.0,
             second,
         ),
-        BudgetVerdict::Under { spend_usd, .. } if spend_usd == 0.0
-    ));
+        Verdict::Under
+    );
     let entry = entry.expect("rebased turn entry");
     assert_eq!(entry.baseline_cost_usd, 50.25);
     assert!(entry.parked.is_none());
@@ -1432,24 +1444,24 @@ fn only_interactive_human_delivery_waives_a_budget() {
 fn daily_scopes_park_and_reopen_when_spend_resets() {
     let now = Timestamp::from_second(1_000).expect("timestamp");
     let mut parked = None;
-    assert!(matches!(
+    assert_eq!(
         evaluate_daily_scope(&mut parked, Some(5.0), 4.99, now),
-        BudgetVerdict::Under { .. }
-    ));
-    assert!(matches!(
+        Verdict::Under
+    );
+    assert_eq!(
         evaluate_daily_scope(&mut parked, Some(5.0), 5.0, now),
-        BudgetVerdict::Park { .. }
-    ));
+        Verdict::Park
+    );
     assert_eq!(parked.as_ref().map(|park| park.at_cost), Some(5.0));
-    assert!(matches!(
+    assert_eq!(
         evaluate_daily_scope(
             &mut parked,
             Some(5.0),
             0.25,
             Timestamp::from_second(2_000).expect("timestamp")
         ),
-        BudgetVerdict::Under { .. }
-    ));
+        Verdict::Under
+    );
     assert!(parked.is_none());
 }
 
@@ -1461,7 +1473,7 @@ fn scope_waiver_is_consumed_after_exactly_one_turn() {
     let idle = agent(0.0, AgentStatus::Idle, Some(parked));
     assert_eq!(
         evaluate_scope_waiver(&idle, Some(parked), Some(delivered), &mut state, delivered),
-        ScopeAgentVerdict::Park
+        Verdict::Park
     );
     let running = agent(0.0, AgentStatus::Running, Some(delivered));
     assert_eq!(
@@ -1472,7 +1484,7 @@ fn scope_waiver_is_consumed_after_exactly_one_turn() {
             &mut state,
             Timestamp::from_second(202).expect("timestamp")
         ),
-        ScopeAgentVerdict::Waived
+        Verdict::Waived
     );
     let finished = agent(0.0, AgentStatus::Idle, Some(delivered));
     assert_eq!(
@@ -1483,7 +1495,7 @@ fn scope_waiver_is_consumed_after_exactly_one_turn() {
             &mut state,
             Timestamp::from_second(203).expect("timestamp")
         ),
-        ScopeAgentVerdict::Park
+        Verdict::Park
     );
     let next = agent(
         0.0,
@@ -1498,7 +1510,7 @@ fn scope_waiver_is_consumed_after_exactly_one_turn() {
             &mut state,
             Timestamp::from_second(204).expect("timestamp")
         ),
-        ScopeAgentVerdict::Park
+        Verdict::Park
     );
     let later_park = Timestamp::from_second(205).expect("later park");
     assert_eq!(
@@ -1509,7 +1521,7 @@ fn scope_waiver_is_consumed_after_exactly_one_turn() {
             &mut state,
             later_park,
         ),
-        ScopeAgentVerdict::Park
+        Verdict::Park
     );
     assert_eq!(state.parked_at.get("claude:sess"), Some(&later_park));
 }
