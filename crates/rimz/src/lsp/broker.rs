@@ -130,6 +130,7 @@ struct Model {
     forced_retire: Option<StopReason>,
     refusal_epoch: u64,
     stop_epoch: u64,
+    last_stop_reason: Option<StopReason>,
     refusal: Option<super::admission::Shortfall>,
     lifetime_peak_kb: u64,
     ready_footprint_kb: Option<u64>,
@@ -231,6 +232,7 @@ impl Model {
             forced_retire: None,
             refusal_epoch: 0,
             stop_epoch: 0,
+            last_stop_reason: None,
             refusal: None,
             lifetime_peak_kb: 0,
             ready_footprint_kb: None,
@@ -281,6 +283,7 @@ impl Model {
         }
         let now = crate::utils::time::unix_now_ms();
         self.forced_retire = Some(reason);
+        self.last_stop_reason = Some(reason);
         self.request_phase = RequestPhase::Closing;
         self.stop_epoch += 1;
         self.entry.state = State::Dormant {
@@ -301,6 +304,7 @@ impl Model {
             } = &mut self.entry.state
         {
             *dormant = Some(reason);
+            self.last_stop_reason = Some(reason);
             return;
         }
         if matches!(self.entry.state, State::Stopped { .. })
@@ -310,6 +314,7 @@ impl Model {
         }
         let now = crate::utils::time::unix_now_ms();
         self.stop_epoch += 1;
+        self.last_stop_reason = Some(reason);
         self.entry.state = if reason.is_terminal() {
             State::Stopped { reason, at_ms: now }
         } else {
@@ -320,6 +325,23 @@ impl Model {
         };
         self.entry.server_pid = None;
         self.entry.server_start_token = None;
+    }
+
+    fn stop_reason_since(&self, ready_stop_epoch: u64) -> Option<StopReason> {
+        if let Some(reason) = self.forced_retire {
+            Some(reason)
+        } else if let State::Stopped { reason, .. }
+        | State::Dormant {
+            reason: Some(reason),
+            ..
+        } = self.entry.state
+        {
+            Some(reason)
+        } else if self.stop_epoch > ready_stop_epoch {
+            Some(self.last_stop_reason.unwrap_or(StopReason::Crashed))
+        } else {
+            None
+        }
     }
 }
 
