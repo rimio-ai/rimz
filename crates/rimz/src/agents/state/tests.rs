@@ -867,6 +867,25 @@ fn launch_aware_card_follows_its_agent_across_kinds_and_refuses_a_reused_handle(
 }
 
 #[test]
+fn agent_card_ref_matches_rebound_launches_sharing_session_id() {
+    let claude = AgentKind::new_unchecked("claude");
+    let session = AgentSessionId::from("session-shared");
+    let other_session = AgentSessionId::from("session-other");
+    let launch_a = AgentSessionId::from("launch_a");
+    let launch_b = AgentSessionId::from("launch_b");
+
+    let first = AgentCardRef::new(&claude, &session, Some("coder")).with_launch(Some(&launch_a));
+    let rebound = AgentCardRef::new(&claude, &session, Some("coder")).with_launch(Some(&launch_b));
+    let distinct =
+        AgentCardRef::new(&claude, &other_session, Some("coder")).with_launch(Some(&launch_b));
+
+    assert!(first.matches(rebound));
+    assert!(rebound.matches(first));
+    assert!(!first.matches(distinct));
+    assert!(!distinct.matches(first));
+}
+
+#[test]
 fn compacting_marker_expires_after_delivery_window() {
     let now = Timestamp::from_second(1_000).unwrap();
     let mut agent = AgentState::stub("claude", "sess-compact", AgentStatus::Idle);
