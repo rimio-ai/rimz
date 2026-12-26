@@ -1114,7 +1114,6 @@ fn scripted_lsp_stop(
                 let op = request["op"].as_str().unwrap();
                 requests.push(op.to_owned());
                 let response = match op {
-                    "hello" => json!({"nonce": entry.nonce}),
                     "stop" => {
                         assert_eq!(request["reason"], "stopped by hand");
                         json!({"ok": true, "nonce": entry.nonce})
@@ -1159,7 +1158,7 @@ fn lsp_stop_fails_when_an_alarm_is_still_recorded() {
             "error: rust ({}): not acknowledged, still dormant: memory pressure while its broker finishes stopping the server (run rimz lsp stop again in a second)\n",
             root.display()
         ));
-        assert_eq!(requests, ["hello", "stop", "status"]);
+        assert_eq!(requests, ["stop", "status"]);
     }
 }
 
@@ -1182,7 +1181,7 @@ fn lsp_stop_fails_when_a_running_row_has_crashed() {
         .stderr(predicates::str::contains(
             "not acknowledged, still dormant: crashed",
         ));
-    assert_eq!(requests, ["hello", "stop", "status"]);
+    assert_eq!(requests, ["stop", "status"]);
 }
 
 #[test]
@@ -1207,7 +1206,7 @@ fn lsp_stop_fails_when_a_non_alarm_row_has_crashed() {
         .stderr(predicates::str::contains(
             "not acknowledged, still dormant: crashed",
         ));
-    assert_eq!(requests, ["hello", "stop", "status"]);
+    assert_eq!(requests, ["stop", "status"]);
 }
 
 #[test]
@@ -1228,7 +1227,7 @@ fn lsp_stop_keeps_acknowledgment_when_status_is_unreadable() {
             "acknowledged rust ({}), was dormant: memory pressure\n",
             root.display()
         ));
-        assert_eq!(requests, ["hello", "stop", "status"]);
+        assert_eq!(requests, ["stop", "status"]);
     }
 }
 
@@ -5398,9 +5397,7 @@ fn lsp_machine_policy_in_project_is_ignored_with_notice() {
 #[test]
 fn lsp_sweep_removes_reused_pid_but_keeps_live_broker() {
     use rimz::lsp::registry::{self, Entry, State};
-    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    use std::time::{Duration, Instant};
 
     let runtime = tempfile::tempdir().unwrap();
     let pid = std::process::id();
@@ -5444,35 +5441,15 @@ fn lsp_sweep_removes_reused_pid_but_keeps_live_broker() {
     rimz::disk::atomic::write_temp_then_rename_cache(&dead_dir.join("entry.json"), &dead).unwrap();
     let listener = UnixListener::bind(live_dir.join("sock")).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let server = std::thread::spawn(move || {
-        let started = Instant::now();
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && started.elapsed() < Duration::from_secs(5) =>
-                {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(error) => panic!("fake broker accept: {error}"),
-            }
-        };
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(stream.try_clone().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&line).unwrap()["op"],
-            "hello"
-        );
-        stream.write_all(b"{\"nonce\":\"nonce\"}\n").unwrap();
-    });
     let entries = registry::testkit::sweep(runtime.path()).unwrap();
-    server.join().unwrap();
+    assert!(
+        matches!(
+            listener.accept(),
+            Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "sweep must not probe a live local broker over its socket"
+    );
+    drop(listener);
     assert_eq!(entries, std::slice::from_ref(&entry));
     assert!(live_dir.exists());
     assert!(!dead_dir.exists());

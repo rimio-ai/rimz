@@ -442,7 +442,12 @@ pub(super) fn sweep_locked() -> Result<Vec<Entry>> {
 fn sweep_at(base: &Path) -> Result<Vec<Entry>> {
     let mut live = Vec::new();
     for entry in read_entries_at(base)? {
-        if is_live_at(base, &entry) || entry.broker_is_alive() {
+        let alive = match entry.broker_liveness() {
+            crate::proc::ProcessLiveness::Live => true,
+            crate::proc::ProcessLiveness::Dead => false,
+            crate::proc::ProcessLiveness::ForeignNamespace => is_live_at(base, &entry),
+        };
+        if alive {
             live.push(entry);
             continue;
         }
@@ -997,5 +1002,29 @@ mod tests {
             .collect();
         assert_eq!(direct, [entry.clone()]);
         assert_eq!(unnormalized, [entry]);
+    }
+
+    #[test]
+    fn sweep_at_keeps_live_local_broker_without_connecting_to_its_socket() {
+        use std::io::ErrorKind;
+        use std::os::unix::net::UnixListener;
+
+        let base = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let mut entry = sample_entry();
+        entry.root = base.path().join("live-local");
+        entry.broker_pid = pid;
+        entry.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+        let row = directory_at(base.path(), &entry.root, &entry.server).unwrap();
+        publish_at(&row, &entry).unwrap();
+        let listener = UnixListener::bind(row.join("sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let live = sweep_at(base.path()).unwrap();
+        assert_eq!(live, [entry]);
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock),
+            "sweep_at must not connect to a live local broker socket"
+        );
     }
 }
