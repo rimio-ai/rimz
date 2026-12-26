@@ -1,7 +1,3 @@
-//! Account standing: which account a launch at one project root uses for each
-//! provider kind, and which layers make each account a default. `rimz accounts
-//! list` and `rimz doctor` both read it, so they say the same.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -14,7 +10,6 @@ use crate::store::hibernate::Entry as HibernatedEntry;
 use crate::store::runtime::AgentLiveness;
 use crate::{RuntimePaths, StatePaths, Store};
 
-/// One layer that makes an account a default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -33,20 +28,15 @@ impl Scope {
     }
 }
 
-/// The layers an account is the default for; serializes as an array of
-/// snake_case words in display order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
 pub struct Scopes(BTreeSet<Scope>);
 
 impl Scopes {
-    /// Whether the account is `scope`'s default.
     pub fn contains(&self, scope: Scope) -> bool {
         self.0.contains(&scope)
     }
 
-    /// The words joined in the order `this room`, `this project`, `new
-    /// rooms`; `-` when the account is no layer's default.
     pub fn label(&self) -> String {
         if self.0.is_empty() {
             return "-".to_owned();
@@ -59,21 +49,13 @@ impl Scopes {
     }
 }
 
-/// The layer whose selection a launch at the position follows for one kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deciding {
-    /// The room recorded at the position; `rimz accounts use` moves it.
     Room,
-    /// The granted project `[accounts]` item.
     Project,
-    /// The machine's `[accounts.use]`, or `default` when it names nothing;
-    /// `rimz accounts use --global` moves it.
     Machine,
 }
 
-/// The account layers at one project root: the room recorded there, the
-/// project's own selection, and the machine's, plus the named accounts the
-/// machine declares.
 #[derive(Debug)]
 pub struct AccountStanding {
     accounts: Result<crate::agents::RoomAccounts, String>,
@@ -81,7 +63,6 @@ pub struct AccountStanding {
 }
 
 impl AccountStanding {
-    /// The standing at `project_root` under the live pin-or-inherit selection.
     pub fn at(project_root: &Path, machine: &MachineConfig) -> Result<Self> {
         let state = StatePaths::for_project_root(project_root).context("preparing store paths")?;
         let accounts =
@@ -92,7 +73,6 @@ impl AccountStanding {
         })
     }
 
-    /// The standing with no room and no project: the machine layer alone.
     pub fn machine_only(machine: &MachineConfig) -> Self {
         Self {
             accounts: Ok(crate::agents::RoomAccounts::machine(machine)),
@@ -100,7 +80,6 @@ impl AccountStanding {
         }
     }
 
-    /// An unreadable position has no active account; machine scopes remain known.
     pub fn unread(machine: &MachineConfig, error: String) -> Self {
         Self {
             accounts: Err(error),
@@ -112,7 +91,6 @@ impl AccountStanding {
         self.accounts.as_ref().ok()
     }
 
-    /// The kind's current account, or none when that kind cannot launch here.
     pub fn active(&self, kind: &AgentKind) -> Option<LoginName> {
         self.accounts()?.name(kind).ok()
     }
@@ -121,7 +99,6 @@ impl AccountStanding {
         AccountSelection::of(self.accounts.as_ref(), account)
     }
 
-    /// The layer a launch of this kind follows.
     pub fn deciding(&self, kind: &AgentKind) -> Option<Deciding> {
         Some(match self.accounts()?.source(kind).ok()? {
             crate::agents::LoginSource::Pinned => Deciding::Room,
@@ -132,7 +109,6 @@ impl AccountStanding {
         })
     }
 
-    /// The layers that explicitly select `name` for `kind`.
     pub fn scopes(&self, kind: &AgentKind, name: &LoginName) -> Scopes {
         let mut scopes = BTreeSet::new();
         if let Some(accounts) = self.accounts() {
@@ -149,7 +125,6 @@ impl AccountStanding {
         Scopes(scopes)
     }
 
-    /// Every account a layer names, declared or not.
     pub fn selected(&self) -> BTreeSet<LoginKey> {
         let pins = self
             .accounts()
@@ -167,12 +142,10 @@ impl AccountStanding {
             .collect()
     }
 
-    /// Whether the machine selects `name`, for source-specific diagnostics.
     pub fn machine_selects(&self, kind: &AgentKind, name: &LoginName) -> bool {
         self.machine.get(kind) == Some(name)
     }
 
-    /// The kind-specific refusals, without hiding other kinds' active accounts.
     pub fn blocked(&self) -> Option<String> {
         let accounts = self.accounts()?;
         let mut problems: BTreeSet<_> = crate::agents::known_kinds()
@@ -193,17 +166,11 @@ impl AccountStanding {
     }
 }
 
-/// Live agents on one account by state. The counts are disjoint: a hibernated
-/// agent counts as hibernated whatever its status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct AgentStateCounts {
-    /// Mid-turn, including a turn parked on a provider limit.
     pub running: usize,
-    /// Blocked on the user.
     pub waiting: usize,
-    /// At rest: idle, finished, failed, or sleeping on a wait.
     pub idle: usize,
-    /// Held in hibernation until woken.
     pub hibernated: usize,
 }
 
@@ -213,19 +180,14 @@ impl AgentStateCounts {
     }
 }
 
-/// Non-hibernated live state of an awake agent counted on an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AwakeAgentState {
-    /// Mid-turn, including a turn parked on a provider limit.
     Running,
-    /// Blocked on the user.
     Waiting,
-    /// At rest: idle, finished, failed, or sleeping on a wait.
     Idle,
 }
 
-/// One awake (non-hibernated) live agent counted on an account.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AwakeAgent {
     pub id: crate::ids::AgentSessionId,
@@ -235,8 +197,6 @@ pub struct AwakeAgent {
     pub last_activity: jiff::Timestamp,
 }
 
-/// Live agent counts and awake-agent inventory for one account, collected in
-/// one walk so `awake.len() == counts.running + counts.waiting + counts.idle`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoginLiveAgents {
     pub counts: AgentStateCounts,
@@ -298,10 +258,6 @@ impl AccountAgents {
     }
 }
 
-/// Agents per account whose provider can be writing, across every live room,
-/// each room read without creating its store, split by state and awake-agent
-/// inventory: for every account, `counts.total()` is the number
-/// [`other_live_agents_on`] answers with nothing launching.
 pub fn live_agents_by_login() -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
     Ok(agents_by_login(
         &live_room_agents(None)?,
@@ -309,7 +265,6 @@ pub fn live_agents_by_login() -> Result<BTreeMap<LoginKey, LoginLiveAgents>, sup
     ))
 }
 
-/// Running agents on an account in rooms that follow its machine default.
 pub fn live_agents_on_machine_default(
     account: &LoginKey,
     machine: &MachineConfig,
@@ -320,18 +275,6 @@ pub fn live_agents_on_machine_default(
         .sum())
 }
 
-/// Agents on `account` whose provider can be writing, across every live room,
-/// besides the `launching` one. A row counts once a pane is attached to it: a
-/// seat of a batch that has not started and a row a rebirth recovered have
-/// none. Every producer of the launch wrapper places it in a pane, a
-/// supervised headless run included (held by the `deep` journey's
-/// `tmux_supervised_run_holds_its_account_history_link_until_it_dies` and its
-/// Zellij twin), and the wrapper links the account before it binds that pane
-/// and starts the provider. A row whose recorded owner process is dead does
-/// not count: a room's published rollup can still hold it when the launch
-/// failed or was killed after its pane was bound. A session a remote-control
-/// daemon serves has no pane of its own and stays out: the account-link
-/// reconciler asks the provider for the daemon itself.
 pub fn other_live_agents_on(
     account: &LoginKey,
     launching: &[crate::ids::AgentSessionId],
@@ -363,7 +306,6 @@ fn live_room_agents(
                 continue;
             }
         }
-        // An unreadable live room could hold any account: do not undercount it.
         let runtime = RuntimePaths::for_workspace(room.workspace_id).map_err(|_| unreadable())?;
         let agents = room_agents(&paths, runtime)
             .ok()
@@ -493,7 +435,6 @@ fn sort_awake_agents(by_login: &mut BTreeMap<LoginKey, LoginLiveAgents>) {
     }
 }
 
-/// Whether a provider behind this row can be writing its account's history.
 fn can_write(agent: &crate::agents::AgentState) -> bool {
     agent.ended_at.is_none()
         && agent.pane.is_some()

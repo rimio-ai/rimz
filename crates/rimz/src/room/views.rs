@@ -1,8 +1,3 @@
-//! The room's fixed views, shown by name: the dashboard, the daemons tab, and
-//! the numbered terminals. A view's name is its whole identity, so nothing is
-//! recorded: a closed terminal is simply absent, and the next show makes it
-//! again.
-
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,27 +7,19 @@ use crate::daemon_view::{ReopenOutcome, ReopenTarget};
 use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::mux::{LayoutColumn, LayoutPanes, PaneCmd, TabOptions, ViewShown};
 
-/// How long a terminal's creation waits on the session's sidebar reconcile
-/// lock, the bound the dashboard reopen holds it to as well.
 const CREATE_LOCK_BOUND: Duration = Duration::from_secs(60);
 
-/// What showing a fixed view did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixedView {
-    /// The view is shown: found, created, or reopened.
     Shown,
-    /// No client is focused on a terminal pane to show it to (Zellij).
     NoClient,
 }
 
 impl RoomContext {
-    /// Show the dashboard, reopening it first when no view bears its name.
     pub fn show_dashboard(&self) -> Result<FixedView> {
         self.show_background_view(crate::pane::DASHBOARD_VIEW_NAME, ReopenTarget::Dashboard)
     }
 
-    /// Show the daemons tab (`rimzd`), opening it first when absent and a room
-    /// daemon is scheduled. Refuses when no daemon is scheduled for this room.
     pub fn show_daemons(&self) -> Result<FixedView> {
         self.show_background_view(crate::pane::DAEMONS_VIEW_NAME, ReopenTarget::Daemons)
     }
@@ -73,10 +60,6 @@ impl RoomContext {
         })
     }
 
-    /// Show terminal `n` (1..=9), the tab named `term-N`, opening it at the
-    /// project root when no view bears the name. Creation holds the session's
-    /// sidebar reconcile lock and asks again inside it, so concurrent calls
-    /// leave one tab.
     pub fn show_terminal(&self, n: u8) -> Result<FixedView> {
         let name = crate::pane::terminal_view_name(n);
         if let Some(shown) = self.show_named(&name)? {

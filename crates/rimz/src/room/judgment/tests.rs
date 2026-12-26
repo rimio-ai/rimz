@@ -922,7 +922,6 @@ fn judgment_warns_on_failed_project_definition_rows() {
         judgment.skipped
     );
 
-    // A file-level project config load error must surface as a warning instead of being dropped.
     let project_config = project
         .path()
         .join(".rimz/config.toml")

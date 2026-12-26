@@ -1,5 +1,3 @@
-//! Reconcile parked recovery on entry to an already-running room.
-
 use super::RoomContext;
 use crate::disk::lock::WorkspaceLock;
 use crate::harness::rebirth::{RebirthDisposition, RebirthPlan};
@@ -21,8 +19,6 @@ fn parked_disposition(attended: bool, recovery_off: bool) -> RebirthDisposition 
 }
 
 impl RoomContext {
-    /// Settle non-live children, filled seats, and an attended decline,
-    /// leaving other roots parked.
     pub fn reconcile_parked_recovery(
         &self,
         no_resume: bool,

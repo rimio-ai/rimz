@@ -81,7 +81,6 @@ fn codex_toggle_off_reaches_every_declared_codex_account() {
         ..Default::default()
     };
     let ambient = crate::agents::ambient_env();
-    // A shared account's daemon also takes the default home's databases.
     let work = crate::agents::LoginCatalog::from_config(&machine.accounts)
         .unwrap()
         .select(&AgentKind::new_unchecked("codex"), &"work".parse().unwrap())
@@ -184,4 +183,45 @@ fn blocked_toggle_error_prints_the_blocker_text_once() {
         crate::utils::distinct_error_messages(&error),
         vec![expected]
     );
+}
+
+#[test]
+fn room_config_at_falls_back_to_machine_intent_when_record_is_absent_or_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let config: RemoteControlConfig = toml::from_str("claude = true\ncodex = true\n").unwrap();
+
+    let missing = dir.path().join("missing.json");
+    assert_eq!(room_config_at(&config, &missing), config);
+
+    let corrupt = dir.path().join("corrupt.json");
+    std::fs::write(&corrupt, "{not valid json").unwrap();
+    assert_eq!(room_config_at(&config, &corrupt), config);
+
+    let state = StatePaths::under(
+        crate::ids::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap(),
+        dir.path(),
+    )
+    .unwrap();
+    state.ensure_dirs().unwrap();
+    let record = record::WorkspaceRecord {
+        layout: 2,
+        workspace_id: state.workspace_id.clone(),
+        project_root: dir.path().to_path_buf(),
+        worktree_root: None,
+        session_name: "rimz-room".to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        host_pid_ns: None,
+        pins: Default::default(),
+        remote_control_off: [AgentKind::new_unchecked("claude")].into_iter().collect(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: jiff::Timestamp::now(),
+    };
+    record::write(&state, &record).unwrap();
+    let applied = room_config_at(&config, &state.workspace_record);
+    assert!(!applied.enabled_for("claude"));
+    assert!(applied.enabled_for("codex"));
 }
