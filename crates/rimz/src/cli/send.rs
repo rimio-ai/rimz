@@ -450,6 +450,14 @@ fn report_steer(target: &str, outcomes: &[DispatchOutcome], compacted: &[String]
     {
         println!("{line}");
     }
+    if sent.is_empty() && queued.is_empty() && !pending.is_empty() {
+        return Err(anyhow::Error::new(super::render::AlreadyReported).context(
+            super::ExitCodeError {
+                code: 1,
+                message: line,
+            },
+        ));
+    }
     Ok(())
 }
 
@@ -957,5 +965,59 @@ mod tests {
     #[test]
     fn text_prompt_rejects_empty_inputs() {
         assert_eq!(combine_text_prompt(Some("  "), Some("\n\t")), None);
+    }
+
+    #[test]
+    fn report_steer_exits_nonzero_only_when_every_fanout_target_is_skipped() {
+        let skipped = |label: &str, id: &str| DispatchOutcome {
+            label: label.to_owned(),
+            name: None,
+            message_id: id.parse().unwrap(),
+            status: DispatchStatus::SkippedWaiting {
+                reason: rimz::message::InputWait::Human,
+            },
+        };
+        let sent = |label: &str, id: &str| DispatchOutcome {
+            label: label.to_owned(),
+            name: None,
+            message_id: id.parse().unwrap(),
+            status: DispatchStatus::Sent {
+                interrupt: InterruptConfirmation::NotChecked,
+            },
+        };
+        let queued = |label: &str, id: &str| DispatchOutcome {
+            label: label.to_owned(),
+            name: None,
+            message_id: id.parse().unwrap(),
+            status: DispatchStatus::Queued { reason: None },
+        };
+
+        let all_skipped = [
+            skipped("@a", "msg_0000000000000001"),
+            skipped("@b", "msg_0000000000000002"),
+        ];
+        let err = report_steer("@all", &all_skipped, &[])
+            .expect_err("all-skipped fan-out steer must exit 1");
+        assert!(
+            err.downcast_ref::<crate::cli::render::AlreadyReported>()
+                .is_some()
+        );
+        assert_eq!(
+            err.downcast_ref::<crate::cli::ExitCodeError>()
+                .map(|exit| exit.code),
+            Some(1)
+        );
+
+        let partial_sent = [
+            sent("@a", "msg_0000000000000001"),
+            skipped("@b", "msg_0000000000000002"),
+        ];
+        assert!(report_steer("@all", &partial_sent, &[]).is_ok());
+
+        let partial_queued = [
+            queued("@a", "msg_0000000000000001"),
+            skipped("@b", "msg_0000000000000002"),
+        ];
+        assert!(report_steer("@all", &partial_queued, &[]).is_ok());
     }
 }
