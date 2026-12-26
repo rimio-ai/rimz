@@ -672,6 +672,9 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         model.start_requested = false;
         return Ok(false);
     }
+    if eager && model.entry.state != State::Starting && model.stop_epoch > 0 {
+        return Ok(false);
+    }
     let now = crate::utils::time::unix_now_ms();
     model.dormant_ms = match model.entry.state {
         State::Dormant {
