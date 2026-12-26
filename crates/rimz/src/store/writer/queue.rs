@@ -1441,14 +1441,18 @@ impl Store {
                             if let Some((leading, _, trailing)) =
                                 crate::store::message::align_submitted_prompt(rest, &batch)
                             {
-                                let leading_len = leading.map_or(0, str::len);
-                                if best.as_ref().is_none_or(|(_, best_leading, _)| {
-                                    leading_len < best_leading.map_or(0, str::len)
-                                }) {
+                                let rank =
+                                    (leading.map_or(0, str::len), trailing.map_or(0, str::len));
+                                if best
+                                    .as_ref()
+                                    .is_none_or(|(_, best_leading, best_trailing)| {
+                                        rank < (
+                                            best_leading.map_or(0, str::len),
+                                            best_trailing.map_or(0, str::len),
+                                        )
+                                    })
+                                {
                                     best = Some((batch, leading, trailing));
-                                    if leading.is_none() {
-                                        break;
-                                    }
                                 }
                             }
                         }
