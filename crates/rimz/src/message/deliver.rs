@@ -381,10 +381,8 @@ pub fn deliver_one_report(
     policy: DeliveryPolicy,
 ) -> Result<DeliveryReport> {
     let live = store.list_messages()?;
-    let mut snapshot = crate::sidebar::produce::resolution_snapshot(workspace, store, mux)?;
-    if let Ok(runtime) = RuntimePaths::for_project_root(&workspace.project_root) {
-        snapshot = snapshot.with_agent_context(crate::store::agent_context::read_all(&runtime));
-    }
+    let snapshot = crate::sidebar::produce::resolution_snapshot(workspace, store, mux)?
+        .with_agent_context(crate::store::agent_context::read_all(store.runtime_paths()));
     let Some(message) = live.iter().find(|message| {
         &message.message_id == message_id && message.status == MessageStatus::Queued
     }) else {

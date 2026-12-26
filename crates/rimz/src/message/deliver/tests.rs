@@ -1998,3 +1998,134 @@ fn the_no_pane_recognizer_claims_not_hosted_and_leaves_send_errors_alone() {
     }
     assert!(!is_no_pane_blocker("mux send failed"));
 }
+
+#[test]
+fn deliver_one_report_reads_agent_context_from_store_runtime_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir.path()),
+        project_root: dir.path().into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+            .unwrap(),
+        RuntimePaths::under(
+            workspace.workspace_id.clone(),
+            &dir.path().join("custom-runtime"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let kind = crate::ids::AgentKind::new_unchecked("claude");
+    let session = crate::ids::AgentSessionId::from("sess-ctx-runtime");
+    let pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    for signal in [
+        crate::agents::LifecycleSignal::Registered,
+        crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+    ] {
+        let mut obs = crate::agents::AgentLifecycleObservation::new(Some(session.clone()), signal);
+        obs.pane_id = Some(pane_id.clone());
+        store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: &workspace.session_name,
+                agent_kind: kind.clone(),
+                event_name: "fixture",
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    let row = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == session)
+        .cloned()
+        .unwrap();
+    assert_eq!(row.status, AgentStatus::Running);
+    let future = Timestamp::now() + Duration::from_secs(60);
+    let paused = crate::agents::AgentContext {
+        turn_error: Some(crate::agents::AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: crate::agents::TurnErrorClass::PausedRateLimit,
+            at: future,
+            label: None,
+            refill_at: None,
+        }),
+        ..crate::agents::AgentContext::new(kind.as_str(), future)
+    };
+    crate::store::agent_context::write_record(
+        store.runtime_paths(),
+        &crate::agents::context::record::AgentContextRecord::new(
+            kind.as_str(),
+            session.as_str(),
+            paused,
+        ),
+    )
+    .unwrap();
+    let other_state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+    let other_runtime = RuntimePaths::for_state(&other_state).unwrap();
+    let other_store = Store::open(other_state, other_runtime.clone()).unwrap();
+    other_store.record_workspace(&workspace).unwrap();
+    assert_ne!(
+        other_runtime.agent_context_dir,
+        store.runtime_paths().agent_context_dir
+    );
+    let failed = crate::agents::AgentContext {
+        turn_error: Some(crate::agents::AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: crate::agents::TurnErrorClass::Failed,
+            at: future,
+            label: None,
+            refill_at: None,
+        }),
+        ..crate::agents::AgentContext::new(kind.as_str(), future)
+    };
+    crate::store::agent_context::write_record(
+        &other_runtime,
+        &crate::agents::context::record::AgentContextRecord::new(
+            kind.as_str(),
+            session.as_str(),
+            failed,
+        ),
+    )
+    .unwrap();
+    let queued = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        &row,
+        "follow up".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_pane_id(pane_id);
+    store
+        .queue_message(&queued, &workspace.session_name)
+        .unwrap();
+
+    let report = deliver_one_report(
+        &workspace,
+        &store,
+        &queued.message_id,
+        None,
+        DeliveryPolicy::Boundary,
+    )
+    .unwrap();
+    let verdict = match report {
+        DeliveryReport::Refused(verdict) => Some(verdict),
+        _ => None,
+    };
+    assert_eq!(
+        verdict,
+        Some(DeliveryVerdict::GateClosed {
+            gate: DeliveryGate::Done,
+            status: Some(AgentStatus::Paused),
+        })
+    );
+}
