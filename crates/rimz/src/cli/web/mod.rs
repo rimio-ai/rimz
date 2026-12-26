@@ -206,9 +206,12 @@ fn open(args: WebOpenArgs, globals: &GlobalFlags) -> Result<()> {
         let path = args.path.unwrap_or_else(|| PathBuf::from("."));
         room::ensure_workspace_room_for_web(&path, globals, args.no_resume, args.confirm_resume)?
     };
-    let session = context.session_name().to_owned();
-    rimz::web::ensure_session_addressable(context.mux_name(), &session)?;
-    let outcome = rimz::web::open_session(&session, &config, !args.no_start)?;
+    let outcome = rimz::web::open_session(
+        context.mux_name(),
+        context.session_name(),
+        &config,
+        !args.no_start,
+    )?;
     crate::cli::render::web_warnings(&outcome.warnings);
     if args.json {
         return crate::cli::render::json(&outcome.payload);
@@ -280,7 +283,7 @@ fn share(args: WebShareArgs, globals: &GlobalFlags) -> Result<()> {
 fn unshare(args: WebUnshareArgs, globals: &GlobalFlags) -> Result<()> {
     let config = machine_config();
     if args.all {
-        let outcome = rimz::web::unshare_all(&config)?;
+        let outcome = rimz::web::unshare_all()?;
         writeln!(
             std::io::stdout().lock(),
             "{}",
@@ -394,20 +397,17 @@ fn status(args: WebStatusArgs) -> Result<()> {
     Ok(())
 }
 
-fn write_writable_online(
-    url: &str,
-    interface: &str,
-    port: u16,
-    pid: u32,
-    gate_pid: Option<u32>,
-) -> Result<()> {
-    let gate = gate_pid
+fn write_writable_online(outcome: &rimz::web::WebDaemonOutcome) -> Result<()> {
+    let gate = outcome
+        .gate_pid
         .map(|pid| format!("gate pid {pid}, "))
         .unwrap_or_default();
     writeln!(
         crate::cli::render::out(),
-        "writable daemon online at {url} (listening on {}, {gate}ttyd pid {pid})",
-        listener_display(interface, port)
+        "writable daemon online at {} (listening on {}, {gate}ttyd pid {})",
+        outcome.url,
+        listener_display(&outcome.interface, outcome.port),
+        outcome.pid
     )?;
     Ok(())
 }
@@ -417,27 +417,15 @@ fn start() -> Result<()> {
     ensure_web_enabled(&config)?;
     let outcome = rimz::web::ensure_daemon(&config)?;
     crate::cli::render::web_warnings(&outcome.warnings);
-    write_writable_online(
-        &outcome.url,
-        &outcome.interface,
-        outcome.port,
-        outcome.pid,
-        outcome.gate_pid,
-    )
+    write_writable_online(&outcome)
 }
 
 fn restart() -> Result<()> {
     let config = machine_config();
     ensure_web_enabled(&config)?;
     let outcome = rimz::web::restart_daemon(&config)?;
-    crate::cli::render::web_warnings(&outcome.warnings);
-    write_writable_online(
-        &outcome.url,
-        &outcome.interface,
-        outcome.port,
-        outcome.pid,
-        outcome.gate_pid,
-    )?;
+    crate::cli::render::web_warnings(&outcome.daemon.warnings);
+    write_writable_online(&outcome.daemon)?;
     if !outcome.was_online {
         writeln!(
             crate::cli::render::out(),
