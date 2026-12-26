@@ -1704,7 +1704,7 @@ reason = "Fork, launch, restart, supervised run and resume assemble session, cwd
 [[verdict]]
 kind = "item"
 key = "store::event::message_event"
-reason = "Every queue-writer step that logs a message change shares it: most name a fixed method (queued, sent or edited), the terminal close derives its method from the final status, and the bulk update passes on the one it was given. A constructor per method adds items and still leaves this one for those two (pass 21b; reworded pass r1-026)."
+reason = "One constructor that takes the method: the queue writer's staging step passes on the fixed method a step names, the one a terminal status maps to, or the one a bulk update carries. A constructor per method adds items and still leaves this one for the last two (pass 21b; reworded pass r1-030)."
 
 [[verdict]]
 kind = "item"
