@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,11 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::definition::PermissionMode;
 use crate::config::{CombinationKey, ConfigEditErr, ConfigEditor, MachineConfig, PinNotice};
+use crate::disk::atomic::AtomicErr;
 use crate::disk::paths;
 
 const FORMAT_VERSION: u32 = 1;
 const HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const MAX_COMBINATIONS: usize = 200;
+const DIR_MODE: u32 = 0o700;
 const RECORD_LOCK_TIMEOUT: Option<Duration> = Some(Duration::from_secs(1));
 
 pub const PALETTE_LAUNCH_ENV: &str = "RIMZ_PALETTE_LAUNCH";
@@ -422,11 +425,17 @@ fn forget_with(
     key: &CombinationKey,
 ) -> Result<bool, LaunchHistoryErr> {
     let path = paths::launch_history_path_under(home);
-    mutate_file_under(home, &path, None, load_from, |file| {
-        let before = file.combinations.len();
-        file.combinations.retain(|entry| entry.key != *key);
-        file.combinations.len() != before
-    })?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            mutate_file_under(home, &path, None, load_from, |file| {
+                let before = file.combinations.len();
+                file.combinations.retain(|entry| entry.key != *key);
+                file.combinations.len() != before
+            })?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(LaunchHistoryErr::Read { path, source }),
+    }
     Ok(editor.remove_pin(key)?)
 }
 
@@ -440,6 +449,7 @@ fn mutate_file_under<F>(
 where
     F: Serialize,
 {
+    ensure_history_dir(path)?;
     let lock_path = paths::launch_history_lock_under(home);
     let lock = match lock_timeout {
         Some(timeout) => {
@@ -459,6 +469,40 @@ where
                 source,
             }
         })?;
+    }
+    Ok(())
+}
+
+fn ensure_history_dir(path: &Path) -> Result<(), LaunchHistoryErr> {
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    crate::disk::atomic::create_dir_all_mode(dir, DIR_MODE).map_err(|source| {
+        LaunchHistoryErr::Write {
+            path: dir.to_path_buf(),
+            source,
+        }
+    })?;
+    let mode = std::fs::metadata(dir)
+        .map_err(|source| LaunchHistoryErr::Write {
+            path: dir.to_path_buf(),
+            source: AtomicErr::Io {
+                path: dir.to_path_buf(),
+                source,
+            },
+        })?
+        .permissions()
+        .mode();
+    if (mode & 0o7777) != DIR_MODE {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE)).map_err(
+            |source| LaunchHistoryErr::Write {
+                path: dir.to_path_buf(),
+                source: AtomicErr::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                },
+            },
+        )?;
     }
     Ok(())
 }

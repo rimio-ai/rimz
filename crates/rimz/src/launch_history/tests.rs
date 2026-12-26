@@ -1341,3 +1341,52 @@ fn team_history_shares_history_lock_with_one_second_timeout_and_concurrent_seria
         }
     );
 }
+
+#[test]
+fn forget_without_history_file_skips_dir_creation_and_writes_enforce_0700_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let combo = key("coder");
+    let history_dir = paths::launch_history_path_under(home.path())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    assert!(!forget_under(home.path(), &combo).unwrap());
+    assert!(
+        !history_dir.exists(),
+        "forget on empty home must not create launch-history dir"
+    );
+
+    assert!(pin_under(home.path(), &combo).unwrap());
+    assert!(forget_under(home.path(), &combo).unwrap());
+    assert!(
+        !history_dir.exists(),
+        "forget of pin-only entry must not create launch-history dir or combinations.lock"
+    );
+
+    let now = ts("2026-12-09T10:00:00Z");
+    record_under(home.path(), &combo, LaunchOrigin::Shell, now).unwrap();
+    let mode = std::fs::metadata(&history_dir)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(
+        mode, 0o700,
+        "record_under must create launch-history dir with mode 0700"
+    );
+
+    std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    record_team_under(home.path(), "forge", LaunchOrigin::Shell, now).unwrap();
+    let tightened = std::fs::metadata(&history_dir)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(
+        tightened, 0o700,
+        "record_team_under must tighten existing launch-history dir to mode 0700"
+    );
+}
