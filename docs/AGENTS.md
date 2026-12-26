@@ -26,16 +26,17 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - Write each paragraph, bullet, and table row on one line, never hard-wrapped.
 - Use no em or en dashes in prose; use a period, comma, colon, or parentheses.
 - State current behaviour; keep change-relative words ("unchanged", "now", "no longer") out of docs.
-- Run `cargo xtask docs-links` after Markdown changes (`cargo xtask lint` skips Markdown).
+- Run `cargo xtask docs-links` after Markdown changes.
+- List a new page in its tree's index ([Documentation map](#documentation-map) indexes `contributing/`).
 - When moving, renaming, or deleting a page or heading, grep the repo for old links or anchors, including [CHANGELOG.md](../CHANGELOG.md) for moved or deleted pages.
-- List a new page in its tree's index ([Documentation map](#documentation-map) indexes `contributing/`), and when a page gains or loses a kind of content, reread the sentences that link to it and update them.
+- When a page gains or loses a kind of content, update the sentences that link to it.
 - Edit `AGENTS.md` (never its `CLAUDE.md` symlink), and add a `CLAUDE.md` symlink beside every new `AGENTS.md`.
 
 ## Sentences about the code
 
 - Read the code yourself before writing a sentence (a subagent's summary is not grounded), and check the whole paragraph against code before editing any part of it.
-- Verify every code claim across all sources it covers: callers to CLI `run` and callees via `rimz lsp`; quantified sets (`every`, `only`, `most`) member by member; negative claims (never happens, writes nothing, cannot fail) against every return (`?` included) of the deciding function; and outcome conditions ("X when Y", "no Y, so no X") across full boolean expressions, `match` arms, and fallbacks (`or_else`, `chain`), stating every path to the outcome or the condition they share.
-- Check flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run written or rewritten procedures end to end on their setup.
+- Verify every code claim across all sources it covers: callers to CLI `run` and callees via `rimz lsp`; quantified sets member by member; negative claims against every return (`?` included) of the deciding function; and outcome conditions across full boolean expressions, `match` arms, and fallbacks, stating every path or their shared condition.
+- Check flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run new or edited procedures end to end on their setup.
 - Capture `console` blocks verbatim per [Console blocks](./contributing/probes.md#console-blocks); never invent or hand-edit them.
 
 ## Sweeps
