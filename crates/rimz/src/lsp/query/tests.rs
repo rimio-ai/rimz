@@ -1542,6 +1542,47 @@ fn ranked_requests_keep_the_original_alias_representative() {
 }
 
 #[test]
+fn collapsed_listed_candidates_keep_indexed_reexport_location() {
+    let def_location = serde_json::from_value::<Location>(
+        json!({"uri": "file:///checkout/src/def.rs", "range": range()}),
+    )
+    .unwrap();
+    let reexport = SymbolInformation {
+        name: "Foo".into(),
+        kind: 12,
+        location: serde_json::from_value::<Location>(
+            json!({"uri": "file:///checkout/src/reexport.rs", "range": range()}),
+        )
+        .unwrap(),
+        container_name: None,
+    };
+    let (not_found, unresolved) = collapse_candidates(
+        Path::new("/checkout"),
+        "wrong::Foo",
+        vec![reexport.clone()],
+        |_| Ok(vec![vec![def_location.clone()]]),
+    )
+    .unwrap();
+    assert_eq!(unresolved, 0);
+    assert_eq!(not_found.len(), 1);
+    assert_eq!(not_found[0].location, reexport.location);
+
+    let (resolution, unresolved) = collapse_ranked(
+        Path::new("/checkout"),
+        "new",
+        broad_candidates(31),
+        |symbols| Ok(vec![vec![def_location.clone()]; symbols.len()]),
+    )
+    .unwrap();
+    assert_eq!(unresolved, 1);
+    let SymbolResolution::Ambiguous(symbols) = resolution else {
+        panic!("unresolved tail stays ambiguous");
+    };
+    assert_eq!(symbols.len(), 1);
+    assert_ne!(symbols[0].location, def_location);
+}
+
+#[test]
 fn unresolved_candidate_counts_are_explicit_even_when_the_head_collapses() {
     let root = Path::new("/checkout");
     for output in [
