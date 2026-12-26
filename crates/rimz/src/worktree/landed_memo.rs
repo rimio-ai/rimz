@@ -179,7 +179,7 @@ impl LandedMemo {
         let Some(ahead) = resolve_ahead() else {
             return (LandedVerdict::Unknown, None);
         };
-        let landed = content_landed(cwd, comparison_oid, head_oid, Some(ahead), timeout);
+        let landed = content_landed(cwd, comparison_oid, head_oid, ahead, timeout);
         if self.path.is_some() && landed != LandedVerdict::Unknown {
             self.entries
                 .lock()

@@ -43,12 +43,10 @@ fn own_lane_at_home(project_root: &Path, dir: &Path, home: Option<&Path>) -> Lan
 }
 
 fn is_managed_worktree(project_root: &Path, dir: &Path) -> bool {
-    dir.join(".git").is_file()
-        && matches!(
-            super::classify_checkout(dir, project_root),
-            super::CheckoutKind::Linked(_)
-        )
-        && super::read_marker_from_checkout_metadata(dir).is_ok_and(|marker| marker.is_some())
+    matches!(
+        super::classify_checkout(dir, project_root),
+        super::CheckoutKind::Linked(_)
+    ) && super::read_marker_from_checkout_metadata(dir).is_ok_and(|marker| marker.is_some())
 }
 
 /// `path` with every link resolved, or as written when it cannot be resolved,
