@@ -214,10 +214,10 @@ fn execute_fresh(
         if let Some(reason) = budget_gate(&fresh, false) {
             return Ok(LaunchOutcome::BudgetExceeded { reason });
         }
-        let birth = room.birth(crate::room::RoomBirth::Supervised {
-            cwd: fresh.launch.cwd.clone(),
-            recovery: fresh.recovery,
-        });
+        let birth = room.birth(crate::room::RoomBirth::supervised(
+            fresh.launch.cwd.clone(),
+            fresh.recovery,
+        ));
         let reset = match &birth {
             Ok(birth) => birth.reset.as_ref(),
             Err(error) => error

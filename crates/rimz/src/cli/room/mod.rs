@@ -17,9 +17,7 @@ use rimz::room::session::{
     pick_mux_for_session, session_is_live, session_probe_retry_timeout, session_probe_timeout,
     workspace_record_for_session,
 };
-use rimz::room::{
-    AttendedRecovery, NormalRebirth, RoomBirth, RoomBirthSource, RoomContext, RoomSizing,
-};
+use rimz::room::{AttendedRecovery, Rebirth, RoomBirth, RoomBirthSource, RoomContext, RoomSizing};
 use rimz::utils::time::format_duration_bound;
 use rimz::{RuntimePaths, workspace::record::WorkspaceRecord};
 
@@ -777,7 +775,7 @@ fn birth_managed_room(
         let paths = rimz::StatePaths::for_workspace(context.workspace_id().clone())?;
         rimz::harness::hibernate::reconcile_at(&paths)?;
         tracing::debug!(workspace = %context.workspace_id(), "rebirth: session already live, inspection skipped");
-        NormalRebirth::Live
+        Rebirth::Live
     } else {
         match context.inspect_rebirth(no_resume) {
             Ok(plan) => {
@@ -790,19 +788,19 @@ fn birth_managed_room(
                 let disposition = prompt_disposition(&preview, resume_prompt)?;
                 tracing::debug!(workspace = %context.workspace_id(), candidates = preview.candidate_count(), panes = preview.pane_count(), ?disposition, "rebirth: inspected");
                 preflight_recovery(&plan, disposition)?;
-                NormalRebirth::Selected {
+                Rebirth::Selected {
                     plan: Box::new(plan),
                     disposition,
                 }
             }
             Err(err) => {
                 tracing::warn!(workspace = %context.workspace_id(), error = %err, "rebirth inspection skipped");
-                NormalRebirth::Fresh
+                Rebirth::Fresh
             }
         }
     };
     let outcome = render::room::present_birth_outcome(
-        context.birth(RoomBirth::Normal {
+        context.birth(RoomBirth {
             cwd,
             rebirth,
             preflight_health,

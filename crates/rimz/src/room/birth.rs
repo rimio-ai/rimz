@@ -51,8 +51,7 @@ fn clear_birth_publications(runtime: &crate::RuntimePaths, pre_existed: bool) ->
     Ok(())
 }
 
-/// Selected normal-room recovery state from the CLI's two-phase inspection.
-pub enum NormalRebirth {
+pub enum Rebirth {
     /// Existing healthy room: preserve its durable incarnation.
     Live,
     /// Inspection failed best-effort; record a fresh boundary after session ensure.
@@ -62,6 +61,7 @@ pub enum NormalRebirth {
         plan: Box<RebirthPlan>,
         disposition: RebirthDisposition,
     },
+    Supervised,
 }
 
 /// What an attended caller permits when health recovery reports a stuck room.
@@ -71,22 +71,28 @@ pub enum AttendedRecovery {
     RequireExplicitReset,
 }
 
-/// Two real room birth policies.
-pub enum RoomBirth {
-    Normal {
-        cwd: PathBuf,
-        rebirth: NormalRebirth,
-        /// Health already proved for a session that was live before birth.
-        preflight_health: Option<SessionHealth>,
-        /// Request the configured background view using this birth's readiness.
-        background_view: bool,
-        refresh_ms: Option<u16>,
-        recovery: AttendedRecovery,
-    },
-    Supervised {
-        cwd: PathBuf,
-        recovery: AttendedRecovery,
-    },
+pub struct RoomBirth {
+    pub cwd: PathBuf,
+    pub rebirth: Rebirth,
+    pub recovery: AttendedRecovery,
+    /// Health already proved for a session that was live before birth.
+    pub preflight_health: Option<SessionHealth>,
+    /// Request the configured background view using this birth's readiness.
+    pub background_view: bool,
+    pub refresh_ms: Option<u16>,
+}
+
+impl RoomBirth {
+    pub fn supervised(cwd: PathBuf, recovery: AttendedRecovery) -> Self {
+        Self {
+            cwd,
+            rebirth: Rebirth::Supervised,
+            recovery,
+            preflight_health: None,
+            background_view: false,
+            refresh_ms: None,
+        }
+    }
 }
 
 /// Reset details returned for CLI presentation.
@@ -195,28 +201,6 @@ impl RoomContext {
 
     /// Execute shared room birth ordering for a normal or supervised caller.
     pub fn birth(&mut self, birth: RoomBirth) -> Result<BirthOutcome> {
-        let (cwd, refresh_ms, rebirth, preflight_health, background_view, recovery, supervised) =
-            match birth {
-                RoomBirth::Normal {
-                    cwd,
-                    rebirth,
-                    preflight_health,
-                    background_view,
-                    refresh_ms,
-                    recovery,
-                } => (
-                    cwd,
-                    refresh_ms,
-                    Some(rebirth),
-                    preflight_health,
-                    background_view,
-                    recovery,
-                    false,
-                ),
-                RoomBirth::Supervised { cwd, recovery } => {
-                    (cwd, None, None, None, false, recovery, true)
-                }
-            };
         let BirthAdmission {
             session_name,
             pre_existed,
@@ -231,6 +215,10 @@ impl RoomContext {
                 drop(stale);
                 self.claim_birth()?
             }
+        };
+        let rebirth = match birth.rebirth {
+            Rebirth::Supervised if !pre_existed => Rebirth::Fresh,
+            rebirth => rebirth,
         };
         let renamed = session_name != self.workspace.session_name;
         self.workspace.session_name = session_name;
@@ -276,7 +264,7 @@ impl RoomContext {
         }
         clear_birth_publications(&self.runtime, pre_existed)?;
 
-        let judgment = (!supervised || !pre_existed)
+        let judgment = (!matches!(rebirth, Rebirth::Supervised))
             .then(|| {
                 super::judgment::judge(
                     &self.machine_config,
@@ -317,58 +305,46 @@ impl RoomContext {
                 .record_workspace(&self.workspace)
                 .context("recording the born session name")?;
         }
-        if matches!(
-            rebirth,
-            Some(NormalRebirth::Fresh | NormalRebirth::Selected { .. })
-        ) || (supervised && !pre_existed)
-        {
+        if matches!(rebirth, Rebirth::Fresh | Rebirth::Selected { .. }) {
             crate::harness::rebirth::park_roster(&self.state)?;
         }
         // Resumed agents stay pending until confirmation; the lock keeps an
         // attended start on the now-live room from settling them a second time.
         let _recovery = match recovery_lock {
             Some(lock) => Some(lock),
-            None if claim.is_some() || matches!(rebirth, Some(NormalRebirth::Selected { .. })) => {
-                Some(WorkspaceLock::acquire(
-                    &self.runtime.lock_path("recovery.lock"),
-                )?)
-            }
+            None if claim.is_some() || matches!(rebirth, Rebirth::Selected { .. }) => Some(
+                WorkspaceLock::acquire(&self.runtime.lock_path("recovery.lock"))?,
+            ),
             None => None,
         };
-        self.backend.ensure_session(&self.session_options(&cwd))?;
+        self.backend
+            .ensure_session(&self.session_options(&birth.cwd))?;
         if let Some(claim) = &mut claim {
             claim.share()?;
         }
-        if supervised && pre_existed {
+        if matches!(rebirth, Rebirth::Supervised) {
             self.detected_size = None;
         }
 
         let background = judgment
             .as_ref()
-            .filter(|_| background_view)
-            .map(|judgment| self.background_views(&judgment.readiness, refresh_ms));
+            .filter(|_| birth.background_view)
+            .map(|judgment| self.background_views(&judgment.readiness, birth.refresh_ms));
 
         let seeded = match rebirth {
-            Some(rebirth) => match rebirth {
-                NormalRebirth::Live => None,
-                NormalRebirth::Fresh => {
-                    crate::harness::rebirth::record_boundary(
-                        &self.workspace.workspace_id,
-                        &self.workspace.session_name,
-                    );
-                    None
-                }
-                NormalRebirth::Selected { plan, disposition } => {
-                    Some((*plan).settle(disposition, &self.workspace.session_name))
-                }
-            },
-            None => {
-                if !pre_existed {
-                    crate::harness::rebirth::record_boundary(
-                        &self.workspace.workspace_id,
-                        &self.workspace.session_name,
-                    );
-                } else if let Err(error) = crate::harness::hibernate::release_frozen(&self.state) {
+            Rebirth::Live => None,
+            Rebirth::Fresh => {
+                crate::harness::rebirth::record_boundary(
+                    &self.workspace.workspace_id,
+                    &self.workspace.session_name,
+                );
+                None
+            }
+            Rebirth::Selected { plan, disposition } => {
+                Some((*plan).settle(disposition, &self.workspace.session_name))
+            }
+            Rebirth::Supervised => {
+                if let Err(error) = crate::harness::hibernate::release_frozen(&self.state) {
                     tracing::warn!(
                         workspace = %self.workspace.workspace_id,
                         %error,
@@ -384,7 +360,7 @@ impl RoomContext {
             .flat_map(|seeded| seeded.tabs())
             .cloned()
             .collect();
-        let sidebar = self.sidebar_options_with_resume(&cwd, resume_tabs, refresh_ms);
+        let sidebar = self.sidebar_options_with_resume(&birth.cwd, resume_tabs, birth.refresh_ms);
 
         self.register_room_keys();
 
@@ -404,7 +380,12 @@ impl RoomContext {
             self.launch_background_views(views, bg_sidebar, pre_existed);
         }
 
-        let health = self.ensure_healthy(&sidebar, background_views, recovery, preflight_health);
+        let health = self.ensure_healthy(
+            &sidebar,
+            background_views,
+            birth.recovery,
+            birth.preflight_health,
+        );
         // Every seeding site has run by now, on a failed health gate too, so
         // the session itself says which resume tabs opened.
         let resume = seeded
@@ -567,20 +548,18 @@ impl RoomContext {
         // A recovery reset rebuilds the room this birth already froze accounts
         // for; unlike `rimz reset`, it must not unfreeze them.
         let reset = self.reset_with(false, Store::reset_records_keeping_logins)?;
-        match self.clean_session(sidebar, background_views) {
-            Ok(SessionHealth::Healthy | SessionHealth::Reborn) => Ok(Some(reset)),
-            Ok(SessionHealth::Stuck | SessionHealth::Unresponsive) => Err(ResetRecoveryError {
-                report: reset,
-                message: "the room is still stuck after a reset; inspect with `rimz doctor`"
-                    .to_owned(),
+        let message = match self.clean_session(sidebar, background_views) {
+            Ok(SessionHealth::Healthy | SessionHealth::Reborn) => return Ok(Some(reset)),
+            Ok(SessionHealth::Stuck | SessionHealth::Unresponsive) => {
+                "the room is still stuck after a reset; inspect with `rimz doctor`".to_owned()
             }
-            .into()),
-            Err(err) => Err(ResetRecoveryError {
-                report: reset,
-                message: err.to_string(),
-            }
-            .into()),
+            Err(err) => err.to_string(),
+        };
+        Err(ResetRecoveryError {
+            report: reset,
+            message,
         }
+        .into())
     }
 
     fn clean_session(
@@ -623,25 +602,24 @@ impl RoomContext {
             &self.workspace.session_name,
             &self.runtime,
         );
-        let units = end_view_processes.then(|| self.state.temp_unit_dirs());
-        let reset_store = || {
-            let store = self.open_store().context("opening store for reset")?;
-            store
-                .record_workspace(&self.workspace)
-                .context("recording workspace metadata for reset")?;
-            reset_records(&store).context("resetting workspace records")
-        };
-        let (view_processes_ended, records) = if let Some(units) = &units {
-            end_view_holders_then(
-                || crate::mux::recovery::temp_unit_holders(units),
-                |pids| {
-                    crate::mux::recovery::kill_pids(pids);
-                },
-                reset_store,
-            )?
+        let units = if end_view_processes {
+            self.state.temp_unit_dirs()
         } else {
-            (Vec::new(), reset_store()?)
+            Vec::new()
         };
+        let (view_processes_ended, records) = end_view_holders_then(
+            || crate::mux::recovery::temp_unit_holders(&units),
+            |pids| {
+                crate::mux::recovery::kill_pids(pids);
+            },
+            || {
+                let store = self.open_store().context("opening store for reset")?;
+                store
+                    .record_workspace(&self.workspace)
+                    .context("recording workspace metadata for reset")?;
+                reset_records(&store).context("resetting workspace records")
+            },
+        )?;
         Ok(RoomResetReport {
             teardown,
             view_processes_ended,
