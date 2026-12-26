@@ -253,8 +253,8 @@ impl Clients {
             return;
         };
         if method == "exit" {
-            self.detach(id, out);
             out.push(Action::Detach(id));
+            self.detach(id, out);
             return;
         }
         let request = frame.get("id").cloned();

@@ -213,10 +213,10 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
                             reply,
                         })
                         .map_err(|_| super::unavailable("broker is shutting down"))?;
-                    let id = response
+                    let (id, ready) = response
                         .recv()
                         .map_err(|_| super::unavailable("broker is shutting down"))??;
-                    attached = Some(id);
+                    attached = Some((id, Some(ready)));
                     Ok(json!({"ok":true,"client_id":id.0}))
                 } else {
                     respond(operation, shared)
@@ -234,9 +234,13 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
         let written = (&*stream).write_all(&reply);
         drop(owed);
         written?;
-        if let Some(id) = attached {
+        if let Some((id, ready)) = &mut attached {
+            let id = *id;
             stream.set_read_timeout(None)?;
             stream.set_write_timeout(None)?;
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
             while let Ok(frame) = crate::lsp::protocol::read_frame(&mut reader) {
                 if shared
                     .router
@@ -249,7 +253,8 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
         }
         Ok(())
     })();
-    if let Some(id) = attached {
+    if let Some((id, ready)) = attached {
+        drop(ready);
         let _ = shared.router.send(RouterEvent::Detach(id));
     }
     result

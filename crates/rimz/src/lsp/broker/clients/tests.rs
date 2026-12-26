@@ -928,3 +928,30 @@ fn progress_replays_open_tokens_in_creation_order_and_resets() {
         assert!(frame(&mut c, C, "initialized", json!({})).is_empty());
     }
 }
+
+#[test]
+fn exit_emits_detach_before_publish() {
+    let mut c = Clients::new("rust".into());
+    attach(&mut c, A, true);
+    let actions = frame(&mut c, A, "exit", Value::Null);
+    let detach_pos = actions
+        .iter()
+        .position(|action| matches!(action, Action::Detach(id) if *id == A))
+        .expect("exit must emit Action::Detach");
+    let publish_pos = actions
+        .iter()
+        .position(|action| matches!(action, Action::Publish))
+        .expect("exit must emit Action::Publish");
+    assert!(
+        detach_pos < publish_pos,
+        "Action::Detach must precede Action::Publish so leases and check-on-save clear on first publish: {actions:?}"
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| matches!(action, Action::Publish))
+            .count(),
+        1,
+        "exit must emit a single Action::Publish: {actions:?}"
+    );
+}
