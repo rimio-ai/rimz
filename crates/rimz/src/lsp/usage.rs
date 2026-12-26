@@ -130,18 +130,36 @@ impl Log {
             atomic::append_record_bytes(&self.path, &bytes)?;
         }
         if std::fs::metadata(&self.path)?.len() > COMPACT_BYTES {
-            self.compact()?;
+            self.compact_if_over()?;
         }
         Ok(())
     }
 
+    fn compact_if_over(&self) -> Result<()> {
+        self.compact_when(true)
+    }
+
+    #[cfg(test)]
     fn compact(&self) -> Result<()> {
+        self.compact_when(false)
+    }
+
+    fn compact_when(&self, only_if_over: bool) -> Result<()> {
         if !self.room_exists() {
             return Ok(());
         }
         let Some(_compact) = WorkspaceLock::try_acquire(&self.lock)? else {
             return Ok(());
         };
+        if only_if_over
+            && match std::fs::metadata(&self.path) {
+                Ok(metadata) => metadata.len() <= COMPACT_BYTES,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => return Err(error.into()),
+            }
+        {
+            return Ok(());
+        }
         let mut folded = BTreeMap::new();
         self.visit(|mut record| {
             record.root = record.root.filter(|root| root.is_dir());
