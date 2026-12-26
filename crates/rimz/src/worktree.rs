@@ -1108,7 +1108,7 @@ fn fetch_team_trunk(repo_root: &Path) -> (WorktreeBase, Option<TrunkFetchFailure
     });
     let fetched = (|| -> Result<()> {
         if cached_head.is_none() {
-            let output = git_network_output(
+            let output = git_remote_output(
                 repo_root,
                 ["ls-remote", "--symref", "origin", "HEAD"],
                 TRUNK_FETCH_TIMEOUT,
@@ -1132,7 +1132,7 @@ fn fetch_team_trunk(repo_root: &Path) -> (WorktreeBase, Option<TrunkFetchFailure
             .strip_prefix("origin/")
             .ok_or_else(|| WorktreeErr::Parse("origin/HEAD points outside origin".into()))?;
         let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote_ref}");
-        git_network_output(
+        git_remote_output(
             repo_root,
             [
                 "fetch",
@@ -1730,14 +1730,7 @@ fn repository_operation_in_progress(cwd: &Path) -> bool {
     .iter()
     .any(|name| {
         git_stdout(cwd, ["rev-parse", "--git-path", name])
-            .map(|path| {
-                let path = PathBuf::from(path);
-                if path.is_absolute() {
-                    path.exists()
-                } else {
-                    cwd.join(path).exists()
-                }
-            })
+            .map(|path| cwd.join(path).exists())
             .unwrap_or(true)
     })
 }
@@ -1964,12 +1957,7 @@ pub(crate) fn worktree_paths(repo_root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn list_worktrees(repo_root: &Path) -> Result<Vec<WorktreeRow>> {
-    list_worktrees_with(repo_root, |args| {
-        crate::proc::git_command(repo_root)
-            .args(args)
-            .env("LC_ALL", "C")
-            .output()
-    })
+    list_worktrees_with(repo_root, |args| git_raw_output(repo_root, args))
 }
 
 /// `git worktree list --porcelain -z`, so a path holding a newline survives;
@@ -2024,13 +2012,7 @@ pub fn worktree_parent(repo_root: &Path, config: &WorktreeConfig) -> Result<Path
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| WorktreeErr::Parse("repo root has no basename".to_owned()))?;
-    let expanded = config.dir.replace("{repo}", repo);
-    let path = PathBuf::from(expanded);
-    Ok(if path.is_absolute() {
-        path
-    } else {
-        repo_root.join(path)
-    })
+    Ok(repo_root.join(config.dir.replace("{repo}", repo)))
 }
 
 pub fn worktree_path(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Result<PathBuf> {
@@ -2314,12 +2296,7 @@ pub(crate) fn common_git_dir(checkout: &Path) -> Option<PathBuf> {
             if raw.is_empty() {
                 return None;
             }
-            let common = Path::new(raw);
-            if common.is_absolute() {
-                common.to_path_buf()
-            } else {
-                git_dir.join(common)
-            }
+            git_dir.join(raw)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => git_dir,
         Err(error) => {
@@ -2351,13 +2328,7 @@ pub(crate) fn git_admin_dir_from_checkout_metadata(worktree: &Path) -> Result<Op
     if git_dir.is_empty() {
         return Ok(None);
     }
-    let git_dir = PathBuf::from(git_dir);
-    let git_dir = if git_dir.is_absolute() {
-        git_dir
-    } else {
-        worktree.join(git_dir)
-    };
-    Ok(Some(git_dir))
+    Ok(Some(worktree.join(git_dir)))
 }
 
 /// The branch being rebased when HEAD is detached mid-rebase, read from
@@ -2391,13 +2362,7 @@ fn parse_rebase_head_name(raw: &str) -> Option<String> {
 
 fn marker_path(worktree: &Path) -> Result<PathBuf> {
     let git_dir = git_stdout(worktree, ["rev-parse", "--git-dir"])?;
-    let path = PathBuf::from(git_dir.trim());
-    Ok(if path.is_absolute() {
-        path
-    } else {
-        worktree.join(path)
-    }
-    .join(MARKER_FILE))
+    Ok(worktree.join(git_dir.trim()).join(MARKER_FILE))
 }
 
 struct FreshWorktree {
@@ -2745,12 +2710,13 @@ fn resolve_trunk_with_timeout(
             return None;
         }
         let commitish = format!("{full_ref}^{{commit}}");
-        match git_run_bounded(
+        match git_output_with(
             cwd,
             ["rev-parse", "--verify", "--quiet", commitish.as_str()],
+            &[],
             timeout,
         ) {
-            Ok(()) => Some(()),
+            Ok(_) => Some(()),
             Err(err) if err.is_timeout() => {
                 timed_out = Some(err);
                 None
@@ -3256,26 +3222,16 @@ fn git_run<'a, I>(cwd: &Path, args: I) -> Result<()>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    git_output(cwd, args).map(|_| ())
-}
-
-fn git_run_bounded<'a, I>(
-    cwd: &Path,
-    args: I,
-    timeout: Option<Duration>,
-) -> std::result::Result<(), GitCallErr>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    git_output_with(cwd, args, &[], timeout).map(|_| ())
+    git_output_with(cwd, args, &[], None)
+        .map(|_| ())
+        .map_err(GitCallErr::into_worktree_err)
 }
 
 fn git_stdout<'a, I>(cwd: &Path, args: I) -> Result<String>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let output = git_output(cwd, args)?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    git_stdout_bounded(cwd, args, None).map_err(GitCallErr::into_worktree_err)
 }
 
 fn git_stdout_bounded<'a, I>(
@@ -3290,11 +3246,24 @@ where
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn git_output<'a, I>(cwd: &Path, args: I) -> Result<std::process::Output>
+fn git_remote_output<'a, I>(cwd: &Path, args: I, timeout: Duration) -> Result<std::process::Output>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    git_output_with(cwd, args, &[], None).map_err(GitCallErr::into_worktree_err)
+    git_output_with(
+        cwd,
+        args,
+        &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+        Some(timeout),
+    )
+    .map_err(GitCallErr::into_worktree_err)
+}
+
+fn git_raw_output(cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    crate::proc::git_command(cwd)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
 }
 
 fn git_output_with<'a, I>(
@@ -3343,38 +3312,6 @@ fn git_success(
 ) -> Result<std::process::Output> {
     if output.status.success() {
         return Ok(output);
-    }
-    Err(WorktreeErr::Git {
-        cwd: cwd.to_path_buf(),
-        args: args.join(" "),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    })
-}
-
-fn git_network_output<'a, I>(cwd: &Path, args: I, timeout: Duration) -> Result<std::process::Output>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    let args: Vec<&str> = args.into_iter().collect();
-    let mut command = crate::proc::git_command_uncounted(cwd);
-    command
-        .args(&args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C");
-    let output = crate::proc::run_bounded_output(&mut command, timeout)?;
-    if output.timed_out {
-        return Err(WorktreeErr::Git {
-            cwd: cwd.to_path_buf(),
-            args: args.join(" "),
-            stderr: format!("timed out after {}s", timeout.as_secs()),
-        });
-    }
-    if output.status.success() {
-        return Ok(std::process::Output {
-            status: output.status,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        });
     }
     Err(WorktreeErr::Git {
         cwd: cwd.to_path_buf(),

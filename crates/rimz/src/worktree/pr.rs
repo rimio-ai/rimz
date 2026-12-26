@@ -13,7 +13,7 @@ use crate::forge;
 use super::{
     Checkout, CreatedWorktree, ExternalCheckout, FreshWorktree, MarkerProvenance, PushDestination,
     Result, WorktreeCreateTarget, WorktreeErr, WorktreeMarker, add_worktree, discover_owned,
-    ensure_repo, git_network_output, git_run, git_stdout, is_ancestor, list_worktrees,
+    ensure_repo, git_remote_output, git_run, git_stdout, is_ancestor, list_worktrees,
     read_marker_for_worktree, resolve_base_commit, resolve_branch, resolve_fresh_worktree,
     resolve_trunk,
 };
@@ -265,7 +265,7 @@ fn same_repo_checkout(
     let fresh = require_fresh(target)?;
     let remote_ref = format!("origin/{branch}");
     let fetch_refspec = format!("+refs/heads/{branch}:refs/remotes/{remote_ref}");
-    git_network_output(
+    git_remote_output(
         repo_root,
         [
             "fetch",
@@ -443,7 +443,7 @@ fn fetch_pr_head<'a>(
         oid: String::new(),
     };
     let fetch_refspec = format!("+{refspec}:{}", head.ref_name);
-    git_network_output(
+    git_remote_output(
         repo_root,
         [
             "fetch",
@@ -462,7 +462,7 @@ fn fetch_pr_head<'a>(
 /// The `git ls-remote --heads` listing of `origin`, or why it could not be read. Callers read it
 /// after the PR fetch, so a branch that moved in between reads as external, the side that asks.
 fn origin_branch_tips(repo_root: &Path) -> std::result::Result<String, String> {
-    match git_network_output(
+    match git_remote_output(
         repo_root,
         ["ls-remote", "--heads", "origin"],
         PR_FETCH_TIMEOUT,

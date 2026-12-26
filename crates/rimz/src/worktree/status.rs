@@ -14,7 +14,7 @@ use crate::forge::pr_state::{
 use crate::forge::{ForgeCli, RemoteRepo};
 use crate::store::snapshot::{StackPr, WorktreeCi, WorktreePrState};
 
-use super::{Result, WorktreeErr, read_marker_from_checkout_metadata};
+use super::{Result, read_marker_from_checkout_metadata};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -308,26 +308,17 @@ fn resolve_branch_head(cwd: &Path, branch: &str) -> Result<Option<String>> {
 }
 
 fn git_optional_line(cwd: &Path, args: &[&str], missing_code: i32) -> Result<Option<String>> {
-    let output = crate::proc::git_command(cwd)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned));
-    }
+    let output = super::git_raw_output(cwd, args)?;
     if output.status.code() == Some(missing_code) {
         return Ok(None);
     }
-    Err(WorktreeErr::Git {
-        cwd: cwd.to_path_buf(),
-        args: args.join(" "),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    })
+    let output = super::git_success(cwd, args, output)?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 fn resolve_forge(origin: Option<&str>) -> ForgeResolution {
