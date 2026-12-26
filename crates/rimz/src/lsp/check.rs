@@ -245,7 +245,21 @@ impl<'a> Context<'a> {
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-        if !query::covers_extension(&self.query.servers, self.query.server.as_deref(), extension) {
+        let unconfigured_named_server = self.query.server.as_deref().is_some_and(|name| {
+            !self.query.servers.contains_key(name)
+                && self
+                    .query
+                    .entries
+                    .iter()
+                    .any(|entry| entry.root == self.query.root && entry.server == name)
+        });
+        if !unconfigured_named_server
+            && !query::covers_extension(
+                &self.query.servers,
+                self.query.server.as_deref(),
+                extension,
+            )
+        {
             return Ok(None);
         }
         if !self.outlines.contains_key(path) {

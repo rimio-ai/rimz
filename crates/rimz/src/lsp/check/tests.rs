@@ -129,6 +129,69 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
 }
 
 #[test]
+fn outline_asks_named_unconfigured_running_server_and_keeps_configured_extension_gate() {
+    let root = tempfile::tempdir().unwrap();
+    let entry: registry::Entry = serde_json::from_value(json!({
+        "root": root.path(), "server": "rust", "nonce": "test",
+        "broker_pid": 0, "broker_start_token": "unused", "state": "ready",
+        "started_at_ms": 0, "estimate_bytes": 0, "settings_hash": "",
+        "request_count": 0, "peak_rss_kb": 0, "leases": []
+    }))
+    .unwrap();
+    let unconfigured = test_query_context(
+        root.path(),
+        vec![entry.clone()],
+        BTreeMap::new(),
+        Some("rust"),
+        None,
+    );
+    let mut context = Context::for_test(&unconfigured, vec![], BTreeMap::new(), "show", None);
+    let outline = context
+        .outline_with(
+            Path::new("src/lib.rs"),
+            |_| Ok(entry.clone()),
+            |_, _| {
+                Ok(query::Output::Answer {
+                    result: json!([]),
+                    document_uri: None,
+                })
+            },
+        )
+        .unwrap();
+    assert!(
+        outline.is_some(),
+        "named running server removed from config must still answer outline"
+    );
+
+    let configured_servers = BTreeMap::from([(
+        "rust".into(),
+        serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let configured = test_query_context(
+        root.path(),
+        vec![entry.clone()],
+        configured_servers,
+        Some("rust"),
+        None,
+    );
+    let mut configured_context =
+        Context::for_test(&configured, vec![], BTreeMap::new(), "show", None);
+    assert!(
+        configured_context
+            .outline_with(
+                Path::new("app.py"),
+                |_| panic!("configured extension gate must still reject app.py"),
+                |_, _| panic!("configured extension gate must still reject app.py"),
+            )
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn outline_requests_stop_after_server_failure() {
     let root = tempfile::tempdir().unwrap();
     let (paths, usage) = usage_room(root.path());
