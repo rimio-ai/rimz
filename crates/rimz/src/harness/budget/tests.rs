@@ -2693,3 +2693,203 @@ fn enforce_reads_caller_fleet_day_spend_without_mutating_snapshot() {
             .is_none()
     );
 }
+
+#[test]
+fn fleet_park_stamp_wins_over_account_park_stamp() {
+    use crate::agents::spending::{
+        ProviderSpendingCache, SpendWindow, write_provider_spending_cache,
+    };
+
+    let (_dir, runtime) = split_shared_roots();
+    runtime.ensure_dirs().unwrap();
+    let config: MachineConfig = toml::from_str(
+        "timezone = 'UTC'\n[harness]\nbudget = '5/day'\n[accounts.budget]\nclaude = '10/day'\n",
+    )
+    .unwrap();
+    let fleet_stamp: Timestamp = "2026-06-02T09:00:00Z".parse().unwrap();
+    let account_stamp: Timestamp = "2026-06-02T10:00:00Z".parse().unwrap();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+    let cutoff = local_day_cutoff_secs(now, &TimeZone::UTC).unwrap();
+
+    let state = agent(0.0, AgentStatus::Idle, Some(now));
+    let key = state.login_key();
+    let account_scope = DailyBudgetScope::Account(key.clone());
+
+    DailyBudgetScope::Fleet
+        .merge_park(
+            &runtime,
+            Some(BudgetParkStamp {
+                at_cost: 6.0,
+                at: fleet_stamp,
+            }),
+        )
+        .unwrap();
+    account_scope
+        .merge_park(
+            &runtime,
+            Some(BudgetParkStamp {
+                at_cost: 12.0,
+                at: account_stamp,
+            }),
+        )
+        .unwrap();
+    write_provider_spending_cache(
+        &runtime.shared_provider_spending_path(),
+        &ProviderSpendingCache {
+            day_cutoff_secs: cutoff,
+            day_by_login: [(
+                key,
+                SpendWindow {
+                    usd: 12.0,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    );
+
+    let snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![state.clone()], now);
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((6.0, cutoff)),
+    );
+    assert_eq!(
+        read_scope_state(&runtime)
+            .parked_at
+            .get(&scope_agent_key(&state)),
+        Some(&fleet_stamp)
+    );
+}
+
+#[test]
+fn prior_day_fleet_park_stamp_is_replaced_when_today_is_over_cap() {
+    let (_dir, runtime) = split_shared_roots();
+    runtime.ensure_dirs().unwrap();
+    let config: MachineConfig =
+        toml::from_str("timezone = 'UTC'\n[harness]\nbudget = '5/day'\n").unwrap();
+    let yesterday: Timestamp = "2026-06-01T18:00:00Z".parse().unwrap();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+    let cutoff = local_day_cutoff_secs(now, &TimeZone::UTC).unwrap();
+
+    DailyBudgetScope::Fleet
+        .merge_park(
+            &runtime,
+            Some(BudgetParkStamp {
+                at_cost: 6.0,
+                at: yesterday,
+            }),
+        )
+        .unwrap();
+    let snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![agent(0.0, AgentStatus::Idle, Some(now))],
+        now,
+    );
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((7.0, cutoff)),
+    );
+    assert_eq!(
+        DailyBudgetScope::Fleet.read_ledger(&runtime, None).parked,
+        Some(BudgetParkStamp {
+            at_cost: 7.0,
+            at: now,
+        })
+    );
+}
+
+#[test]
+fn account_park_merge_keeps_cli_cap_written_after_producer_read() {
+    use crate::agents::spending::{
+        ProviderSpendingCache, SpendWindow, write_provider_spending_cache,
+    };
+
+    let (_dir, runtime) = split_shared_roots();
+    runtime.ensure_dirs().unwrap();
+    let state_paths = state_paths(&runtime);
+    let config: MachineConfig =
+        toml::from_str("timezone = 'UTC'\n[accounts.budget]\nclaude = '10/day'\n").unwrap();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+    let cutoff = local_day_cutoff_secs(now, &TimeZone::UTC).unwrap();
+
+    let state = agent(0.0, AgentStatus::Idle, Some(now));
+    let key = state.login_key();
+    let account_scope = DailyBudgetScope::Account(key.clone());
+    write_provider_spending_cache(
+        &runtime.shared_provider_spending_path(),
+        &ProviderSpendingCache {
+            day_cutoff_secs: cutoff,
+            day_by_login: [(
+                key,
+                SpendWindow {
+                    usd: 12.0,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    );
+    let snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![state], now);
+    let cli_override: BudgetSpec = "25/day".parse().unwrap();
+    enforce(
+        |_| {
+            account_scope
+                .write_ledger(
+                    &runtime,
+                    &state_paths,
+                    &DailyBudgetLedger {
+                        override_spec: Some(cli_override),
+                        raised_cap_usd: Some(30.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            false
+        },
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        None,
+    );
+    let saved = account_scope.read_ledger(&runtime, Some(&state_paths));
+    assert_eq!(saved.override_spec, Some(cli_override));
+    assert_eq!(saved.raised_cap_usd, Some(30.0));
+    assert_eq!(
+        saved.parked,
+        Some(BudgetParkStamp {
+            at_cost: 12.0,
+            at: now,
+        })
+    );
+}
+
+#[test]
+fn clearing_an_agent_cap_leaves_last_interrupt_at() {
+    let interrupted = Timestamp::from_second(150).unwrap();
+    let now = Timestamp::from_second(200).unwrap();
+    let state = agent(6.0, AgentStatus::Idle, Some(now));
+    let mut ledger = BudgetLedger::new("5".parse().unwrap());
+    ledger.disabled = true;
+    ledger.parked = Some(BudgetParkStamp {
+        at_cost: 6.0,
+        at: interrupted,
+    });
+    ledger.last_interrupt_at = Some(interrupted);
+
+    evaluate(&state, &mut ledger, now, &TimeZone::UTC, None);
+    assert_eq!(ledger.parked, None);
+    assert_eq!(ledger.last_interrupt_at, Some(interrupted));
+}

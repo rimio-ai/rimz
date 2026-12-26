@@ -262,6 +262,33 @@ fn configured_margin_controls_the_ping_window_and_cap() {
         &config,
         Duration::from_secs(3600)
     ));
+
+    let mut short = sleeping();
+    short.context = Some(crate::agents::AgentContext {
+        last_cache_write: Some(crate::agents::context::CacheWriteRetention::FiveMinutes),
+        ..Default::default()
+    });
+    let max = Duration::from_secs(600);
+    let verdicts = ["4m", "5m", "6m"].map(|margin| {
+        let margin_config: HarnessConfig = toml::from_str(&format!(
+            "keep_warm_min_ttl = 'off'\nprompt_cache_margin = '{margin}'\ncache_keepalive_max = '10m'"
+        ))
+        .unwrap();
+        (
+            margin,
+            should_keepalive(&short, &margin_config, None, ts(240)),
+            holds(&short, Some(TWO_HOURS), &margin_config, ts(240)),
+            final_ping(&short, &margin_config, ts(600)),
+        )
+    });
+    assert_eq!(
+        verdicts,
+        [
+            ("4m", true, Some(TWO_HOURS), Some(max)),
+            ("5m", false, None, None),
+            ("6m", false, None, None),
+        ]
+    );
 }
 
 #[test]
