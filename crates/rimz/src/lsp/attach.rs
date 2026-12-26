@@ -14,6 +14,7 @@ pub struct Target {
     project: PathBuf,
     server: String,
     servers: BTreeMap<String, LspServerConfig>,
+    held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
     policy: crate::config::LspConfig,
     runtime: crate::RuntimePaths,
 }
@@ -57,11 +58,13 @@ impl Target {
             server,
         )?;
         effective.lsp_servers.retain(|name, _| name == &server);
+        effective.held_lsp_servers.retain(|name, _| name == &server);
         Ok(Self {
             root,
             project: workspace.launch_repo_root().to_owned(),
             server,
             servers: effective.lsp_servers,
+            held_servers: effective.held_lsp_servers,
             policy: machine.lsp,
             runtime: crate::RuntimePaths::for_project_root(&workspace.project_root)?,
         })
@@ -74,14 +77,13 @@ impl Target {
                     .into(),
             ));
         }
-        let no_held = BTreeMap::new();
         super::reconcile::run_logging(
             super::reconcile::Scope::Server {
                 root: &self.root,
                 server: &self.server,
             },
             &self.servers,
-            &no_held,
+            &self.held_servers,
             "before attach",
         );
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -104,6 +106,12 @@ impl Target {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Some(entry) => {
+                    if super::reconcile::classify(&entry, &self.servers, &self.held_servers)
+                        == super::reconcile::Disposition::Untrusted
+                        && let Some(refusal) = self.held_servers.get(&entry.server)
+                    {
+                        return Err(LspErr::Held(refusal.clone()));
+                    }
                     return Ok(admission::Admitted {
                         admitted: vec![entry],
                         ..Default::default()
@@ -115,7 +123,7 @@ impl Target {
                             root: &self.root,
                             project: &self.project,
                             servers: &self.servers,
-                            held_servers: &no_held,
+                            held_servers: &self.held_servers,
                             policy: &self.policy,
                             runtime: &self.runtime,
                         },
@@ -612,6 +620,7 @@ mod tests {
             project: project.clone(),
             server: "rust".into(),
             servers: BTreeMap::new(),
+            held_servers: BTreeMap::new(),
             policy: crate::config::LspConfig::default(),
             runtime: crate::RuntimePaths::for_project_root(&project).unwrap(),
         };
@@ -623,6 +632,94 @@ mod tests {
         assert!(
             matches!(&err, LspErr::Protocol(msg) if msg.contains("private PID namespace")),
             "expected private PID namespace refusal, got {err}"
+        );
+    }
+
+    #[test]
+    fn target_admit_refuses_surviving_untrusted_broker() {
+        use std::os::unix::net::UnixListener;
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = registry::directory(&root, "rust").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let listener = UnixListener::bind(dir.join("sock")).unwrap();
+
+        let pid = std::process::id();
+        let entry: registry::Entry = serde_json::from_value(json!({
+            "root": root,
+            "server": "rust",
+            "nonce": "surviving-untrusted",
+            "broker_pid": pid,
+            "broker_start_token": crate::proc::process_start_token(pid).unwrap(),
+            "server_pid": null,
+            "server_start_token": null,
+            "state": "ready",
+            "started_at_ms": 0,
+            "ready_at_ms": 0,
+            "estimate_bytes": 1,
+            "settings_hash": "untrusted-project-hash",
+            "request_count": 0,
+            "last_request_at_ms": null,
+            "peak_rss_kb": 0,
+            "leases": []
+        }))
+        .unwrap();
+        registry::publish(&entry).unwrap();
+
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["op"], "retire");
+            assert_eq!(req["reason"], "untrusted");
+            writeln!(
+                stream,
+                r#"{{"ok":true,"exiting":false,"nonce":"surviving-untrusted"}}"#
+            )
+            .unwrap();
+        });
+
+        let machine_cfg: LspServerConfig = serde_json::from_value(json!({
+            "command": ["stub"],
+            "extensions": ["rs"],
+            "root-markers": ["Cargo.toml"]
+        }))
+        .unwrap();
+        let refusal = crate::trust::HeldItemRefusal::direct(
+            crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+            crate::trust::ItemState::Changed,
+            None,
+            None,
+        );
+        let target = Target {
+            root: root.clone(),
+            project: root.clone(),
+            server: "rust".into(),
+            servers: BTreeMap::from([("rust".into(), machine_cfg)]),
+            held_servers: BTreeMap::from([("rust".into(), refusal.clone())]),
+            policy: crate::config::LspConfig::default(),
+            runtime: crate::RuntimePaths::for_project_root(&root).unwrap(),
+        };
+        let mut queue = admission::WaitQueue::default();
+        let err = target
+            .admit(&mut queue)
+            .err()
+            .expect("surviving untrusted broker must not be admitted");
+        broker.join().unwrap();
+        assert!(
+            matches!(&err, LspErr::Held(got) if *got == refusal),
+            "expected held refusal, got {err}"
         );
     }
 }

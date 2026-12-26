@@ -8020,3 +8020,135 @@ fn lsp_admit_non_table_lsp_stops_sibling_broker_and_emits_ignored_notice() {
 
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn lsp_attach_without_server_force_retires_drifted_project_broker_before_attaching_machine_namesake()
+ {
+    let env = Env::new();
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let stub_json = serde_json::to_string(&stub).unwrap();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let machine_toml = format!(
+        "[lsp]\nreserve-percent = 0\nreserve-min = '0'\n\
+         [lsp.servers.rust]\ncommand = [{stub_json}]\nextensions = ['rs']\n\
+         root-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n\
+         init-options = {{ origin = 'machine' }}\n"
+    );
+    let machine_config_path = env.rimz_home().join("config.toml");
+    std::fs::write(&machine_config_path, &machine_toml).unwrap();
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[lsp.servers.rust]\ncommand = [{stub_json}]\nextensions = ['rs']\n\
+             root-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n\
+             init-options = {{ origin = 'project-v1' }}\n"
+        ),
+    );
+    env.rimz()
+        .args(["trust", "grant", "lsp:rust"])
+        .assert()
+        .success();
+
+    let machine_cfg =
+        MachineConfig::parse_text(&machine_config_path, &machine_toml, &env.rimz_home()).unwrap();
+    let machine_hash = rimz::lsp::history::settings_hash(&machine_cfg.lsp.servers["rust"]);
+    let first_frame = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"rootUri": url::Url::from_directory_path(&env.project_root).unwrap().to_string()}
+    });
+
+    let mut first = env
+        .rimz()
+        .args(["lsp", "attach"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first_in = first.stdin.take().unwrap();
+    rimz::lsp::protocol::write_frame(&mut first_in, &first_frame).unwrap();
+    let mut first_out = BufReader::new(first.stdout.take().unwrap());
+    assert_eq!(
+        rimz::lsp::protocol::read_frame(&mut first_out).unwrap()["id"],
+        1
+    );
+
+    let before: Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["lsp", "status", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let project_broker_pid = before["broker_pid"].as_u64().unwrap();
+    let project_hash = before["settings_hash"].as_str().unwrap().to_owned();
+    assert_ne!(
+        project_hash, machine_hash,
+        "granted project override must start with project settings"
+    );
+
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[lsp.servers.rust]\ncommand = [{stub_json}]\nextensions = ['rs']\n\
+             root-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n\
+             init-options = {{ origin = 'project-v2' }}\n"
+        ),
+    );
+
+    let mut second = env
+        .rimz()
+        .args(["lsp", "attach"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut second_in = second.stdin.take().unwrap();
+    rimz::lsp::protocol::write_frame(&mut second_in, &first_frame).unwrap();
+    let mut second_out = BufReader::new(second.stdout.take().unwrap());
+    assert_eq!(
+        rimz::lsp::protocol::read_frame(&mut second_out).unwrap()["id"],
+        1
+    );
+
+    let list_output = env.rimz().args(["lsp", "list", "--json"]).output().unwrap();
+    assert!(list_output.status.success(), "{list_output:?}");
+    let rows: Vec<Value> = serde_json::from_slice(&list_output.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let after = &rows[0];
+    assert_ne!(
+        after["broker_pid"].as_u64().unwrap(),
+        project_broker_pid,
+        "attach must replace the drifted project broker instead of reusing it"
+    );
+    assert_eq!(
+        after["settings_hash"].as_str().unwrap(),
+        machine_hash,
+        "attach must connect to the machine namesake broker after project drift"
+    );
+    assert_eq!(after["attached"].as_array().unwrap().len(), 1);
+    assert_eq!(after["attached"][0]["pid"], second.id());
+
+    drop(first_in);
+    let first_exit = first.wait_with_output().unwrap();
+    assert_eq!(
+        first_exit.status.code(),
+        Some(3),
+        "drifted project editor must be evicted with untrusted stop: {}",
+        String::from_utf8_lossy(&first_exit.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&first_exit.stderr).contains("untrusted"),
+        "{}",
+        String::from_utf8_lossy(&first_exit.stderr)
+    );
+
+    drop(second_in);
+    let second_exit = second.wait_with_output().unwrap();
+    assert!(second_exit.status.success(), "{second_exit:?}");
+    let _ = env.rimz().args(["lsp", "stop", "--all"]).output();
+}
