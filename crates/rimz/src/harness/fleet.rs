@@ -81,323 +81,222 @@ pub fn reporting_fleet<'a>(
     fleet
 }
 
-/// Whether `launcher` launched anyone at all, answered from the agent rows
-/// alone so a caller can skip reading the runs directory.
-pub(super) fn has_members<'a>(
-    agents: impl IntoIterator<Item = &'a AgentState> + Clone,
-    launcher: &AgentState,
-) -> bool {
-    !reporting_fleet(agents, launcher).is_empty()
-}
-
 /// Newest non-peer run and all open or unclaimed peer turns per member, deduplicated by run id and
 /// ordered as [`reporting_fleet`] orders its members. A member whose selected run reports to nobody
 /// has no row.
 pub struct FleetRuns<'a>(Vec<(&'a AgentState, &'a RunRecord)>);
 
-type AgentKey = (AgentKind, AgentSessionId);
-
-#[derive(Hash, PartialEq, Eq)]
-enum RunMatchKey {
-    Session(AgentKind, AgentSessionId),
-    Launch(AgentSessionId),
-    Name(AgentKind, String),
+fn push_unique(bucket: &mut Vec<usize>, index: usize) {
+    if bucket.last() != Some(&index) {
+        bucket.push(index);
+    }
 }
 
-#[derive(Default)]
-struct SelectedRuns<'a> {
-    newest: Option<(usize, &'a RunRecord)>,
-    peers: Vec<(usize, &'a RunRecord)>,
-}
-
-/// `agents::state::launch_members` as hash keys: same-kind rows answering to
-/// an id, plus rows whose launch key is the launch of the same-kind session it
-/// names: any kind by `launch_id`, the same kind by the session id of a row
-/// holding none.
-#[derive(Default)]
-pub(super) struct LaunchRows {
-    answers: HashMap<AgentKey, Vec<usize>>,
-    launches: HashMap<AgentSessionId, Vec<usize>>,
-    aliases: HashMap<AgentKey, (usize, Option<AgentSessionId>)>,
-}
-
-impl LaunchRows {
-    pub(super) fn new<'a>(agents: impl IntoIterator<Item = &'a AgentState>) -> Self {
-        let mut rows = Self::default();
-        for (index, agent) in agents
-            .into_iter()
-            .enumerate()
-            .filter(|(_, agent)| !agent.is_provider_subagent())
-        {
-            rows.aliases
-                .entry((agent.kind.clone(), agent.agent_id.clone()))
-                .or_insert_with(|| (index, agent.launch_id.clone()));
-            let ids: HashSet<_> = agent.identity_ids().collect();
-            for id in ids {
-                rows.answers
-                    .entry((agent.kind.clone(), id.clone()))
-                    .or_default()
-                    .push(index);
+fn join_fleet_runs<'a, I>(
+    fleet: Vec<&'a AgentState>,
+    mut runs_for: impl FnMut(&'a AgentState) -> I,
+) -> FleetRuns<'a>
+where
+    I: IntoIterator<Item = &'a RunRecord>,
+{
+    let mut seen = HashSet::new();
+    let mut joined = Vec::new();
+    for child in fleet {
+        let mut newest: Option<&'a RunRecord> = None;
+        let mut peers = Vec::new();
+        for run in runs_for(child) {
+            if !run.matches_agent(child) {
+                continue;
             }
-            if let Some(id) = &agent.launch_id {
-                rows.launches.entry(id.clone()).or_default().push(index);
+            if run.peer.is_some() {
+                if !run.status.is_terminal() || run.owes_report() {
+                    peers.push(run);
+                }
+            } else if newest.is_none_or(|previous| previous.started_at <= run.started_at) {
+                newest = Some(run);
             }
         }
-        rows
+        for run in newest.into_iter().chain(peers) {
+            if FleetRuns::reports_to_launcher(run) && seen.insert(&run.run_id) {
+                joined.push((child, run));
+            }
+        }
+    }
+    FleetRuns(joined)
+}
+
+pub(super) struct LaunchRows<'a> {
+    agents: Vec<&'a AgentState>,
+    by_id: HashMap<&'a AgentSessionId, Vec<usize>>,
+}
+
+impl<'a> LaunchRows<'a> {
+    pub(super) fn new(agents: impl IntoIterator<Item = &'a AgentState>) -> Self {
+        let agents: Vec<_> = agents.into_iter().collect();
+        let mut by_id = HashMap::new();
+        for (index, agent) in agents.iter().enumerate() {
+            for id in agent.identity_ids() {
+                push_unique(by_id.entry(id).or_default(), index);
+            }
+        }
+        Self { agents, by_id }
     }
 
-    pub(super) fn members(&self, kind: &AgentKind, id: &AgentSessionId) -> Vec<usize> {
-        let key = (kind.clone(), id.clone());
-        let mut members = self.answers.get(&key).cloned().unwrap_or_default();
-        if let Some(launch) = self.launches.get(id) {
-            members.extend(launch);
-        }
-        if let Some((_, Some(alias))) = self.aliases.get(&key) {
-            if let Some((root, None)) = self.aliases.get(&(kind.clone(), alias.clone())) {
-                members.push(*root);
+    pub(super) fn near(&self, id: &AgentSessionId) -> Vec<&'a AgentState> {
+        self.near_indices(id)
+            .into_iter()
+            .map(|index| self.agents[index])
+            .collect()
+    }
+
+    fn near_indices(&self, id: &AgentSessionId) -> Vec<usize> {
+        let Some(direct) = self.by_id.get(id) else {
+            return Vec::new();
+        };
+        let mut indices = direct.clone();
+        for &index in direct {
+            if let Some(launch) = self.agents[index].launch_id.as_ref()
+                && launch != id
+                && let Some(siblings) = self.by_id.get(launch)
+            {
+                indices.extend_from_slice(siblings);
             }
-            if let Some(siblings) = self.launches.get(alias) {
-                members.extend(siblings);
-            }
         }
-        members.sort_unstable();
-        members.dedup();
-        members
+        indices.sort_unstable();
+        indices.dedup();
+        indices
     }
 }
 
 /// One projection's keyed fleet joins; member and run order match [`FleetRuns::of`].
 pub(super) struct FleetRunIndex<'a> {
     agents: &'a [AgentState],
-    members: Vec<Vec<usize>>,
-    selected: HashMap<RunMatchKey, SelectedRuns<'a>>,
-    teams: Vec<Vec<&'a RunRecord>>,
+    runs: &'a [RunRecord],
+    launch_rows: LaunchRows<'a>,
+    children: HashMap<&'a AgentSessionId, Vec<usize>>,
+    runs_by_id: HashMap<&'a AgentSessionId, Vec<usize>>,
+    runs_by_name: HashMap<&'a str, Vec<usize>>,
+    owed_teams: HashMap<&'a AgentSessionId, Vec<(usize, &'a AgentState, &'a RunRecord)>>,
 }
 
 impl<'a> FleetRunIndex<'a> {
     pub(super) fn new(agents: &'a [AgentState], runs: &'a [RunRecord]) -> Self {
         let launch_rows = LaunchRows::new(agents);
-        let mut children: HashMap<AgentKey, Vec<usize>> = HashMap::new();
-        let mut children_by_id: HashMap<&AgentSessionId, Vec<usize>> = HashMap::new();
-        let mut launchers: HashMap<AgentKey, Vec<usize>> = HashMap::new();
-        let mut launchers_by_launch: HashMap<&AgentSessionId, Vec<usize>> = HashMap::new();
+        let mut children: HashMap<_, Vec<_>> = HashMap::new();
         for (index, agent) in agents.iter().enumerate() {
-            if let Some(launch) = &agent.launch_id {
-                launchers_by_launch.entry(launch).or_default().push(index);
-            }
             if !agent.is_team_seat()
-                && let Some((kind, id)) = report_recipient(agent)
+                && let Some((_, id)) = report_recipient(agent)
             {
-                children
-                    .entry((kind.clone(), id.clone()))
-                    .or_default()
-                    .push(index);
-                children_by_id.entry(id).or_default().push(index);
-            }
-            let ids: HashSet<_> = agent.identity_ids().collect();
-            for id in ids {
-                launchers
-                    .entry((agent.kind.clone(), id.clone()))
-                    .or_default()
-                    .push(index);
+                children.entry(id).or_default().push(index);
             }
         }
-        let mut fleets: HashMap<AgentKey, Vec<usize>> = HashMap::new();
-        let members = agents
-            .iter()
-            .map(|launcher| {
-                let key = (
-                    launcher.kind.clone(),
-                    launcher
-                        .launch_id
-                        .as_ref()
-                        .unwrap_or(&launcher.agent_id)
-                        .clone(),
-                );
-                let group = fleets.entry(key.clone()).or_insert_with(|| {
-                    let group = launch_rows.members(&key.0, &key.1);
-                    let mut keys = HashSet::new();
-                    for member in group.iter().map(|index| &agents[*index]) {
-                        for id in member.identity_ids() {
-                            keys.insert((member.kind.clone(), id.clone()));
-                        }
-                    }
-                    // `AgentState::launcher_is` matches a current launch id
-                    // across kinds.
-                    let mut members: Vec<_> = keys
-                        .iter()
-                        .filter_map(|key| children.get(key))
-                        .chain(
-                            group
-                                .iter()
-                                .filter_map(|index| agents[*index].launch_id.as_ref())
-                                .filter_map(|id| children_by_id.get(id)),
-                        )
-                        .flatten()
-                        .copied()
-                        .collect();
-                    members.sort_unstable();
-                    members.dedup();
-                    members.sort_by_key(|index| {
-                        (
-                            agents[*index].registered_at,
-                            agents[*index].agent_id.clone(),
-                        )
-                    });
-                    members
-                });
-                let mut members = group.clone();
-                if launcher.is_provider_subagent() {
-                    for id in launcher.identity_ids() {
-                        if let Some(direct) = children.get(&(launcher.kind.clone(), id.clone())) {
-                            members.extend(direct);
-                        }
-                    }
-                    members.sort_unstable();
-                    members.dedup();
-                    members.sort_by_key(|index| {
-                        (
-                            agents[*index].registered_at,
-                            agents[*index].agent_id.clone(),
-                        )
-                    });
-                }
-                members
-            })
-            .collect();
-        let mut selected: HashMap<RunMatchKey, SelectedRuns<'a>> = HashMap::new();
-        let mut teams = vec![Vec::new(); agents.len()];
-        let mut team_launchers: HashMap<AgentKey, Vec<usize>> = HashMap::new();
+        let mut runs_by_id = HashMap::new();
+        let mut runs_by_name: HashMap<_, Vec<_>> = HashMap::new();
+        let mut owed_teams: HashMap<_, Vec<_>> = HashMap::new();
+        let mut team_leaders = HashMap::new();
         for (run_index, run) in runs.iter().enumerate() {
-            let mut keys = Vec::new();
-            if let Some(peer) = &run.peer {
-                keys.push(RunMatchKey::Launch(peer.launch_id.clone()));
-                if let Some(id) = &run.agent_id {
-                    keys.push(RunMatchKey::Session(run.kind.clone(), id.clone()));
-                }
-            } else if let Some(team) = &run.team {
-                keys.push(RunMatchKey::Launch(team.launch_id.clone()));
-            } else if let Some(launch) = &run.launch_id {
-                keys.push(RunMatchKey::Launch(launch.clone()));
-            } else {
-                if let Some(id) = &run.agent_id {
-                    keys.push(RunMatchKey::Session(run.kind.clone(), id.clone()));
-                }
-                if let Some(name) = &run.agent_name {
-                    keys.push(RunMatchKey::Name(run.kind.clone(), name.clone()));
-                }
+            for id in [
+                run.peer.as_ref().map(|peer| &peer.launch_id),
+                run.team.as_ref().map(|team| &team.launch_id),
+                run.launch_id.as_ref(),
+                run.agent_id.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                push_unique(runs_by_id.entry(id).or_default(), run_index);
             }
-            for key in keys {
-                let selected = selected.entry(key).or_default();
-                if run.peer.is_some() {
-                    if !run.status.is_terminal() || run.owes_report() {
-                        selected.peers.push((run_index, run));
-                    }
-                } else if selected
-                    .newest
-                    .is_none_or(|(_, previous)| previous.started_at <= run.started_at)
-                {
-                    selected.newest = Some((run_index, run));
-                }
+            if run.agent_launch_id().is_none()
+                && let Some(name) = run.agent_name.as_deref()
+            {
+                runs_by_name.entry(name).or_default().push(run_index);
             }
             if !run.status.is_terminal()
-                && run.report_to == ReportTo::Launcher
+                && FleetRuns::reports_to_launcher(run)
                 && let Some(team) = &run.team
             {
-                let owners = team_launchers
-                    .entry((run.kind.clone(), team.launch_id.clone()))
+                let leader = *team_leaders
+                    .entry((&run.kind, &team.launch_id))
                     .or_insert_with(|| {
-                        let group = launch_rows.members(&run.kind, &team.launch_id);
                         crate::address::launch_row(
-                            group.iter().map(|index| &agents[*index]),
+                            launch_rows.near(&team.launch_id),
                             &run.kind,
                             &team.launch_id,
                         )
-                        .and_then(|leader| leader.launcher())
-                        // `AgentState::launcher_is` matches a current launch id across kinds.
-                        .map(|(kind, id)| {
-                            let mut owners: Vec<usize> = launchers
-                                .get(&(kind.clone(), id.clone()))
-                                .into_iter()
-                                .chain(launchers_by_launch.get(id))
-                                .flatten()
-                                .copied()
-                                .collect();
-                            owners.sort_unstable();
-                            owners.dedup();
-                            owners
-                        })
-                        .unwrap_or_default()
                     });
-                for index in owners {
-                    teams[*index].push(run);
+                if let Some(leader) = leader
+                    && let Some((_, launcher_id)) = leader.launcher()
+                {
+                    owed_teams
+                        .entry(launcher_id)
+                        .or_default()
+                        .push((run_index, leader, run));
                 }
             }
         }
         Self {
             agents,
-            members,
-            selected,
-            teams,
+            runs,
+            launch_rows,
+            children,
+            runs_by_id,
+            runs_by_name,
+            owed_teams,
         }
     }
 
     pub(super) fn of(&self, launcher: usize) -> FleetRuns<'a> {
-        let mut seen = HashSet::new();
-        let mut seen_groups = HashSet::new();
-        let mut fleet = Vec::new();
-        for index in &self.members[launcher] {
-            let child = &self.agents[*index];
-            let mut keys = vec![
-                RunMatchKey::Session(child.kind.clone(), child.agent_id.clone()),
-                RunMatchKey::Launch(child.agent_id.clone()),
-            ];
-            if let Some(id) = &child.launch_id
-                && id != &child.agent_id
-            {
-                keys.push(RunMatchKey::Launch(id.clone()));
-            }
-            if let Some(name) = &child.name {
-                keys.push(RunMatchKey::Name(child.kind.clone(), name.clone()));
-            }
-            let groups: Vec<_> = keys
-                .iter()
-                .filter_map(|key| self.selected.get_key_value(key))
-                .collect();
-            let newest = groups
-                .iter()
-                .filter_map(|(_, selected)| selected.newest)
-                .max_by_key(|(index, run)| (run.started_at, *index));
-            if let Some((_, run)) = newest
-                && run.report_to == ReportTo::Launcher
-                && seen.insert(&run.run_id)
-            {
-                fleet.push((child, run));
-            }
-            let mut peers: Vec<_> = groups
-                .into_iter()
-                .filter(|(key, _)| seen_groups.insert(*key))
-                .map(|(_, selected)| selected.peers.iter().peekable())
-                .collect();
-            while let Some(source) = peers
-                .iter_mut()
-                .enumerate()
-                .filter_map(|(source, peers)| peers.peek().map(|(index, _)| (source, *index)))
-                .min_by_key(|(_, index)| *index)
-                .map(|(source, _)| source)
-            {
-                // The selected source was just peeked and cannot be empty.
-                let (_, run) = peers[source].next().expect("peeked peer run");
-                if run.report_to == ReportTo::Launcher && seen.insert(&run.run_id) {
-                    fleet.push((child, *run));
-                }
-            }
+        let launcher = &self.agents[launcher];
+        let near = self.launch_rows.near_indices(launcher.launch_key());
+        let mut pool: Vec<_> = near
+            .iter()
+            .flat_map(|&index| self.agents[index].identity_ids())
+            .filter_map(|id| self.children.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        if pool.is_empty() {
+            return FleetRuns(Vec::new());
         }
-        FleetRuns(fleet)
+        pool.extend_from_slice(&near);
+        pool.sort_unstable();
+        pool.dedup();
+        let fleet = reporting_fleet(pool.iter().map(|&index| &self.agents[index]), launcher);
+        join_fleet_runs(fleet, |child| {
+            let mut indices: Vec<_> = [
+                self.runs_by_id.get(&child.agent_id),
+                child
+                    .launch_id
+                    .as_ref()
+                    .and_then(|id| self.runs_by_id.get(id)),
+                child
+                    .name
+                    .as_deref()
+                    .and_then(|name| self.runs_by_name.get(name)),
+            ]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            indices.into_iter().map(|index| &self.runs[index])
+        })
     }
 
-    pub(super) fn owed_team_runs(&self, launcher: usize) -> &[&'a RunRecord] {
-        &self.teams[launcher]
+    pub(super) fn owed_team_runs(&self, launcher: usize) -> Vec<&'a RunRecord> {
+        let launcher = &self.agents[launcher];
+        let mut owed: Vec<_> = launcher
+            .identity_ids()
+            .filter_map(|id| self.owed_teams.get(id))
+            .flatten()
+            .filter(|(_, leader, _)| leader.launcher_is(launcher))
+            .map(|&(run_index, _, run)| (run_index, run))
+            .collect();
+        owed.sort_unstable_by_key(|(index, _)| *index);
+        owed.dedup_by_key(|(index, _)| *index);
+        owed.into_iter().map(|(_, run)| run).collect()
     }
 }
 
@@ -486,27 +385,7 @@ impl<'a> FleetRuns<'a> {
         runs: &'a [RunRecord],
         launcher: &AgentState,
     ) -> Self {
-        let mut seen = HashSet::new();
-        Self(
-            reporting_fleet(agents, launcher)
-                .into_iter()
-                .flat_map(|child| {
-                    let newest = runs
-                        .iter()
-                        .filter(|run| run.peer.is_none() && run.matches_agent(child))
-                        .max_by_key(|run| run.started_at);
-                    newest
-                        .into_iter()
-                        .chain(runs.iter().filter(move |run| {
-                            run.peer.is_some()
-                                && run.matches_agent(child)
-                                && (!run.status.is_terminal() || run.owes_report())
-                        }))
-                        .map(move |run| (child, run))
-                })
-                .filter(|(_, run)| Self::reports_to_launcher(run) && seen.insert(&run.run_id))
-                .collect(),
-        )
+        join_fleet_runs(reporting_fleet(agents, launcher), |_| runs.iter())
     }
 
     pub(super) fn is_empty(&self) -> bool {

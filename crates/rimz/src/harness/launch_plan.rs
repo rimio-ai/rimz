@@ -237,12 +237,7 @@ impl AgentTempOwners {
                     *parents
                         .entry((kind.clone(), id.clone()))
                         .or_insert_with(|| {
-                            let members = launch_rows.members(kind, id);
-                            crate::address::launch_row(
-                                members.iter().map(|&index| agents[index]),
-                                kind,
-                                id,
-                            )
+                            crate::address::launch_row(launch_rows.near(id), kind, id)
                         })
                 });
                 (

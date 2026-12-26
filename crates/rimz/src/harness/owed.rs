@@ -100,7 +100,7 @@ pub(super) fn read_owed_wake<T>(
     let rows = store.audit_rows()?;
     let row = rows.find(kind, agent_id);
     if let Some(launcher) = row {
-        let has_members = super::fleet::has_members(rows.iter(), launcher);
+        let has_members = !super::fleet::reporting_fleet(rows.iter(), launcher).is_empty();
         let launched_team = rows
             .iter()
             .any(|agent| agent.is_team_seat() && agent.launcher_is(launcher));
