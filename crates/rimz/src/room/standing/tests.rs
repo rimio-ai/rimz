@@ -308,8 +308,6 @@ fn the_agents_column_is_the_refusal_count_with_nothing_launching() {
     ended.ended_at = Some(jiff::Timestamp::UNIX_EPOCH);
     let mut native_child = agent(Some("team"));
     native_child.parent_agent_id = Some("root".into());
-    // A remote conversation the account's daemon serves: its owner lives and
-    // it has no pane, so the daemon's own record speaks for it.
     let mut daemon_session = agent(Some("team"));
     daemon_session.pane = None;
     daemon_session.runtime_owner = Some(crate::store::runtime::current_process_owner(
@@ -448,8 +446,6 @@ fn an_account_counts_its_other_live_agents_and_never_the_one_launching() {
         ended,
     ];
     let team = LoginKey::new(kind("codex"), name("team"));
-    // A seat of the same batch, or a row a rebirth recovered: no pane, so no
-    // provider that could be writing.
     assert_eq!(count_others_on(&agents, &team, &[]), 0);
     let agents = agents.map(|mut agent| {
         agent.pane = Some(crate::pane::PaneRef::from_id(
@@ -489,8 +485,6 @@ fn an_account_stops_counting_a_row_whose_owner_process_is_dead() {
     };
     let team = LoginKey::new(kind("codex"), name("team"));
     let count = |owner| count_others_on(&[agent(owner)], &team, &[]);
-    // A launch that failed after its pane was bound, or a wrapper killed
-    // outright: the row is not ended, and nothing behind it can write.
     let dead = RuntimeOwner::new(RuntimeOwnerKind::Agent, "peer", u32::MAX, None);
     assert_eq!(count(Some(dead)), 0);
     let live = crate::store::runtime::current_process_owner(RuntimeOwnerKind::Agent, "peer");

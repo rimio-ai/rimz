@@ -1,5 +1,3 @@
-//! Configuration problems that a room can open without, retained for its readers.
-
 use crate::ResolvedWorkspace;
 use crate::config::definitions::{DefinitionCause, DefinitionErr};
 use crate::config::{ConfigErr, MachineConfig, TmuxConfig};

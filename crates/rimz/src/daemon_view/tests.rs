@@ -40,7 +40,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     let prepare =
         |_: &record::WorkspaceRecord| Some(crate::remote_control::ReadinessSnapshot::disabled());
 
-    // Dashboard target does not probe readiness and opens only dashboard.
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
@@ -60,7 +59,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     );
     assert_eq!(opened, [DASHBOARD_VIEW_NAME]);
 
-    // Present, non-authoritative, or error listings open nothing.
     for mut current in [
         Ok(reopen_listing(
             vec![pane(None, Some(DASHBOARD_VIEW_NAME))],
@@ -84,7 +82,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
         );
     }
 
-    // Daemons target refuses with NoDaemons when no host is scheduled.
     assert_eq!(
         reopen_daemon_view_with(
             &workspace_id,
@@ -99,7 +96,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
         ReopenOutcome::NoDaemons,
     );
 
-    // Daemons target opens only rimzd when hosts are scheduled.
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
@@ -119,7 +115,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     );
     assert_eq!(opened, [DAEMONS_VIEW_NAME]);
 
-    // All target reopens both views when both are closed and daemons are scheduled.
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
@@ -139,7 +134,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     );
     assert_eq!(opened, [DASHBOARD_VIEW_NAME, DAEMONS_VIEW_NAME]);
 
-    // All target opens only dashboard (never NoDaemons) when no daemon is scheduled.
     let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
@@ -159,7 +153,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     );
     assert_eq!(opened, [DASHBOARD_VIEW_NAME]);
 
-    // All target returns None when dashboard is open and no daemon is scheduled.
     assert_eq!(
         reopen_daemon_view_with(
             &workspace_id,
@@ -177,7 +170,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
         ReopenOutcome::None,
     );
 
-    // Launch error, AlreadyRunning, and Deferred outcomes propagate.
     assert_eq!(
         reopen_daemon_view_with(
             &workspace_id,
@@ -225,8 +217,6 @@ fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled()
     let sidebar = test_sidebar_options(dir.path(), "rimz-no-daemons");
     let machine = crate::config::MachineConfig::default();
 
-    // All target with dashboard present and an unresolvable record/build in a
-    // no-daemon room narrows to Dashboard and returns None without resolving.
     let present = MockBackgroundMux::with_views(&[DASHBOARD_VIEW_NAME]);
     assert_eq!(
         reopen_daemon_view_for(
@@ -244,8 +234,6 @@ fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled()
         vec![DASHBOARD_VIEW_NAME.to_owned()],
     );
 
-    // Daemons target with an unresolvable record/build in a no-daemon room
-    // yields NoDaemons immediately before locking, listing, or resolving.
     let empty = MockBackgroundMux::new(Duration::ZERO);
     let lock = sidebar
         .runtime
@@ -267,8 +255,6 @@ fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled()
     drop(held);
     assert!(empty.opened_views.lock().unwrap().is_empty());
 
-    // All target with dashboard closed in a no-daemon room narrows to
-    // Dashboard, resolves once, and reopens only dashboard without probing.
     let mut resolves = 0;
     assert_eq!(
         reopen_daemon_view_for(
@@ -859,13 +845,10 @@ fn managed_pane_reconciliation_scopes_matching_strictly_by_view_name() {
         ),
     ];
 
-    // Dashboard ignores the content supervisor running in rimzd and does not
-    // close the Claude pane in dashboard.
     let dashboard = managed_pane_reconciliation(&dashboard_view(), &present);
     assert_eq!(dashboard.spawn.len(), 1);
     assert!(dashboard.close.is_empty());
 
-    // Daemons ignores the Claude panes in `work` and `dashboard`.
     let missing = managed_pane_reconciliation(&daemons_view(), &present)
         .spawn
         .into_iter()
@@ -1175,7 +1158,6 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
     assert_eq!((builds.get(), repairs.get()), (1, 1));
     assert_eq!(crate::proc::testkit::spawn_count(), spawns);
 
-    // Membership changes in either dashboard or rimzd trigger one repair pass.
     let mut changed = healthy.clone();
     let mut shell = pane_with_id("%20", Some("zsh"), Some(DASHBOARD_VIEW_NAME));
     shell.session_name = "rimz-demo".to_owned();
@@ -1253,7 +1235,6 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
         ));
 
         let mut missing = healthy.clone();
-        // Removing one pane directly is the backend-neutral missing case.
         missing
             .tabs
             .iter_mut()
@@ -1280,9 +1261,6 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
             now_ms + crate::sidebar::timing::EVENT_PANE_TTL.as_millis() as u64 + 1,
         ));
 
-        // Both background views closed: skips when no daemons are scheduled
-        // (dashboard stays closed), repairs to auto-open rimzd when daemons
-        // are scheduled.
         let both_closed = crate::sidebar::frame::assemble_frame(
             vec![pane(Some("zsh"), Some("work"))],
             now_ms,
@@ -1301,7 +1279,6 @@ fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
             now_ms
         ));
 
-        // Only dashboard closed while rimzd is healthy: stays closed (Skip).
         let mut only_dashboard_closed = healthy.clone();
         only_dashboard_closed
             .tabs
@@ -1362,14 +1339,14 @@ fn dashboard_stats_marker_requires_managed_rimz_supervisor_argv() {
 
 struct MockBackgroundMux {
     opened_views: std::sync::Mutex<Vec<String>>,
-    open_delay: Duration,
+    interleave_delay: Duration,
 }
 
 impl MockBackgroundMux {
-    fn new(open_delay: Duration) -> Self {
+    fn new(interleave_delay: Duration) -> Self {
         Self {
             opened_views: std::sync::Mutex::new(Vec::new()),
-            open_delay,
+            interleave_delay,
         }
     }
 
@@ -1378,7 +1355,7 @@ impl MockBackgroundMux {
             opened_views: std::sync::Mutex::new(
                 views.iter().map(|name| (*name).to_owned()).collect(),
             ),
-            open_delay: Duration::ZERO,
+            interleave_delay: Duration::ZERO,
         }
     }
 }
@@ -1416,10 +1393,8 @@ impl MuxBackend for MockBackgroundMux {
         if already {
             return Ok(BackgroundViewLaunch::AlreadyRunning);
         }
-        if !self.open_delay.is_zero() {
-            // Hold the gap between tmux's name check and window creation so an
-            // unlocked birth and locked auto-open reliably interleave.
-            std::thread::sleep(self.open_delay);
+        if !self.interleave_delay.is_zero() {
+            std::thread::sleep(self.interleave_delay);
         }
         self.opened_views
             .lock()

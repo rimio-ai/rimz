@@ -1,7 +1,3 @@
-//! Destroy every trace of a possibly-corrupt room so the next birth is clean.
-//! Shared by reset, attended auto-reset, and incompatible-room replacement.
-//! Multiplexer teardown is proven in the integration tier.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,25 +8,18 @@ use crate::mux::MuxBackend;
 use crate::workspace::ResolvedWorkspace;
 use crate::{RuntimePaths, StatePaths};
 
-/// What the runtime teardown removed, for the user-facing `rimz reset` report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TeardownReport {
-    /// Why the session delete failed; `None` when it was deleted or was
-    /// already gone.
     pub kill_error: Option<String>,
-    /// Resurrection-cache paths removed.
     pub cache_removed: Vec<PathBuf>,
-    /// Orphaned servers, daemons, and hook writers signalled.
     pub processes_swept: Vec<u32>,
 }
 
-/// The room replaced because an older layout wrote it.
 pub struct ReplacedRoom {
     pub dir_name: WorkspaceDirName,
     pub layout: u32,
 }
 
-/// An incompatible room exclusively claimed for replacement.
 pub struct IncompatibleRoom {
     state: StatePaths,
     runtime: RuntimePaths,
@@ -40,8 +29,6 @@ pub struct IncompatibleRoom {
 }
 
 impl IncompatibleRoom {
-    /// Claim without waiting, then re-check the layout before admitting replacement.
-    /// Current-layout rooms and rooms without a record are left untouched.
     pub fn claim(workspace: &ResolvedWorkspace) -> anyhow::Result<Option<Self>> {
         let state = StatePaths::for_project_root(&workspace.project_root)?;
         match check_workspace_layout(&state.root) {
@@ -65,7 +52,6 @@ impl IncompatibleRoom {
         }))
     }
 
-    /// Tear down the claimed room and remove both trees before releasing the claim.
     pub fn replace(self, backend: &dyn MuxBackend) -> Result<ReplacedRoom, PathErr> {
         #[derive(serde::Deserialize)]
         struct RecordedSession {
@@ -99,13 +85,6 @@ impl IncompatibleRoom {
     }
 }
 
-/// Tear the room down to a clean slate: delete the session, purge the backend's
-/// resurrection cache, reap stale sidebar runtime files, and sweep orphaned
-/// servers / leaked daemons scoped to this workspace. Every step is best-effort
-/// and independent — a failure in one never blocks the others — so a later
-/// rebirth always starts from the cleanest state reachable.
-///
-/// Room state (temp units, `shared/`, `out/`) is left for GC.
 pub fn teardown_room(
     backend: &dyn MuxBackend,
     workspace_id: &WorkspaceId,
@@ -118,19 +97,12 @@ pub fn teardown_room(
         &crate::disk::paths::rimz_home(),
     );
     let roster = crate::store::live_roster::read(&paths.live_roster);
-    // Snapshot any non-display server-socket name (such as Zellij 0.46+'s
-    // random session ID) before `kill_session` drops its index row, so a
-    // lingering server process still matches during the orphan sweep below.
     let server_socket_name = backend.server_socket_name(session_name);
-    // Delete the session first, so the only server matching this exact name in
-    // the sweep below is the corpse — never a freshly-born replacement.
     let kill_error = backend
         .kill_session(session_name)
         .err()
         .map(|err| err.to_string());
     let cache_removed = backend.purge_resurrection_cache(session_name);
-    // The session is already a corpse (killed above), so sweeping its lingering
-    // mux server is cleanup, not destruction.
     let processes_swept = crate::mux::recovery::sweep_orphan_processes(
         workspace_id.as_str(),
         session_name,
@@ -138,8 +110,6 @@ pub fn teardown_room(
         crate::mux::recovery::SweepScope::Teardown,
     )
     .signalled;
-    // A dying producer can publish after kill_session returns. Restore only
-    // after the sweep's exit barrier, before callers touch workspace records.
     if let Some(roster) = roster
         && let Err(err) = crate::store::live_roster::publish(&paths.live_roster, roster)
     {

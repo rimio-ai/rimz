@@ -1,5 +1,3 @@
-//! Managed room context and lifecycle seam.
-
 mod birth;
 mod judgment;
 mod recovery;
@@ -69,7 +67,6 @@ pub enum LiveRoomErr {
 
 pub type LiveRoomResult<T> = std::result::Result<T, LiveRoomErr>;
 
-/// Select the configured multiplexer and require this workspace's room to be live.
 pub fn require_live_mux(
     explicit: Option<MuxName>,
     workspace: &ResolvedWorkspace,
@@ -82,7 +79,6 @@ pub fn require_live_mux(
     Ok(mux)
 }
 
-/// Require one managed room session on an already-selected backend.
 fn require_live_session(backend: &dyn MuxBackend, session_name: &str) -> LiveRoomResult<()> {
     let sessions = backend.list_sessions()?;
     if sessions.iter().any(|session| session == session_name) {
@@ -94,7 +90,6 @@ fn require_live_session(backend: &dyn MuxBackend, session_name: &str) -> LiveRoo
     }
 }
 
-/// Resolve room pins and preflight only the accounts explicitly requested at entry.
 pub fn resolve_birth_logins(
     project_root: &Path,
     machine_config: &MachineConfig,
@@ -127,9 +122,6 @@ pub fn resolve_birth_logins(
     Ok(accounts)
 }
 
-/// Build the room identity pin carried by a pane opened in a managed session:
-/// `channel` is the routing name of the pane's lane, stated empty for trunk's
-/// own lane and for a pane with none.
 pub fn pane_identity_env(
     workspace: &ResolvedWorkspace,
     cwd: &Path,
@@ -143,14 +135,12 @@ pub fn pane_identity_env(
     )
 }
 
-/// Identity source for a managed room birth.
 #[derive(Clone, Copy)]
 pub enum RoomBirthSource<'a> {
     Resolved(&'a ResolvedWorkspace),
     Recorded(&'a WorkspaceRecord),
 }
 
-/// Owned managed-room identity and runtime configuration.
 pub struct RoomContext {
     workspace: ResolvedWorkspace,
     backend: Box<dyn MuxBackend>,
@@ -171,7 +161,6 @@ pub struct RoomContext {
 }
 
 impl RoomContext {
-    /// Prepare birth intent with admission carried until birth records the owner and login pins.
     pub fn prepare_birth(
         source: RoomBirthSource<'_>,
         machine_config: Arc<MachineConfig>,
@@ -192,7 +181,6 @@ impl RoomContext {
         Ok(context)
     }
 
-    /// Open an ordinary tab context, requiring its room to be live.
     pub fn live_tab(
         workspace: &ResolvedWorkspace,
         machine_config: Arc<MachineConfig>,
@@ -204,7 +192,6 @@ impl RoomContext {
         Ok(context)
     }
 
-    /// Build context from freshly resolved workspace identity.
     pub fn from_resolved(
         workspace: &ResolvedWorkspace,
         machine_config: Arc<MachineConfig>,
@@ -215,7 +202,6 @@ impl RoomContext {
         Self::new(workspace, machine_config, mux, None)
     }
 
-    /// Build context from durable workspace identity.
     pub fn from_record(
         record: &WorkspaceRecord,
         machine_config: Arc<MachineConfig>,
@@ -305,7 +291,6 @@ impl RoomContext {
         Store::open(self.state.clone(), self.runtime.clone())
     }
 
-    /// Claim this room for the running RimZ binary and durably record it.
     fn claim_owner(&mut self, pre_existed: bool) -> Result<()> {
         let staged = crate::reload::stage_current_build().context("staging room binary")?;
         let store = self.open_store().context("opening store")?;
@@ -342,14 +327,11 @@ impl RoomContext {
             .as_ref()
     }
 
-    /// Select whether this birth saves its lookup, without changing judgment or recovery.
     pub fn with_agent_shell_persistence(mut self, persistence: AgentShellPersistence) -> Self {
         self.agent_shell_persistence = persistence;
         self
     }
 
-    /// Select whether this birth saves this process's `PATH` as the room's terminal PATH: only a
-    /// user's terminal entry does, since a detached or supervised birth may run on a thinner one.
     pub fn saving_terminal_path(mut self, saves: bool) -> Self {
         self.saves_terminal_path = saves;
         self
@@ -392,7 +374,6 @@ impl RoomContext {
         Ok(())
     }
 
-    /// Pin explicitly requested accounts before any agent is seeded.
     fn pin_room_logins(&self, logins: &crate::ids::RoomLogins) -> Result<()> {
         let store = self.open_store().context("opening store")?;
         store
@@ -417,11 +398,6 @@ impl RoomContext {
         self.backend.as_ref()
     }
 
-    /// Probe a selected backend before first-run config can construct final context.
-    /// Refuses an unresponsive live session immediately; other live verdicts
-    /// are returned for reuse by the birth gate, while absent and exited
-    /// sessions return `None`. The nested workspace-record result preserves
-    /// managed, foreign, and unknown ownership for safe recovery guidance.
     pub fn preflight_live_session(
         mux: MuxName,
         session_name: &str,
@@ -444,7 +420,6 @@ impl RoomContext {
         classify_preflight_health(session_name, ownership, health)
     }
 
-    /// Inspect previous incarnation state without mutating it.
     pub fn inspect_rebirth(
         &self,
         disabled: bool,
@@ -480,7 +455,6 @@ impl RoomContext {
         )
     }
 
-    /// Open one resume tab in this room's live session.
     pub fn open_resume_tab(
         &self,
         tab: crate::mux::ResumeTab,
@@ -497,7 +471,6 @@ impl RoomContext {
         })
     }
 
-    /// Build options for an ordinary tab inside this room.
     pub fn sidebar_options(&self, cwd: &Path) -> SidebarPaneOptions {
         self.sidebar_options_with_resume(cwd, Vec::new(), None)
     }
@@ -549,7 +522,6 @@ impl RoomContext {
         }
     }
 
-    /// Build and return attach command after clearing stale resurrection state.
     pub fn prepare_attach(&self) -> CommandSpec {
         let cache_removed = self
             .backend
@@ -565,7 +537,6 @@ impl RoomContext {
             .attach_command(&self.workspace.session_name, &self.mux_config)
     }
 
-    /// Record the client settings immediately before launching a managed attach.
     pub fn record_attach(&self) {
         if self.backend.name() == MuxName::Zellij
             && let Err(err) =
@@ -615,8 +586,6 @@ impl RoomContext {
         }
     }
 
-    /// Assemble the room's managed background views (`dashboard`, plus `rimzd`
-    /// when at least one room daemon is scheduled) for a normal start flow.
     fn background_views(
         &self,
         readiness: &ReadinessSnapshot,
@@ -684,9 +653,6 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Write the room's `BROWSER` helper and return the env that points every pane at
-/// it, the user's own value saved beside it. Empty when the helper cannot be
-/// written or named as one plain path: the room then leaves `BROWSER` alone.
 fn browser_env(state: &StatePaths, rimz_bin: &Path) -> BTreeMap<String, String> {
     use crate::remote::browser;
 

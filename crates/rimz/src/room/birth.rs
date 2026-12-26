@@ -1,8 +1,3 @@
-//! Room birth, health recovery, and reset transitions.
-//!
-//! A birth step whose failure leaves state every reader still accepts, such as the team-notes
-//! layout migration, warns and continues; it never refuses birth.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -52,11 +47,8 @@ fn clear_birth_publications(runtime: &crate::RuntimePaths, pre_existed: bool) ->
 }
 
 pub enum Rebirth {
-    /// Existing healthy room: preserve its durable incarnation.
     Live,
-    /// Inspection failed best-effort; record a fresh boundary after session ensure.
     Fresh,
-    /// Inspected recovery plan plus the user's selected disposition.
     Selected {
         plan: Box<RebirthPlan>,
         disposition: RebirthDisposition,
@@ -64,7 +56,6 @@ pub enum Rebirth {
     Supervised,
 }
 
-/// What an attended caller permits when health recovery reports a stuck room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttendedRecovery {
     Reset,
@@ -75,9 +66,7 @@ pub struct RoomBirth {
     pub cwd: PathBuf,
     pub rebirth: Rebirth,
     pub recovery: AttendedRecovery,
-    /// Health already proved for a session that was live before birth.
     pub preflight_health: Option<SessionHealth>,
-    /// Request the configured background view using this birth's readiness.
     pub background_view: bool,
     pub refresh_ms: Option<u16>,
 }
@@ -95,17 +84,13 @@ impl RoomBirth {
     }
 }
 
-/// Reset details returned for CLI presentation.
 #[derive(Debug)]
 pub struct RoomResetReport {
     pub teardown: crate::room::teardown::TeardownReport,
-    /// Processes a hard reset ended because they still ran inside one of the
-    /// room's scoped views.
     pub view_processes_ended: Vec<u32>,
     pub records: crate::store::writer::ResetRecordsOutcome,
 }
 
-/// Health retry failed after an attended reset already changed room state.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct ResetRecoveryError {
@@ -113,7 +98,6 @@ pub struct ResetRecoveryError {
     message: String,
 }
 
-/// Birth results rendered by the command boundary.
 #[derive(Default)]
 pub struct BirthOutcome {
     pub resume: ResumePlan,
@@ -121,7 +105,6 @@ pub struct BirthOutcome {
     pub skipped: Vec<crate::workspace::record::SkippedSetting>,
 }
 
-/// Room admission retained across startup prompts and consumed by birth.
 pub struct BirthAdmission {
     session_name: String,
     pre_existed: bool,
@@ -135,9 +118,6 @@ impl BirthAdmission {
     }
 }
 
-/// Admit before hook detection and every startup prompt but one, without constructing a room
-/// context. The exception is the multiplexer question a first attended `rimz start` asks: it
-/// runs before admission, since its answer picks the backend that admits the birth.
 pub fn admit_birth(source: RoomBirthSource<'_>, mux: MuxName) -> Result<BirthAdmission> {
     let (project_root, session_name) = match source {
         RoomBirthSource::Resolved(workspace) => (&workspace.project_root, &workspace.session_name),
@@ -199,7 +179,6 @@ impl RoomContext {
         )
     }
 
-    /// Execute shared room birth ordering for a normal or supervised caller.
     pub fn birth(&mut self, birth: RoomBirth) -> Result<BirthOutcome> {
         self.detected_size =
             crate::mux::detect_terminal_size().or_else(crate::mux::client_size_from_env);
@@ -210,9 +189,6 @@ impl RoomContext {
             recovery_lock,
         } = match self.birth_admission.take() {
             Some(admission) if admission.claim.is_some() => admission,
-            // A claimless admission trusted a live sidebar that may have died
-            // during the startup prompts, so it is decided again here; its
-            // recovery lock is released first, since the new decision takes it.
             stale => {
                 drop(stale);
                 self.claim_birth()?
@@ -238,8 +214,6 @@ impl RoomContext {
             if Isolation::process_in_mount_view() {
                 bail!("this pane runs inside a RimZ mount view; start the room from a host shell");
             }
-            // Every team-notes reader accepts the legacy layout, so a failed move
-            // costs only the dated path and must not keep the room from opening.
             if let Err(error) = crate::harness::team_notes::migrate(&self.state) {
                 tracing::warn!(
                     workspace = %self.workspace.workspace_id,
@@ -286,8 +260,6 @@ impl RoomContext {
             let home = crate::disk::paths::rimz_home();
             let link = home.join("run");
             let target = crate::disk::paths::runtime_rimz_root();
-            // A link left by another runtime root (an SSH login without
-            // XDG_RUNTIME_DIR) is repointed; anything but a link stays put.
             let linked =
                 std::fs::create_dir_all(&home).and_then(|()| match std::fs::read_link(&link) {
                     Ok(current) if current == target => Ok(()),
@@ -310,8 +282,6 @@ impl RoomContext {
         if matches!(rebirth, Rebirth::Fresh | Rebirth::Selected { .. }) {
             crate::harness::rebirth::park_roster(&self.state)?;
         }
-        // Resumed agents stay pending until confirmation; the lock keeps an
-        // attended start on the now-live room from settling them a second time.
         let _recovery = match recovery_lock {
             Some(lock) => Some(lock),
             None if claim.is_some() || matches!(rebirth, Rebirth::Selected { .. }) => Some(
@@ -388,8 +358,6 @@ impl RoomContext {
             birth.recovery,
             birth.preflight_health,
         );
-        // Every seeding site has run by now, on a failed health gate too, so
-        // the session itself says which resume tabs opened.
         let resume = seeded
             .map(|seeded| {
                 let mut outcomes = self
@@ -412,9 +380,6 @@ impl RoomContext {
             Vec::new()
         };
         self.load_presence();
-        // Health recovery can rebirth the session; only its own heartbeat
-        // proves the final sidebar's supervisor has taken the room hold. The
-        // bound starts here, after that rebirth's sidebar launch.
         if claim.is_some() && sidebar_launch != crate::sidebar::SidebarLaunchOutcome::Failed {
             let sidebar_deadline = Instant::now() + Duration::from_secs(6);
             while !super::session::has_sidebar(
@@ -547,8 +512,6 @@ impl RoomContext {
                 self.workspace.session_name,
             );
         }
-        // A recovery reset rebuilds the room this birth already froze accounts
-        // for; unlike `rimz reset`, it must not unfreeze them.
         let reset = self.reset_with(false, Store::reset_records_keeping_logins)?;
         let message = match self.clean_session(sidebar, background_views) {
             Ok(SessionHealth::Healthy | SessionHealth::Reborn) => return Ok(Some(reset)),
@@ -583,9 +546,6 @@ impl RoomContext {
         }
     }
 
-    /// Tear down mux runtime and reset durable room records. A hard reset
-    /// first ends the processes still inside the room's scoped views, and
-    /// refuses before any store write when one survives.
     pub fn reset(&self, hard: bool) -> Result<RoomResetReport> {
         self.reset_with(hard, |store| store.reset_records(hard))
     }
@@ -630,10 +590,6 @@ impl RoomContext {
     }
 }
 
-/// End the processes `holders` reports inside the room's scoped views, then
-/// run `reset_records`. `kill` only warns about survivors, so a second look
-/// decides: a process that is still a holder refuses the reset before
-/// `reset_records` runs, leaving the store untouched for a rerun.
 fn end_view_holders_then<T>(
     holders: impl Fn() -> Vec<ProcInfo>,
     kill: impl FnOnce(&[u32]),

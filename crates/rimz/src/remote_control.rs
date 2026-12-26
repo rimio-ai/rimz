@@ -1,9 +1,3 @@
-//! Provider-neutral remote-control readiness, room lifecycle, and sidebar wakes.
-//!
-//! Claude owns its foreground host protocol. Codex owns its managed per-user
-//! daemon protocol. This module probes each provider once per operation and
-//! coordinates effects.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,9 +30,6 @@ pub(crate) struct StartBlock {
     pub(crate) blocker: crate::blocker::Blocker,
 }
 
-/// The remote-control policy one room runs under: machine intent with the hosts
-/// waived at room birth turned off. Every per-room reader of
-/// enablement goes through this.
 pub(crate) fn room_config(
     config: &RemoteControlConfig,
     record: &record::WorkspaceRecord,
@@ -46,9 +37,6 @@ pub(crate) fn room_config(
     config.without(record.remote_control_off.iter().map(AgentKind::as_str))
 }
 
-/// `room_config` for a reader that holds the record's path. An absent or
-/// unreadable record waives nothing, so every reader, room judgment included,
-/// falls back to machine intent: a host stays on rather than silently off.
 pub fn room_config_at(config: &RemoteControlConfig, record_path: &Path) -> RemoteControlConfig {
     match record::read_optional(record_path) {
         Ok(Some(record)) => room_config(config, &record),
@@ -56,7 +44,6 @@ pub fn room_config_at(config: &RemoteControlConfig, record_path: &Path) -> Remot
     }
 }
 
-/// The provider environment each remote-control host of one room runs under.
 #[derive(Clone, Debug)]
 pub struct HostLoginEnvs {
     claude: Result<BTreeMap<String, String>, Arc<crate::agents::RoomLoginErr>>,
@@ -117,7 +104,6 @@ impl HostLoginEnvs {
     }
 }
 
-/// One batch probe of both configured provider hosts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadinessSnapshot {
     claude: RuntimeControlReadiness,
@@ -194,7 +180,6 @@ impl ReadinessSnapshot {
         }
     }
 
-    /// Skip uninstalled providers and refuse the first installed-provider block.
     pub(crate) fn start_gate(&self) -> Result<(), StartBlock> {
         for host in [RemoteControlHost::Codex, RemoteControlHost::Claude] {
             if let RuntimeControlReadiness::Blocked(blocker) = self.for_host(host) {
@@ -223,10 +208,6 @@ impl ReadinessSnapshot {
     }
 }
 
-/// Seed the provider-side preconditions an enabled host needs before it
-/// launches, so [`ReadinessSnapshot::probe`] judges each host on the state it
-/// will actually start with. Best-effort and idempotent: a provider that cannot
-/// fill its precondition reports it through readiness instead of failing here.
 fn prepare_hosts(config: &RemoteControlConfig, envs: &HostLoginEnvs) {
     for host in [RemoteControlHost::Claude, RemoteControlHost::Codex] {
         let Ok(env) = envs.for_host(host) else {
@@ -248,7 +229,6 @@ pub enum ToggleErr {
     Apply(#[from] RuntimeControlError),
 }
 
-/// Persist machine intent and apply it to running hosts for the config command.
 pub fn persist_toggle(host: RemoteControlHost, enabled: bool) -> Result<String, ToggleErr> {
     if enabled {
         let login_env = crate::agents::ambient_env();
@@ -268,7 +248,6 @@ pub fn persist_toggle(host: RemoteControlHost, enabled: bool) -> Result<String, 
     Ok(receipt)
 }
 
-/// Advisory-only provider daemon findings. These never gate `rimz start`.
 pub fn advisories(config: &RemoteControlConfig, envs: &HostLoginEnvs) -> Vec<String> {
     let mut out = Vec::new();
     if config.enabled_for("codex")
@@ -280,8 +259,6 @@ pub fn advisories(config: &RemoteControlConfig, envs: &HostLoginEnvs) -> Vec<Str
     out
 }
 
-/// Apply one persisted runtime toggle across provider lifecycle, live Claude
-/// room panes, and every known workspace's sidebar.
 pub fn apply_runtime_toggle(
     host: RemoteControlHost,
     machine: &crate::config::MachineConfig,
@@ -340,9 +317,6 @@ pub fn apply_runtime_toggle(
     Ok(())
 }
 
-/// The Codex homes a toggle reconciles, one per account: the provider's own
-/// home and every room's account, plus, when turning off, every declared
-/// account, so a daemon a reset room left behind stops too.
 fn codex_daemon_envs(
     machine: &crate::config::MachineConfig,
     workspaces: &[crate::workspace::KnownWorkspace],
@@ -370,8 +344,6 @@ fn codex_daemon_envs(
     envs.into_values().collect()
 }
 
-/// Claude settings input used by readiness and daemon repair invalidation.
-/// Resolving the path performs no parsing or CLI probe.
 pub(crate) fn claude_settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
     // The validated built-in Claude definition always supplies this input.
     runtime_control::wiring_input_path("claude", login_env)

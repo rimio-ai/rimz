@@ -1,22 +1,3 @@
-//! Managed background views (`dashboard` and `rimzd`): specification,
-//! classification, reopen, and repair.
-//!
-//! Two managed background views exist in a room:
-//! - `dashboard`: `sidebar | stats`, where the stats pane runs `rimz daemon content --workspace-id
-//!   <id>` and follows the room build. It leads the tab bar and stays closed when wholly closed by
-//!   the user until an explicit reopen (`rimz tab dashboard`, `rimz sidebar repair`, `rimz reload
-//!   --repair`).
-//! - `rimzd`: `sidebar | codex-broker | claude-host` (whichever hosts are scheduled, tiled side by
-//!   side). It never leads and exists only while at least one host is scheduled.
-//!
-//! Managed panes carry their launch command as mux identity so repair remains
-//! stable when a foreground child replaces the original command. Repair plans
-//! one placement from pane-listing truth, spawns it, waits for its marker to
-//! settle, and re-lists before planning the next placement so every newly
-//! restored pane is available as the next spec-order anchor.
-//!
-//! Internals: `docs/internals/rimzd.md`.
-
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,33 +36,23 @@ fn acquire_background_view_lock(
     crate::disk::lock::WorkspaceLock::acquire_with_timeout(&lock, timeout)
 }
 
-/// Which wholly closed background view(s) explicit reopen targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReopenTarget {
-    /// Reopen only the `dashboard` view if wholly closed.
     Dashboard,
-    /// Reopen only the `rimzd` daemons view if wholly closed and at least one
-    /// room daemon is scheduled; yields [`ReopenOutcome::NoDaemons`] otherwise.
     Daemons,
-    /// Reopen any wholly closed managed view (`dashboard`, and `rimzd` when at
-    /// least one room daemon is scheduled).
     All,
 }
 
-/// Result of explicitly reopening a wholly closed background view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReopenOutcome {
     Reopened,
     Deferred,
     None,
-    /// Explicit daemons reopen had no scheduled room daemon to launch.
     NoDaemons,
     Busy,
     Failed,
 }
 
-/// Reopen closed background view(s) under the sidebar reconcile lock,
-/// preserving every present view.
 pub fn reopen_daemon_view(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
@@ -102,8 +73,6 @@ fn reopen_daemon_view_for(
     resolve: impl FnMut() -> Option<(record::WorkspaceRecord, PathBuf)>,
     machine: &crate::config::MachineConfig,
 ) -> ReopenOutcome {
-    // Room policy only waives machine-enabled hosts via `remote_control_off`,
-    // so this is a cheap upper bound before taking the lock or reading state.
     let daemons_possible = codex_present || machine.remote_control.enabled_for("claude");
     let target = match target {
         ReopenTarget::Daemons if !daemons_possible => return ReopenOutcome::NoDaemons,
@@ -223,7 +192,6 @@ fn reopen_daemon_view_with(
         let Some(readiness) = prepare(&record) else {
             return ReopenOutcome::Failed;
         };
-        // Readiness can block. Refresh absence and launch inputs after it finishes.
         let Some(refreshed) = closed_targets(list(), target) else {
             return ReopenOutcome::None;
         };
@@ -362,8 +330,6 @@ impl<'a> ViewRoom<'a> {
     }
 }
 
-/// An empty `rimzd` specification used by repair to retire disabled hosts when
-/// no room daemon is scheduled.
 pub(crate) fn empty_daemons_view() -> DaemonView {
     DaemonView {
         name: DAEMONS_VIEW_NAME.to_owned(),
@@ -403,7 +369,6 @@ pub enum RepairOutcome {
     Retry,
 }
 
-/// Plan the next background-view mutation from one authoritative pane listing.
 fn next_repair_step(panes: &[PaneRef], view: &DaemonView) -> RepairStep {
     if !view_present(panes, &view.name) {
         return if auto_open_when_absent(view) {
@@ -436,13 +401,6 @@ fn next_spawn_step(panes: &[PaneRef], view: &DaemonView, missing: Option<&HostPa
     }
 }
 
-/// Open a background view during room birth, taking the session's
-/// `sidebar_reconcile_lock` only for views automatic repair can also open
-/// (`auto_open_when_absent`, i.e. `rimzd`). `dashboard` opens unlocked so a
-/// busy lock cannot leave a fresh room without one. The guard drops on return
-/// so callers may run follow-up repair without re-entering the lock; returning
-/// `None` means a locked `rimzd` open was skipped and left for the tracker's
-/// next pass.
 pub(crate) fn open_background_view_for_birth(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
@@ -526,13 +484,6 @@ fn open_absent_view(
     }
 }
 
-/// Reconcile one managed background view against its specification.
-///
-/// When the view is absent, the absent-view policy decides whether to open it
-/// or treat closure as deliberate (`dashboard` stays closed until explicit
-/// reopen; `rimzd` opens whenever hosts are scheduled). When the view is
-/// present, surplus or disabled managed panes are closed and missing ones are
-/// spawned side by side in spec order.
 pub fn repair_daemon_view(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
@@ -696,7 +647,6 @@ fn split_managed_pane(
         cwd: Some(pane.cwd.to_string_lossy().into_owned()),
         command: Some(pane.argv.clone()),
         title: Some(title.into()),
-        // Match view-born managed panes on both backends: an exit leaves no pane.
         close_on_exit: true,
         env: Default::default(),
         placement: SplitPlacement::Directional(direction),
@@ -874,7 +824,6 @@ fn command_is_dashboard_stats(command: &str) -> bool {
     false
 }
 
-/// Whether the managed Claude remote-control host pane is present in `rimzd`.
 pub(crate) fn claude_host_present(panes: &[PaneRef]) -> bool {
     !matching_managed_panes(
         panes,
@@ -994,10 +943,6 @@ fn load_room_inputs(
     Ok((state, runtime, record))
 }
 
-/// Long-lived elder maintenance state. Stable inputs and a healthy published
-/// frame with unchanged pane membership take the pure zero-child path; changed
-/// inputs rebuild the effective specifications, while changed membership or
-/// stale or unhealthy frame truth falls back to authoritative backend repair.
 pub(crate) struct DaemonRepairTracker {
     workspace_id: WorkspaceId,
     session_name: String,
@@ -1128,8 +1073,6 @@ fn daemon_readiness(
         }
     };
     let remote_control = crate::remote_control::room_config(&machine.remote_control, record);
-    // Repair refills host preconditions before judging them, so a restorable
-    // gap does not tear down a working host for the duration of one tick.
     crate::remote_control::ReadinessSnapshot::prepare_and_probe(
         &remote_control,
         envs,

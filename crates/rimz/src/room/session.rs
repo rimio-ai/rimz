@@ -1,5 +1,3 @@
-//! Live room inventory, session-record lookup, and mux choice.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,7 +15,6 @@ const SESSION_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const SESSION_PROBE_RETRY_TIMEOUT: Duration = Duration::from_secs(3);
 const TEST_SESSION_PROBE_MS: &str = "RIMZ_TEST_SESSION_PROBE_MS";
 
-/// One durable RimZ workspace joined to its currently-live mux session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveRoom {
     pub session_name: String,
@@ -27,18 +24,15 @@ pub struct LiveRoom {
     pub updated_at: jiff::Timestamp,
 }
 
-/// Every durable RimZ workspace partitioned by current mux-session liveness.
 pub struct RoomInventory {
     pub live: Vec<LiveRoom>,
     pub dormant: Vec<KnownWorkspace>,
 }
 
-/// Inventory every known workspace against one batch mux-session probe.
 pub fn room_inventory() -> LiveRoomResult<RoomInventory> {
     room_inventory_with(&LiveSessions::probe())
 }
 
-/// Inventory every known workspace against an existing mux-session probe.
 pub(crate) fn room_inventory_with(live: &LiveSessions) -> LiveRoomResult<RoomInventory> {
     let known = crate::workspace::known_workspaces()
         .map_err(|source| LiveRoomErr::WorkspaceRecords { source })?;
@@ -126,8 +120,6 @@ impl RoomOwnership {
     }
 }
 
-/// Probe the workspace room on both backends without collapsing command
-/// failures into absence.
 pub fn probe_room_ownership(selected: MuxName, session_name: &str) -> RoomOwnership {
     let probe = |mux| match crate::mux::backend_for(mux).session_liveness(session_name) {
         Ok(crate::mux::SessionLiveness::Live) => BackendRoomState::Live,
@@ -201,7 +193,6 @@ pub fn pick_mux_for_session(
     })
 }
 
-/// Claim a room before birth or reset, refusing any live shared hold.
 pub fn claim_room(runtime: &RuntimePaths, session_name: &str, wait: Duration) -> Result<RoomLock> {
     if let Some(claim) = RoomLock::claim(&runtime.room_lock(), wait)? {
         return Ok(claim);
@@ -232,11 +223,6 @@ fn has_sidebar_supervisor(
     Ok(matches!(state, crate::disk::lease::LeaseState::Held(_)))
 }
 
-/// Admit a listed session by its own fresh heartbeat, its own live sidebar supervisor, or
-/// an exclusive room claim. A supervisor holds the room before its host's first heartbeat
-/// and through host restarts, and its supervisor lock names its runtime workspace root,
-/// backend, and session, so that lock admits this session in this runtime domain alone while
-/// no heartbeat is fresh.
 pub fn claim_listed_room(
     runtime: &RuntimePaths,
     mux: MuxName,
@@ -260,7 +246,6 @@ pub fn claim_listed_room(
     }
 }
 
-/// Whether `session` is listed by `mux` right now; a probe failure reads as not live.
 pub fn session_is_live(mux: MuxName, session: &str) -> bool {
     let backend = crate::mux::backend_for(mux);
     list_sessions_with_retry(backend.as_ref())
@@ -373,7 +358,6 @@ fn freshest_matching_sidebar_heartbeat(
     state_root: &Path,
     runtime_root: &Path,
 ) -> Option<SystemTime> {
-    // The runtime tree holds no records, so the dir name comes from the state tree.
     let state = StatePaths::under(record.workspace_id.clone(), state_root).ok()?;
     let runtime = RuntimePaths::for_state_under(&state, runtime_root);
     let heartbeats =
@@ -783,6 +767,25 @@ mod tests {
         assert_eq!(winner.workspace_id, first_id);
     }
 
+    #[test]
+    fn workspace_record_for_session_resolves_named_state_dir_for_heartbeat_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state_root, runtime_root) = (dir.path().join("state"), dir.path().join("run"));
+        let first_id = WorkspaceId::parse("ws_000000000000000000000001").unwrap();
+        let second_id = WorkspaceId::parse("ws_ffffffffffffffffffffffff").unwrap();
+        write_workspace_record(&state_root, first_id, "rimz-room", "/repo/first");
+        let named = crate::ids::WorkspaceDirName::parse("zeta-ffff").unwrap();
+        let state = StatePaths::under_named(second_id.clone(), named, &state_root);
+        state.ensure_dirs().unwrap();
+        write_workspace_record_at(&state, second_id.clone(), "rimz-room", "/repo/second");
+        let runtime = RuntimePaths::for_state_under(&state, &runtime_root);
+        write_sidebar_heartbeat_at(&runtime, &second_id, "rimz-room", None);
+        let winner = workspace_record_for_session_under("rimz-room", &state_root, &runtime_root)
+            .unwrap()
+            .expect("session record");
+        assert_eq!(winner.workspace_id, second_id);
+    }
+
     fn write_sidebar_heartbeat(
         runtime_root: &Path,
         workspace_id: &WorkspaceId,
@@ -790,6 +793,15 @@ mod tests {
         modified: Option<SystemTime>,
     ) -> PathBuf {
         let runtime = RuntimePaths::under(workspace_id.clone(), runtime_root).unwrap();
+        write_sidebar_heartbeat_at(&runtime, workspace_id, session, modified)
+    }
+
+    fn write_sidebar_heartbeat_at(
+        runtime: &RuntimePaths,
+        workspace_id: &WorkspaceId,
+        session: &str,
+        modified: Option<SystemTime>,
+    ) -> PathBuf {
         runtime.ensure_dirs().unwrap();
         let instance = crate::SidebarInstanceId::new();
         let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
@@ -821,6 +833,15 @@ mod tests {
     ) {
         let paths = StatePaths::under(workspace_id.clone(), state_root).unwrap();
         paths.ensure_dirs().unwrap();
+        write_workspace_record_at(&paths, workspace_id, session_name, project_root);
+    }
+
+    fn write_workspace_record_at(
+        paths: &StatePaths,
+        workspace_id: WorkspaceId,
+        session_name: &str,
+        project_root: &str,
+    ) {
         let record = WorkspaceRecord {
             layout: 2,
             workspace_id,
@@ -838,7 +859,7 @@ mod tests {
             skipped: Vec::new(),
             updated_at: jiff::Timestamp::now(),
         };
-        record::write(&paths, &record).unwrap();
+        record::write(paths, &record).unwrap();
     }
 
     fn transient_list_sessions_error() -> crate::mux::MuxErr {
