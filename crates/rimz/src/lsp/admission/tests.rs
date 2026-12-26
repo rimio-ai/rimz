@@ -223,7 +223,23 @@ fn missing_publication_refuses_optional_but_errors_required_with_fix() {
     )
     .unwrap()
     .unwrap_err();
-    assert!(refused.contains("language server rust did not start within 5s"));
+    assert!(
+        refused.contains("language server rust did not start within 0s"),
+        "{refused}"
+    );
+    let refused_ms = await_startup(
+        root.path(),
+        "rust",
+        LspPolicy::Optional,
+        &path,
+        Duration::from_millis(25),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused_ms.contains("language server rust did not start within 25ms"),
+        "{refused_ms}"
+    );
     let dead = serde_json::json!({
         "root": root.path(), "server": "rust", "nonce": "n", "broker_pid": std::process::id(),
         "broker_start_token": "reused-pid", "server_pid": null, "server_start_token": null,

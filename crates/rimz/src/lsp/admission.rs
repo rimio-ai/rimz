@@ -1004,7 +1004,8 @@ fn await_startup(
         std::thread::sleep(Duration::from_millis(20));
     }
     let message = format!(
-        "language server {server} did not start within 5s; check the server command, or remove [lsp.servers.{server}]"
+        "language server {server} did not start within {}; check the server command, or remove [lsp.servers.{server}]",
+        crate::utils::time::format_duration_bound(timeout),
     );
     if policy == LspPolicy::Required {
         return Err(LspErr::Configuration(message));
