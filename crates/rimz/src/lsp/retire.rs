@@ -79,15 +79,41 @@ fn scan_with(
 }
 
 fn retire_entry(entry: Entry, build: String, installed: &str, outcome: &mut Outcome) {
-    let exiting = registry::request(
+    let reply = registry::request(
         &entry,
         &serde_json::json!({"op": "retire"}),
         Duration::from_secs(2),
     )
-    .ok()
-    .filter(|reply| reply["ok"] == true)
-    .and_then(|reply| reply["exiting"].as_bool());
-    let decision = match exiting {
+    .ok();
+    let decision = apply_retire_reply(
+        reply.as_ref(),
+        || {
+            kill_legacy(&entry).unwrap_or_else(|error| {
+                tracing::warn!(broker_pid = entry.broker_pid, %error, "legacy broker retirement failed");
+                Fallback::Kept
+            })
+        },
+        outcome,
+    );
+    crate::diag::lsp::append(&crate::diag::lsp::Record {
+        at: jiff::Timestamp::now(),
+        root: entry.root,
+        server: entry.server,
+        event: "retired".into(),
+        details: serde_json::json!({"broker_pid": entry.broker_pid, "build": build, "installed": installed, "outcome": decision}),
+    });
+}
+
+fn apply_retire_reply(
+    reply: Option<&serde_json::Value>,
+    fallback: impl FnOnce() -> Fallback,
+    outcome: &mut Outcome,
+) -> &'static str {
+    let ok_reply = reply.filter(|reply| reply["ok"] == true);
+    if ok_reply.is_some_and(|reply| reply["already_closing"].as_bool() == Some(true)) {
+        return "gone";
+    }
+    match ok_reply.and_then(|reply| reply["exiting"].as_bool()) {
         Some(true) => {
             outcome.retired += 1;
             "exiting"
@@ -96,10 +122,7 @@ fn retire_entry(entry: Entry, build: String, installed: &str, outcome: &mut Outc
             outcome.marked += 1;
             "marked"
         }
-        None => match kill_legacy(&entry).unwrap_or_else(|error| {
-            tracing::warn!(broker_pid = entry.broker_pid, %error, "legacy broker retirement failed");
-            Fallback::Kept
-        }) {
+        None => match fallback() {
             Fallback::Killed => {
                 outcome.retired += 1;
                 "killed"
@@ -110,14 +133,7 @@ fn retire_entry(entry: Entry, build: String, installed: &str, outcome: &mut Outc
             }
             Fallback::Gone => "gone",
         },
-    };
-    crate::diag::lsp::append(&crate::diag::lsp::Record {
-        at: jiff::Timestamp::now(),
-        root: entry.root,
-        server: entry.server,
-        event: "retired".into(),
-        details: serde_json::json!({"broker_pid": entry.broker_pid, "build": build, "installed": installed, "outcome": decision}),
-    });
+    }
 }
 
 fn kill_legacy(previous: &Entry) -> Result<Fallback> {
@@ -298,5 +314,26 @@ mod tests {
         );
         assert_eq!(no_installed.unchecked_installed, 2);
         assert_eq!(no_installed.unchecked_unknown_build, 0);
+    }
+
+    #[test]
+    fn apply_retire_reply_treats_already_closing_as_gone_and_legacy_as_retired() {
+        let mut closing = Outcome::default();
+        let decision = apply_retire_reply(
+            Some(&serde_json::json!({"ok": true, "exiting": true, "already_closing": true})),
+            || panic!("fallback must not run on ok reply"),
+            &mut closing,
+        );
+        assert_eq!(decision, "gone");
+        assert_eq!((closing.retired, closing.marked, closing.kept), (0, 0, 0));
+
+        let mut legacy = Outcome::default();
+        let decision = apply_retire_reply(
+            Some(&serde_json::json!({"ok": true, "exiting": true})),
+            || panic!("fallback must not run on ok reply"),
+            &mut legacy,
+        );
+        assert_eq!(decision, "exiting");
+        assert_eq!((legacy.retired, legacy.marked, legacy.kept), (1, 0, 0));
     }
 }

@@ -260,10 +260,31 @@ fn retire_while_closing_acknowledges_exit_idempotently() {
             assert_eq!(
                 respond(Operation::Retire { reason: None }, &shared)
                     .map_err(|error| error.to_string()),
-                Ok(json!({"ok": true, "exiting": true}))
+                Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
             );
         }
+        assert_eq!(
+            respond(
+                Operation::Retire {
+                    reason: Some(StopReason::Untrusted),
+                },
+                &shared
+            )
+            .map_err(|error| error.to_string()),
+            Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
+        );
     }
+
+    let marked_dormant = shared(State::Dormant {
+        since_ms: 0,
+        reason: None,
+    });
+    marked_dormant.model.lock().unwrap().retiring = true;
+    assert_eq!(
+        respond(Operation::Retire { reason: None }, &marked_dormant)
+            .map_err(|error| error.to_string()),
+        Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
+    );
 }
 
 #[test]
