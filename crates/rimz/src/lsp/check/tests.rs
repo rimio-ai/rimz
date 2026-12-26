@@ -1797,3 +1797,83 @@ fn reports_include_all_json_keys_but_only_non_ok_text_lines() {
         0
     );
 }
+
+#[test]
+fn is_dirty_resolves_symlinks_and_ignores_dead_or_stopped_brokers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let real = root.join("real.rs");
+    let link = root.join("link.rs");
+    std::fs::write(&real, "fn f() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real_uri = url::Url::from_file_path(&real).unwrap().to_string();
+    let live_pid = std::process::id();
+    let live_token = crate::proc::process_start_token(live_pid).unwrap();
+    let entry = |pid: u32, token: &str, state: serde_json::Value| -> registry::Entry {
+        serde_json::from_value(json!({
+            "root": root,
+            "server": "rust",
+            "nonce": "test",
+            "broker_pid": pid,
+            "broker_start_token": token,
+            "state": state,
+            "started_at_ms": 0,
+            "estimate_bytes": 0,
+            "settings_hash": "",
+            "request_count": 0,
+            "peak_rss_kb": 0,
+            "leases": [],
+            "attached": [{
+                "pid": 0,
+                "name": "test",
+                "since_ms": 0,
+                "open": [{"uri": real_uri, "owner": true, "dirty": true}]
+            }]
+        }))
+        .unwrap()
+    };
+
+    let live_query = test_query_context(
+        &root,
+        vec![entry(live_pid, &live_token, json!("ready"))],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let live = Context::for_test(&live_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(live.is_dirty(Path::new("real.rs")).unwrap());
+    assert!(
+        live.is_dirty(Path::new("link.rs")).unwrap(),
+        "symlink to dirty real file must read as dirty"
+    );
+
+    let dead_query = test_query_context(
+        &root,
+        vec![entry(live_pid, "stale-token", json!("ready"))],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let dead = Context::for_test(&dead_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(
+        !dead.is_dirty(Path::new("real.rs")).unwrap(),
+        "dead broker entry must not mark file dirty"
+    );
+
+    let stopped_query = test_query_context(
+        &root,
+        vec![entry(
+            live_pid,
+            &live_token,
+            json!({"stopped": {"reason": "released", "at_ms": 0}}),
+        )],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let stopped = Context::for_test(&stopped_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(
+        !stopped.is_dirty(Path::new("real.rs")).unwrap(),
+        "stopped broker entry must not mark file dirty"
+    );
+}
