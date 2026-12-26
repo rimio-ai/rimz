@@ -58,7 +58,7 @@ fn within_root(root: &Path, path: &Path) -> bool {
 }
 
 /// Non-blank, non-comment lines, trimmed. `#` introduces a comment.
-fn parse_patterns(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn parse_patterns(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -115,7 +115,7 @@ fn copy_pattern(repo_root: &Path, root: &Path, worktree: &Path, pattern: &str) -
     copied
 }
 
-fn has_parent_segment(pattern: &str) -> bool {
+pub(super) fn has_parent_segment(pattern: &str) -> bool {
     Path::new(pattern)
         .components()
         .any(|component| matches!(component, Component::ParentDir))

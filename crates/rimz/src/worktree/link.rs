@@ -6,7 +6,9 @@
 //! registers an anchored exclude pattern so the machine-local link never
 //! dirties the checkout.
 
-use std::path::{Component, Path};
+use std::path::Path;
+
+use super::include::{has_parent_segment, parse_patterns};
 
 const LINK_FILE: &str = ".worktreelink";
 
@@ -88,42 +90,12 @@ fn link_dir(repo_root: &Path, root: &Path, worktree: &Path, rel: &str) -> usize 
         return 0;
     }
     let target = root.join(rel);
-    if let Err(err) = symlink_dir(&target, &dest) {
+    if let Err(err) = std::os::unix::fs::symlink(&target, &dest) {
         tracing::warn!(src = %target.display(), dest = %dest.display(), error = %err, "creating .worktreelink symlink");
         return 0;
     }
-    super::exclude::ensure_excluded(worktree, &anchored_pattern(rel));
+    super::exclude::ensure_excluded(worktree, &format!("/{rel}"));
     1
-}
-
-fn anchored_pattern(rel: &str) -> String {
-    format!("/{}", rel.trim_end_matches('/'))
-}
-
-/// Non-blank, non-comment lines, trimmed. `#` introduces a comment.
-fn parse_patterns(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-}
-
-fn has_parent_segment(pattern: &str) -> bool {
-    Path::new(pattern)
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-}
-
-#[cfg(unix)]
-fn symlink_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(src, dest)
-}
-
-#[cfg(not(unix))]
-fn symlink_dir(_src: &Path, _dest: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        ".worktreelink symlinks require a Unix platform",
-    ))
 }
 
 #[cfg(test)]

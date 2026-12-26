@@ -24,11 +24,11 @@ fn checkout(branch: Option<&str>, head: Option<&str>) -> CheckoutInfo {
     }
 }
 
-fn gh_forge() -> ForgeResolution {
+fn gh_forge() -> std::result::Result<(ForgeInfo, String), ForgeMissing> {
     resolve_forge(Some("https://github.com/org/repo.git"))
 }
 
-fn gt_forge() -> ForgeResolution {
+fn gt_forge() -> std::result::Result<(ForgeInfo, String), ForgeMissing> {
     resolve_forge(Some("https://codeberg.org/org/repo.git"))
 }
 
