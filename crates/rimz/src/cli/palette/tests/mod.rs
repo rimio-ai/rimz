@@ -29500,6 +29500,7 @@ impl ClosedRowBuilder {
                 worktree_path: None,
                 branch: None,
                 team: None,
+                team_instance: None,
                 role: None,
                 parent: None,
                 closed,
@@ -29559,7 +29560,19 @@ impl ClosedRowBuilder {
         self
     }
 
-    fn build(self) -> ClosedRow {
+    fn build(mut self) -> ClosedRow {
+        if self.agent.team_instance.is_none()
+            && self.agent.parent.is_none()
+            && let Some(team) = self.agent.team.as_deref().filter(|s| !s.is_empty())
+        {
+            let lane = self
+                .agent
+                .worktree
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(rimz::ids::LaneName::dashed);
+            self.agent.team_instance = rimz::ids::TeamInstanceId::new(team, lane).ok();
+        }
         ClosedRow::new(self.agent, self.session_backed)
     }
 }
@@ -29633,6 +29646,190 @@ fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
     assert!(
         !empty_frame.contains("CLOSED"),
         "empty CLOSED roster must omit header:\n{empty_frame}"
+    );
+}
+
+#[test]
+fn visible_closed_rows_and_live_card_hide_team_seat_when_live_under_new_session() {
+    #[derive(Clone, Copy)]
+    enum SeatLane {
+        Worktree(&'static str),
+        NamedTrunk(&'static str),
+        None,
+    }
+
+    let now = closed_test_now();
+    let ended_at = now - Duration::from_secs(600);
+    let make_seat = |id: &str, role: &str, lane: SeatLane, live: bool, pane_n: u32| {
+        let mut st = rimz::testkit::agent_state("codex", id, ended_at);
+        st.name = Some(role.to_owned());
+        st.team = Some("forge".to_owned());
+        st.role = Some(role.to_owned());
+        match lane {
+            SeatLane::Worktree(name) => {
+                st.worktree_path = Some(format!("/project-worktrees/{name}"));
+                rimz::testkit::set_own_lane(&mut st);
+            }
+            SeatLane::NamedTrunk(name) => {
+                st.worktree_path = Some("/project".to_owned());
+                rimz::testkit::set_trunk(&mut st);
+                rimz::testkit::set_lane(&mut st, name);
+            }
+            SeatLane::None => {
+                st.worktree_path = Some("/project".to_owned());
+            }
+        }
+        if live {
+            st.pane = row(pane_n, None).pane;
+            st.ended_at = None;
+        } else {
+            st.pane = None;
+            st.ended_at = Some(ended_at);
+        }
+        st
+    };
+
+    let wt_lane = SeatLane::Worktree("palette-seams");
+    let other_wt = SeatLane::Worktree("other-lane");
+    let named_trunk = SeatLane::NamedTrunk("forge");
+
+    let closed_wt_scout = make_seat("sess-wt-old", "scout", wt_lane, false, 0);
+    let closed_trunk_coder = make_seat("sess-trunk-old", "coder", named_trunk, false, 0);
+    let closed_nolane_plan = make_seat("sess-nolane-old", "planner", SeatLane::None, false, 0);
+    let closed_other_lane = make_seat("sess-other-lane", "scout", other_wt, false, 0);
+    let closed_wt_rev = make_seat("sess-rev-old", "reviewer", wt_lane, false, 0);
+    let mut closed_child = make_seat("sess-closed-child", "scout", wt_lane, false, 0);
+    closed_child.parent_agent_id = Some("sess-wt-new".into());
+    closed_child.parent_agent_kind = Some(rimz::ids::AgentKind::new_unchecked("codex"));
+    closed_child.launch_depth = Some(1);
+
+    let audit = SidebarSnapshot::build_with_agents(
+        rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+        vec![
+            closed_wt_scout,
+            closed_trunk_coder,
+            closed_nolane_plan,
+            closed_other_lane,
+            closed_wt_rev,
+            closed_child,
+        ],
+        now,
+    );
+    let empty_live =
+        SidebarSnapshot::build_with_agents(audit.workspace_id.clone(), Vec::new(), now);
+    let reader = AddressContext {
+        channel: None,
+        origin: ChannelOrigin::Stamped,
+    };
+    let closed_rows: Vec<ClosedRow> = rimz::address::closed::filter(
+        &audit,
+        &empty_live,
+        &reader,
+        now,
+        CLOSED_WINDOW,
+        |path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned)
+        },
+        |_| true,
+    )
+    .into_iter()
+    .map(|agent| ClosedRow::new(agent, true))
+    .collect();
+    assert_eq!(closed_rows.len(), 6);
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(closed_rows));
+    let wt_idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.id == "closed:sess-wt-old")
+        .unwrap();
+    if wt_idx == 0 {
+        state.move_selection(1);
+        state.move_selection(-1);
+    } else {
+        for _ in 0..wt_idx {
+            state.move_selection(1);
+        }
+    }
+    assert_eq!(state.entries()[state.selected].id, "closed:sess-wt-old");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(matches!(
+        state.card_actions().map(|actions| &actions.target),
+        Some(ActionTarget::Closed { row, .. }) if row.agent.session.as_str() == "sess-wt-old"
+    ));
+
+    let live_wt_scout = make_seat("sess-wt-new", "scout", wt_lane, true, 1);
+    let live_trunk_coder = make_seat("sess-trunk-new", "coder", named_trunk, true, 2);
+    let live_nolane_plan = make_seat("sess-nolane-new", "planner", SeatLane::None, true, 3);
+    let mut live_child_rev = make_seat("sess-child-rev", "reviewer", wt_lane, true, 4);
+    live_child_rev.parent_agent_id = Some("sess-wt-new".into());
+    live_child_rev.parent_agent_kind = Some(rimz::ids::AgentKind::new_unchecked("codex"));
+    live_child_rev.launch_depth = Some(1);
+
+    let mut wt_row = row(1, Some("scout"));
+    wt_row.id = "sess-wt-new".to_owned();
+    let mut rev_child_row = child(4);
+    rev_child_row.id = "sess-child-rev".to_owned();
+    wt_row.as_agent_mut().unwrap().sub_agents = vec![rev_child_row];
+    let mut trunk_row = row(2, Some("coder"));
+    trunk_row.id = "sess-trunk-new".to_owned();
+    let mut nolane_row = row(3, Some("planner"));
+    nolane_row.id = "sess-nolane-new".to_owned();
+
+    let live_snap = snapshot(
+        vec![
+            live_wt_scout,
+            live_trunk_coder,
+            live_nolane_plan,
+            live_child_rev,
+        ],
+        vec![wt_row, trunk_row, nolane_row],
+    );
+    state.refresh_room_at(room_roster_with_root_at(&live_snap, None, now), true, now);
+
+    let visible: Vec<&str> = state
+        .visible_closed_rows()
+        .into_iter()
+        .map(|row| row.agent.session.as_str())
+        .collect();
+    assert!(
+        !visible.contains(&"sess-wt-old"),
+        "live worktree seat must hide closed seat: {visible:?}"
+    );
+    assert!(
+        !visible.contains(&"sess-trunk-old"),
+        "live named-trunk seat must hide closed seat: {visible:?}"
+    );
+    assert!(
+        !visible.contains(&"sess-nolane-old"),
+        "live lane-less seat must hide closed seat: {visible:?}"
+    );
+    assert!(
+        visible.contains(&"sess-other-lane"),
+        "different lane seat must remain visible: {visible:?}"
+    );
+    assert!(
+        visible.contains(&"sess-rev-old"),
+        "live child must not hide closed team seat: {visible:?}"
+    );
+    assert!(
+        visible.contains(&"sess-closed-child"),
+        "live seat must not hide closed child: {visible:?}"
+    );
+    assert!(state.closed_by_session("sess-wt-old").is_none());
+    assert!(state.closed_by_session("sess-trunk-old").is_none());
+    assert!(state.closed_by_session("sess-nolane-old").is_none());
+    assert!(matches!(
+        state.card_actions().map(|actions| &actions.target),
+        Some(ActionTarget::LiveCard { card, .. }) if card.id == "sess-wt-new"
+    ));
+    assert_eq!(
+        state.target().map(|card| card.id.as_str()),
+        Some("sess-wt-new")
     );
 }
 
@@ -34958,6 +35155,18 @@ fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() 
         .description("shadowed by live session id")
         .build(),
     );
+    closed.push(
+        ClosedRowBuilder::new(
+            "sess-seat-shadowed",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(120)),
+        )
+        .description("shadowed by live team seat")
+        .worktree("palette-seams")
+        .team_role("forge", "reviewer")
+        .build(),
+    );
     for idx in 2..200 {
         closed.push(
             ClosedRowBuilder::new(
@@ -34981,6 +35190,7 @@ fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() 
     state.set_closed_state(ClosedState::Ready(closed));
 
     assert!(state.closed_by_session("sess-0000").is_none());
+    assert!(state.closed_by_session("sess-seat-shadowed").is_none());
     assert!(state.closed_by_session("sess-0199").is_some());
     assert_eq!(state.visible_closed_rows().len(), 198);
 

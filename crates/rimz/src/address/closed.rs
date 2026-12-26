@@ -75,6 +75,7 @@ pub struct ClosedAgent {
     pub worktree_path: Option<String>,
     pub branch: Option<String>,
     pub team: Option<String>,
+    pub team_instance: Option<TeamInstanceId>,
     pub role: Option<String>,
     pub parent: Option<String>,
     pub closed: ClosedClock,
@@ -262,6 +263,9 @@ fn build_closed_agent(
         worktree_path: agent.worktree_path.clone(),
         branch: agent.worktree_branch.clone(),
         team: agent.team.clone(),
+        team_instance: (!agent.is_launched_child())
+            .then(|| agent.team_instance())
+            .flatten(),
         role: agent.role.clone(),
         parent: row.parent().map(ToOwned::to_owned),
         closed,
