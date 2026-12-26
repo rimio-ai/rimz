@@ -352,7 +352,7 @@ surface-budget = 248
 
 [[module]]
 path = "crates/rimz/src/remote_control.rs"
-surface-budget = 25
+surface-budget = 24
 
 [[module]]
 path = "crates/rimz/src/blocker.rs"
@@ -389,7 +389,7 @@ upward-dependencies = [
     "sidebar",
     "sidebar::body_filter",
 ]
-surface-budget = 77
+surface-budget = 75
 
 [[module]]
 path = "crates/rimz/src/sidebar"
@@ -1565,11 +1565,6 @@ reason = "Public lane-membership face of the private Candidate trait; exposing t
 
 [[verdict]]
 kind = "item"
-key = "room::sidebar_options"
-reason = "Ordinary tabs never override refresh; birth carries --refresh-ms through the same constructor. Removing the parameter costs two production SLOC (pass 15c)."
-
-[[verdict]]
-kind = "item"
 key = "room::from_record"
 reason = "Normalizes durable identity and resolves the recorded binary; not a pass-through (pass 15c)."
 
@@ -2211,7 +2206,7 @@ reason = "Ordered cohort-resume entry: plan and restore before per-seat prefligh
 [[verdict]]
 kind = "item"
 key = "cli::room::prepare_room"
-reason = "Ordered start/attach entry sequence: preflight live health before birth, prompts before login resolution, and host readiness before session effects. Room owns source-specific construction; the remaining branches express distinct entry policies (pass 28f)."
+reason = "Ordered start/attach entry sequence: environment and live-health preflights and birth admission before hook install, first-run reload and project-trust prompt, login resolution before folder-trust checks, then managed birth (which owns host readiness) or external attach and web-daemon start. Room owns source-specific construction; the remaining branches express distinct entry policies (pass 28f; pass r1-038)."
 
 [[verdict]]
 kind = "item"
