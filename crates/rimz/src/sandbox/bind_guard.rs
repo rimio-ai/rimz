@@ -99,29 +99,26 @@ impl BindGuard {
     }
 
     pub fn handover(
-        inherited: Option<i32>,
+        inherited: i32,
         entries: &[PathBuf],
         helper: &Path,
         sink: impl Fn(BindRestore) + Send + 'static,
-    ) -> Result<Option<Self>, BindGuardErr> {
+    ) -> Result<Self, BindGuardErr> {
         #[cfg(target_os = "linux")]
         {
-            let Some(fd) = inherited else {
-                return Ok(None);
-            };
-            Ok(Some(Self {
-                inner: linux::Guard::handover(fd, entries, helper, sink)?,
-            }))
+            Ok(Self {
+                inner: linux::Guard::handover(inherited, entries, helper, sink)?,
+            })
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (inherited, entries, helper, sink);
-            Ok(None)
+            Err(BindGuardErr::Worker(io::Error::from(
+                io::ErrorKind::Unsupported,
+            )))
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-pub fn run_bind_helper() -> Option<std::process::ExitCode> {
-    linux::run_bind_helper()
-}
+pub use linux::run_bind_helper;

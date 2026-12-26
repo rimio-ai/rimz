@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, IoSlice, IoSliceMut, Write};
+use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -21,9 +21,7 @@ use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::mount::{MsFlags, mount};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sched::{CloneFlags, setns};
-use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
 use rustix::fs::{StatVfsMountFlags, inotify, statvfs};
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
 
 use super::{BindGuardErr, BindRestore};
 
@@ -61,7 +59,11 @@ impl Guard {
         helper: &Path,
         sink: impl Fn(BindRestore) + Send + 'static,
     ) -> Result<Self, BindGuardErr> {
-        let source = adopt(inherited).map_err(BindGuardErr::Worker)?;
+        let source = crate::child_process::adopt_inherited_fd(inherited)
+            .inspect_err(|_| {
+                let _ = nix::unistd::close(inherited);
+            })
+            .map_err(BindGuardErr::Worker)?;
         Self::start(source, entries, helper, sink)
     }
 
@@ -166,38 +168,6 @@ impl Drop for Guard {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn adopt(inherited: i32) -> io::Result<OwnedFd> {
-    // SCM_RIGHTS supplies an IO-safe owner of the same inotify instance and queue.
-    // Owning the raw inherited number directly would need an additional unsafe site.
-    let result = (|| {
-        let (sender, receiver) = UnixStream::pair()?;
-        sendmsg::<()>(
-            sender.as_raw_fd(),
-            &[IoSlice::new(&[0])],
-            &[ControlMessage::ScmRights(&[inherited])],
-            MsgFlags::empty(),
-            None,
-        )?;
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut control = RecvAncillaryBuffer::new(&mut space);
-        recvmsg(
-            &receiver,
-            &mut [IoSliceMut::new(&mut [0])],
-            &mut control,
-            RecvFlags::CMSG_CLOEXEC,
-        )?;
-        control
-            .drain()
-            .find_map(|message| match message {
-                RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
-                _ => None,
-            })
-            .ok_or_else(|| io::Error::other("inherited inotify fd was not received"))
-    })();
-    let _ = nix::unistd::close(inherited);
-    result
 }
 
 fn live_point(pid: &AtomicU32, is_live: impl FnOnce(u32) -> bool) -> bool {
@@ -408,7 +378,7 @@ fn run_repair(helper: &Path, view: u32, paths: &[PathBuf]) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn run_bind_helper() -> Option<ExitCode> {
+pub fn run_bind_helper() -> Option<ExitCode> {
     let mut args = crate::utils::env::process::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(HELPER_ARG)) {
         return None;
