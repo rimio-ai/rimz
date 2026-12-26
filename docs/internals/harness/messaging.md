@@ -750,7 +750,7 @@ A `Sent` wake or prompt stays in flight until its deadline passes, and for as lo
 
 A command opens no turn, so `rimz agents compact` never counts as a message in flight; its owed continue counts through the compaction-continue term instead. A `--no-from` send is stored as `System` text and never counts.
 
-A blocking wait tells its caller about human and agent prompts queued behind it (`crates/rimz/src/message/announce.rs::WaitCaller`). Each caller stamps its start before its first queue check, so a prompt that a concurrent wait announces between the two is still announced here. `teams wait`, `workflow wait`, and `agents wait` on plain references stamp first, which covers their target reads too. `subagents wait`, an `agents wait` that selects by `--filter` or stdin, and the MCP `join` (`crates/rimz/src/mcp_tools/join.rs`) stamp after their target reads, so they do not announce a prompt that a concurrent wait announced during them. A person's shell gets no announcement. A failed store read or write skips the check, because the prompts still arrive at the caller's turn end.
+A blocking wait tells its caller about human and agent prompts queued behind it (`crates/rimz/src/message/announce.rs::WaitCaller`). Each blocking wait (`teams wait`, `workflow wait`, `agents wait` including `--filter` and stdin, `subagents wait`, and the MCP `join` in `crates/rimz/src/mcp_tools/join.rs`) stamps its start before its target reads and first queue check, so a prompt that a concurrent wait announces during them is still announced here. A person's shell gets no announcement. A failed store read or write skips the check, because the prompts still arrive at the caller's turn end.
 
 ## Scheduling and wakeups
 

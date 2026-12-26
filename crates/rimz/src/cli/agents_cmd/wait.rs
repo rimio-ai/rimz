@@ -110,17 +110,51 @@ pub(super) fn wait_references(
     })
 }
 
+pub(super) struct WaitOptions {
+    pub(super) any: bool,
+    pub(super) timeout: Option<Duration>,
+    pub(super) stream_output: bool,
+    pub(super) from_start: bool,
+    pub(super) json: bool,
+}
+
 /// Wait on pairs of the typed reference and its lookup reference.
 pub(in crate::cli) fn wait_agent(
-    mut references: Vec<(String, String)>,
+    references: Vec<(String, String)>,
     any: bool,
     timeout: Option<Duration>,
     stream_output: bool,
-    from_start: bool,
     json: bool,
+    caller: WaitCaller,
     globals: &GlobalFlags,
 ) -> Result<()> {
-    let caller = WaitCaller::starting_now();
+    wait_agent_with_options(
+        references,
+        WaitOptions {
+            any,
+            timeout,
+            stream_output,
+            from_start: false,
+            json,
+        },
+        caller,
+        globals,
+    )
+}
+
+pub(super) fn wait_agent_with_options(
+    mut references: Vec<(String, String)>,
+    options: WaitOptions,
+    caller: WaitCaller,
+    globals: &GlobalFlags,
+) -> Result<()> {
+    let WaitOptions {
+        any,
+        timeout,
+        stream_output,
+        from_start,
+        json,
+    } = options;
     let mut seen = std::collections::HashSet::new();
     references.retain(|(typed, _)| seen.insert(typed.clone()));
     if stream_output && references.len() > 1 {

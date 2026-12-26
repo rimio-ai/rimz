@@ -416,8 +416,8 @@ fn launch_child(args: SubagentLaunchArgs, json: bool, globals: &GlobalFlags) -> 
         false,
         timeout,
         false,
-        false,
         json,
+        rimz::message::announce::WaitCaller::starting_now(),
         globals,
     )
 }
@@ -511,7 +511,15 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
         .into_iter()
         .map(|child| (child.name.clone(), child.name))
         .collect();
-    agents_cmd::wait_agent(names, false, wait_timeout, false, false, args.json, globals)
+    agents_cmd::wait_agent(
+        names,
+        false,
+        wait_timeout,
+        false,
+        args.json,
+        rimz::message::announce::WaitCaller::starting_now(),
+        globals,
+    )
 }
 
 /// Refuse any fanout task whose `harness` takes no per-launch model, lacks a `model`/`tier`, or
@@ -1174,6 +1182,7 @@ fn wait_children(
     json: bool,
     globals: &GlobalFlags,
 ) -> Result<()> {
+    let caller = rimz::message::announce::WaitCaller::starting_now();
     let ctx = Ctx::open(globals)?;
     let audit = ctx
         .store
@@ -1181,7 +1190,9 @@ fn wait_children(
         .context("reading agent history")?;
     let (_, children) = caller_and_children(&audit.agents)?;
     let references = wait_references(&children, &names, &ctx.address_context())?;
-    agents_cmd::wait_agent(references, any, timeout, stream, false, json, globals)
+    #[cfg(feature = "testkit")]
+    rimz::testkit::rendezvous("RIMZ_TEST_SUBAGENTS_WAIT_AFTER_TARGET_READS");
+    agents_cmd::wait_agent(references, any, timeout, stream, json, caller, globals)
 }
 
 fn wait_references(
