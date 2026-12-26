@@ -1,5 +1,3 @@
-//! Per-launch host relay socket, versioned wire protocol, and view-to-host clients.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -14,25 +12,16 @@ use super::view::{CallerView, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyRequestWi
 use crate::config::Isolation;
 use crate::mcp::{Answer, Failure};
 
-/// Version of the wrapper-to-host-child edge (`agents host-relay --version` and `WrapperContext`).
 pub const WRAPPER_EDGE_VERSION: u32 = 1;
 
-/// Version of the client-to-host-child socket conversation.
 pub const CLIENT_PROTOCOL_VERSION: u32 = 1;
 
-/// Host-side facts handed by the requesting agent's exec wrapper to each `agents host-relay`
-/// child it spawns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WrapperContext {
     pub v: u32,
     pub caller_view: CallerView,
-    /// Wrapper's host values for `TMPDIR`, `RIMZ_USER_TMPDIR`, `RIMZ_TEMP_ROOT_KEYS`, and
-    /// provider temp-dir keys (`None` means unset on the host wrapper).
     pub wrapper_temp_env: BTreeMap<String, Option<String>>,
-    /// Identity keys stamped by `exec_identity_env` for this launch, used when the client env
-    /// omits a live `RIMZ_AGENT_KIND` and carries no valid loop-fire stamp.
     pub wrapper_identity_env: BTreeMap<String, String>,
-    /// The launching agent's handle (for Contract 8 version-mismatch refusals).
     pub agent_handle: Option<String>,
 }
 
@@ -55,14 +44,12 @@ impl WrapperContext {
     }
 }
 
-/// First frame sent by a client over `RIMZ_HOST_RELAY`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClientHello {
     pub v: u32,
     pub request: ClientRequest,
 }
 
-/// Forwarded request payload inside [`ClientHello`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientRequest {
@@ -70,9 +57,6 @@ pub enum ClientRequest {
         argv: Vec<OsString>,
         cwd: PathBuf,
         env: Vec<(OsString, OsString)>,
-        /// True for forwarded `agents restart`, `agents molt`, and `teams restart` (whose caller
-        /// pane may close mid-swap, regardless of target); the host enforces this from its own
-        /// argv parse.
         #[serde(default)]
         ignore_hangup: bool,
     },
@@ -83,14 +67,11 @@ pub enum ClientRequest {
         pinned_room: Option<PathBuf>,
         cwd: PathBuf,
         env: Vec<(OsString, OsString)>,
-        /// True for forwarded `self_molt` (whose caller pane may close mid-swap); the host
-        /// enforces this from the tool name.
         #[serde(default)]
         ignore_hangup: bool,
     },
 }
 
-/// First frame sent by `agents host-relay` back to the client.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerHello {
     pub v: u32,
@@ -104,7 +85,6 @@ pub enum HelloStatus {
     VersionMismatch { handle: Option<String> },
 }
 
-/// Streaming frames sent from client to host child after `ServerHello::Ok`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientFrame {
@@ -118,7 +98,6 @@ pub enum ClientFrame {
     },
 }
 
-/// Streaming frames sent from host child to client after `ServerHello::Ok`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerFrame {
@@ -130,17 +109,13 @@ pub enum ServerFrame {
     Error { message: String },
 }
 
-/// Initial line written over the private `host-relay` -> execution-child pipe.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ForwardedInit {
     pub caller_view: CallerView,
-    /// Caller's unmapped working directory in its mount view, used to resolve relative paths
-    /// before mapping them onto the host.
     #[serde(default)]
     pub view_cwd: Option<PathBuf>,
 }
 
-/// Stdin payload for hidden `rimz mcp run-one`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct McpOneShotRequest {
     pub tool: String,
@@ -149,14 +124,10 @@ pub struct McpOneShotRequest {
     pub pinned_room: Option<PathBuf>,
     #[serde(default)]
     pub caller_view: Option<CallerView>,
-    /// Caller's unmapped start directory in its mount view, used to resolve relative `cwd`
-    /// parameters before mapping them onto the host.
     #[serde(default)]
     pub view_cwd: Option<PathBuf>,
 }
 
-/// Wire form of [`Answer`] preserving `Data`, `Text`, and `Failure` (`error`/`hint`/`extra`)
-/// verbatim across the host relay.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpAnswerWire {
@@ -195,22 +166,10 @@ impl McpAnswerWire {
     }
 }
 
-/// Contract 8 refusals when a process in a mount view cannot reach a compatible host relay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayRefusal {
-    MissingRelay {
-        handle: Option<String>,
-    },
-    /// The host no longer serves this agent with a build it can talk to. The relay helper
-    /// answered with a hello this binary cannot read, of another version, or the host's own
-    /// `version_mismatch`; or it closed before any hello. The wrapper spawns each helper from the
-    /// path it started from, so the spawn fails once that file is gone and the connection closes
-    /// unread. `crate::reload` keeps a staged build on disk while a live process runs from it, so
-    /// that takes a file removed by hand or by an uninstall. A helper that crashed before its
-    /// hello reads the same way.
-    VersionMismatch {
-        handle: Option<String>,
-    },
+    MissingRelay { handle: Option<String> },
+    VersionMismatch { handle: Option<String> },
     DeadRelay,
     Io(String),
 }
@@ -271,7 +230,6 @@ impl From<io::Error> for RelayRefusal {
     }
 }
 
-/// The calling agent's handle read from its environment (`RIMZ_AGENT_NAME`), if non-empty.
 fn ambient_agent_handle() -> Option<String> {
     crate::utils::env::var(crate::harness::launch::ENV_AGENT_NAME)
         .ok()
@@ -279,16 +237,6 @@ fn ambient_agent_handle() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Build the host child's environment from the client's raw environment and wrapper facts
-/// per Contract 4:
-/// 1. Strip `RIMZ_SANDBOX_HOST_PATHS`, `RIMZ_HOST_RELAY`, `RIMZ_HOST_MNT_NS`, and
-///    `RIMZ_LAUNCH_ANSWERS`.
-/// 2. Translate every remaining absolute-path value through `context.caller_view`.
-/// 3. Restore the wrapper's own host temp keys (`TMPDIR`, provider temp keys, `RIMZ_USER_TMPDIR`,
-///    `RIMZ_TEMP_ROOT_KEYS`).
-/// 4. Fill `RIMZ_AGENT_*` from `context.wrapper_identity_env` when the client env carries neither a
-///    non-empty `RIMZ_AGENT_KIND` (matching `CallerIdentity::from_env`) nor a valid loop-fire
-///    stamp.
 pub fn build_host_env(
     client_env: &[(OsString, OsString)],
     context: &WrapperContext,
@@ -311,7 +259,6 @@ pub fn build_host_env(
 
     context.caller_view.map_os_env(&mut env);
 
-    // Replace temp keys with the wrapper's host values (setting or removing each).
     env.retain(|(key, _)| {
         key.to_str()
             .is_none_or(|k| !context.wrapper_temp_env.contains_key(k))
@@ -342,7 +289,6 @@ pub fn build_host_env(
     env
 }
 
-/// Capture the wrapper's host temp-dir env keys for [`WrapperContext::wrapper_temp_env`].
 fn capture_wrapper_temp_env() -> BTreeMap<String, Option<String>> {
     let mut keys: Vec<&'static str> = vec![
         "TMPDIR",
@@ -360,7 +306,6 @@ fn capture_wrapper_temp_env() -> BTreeMap<String, Option<String>> {
     map
 }
 
-/// Generate a 12-hex-char id for a per-launch relay socket filename (`relay.<12>.sock`, 23 bytes).
 pub fn mint_relay_id() -> String {
     use sha2::{Digest as _, Sha256};
 
@@ -369,10 +314,6 @@ pub fn mint_relay_id() -> String {
     hex::encode(&digest[..6])
 }
 
-/// Per-launch Unix listener owned by a scoped agent's host exec wrapper.
-///
-/// Bound before starting the view, handed across park re-exec via `prepare_handoff` /
-/// `handover`, served on a thin background thread while parked, and unlinked on exit.
 pub struct HostRelayListener {
     listener: Option<std::os::unix::net::UnixListener>,
     path: PathBuf,
@@ -403,8 +344,6 @@ impl HostRelayListener {
         })
     }
 
-    /// Stop any accept thread, clear `FD_CLOEXEC`, and defuse drop unlink so the parked
-    /// image inherits the open listening socket.
     pub fn prepare_handoff(&mut self) -> io::Result<(i32, PathBuf)> {
         use std::os::fd::AsRawFd as _;
 
@@ -422,12 +361,10 @@ impl HostRelayListener {
         Ok((listener.as_raw_fd(), self.path.clone()))
     }
 
-    /// Re-arm unlink if a park `exec()` failed after `prepare_handoff`.
     pub fn cancel_handoff(&mut self) {
         self.handed_off = false;
     }
 
-    /// Adopt the inherited listening fd in the parked wrapper image.
     pub fn handover(inherited_fd: i32, path: PathBuf) -> io::Result<Self> {
         #[cfg(not(target_os = "linux"))]
         {
@@ -457,7 +394,6 @@ impl HostRelayListener {
         }
     }
 
-    /// Start the thin accept thread that spawns one `agents host-relay` process per connection.
     pub fn start(&mut self, helper: PathBuf, context_json: String) -> io::Result<()> {
         use std::os::unix::net::UnixStream;
 
@@ -571,7 +507,6 @@ fn serve_accept_loop(
             }
         }
     }
-    // Reap any already-exited host children; still-running ones deliberately outlive the wrapper.
     children.retain_mut(|child| child.try_wait().ok().flatten().is_none());
 }
 
@@ -638,17 +573,10 @@ fn open_relay(
     Ok((reader, stream))
 }
 
-/// Maximum time a client waits for the initial `ServerHello` frame before treating the relay as
-/// wedged or dead.
 const SERVER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Read-timeout slice used while polling cancellation during framed relay reads.
 const RELAY_POLL_SLICE: Duration = Duration::from_millis(200);
 
-/// Forward one MCP tool call over `RIMZ_HOST_RELAY` to the requesting agent's host wrapper.
-///
-/// Pure socket I/O on the mount-view path (starts no process in `mcp_tools`; the host wrapper
-/// owns the host child).
 pub fn forward_mcp(
     tool: &str,
     arguments: serde_json::Value,
@@ -693,8 +621,6 @@ pub fn forward_mcp(
     }
 }
 
-/// A relay that closed before reading the hello is a helper that failed to start, the same event
-/// as an EOF before the server hello when the client's write wins the race.
 fn write_client_hello(
     stream: &mut std::os::unix::net::UnixStream,
     hello: &ClientHello,
@@ -795,8 +721,6 @@ fn read_line_with_cancel(
     }
 }
 
-/// A host relay that exits with client bytes still unread resets the connection instead of
-/// closing it, so a reset reads as the end of the stream.
 fn reset_as_eof(read: io::Result<usize>) -> io::Result<usize> {
     match read {
         Err(err) if err.kind() == io::ErrorKind::ConnectionReset => Ok(0),
@@ -817,8 +741,6 @@ fn read_frame_with_cancel(
         .map_err(|err| RelayRefusal::Io(format!("invalid relay frame: {err}")))
 }
 
-/// Forward a CLI invocation over `RIMZ_HOST_RELAY`, relaying stdin/stdout/stderr, SIGINT,
-/// and `--verify <CMD>` callbacks, and returning the host child's exit code.
 pub fn forward_cli(
     argv: Vec<OsString>,
     ignore_hangup: bool,
@@ -838,7 +760,6 @@ pub fn forward_cli(
 
     let writer = Arc::new(Mutex::new(stream));
 
-    // Relay SIGINT from client to host child.
     let sigint_flag = Arc::new(AtomicBool::new(false));
     let sigint_id =
         signal_hook::flag::register(signal_hook::consts::signal::SIGINT, sigint_flag.clone()).ok();
@@ -860,8 +781,6 @@ pub fn forward_cli(
             .ok()
     };
 
-    // Relay stdin only when the forwarded command reads it; otherwise send StdinEof
-    // immediately so non-stdin commands never touch a TTY or drain a parent shell's pipe.
     let (stdin_stop_tx, stdin_stop_rx) = std::os::unix::net::UnixStream::pair()?;
     let stdin_thread = if wants_stdin {
         let writer = writer.clone();
@@ -1145,8 +1064,6 @@ mod tests {
             ]),
             agent_handle: Some("scout".to_owned()),
         };
-        // Only RIMZ_AGENT_NAME is set (no RIMZ_AGENT_KIND), so CallerIdentity::from_env()
-        // would resolve None; build_host_env must fill in the wrapper identity.
         let partial = vec![(OsString::from("RIMZ_AGENT_NAME"), OsString::from("scout"))];
         let built: BTreeMap<String, String> = build_host_env(&partial, &context)
             .into_iter()
@@ -1224,7 +1141,6 @@ mod tests {
         };
         let encoded = format!("{}\n", serde_json::to_string(&frame).unwrap());
         let bytes = encoded.into_bytes();
-        // Split right inside the multi-byte UTF-8 em-dash to verify byte accumulation too.
         let em_dash = bytes.windows(3).position(|w| w == "—".as_bytes()).unwrap();
         let split_at = em_dash + 1;
         let head = bytes[..split_at].to_vec();
@@ -1259,7 +1175,6 @@ mod tests {
             .unwrap();
         let mut reader = BufReader::new(client_end);
 
-        // Server answers only after 300ms, past the 100ms handshake deadline.
         let server_thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let _ = write_json_line(
@@ -1299,6 +1214,21 @@ mod tests {
         assert!(
             matches!(result, Err(RelayRefusal::VersionMismatch { .. })),
             "{result:?}"
+        );
+
+        let (mut client_end, server_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        write_client_hello(&mut client_end, &hello).unwrap();
+        drop(server_end);
+        let mut reader = BufReader::new(client_end.try_clone().unwrap());
+        let read_result = read_server_hello_with_timeout(
+            &mut reader,
+            &mut client_end,
+            &|| false,
+            Duration::from_millis(100),
+        );
+        assert!(
+            matches!(read_result, Err(RelayRefusal::VersionMismatch { .. })),
+            "{read_result:?}"
         );
     }
 

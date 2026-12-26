@@ -1,7 +1,3 @@
-//! Merge the provider skill root, the checkout's project tier for a kind that does not read it,
-//! and the RimZ skill chain into a read-only launch view.
-//! Unlisted skills that cannot be prepared are omitted and reported.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +11,6 @@ pub(super) struct SkillView {
     pub dir: Option<DirView>,
     pub skipped: Vec<SkippedSkill>,
     pub copies: Vec<rewrite::PlannedCopy>,
-    /// The folder of project skills the provider reads by itself, and those of them the
-    /// launch's policy leaves out, which stay model-callable.
     pub ungoverned: Option<(PathBuf, Vec<String>)>,
 }
 
@@ -86,8 +80,6 @@ fn plan_view(
     let mut skipped = Vec::new();
     let mut copies = Vec::new();
     let mut conflicts = BTreeMap::new();
-    // A project folder that is the provider root is that root, and no project folder supplies
-    // a `rimz-*` name.
     let is_project = |folder: &PathBuf| !crate::agents::skills::same_dir(folder, home);
     let native = project
         .as_ref()
@@ -108,8 +100,6 @@ fn plan_view(
     {
         roots.push(native.clone());
     }
-    // A kind that reads the tier keeps it native, so the view only drops the lower copies the
-    // tier shadows; for any other kind the tier joins the view above the chain.
     if native != tier {
         for (name, skill) in &tier_skills {
             changed = true;
@@ -152,9 +142,6 @@ fn plan_view(
         }
     }
     changed |= !owned.is_empty();
-    // A grant restricts only the capability skills it would withhold, and a withheld skill
-    // restricts only itself, so a kind that cannot mark skills user-only refuses only when the
-    // inventory holds one.
     if inputs.manual == ManualSkill::Unsupported && inputs.grant.is_some() {
         let on_disk = |entry: &DirEntry| entry.source.join("SKILL.md").is_file();
         if entries.iter().any(|(name, entry)| {
@@ -254,8 +241,6 @@ fn plan_view(
         }
     }
     let ungoverned = native.filter(|_| inputs.has_policy()).and_then(|folder| {
-        // A copy its author marks user-only stays out of the model's reach, and a kind that
-        // loads its user root first loads the view's copy of a name the view holds.
         let user_first = project.as_ref().is_some_and(ProjectTier::user_first);
         let left_out: Vec<String> = crate::agents::skills::project_skills(&folder, |name| {
             !inputs.allows(name) && !(user_first && entries.contains_key(name))
@@ -393,8 +378,6 @@ mod tests {
         skills_dir: PathBuf,
     }
 
-    /// A provider root, a library holding `shared` and `lib`, and a checkout whose
-    /// `.agents/skills` holds `proj` and `shared`.
     fn fixture() -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();

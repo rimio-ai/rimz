@@ -1,5 +1,3 @@
-//! Bubblewrap availability and mount-namespace admission probe.
-
 use std::path::PathBuf;
 use std::process::Stdio;
 
