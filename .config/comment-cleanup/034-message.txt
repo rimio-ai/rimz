@@ -1,2 +1,0 @@
-crates/rimz/src/message
-crates/rimz/src/message.rs
