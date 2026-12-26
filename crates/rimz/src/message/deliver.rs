@@ -532,6 +532,7 @@ fn fail_pane_only(
         records,
         crate::store::writer::DeliveryFailureDisposition::Terminal,
         &error.to_string(),
+        false,
         &to.workspace.session_name,
     )?;
     Err(error.into())
@@ -543,6 +544,8 @@ pub(super) fn execute_attempt(
     source: AttemptSource,
     live_send: &mut send::LiveSend,
 ) -> Result<AttemptOutcome> {
+    live_send.key_pressed = false;
+    live_send.compacted = false;
     let head = records
         .first()
         .expect("delivery attempts require at least one message");
@@ -567,6 +570,7 @@ pub(super) fn execute_attempt(
                 std::slice::from_ref(head),
                 crate::store::writer::DeliveryFailureDisposition::Terminal,
                 "a compaction never follows a compaction; the agent has not taken a turn since its last one",
+                false,
                 &to.workspace.session_name,
             )?;
             if records.len() > 1 {
@@ -583,35 +587,30 @@ pub(super) fn execute_attempt(
     let receipt = to
         .send_batch_to_live_pane(records, live_send)
         .and_then(|receipt| {
-            let released: Option<(std::borrow::Cow<'static, str>, bool)> = match receipt {
-                send::Receipt::Released { compacted, reason } => Some((reason.into(), compacted)),
-                send::Receipt::InterruptWithheld {
-                    compacted, cause, ..
-                } => Some((format!("interrupt withheld: {cause}").into(), compacted)),
+            let released: Option<std::borrow::Cow<'static, str>> = match receipt {
+                send::Receipt::Released { reason } => Some(reason.into()),
+                send::Receipt::InterruptWithheld { cause, .. } => {
+                    Some(format!("interrupt withheld: {cause}").into())
+                }
                 _ => None,
             };
-            if let Some((reason, compacted)) = released {
+            if let Some(reason) = released {
                 to.store.release_message_claims(
                     records,
                     &reason,
-                    compacted,
+                    live_send.compacted,
                     &to.workspace.session_name,
                 )?;
             }
             Ok(receipt)
         });
     match receipt {
-        Ok(send::Receipt::Sent {
-            compacted,
-            interrupt,
-        }) => Ok(AttemptOutcome::Sent {
-            compacted,
+        Ok(send::Receipt::Sent { interrupt }) => Ok(AttemptOutcome::Sent {
+            compacted: live_send.compacted,
             interrupt,
         }),
-        Ok(send::Receipt::Released { .. } | send::Receipt::Withdrawn { .. }) => {
-            Ok(AttemptOutcome::Queued)
-        }
-        Ok(send::Receipt::InterruptWithheld { cause, pressed, .. }) => {
+        Ok(send::Receipt::Released { .. } | send::Receipt::Withdrawn) => Ok(AttemptOutcome::Queued),
+        Ok(send::Receipt::InterruptWithheld { cause, pressed }) => {
             Ok(AttemptOutcome::InterruptWithheld { cause, pressed })
         }
         Ok(send::Receipt::CacheCold) => {
@@ -627,19 +626,20 @@ pub(super) fn execute_attempt(
                 &pings,
                 crate::store::writer::DeliveryFailureDisposition::Terminal,
                 "the receiver's prompt cache went cold before the ping was written",
+                false,
                 &to.workspace.session_name,
             )?;
             if !batched.is_empty() {
                 to.store.release_message_claims(
                     &batched,
                     "deferred: the cache keepalive ahead of it went cold before the paste",
-                    false,
+                    live_send.compacted,
                     &to.workspace.session_name,
                 )?;
             }
             Ok(AttemptOutcome::Queued)
         }
-        Ok(send::Receipt::TypingHeld { until, compacted }) => {
+        Ok(send::Receipt::TypingHeld { until }) => {
             if !source.has_durable_receiver() {
                 return fail_pane_only(to, records, send::SendErr::TypingHeld { until });
             }
@@ -659,7 +659,7 @@ pub(super) fn execute_attempt(
                             replay: slice_replay,
                             force: live_send.force,
                         },
-                        compacted,
+                        live_send.compacted,
                         &to.workspace.session_name,
                     )?;
                 }
@@ -685,6 +685,7 @@ pub(super) fn execute_attempt(
                 records,
                 crate::store::writer::DeliveryFailureDisposition::Retry,
                 WAITING,
+                live_send.compacted,
                 &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::Queued)
@@ -702,7 +703,7 @@ pub(super) fn execute_attempt(
             to.store.release_message_claims(
                 records,
                 &format!("deferred: {deferral}"),
-                false,
+                live_send.compacted,
                 &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::Deferred(deferral))
@@ -711,7 +712,7 @@ pub(super) fn execute_attempt(
             to.store.release_message_claims(
                 records,
                 "parked: waiting for compaction to finish",
-                true,
+                live_send.compacted,
                 &to.workspace.session_name,
             )?;
             Ok(AttemptOutcome::CompactionPending)
@@ -726,11 +727,12 @@ pub(super) fn execute_attempt(
                     crate::store::writer::DeliveryFailureDisposition::Terminal
                 },
                 &err.to_string(),
+                live_send.compacted,
                 &to.workspace.session_name,
             )?;
             if failure.head_sent {
                 return Ok(AttemptOutcome::Sent {
-                    compacted: false,
+                    compacted: live_send.compacted,
                     interrupt: InterruptConfirmation::NotChecked,
                 });
             }

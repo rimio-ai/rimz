@@ -245,7 +245,7 @@ fn decide_now_releases_compaction_continue_after_molt_to_separate_prompt_kind() 
         bound: None,
         card_status: &card_status,
     };
-    let decided = to.decide_now(&claimed, false, &send).unwrap();
+    let decided = to.decide_now(&claimed, &send).unwrap();
     match decided {
         Decided::Write { row, batch, .. } => {
             assert_eq!(row.as_ref().map(|r| r.kind.as_str()), Some("codex"));
@@ -352,6 +352,7 @@ fn submit_delay_applies_only_to_commands() {
         kind: DeliveryKind::Boundary,
         past_typing_hold: false,
         key_pressed: false,
+        compacted: false,
         pacer: Pacer::new(Duration::ZERO),
         command_submit_delay: Duration::from_millis(200),
     };
@@ -390,6 +391,7 @@ fn argument_write_is_paced_from_the_declared_command() {
         kind: DeliveryKind::Boundary,
         past_typing_hold: false,
         key_pressed: false,
+        compacted: false,
         pacer: Pacer::new(Duration::ZERO),
         command_submit_delay: Duration::from_millis(200),
     };
