@@ -381,7 +381,7 @@ allowed-dependencies = [
     "utils",
     "worktree",
 ]
-surface-budget = 80
+surface-budget = 70
 
 [[module]]
 path = "crates/rimz/src/room"
