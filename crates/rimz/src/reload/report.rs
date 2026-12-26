@@ -23,6 +23,7 @@ pub struct MachineReload {
     pub brokers_marked: usize,
     pub brokers_kept: usize,
     pub brokers_unchecked: usize,
+    pub brokers_unknown_build: usize,
     pub dead_swept: usize,
     pub web_restarted: bool,
     pub web_error: Option<String>,
@@ -99,6 +100,7 @@ pub enum KeysFailure {
 pub enum MachineProblem {
     KeptBrokers(usize),
     UncheckedBrokers,
+    UnknownBrokerBuild(usize),
     Web(String),
 }
 
@@ -263,6 +265,11 @@ impl MachineReload {
         }
         if self.brokers_unchecked > 0 {
             problems.push(MachineProblem::UncheckedBrokers);
+        }
+        if self.brokers_unknown_build > 0 {
+            problems.push(MachineProblem::UnknownBrokerBuild(
+                self.brokers_unknown_build,
+            ));
         }
         if let Some(error) = &self.web_error {
             problems.push(MachineProblem::Web(error.clone()));
@@ -468,6 +475,27 @@ mod tests {
             },
         };
         assert_eq!(report.needs_attention(), 4);
+    }
+
+    #[test]
+    fn unknown_broker_build_is_a_distinct_machine_problem() {
+        let machine = MachineReload {
+            brokers_unknown_build: 2,
+            ..Default::default()
+        };
+        assert_eq!(machine.problems(), [MachineProblem::UnknownBrokerBuild(2)]);
+        let both = MachineReload {
+            brokers_unchecked: 1,
+            brokers_unknown_build: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            both.problems(),
+            [
+                MachineProblem::UncheckedBrokers,
+                MachineProblem::UnknownBrokerBuild(2),
+            ]
+        );
     }
 
     #[test]

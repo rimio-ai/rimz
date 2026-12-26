@@ -448,6 +448,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         broker_pid: pid,
         broker_start_token: crate::proc::process_start_token(pid)
             .ok_or_else(|| LspErr::Protocol("broker has no process start token".into()))?,
+        broker_build_id: crate::build_id::current().map(str::to_owned),
         server_pid: None,
         server_start_token: None,
         state: if request.eager {

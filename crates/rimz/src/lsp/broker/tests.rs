@@ -361,6 +361,7 @@ fn broker_replaces_dead_foreign_socket_and_preserves_live_foreign_socket() {
         editor_check_on_save: None,
         broker_pid: 999_999,
         broker_start_token: foreign_token.clone(),
+        broker_build_id: None,
         server_pid: None,
         server_start_token: None,
         state: State::Ready,

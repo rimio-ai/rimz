@@ -1067,6 +1067,7 @@ fn scripted_lsp_stop(
         nonce: "scripted-stop".into(),
         broker_pid: pid,
         broker_start_token: rimz::proc::process_start_token(pid).unwrap(),
+        broker_build_id: None,
         server_pid: None,
         server_start_token: None,
         state: before,
@@ -5410,6 +5411,7 @@ fn lsp_sweep_removes_reused_pid_but_keeps_live_broker() {
         nonce: "nonce".into(),
         broker_pid: pid,
         broker_start_token: rimz::proc::process_start_token(pid).unwrap(),
+        broker_build_id: None,
         server_pid: None,
         server_start_token: None,
         state: State::Dormant {
