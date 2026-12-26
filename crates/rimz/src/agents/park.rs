@@ -75,6 +75,28 @@ impl std::fmt::Display for ModelHold {
     }
 }
 
+impl ProviderCapacity {
+    pub(crate) fn refused<'a>(
+        &'a self,
+        agent: &'a AgentState,
+        status: AgentStatus,
+        now: Timestamp,
+    ) -> Option<Option<&'a str>> {
+        if !rests_outside_a_budget_park(agent, status) {
+            return None;
+        }
+        let model = agent.current_model()?;
+        let record = self.refusal(Some(model));
+        if let Some(record) = record.filter(|record| record.stands()) {
+            return Some(record.label.as_deref());
+        }
+        let marker = agent.newest_limit_marker(now)?;
+        let confirmed = record.is_some_and(|record| marker.at <= record.refused_at)
+            || self.confirms_refusal(model, marker);
+        (marker_on(marker, model) && confirmed).then_some(marker.label.as_deref())
+    }
+}
+
 impl ParkDemotion {
     pub fn new(
         provider_capacities: &BTreeMap<LoginKey, ProviderCapacity>,
@@ -94,19 +116,12 @@ impl ParkDemotion {
         status: AgentStatus,
         now: Timestamp,
     ) -> Option<Option<&'a str>> {
-        if !rests_outside_a_budget_park(agent, status) {
+        if !rests_outside_a_budget_park(agent, status) || agent.current_model().is_none() {
             return None;
         }
-        let model = agent.current_model()?;
-        let capacity = self.capacities.get(&agent.login_key())?;
-        let record = capacity.refusal(Some(model));
-        if let Some(record) = record.filter(|record| record.stands()) {
-            return Some(record.label.as_deref());
-        }
-        let marker = agent.newest_limit_marker(now)?;
-        let confirmed = record.is_some_and(|record| marker.at <= record.refused_at)
-            || capacity.confirms_refusal(model, marker);
-        (marker_on(marker, model) && confirmed).then_some(marker.label.as_deref())
+        self.capacities
+            .get(&agent.login_key())?
+            .refused(agent, status, now)
     }
 
     pub(crate) fn left_model(&self, agent: &AgentState, now: Timestamp) -> bool {
