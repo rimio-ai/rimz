@@ -737,7 +737,7 @@ fn resolve_hint<T>(raw: &str, result: Result<T>) -> Result<T> {
 }
 
 fn launch_ref_hint(raw: &str) -> Result<Option<String>> {
-    if raw.contains(':') {
+    if rimz::address::is_pane_target(raw) {
         return Ok(None);
     }
     let without_channel = raw.split('#').next().unwrap_or(raw);

@@ -3917,3 +3917,95 @@ fn sender_label_precedence_and_redundancy() {
         assert_eq!(sender_label(handle, profile, &kind), expected);
     }
 }
+
+#[test]
+fn foreign_checkout_with_colon_in_name_round_trips_and_keeps_pane_grammar() {
+    let mut snapshot = empty_snapshot();
+    let mut foreign = agent("claude", "session-colon", None, "terminal_1");
+    foreign.worktree_path = Some("/tmp/work:1".to_owned());
+    foreign.lane = Some(Lane::own(LaneHome::Foreign, "/tmp/work:1"));
+    snapshot.agents = vec![foreign].into();
+
+    let peers = addressable_agents(&snapshot);
+    let handle = agent_handle(peers[0], &peers, true);
+    assert_eq!(handle, "@claude#work:1");
+    assert_eq!(
+        resolve_one(&snapshot, &handle, None, &context(None))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-colon"
+    );
+    assert_eq!(
+        paste_address(peers[0], &snapshot, &context(Some("other"))),
+        "@claude#work:1"
+    );
+    assert_eq!(
+        parse_selector("@claude#work:1").unwrap(),
+        ("claude".to_owned(), Some("work:1".to_owned()))
+    );
+    assert!(is_broadcast("@all#work:1"));
+    assert!(is_leader("@leader#work:1"));
+    assert!(matches!(
+        require_mention("claude#work:1"),
+        Err(TargetErr::MissingSigil { .. })
+    ));
+    assert!(matches!(
+        parse_target("@tmux:%1"),
+        Err(TargetErr::InvalidPaneId(_))
+    ));
+    assert!(matches!(
+        parse_target("foo:bar"),
+        Err(TargetErr::InvalidPaneId(_))
+    ));
+    assert!(matches!(parse_target("tmux:%1"), Ok(Target::Pane(_))));
+    assert!(matches!(parse_target("tmux:%1#work"), Ok(Target::Pane(_))));
+}
+
+#[test]
+fn profile_handle_avoids_explicit_name_on_non_occupant_without_pane_frame() {
+    let owner = |session: &str| {
+        crate::pane::RuntimeOwner::new(
+            crate::pane::RuntimeOwnerKind::Agent,
+            session,
+            42,
+            Some("agent-start".to_owned()),
+        )
+    };
+    for replaced in [false, true] {
+        let mut prior = agent("codex", "prior", Some("auth"), "terminal_1");
+        prior.launch_id = Some(AgentSessionId::from("launch_planner"));
+        prior.name = Some("planner".to_owned());
+        prior.name_explicit = true;
+        prior.replaced = replaced;
+        prior.status = AgentStatus::Success;
+        prior.last_activity = Timestamp::from_second(1_000).unwrap();
+        prior.runtime_owner = Some(owner("prior"));
+
+        let mut occupant = agent("codex", "occupant", Some("auth"), "terminal_1");
+        occupant.launch_id = Some(AgentSessionId::from("launch_planner"));
+        occupant.name = Some("calm-fox".to_owned());
+        occupant.profile = Some("planner".to_owned());
+        occupant.status = AgentStatus::Running;
+        occupant.last_activity = Timestamp::from_second(2_000).unwrap();
+        occupant.runtime_owner = Some(owner("occupant"));
+
+        let mut snapshot = empty_snapshot();
+        snapshot.agents = vec![prior, occupant].into();
+
+        let peers = addressable_agents(&snapshot);
+        let handle = agent_handle(peers[1], &peers, false);
+        assert_ne!(
+            handle, "@planner",
+            "replaced={replaced}: explicit name on non-occupant shadows profile"
+        );
+        assert_eq!(
+            resolve_one(&snapshot, &handle, None, &context(Some("auth")))
+                .unwrap()
+                .agent_id
+                .as_str(),
+            "occupant",
+            "replaced={replaced}: printed handle {handle} must round-trip to occupant"
+        );
+    }
+}

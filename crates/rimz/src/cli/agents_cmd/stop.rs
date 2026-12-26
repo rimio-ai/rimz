@@ -367,7 +367,7 @@ pub(super) fn resolve_straggler_one(
         return Ok(None);
     }
     let trimmed = reference.trim();
-    if trimmed.contains(':') {
+    if rimz::address::is_pane_target(trimmed) {
         return resolve_straggler_pane(ctx, globals, trimmed);
     }
     let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
@@ -393,7 +393,7 @@ fn resolve_stragglers_many(
         return Ok(Vec::new());
     }
     let trimmed = reference.trim();
-    if trimmed.contains(':') {
+    if rimz::address::is_pane_target(trimmed) {
         return Ok(resolve_straggler_pane(ctx, globals, trimmed)?
             .map(|found| vec![found.agent])
             .unwrap_or_default());

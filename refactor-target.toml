@@ -70,7 +70,7 @@ surface-budget = 2
 
 [[module]]
 path = "crates/rimz/src/address.rs"
-surface-budget = 66
+surface-budget = 67
 # config: handles show a workflow-embedded or repository profile by its bare name through
 # config::display_profile_name, the one reading of the stored `<workflow>~<name>` and `~<name>` forms,
 # and `@leader` loads its team's leader seat through config::effective::load_team_leader_seat.
