@@ -4651,6 +4651,123 @@ fn land_keeps_stacked_branch_refs_when_update_refs_is_enabled() {
 }
 
 #[test]
+fn land_conflicted_rebase_omits_carriage_returns_and_dead_rebase_hints() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat");
+    let feat_path = &created.marker.worktree_path;
+    commit_merge_file(feat_path, "README.md", "feature\n");
+    commit_merge_file(&repo, "README.md", "main\n");
+
+    let plan = landing_plan(&repo, &config, "feat").expect("landing plan");
+    let err = land(&plan, &ProtectionSet::default()).expect_err("conflicting rebase fails");
+    let WorktreeErr::RebaseFailed { stderr, .. } = err else {
+        panic!("expected RebaseFailed, got {err:?}");
+    };
+    assert!(
+        !stderr.is_empty(),
+        "conflict detail must remain: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\r'),
+        "stderr must not hold raw carriage returns: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("git rebase --continue")
+            && !stderr.contains("git rebase --abort")
+            && !stderr.contains("git rebase --skip")
+            && !stderr.contains("hint:"),
+        "stderr must not carry dead rebase recovery hints: {stderr:?}"
+    );
+    assert!(
+        !repository_operation_in_progress(feat_path),
+        "failed rebase is aborted cleanly"
+    );
+}
+
+#[test]
+fn land_pre_rebase_hook_failure_returns_rebase_failed_with_hook_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat");
+    commit_merge_file(&created.marker.worktree_path, "feat.txt", "feature\n");
+    commit_merge_file(&repo, "trunk.txt", "trunk\n");
+
+    let hooks_dir = dir.path().join("hooks");
+    std::fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+    let hook = hooks_dir.join("pre-rebase");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'blocked by pre-rebase hook' >&2\nexit 1\n",
+    )
+    .expect("write pre-rebase hook");
+    let mut perms = std::fs::metadata(&hook)
+        .expect("hook metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook, perms).expect("chmod pre-rebase hook");
+    git_run(
+        &repo,
+        [
+            "config",
+            "core.hooksPath",
+            hooks_dir.to_str().expect("hooks dir str"),
+        ],
+    )
+    .expect("set core.hooksPath");
+
+    let plan = landing_plan(&repo, &config, "feat").expect("landing plan");
+    let err = land(&plan, &ProtectionSet::default()).expect_err("pre-rebase hook fails");
+    let WorktreeErr::RebaseFailed { stderr, .. } = err else {
+        panic!("expected RebaseFailed, got {err:?}");
+    };
+    assert!(
+        stderr.contains("blocked by pre-rebase hook"),
+        "hook stderr should be preserved: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\r'),
+        "stderr must not hold CR: {stderr:?}"
+    );
+}
+
+#[test]
+fn clean_rebase_stderr_strips_progress_rewrites_and_git_hints() {
+    let raw = "Rebasing (1/2)\rRebasing (2/2)\rerror: could not apply abc123... feat\r\n\
+hint: Resolve all conflicts manually, mark them as resolved with\n\
+hint: \"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n\
+hint: To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".\n\
+Could not apply abc123... feat\n\
+Rebasing (2/2)\r";
+    assert_eq!(
+        clean_rebase_stderr(raw),
+        "error: could not apply abc123... feat\nCould not apply abc123... feat"
+    );
+}
+
+#[test]
 fn sweep_retains_per_worktree_failure_and_reclaims_remaining_candidates() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_test_repo(dir.path());

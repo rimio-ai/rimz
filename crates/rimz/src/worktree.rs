@@ -1426,13 +1426,21 @@ pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeM
     let target_head = git_stdout(target_checkout, ["rev-parse", "HEAD"])?;
     if let Err(err) = git_run(
         &managed.path,
-        ["-c", "rebase.updateRefs=false", "rebase", target],
+        [
+            "-c",
+            "rebase.updateRefs=false",
+            "-c",
+            "advice.mergeConflict=false",
+            "rebase",
+            "--quiet",
+            target,
+        ],
     ) {
         let _ = git_run(&managed.path, ["rebase", "--abort"]);
         return Err(WorktreeErr::RebaseFailed {
             name: name.to_owned(),
             target: target.clone(),
-            stderr: git_error_detail(err),
+            stderr: clean_rebase_stderr(&git_error_detail(err)),
         });
     }
     if !git_stdout(&managed.path, ["status", "--porcelain"])?.is_empty() {
@@ -1659,6 +1667,18 @@ fn git_error_detail(err: WorktreeErr) -> String {
         WorktreeErr::Git { stderr, .. } => stderr,
         other => other.to_string(),
     }
+}
+
+fn clean_rebase_stderr(stderr: &str) -> String {
+    stderr
+        .replace("\r\n", "\n")
+        .lines()
+        .filter_map(|line| {
+            let visible = line.rsplit('\r').next().unwrap_or(line).trim_end();
+            (!visible.is_empty() && !visible.starts_with("hint:")).then_some(visible)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn discover_owned(repo_root: &Path) -> Result<Vec<ManagedWorktree>> {
