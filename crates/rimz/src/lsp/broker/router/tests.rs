@@ -308,6 +308,7 @@ fn failed_attach_configuration_notify_rolls_back_client_and_keeps_stream_writabl
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    let entry_path = directory.join("entry.json");
     let _cleanup = RegistryCleanup(directory);
 
     let closed_transport = Transport::start(
@@ -332,6 +333,16 @@ fn failed_attach_configuration_notify_rolls_back_client_and_keeps_stream_writabl
         epoch: 0,
         next_client: 0,
     };
+    let mut stale_entry = shared.model().entry.clone();
+    stale_entry.attached = vec![registry::AttachedEditor {
+        pid: 99_999,
+        name: Some("stale".into()),
+        since_ms: 1,
+        open: Vec::new(),
+    }];
+    stale_entry.editor_check_on_save = Some(true);
+    registry::publish(&stale_entry).unwrap();
+
     let (mut editor, stream) = UnixStream::pair().unwrap();
     let mut reply_stream = stream.try_clone().unwrap();
     let pid = std::process::id();
@@ -361,6 +372,14 @@ fn failed_attach_configuration_notify_rolls_back_client_and_keeps_stream_writabl
         assert_eq!(model.entry.editor_check_on_save, Some(false));
     }
     assert_eq!(shared.settings().editor_check_on_save, Some(false));
+    let published: registry::Entry =
+        serde_json::from_slice(&std::fs::read(entry_path).unwrap()).unwrap();
+    assert!(
+        published.attached.is_empty(),
+        "rollback must republish cleared attached editors: {:?}",
+        published.attached
+    );
+    assert_eq!(published.editor_check_on_save, Some(false));
 
     reply_stream.write_all(b"{\"error\":true}\n").unwrap();
     let mut line = String::new();

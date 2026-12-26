@@ -340,6 +340,11 @@ impl Router {
         if model.should_retire() {
             shared.changed.notify_all();
         }
+        if model.request_phase == RequestPhase::Serving
+            && let Err(error) = registry::publish(&model.entry)
+        {
+            tracing::warn!(%error, "cannot publish attached editors after rollback");
+        }
     }
 
     fn detach(&mut self, shared: &Shared, id: ClientId) {
