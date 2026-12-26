@@ -63,7 +63,9 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn is_enabled_under(home: &Path) -> bool {
-    crate::config::MachineConfig::load_palette_from(&home.join("config.toml")).prompt_history
+    crate::config::MachineConfig::load_palette_from(&home.join("config.toml"))
+        .unwrap_or_default()
+        .prompt_history
 }
 
 pub fn load() -> Result<Vec<PromptEntry>, PromptHistoryErr> {
