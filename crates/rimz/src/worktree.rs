@@ -81,7 +81,9 @@ pub enum WorktreeErr {
     )]
     Dirty { name: String, files: u32 },
     #[error(
-        "worktree `{name}` has {ahead} commits not landed on {target}; run `rimz worktree merge {name}`, or pass --force to delete them"
+        "worktree `{name}` has {ahead} {} not landed on {target}; run `rimz worktree merge {name}`, or pass --force to delete {}",
+        if *ahead == 1 { "commit" } else { "commits" },
+        if *ahead == 1 { "it" } else { "them" }
     )]
     Unlanded {
         name: String,
