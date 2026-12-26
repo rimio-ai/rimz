@@ -214,7 +214,16 @@ impl Host for SystemHost {
     fn memory_available(&self) -> Result<u64, String> {
         crate::proc::memory::sample()
             .map(|memory| memory.available_bytes)
-            .map_err(|err| format!("/proc/meminfo: {err}"))
+            .map_err(|err| {
+                #[cfg(target_os = "linux")]
+                {
+                    format!("/proc/meminfo: {err}")
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    err.to_string()
+                }
+            })
     }
 
     fn disk_free(&self, checkout: &Path) -> Result<u64, String> {
