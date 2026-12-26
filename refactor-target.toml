@@ -453,7 +453,7 @@ surface-budget = 9
 
 [[module]]
 path = "crates/rimz/src/web"
-surface-budget = 55
+surface-budget = 50
 
 [[module]]
 path = "crates/rimz/src/workspace.rs"
@@ -1999,7 +1999,7 @@ reason = "The performance tier constructs the producer memo directly. Its five f
 [[verdict]]
 kind = "item"
 key = "web::preflight"
-reason = "The six delegating entries (preflight, inspect_session, tokens, gate_authorization, serve_tunnel_relay, unshare_session) are web's public domain facade over the ttyd and gate interiors; collapsing them would publish those interiors instead (pass 23c)."
+reason = "The entries that only forward (preflight, inspect_session, token_credential, create_token, revoke_token, stop_daemons, unshare_session, unshare_all) are web's public domain facade over the private ttyd module, beside entries that shape payloads from it; collapsing them would publish that interior instead (pass r1-040)."
 
 [[verdict]]
 kind = "item"
