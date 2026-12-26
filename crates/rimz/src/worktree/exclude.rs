@@ -61,15 +61,7 @@ fn exclude_path(checkout: &Path) -> Option<PathBuf> {
             return None;
         }
     };
-    if raw.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(raw);
-    Some(if path.is_absolute() {
-        path
-    } else {
-        checkout.join(path)
-    })
+    (!raw.is_empty()).then(|| checkout.join(raw))
 }
 
 #[cfg(test)]
