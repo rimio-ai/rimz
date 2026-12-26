@@ -1,5 +1,3 @@
-//! Browser access through writable and broadcast daemons, with named tokens at the writable gate.
-
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -59,7 +57,6 @@ const WEB_SHARE_VERSION: &str = "rimz.web.share.v1";
 const TTYD_SESSION_OSC: u16 = 7717;
 pub(crate) const TTYD_PIXEL_PROTOCOL: u32 = 3;
 
-/// Build the private ttyd OSC sequence that synchronizes browser room state.
 fn session_sync_osc(target: Option<(&str, &str)>) -> String {
     let (session, display_name) = target.unwrap_or_default();
     format!(
@@ -71,7 +68,6 @@ fn session_sync_osc(target: Option<(&str, &str)>) -> String {
     )
 }
 
-/// Write and flush the browser room synchronization sequence.
 pub fn write_session_sync(target: Option<(&str, &str)>) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(session_sync_osc(target).as_bytes())?;

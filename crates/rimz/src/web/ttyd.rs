@@ -1,5 +1,3 @@
-//! Writable and broadcast browser daemons, token storage, and process lifecycle.
-
 use std::fmt;
 use std::fs;
 use std::io;

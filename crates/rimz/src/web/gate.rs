@@ -1,5 +1,3 @@
-//! Always-on writable gate for named tokens or trusted headers, and the loopback tunnel relay.
-
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -319,8 +317,6 @@ fn accept_loop(
     }
 }
 
-/// Bounds the connections that have not yet sent an authorized request head,
-/// so peers that never authenticate cannot pin unbounded gate threads.
 struct UnauthenticatedSlots(Arc<AtomicUsize>, usize);
 
 impl UnauthenticatedSlots {
@@ -340,8 +336,6 @@ impl UnauthenticatedSlots {
 
 struct UnauthenticatedSlot(Arc<AtomicUsize>);
 
-/// How long each request head may take, and the unauthenticated slot the
-/// connection holds until its first request is authorized.
 struct HeadLimits {
     deadline: Duration,
     slot: Option<UnauthenticatedSlot>,
