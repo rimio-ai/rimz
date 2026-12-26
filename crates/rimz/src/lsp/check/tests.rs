@@ -1270,6 +1270,27 @@ fn extractor_handles_decorations_hints_and_excludes_nonanchors() {
 }
 
 #[test]
+fn generic_function_pointer_arrow_does_not_end_symbol_anchor() {
+    let anchors = extract(
+        "`a.rs::Wrap<fn(u8) -> u8>::call`\n`a.rs::Wrap<fn(u8) -> u8>::call ~11`\n`a.rs::Wrap<fn(A) -> Result<B, C>>::call`\n",
+    );
+    assert_eq!(anchors.len(), 3);
+    assert_eq!(
+        anchors[0].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
+    );
+    assert_eq!(
+        anchors[1].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
+    );
+    assert_eq!(anchors[1].hint.map(|hint| hint.lines), Some([11, 11]));
+    assert_eq!(
+        anchors[2].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
+    );
+}
+
+#[test]
 fn repo_qualifiers_wrap_local_anchor_grammar() {
     for (text, qualifier, path, symbol, hint) in [
         (
