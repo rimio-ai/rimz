@@ -40,7 +40,7 @@ pub(super) enum RouterEvent {
 struct Connection {
     stream: UnixStream,
     outbound: mpsc::SyncSender<Value>,
-    writer: std::thread::JoinHandle<()>,
+    done: mpsc::Receiver<()>,
     pid: u32,
 }
 
@@ -145,6 +145,8 @@ impl Router {
             RouterEvent::Refused(shortfall) => Event::Refused(shortfall),
             RouterEvent::Close(reason) => {
                 let stopped = serde_json::json!({"jsonrpc": "2.0", "method": protocol::STOPPED, "params": {"reason": reason}});
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                let mut pending = Vec::new();
                 for connection in std::mem::take(&mut self.connections).into_values() {
                     if connection
                         .stream
@@ -152,11 +154,22 @@ impl Router {
                         .is_err()
                     {
                         let _ = connection.stream.shutdown(Shutdown::Both);
+                        continue;
                     }
-                    let _ = connection.outbound.send(stopped.clone());
+                    if connection.outbound.try_send(stopped.clone()).is_err() {
+                        drop(connection.outbound);
+                        let _ = connection.stream.shutdown(Shutdown::Both);
+                        continue;
+                    }
                     drop(connection.outbound);
-                    let _ = connection.writer.join();
-                    let _ = connection.stream.shutdown(Shutdown::Both);
+                    pending.push((connection.stream, connection.done));
+                }
+                for (stream, done) in pending {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if !remaining.is_zero() {
+                        let _ = done.recv_timeout(remaining);
+                    }
+                    let _ = stream.shutdown(Shutdown::Both);
                 }
                 return Ok(());
             }
@@ -230,14 +243,16 @@ impl Router {
         let mut writer = stream.try_clone()?;
         let id = ClientId(self.next_client + 1);
         let (outbound, frames) = mpsc::sync_channel(1024);
+        let (done_tx, done) = mpsc::channel();
         let sender = shared.router.clone();
-        let writer = std::thread::Builder::new().spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             for frame in frames {
                 if protocol::write_frame(&mut writer, &frame).is_err() {
                     break;
                 }
             }
             let _ = sender.send(RouterEvent::Detach(id));
+            let _ = done_tx.send(());
         })?;
         let since_ms = crate::utils::time::unix_now_ms();
         let model_ref = &mut *model;
@@ -258,7 +273,7 @@ impl Router {
             Connection {
                 stream,
                 outbound,
-                writer,
+                done,
                 pid,
             },
         );
@@ -281,7 +296,7 @@ impl Router {
     ) {
         if let Some(connection) = self.connections.remove(&id) {
             drop(connection.outbound);
-            let _ = connection.writer.join();
+            let _ = connection.done.recv();
             if !self
                 .connections
                 .values()
@@ -498,7 +513,7 @@ mod tests {
                         Connection {
                             stream,
                             outbound,
-                            writer: std::thread::spawn(|| {}),
+                            done: mpsc::channel().1,
                             pid: 1,
                         },
                     );
@@ -801,5 +816,85 @@ mod tests {
         let mut line = String::new();
         BufReader::new(&mut editor).read_line(&mut line).unwrap();
         assert_eq!(line, "{\"error\":true}\n");
+    }
+
+    #[test]
+    fn close_bounds_wait_when_editors_stop_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let (router_tx, _router_rx) = mpsc::channel();
+        let shared = shared(router_tx);
+        shared.model().entry.root = root.path().to_path_buf();
+        let directory = registry::directory(root.path(), "rust").unwrap();
+        struct RegistryCleanup(std::path::PathBuf);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RegistryCleanup(directory);
+
+        let mut router = Router {
+            clients: Clients::new("rust".into()),
+            connections: BTreeMap::new(),
+            transport: None,
+            pending: Vec::new(),
+            held: Vec::new(),
+            epoch: 0,
+            next_client: 0,
+        };
+        let pid = std::process::id();
+        let token = crate::proc::process_start_token(pid).unwrap();
+        let mut ids = Vec::new();
+        let mut editors = Vec::new();
+        for _ in 0..4 {
+            let (editor, stream) = UnixStream::pair().unwrap();
+            let id = router.attach(&shared, stream, pid, token.clone()).unwrap();
+            ids.push(id);
+            editors.push(editor);
+        }
+
+        let big_frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "window/logMessage",
+            "params": {"type": 3, "message": "x".repeat(65_536)}
+        });
+        let full_outbound = router.connections[&ids[0]].outbound.clone();
+        loop {
+            match full_outbound.try_send(big_frame.clone()) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    if matches!(
+                        full_outbound.try_send(big_frame.clone()),
+                        Err(mpsc::TrySendError::Full(_))
+                    ) {
+                        break;
+                    }
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => panic!("writer disconnected"),
+            }
+        }
+        drop(full_outbound);
+        for id in &ids[1..] {
+            let outbound = &router.connections[id].outbound;
+            for _ in 0..64 {
+                outbound.try_send(big_frame.clone()).unwrap();
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let close_shared = shared.clone();
+        let closing = std::thread::spawn(move || {
+            let result = router.event(&close_shared, RouterEvent::Close(StopReason::Released));
+            let _ = done_tx.send(result);
+        });
+        let closed = done_rx.recv_timeout(std::time::Duration::from_millis(2500));
+        drop(editors);
+        let _ = closing.join();
+        assert!(
+            matches!(closed, Ok(Ok(()))),
+            "RouterEvent::Close must finish within shared deadline when editors stop reading: {closed:?}"
+        );
     }
 }
