@@ -7166,3 +7166,37 @@ fn worktree_status_branch_reads_cache_probes_with_fresh_and_reports_unread() {
         assert_eq!(rejected.status.code(), Some(2));
     }
 }
+
+#[test]
+fn worktree_list_warns_once_for_invalid_notifications_config() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    init_repo(&env.project_root);
+    env.record(&env.project_root);
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[notifications]\ntitle = \"{{bogus}}\"\n",
+    )
+    .unwrap();
+
+    let output = env
+        .rimz()
+        .env_remove("TMUX")
+        .env_remove("ZELLIJ")
+        .env_remove("ZELLIJ_SESSION_NAME")
+        .args(["worktree", "list"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("per-machine notifications config invalid")
+            .count(),
+        1,
+        "invalid warning-only config.toml must be reported once:\n{stderr}"
+    );
+}

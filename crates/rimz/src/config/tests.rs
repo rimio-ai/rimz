@@ -5369,3 +5369,83 @@ fn reload_settings_lenient_sees_write_within_stamp_ttl_and_clears_core_memo() {
         "reload_settings_lenient_from must invalidate CORE_MEMO so subsequent loads see the write too"
     );
 }
+
+#[test]
+fn load_lenient_then_load_settings_lenient_warns_once_for_invalid_notifications() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct CountNotificationWarnings(Arc<AtomicUsize>);
+
+    struct MessageFinder {
+        matched: bool,
+    }
+
+    impl tracing::field::Visit for MessageFinder {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message"
+                && format!("{value:?}").contains("per-machine notifications config invalid")
+            {
+                self.matched = true;
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountNotificationWarnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut finder = MessageFinder { matched: false };
+            event.record(&mut finder);
+            if finder.matched {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let core_path = dir.path().join("config.toml");
+    let theme_path = dir.path().join("theme.toml");
+    std::fs::write(&core_path, "[notifications]\ntitle = \"{{bogus}}\"\n")
+        .expect("write invalid config");
+    set_modified_time(
+        &core_path,
+        std::time::SystemTime::now() - std::time::Duration::from_secs(5),
+    );
+    forget_core_memos();
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        tracing_subscriber::registry().with(CountNotificationWarnings(Arc::clone(&count)));
+    tracing::subscriber::with_default(subscriber, || {
+        let full = MachineConfig::load_lenient_with_memo_in_view(&core_path, dir.path(), false);
+        assert_eq!(full.notifications, NotificationsPrefs::default());
+        let first_settings = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+        assert_eq!(first_settings.notifications, NotificationsPrefs::default());
+        let second_settings = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+        assert_eq!(second_settings.notifications, NotificationsPrefs::default());
+    });
+    assert_eq!(
+        count.load(Ordering::Relaxed),
+        1,
+        "load_lenient followed by cached load_settings_lenient calls must warn once"
+    );
+
+    forget_core_memos();
+    let settings_only = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        tracing_subscriber::registry().with(CountNotificationWarnings(Arc::clone(&settings_only)));
+    tracing::subscriber::with_default(subscriber, || {
+        let first = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+        let second = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+        assert_eq!(first.notifications, NotificationsPrefs::default());
+        assert_eq!(second.notifications, NotificationsPrefs::default());
+    });
+    assert_eq!(
+        settings_only.load(Ordering::Relaxed),
+        1,
+        "repeated load_settings_lenient calls on unchanged config must warn once"
+    );
+}
