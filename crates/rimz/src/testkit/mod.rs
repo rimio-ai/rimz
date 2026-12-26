@@ -58,18 +58,13 @@ pub fn resume_parked(
     let logins =
         crate::agents::RoomLoginSet::resolve(&store.paths().workspace_record, None, config)
             .with_agents(&snapshot.agents);
-    let messages = crate::harness::auto_continue::read_resume_messages(
-        Some(store),
-        &config.resume,
-        snapshot.resume_outcomes.as_deref().unwrap_or_default(),
-    );
     crate::harness::auto_continue::resume_parked(
         |_| false,
+        Some(store),
         snapshot,
         store.runtime_paths(),
         &logins,
         &config.resume,
-        &messages,
     );
 }
 

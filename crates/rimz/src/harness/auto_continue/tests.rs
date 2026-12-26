@@ -8,6 +8,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentSessionId, MuxName, WorkspaceId};
 use crate::store::event::EventEnvelope;
+use crate::store::message::MessageRecord;
 use serde_json::{Value, json};
 
 fn ts(secs: i64) -> Timestamp {
@@ -30,11 +31,11 @@ fn deferred_resume_leaves_park_bytes_until_the_next_check() {
     };
     resume_parked(
         |_| true,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert_eq!(
         read_park(&path),
@@ -43,11 +44,11 @@ fn deferred_resume_leaves_park_bytes_until_the_next_check() {
     );
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert!(read_park(&path).is_none());
 }
@@ -119,8 +120,8 @@ fn due(
     nudge_due(record, attempts, ts(now), &config, Duration::ZERO)
 }
 
-fn resume_message(id: u64, status: MessageStatus, enqueued_at: i64) -> ResumeMessage {
-    ResumeMessage {
+fn resume_message(id: u64, status: MessageStatus, enqueued_at: i64) -> ResumeOutcome {
+    ResumeOutcome {
         message_id: MessageId::parse(&format!("msg_{id:016x}")).expect("message id"),
         kind: AgentKind::new_unchecked("claude"),
         agent_id: "sess".into(),
@@ -458,13 +459,13 @@ fn launched_child_arms_and_fires_resume_but_native_child_does_not() {
     for (class, expected) in [
         (
             TurnErrorClass::PausedRateLimit,
-            ResumeArm::RateLimit {
+            ParkKind::RateLimit {
                 deadline: ts(5_000),
             },
         ),
         (
             TurnErrorClass::PausedOverloaded,
-            ResumeArm::Overloaded {
+            ParkKind::Overloaded {
                 overloaded_at: ts(1_010),
             },
         ),
@@ -488,11 +489,11 @@ fn launched_child_arms_and_fires_resume_but_native_child_does_not() {
         };
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         let armed = read_park(&path).expect("launched child park armed");
         assert_eq!(armed.last_nudge_at, None);
@@ -534,11 +535,11 @@ fn launched_child_arms_and_fires_resume_but_native_child_does_not() {
         );
         resume_parked(
             |_| false,
+            None,
             &native,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         assert_eq!(read_park(&path), None);
     }
@@ -563,7 +564,7 @@ fn provider_limit_parks_arm_from_capacity_and_overload_arms_without_it() {
                 Some(&capacity),
                 ts(2_000),
             ),
-            Some(ResumeArm::RateLimit {
+            Some(ParkKind::RateLimit {
                 deadline: ts(9_000)
             })
         );
@@ -574,7 +575,7 @@ fn provider_limit_parks_arm_from_capacity_and_overload_arms_without_it() {
             None,
             ts(2_000),
         ),
-        Some(ResumeArm::Overloaded {
+        Some(ParkKind::Overloaded {
             overloaded_at: ts(1_010)
         })
     );
@@ -716,6 +717,7 @@ fn only_day_budget_parks_arm_a_resume_deadline() {
     );
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
@@ -723,7 +725,6 @@ fn only_day_budget_parks_arm_a_resume_deadline() {
             auto_continue: true,
             ..ResumeConfig::default()
         },
-        &[],
     );
     assert!(read_park(&path).is_some_and(|record| {
         matches!(record.kind, ParkKind::Budget { deadline } if deadline == ts(5_000))
@@ -739,6 +740,7 @@ fn only_day_budget_parks_arm_a_resume_deadline() {
         SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![budgeted], ts(4_000));
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
@@ -746,7 +748,6 @@ fn only_day_budget_parks_arm_a_resume_deadline() {
             auto_continue: true,
             ..ResumeConfig::default()
         },
-        &[],
     );
     assert!(read_park(&path).is_none());
 }
@@ -838,11 +839,11 @@ fn daily_scope_resumes_at_window_turn(scope: crate::harness::budget::DailyBudget
     crate::harness::budget::project_parks(|_| false, &mut snapshot, &runtime, None, &config);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     assert_eq!(
         read_park(&park_path(&runtime)).and_then(|record| record.last_nudge_at),
@@ -928,11 +929,11 @@ fn account_budget_reset_reaches_every_room_but_an_early_raise_does_not(
             project_parks(|_| false, snapshot, runtime, None, &config);
             resume_parked(
                 |_| false,
+                None,
                 snapshot,
                 runtime,
                 &crate::agents::RoomLoginSet::native(),
                 &config.resume,
-                &[],
             );
             assert_eq!(read_park(&park_path(runtime)).unwrap().last_nudge_at, None);
         }
@@ -958,11 +959,11 @@ fn account_budget_reset_reaches_every_room_but_an_early_raise_does_not(
         project_parks(|_| false, &mut snapshot_a, &room_a, None, &config);
         resume_parked(
             |_| false,
+            None,
             &snapshot_a,
             &room_a,
             &crate::agents::RoomLoginSet::native(),
             &config.resume,
-            &[],
         );
         let first_nudge = read_park(&park_path(&room_a)).and_then(|record| record.last_nudge_at);
         enforce(
@@ -980,11 +981,11 @@ fn account_budget_reset_reaches_every_room_but_an_early_raise_does_not(
         assert!(snapshot_b.agents[0].budget_park.is_none());
         resume_parked(
             |_| false,
+            None,
             &snapshot_b,
             &room_b,
             &crate::agents::RoomLoginSet::native(),
             &config.resume,
-            &[],
         );
         let second_nudge = read_park(&park_path(&room_b)).and_then(|record| record.last_nudge_at);
         let expected = (!raised).then_some(now);
@@ -1036,11 +1037,11 @@ fn month_turn_fires_continue_before_stale_publication_lifts_the_park() {
     crate::harness::budget::project_parks(|_| false, &mut snapshot, &runtime, None, &config);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     let record = read_park(&park_path(&runtime)).expect("month resume record");
     assert_eq!(record.last_nudge_at, Some(now));
@@ -1070,11 +1071,11 @@ fn exhausted_new_month_restamps_and_fires_at_most_once() {
     crate::harness::budget::project_parks(|_| false, &mut snapshot, &runtime, None, &config);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     crate::harness::budget::enforce(
         |_| false,
@@ -1093,11 +1094,11 @@ fn exhausted_new_month_restamps_and_fires_at_most_once() {
     crate::harness::budget::project_parks(|_| false, &mut snapshot, &runtime, None, &config);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     let reset = snapshot.agents[0].budget_park.as_ref().unwrap().resets_at;
     let record = read_park(&park_path(&runtime)).unwrap();
@@ -1155,11 +1156,11 @@ fn binding_month_cap_delays_fleet_day_resume_until_the_last_reset() {
     assert_eq!(park.resets_at, Some(month_reset));
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     let record = read_park(&park_path(&runtime)).unwrap();
     assert_eq!(record.last_nudge_at, None);
@@ -1167,11 +1168,11 @@ fn binding_month_cap_delays_fleet_day_resume_until_the_last_reset() {
     project_parks(|_| false, &mut snapshot, &runtime, None, &config);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config.resume,
-        &[],
     );
     let record = read_park(&park_path(&runtime)).unwrap();
     assert_eq!(record.last_nudge_at, Some(month_reset));
@@ -1233,11 +1234,11 @@ fn raised_month_cap_does_not_swallow_a_fleet_day_reset() {
         project_parks(|_| false, &mut snapshot, &runtime, None, &config);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config.resume,
-            &[],
         );
         let record = read_park(&park_path(&runtime)).unwrap();
         enforce(
@@ -1277,11 +1278,11 @@ fn daily_scope_over_cap_after_rollover_restamps_and_does_not_resume_twice() {
         project_parks(|_| false, &mut snapshot, &runtime, None, &config);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config.resume,
-            &[],
         );
         enforce(
             |_| false,
@@ -1299,11 +1300,11 @@ fn daily_scope_over_cap_after_rollover_restamps_and_does_not_resume_twice() {
         project_parks(|_| false, &mut snapshot, &runtime, None, &config);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config.resume,
-            &[],
         );
         let reset = snapshot.agents[0]
             .budget_park
@@ -1560,11 +1561,11 @@ fn stalled_stream_park_uses_default_three_minute_retry() {
 
     resume_parked(
         |_| false,
+        None,
         &snapshot_at(1_179),
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert_eq!(
         read_park(&path),
@@ -1573,11 +1574,11 @@ fn stalled_stream_park_uses_default_three_minute_retry() {
 
     resume_parked(
         |_| false,
+        None,
         &snapshot_at(1_180),
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert_eq!(
         read_park(&path),
@@ -1633,11 +1634,11 @@ fn turn_ended_waiting_permission_only_nudges_auto_mode() {
 
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         let record = read_park(&path).expect("the provider pause arms a park");
         let auto = mode == Some(crate::agents::PermissionMode::Auto);
@@ -1688,11 +1689,11 @@ fn model_limit_waits_for_scoped_reset() {
         };
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         if model == "claude-opus-4-8" {
             assert_eq!(
@@ -1707,11 +1708,11 @@ fn model_limit_waits_for_scoped_reset() {
             snapshot.now = ts(6_300);
             resume_parked(
                 |_| false,
+                None,
                 &snapshot,
                 &runtime,
                 &crate::agents::RoomLoginSet::native(),
                 &config,
-                &[],
             );
             assert_eq!(
                 read_park(&park_path(&runtime)),
@@ -1736,11 +1737,11 @@ fn model_limit_waits_for_scoped_reset() {
         ));
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         assert_eq!(
             read_park(&park_path(&runtime)),
@@ -1749,11 +1750,11 @@ fn model_limit_waits_for_scoped_reset() {
         snapshot.now = ts(7_800);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         assert_eq!(
             read_park(&park_path(&runtime)),
@@ -1786,13 +1787,14 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
         let mut snapshot =
             SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![agent], ts(now));
         snapshot.agent_panes = vec![live_pane()].into();
+        snapshot.resume_outcomes = Some(messages.clone().into());
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &messages,
         );
         if read_park(&park_path(&runtime))
             .is_some_and(|record| record.last_nudge_at == Some(ts(now)))
@@ -1808,6 +1810,7 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
                 MessageStatus::Delivered,
                 now,
             ));
+            snapshot.resume_outcomes = Some(messages.clone().into());
             activity = now + 1;
             let before_in_flight = read_park(&park_path(&runtime)).unwrap();
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].status = AgentStatus::Running;
@@ -1822,11 +1825,11 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
             );
             resume_parked(
                 |_| false,
+                None,
                 &snapshot,
                 &runtime,
                 &crate::agents::RoomLoginSet::native(),
                 &config,
-                &messages,
             );
             assert_eq!(
                 read_park(&park_path(&runtime)),
@@ -1836,11 +1839,18 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
         }
         if now == 6_599 {
             assert!(
-                exhausted_parks(|_| false, &snapshot.agents, &runtime, &config, &messages)
-                    .contains(&(
-                        snapshot.agents[0].kind.clone(),
-                        snapshot.agents[0].agent_id.clone()
-                    ))
+                exhausted_parks(
+                    |_| false,
+                    None,
+                    &snapshot.agents,
+                    &messages,
+                    &runtime,
+                    &config
+                )
+                .contains(&(
+                    snapshot.agents[0].kind.clone(),
+                    snapshot.agents[0].agent_id.clone()
+                ))
             );
             let record = read_park(&park_path(&runtime)).unwrap();
             assert_eq!(record.attempts_since, Some(ts(1_000)));
@@ -1851,11 +1861,11 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].last_activity = ts(now);
             resume_parked(
                 |_| false,
+                None,
                 &snapshot,
                 &runtime,
                 &crate::agents::RoomLoginSet::native(),
                 &config,
-                &messages,
             );
             assert!(read_park(&park_path(&runtime)).is_none());
         }
@@ -1869,15 +1879,16 @@ fn limit_replies_preserve_pacing_and_retry_cap() {
     let mut snapshot =
         SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![agent], ts(7_001));
     snapshot.agent_panes = vec![live_pane()].into();
+    snapshot.resume_outcomes = Some(messages.into());
     for now in [7_001, 7_301] {
         snapshot.now = ts(now);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &messages,
         );
     }
     assert_eq!(
@@ -1919,11 +1930,11 @@ fn nudged_turn_real_progress_clears_park_and_starts_fresh_allowance() {
             ts(6_000),
         );
         snapshot.agent_panes = vec![live_pane()].into();
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &[]);
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         let nudged = read_park(&path).unwrap();
         assert_eq!(nudged.last_nudge_at, Some(ts(6_000)));
         assert_eq!(nudged.retries, 1);
-        let messages = [resume_message(1, message_status, 6_000)];
+        snapshot.resume_outcomes = Some([resume_message(1, message_status, 6_000)].into());
 
         std::sync::Arc::make_mut(&mut snapshot.agents)[0].last_activity = ts(6_001);
         std::sync::Arc::make_mut(&mut snapshot.agents)[0].user_turn_started_at = Some(ts(6_001));
@@ -1934,7 +1945,7 @@ fn nudged_turn_real_progress_clears_park_and_starts_fresh_allowance() {
                 .displayed_turn_error(snapshot.now)
                 .is_none()
         );
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         assert_eq!(
             read_park(&path),
             Some(nudged),
@@ -1949,7 +1960,7 @@ fn nudged_turn_real_progress_clears_park_and_starts_fresh_allowance() {
                 .displayed_turn_error(snapshot.now)
                 .is_none()
         );
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         assert!(read_park(&path).is_none(), "real progress kept the park");
 
         // The re-park at 7,001 recovers only on a read since it.
@@ -1958,10 +1969,10 @@ fn nudged_turn_real_progress_clears_park_and_starts_fresh_allowance() {
             parked_agent(7_000, 7_001, TurnErrorClass::PausedRateLimit, "usage limit");
         std::sync::Arc::make_mut(&mut snapshot.agents)[0].user_turn_started_at = Some(ts(7_000));
         snapshot.now = ts(7_001);
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         assert_eq!(read_park(&path).unwrap().last_nudge_at, None);
         snapshot.now = ts(7_301);
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         let fresh = read_park(&path).unwrap();
         assert_eq!(fresh.attempts_since, None);
         assert_eq!(fresh.parked_at_activity, ts(7_000));
@@ -1995,7 +2006,8 @@ fn overload_replies_preserve_backoff_and_retry_cap() {
         let mut snapshot =
             SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![agent], ts(now));
         snapshot.agent_panes = vec![live_pane()].into();
-        resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+        snapshot.resume_outcomes = Some(messages.clone().into());
+        resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
         let record = read_park(&path).unwrap();
         if record.last_nudge_at == Some(ts(now)) {
             assert!(nudges.len() < 3, "overload reply reset the retry cap");
@@ -2010,6 +2022,7 @@ fn overload_replies_preserve_backoff_and_retry_cap() {
                 MessageStatus::Delivered,
                 now,
             ));
+            snapshot.resume_outcomes = Some(messages.clone().into());
             activity = now + 1;
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].last_activity = ts(activity);
             std::sync::Arc::make_mut(&mut snapshot.agents)[0].user_turn_started_at =
@@ -2020,7 +2033,7 @@ fn overload_replies_preserve_backoff_and_retry_cap() {
                     .displayed_turn_error(snapshot.now)
                     .is_none()
             );
-            resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+            resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
             assert_eq!(
                 read_park(&path),
                 Some(record),
@@ -2035,11 +2048,18 @@ fn overload_replies_preserve_backoff_and_retry_cap() {
         }
         if now == 2_100 {
             assert!(
-                exhausted_parks(|_| false, &snapshot.agents, &runtime, &config, &messages)
-                    .contains(&(
-                        snapshot.agents[0].kind.clone(),
-                        snapshot.agents[0].agent_id.clone()
-                    ))
+                exhausted_parks(
+                    |_| false,
+                    None,
+                    &snapshot.agents,
+                    &messages,
+                    &runtime,
+                    &config
+                )
+                .contains(&(
+                    snapshot.agents[0].kind.clone(),
+                    snapshot.agents[0].agent_id.clone()
+                ))
             );
         }
     }
@@ -2088,20 +2108,23 @@ fn productive_nudged_turns_start_fresh_allowances_before_limit_stops() {
             message.kind = AgentKind::new_unchecked(kind);
             messages.push(message);
             hooks.push(("UserPromptSubmit", payload.clone(), nudge_at + 1));
-            let in_flight = folded_hook_frames(&runtime, kind, &hooks);
+            let mut in_flight = folded_hook_frames(&runtime, kind, &hooks);
+            in_flight.resume_outcomes = Some(messages.clone().into());
             assert_eq!(in_flight.agents[0].turn_started_at, Some(ts(nudge_at + 1)));
-            resume_parked(|_| false, &in_flight, &runtime, &logins, &config, &messages);
+            resume_parked(|_| false, None, &in_flight, &runtime, &logins, &config);
             assert_eq!(read_park(&path), Some(nudged.clone()));
 
             hooks.push(("PostToolUse", payload.clone(), nudge_at + 100));
-            let working = folded_hook_frames(&runtime, kind, &hooks);
+            let mut working = folded_hook_frames(&runtime, kind, &hooks);
+            working.resume_outcomes = Some(messages.clone().into());
             assert_eq!(working.agents[0].last_tool_at, Some(ts(nudge_at + 100)));
             assert!(working.agents[0].last_activity > working.agents[0].turn_started_at.unwrap());
-            resume_parked(|_| false, &working, &runtime, &logins, &config, &messages);
+            resume_parked(|_| false, None, &working, &runtime, &logins, &config);
             assert_eq!(read_park(&path), Some(nudged));
 
             hooks.push(("StopFailure", payload.clone(), nudge_at + 101));
             let mut stopped = folded_hook_frames(&runtime, kind, &hooks);
+            stopped.resume_outcomes = Some(messages.clone().into());
             assert_eq!(stopped.agents[0].status, stopped_status);
             std::sync::Arc::make_mut(&mut stopped.agents)[0].context = parked_agent(
                 1_000,
@@ -2115,7 +2138,7 @@ fn productive_nudged_turns_start_fresh_allowances_before_limit_stops() {
                     .displayed_turn_error(stopped.now)
                     .is_some()
             );
-            resume_parked(|_| false, &stopped, &runtime, &logins, &config, &messages);
+            resume_parked(|_| false, None, &stopped, &runtime, &logins, &config);
             let fresh = read_park(&path).unwrap();
             assert_eq!(
                 fresh.attempts_since, None,
@@ -2125,8 +2148,15 @@ fn productive_nudged_turns_start_fresh_allowances_before_limit_stops() {
             assert_eq!(fresh.last_nudge_at, None);
             assert_eq!(fresh.parked_at_activity, stopped.agents[0].last_activity);
             assert!(
-                exhausted_parks(|_| false, &stopped.agents, &runtime, &config, &messages)
-                    .is_empty()
+                exhausted_parks(
+                    |_| false,
+                    None,
+                    &stopped.agents,
+                    &messages,
+                    &runtime,
+                    &config
+                )
+                .is_empty()
             );
         }
     }
@@ -2164,8 +2194,10 @@ fn tool_reopening_a_nudged_turn_starts_a_fresh_allowance_only_after_the_nudge() 
         write_park(&path, &overloaded_record(1_001, 1_001, Some(6_000), 2));
         let mut message = resume_message(1, MessageStatus::Delivered, 6_000);
         message.kind = AgentKind::new_unchecked("grok");
+        snapshot.resume_outcomes = Some([message].into());
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
@@ -2173,7 +2205,6 @@ fn tool_reopening_a_nudged_turn_starts_a_fresh_allowance_only_after_the_nudge() 
                 auto_continue: true,
                 ..ResumeConfig::default()
             },
-            &[message],
         );
         assert_eq!(read_park(&path).unwrap().retries, expected_retries);
     }
@@ -2213,11 +2244,11 @@ fn in_flight_turn_holds_park_when_resume_message_is_not_visible() {
     };
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert_eq!(
         read_park(&park_path(&runtime)),
@@ -2258,9 +2289,9 @@ fn failed_turn_holds_park_until_its_limit_marker_is_visible() {
     };
     let mut message = resume_message(1, MessageStatus::Delivered, 6_000);
     message.kind = kind;
-    let messages = [message];
+    snapshot.resume_outcomes = Some([message].into());
     let logins = crate::agents::RoomLoginSet::native();
-    resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+    resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
     assert_eq!(
         read_park(&path),
         Some(record.clone()),
@@ -2273,7 +2304,7 @@ fn failed_turn_holds_park_until_its_limit_marker_is_visible() {
             .displayed_turn_error(snapshot.now)
             .is_some()
     );
-    resume_parked(|_| false, &snapshot, &runtime, &logins, &config, &messages);
+    resume_parked(|_| false, None, &snapshot, &runtime, &logins, &config);
     record.parked_at_activity = ts(6_002);
     assert_eq!(
         read_park(&path),
@@ -2378,17 +2409,18 @@ fn bare_limit_replies_preserve_allowances_from_folded_provider_hooks() {
         write_park(&path, &record);
         let mut message = resume_message(1, MessageStatus::Delivered, 6_000);
         message.kind = AgentKind::new_unchecked(kind);
+        snapshot.resume_outcomes = Some([message].into());
         let config = ResumeConfig {
             auto_continue: true,
             ..ResumeConfig::default()
         };
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[message],
         );
         let mut rebased = record;
         rebased.attempts_since = Some(ts(1_000));
@@ -2437,13 +2469,14 @@ fn background_wake_bare_limit_reply_keeps_episode_anchor() {
         auto_continue: true,
         ..ResumeConfig::default()
     };
+    snapshot.resume_outcomes = Some([resume_message(1, MessageStatus::Delivered, 6_000)].into());
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[resume_message(1, MessageStatus::Delivered, 6_000)],
     );
     record.parked_at_activity = ts(6_002);
     assert_eq!(
@@ -2473,6 +2506,7 @@ fn recovered_budget_fires_due_rate_limit_record_before_clearing() {
     snapshot.agent_panes = vec![live_pane()].into();
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
@@ -2481,7 +2515,6 @@ fn recovered_budget_fires_due_rate_limit_record_before_clearing() {
             auto_continue_max_retries: 3,
             ..ResumeConfig::default()
         },
-        &[],
     );
     assert_eq!(
         read_park(&path),
@@ -2509,6 +2542,7 @@ fn recovered_budget_rearms_a_lost_limit_park() {
         snapshot.agent_panes = vec![live_pane()].into();
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
@@ -2517,7 +2551,6 @@ fn recovered_budget_rearms_a_lost_limit_park() {
                 auto_continue_max_retries: 3,
                 ..ResumeConfig::default()
             },
-            &[],
         );
         read_park(&path)
     };
@@ -2570,6 +2603,7 @@ fn a_stop_naming_its_refill_arms_at_it_and_holds_gate_and_nudge_until_then() {
             snapshot.agent_panes = vec![live_pane()].into();
             resume_parked(
                 |_| false,
+                None,
                 &snapshot,
                 &runtime,
                 &crate::agents::RoomLoginSet::native(),
@@ -2578,7 +2612,6 @@ fn a_stop_naming_its_refill_arms_at_it_and_holds_gate_and_nudge_until_then() {
                     auto_continue_max_retries: 3,
                     ..ResumeConfig::default()
                 },
-                &[],
             );
             actual.push((
                 case,
@@ -2609,7 +2642,7 @@ fn a_stop_naming_its_refill_arms_at_it_and_holds_gate_and_nudge_until_then() {
         Some(capacity),
         ts(6_000),
     ) {
-        Some(ResumeArm::RateLimit { deadline }) => Some(deadline),
+        Some(ParkKind::RateLimit { deadline }) => Some(deadline),
         _ => None,
     };
     let spent = ProviderCapacity::from_windows(vec![window(100, 8_500)]);
@@ -2683,6 +2716,7 @@ fn a_passed_stated_refill_opens_the_gate_and_rearms_unless_the_reading_blocks_th
         snapshot.agent_panes = vec![live_pane()].into();
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
@@ -2691,7 +2725,6 @@ fn a_passed_stated_refill_opens_the_gate_and_rearms_unless_the_reading_blocks_th
                 auto_continue_max_retries: 3,
                 ..ResumeConfig::default()
             },
-            &[],
         );
         actual.push((
             case,
@@ -2748,6 +2781,7 @@ fn a_subsecond_refill_is_never_nudged_in_its_own_second_before_it() {
         snapshot.agent_panes = vec![pane.clone()].into();
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
@@ -2756,7 +2790,6 @@ fn a_subsecond_refill_is_never_nudged_in_its_own_second_before_it() {
                 auto_continue_max_retries: 3,
                 ..ResumeConfig::default()
             },
-            &[],
         );
         read_park(&path).map(|record| (record.last_nudge_at, record.retries))
     };
@@ -2840,6 +2873,7 @@ fn a_read_older_than_the_limit_marker_neither_opens_the_gate_nor_arms() {
     snapshot.agent_panes = vec![live_pane()].into();
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
@@ -2848,7 +2882,6 @@ fn a_read_older_than_the_limit_marker_neither_opens_the_gate_nor_arms() {
             auto_continue_max_retries: 3,
             ..ResumeConfig::default()
         },
-        &[],
     );
     assert_eq!(read_park(&path), None);
 }
@@ -2897,6 +2930,7 @@ fn a_refused_agent_opens_no_gate_and_arms_nothing_even_once_its_record_clears() 
         snapshot.agent_panes = vec![live_pane()].into();
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
@@ -2905,7 +2939,6 @@ fn a_refused_agent_opens_no_gate_and_arms_nothing_even_once_its_record_clears() 
                 auto_continue_max_retries: 3,
                 ..ResumeConfig::default()
             },
-            &[],
         );
         assert_eq!(read_park(&path), None, "{succeeded_at:?}");
     }
@@ -2925,6 +2958,7 @@ fn recovered_budget_clears_a_stale_rate_limit_record() {
     snapshot.now = ts(6_000);
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
@@ -2932,7 +2966,6 @@ fn recovered_budget_clears_a_stale_rate_limit_record() {
             auto_continue: true,
             ..ResumeConfig::default()
         },
-        &[],
     );
     assert_eq!(read_park(&path), None);
 }
@@ -3004,7 +3037,7 @@ fn duplicate_resume_messages_count_as_one_attempt() {
         "You've hit your usage limit",
     );
     let record = rate_record(5_000, 1_000, Some(5_000), 0);
-    let duplicate = ResumeMessage {
+    let duplicate = ResumeOutcome {
         status: MessageStatus::TimedOut,
         updated_at: ts(6_100),
         ..resume_message(1, MessageStatus::Queued, 5_900)
@@ -3064,7 +3097,7 @@ fn phantom_spawns_never_exhaust_a_park() {
     };
 
     assert!(nudge_due(&record, 0, ts(6_000), &config, Duration::ZERO));
-    assert!(exhausted_parks(|_| false, &snapshot.agents, &runtime, &config, &[]).is_empty());
+    assert!(exhausted_parks(|_| false, None, &snapshot.agents, &[], &runtime, &config).is_empty());
 }
 
 #[test]
@@ -3093,7 +3126,15 @@ fn exhausted_resume_attempts_report_actionable_key() {
         resume_message(3, MessageStatus::Queued, 5_940),
     ];
     assert!(
-        exhausted_parks(|_| false, &snapshot.agents, &runtime, &config, &messages).contains(&(
+        exhausted_parks(
+            |_| false,
+            None,
+            &snapshot.agents,
+            &messages,
+            &runtime,
+            &config
+        )
+        .contains(&(
             AgentKind::new_unchecked("claude"),
             AgentSessionId::from("sess")
         ))
@@ -3221,8 +3262,7 @@ fn terminal_resume_outcomes_exhaust_park_through_store_projection() {
             attempt == 3,
             "spent after {attempt} terminal attempts"
         );
-        let messages =
-            read_resume_messages(Some(&store), &config.resume, &projection.resume_outcomes);
+        let messages = read_resume_messages(Some(&store), &projection.resume_outcomes);
         assert_eq!(
             nudge_due(
                 &record,
@@ -3298,11 +3338,11 @@ fn a_ping_the_provider_limit_rejected_never_arms_a_resume() {
         snapshot.now = ts(now);
         resume_parked(
             |_| false,
+            None,
             &snapshot,
             &runtime,
             &crate::agents::RoomLoginSet::native(),
             &config,
-            &[],
         );
         assert_eq!(
             read_park(&park_path(&runtime)),
@@ -3802,11 +3842,11 @@ fn request_retry_does_not_arm_auto_continue() {
     snapshot.agent_panes = vec![live_pane()].into();
     resume_parked(
         |_| false,
+        None,
         &snapshot,
         &runtime,
         &crate::agents::RoomLoginSet::native(),
         &config,
-        &[],
     );
     assert!(
         read_park(&park_record_path(

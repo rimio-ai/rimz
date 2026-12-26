@@ -358,11 +358,6 @@ pub(super) fn refresh_heavy_lanes(
         state
             .auto_continue_checks
             .retain(|(kind, id), _| config.resume.auto_continue && active.contains(&(kind, id)));
-        let resume_messages = crate::harness::auto_continue::read_resume_messages(
-            store.as_ref(),
-            &config.resume,
-            base.resume_outcomes.as_deref().unwrap_or_default(),
-        );
         crate::harness::auto_continue::resume_parked(
             |agent| {
                 !super::cache::hibernated_check_due(
@@ -372,11 +367,11 @@ pub(super) fn refresh_heavy_lanes(
                     Instant::now(),
                 )
             },
+            store.as_ref(),
             base,
             runtime,
             &logins,
             &config.resume,
-            &resume_messages,
         )
     });
     let seated = !base.agents.is_empty();
