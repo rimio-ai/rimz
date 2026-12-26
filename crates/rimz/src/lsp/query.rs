@@ -1151,6 +1151,11 @@ fn render_find(
             Ok(outline)
         },
     )?;
+    let total = if options.no_tests {
+        partition.items.len()
+    } else {
+        total
+    };
     let shown = options.shown(total);
     let mut lines = Vec::new();
     let mut tests_started = false;
@@ -1172,7 +1177,7 @@ fn render_find(
         shown,
         "symbols",
         partition.tests,
-        None,
+        partition.hidden,
     ))
 }
 
