@@ -1,6 +1,3 @@
-//! The duration grammar of workflow script blocks: `s`, `m`, `h`, or `d`, at most a year;
-//! and the workflow time a give-up takes, which may be one.
-
 pub(crate) fn duration(raw: &str) -> Result<std::time::Duration, crate::utils::time::TimeInputErr> {
     use crate::utils::time::{
         DurationUnit, TimeInputErr, format_duration_compact, parse_duration_units,
@@ -24,8 +21,6 @@ pub(crate) fn duration(raw: &str) -> Result<std::time::Duration, crate::utils::t
     Ok(duration)
 }
 
-/// A workflow time, checked without a clock: what `workflow run --give-up` and a `workflow`
-/// block's `give_up` take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct When(Form);
 
@@ -37,7 +32,6 @@ enum Form {
     After(std::time::Duration),
 }
 
-/// Check a workflow time's spelling; the refusal names the value and the accepted forms.
 pub fn parse_when(raw: &str) -> Result<When, String> {
     use crate::utils::time::CalendarAt;
     let form = if let Ok(at) = raw.parse::<jiff::Timestamp>() {
@@ -61,9 +55,6 @@ pub fn parse_when(raw: &str) -> Result<When, String> {
 }
 
 impl When {
-    /// The instant this time names from `now`: a duration after it, `HH:MM` and `<weekday>
-    /// HH:MM` at their first instant strictly after it, and a date or date-time as written in
-    /// `zone`, even when it has passed.
     pub(super) fn resolve(
         self,
         now: jiff::Timestamp,

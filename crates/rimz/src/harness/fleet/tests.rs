@@ -89,7 +89,6 @@ fn peer_fleet_keeps_each_unclaimed_turn_and_rejects_reused_names() {
     child.launch_id = None;
     child.agent_id = "launch".into();
     assert!(newest_run(&child, &runs).is_some());
-    // A launch id holds across a cross-kind molt.
     child.kind = AgentKind::new_unchecked("claude");
     assert!(newest_run(&child, &runs).is_some());
 }
@@ -277,7 +276,6 @@ fn open_team_runs_belong_only_to_the_agent_launcher_until_settled() {
     assert!(open_team_runs(&agents, &runs, &parent, AgentState::launcher_is).is_empty());
     assert!(ended_team_runs(&agents, &runs, &parent).is_empty());
     runs[0].status = crate::store::run::RunStatus::Running;
-    // The launcher molted to another kind: its launch id still owns the team.
     let mut molted = agents.clone();
     molted[0].launch_id = Some("parent-launch".into());
     molted[0].kind = AgentKind::new_unchecked("claude");
@@ -289,6 +287,17 @@ fn open_team_runs_belong_only_to_the_agent_launcher_until_settled() {
     assert!(ended_team_runs(&agents, &runs, &parent).is_empty());
     agents[1].launched_by = None;
     assert!(open_team_runs(&agents, &runs, &parent, AgentState::launcher_is).is_empty());
+    agents[1].loop_booked_by = vec![crate::agents::LaunchedBy {
+        kind: parent.kind.clone(),
+        agent_id: parent.agent_id.clone(),
+    }];
+    agents[1].loop_fire = Some(crate::ids::FireId::new(&crate::ids::TaskId::new()));
+    assert!(open_team_runs(&agents, &runs, &parent, AgentState::launcher_is).is_empty());
+    assert_eq!(
+        ended_team_runs(&agents, &runs, &parent).len(),
+        1,
+        "a booked fire's ended team settles through its booker"
+    );
 }
 
 #[test]
@@ -363,7 +372,6 @@ fn a_stamped_run_follows_its_launch_and_skips_a_namesake() {
         fleet_child(&agents),
         [(child.agent_id.clone(), runs[0].run_id.clone())]
     );
-    // A cross-kind molt into a new session keeps the launch, and so the run.
     child.kind = AgentKind::new_unchecked("claude");
     child.agent_id = "molted".into();
     assert!(newest_run(&child, &runs).is_some());

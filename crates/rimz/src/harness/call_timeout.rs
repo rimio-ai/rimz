@@ -1,9 +1,3 @@
-//! Producer-side detection of a call's deadline: an `agent` or `team` call's `timeout`.
-//!
-//! This module only reads call records and agent rows and spawns a hidden CLI helper. The
-//! helper owns the claim, the report, and the stop, so the sidebar producer stays read-only on
-//! the store.
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +9,9 @@ use crate::{RuntimePaths, StatePaths};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallTimeoutRequest {
     pub workspace_id: WorkspaceId,
-    /// The launch whose deadline passed, by its leader's launch id.
     pub launch_id: AgentSessionId,
 }
 
-/// Ask a helper to stop each launch past its call's deadline that still has a live seat.
 pub(crate) fn enforce(
     paths: &StatePaths,
     runtime: &RuntimePaths,
@@ -55,9 +47,6 @@ pub(crate) fn enforce(
     }
 }
 
-/// Whether `call` is owed its stop this pass: past its deadline, not yet claimed, and with a
-/// seat still live ([`super::call::live_seats`]). A launch that ended before its deadline is owed
-/// nothing, and neither is the agent revived from it under a new launch id.
 fn due(call: &CallRecord, agents: &[AgentState], now: Timestamp) -> bool {
     super::call::deadline_due(call, now) && !super::call::live_seats(call, agents).is_empty()
 }

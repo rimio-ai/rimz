@@ -126,8 +126,6 @@ fn every_sleeping_ping_obeys_the_lifetime_floor_and_margin() {
     assert_eq!(actual, [false, true, false, true, false]);
 }
 
-/// The fold restamps `turn_ended_at` at a compaction close and sets the
-/// marker (`store::snapshot::fold::tests::compact`); this is that row.
 #[test]
 fn compaction_close_restarts_the_clock_but_cannot_restart_keep_warm() {
     let mut agent = sleeping();
@@ -193,7 +191,6 @@ fn keepalive_window_and_recurrence_follow_requests_not_wait_arm_time() {
     );
 }
 
-/// A run of pings since the real request at `since`, the last one at `ping`.
 fn pinged_at(since: i64, ping: i64) -> AgentState {
     let mut agent = sleeping();
     agent.keepalive_since = Some(ts(since));
@@ -437,7 +434,6 @@ fn keepalive_prompt_is_neutral_and_includes_each_wait() {
     );
 }
 
-/// The provider's record of `sleeping()`'s last request, 0.4 s after its estimate.
 fn recorded() -> crate::agents::AgentContext {
     crate::agents::AgentContext {
         recorded_request_at: Some(Timestamp::from_millisecond(400).unwrap()),
@@ -685,7 +681,6 @@ fn an_unmoved_anchor_gets_one_polite_and_one_forced_fire() {
         [true],
         "the forced fire recovers a polite fire that never ran"
     );
-    // A forced helper whose polite ping's turn opened after the claim sends nothing into it.
     let mut forced = None;
     let snapshot = paned(&agent, workspace_id.clone(), 3570);
     keepalive_agents_with(
@@ -707,8 +702,6 @@ fn an_unmoved_anchor_gets_one_polite_and_one_forced_fire() {
             .is_none(),
         "the helper refuses a row whose ping turn is open"
     );
-    // With no provider record, a ping that closed 20 s after it opened counts from its open:
-    // its request followed the open, so the close would put the expiry 20 s late.
     let mut slow_ping = agent.clone();
     slow_ping.ping_opened_at = Some(ts(3541));
     slow_ping.pinged_at = Some(ts(3561));
@@ -742,8 +735,6 @@ fn idle() -> AgentState {
     agent
 }
 
-/// Load trusted repository `.rimz/agents/*.md` definitions through the real definition loader
-/// against Claude and Codex harness bases.
 fn loaded_project_profiles(defs: &[(&str, &str)]) -> crate::config::ProfilesConfig {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
@@ -805,7 +796,6 @@ fn team(keep_warm: Option<KeepWarm>) -> Team {
     team
 }
 
-/// A solo profile `warm` and a team `forge` whose `coder` role holds for `role`.
 fn policy(solo: Option<KeepWarm>, role: Option<KeepWarm>) -> SeatPolicy {
     let mut policy = SeatPolicy::default();
     policy.profiles_mut().0.insert("warm".into(), profile(solo));
@@ -1069,7 +1059,6 @@ fn keep_warm_while_stops_on_false_alone_even_beside_an_unread_term() {
     )
     .unwrap();
     let harness = HarnessConfig::default();
-    // The board reads Implement; no checkout is on branch `gone`, so its stage is unread.
     for (clause, horizon) in [
         ("team.stage=Done && team.stage[gone]=Done", None),
         (
@@ -1297,7 +1286,6 @@ fn keep_warm_pings_an_idle_agent_each_window_until_the_horizon() {
         assert!(!due(&agent, 3540), "{status:?}");
     }
     agent.status = AgentStatus::Idle;
-    // A ping moves only the request anchor, never the last real turn's end.
     agent.pinged_at = Some(ts(3545));
     assert!(due(&agent, 7085));
     agent.pinged_at = Some(ts(7090));
@@ -1375,7 +1363,6 @@ fn keep_warm_holds_only_an_agent_it_can_still_ping() {
     let mut success = solo.clone();
     success.status = AgentStatus::Success;
     assert_eq!(holding(&success, &on), Some(TWO_HOURS));
-    // Sleeping is a rested row with armed waits, never a stored status.
     let mut asleep = sleeping();
     asleep.profile = Some("warm".into());
     assert_eq!(asleep.effective_status(ts(3_000)), AgentStatus::Sleeping);
@@ -1386,10 +1373,6 @@ fn keep_warm_holds_only_an_agent_it_can_still_ping() {
     let mut running = solo.clone();
     running.status = AgentStatus::Running;
     assert_eq!(holding(&running, &on), None);
-    // A clean end parked on background work rests in the lifecycle itself, so
-    // its pings fold inert and the hold stands. A Running row only a provider
-    // marker settled rests where the durable fold cannot see, so a ping there
-    // would fold as work: it is not held.
     let mut background = running.clone();
     background.phase = crate::agents::TurnPhase::Parked;
     assert_eq!(background.effective_status(ts(3_000)), AgentStatus::Success);
@@ -1613,7 +1596,6 @@ fn usage_window(used: Option<u8>, reset: i64, mins: u32, scope: Option<&str>) ->
     }
 }
 
-/// The login's capacity as the producer's once-per-pass read hands it over.
 fn capacities(agent: &AgentState, windows: Vec<RateLimitWindow>) -> RoomCapacities<'static> {
     BTreeMap::from([(agent.login_key(), ProviderCapacity::from_windows(windows))]).into()
 }
@@ -1637,7 +1619,6 @@ fn write_capacity(runtime: &RuntimePaths, agent: &AgentState, windows: Vec<RateL
     .unwrap();
 }
 
-/// The producer's fires for `agent` at 3540 s, and whether it left a claim file behind.
 fn producer_fires(agent: &AgentState, capacities: &RoomCapacities<'_>) -> (usize, bool) {
     let dir = tempfile::tempdir().unwrap();
     let workspace_id = WorkspaceId::from_project_root(dir.path());
@@ -1838,7 +1819,6 @@ fn a_pass_reads_the_capacity_cache_once_and_only_for_an_agent_otherwise_due() {
     );
 }
 
-/// A credits cache holding `agent`'s login with unlimited paid extra usage, observed at `now`.
 fn usable_paid(agent: &AgentState, now: i64) -> crate::agents::credits::CreditsCache {
     crate::agents::credits::CreditsCache::with_extra_credits(
         agent.login_key(),
@@ -2009,6 +1989,10 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
             "subagents/advisor.md",
             "---\ndescription: Advisor\nharness: antigravity\n---\nAdvisor.",
         ),
+        (
+            "subagents/specialist.md",
+            "---\ndescription: Specialist\nharness: antigravity\nsmart-compact: 60k\n---\nSpecialist.",
+        ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
     }
@@ -2060,6 +2044,10 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
     };
     let read = |agent: &AgentState| {
         let configured = policy.configured_values(agent, &[], &harness);
+        assert_eq!(
+            policy.smart_compact(agent, &[], &harness),
+            configured.smart_compact
+        );
         (
             configured.keep_warm.map(|(max, _)| max.as_secs()),
             configured.idle_compact,
@@ -2077,6 +2065,10 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
                 Some(ProfileScope::Subagents),
                 None,
             ),
+        ),
+        (
+            "child specialist on codex reads subagent namespace smart-compact",
+            make("codex", Some("specialist"), None, true, None, None),
         ),
         (
             "direct --subagent-profile advisor on codex drops direct-only fields",
@@ -2126,6 +2118,10 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
         (
             "child advisor on codex uses codex base not antigravity",
             (None, None, Some(AutoCompact::Tokens(120_000))),
+        ),
+        (
+            "child specialist on codex reads subagent namespace smart-compact",
+            (None, None, Some(AutoCompact::Tokens(60_000))),
         ),
         (
             "direct --subagent-profile advisor on codex drops direct-only fields",
@@ -2239,7 +2235,6 @@ fn no_report_peer_launch_draws_no_sleep_wait_or_keepalive_ping() {
             .expect("launcher row")
     };
 
-    // Default persistent launch: no wait, not Sleeping, no keepalive ping.
     let default_launcher = project_with(None);
     assert!(default_launcher.pending_waits.is_empty());
     assert_ne!(
@@ -2253,7 +2248,6 @@ fn no_report_peer_launch_draws_no_sleep_wait_or_keepalive_ping() {
         ts(3540)
     ));
 
-    // Opted-in persistent launch: pending wait, Sleeping, keepalive ping due.
     let opted_launcher = project_with(Some(true));
     assert_eq!(opted_launcher.pending_waits.len(), 1);
     assert_eq!(

@@ -1,5 +1,3 @@
-//! Wrapper-observed hook-drainer gaps and sidebar-readable runtime leases.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

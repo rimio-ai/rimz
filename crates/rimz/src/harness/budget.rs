@@ -1,13 +1,3 @@
-//! Agent-turn, agent-session, room-fleet, and provider-account dollar caps.
-//!
-//! Launch identity carries agent [`BudgetSpec`]s; machine config supplies the
-//! per-turn, local-day fleet, and day/month account caps. The sidebar producer
-//! evaluates durable transcript spend plus live card costs, writes cache-class scope
-//! ledgers, and spawns the hidden `agents budget-park` helper when a running
-//! turn crosses a cap. The helper owns the pane interrupt and supervised-run
-//! transition; this module stays safe in the sidebar's read-only store import
-//! graph.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -112,15 +102,12 @@ pub struct BudgetParkStamp {
     pub at: Timestamp,
 }
 
-/// One workspace-fleet or provider-account time-windowed budget scope. An account
-/// scope is keyed by history pool: build it with [`DailyBudgetScope::account`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DailyBudgetScope {
     Fleet,
     Account(LoginKey),
 }
 
-/// Runtime override and park state shared by fleet and account budget scopes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DailyBudgetLedger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,8 +121,6 @@ pub struct DailyBudgetLedger {
 }
 
 impl DailyBudgetScope {
-    /// The account scope `login` spends against: one cap and one ledger for
-    /// `default` and every shared account of a kind, its own for a standalone one.
     pub fn account(catalog: &LoginCatalog, login: &LoginKey) -> Self {
         Self::Account(catalog.pool(login))
     }
@@ -152,8 +137,6 @@ impl DailyBudgetScope {
             .then_some(cap)
     }
 
-    /// Stored cap before the subscription exemption, so raises can adjust a
-    /// monthly cap even while it does not count against a subscription.
     pub fn standing_cap(
         &self,
         ledger: &DailyBudgetLedger,
@@ -399,8 +382,6 @@ impl DailyBudgetScope {
         ledger
     }
 
-    /// CLI mutation: persist standing choices and clear the producer's fleet park.
-    /// Enforcement writes only through `merge_park`.
     pub fn write_ledger(
         &self,
         runtime: &RuntimePaths,
@@ -464,24 +445,17 @@ impl DailyBudgetScope {
     }
 }
 
-/// What [`sweep_orphan_account_ledgers`] removed, or would under a dry run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccountLedgerSweep {
     pub ledgers: usize,
     pub bytes: u64,
 }
 
-/// Remove every account ledger no history pool addresses: a name without `@`,
-/// the shape before named accounts, and the own-key ledger of a declared
-/// account whose pool is another key. A ledger whose lock is held stays for
-/// the next run, and a dry run removes, locks, and creates nothing.
 pub fn sweep_orphan_account_ledgers(
     runtime: &RuntimePaths,
     config: &MachineConfig,
     dry_run: bool,
 ) -> AccountLedgerSweep {
-    // Built forward from the catalog, so a hashed kind needs no decoder and an
-    // accounts config that does not load names no pooled account.
     let pooled: BTreeSet<String> = LoginCatalog::from_config(&config.accounts)
         .map(|catalog| {
             catalog
@@ -516,8 +490,6 @@ pub fn sweep_orphan_account_ledgers(
                     continue;
                 }
             };
-            // Store durability contract: a lock file is unlinked only while
-            // this process holds it, whatever became of the ledger.
             let ledger_removed = std::fs::remove_file(&path);
             if let Err(error) = std::fs::remove_file(&lock_path) {
                 tracing::debug!(path = %lock_path.display(), %error, "orphan account ledger lock kept");
@@ -562,7 +534,6 @@ impl fmt::Display for BudgetCapSource {
     }
 }
 
-/// One agent turn's spend baseline and park effects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnScopeEntry {
     pub turn_started_at: Timestamp,
@@ -573,8 +544,6 @@ pub struct TurnScopeEntry {
     pub last_interrupt_at: Option<Timestamp>,
 }
 
-/// Per-agent turn state plus waiver and interrupt state shared by fleet and
-/// account parks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BudgetScopeState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -592,7 +561,6 @@ pub struct BudgetLedger {
     pub spec: BudgetSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised_cap_usd: Option<f64>,
-    /// `clear` disables a launch-carried cap without erasing its audit shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -624,7 +592,6 @@ impl BudgetLedger {
 
     pub(crate) fn spend_usd(&self, total_cost_usd: f64) -> f64 {
         match self.spec.window {
-            // Agent grammar never yields a turn or month cap.
             BudgetWindow::Session | BudgetWindow::Turn | BudgetWindow::Month => total_cost_usd,
             BudgetWindow::Day => (total_cost_usd
                 - self
@@ -645,15 +612,11 @@ enum Verdict {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WaiverOutcome {
-    /// A running turn started after the waiver — honor it.
     Waived,
-    /// The waived turn finished — the caller consumes the waiver and re-parks at `now`.
     Consumed,
-    /// No waiver applies — the park stands.
     Parked,
 }
 
-/// Record a fresh human delivery after a park, then classify the current turn.
 fn waiver_step(
     agent: &AgentState,
     parked_at: Option<Timestamp>,
@@ -689,7 +652,6 @@ pub fn total_cost_usd(agent: &AgentState) -> Option<f64> {
         .filter(|cost| cost.is_finite() && *cost >= 0.0)
 }
 
-/// Structured current spend and effective cap for one agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AgentBudgetSpend {
     pub cap: Option<BudgetSpec>,
@@ -739,7 +701,6 @@ pub(crate) fn agent_budget_spend(
     }
 }
 
-/// Pure budget decision plus day/waiver bookkeeping. The caller owns IO.
 fn evaluate(
     agent: &AgentState,
     ledger: &mut BudgetLedger,
@@ -753,7 +714,6 @@ fn evaluate(
     };
     let total = total_cost_usd(agent).unwrap_or(0.0);
     let spend_usd = match ledger.spec.window {
-        // Agent grammar never yields a turn or month cap.
         BudgetWindow::Session | BudgetWindow::Turn | BudgetWindow::Month => total,
         BudgetWindow::Day => {
             let date = now.to_zoned_datetime(zone.clone()).date();
@@ -790,8 +750,6 @@ fn evaluate(
     ) {
         WaiverOutcome::Waived => return Verdict::Waived,
         WaiverOutcome::Consumed => {
-            // Move the park past the consumed delivery so that message cannot
-            // waive a second turn.
             ledger.parked = Some(BudgetParkStamp {
                 at_cost: total,
                 at: now,
@@ -807,10 +765,6 @@ fn evaluate(
     Verdict::Park
 }
 
-/// Stamp ledger park projections onto every agent in `snapshot` for producer and consumer folds.
-/// This reads runtime caches and standing fleet choices without writing either; single-row
-/// delivery reads use `project_park` to share the per-row rule without touching
-/// `PROJECTED_LEDGERS`.
 pub(crate) fn project_parks(
     mut deferred: impl FnMut(&AgentState) -> bool,
     snapshot: &mut SidebarSnapshot,
@@ -856,9 +810,6 @@ pub(crate) fn project_parks(
     }
 }
 
-/// Project one agent row's displayed budget park straight from disk by the same per-row rule
-/// [`project_parks`] applies, without consulting or pruning `PROJECTED_LEDGERS` or the sidebar's
-/// thread-local parse caches. Missing or unparked ledgers return `None`.
 pub(crate) fn project_park(
     agent: &AgentState,
     runtime: &RuntimePaths,
@@ -984,7 +935,6 @@ fn agent_scope_park(
         at: parked.at,
         scope: BudgetScope::Agent,
         account_kind: None,
-        // Agent grammar never yields Turn or Month; only Day has a reset.
         resets_at: (ledger.spec.window == BudgetWindow::Day)
             .then(|| ledger_day_reset(ledger, now, zone))
             .flatten(),
@@ -1027,12 +977,6 @@ fn daily_scope_park(
     })
 }
 
-/// Producer-side enforcement. Ledger files are cache-class durability; pane
-/// interruption and run-store writes stay in the hidden CLI helper.
-/// The account ledger is machine-shared, so the first room to evaluate rewrites
-/// the park every room projects: a change to when a park fires or clears is
-/// tested with two rooms on one ledger, one room's enforce running between the
-/// other room's passes.
 pub(crate) fn enforce(
     mut deferred: impl FnMut(&AgentState) -> bool,
     snapshot: &SidebarSnapshot,
@@ -1218,7 +1162,6 @@ fn enforce_agent(agent: &AgentState, ctx: &mut EnforceCtx<'_>) {
         scope,
     };
     if ledger != before || park_interrupt_due(agent, &ledger, verdicts, ctx) {
-        // A no-op can reuse the parse; a write or interrupt must use fresh bytes.
         ledger = ledger_for_agent(ctx.runtime, agent);
         before = ledger.clone();
         verdicts.agent = ledger.as_mut().map_or(Verdict::Under, |ledger| {
@@ -1333,8 +1276,6 @@ fn interrupt_parked_agent(
         return;
     };
 
-    // A supervised run records this agent's own cost. The broader
-    // fleet/account figure only decides why the pane is stopped.
     let at_cost = total_cost_usd(agent);
     if let Some(ledger) = ledger.as_ref()
         && let Err(err) = write_ledger(ctx.runtime, &agent.kind, &agent.agent_id, ledger)
@@ -1500,13 +1441,10 @@ fn active_waiver(agent: &AgentState, waived: Option<Timestamp>) -> bool {
     })
 }
 
-/// A binding budget park affects a live turn or one this park interrupted.
-/// Waiting agents keep their ask visible until its answered turn runs again.
 fn pause_applies(agent: &AgentState, interrupted: bool) -> bool {
     agent.status == AgentStatus::Running || (interrupted && agent.status != AgentStatus::Waiting)
 }
 
-/// Whether this room interrupted the agent for the binding fleet/account park.
 pub fn scope_interrupted(state: &BudgetScopeState, agent: &AgentState) -> bool {
     state
         .last_interrupt_at
@@ -1608,8 +1546,6 @@ fn delivered_human_messages(store: Option<&Store>) -> Vec<Arc<MessageRecord>> {
 }
 
 fn is_budget_waiving_delivery(message: &MessageRecord) -> bool {
-    // Only attributed interactive human input waives a cap. System nudges and
-    // deliberately unattributed `--no-from` sends never do, regardless of gate.
     message.status == MessageStatus::Delivered
         && matches!(message.sender, MessageSender::Human)
         && !message.automated
@@ -1665,8 +1601,6 @@ fn window_cutoff_secs(window: BudgetWindow, now: Timestamp, zone: &TimeZone) -> 
     }
 }
 
-/// The catalog account scopes are pooled by; an account config that does not
-/// load leaves every login its own pool.
 fn account_catalog(config: &MachineConfig) -> LoginCatalog {
     LoginCatalog::from_config(&config.accounts).unwrap_or_default()
 }
@@ -1707,8 +1641,6 @@ pub fn workspace_day_cache(
     current_workspace_day_cache(runtime, cutoff).unwrap_or_default()
 }
 
-/// Attach daily-cap summaries after the spending overlay has stamped the
-/// room's live local-day figure.
 pub(crate) fn project_budget_views(
     snapshot: &mut SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -1770,8 +1702,6 @@ pub(crate) fn project_budget_views(
     }
 }
 
-/// Fail-fast guard for programmatic work. Interactive launches remain allowed;
-/// a delivered human message can waive their next parked turn.
 pub(crate) fn scope_gate(
     runtime: &RuntimePaths,
     state: &crate::StatePaths,
@@ -1891,7 +1821,6 @@ pub fn write_ledger(
     write_temp_then_rename_cache(&path, ledger)
 }
 
-/// Drop a runtime agent cap that has no launch specification to restore.
 pub fn remove_ledger(
     runtime: &RuntimePaths,
     kind: &AgentKind,

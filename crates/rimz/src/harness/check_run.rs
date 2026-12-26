@@ -1,8 +1,3 @@
-//! The hosted subprocess runner shared by loop checks and watches, supervised
-//! verify, and workflow command steps and shell checks: one child per call,
-//! its output captured to a bounded tail, its deadline, interrupts and SIGTERM
-//! handling applied the same way for every caller.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -34,7 +29,6 @@ pub struct CheckOutcome {
     terminated: bool,
     output: String,
     code: Option<i32>,
-    /// The signal that killed the command, when one did.
     signal: Option<i32>,
     stderr_line: String,
     stdout: Option<String>,
@@ -95,15 +89,8 @@ impl CheckOutcome {
 
 pub(super) enum CheckEcho {
     Capture,
-    Tee {
-        file: File,
-    },
-    /// `Tee`, with the last `stdout_cap` bytes of the command's stdout also kept apart from
-    /// its stderr.
-    TeeApart {
-        file: File,
-        stdout_cap: usize,
-    },
+    Tee { file: File },
+    TeeApart { file: File, stdout_cap: usize },
 }
 
 pub fn run_check(dir: &Path, cmd: &str, timeout: Duration) -> Result<CheckOutcome> {
@@ -118,10 +105,7 @@ pub fn run_check(dir: &Path, cmd: &str, timeout: Duration) -> Result<CheckOutcom
 
 pub(super) enum WatchDeadline<'a> {
     KillAfter(Duration),
-    /// Run to exit without a timeout.
     Watch,
-    /// `Watch` in its own session, killed whole once `timeout` passes, and handed a stop the
-    /// watcher receives.
     WatchKillAfter(Duration),
     Hosted {
         interrupted: &'a dyn Fn() -> bool,
@@ -136,16 +120,12 @@ fn check_command(command: &str) -> Command {
     child
 }
 
-/// A workflow's shell check or command step, through the same session trampoline as a loop
-/// check: a command that opens `/dev/tty` must not stop on the caller's terminal job control.
 #[cfg(not(test))]
 fn hosted_command(
     dir: &Path,
     env: &BTreeMap<String, String>,
     cmd: &str,
 ) -> std::io::Result<Command> {
-    // The trampoline's failed exec would read as the command's exit, so a missing program
-    // fails here as a direct spawn would, against the child's PATH.
     let path = env
         .get("PATH")
         .map(std::ffi::OsString::from)
@@ -172,7 +152,6 @@ fn hosted_command(
 fn check_command(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
 
-    // Unit tests cover the driver; CLI integration covers the session trampoline.
     let mut child = Command::new("sh");
     child.args(["-c", command]).process_group(0);
     child
@@ -188,7 +167,6 @@ static CHECK_SIGNALS: Mutex<CheckSignalState> = Mutex::new(CheckSignalState {
     active: 0,
 });
 
-/// Keep SIGTERM handled until an action's terminal record releases its run lock.
 pub struct CheckSignalGuard {
     cancellation: Option<signal_hook::SigId>,
 }
@@ -204,8 +182,6 @@ impl CheckSignalGuard {
             Some(flag) => Arc::clone(flag),
             None => {
                 let flag = Arc::new(AtomicBool::new(true));
-                // Unregistering signal-hook's iterator leaves SIGTERM ignored, so retain its
-                // default action whenever no action or terminal record owns a guard.
                 signal_hook::flag::register_conditional_default(
                     signal_hook::consts::SIGTERM,
                     Arc::clone(&flag),
@@ -257,7 +233,6 @@ impl CheckSignals {
     }
 }
 
-/// Cancel a fire-stamped run on SIGTERM until the returned guard is dropped.
 pub fn cancel_run_on_sigterm(cancellation: RunCancellation) -> std::io::Result<CheckSignalGuard> {
     let (handler, mut guard) = CheckSignalGuard::register(|| {
         signal_hook::flag::register(signal_hook::consts::SIGTERM, cancellation.signal_flag())
@@ -266,10 +241,6 @@ pub fn cancel_run_on_sigterm(cancellation: RunCancellation) -> std::io::Result<C
     Ok(guard)
 }
 
-/// Remove inherited room, worktree, agent, loop-fire, team, launch, supervised-run, workflow,
-/// mount-view, and mux-pane identity variables from a child so its environment never depends on
-/// whichever process started or woke it. Serves workflow command hosts, loop task checks,
-/// and loop launch children alike; each caller sets what it owns afterward.
 pub(crate) fn drop_room_identity(command: &mut Command) {
     command.env_remove(crate::workspace::ENV_CHANNEL);
     command.env_remove(crate::workspace::ENV_WORKTREE_PATH);
@@ -289,8 +260,6 @@ pub(crate) fn drop_room_identity(command: &mut Command) {
         crate::config::Isolation::ENV,
         crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
         crate::config::Isolation::HOST_MNT_NS_ENV,
-        // Matches `sandbox::HOST_RELAY_ENV`; literal avoids a cycle since `sandbox` calls
-        // `run_check`.
         "RIMZ_HOST_RELAY",
     ] {
         command.env_remove(key);
@@ -372,8 +341,6 @@ pub(super) fn run_command(
     let host_interrupted =
         || matches!(&deadline, WatchDeadline::Hosted { interrupted, .. } if interrupted());
     let hosted = matches!(&deadline, WatchDeadline::Hosted { .. });
-    // A bounded watch's timeout covers every member of its group, so a shell that exits while
-    // a background child holds its output stays unreaped, its group the kill's handle.
     let holds_for_pipes = hosted || matches!(&deadline, WatchDeadline::WatchKillAfter(_));
     let mut interrupted = false;
     let mut terminated = false;
@@ -398,8 +365,6 @@ pub(super) fn run_command(
                 .with_context(|| format!("reaping interrupted hosted check `{cmd}`"))?;
             break (status, false);
         }
-        // Read stops before exit so a completed check is not judged against
-        // liveness sampled before the stop read.
         if let Some(interrupts) = &mut interrupts {
             for signal in interrupts.pending() {
                 interrupted = true;
@@ -430,7 +395,6 @@ pub(super) fn run_command(
             let group = Pid::from_raw(child.id() as i32);
             match killpg(group, *signal) {
                 Ok(()) => {
-                    // Wake a stopped command group so the forwarded signal takes effect.
                     let _ = killpg(group, Signal::SIGCONT);
                     forwarded = true;
                     false
@@ -439,9 +403,6 @@ pub(super) fn run_command(
                 Err(_) => false,
             }
         });
-        // A shell can exit before its group's TERM handlers, and a hosted leader's start
-        // token and PGID are its kill handle. Keep the lock, the original timeout, and the
-        // leader unreaped until those members close their output pipes.
         if (!(terminated || holds_for_pipes) || (stdout.is_finished() && stderr.is_finished()))
             && let Some(status) = child
                 .try_wait()

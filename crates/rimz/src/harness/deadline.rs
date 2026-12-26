@@ -1,5 +1,3 @@
-//! Pure deadline ladder policy shared by the hook consumer and read-only producer.
-
 use jiff::Timestamp;
 use std::time::Duration;
 
@@ -11,7 +9,6 @@ use crate::utils::time::format_duration_compact;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rung {
-    /// `of` is the run's timeout on every warning but the last, which asks the child to wrap up.
     Warn {
         at: Timestamp,
         remaining: Duration,
@@ -29,8 +26,6 @@ impl Rung {
         }
     }
 
-    /// The rung's text; `result_file` is a result-file run's file as its subagent sees it
-    /// (`harness::run::result_file::seen`), which the wrap-up and the stop name.
     pub fn text(&self, result_file: Option<&std::path::Path>) -> String {
         match (self, result_file) {
             (Self::Warn { remaining, of: Some(timeout), .. }, _) => format!(
@@ -62,8 +57,6 @@ pub fn kill_at(record: &RunRecord) -> Option<Timestamp> {
         .map(|at| at + record.grace.unwrap_or_default())
 }
 
-/// The latest crossed rung not yet claimed; `warn` is stored largest offset
-/// first, so its rungs come in time order and a missed one is skipped.
 pub(super) fn due_rung(record: &RunRecord, now: Timestamp) -> Option<Rung> {
     if !matches!(record.status, RunStatus::Pending | RunStatus::Running)
         || !kill_at(record).is_some_and(|kill| kill > now)
@@ -104,12 +97,8 @@ fn remaining_label(remaining: Duration) -> String {
     }
 }
 
-/// The longest the host leaves the stop rung to a kind's hook before it types
-/// the stop and presses the kind's interrupt key itself.
 const HOOK_STOP_LEAD: Duration = Duration::from_secs(10);
 
-/// How long after the deadline the host sends the stop rung itself, as an interrupt: a kind
-/// whose hook context carries the stop gets the lead to carry it first.
 fn host_stop_delay(record: &RunRecord) -> Duration {
     let hook = crate::agents::definition_by_kind(record.kind.as_str()).is_ok_and(|agent| {
         agent
@@ -130,12 +119,8 @@ pub fn stop_due_by_pane(record: &RunRecord, now: Timestamp) -> bool {
     matches!(due_rung(record, now), Some(Rung::Stop { at }) if at + delay <= now)
 }
 
-/// How long an interrupted subagent turn holds its run open for a new turn.
 const INTERRUPT_WINDOW: Duration = Duration::from_secs(60);
 
-/// Whether interrupt evidence at `at` opens a hold on `record`: a running
-/// `rimz subagents` turn run (not a peer run) with no hold open,
-/// whose newest folded `TurnStarted` came before `at`.
 pub(super) fn opens_interrupt_hold(record: &RunRecord, at: Timestamp) -> bool {
     record.status == RunStatus::Running
         && holds_interrupts(record)
@@ -143,24 +128,16 @@ pub(super) fn opens_interrupt_hold(record: &RunRecord, at: Timestamp) -> bool {
         && record.turn_opened_at.is_none_or(|opened| at > opened)
 }
 
-/// The runs an interrupt holds open: `rimz subagents` turn runs. Print, peer,
-/// team, session and workflow runs fold an interrupt as they always did.
 pub(super) fn holds_interrupts(record: &RunRecord) -> bool {
     record.subagent && record.lifecycle == RunLifecycle::Turn && record.peer.is_none()
 }
 
-/// Whether the run holds a claimed Stop rung for its current deadline. A
-/// limit hold moves both stamps together and keeps the claim; a reopen rearms
-/// the deadline and clears the claim, so a stop queued before it is stale.
 pub(crate) fn stop_claimed(record: &RunRecord) -> bool {
     record
         .deadline_at
         .is_some_and(|deadline| record.deadline_notice_at >= Some(deadline))
 }
 
-/// Whether an interrupt hold has outlived its window with no new turn, and so
-/// settles the run canceled. A claimed Stop rung leaves the run to the kill,
-/// and so does a due kill.
 pub fn interrupt_expired(record: &RunRecord, now: Timestamp) -> bool {
     record.status == RunStatus::Running
         && record
@@ -170,10 +147,6 @@ pub fn interrupt_expired(record: &RunRecord, now: Timestamp) -> bool {
         && !kill_due(record, now)
 }
 
-/// The settle instant of an Interrupted marker on `record`'s child card that
-/// would open a hold, for the room host to pass to its helper. A stop RimZ made
-/// (`AgentState::ends_turn_for_rimz`) or a marker no newer than the child's
-/// newest recorded main request opens none.
 pub(super) fn interrupt_evidence(record: &RunRecord, agents: &[AgentState]) -> Option<Timestamp> {
     let child = find_agent(agents, record.kind.as_str(), record.agent_id.as_ref()?)?;
     let context = child.context.as_ref();
@@ -416,6 +389,17 @@ mod tests {
             None,
             "a stop RimZ sent for a compaction holds no run"
         );
+        let mut recorded_same = child.clone();
+        recorded_same.context.as_mut().unwrap().recorded_request_at = Some(marker);
+        assert_eq!(
+            interrupt_evidence(&run, &[recorded_same]),
+            None,
+            "a marker no newer than the child's newest recorded main request opens no hold"
+        );
+        let mut recorded_older = child.clone();
+        recorded_older.context.as_mut().unwrap().recorded_request_at =
+            Some(marker - Duration::from_secs(1));
+        assert_eq!(interrupt_evidence(&run, &[recorded_older]), Some(marker));
         let mut other = child;
         other.agent_id = "other".into();
         assert_eq!(interrupt_evidence(&run, &[other]), None);

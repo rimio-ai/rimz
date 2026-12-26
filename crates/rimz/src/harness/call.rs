@@ -1,9 +1,3 @@
-//! What an `agent` or `team` call asks of its launch beyond opening it: the answer an agent's
-//! `schema` asks for, handed in with the `submit` tool or `rimz submit`, the stop at the call's
-//! `timeout`, and the close a rest stay books at its first turn end. The record is `store::call`'s,
-//! keyed by the launch, so a workflow run's step reads and writes the same record as a tool call's
-//! launch.
-
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -17,7 +11,6 @@ use crate::ids::{AgentSessionId, MessageId, RunId};
 use crate::store::call::{CallRecord, CallStoreErr, HandedAnswer, Seat};
 use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
 
-/// What a call asks of its launch beyond the launch itself.
 #[derive(Clone, Debug)]
 pub struct CallSpec {
     pub stay: Stay,
@@ -26,20 +19,16 @@ pub struct CallSpec {
 }
 
 impl CallSpec {
-    /// The launch reminder section that tells the agent its schema and how to hand in the answer.
     pub(crate) fn reminder(&self) -> Option<ReminderSection> {
         self.schema
             .as_ref()
             .map(crate::harness::launch_reminders::answer_section)
     }
 
-    /// Whether the call asks anything a call record keeps: a schema, a timeout, or a rest.
     pub(crate) fn asks(&self) -> bool {
         self.schema.is_some() || self.timeout.is_some() || self.stay.rest().is_some()
     }
 
-    /// Publish the call record of the launch that opened `seats`, its leader first, when the call
-    /// `asks` anything; a call that asks nothing keeps none.
     pub(crate) fn publish(
         &self,
         paths: &StatePaths,
@@ -75,8 +64,6 @@ impl CallSpec {
     }
 }
 
-/// Why a launch cannot open the one agent seat its call needs, in the `agent` tool's terms;
-/// `rimz agents` words each in its own flag's.
 #[derive(Debug, thiserror::Error)]
 pub enum SeatRefusal {
     #[error("`{spec}` is a layout of several seats; `agent` launches one")]
@@ -105,12 +92,6 @@ pub(crate) enum BookRestErr {
     IdleStop(#[from] crate::store::idle_stop::IdleStopErr),
 }
 
-/// Book the close of `agent`'s rest stay at the end of its turn at `turn_ended_at`: the first
-/// turn end claims the rest once on the launch's call record, then books the stop `rimz agents
-/// stop --when-idle` books, requested at that turn end, unless a close the user or the agent
-/// booked during that turn stands. Returns the rest it booked, in seconds; none for a launch with
-/// no rest, whose rest an earlier turn end claimed, so a close a typed prompt withdrew is never
-/// booked again, or whose own booked close stands.
 pub(crate) fn book_rest(
     paths: &StatePaths,
     agent: &crate::agents::AgentState,
@@ -163,9 +144,6 @@ pub enum SubmitErr {
     Store(#[from] CallStoreErr),
 }
 
-/// Hand in `value` as the answer of launch `launch_id`: stored once it fits the launch's schema,
-/// in place of an earlier answer, returning whether it replaced one; refused with nothing stored
-/// otherwise.
 pub fn submit(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
@@ -192,9 +170,6 @@ pub fn submit(
         .ok_or(SubmitErr::NoSchema)
 }
 
-/// The JSON text of the answer launch `launch_id` handed in from `since` to `until`: the
-/// response of the turn that started and ended then, in place of its last message. An answer
-/// handed in after the turn ended is a later turn's, which a late turn end never takes.
 pub(super) fn handed_answer(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
@@ -210,12 +185,6 @@ pub(super) fn handed_answer(
     serde_json::to_string_pretty(&answer.value).ok()
 }
 
-/// Queue the one notice that tells the agent of run `run_id`, parked at a clean turn end on the
-/// answer it owes, how to hand it in: a System notice into its pane, gated on its rest and linked
-/// to the run, so a run that ended first withdraws it. A run parked on anything else (its own
-/// shell, its subagents) is woken by that and told nothing. The notice's id is stored before it
-/// is queued, so a later turn end queues a notice the first never queued (a queue error, a stop
-/// between the two writes) under that id, which `queue_message_once` keeps to one.
 pub(crate) fn queue_answer_notice(
     store: &Store,
     session_name: &str,
@@ -275,10 +244,6 @@ pub(crate) fn queue_answer_notice(
     store.queue_message_once(&notice, session_name)
 }
 
-/// Queue run `run_id`'s owed-answer notice under the room's session name when a strand check
-/// discovers a park now owes `Answer` with no notice queued yet (for example after an open raised
-/// ask or queued prompt closed without starting a turn, or after a crash between stamping
-/// `CallRecord::asked` and queueing the notice).
 pub(super) fn requeue_answer_notice(store: &Store, run_id: &RunId) {
     let result = crate::workspace::record::read(&store.paths().workspace_record)
         .map_err(|error| error.to_string())
@@ -300,8 +265,6 @@ pub(super) fn deadline_due(call: &CallRecord, now: Timestamp) -> bool {
     call.timed_out_at.is_none() && call.deadline.is_some_and(|deadline| deadline <= now)
 }
 
-/// Claim the deadline's stop of launch `launch_id` at `now`, once: the record as claimed, or
-/// none when it has no deadline, its deadline has not passed, or an earlier claim took it.
 pub fn claim_timeout(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
@@ -313,9 +276,6 @@ pub fn claim_timeout(
     .map(|(call, ())| call))
 }
 
-/// The live rows of `call`'s seats: each seat's current row, when it still holds that seat's own
-/// launch id and has not ended. A row that revived a seat under a new launch id is another
-/// launch, which this call's deadline never stops.
 pub fn live_seats<'a>(
     call: &CallRecord,
     agents: impl IntoIterator<Item = &'a crate::agents::AgentState> + Clone,
@@ -329,7 +289,6 @@ pub fn live_seats<'a>(
         .collect()
 }
 
-/// The failure a timed-out launch's report and `join` read: the timeout that stopped it.
 pub fn timeout_failure(call: &CallRecord) -> String {
     let timeout = call
         .deadline
@@ -467,6 +426,14 @@ mod tests {
         assert!(
             !owes_answer(&paths, &launch),
             "a stopped launch owes nothing"
+        );
+        let no_deadline: AgentSessionId = "launch-no-deadline".into();
+        let mut without_deadline = record(&no_deadline, now);
+        without_deadline.deadline = None;
+        crate::store::call::create(&paths, &without_deadline).unwrap();
+        assert!(
+            claim_timeout(&paths, &no_deadline, due).unwrap().is_none(),
+            "a call with no deadline is never claimed"
         );
     }
 
@@ -672,8 +639,6 @@ mod tests {
             (dir, store, kind, launch_id, session_id, run, parked)
         };
 
-        // Parked on Answer alone with a missing runtime row: queues one System notice and stamps
-        // call.asked.
         {
             let (_dir, store, kind, launch_id, session_id, run, parked) = setup(false);
             assert_eq!(parked.parked_on, Some(ParkCause::Wait));
@@ -704,8 +669,6 @@ mod tests {
             assert_eq!(notice.text, ANSWER_OWED);
         }
 
-        // Parked on a higher-priority Wait notice too: queues no answer notice and leaves asked
-        // unset.
         {
             let (_dir, store, _kind, launch_id, _session_id, run, parked) = setup(true);
             assert_eq!(parked.parked_on, Some(ParkCause::WakeInFlight));

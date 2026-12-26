@@ -1,6 +1,3 @@
-//! Best-effort prompt-cache pings for sleeping agents, and for idle agents a keep-warm horizon
-//! holds. Durable delivery belongs to the helper.
-
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,19 +22,12 @@ pub struct CacheKeepaliveRequest {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub pane_id: PaneId,
-    /// The claimed request's [`AgentState::request_key`], which a switch of clock source
-    /// does not move.
     pub anchor: Timestamp,
     pub label: String,
-    /// The fire 30 s before the cache expires, which delivers past the typing hold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
 }
 
-/// How long before `last_request_at + TTL` a ping still unsent fires past the typing hold. It
-/// covers the measured worst case from the producer's decision to the provider's request
-/// (a fold up to 6 s old, the 1 s producer rest and fold wait, 4 s from enqueue to paste and
-/// 7.5 s from paste to request) with about 10 s to spare.
 const FORCED_LEAD: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
@@ -82,11 +72,6 @@ impl SeatPolicy {
         )
     }
 
-    /// The role-over-team or solo profile maximum, falling back to the harness default and
-    /// admitted by the TTL floor and current stage condition. Only a false condition stops
-    /// the hold, so an unknown one keeps it; a while with no resolved maximum takes the ping
-    /// cap. A `rimz subagents` child has no configured horizon; an explicit session override
-    /// also applies to a child.
     pub(crate) fn horizon(
         &self,
         agent: &AgentState,
@@ -124,10 +109,6 @@ impl SeatPolicy {
         Some(horizon)
     }
 
-    /// The token floor at which this seat is compacted while idle (`None` is off): a team role's
-    /// override, else the first value up the seat's profile chain (a Markdown role's value lives on
-    /// its `<team>.<role>` profile), else `harness.idle_compact`. A `rimz subagents` child has no
-    /// configured floor, but honours an explicit session override.
     pub(super) fn idle_compact_floor(
         &self,
         agent: &AgentState,
@@ -146,7 +127,6 @@ impl SeatPolicy {
         })
     }
 
-    /// The seat's smart-compaction line, including a pane-backed child's launch namespace.
     pub(super) fn smart_compact(
         &self,
         agent: &AgentState,
@@ -165,7 +145,6 @@ impl SeatPolicy {
         })
     }
 
-    /// Declared configuration without session overrides, TTL admission, or board evaluation.
     pub(super) fn configured_values(
         &self,
         agent: &AgentState,
@@ -182,7 +161,6 @@ impl SeatPolicy {
         })
     }
 
-    /// The declared horizon when `holds` says keep-warm is holding the agent at `now`.
     pub(super) fn holding(
         &self,
         agent: &AgentState,
@@ -329,20 +307,12 @@ impl SeatPolicy {
     }
 }
 
-/// The configured values a session's runtime overrides replace.
 pub(super) struct ConfiguredValues {
     pub keep_warm: Option<(Duration, Option<String>)>,
     pub idle_compact: Option<u64>,
     pub smart_compact: Option<crate::store::message::AutoCompact>,
 }
 
-/// Whether keep-warm is holding `agent` at `now` under a declared `horizon`: the one answer the
-/// ping, idle compaction, and the card's held clock share. A hold is a horizon the pings can
-/// still maintain, so it needs pings switched on, an admitted agent lifetime, a resting pingable
-/// agent with no idle stop pending (resting in its durable lifecycle too, since only there
-/// does a ping fold as no work), a cache still warm from the
-/// last request (a cold cache is not pinged back), `harness.cache_keepalive_max` still permitting
-/// the next ping, and the horizon counted from the agent's last real turn.
 pub(crate) fn holds(
     agent: &AgentState,
     horizon: Option<Duration>,
@@ -368,7 +338,6 @@ pub(crate) fn holds(
     .then_some(horizon)
 }
 
-/// The exclusions every cache ping shares, whichever path qualified the agent.
 fn pingable(agent: &AgentState) -> bool {
     !(agent.is_provider_subagent()
         || agent.agent_id.is_empty()
@@ -380,10 +349,6 @@ fn pingable(agent: &AgentState) -> bool {
 }
 
 impl CacheKeepaliveRequest {
-    /// The agent still due this exact ping, and the keep-warm horizon holding it, if any. A
-    /// row whose ping turn is open is not: another fire's ping is in flight for this anchor. Nor
-    /// is one whose login reads a spent window (`ProviderCapacity::login_window_spent`) since the
-    /// producer claimed.
     pub fn target<'a>(
         &self,
         snapshot: &'a SidebarSnapshot,
@@ -409,7 +374,6 @@ impl CacheKeepaliveRequest {
     }
 }
 
-/// The ping text; `limit` is the reached maximum when this is the run's last ping.
 pub fn prompt(agent: &AgentState, now: Timestamp, limit: Option<Duration>) -> String {
     let mut text = "Cache keepalive, no action needed.".to_owned();
     if !agent.pending_waits.is_empty() {
@@ -481,8 +445,6 @@ fn fire_after(agent: &AgentState, config: &HarnessConfig) -> Option<Duration> {
         .checked_sub(config.prompt_cache_margin)
 }
 
-/// The configured maximum when a ping delivered at `now` is the last of its run: the next one would
-/// start at or past the cap.
 pub fn final_ping(agent: &AgentState, config: &HarnessConfig, now: Timestamp) -> Option<Duration> {
     let max = config.cache_keepalive_max?;
     let fire_after = fire_after(agent, config)?;
@@ -490,8 +452,6 @@ pub fn final_ping(agent: &AgentState, config: &HarnessConfig, now: Timestamp) ->
     next_reaches_cap(since, now, fire_after, max).then_some(max)
 }
 
-/// Whether a ping one `fire_after` past `last_ping` would start at or past `max` after `since`; a
-/// negative span counts as reached.
 fn next_reaches_cap(
     since: Timestamp,
     last_ping: Timestamp,
@@ -519,8 +479,6 @@ fn keepalive_agents_with(
     };
     for agent in snapshot.agents.iter() {
         let holding = policy.holding(agent, &snapshot.agents, config, snapshot.now);
-        // A ping in flight already answers for this anchor. A spent window leaves no claim, so
-        // the ping still fires once the window resets while the agent is due.
         if agent.ping_turn
             || !should_keepalive(agent, config, holding, snapshot.now)
             || capacities.window_spent(agent, snapshot.now)
@@ -528,16 +486,12 @@ fn keepalive_agents_with(
             continue;
         }
         let forced = in_forced_window(agent, config, snapshot.now);
-        // The anchor names the request, not its instant: the record and the estimate of one
-        // request differ, and a switch of source must neither refire nor drop the claim.
         let (Some(anchor), Some(pane_id)) = (
             agent.request_key(),
             snapshot.live_agent_pane(&agent.kind, &agent.agent_id),
         ) else {
             continue;
         };
-        // Each fire claims its own file: a binary that knows only the polite claim never reads
-        // the forced one, so neither refires the other.
         let path = runtime.live_path("cache-keepalive").join(format!(
             "{}{}.json",
             crate::store::sidecar::digest(agent.kind.as_str(), agent.agent_id.as_str()),
@@ -549,7 +503,6 @@ fn keepalive_agents_with(
         if fired.is_some_and(|fired| fired >= anchor) {
             continue;
         }
-        // Claim before spawning: every producer shares the lock and the same anchor record.
         if let Err(err) = crate::disk::atomic::write_temp_then_rename_cache(&path, &anchor) {
             tracing::warn!(error = %err, "failed to pace cache keepalive");
             continue;
@@ -570,9 +523,6 @@ fn keepalive_agents_with(
     }
 }
 
-/// Spawn a ping helper for each agent due one. `capacities` is the pass's shared reading, which
-/// this step forces only for an agent otherwise due a ping, so never with
-/// `harness.cache_keepalive` off.
 pub(crate) fn keepalive_agents(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -593,11 +543,6 @@ pub(crate) fn keepalive_agents(
     });
 }
 
-/// The room's capacities for one host pass, shared by the ping and both compaction steps. The
-/// shared capacity cache is read on the first question asked and at most once, and the shared
-/// credits cache on the first [`RoomCapacities::compaction_blocked`] that finds a spent 5-hour or
-/// weekly window, at most once, so a pass where no agent is otherwise due a ping or a compaction
-/// reads neither.
 #[derive(Default)]
 pub(crate) struct RoomCapacities<'a> {
     source: Option<(&'a RuntimePaths, &'a RoomLoginSet)>,
@@ -614,15 +559,11 @@ impl<'a> RoomCapacities<'a> {
         }
     }
 
-    /// [`ProviderCapacity::window_spent`] on this pass's reading of `agent`'s login; no reading is
-    /// not spent.
     fn window_spent(&self, agent: &AgentState, now: Timestamp) -> bool {
         self.reading(agent)
             .is_some_and(|capacity| capacity.window_spent(agent, now))
     }
 
-    /// [`ProviderCapacity::compaction_blocked`] on this pass's readings of `agent`'s login; no
-    /// capacity reading is not blocked, and no credits entry carries nothing.
     pub(super) fn compaction_blocked(&self, agent: &AgentState, now: Timestamp) -> bool {
         self.reading(agent).is_some_and(|capacity| {
             capacity.compaction_blocked(agent, now, || {
@@ -638,7 +579,6 @@ impl<'a> RoomCapacities<'a> {
         })
     }
 
-    /// [`ParkDemotion`] over this pass's capacity readings (no exhausted-resume overrides).
     pub(super) fn park_demotion(&self, now: Timestamp) -> crate::agents::ParkDemotion {
         crate::agents::ParkDemotion::new(self.readings(), std::collections::BTreeSet::new(), now)
     }
@@ -669,7 +609,6 @@ impl From<BTreeMap<LoginKey, ProviderCapacity>> for RoomCapacities<'_> {
 
 #[cfg(test)]
 impl RoomCapacities<'_> {
-    /// These readings with `credits` as the pass's credits cache.
     pub(crate) fn with_credits(self, credits: CreditsCache) -> Self {
         Self {
             credits: OnceCell::from(credits),
@@ -678,7 +617,6 @@ impl RoomCapacities<'_> {
     }
 }
 
-/// Sleeping agents and those held by keep-warm ([`holds`]) may qualify, subject to ping admission.
 fn should_keepalive(
     agent: &AgentState,
     config: &HarnessConfig,
@@ -703,8 +641,6 @@ fn should_keepalive(
         && !run_reached_cap(agent, config)
 }
 
-/// Whether a due ping is within [`FORCED_LEAD`] of its cache's expiry, so it fires past the
-/// typing hold.
 fn in_forced_window(agent: &AgentState, config: &HarnessConfig, now: Timestamp) -> bool {
     config
         .cache_cold_at(agent)
@@ -712,9 +648,6 @@ fn in_forced_window(agent: &AgentState, config: &HarnessConfig, now: Timestamp) 
         .is_some_and(|forced_at| now >= forced_at)
 }
 
-/// Whether the ping after the open keepalive run's last one, the request anchor a closed ping
-/// moves, would start at or past the cap. Reads only stamps, so the producer and the helper's
-/// recheck agree.
 fn run_reached_cap(agent: &AgentState, config: &HarnessConfig) -> bool {
     let (Some(max), Some(since), Some(last_ping)) = (
         config.cache_keepalive_max,
