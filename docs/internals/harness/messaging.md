@@ -624,7 +624,7 @@ The assist record of a compact-first delivery takes its handle from the snapshot
 
 #### Mid-turn reminder
 
-The reminder asks a filling agent to compact itself, and the host pass decides it in `crates/rimz/src/harness/soft_compact.rs::reminder_due`. The [configuration guide](../../guide/configuration.md#smart-compaction) lists the kinds that skip it, and [loops.md](./loops.md#recovery-the-host-runs) its rungs. Four of its conditions come from other parts of the system:
+The reminder asks a filling agent to compact itself, and the host pass decides it in `crates/rimz/src/harness/soft_compact.rs::reminder_due`. The [configuration guide](../../guide/configuration.md#smart-compaction) lists the kinds that skip it and its two rungs. Four of its conditions come from other parts of the system:
 
 - A compaction command waiting in the queue withholds no reminder, since the agent's request to compact joins it ([Manual compaction](#manual-compaction)).
 - A blank `[resume] auto_continue_text` withholds it, since a self-compaction would then owe no continue.

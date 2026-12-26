@@ -250,9 +250,9 @@ A held or failed attempt increments `held` under the count it would have joined 
 - A temp eviction increments `tmp_evictions`, never `sweeps`, and the timeline header's `Temp evictions:` row is separate from `Auto-gc:` and carries its held attempts. Its bytes join `reclaimed_bytes`, so the `Auto-gc:` byte detail is the combined GC and temp-eviction total, and it prints only when the `Auto-gc:` row does. The timeline keeps the handle, workspace, allocated reclaimed bytes, optional latest owner end, measured free bytes, and floor. Temp-unit bytes count hardlinks once per tree, measured free space can lag removal, and snapshots can retain the blocks. Ordinary GC bytes are apparent sizes.
 - Automatic hibernations increment `hibernations`, even when `reclaimed_bytes` is 0 (such as off Linux), and `hibernate_reclaimed_bytes` sums their reclaimed bytes, kept apart from GC bytes. A record an older release wrote with `unloaded: true` counts the same way. Its freeze records (`frozen: true`, or `reclaimed_bytes` with neither flag) still parse and appear only under `--all`, without incrementing `hibernations`, `hibernate_reclaimed_bytes`, or `held`. Hibernate hold reasons enter `hibernate_holds`, the newest per `kind/agent_id`, whatever the record's outcome.
 - `redeems` includes manual redemptions, which also count in `manual_redeems`. The `Auto-redeem:` row subtracts them, and no row prints manual redemptions, so their held attempts (`held.manual_redeems`) reach JSON only.
-- The five workflow counts print as one `Workflow:` row, and the molts print as `Molts:`.
+- The three workflow counts print as one `Workflow:` row, and the molts print as `Molts:`.
 
-The durable records, their fields, and rotation belong to the [assist log](./harness/loops.md#the-assist-log).
+`crates/rimz/src/harness/assist_log.rs::Assist` owns the durable records and their fields, and `crates/rimz/src/harness/assist_log.rs::append` their rotation.
 
 ## Where the code lives
 
@@ -279,7 +279,7 @@ cargo xtask test 'cli::stats'
 ## See also
 
 - [spending.md](./agents/spending.md): the walk, the incremental cache, the spending service, and the pricing behind every figure.
-- [loops.md](./harness/loops.md#the-assist-log): the assist log and its writers.
+- [loops.md](./harness/loops.md#the-assist-log): the assist log.
 - [rimzd.md](./rimzd.md): the `dashboard` and `rimzd` background views, including the stats supervisor.
 - [theme.md](./theme.md): the palette and glyph resolution the panel uses.
 - [Token Insight guide](../guide/insight.md): what the figures mean, for someone using RimZ.

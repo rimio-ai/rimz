@@ -72,20 +72,11 @@ The agent-facing form is one fence from `launch_context::files_listing`: `$ ls .
 
 ## The board
 
-The board is `blackboard.md` in the run directory, reached as `<checkout>/.rimz/team/blackboard.md` (`board::BOARD_FILE`, `scratch::board_path`). Its parts:
-
-| Part | Rule |
-|---|---|
-| `Stage:` line | The first line starting `Stage:`. Only a terminal ` (@owner)` suffix splits off, and only when the owner is nonempty and holds no whitespace or parenthesis. `Stage: Implement (delta) (@coder)` is stage `Implement (delta)` owned by `coder`. |
-| Section | The trimmed text under a `## <heading>` line, up to the next ATX heading outside a fenced code block. A blank section reads as absent. |
-| Progress ledger | `## Progress`, or an existing `## Progress log`. Each flip appends one line. |
-| Goal, Decisions, Result | Written by `rimz teams record`, the `blackboard_record` tool, or the members directly. |
-
-`scratch::board_stage` and `scratch::board_section` read through the link wherever it points and treat a missing or unreadable board as having no stage. Writers are stricter: `board::LockedBoard::open` requires the link to resolve inside this room's archive and the manifest to name an owner (and, when the caller names a team, that team). A board can therefore be readable but refuse writes.
+`crates/rimz/src/harness/scratch.rs::board_stage` and `crates/rimz/src/harness/scratch.rs::board_section` read through the link wherever it points and treat a missing or unreadable board as absent (no stage or no section). Writers are stricter: `crates/rimz/src/harness/board.rs::LockedBoard::open` requires the link to resolve inside this room's archive and the manifest to name an owner (and, when the caller names a team, that team). A board can therefore be readable but refuse writes.
 
 ### The board lock
 
-`RuntimePaths::board_lock` is one lock file per canonical worktree, under the shared runtime root (`board-write/<sha256 of the path>.lock`), so it serializes writers across rooms. Registration, `record`, `flip`, both re-wake producers, the stall-nudge helper's recheck and enqueue (`crates/rimz/src/harness/stall_nudge/helper.rs::queue`), and GC's removal of a team run (keyed on the manifest's `checkout`) take it. `LockedBoard` holds it until it is dropped, so a flip keeps it through the signal append, owner delivery, and flip compaction, and releases it before the CLI settles the team report.
+`crates/rimz/src/disk/paths.rs::RuntimePaths::board_lock` is one lock file per canonical worktree, under the shared runtime root (`board-write/<sha256 of the path>.lock`), so it serializes writers across rooms. Registration (`crates/rimz/src/harness/team_notes.rs::register`), `crates/rimz/src/harness/board.rs::record`, `crates/rimz/src/harness/team_stage.rs::flip`, both re-wake producers (`crates/rimz/src/harness/team_stage.rs::with_rewake`), the stall-nudge helper's recheck and enqueue (`crates/rimz/src/harness/stall_nudge/helper.rs::queue`), and GC's removal of a team run (`crates/rimz/src/store/gc/classes.rs::collect_team_notes`, keyed on the manifest's `checkout`) take it. `crates/rimz/src/harness/board.rs::LockedBoard` holds it until it is dropped, so a flip keeps it through the signal append, owner delivery, and flip compaction, and releases it before `crates/rimz/src/harness/team_stage.rs::flip_cohort` settles the team report.
 
 ### Readers
 
@@ -94,7 +85,7 @@ The board is `blackboard.md` in the run directory, reached as `<checkout>/.rimz/
 | `teams list`, `teams show` (`cli/teams/list.rs`) | The stage and owner. The stage's age is the `at` of the newest `team.stage` flip in `stage_flips` for this instance whose destination is the board's stage. A flip rotated out of the active event log leaves the age unknown, and a hand edit back to a stage the cohort once flipped to shows that older flip's age. |
 | `CohortState::for_cohort` (`cli/teams/list.rs`) | Only `done` reads the board: a Success headline maps to `done` only when the unit's board is at `Done` (below) |
 | `rimz teams wait` (`launcher/team_join.rs`) | `Done` settles the wait, and the `Result` section is the JSON `result` (below) |
-| The sidebar's pipeline line | `scratch::board_run` folds the ledger into run and stage times ([sidebar.md § Team units and pipelines](../sidebar/sidebar.md#team-units-and-pipelines)) |
+| The sidebar's pipeline line | `scratch::board_run` folds the progress ledger into run and stage times ([sidebar.md § Team units and pipelines](../sidebar/sidebar.md#team-units-and-pipelines)) |
 | The launcher's owed wake and `Team` pending wait | The stage of each open team run's worktree. `Done` ends both ([Launcher debt and the team wait](#launcher-debt-and-the-team-wait)) |
 | `scratch::holding_team` | Automatic worktree removal ([worktrees.md § Protection facts](./worktrees.md#protection-facts)) |
 | `resume::inspect_team_hold` | A fresh launch's one-team-per-checkout rule ([fleet.md § One team per checkout](./fleet.md#one-team-per-checkout)) |
@@ -115,12 +106,6 @@ The board is `blackboard.md` in the run directory, reached as `<checkout>/.rimz/
 A ledger line is `- <stamp> @<by>: <from> -> <to> — <note>`, or `opened <to>` in place of the transition when the board had no stage. The stamp is RFC 3339 with its UTC offset, written in the machine's configured time zone (`board::stamp`). `scratch::board_run` also reads stamps written without an offset, in seconds or minute form, as times in the configured zone.
 
 `board_run` starts the run at the first parseable entry and moves the start to each later flip out of `Done`. It records the end at the last flip into `Done`, and only while the board stage is `Done`. A `Done -> Done` re-flip moves neither. Malformed entries are skipped, and the note after ` — ` never supplies a transition.
-
-## Recording an entry
-
-`rimz teams record` and the `blackboard_record` tool call `board::record` for Goal, Decisions, or Result. Progress and Stage refuse with `FlipSection`, since only a flip writes them. The text comes from the argument, `--file`, or stdin.
-
-`board::record` normalizes the text (carriage returns removed, trimmed), refuses blank input, and writes `- <stamp> @<by>: <text>`, indenting each nonblank continuation line two spaces so it cannot become a heading or a `Stage:` line. Under the board lock it reads, inserts the entry after the last nonblank line of the section, and publishes atomically inside the run directory. A missing section is created in Goal, Decisions, Progress, Result order. A missing or empty board gets all four under `# Blackboard`, without a `Stage:` line. It emits no store record, signal, delivery, or compaction, and prints only `recorded <Section> @<by>`.
 
 ## Flipping a stage
 

@@ -175,7 +175,7 @@ The fields, in the order they print:
 
 By default, `rimz stats --assists` prints the latest 50 lines of assists that took effect, newest first, under a header of the non-zero category counts over all retained records: `assists (all retained) — Auto-compact: 2 (239 held) · Molts: 1`. Times use the configured timezone. Each line reads `YYYY-MM-DD HH:MM`, the outcome, then ` · `-separated identifiers such as the agent id, message id, workspace, or run. With no records, the command prints `no assists recorded`.
 
-Repeated outcomes for the same subject and assist kind fold within that subject's history of that kind, even when other subjects or kinds interleave. A changed outcome or policy key, or a different `took over from` list, breaks the repeats; different agents and targets stay apart. A repeated line reads `YYYY-MM-DD HH:MM outcome · ×N over span · identifiers` (`over span` omitted under one second), using its newest member's time, reason, readings, and identifiers. Reclaimed bytes, GC removal and problem counts, judge cost, and recovered parked time are summed; idle, silence, and startup durations become ranges. These measured readings round down to whole minutes from one minute up and to whole hours from one day up (`59m`, `1h06m`, `1d02h`), while thresholds, the keep-warm horizon, and the GC cutoff print as configured. Repeated resumes omit the individual clock-time span. A workflow route with its own poll count never folds again, and neither does a spend rebuild, since each names its own days and dollars. Each folded member's own record is in `--assists --json`.
+Repeated outcomes for the same subject and assist kind fold within that subject's history of that kind, even when other subjects or kinds interleave. A changed outcome or policy key, or a different `took over from` list, breaks the repeats; different agents and targets stay apart. A repeated line reads `YYYY-MM-DD HH:MM outcome · ×N over span · identifiers` (`over span` omitted under one second), using its newest member's time, reason, readings, and identifiers. Reclaimed bytes, GC removal and problem counts, judge cost, and recovered parked time are summed; idle, silence, and startup durations become ranges. These measured readings round down to whole minutes from one minute up and to whole hours from one day up (`59m`, `1h06m`, `1d02h`), while thresholds, the keep-warm horizon, and the GC cutoff print as configured. Repeated resumes omit the individual clock-time span. A spend rebuild never folds, since each names its own days and dollars. Each folded member's own record is in `--assists --json`.
 
 `-n` counts lines after folding, so each line's `×N` includes every matching record, even beyond the limit. `--all` includes held and undelivered attempts and steps that changed nothing. When more remain, the trailer says `… N older assists; rimz stats --assists -n 0 for all` (`1 older assist` in the singular), where `older` counts records outside the printed lines. The printed repeat counts plus `older` equal the filtered record count. Zero shows all retained records across both log generations, not unlimited history.
 
@@ -191,7 +191,7 @@ The header categories, in the order they print:
 | `Auto-approve:` | `auto_approvals` | |
 | `Untrusted cwd:` | `untrusted_cwd_fallbacks` | |
 | `Empty-dir trust:` | `empty_dir_grants` | |
-| `Workflow:` | sum of the five `workflow_*` keys | |
+| `Workflow:` | sum of the three `workflow_*` keys | |
 | `Resident launches:` | `resident_launches` | |
 | `Judge declines:` | `judge_declines` | |
 | `Model aliases:` | `model_aliases` | |
@@ -241,11 +241,11 @@ Stall notices, nudges, and interrupts, auto-approvals, workflow events, model al
 
 #### Assist rollup
 
-Counts are of assists that took effect, in the order they print. The five `workflow_*` keys are omitted when zero; every other count is always present.
+Counts are of assists that took effect, in the order they print. The three `workflow_*` keys are omitted when zero; every other count is always present.
 
 | Key | Counts |
 | --- | --- |
-| `workflow_starts`, `workflow_steps`, `workflow_routes`, `workflow_parks`, `workflow_ends` | Workflow runs a loop task started, step attempts launched, routes including closed merged waits, parks, and runs that reached `done`, `failed`, or `canceled`. |
+| `workflow_starts`, `workflow_steps`, `workflow_ends` | Workflow runs a loop task started, steps that settled (`shell` and `watch` steps included), and runs that reached `done`, `failed`, or `canceled`. A run a loop task started is in none of the three until it launches an agent or a team or ends other than done. |
 | `port_forwards` | Automatic forwards opened. |
 | `link_opens` | URLs a remote room relayed that the laptop opened. |
 | `empty_dir_grants` | Automatic empty-root folder-trust writes. |
@@ -281,7 +281,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 
 #### Assist events
 
-Every event carries `assist`, its type, and `at`, its time in UTC. A field marked `?` is omitted when absent; `task` on `workflow_start`, `handle` and `run_id` on `workflow_step`, and `text` on `workflow_park` print `null` instead. What each assist is lives in [the assist log](../../internals/harness/loops.md#the-assist-log).
+Every event carries `assist`, its type, and `at`, its time in UTC. A field marked `?` is omitted when absent; `task` on `workflow_start` and `handle` and `run_id` on `workflow_step` print `null` instead.
 
 | `assist` | Category | Fields |
 | --- | --- | --- |
@@ -292,8 +292,6 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `link_open` | Laptop links | `host`, `scheme`, `url_host`, `error?` |
 | `workflow_start` | Workflow | `run`, `workflow`, `task`, `checkout`, `prompt` |
 | `workflow_step` | Workflow | `run`, `workflow`, `step`, `visit`, `seq`, `handle`, `run_id` |
-| `workflow_route` | Workflow | `run`, `workflow`, `node`, `outcome`, `to`, `count?`; written only by an older RimZ |
-| `workflow_park` | Workflow | `run`, `workflow`, `node`, `reason`, `text`; written only by an older RimZ |
 | `workflow_end` | Workflow | `run`, `workflow`, `state` |
 | `molt` | Molts | `kind`, `agent_id`, `label`, `successor_kind`, `successor_id`, `successor_label`, `generation?` |
 | `judge_decline` | Judge declines | `task`, `checkout`, `profile`, `kind`, `reason`, `cost_usd?`; written only by an older RimZ |
@@ -356,7 +354,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 
 `Launch retry: N` counts relaunches of agents whose CLI died before opening a session, one per [relaunch](./agents.md#launch-a-layout). `label` is the agent's handle, `run_id` is omitted for a launch without a supervised run, `attempt` counts relaunches of that launch from 1, `exit_code` is omitted when a signal killed the process, and `startup_ms` is how long the process that died lived. A relaunch that could not spawn appears with `--all` and `relaunched: false`.
 
-`Workflow: N` sums the five [workflow](./workflow.md) assist kinds. `run` is the `wf_` id. `workflow_start`, emitted only for loop-created runs, once the run first launches an agent or a team or ends other than done before that, carries `task` (the loop task) and `prompt`, always false; its line reads `workflow babysit-pr started by loop babysit-pr`. `workflow_step`, one per step a run closes, carries the step's summary as `step` (an `agent` step's profile, a `shell` step's command, a `watch` step's condition), its attempt as `visit`, its call number as `seq`, and the leader launch's `handle` and `run_id` (both null for a step with no launch); `workflow babysit-pr sweeper ran (visit 1)`. `workflow_route` and `workflow_park` come only from an older RimZ's table-format runs: a route carries `to` (the next node, or `@wait`, `@done`, `@failed`, and legacy `@user`), and its line reads `workflow babysit-pr pr said needs-sweep → sweep`, or `workflow babysit-pr pr waited ci-pending ×12` for a merged wait with its final `count`; a park reads `workflow babysit-pr triage parked: asked: Which fix ships first?`. `workflow_end` carries `state` (`done`, `failed`, or `canceled`); `workflow babysit-pr done`. Each line ends with ` · run <id>`.
+`Workflow: N` sums the three [workflow](./workflow.md) assist kinds. `run` is the `wf_` id. `workflow_start`, emitted only for loop-created runs, once the run first launches an agent or a team or ends other than done before that, carries `task` (the loop task) and `prompt`, always false; its line reads `workflow babysit-pr started by loop babysit-pr`. `workflow_step`, one per step that settles (in a loop-created run, only once it has launched an agent or a team), carries the step's summary as `step` (an `agent` step's profile, a `shell` step's command, a `watch` step's condition), its attempt as `visit`, its call number as `seq`, and the leader launch's `handle` and `run_id` (both null for a step with no launch); `workflow babysit-pr sweeper ran (visit 1)`. `workflow_end` carries `state` (`done`, `failed`, or `canceled`); `workflow babysit-pr done`. Each line ends with ` · run <id>`.
 
 `Auto-gc: N` counts completed automatic sweeps. An `auto_gc` event carries `scope` (`room` or `machine`); records written before scopes existed read as `machine`. Totals cover the whole sweep's scope. The durable assist record additionally holds own-room `class_bytes` and `worktree_paths` (the first 50 removed paths in sweep order, `[]` for legacy records), which this JSON projection does not expose. `worktrees_removed` remains the full count, so a count above the path-list length indicates truncation on new records ([GC report](./maintenance.md#the-report)).
 
