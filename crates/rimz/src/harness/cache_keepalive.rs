@@ -42,26 +42,7 @@ const FORCED_LEAD: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct SeatPolicy {
-    effective: Option<Arc<crate::config::effective::LaunchAgents>>,
-}
-
-impl std::fmt::Debug for SeatPolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.effective {
-            Some(launch) => f
-                .debug_struct("SeatPolicy")
-                .field("teams", &launch.teams)
-                .field("profiles", &launch.profiles)
-                .field("subagent_profiles", &launch.subagent_profiles)
-                .finish_non_exhaustive(),
-            None => f
-                .debug_struct("SeatPolicy")
-                .field("teams", &TeamsConfig::default())
-                .field("profiles", &ProfilesConfig::default())
-                .field("subagent_profiles", &ProfilesConfig::default())
-                .finish_non_exhaustive(),
-        }
-    }
+    launch: Arc<crate::config::effective::LaunchAgents>,
 }
 
 impl SeatPolicy {
@@ -76,22 +57,16 @@ impl SeatPolicy {
 
     pub(crate) fn from_launch(launch: crate::config::effective::LaunchAgents) -> Self {
         Self {
-            effective: Some(Arc::new(launch)),
+            launch: Arc::new(launch),
         }
     }
 
     pub fn teams(&self) -> &TeamsConfig {
-        static EMPTY: TeamsConfig = TeamsConfig(BTreeMap::new());
-        self.effective
-            .as_deref()
-            .map_or(&EMPTY, |launch| &launch.teams)
+        &self.launch.teams
     }
 
     pub(crate) fn machine_teams(&self) -> &TeamsConfig {
-        static EMPTY: TeamsConfig = TeamsConfig(BTreeMap::new());
-        self.effective
-            .as_deref()
-            .map_or(&EMPTY, |launch| &launch.machine_teams)
+        &self.launch.machine_teams
     }
 
     fn with_tables<T>(
@@ -100,18 +75,11 @@ impl SeatPolicy {
         peers: &[AgentState],
         read: impl FnOnce(&TeamsConfig, &ProfilesConfig, &ProfilesConfig) -> T,
     ) -> T {
-        match &self.effective {
-            Some(launch) => read(
-                launch.teams_for_agent(agent, peers),
-                &launch.profiles,
-                &launch.subagent_profiles,
-            ),
-            None => {
-                let empty_teams = TeamsConfig::default();
-                let empty_profiles = ProfilesConfig::default();
-                read(&empty_teams, &empty_profiles, &empty_profiles)
-            }
-        }
+        read(
+            self.launch.teams_for_agent(agent, peers),
+            &self.launch.profiles,
+            &self.launch.subagent_profiles,
+        )
     }
 
     /// The role-over-team or solo profile maximum, falling back to the harness default and
@@ -332,43 +300,32 @@ impl SeatPolicyMemo {
 #[cfg(test)]
 impl SeatPolicy {
     pub(crate) fn with_teams(mut self, teams: TeamsConfig) -> Self {
-        let launch = self.effective_mut();
+        let launch = Arc::make_mut(&mut self.launch);
         launch.machine_teams = teams.clone();
         launch.teams = teams;
         self
     }
 
     pub(crate) fn with_profiles(mut self, profiles: ProfilesConfig) -> Self {
-        self.effective_mut().profiles = profiles;
+        Arc::make_mut(&mut self.launch).profiles = profiles;
         self
     }
 
     pub(crate) fn with_subagent_profiles(mut self, subagent_profiles: ProfilesConfig) -> Self {
-        self.effective_mut().subagent_profiles = subagent_profiles;
+        Arc::make_mut(&mut self.launch).subagent_profiles = subagent_profiles;
         self
     }
 
-    fn effective_mut(&mut self) -> &mut crate::config::effective::LaunchAgents {
-        let launch = self.effective.get_or_insert_with(|| {
-            let mut launch =
-                crate::config::effective::LaunchAgents::from_test_teams(TeamsConfig::default());
-            launch.profiles = ProfilesConfig::default();
-            launch.subagent_profiles = ProfilesConfig::default();
-            Arc::new(launch)
-        });
-        Arc::make_mut(launch)
-    }
-
     pub(crate) fn teams_mut(&mut self) -> &mut TeamsConfig {
-        &mut self.effective_mut().teams
+        &mut Arc::make_mut(&mut self.launch).teams
     }
 
     pub(crate) fn profiles_mut(&mut self) -> &mut ProfilesConfig {
-        &mut self.effective_mut().profiles
+        &mut Arc::make_mut(&mut self.launch).profiles
     }
 
     pub(crate) fn subagent_profiles_mut(&mut self) -> &mut ProfilesConfig {
-        &mut self.effective_mut().subagent_profiles
+        &mut Arc::make_mut(&mut self.launch).subagent_profiles
     }
 }
 
@@ -393,7 +350,6 @@ pub(crate) fn holds(
     now: Timestamp,
 ) -> Option<Duration> {
     let horizon = horizon?;
-    let ttl = harness.ping_lifetime(agent)?;
     let warm_until = agent.turn_ended_at?.checked_add(horizon).ok()?;
     let cache_warm = harness
         .cache_cold_at(agent)
@@ -408,7 +364,7 @@ pub(crate) fn holds(
         )
         && agent.rests_in_lifecycle()
         && pingable(agent)
-        && !run_reached_cap(agent, harness, ttl))
+        && !run_reached_cap(agent, harness))
     .then_some(horizon)
 }
 
@@ -519,13 +475,17 @@ pub fn prompt(agent: &AgentState, now: Timestamp, limit: Option<Duration>) -> St
     text
 }
 
+fn fire_after(agent: &AgentState, config: &HarnessConfig) -> Option<Duration> {
+    config
+        .ping_lifetime(agent)?
+        .checked_sub(config.prompt_cache_margin)
+}
+
 /// The configured maximum when a ping delivered at `now` is the last of its run: the next one would
 /// start at or past the cap.
 pub fn final_ping(agent: &AgentState, config: &HarnessConfig, now: Timestamp) -> Option<Duration> {
     let max = config.cache_keepalive_max?;
-    let fire_after = config
-        .ping_lifetime(agent)?
-        .checked_sub(config.prompt_cache_margin)?;
+    let fire_after = fire_after(agent, config)?;
     let since = agent.keepalive_since.or(agent.last_request_at())?;
     next_reaches_cap(since, now, fire_after, max).then_some(max)
 }
@@ -731,16 +691,16 @@ fn should_keepalive(
     {
         return false;
     }
-    let (Some(ttl), Some(anchor)) = (config.ping_lifetime(agent), agent.last_request_at()) else {
-        return false;
-    };
-    let Some(fire_after) = ttl.checked_sub(config.prompt_cache_margin) else {
+    let (Some(fire_after), Some(anchor)) = (fire_after(agent, config), agent.last_request_at())
+    else {
         return false;
     };
     let Ok(idle) = Duration::try_from(now.duration_since(anchor)) else {
         return false;
     };
-    idle >= fire_after && idle < ttl && !run_reached_cap(agent, config, ttl)
+    idle >= fire_after
+        && idle < fire_after + config.prompt_cache_margin
+        && !run_reached_cap(agent, config)
 }
 
 /// Whether a due ping is within [`FORCED_LEAD`] of its cache's expiry, so it fires past the
@@ -755,13 +715,15 @@ fn in_forced_window(agent: &AgentState, config: &HarnessConfig, now: Timestamp) 
 /// Whether the ping after the open keepalive run's last one, the request anchor a closed ping
 /// moves, would start at or past the cap. Reads only stamps, so the producer and the helper's
 /// recheck agree.
-fn run_reached_cap(agent: &AgentState, config: &HarnessConfig, ttl: Duration) -> bool {
-    let (Some(max), Some(since), Some(last_ping), Some(fire_after)) = (
+fn run_reached_cap(agent: &AgentState, config: &HarnessConfig) -> bool {
+    let (Some(max), Some(since), Some(last_ping)) = (
         config.cache_keepalive_max,
         agent.keepalive_since,
         agent.last_request_at(),
-        ttl.checked_sub(config.prompt_cache_margin),
     ) else {
+        return false;
+    };
+    let Some(fire_after) = fire_after(agent, config) else {
         return false;
     };
     next_reaches_cap(since, last_ping, fire_after, max)

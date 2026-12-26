@@ -62,7 +62,7 @@ pub struct ProjectTaskFailures {
     pub refused_rows: BTreeMap<String, String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct LaunchAgents {
     pub(crate) env_reminder: bool,
     pub runtime_env: bool,
