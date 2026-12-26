@@ -214,7 +214,7 @@ fn uses(
         for (candidate, _) in candidates.into_iter().zip(confirmed).filter(|(_, ok)| *ok) {
             if let Some(source) = sources.get(&candidate.uri) {
                 declared.extend(declared_at(&candidate.uri, source, candidate.end));
-                if is_declared_name(&source.text, candidate.end - candidate.alias.len()) {
+                if is_declared_name_in(source.masked(), candidate.end - candidate.alias.len()) {
                     continue;
                 }
             }
@@ -235,7 +235,7 @@ fn uses(
 }
 
 fn declared_at(uri: &str, source: &Source, end: usize) -> Option<Declared> {
-    let declaration = declaration(&source.text, end)?;
+    let declaration = declaration_in(&source.text, source.masked(), end)?;
     Some(Declared {
         uri: uri.to_owned(),
         position: source.position(declaration.offset),
@@ -286,7 +286,11 @@ impl Sources {
                 let lines = std::iter::once(0)
                     .chain(text.match_indices('\n').map(|(at, _)| at + 1))
                     .collect();
-                Some(Source { text, lines })
+                Some(Source {
+                    text,
+                    masked: std::sync::OnceLock::new(),
+                    lines,
+                })
             })
             .as_ref()
     }
@@ -294,10 +298,15 @@ impl Sources {
 
 struct Source {
     text: String,
+    masked: std::sync::OnceLock<String>,
     lines: Vec<usize>,
 }
 
 impl Source {
+    fn masked(&self) -> &str {
+        self.masked
+            .get_or_init(|| mask_comments_and_strings(&self.text))
+    }
     fn offset(&self, position: Position) -> Option<usize> {
         let start = *self.lines.get(position.line as usize)?;
         let line = &self.text[start..];
@@ -328,28 +337,42 @@ struct Declaration<'a> {
     public: bool,
 }
 
+#[cfg(test)]
 fn declaration(text: &str, end: usize) -> Option<Declaration<'_>> {
-    let name = text[end..].trim_start().strip_prefix("as")?;
+    let masked = mask_comments_and_strings(text);
+    declaration_in(text, &masked, end)
+}
+
+fn declaration_in<'a>(text: &'a str, masked: &str, end: usize) -> Option<Declaration<'a>> {
+    let name = masked[end..].trim_start().strip_prefix("as")?;
     if !name.starts_with(char::is_whitespace) {
         return None;
     }
     let name = name.trim_start();
-    let alias = &name[..name.find(|c| !identifier_char(c)).unwrap_or(name.len())];
+    let alias_len = name.find(|c| !identifier_char(c)).unwrap_or(name.len());
+    let offset = masked.len() - name.len();
+    let alias = &text[offset..offset + alias_len];
     if alias == "_" || !is_identifier(alias) {
         return None;
     }
-    let statement = &text[..end];
+    let statement = &masked[..end];
     let statement = &statement[statement.rfind(';').map_or(0, |at| at + 1)..];
     let keyword = identifier_offsets(statement, "use").last()?;
     Some(Declaration {
         alias,
-        offset: text.len() - name.len(),
+        offset,
         public: is_public(&statement[..keyword]),
     })
 }
 
+#[cfg(test)]
 fn is_declared_name(text: &str, start: usize) -> bool {
-    let Some(path) = text[..start].trim_end().strip_suffix("as") else {
+    let masked = mask_comments_and_strings(text);
+    is_declared_name_in(&masked, start)
+}
+
+fn is_declared_name_in(masked: &str, start: usize) -> bool {
+    let Some(path) = masked[..start].trim_end().strip_suffix("as") else {
         return false;
     };
     if !path.ends_with(char::is_whitespace) {
@@ -357,6 +380,146 @@ fn is_declared_name(text: &str, start: usize) -> bool {
     }
     let statement = &path[path.rfind(';').map_or(0, |at| at + 1)..];
     identifier_offsets(statement, "use").next().is_some()
+}
+
+fn mask_comments_and_strings(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    let mask = |out: &mut [u8], range: std::ops::Range<usize>| {
+        for byte in &mut out[range] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"//") {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            mask(&mut out, start..i);
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            let start = i;
+            let mut depth = 1_usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            mask(&mut out, start..i);
+            continue;
+        }
+        if bytes[i] == b'r'
+            && let Some(end) = raw_string_end(text, i)
+        {
+            mask(&mut out, i..end);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            mask(&mut out, start..i);
+            continue;
+        }
+        if bytes[i] == b'\''
+            && let Some(end) = char_literal_end(text, i)
+        {
+            mask(&mut out, i..end);
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    // Replacing comment and literal spans with ASCII spaces preserves UTF-8 boundaries.
+    String::from_utf8(out).expect("masked source stays valid UTF-8")
+}
+
+fn raw_string_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let prefix_start = match &bytes[..start] {
+        [.., b'b' | b'c'] => start - 1,
+        _ => start,
+    };
+    if text[..prefix_start]
+        .chars()
+        .next_back()
+        .is_some_and(identifier_char)
+    {
+        return None;
+    }
+    let mut hashes = 0;
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] == b'#' {
+        hashes += 1;
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"'
+            && bytes[i + 1..].len() >= hashes
+            && bytes[i + 1..i + 1 + hashes]
+                .iter()
+                .all(|byte| *byte == b'#')
+        {
+            return Some(i + 1 + hashes);
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+fn char_literal_end(text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start + 1..];
+    if let Some(after_slash) = rest.strip_prefix('\\') {
+        let mut chars = after_slash.chars();
+        let escaped = chars.next()?;
+        if escaped == '\n' {
+            return None;
+        }
+        let mut offset = start + 2 + escaped.len_utf8();
+        for ch in chars {
+            if ch == '\'' {
+                return Some(offset + 1);
+            }
+            if ch == '\n' || offset - start > 16 {
+                return None;
+            }
+            offset += ch.len_utf8();
+        }
+        return None;
+    }
+    let mut chars = rest.chars();
+    let ch = chars.next()?;
+    if ch == '\'' || ch == '\n' {
+        return None;
+    }
+    (chars.next() == Some('\'')).then_some(start + 1 + ch.len_utf8() + 1)
 }
 
 fn is_public(before: &str) -> bool {
@@ -419,5 +582,64 @@ mod tests {
                 Some(("hidden", false, true)),
             ]
         );
+    }
+
+    #[test]
+    fn alias_detection_ignores_comments_and_strings() {
+        let cast_after_comment = concat!(
+            "use m::Target as Alias;\n",
+            "fn f(x: i32) {\n",
+            "    // use the narrow type\n",
+            "    let _ = x as Alias;\n",
+            "}\n",
+        );
+        let cast_alias = cast_after_comment.rfind("Alias").unwrap();
+        assert!(
+            !is_declared_name(cast_after_comment, cast_alias),
+            "comment containing `use` must not classify cast as declaration"
+        );
+
+        let cast_after_string = concat!(
+            "use m::Target as Alias;\n",
+            "fn f(x: i32) {\n",
+            "    let _ = (\"use\", x as Alias);\n",
+            "}\n",
+        );
+        let cast_alias = cast_after_string.rfind("Alias").unwrap();
+        assert!(
+            !is_declared_name(cast_after_string, cast_alias),
+            "string containing `use` must not classify cast as declaration"
+        );
+
+        let use_with_semicolon_comment = "use m::{ /* a; b */ Target as Alias };";
+        let end = use_with_semicolon_comment.find("Target").unwrap() + "Target".len();
+        assert_eq!(
+            declaration(use_with_semicolon_comment, end),
+            Some(Declaration {
+                alias: "Alias",
+                offset: use_with_semicolon_comment.find("Alias").unwrap(),
+                public: false,
+            })
+        );
+
+        let nested_comment = "pub use m::{ /* outer /* ; */ ; */ Target /* c */ as Alias };";
+        let end = nested_comment.find("Target").unwrap() + "Target".len();
+        assert_eq!(
+            declaration(nested_comment, end),
+            Some(Declaration {
+                alias: "Alias",
+                offset: nested_comment.find("Alias").unwrap(),
+                public: true,
+            })
+        );
+
+        let raw_string_with_use = concat!(
+            "use m::Target as Alias;\n",
+            "fn f<'a>(x: i32) {\n",
+            "    let _ = (r#\"use\"#, ';', x as Alias);\n",
+            "}\n",
+        );
+        let cast_alias = raw_string_with_use.rfind("Alias").unwrap();
+        assert!(!is_declared_name(raw_string_with_use, cast_alias));
     }
 }
