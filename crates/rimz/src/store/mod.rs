@@ -397,7 +397,7 @@ impl Store {
                     .tail
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .0
+                    .events
                     .clone()
             })
             .unwrap_or_default()
