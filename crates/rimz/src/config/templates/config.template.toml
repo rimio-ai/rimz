@@ -329,7 +329,7 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 # cache_keepalive = true          # keep waiting agents' prompt caches warm
 # stall_nudge = true              # interrupt stalled agents, notify parents of silent subagents, and nudge resting unfinished teams
 # Stop subsequent pings this long after the agent's last request of its own.
-# The first sleeping ping is uncapped; the maximum also limits keep-warm holds.
+# The first sleeping or keep-warm ping is uncapped; the maximum caps subsequent pings.
 # cache_keepalive_max = "6h"      # off, or a duration longer than prompt_cache_margin
 # Pings and idle compaction fire this long before expiry; shorter than every static lifetime.
 # An agent's own split cache write overrides settings, even off or infinite; at/below margin means no action.

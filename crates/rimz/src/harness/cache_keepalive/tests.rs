@@ -225,6 +225,21 @@ fn keepalive_cap_refuses_a_ping_that_would_start_at_the_maximum() {
 }
 
 #[test]
+fn keep_warm_runs_its_first_ping_even_when_cap_is_shorter_than_cache_ttl() {
+    let config: HarnessConfig = toml::from_str("cache_keepalive_max = '30m'").unwrap();
+    let horizon = Some(TWO_HOURS);
+    let mut agent = idle();
+    assert_eq!(holds(&agent, horizon, &config, ts(3540)), horizon);
+    assert!(should_keepalive(&agent, &config, horizon, ts(3540)));
+
+    agent.keepalive_since = Some(ts(0));
+    agent.pinged_at = Some(ts(3550));
+    assert!(run_reached_cap(&agent, &config, Duration::from_secs(3600)));
+    assert_eq!(holds(&agent, horizon, &config, ts(3600)), None);
+    assert!(!should_keepalive(&agent, &config, horizon, ts(7090)));
+}
+
+#[test]
 fn configured_margin_controls_the_ping_window_and_cap() {
     let config: HarnessConfig =
         toml::from_str("prompt_cache_margin = \"6m\"\ncache_keepalive_max = \"2h\"").unwrap();
