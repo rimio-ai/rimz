@@ -294,6 +294,7 @@ fn collect_lsp(
             checks_error,
             servers: entries
                 .into_iter()
+                .filter(lsp_broker_is_live)
                 .map(|entry| {
                     let reading = rimz::lsp::memory::for_entry(&entry);
                     model::LspServer {
@@ -312,6 +313,19 @@ fn collect_lsp(
             diagnosis: None,
             error: error.to_string(),
         },
+    }
+}
+
+fn lsp_broker_is_live(entry: &rimz::lsp::registry::Entry) -> bool {
+    match rimz::proc::process_liveness(entry.broker_pid, Some(&entry.broker_start_token)) {
+        rimz::proc::ProcessLiveness::Live => true,
+        rimz::proc::ProcessLiveness::Dead => false,
+        rimz::proc::ProcessLiveness::ForeignNamespace => rimz::lsp::registry::request(
+            entry,
+            &serde_json::json!({"op": "hello"}),
+            Duration::from_secs(2),
+        )
+        .is_ok(),
     }
 }
 
