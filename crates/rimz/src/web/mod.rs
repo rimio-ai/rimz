@@ -349,7 +349,6 @@ pub struct WebDaemonOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebShareOutcome {
     pub payload: WebSharePayload,
-    pub changed: bool,
     pub warnings: Vec<WebWarning>,
 }
 
@@ -362,13 +361,8 @@ pub struct WebUnshareOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebRestartOutcome {
-    pub url: String,
-    pub pid: u32,
-    pub gate_pid: Option<u32>,
-    pub interface: String,
-    pub port: u16,
+    pub daemon: WebDaemonOutcome,
     pub was_online: bool,
-    pub warnings: Vec<WebWarning>,
     pub share: Option<WebDaemonOutcome>,
 }
 
@@ -428,10 +422,12 @@ pub fn preflight() -> Result<()> {
 }
 
 pub fn open_session(
+    mux: MuxName,
     session: &str,
     config: &MachineConfig,
     may_start: bool,
 ) -> Result<WebAccessOutcome> {
+    ensure_session_addressable(mux, session)?;
     let daemon = ttyd::open_daemon(config, may_start)?;
     let base_url = normalized_base_url(config.web.base_url.as_deref(), daemon.outcome.port);
     Ok(WebAccessOutcome {
@@ -459,14 +455,9 @@ pub fn restart_daemon(config: &MachineConfig) -> Result<WebRestartOutcome> {
     let (daemon, was_online) = ttyd::restart_daemon(config)?;
     let share = ttyd::restart_broadcast_if_shared(config)?;
     Ok(WebRestartOutcome {
-        url: daemon.outcome.url,
-        pid: daemon.outcome.pid,
-        gate_pid: daemon.outcome.gate_pid,
-        port: daemon.outcome.port,
+        daemon: daemon.outcome,
         was_online,
-        warnings: daemon.outcome.warnings,
         share,
-        interface: daemon.outcome.interface,
     })
 }
 
@@ -552,31 +543,35 @@ pub fn unshare_session(session: &str, config: &MachineConfig) -> Result<WebUnsha
     ttyd::remove_shared_session(session, config)
 }
 
-pub fn unshare_all(_config: &MachineConfig) -> Result<WebUnshareOutcome> {
+pub fn unshare_all() -> Result<WebUnshareOutcome> {
     ttyd::remove_all_shared_sessions()
 }
 
 pub fn share_attach_command(session: Option<&str>) -> Result<CommandSpec> {
-    let Some(session) = session.filter(|session| !session.is_empty()) else {
-        return Err(WebErr::InvalidSession("this room is not shared".to_owned()));
+    let target = match session.filter(|session| !session.is_empty()) {
+        Some(session)
+            if ttyd::shared_sessions()?
+                .iter()
+                .any(|shared| shared == session) =>
+        {
+            live_session_target(Some(session))
+        }
+        _ => None,
     };
-    if !ttyd::shared_sessions()?
-        .iter()
-        .any(|shared| shared == session)
-    {
-        return Err(WebErr::InvalidSession("this room is not shared".to_owned()));
-    }
-    let Some((session, mux)) = live_session_target(Some(session)) else {
-        return Err(WebErr::InvalidSession("this room is not shared".to_owned()));
-    };
+    let (session, mux) =
+        target.ok_or_else(|| WebErr::InvalidSession("this room is not shared".to_owned()))?;
     Ok(crate::mux::backend_for(mux).attach_readonly_command(session))
 }
 
 const WEB_ADDRESSABLE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn ensure_session_addressable(mux: MuxName, session: &str) -> Result<()> {
+fn ensure_session_addressable(mux: MuxName, session: &str) -> Result<()> {
     let backend = crate::mux::backend_for(mux);
-    let deadline = Instant::now() + web_addressable_timeout();
+    let timeout = crate::utils::env::var_os("RIMZ_TEST_WEB_ADDRESSABLE_MS")
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(WEB_ADDRESSABLE_TIMEOUT, Duration::from_millis);
+    let deadline = Instant::now() + timeout;
     loop {
         match backend.list_sessions() {
             Ok(sessions) if sessions.iter().any(|name| name == session) => return Ok(()),
@@ -644,19 +639,6 @@ fn invalid_session_message(session: Option<&str>, rooms: &[LiveRoom]) -> String 
         sessions.join("\n")
     };
     format!("{requested}\n\nLive RimZ sessions:\n{listing}")
-}
-
-fn web_addressable_timeout() -> Duration {
-    let Some(value) =
-        crate::utils::env::var_os("RIMZ_TEST_WEB_ADDRESSABLE_MS").filter(|value| !value.is_empty())
-    else {
-        return WEB_ADDRESSABLE_TIMEOUT;
-    };
-    value
-        .to_str()
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(WEB_ADDRESSABLE_TIMEOUT)
 }
 
 pub fn ttyd_diagnostic() -> Result<TtydDiagnostic> {

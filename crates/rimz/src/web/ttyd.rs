@@ -1211,7 +1211,6 @@ pub(super) fn add_shared_session(session: &str, config: &MachineConfig) -> Resul
             session: session.to_owned(),
             port: daemon.port,
         },
-        changed,
         warnings: daemon.warnings,
     })
 }
