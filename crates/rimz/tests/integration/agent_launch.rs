@@ -16394,7 +16394,7 @@ fn host_skill_errors_refuse_before_launch_without_writes() {
 #[cfg(unix)]
 #[test]
 fn scoped_skill_errors_refuse_before_launch_without_writes() {
-    if let Err(err) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+    if let Err(err) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {err}"));
         return;
     }
@@ -16439,7 +16439,7 @@ fn scoped_skill_errors_refuse_before_launch_without_writes() {
 #[cfg(unix)]
 #[test]
 fn a_scoped_restart_refuses_a_listed_skill_gone_since_launch_before_the_respawn() {
-    if let Err(err) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+    if let Err(err) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {err}"));
         return;
     }

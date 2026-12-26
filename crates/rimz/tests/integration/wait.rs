@@ -77,8 +77,8 @@ fn read_only_home_wait(
 }
 
 fn bubblewrap() -> Option<std::path::PathBuf> {
-    match rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
-        Ok(path) => Some(path.expect("scoped isolation uses bubblewrap")),
+    match rimz::sandbox::preflight() {
+        Ok(path) => Some(path),
         Err(err) => {
             crate::common::skip(&format!("bubblewrap unusable: {err}"));
             None

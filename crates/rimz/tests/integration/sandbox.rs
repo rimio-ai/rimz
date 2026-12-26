@@ -18,7 +18,7 @@ use crate::common::{
 };
 
 fn available() -> bool {
-    match rimz::sandbox::preflight(Isolation::Scoped) {
+    match rimz::sandbox::preflight() {
         Ok(_) => true,
         Err(err) => {
             crate::common::skip(&format!("bubblewrap unusable: {err}"));
@@ -282,7 +282,6 @@ fn provider_sandbox_admits_every_provider_without_a_view() {
                 Isolation::Sandbox,
                 &AgentKind::new_unchecked(kind),
                 true,
-                ManualSkill::Unsupported,
             )
             .unwrap(),
             None,
@@ -1850,9 +1849,7 @@ fn sandbox_ssh_config_accepts_root_owned_host_includes() {
     ];
     command.extend(entries.iter().map(|path| path.display().to_string()));
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &command,
@@ -1915,9 +1912,7 @@ fn sandbox_ssh_config_accepts_nested_root_owned_include_in_inactive_host() {
     let plan = ssh_config_plan(&env, &root);
     rimz::sandbox::apply(&plan).unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &[
@@ -2232,9 +2227,7 @@ fn account_view_ssh_config_accepts_root_owned_host_includes() {
         fixture.file_binds[0].1.display().to_string(),
     ];
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &view.plan,
         &fixture.env.project_root,
         &command,
@@ -2310,9 +2303,7 @@ fn antigravity_shared_login_file_binds_overlay_default_home_under_tmp() {
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
-    let bwrap = rimz::sandbox::preflight(Isolation::Scoped)
-        .unwrap()
-        .unwrap();
+    let bwrap = rimz::sandbox::preflight().unwrap();
     let argv = rimz::sandbox::bwrap_argv(&bwrap, &plan.plan, home, &[]);
     let output = std::process::Command::new(&argv[0])
         .args(&argv[1..])
@@ -2567,9 +2558,7 @@ fn sandbox_shared_antigravity_missing_default_token_leaves_owner_writable_file()
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
-    let bwrap = rimz::sandbox::preflight(Isolation::Scoped)
-        .unwrap()
-        .unwrap();
+    let bwrap = rimz::sandbox::preflight().unwrap();
     let argv = rimz::sandbox::bwrap_argv(&bwrap, &plan.plan, home, &[]);
     let output = std::process::Command::new(&argv[0])
         .args(&argv[1..])
@@ -2634,9 +2623,7 @@ fn sandbox_ssh_config_survives_include_replacement_in_a_running_view() {
     rimz::sandbox::apply(&plan).unwrap();
     let unit = env.store().paths().temp_unit_dir(None);
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &[
@@ -2989,9 +2976,7 @@ fn sandbox_view_starts_without_protected_entries_removed_after_plan() {
     std::fs::remove_dir_all(&agents).unwrap();
     std::fs::remove_file(&mcp).unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &[
@@ -3048,7 +3033,7 @@ fn sandbox_guard_protects_an_entry_that_reappears_after_a_vanished_start() {
     .unwrap()
     .unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped).unwrap().unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &[
@@ -3180,7 +3165,7 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
     .unwrap()
     .unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped).unwrap().unwrap(), &plan.plan, &checkout,
+        &rimz::sandbox::preflight().unwrap(), &plan.plan, &checkout,
         &["/bin/sh".into(), "-c".into(), r#"
             : > /tmp/guard-ready
             while [ ! -e /tmp/guard-go ]; do sleep 0.01; done
@@ -3505,7 +3490,7 @@ fn sandbox_guard_restores_a_replaced_entry_while_the_view_is_stopped() {
     )
     .unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped).unwrap().unwrap(), &plan.plan, &checkout,
+        &rimz::sandbox::preflight().unwrap(), &plan.plan, &checkout,
         &["/bin/sh".into(), "-c".into(), r#"
             : > /tmp/guard-ready
             read _ < /tmp/guard-go
@@ -3676,9 +3661,7 @@ fn sandbox_guard_bounds_view_lookup_and_reaps_timed_out_helpers() {
         }],
     };
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan,
         &env.project_root,
         &[
@@ -5141,7 +5124,6 @@ fn sandbox_antigravity_skill_list_views_its_global_root() {
             Isolation::Scoped,
             &AgentKind::new_unchecked("antigravity"),
             true,
-            agy.manual_skill(),
         ),
         Err(SandboxErr::ManualSkillsUnsupported { .. })
     ));
@@ -6896,9 +6878,7 @@ fn sandbox_skill_root_symlink_keeps_its_manual_view() {
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
     let argv = rimz::sandbox::bwrap_argv(
-        &rimz::sandbox::preflight(Isolation::Scoped)
-            .unwrap()
-            .unwrap(),
+        &rimz::sandbox::preflight().unwrap(),
         &plan.plan,
         &env.project_root,
         &[

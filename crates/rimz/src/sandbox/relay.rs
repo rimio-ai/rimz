@@ -271,15 +271,6 @@ impl From<io::Error> for RelayRefusal {
     }
 }
 
-/// Contract 8 backstop refusal when launch compilation or sandbox preflight is reached inside
-/// a mount view without having been forwarded.
-pub fn backstop_refusal(command: &str) -> String {
-    format!(
-        "`{command}` reached launch preflight inside a scoped view; this is a RimZ bug \
-         (the command was not forwarded to the host); run it from a room terminal"
-    )
-}
-
 /// The calling agent's handle read from its environment (`RIMZ_AGENT_NAME`), if non-empty.
 fn ambient_agent_handle() -> Option<String> {
     crate::utils::env::var(crate::harness::launch::ENV_AGENT_NAME)
@@ -1355,11 +1346,6 @@ mod tests {
             assert_eq!(failure.error, fact);
             assert_eq!(failure.hint.as_deref(), Some(hint));
         }
-
-        let backstop = backstop_refusal("rimz agents explain");
-        assert!(backstop.contains("rimz agents explain"));
-        assert!(backstop.contains("RimZ bug"));
-        assert!(backstop.contains("room terminal"));
     }
 
     #[test]

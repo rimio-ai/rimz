@@ -11210,7 +11210,7 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     ));
     assert!(!default_token.exists());
 
-    if crate::sandbox::preflight(crate::config::Isolation::Scoped).is_ok() {
+    if crate::sandbox::preflight().is_ok() {
         let signed_dir = dir.path().join("accounts/signed");
         std::fs::create_dir_all(&signed_dir).unwrap();
         std::fs::write(

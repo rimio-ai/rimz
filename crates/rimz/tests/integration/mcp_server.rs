@@ -11940,7 +11940,7 @@ fn a_schedule_refuses_padded_path_workflow_names() {
 fn a_scoped_callers_schedule_cwd_stores_the_host_temp_unit() {
     use crate::common::CommandTimeoutExt as _;
 
-    if let Err(err) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+    if let Err(err) = rimz::sandbox::preflight() {
         crate::common::skip(&format!("bubblewrap unusable: {err}"));
         return;
     }

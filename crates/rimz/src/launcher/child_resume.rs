@@ -313,12 +313,7 @@ fn prepare_child_resume(
         posture.launch.isolation_default,
         machine.agents.isolation,
     );
-    crate::sandbox::preflight_launch(
-        isolation,
-        &child.kind,
-        posture.launch.skills.is_some(),
-        adapter.manual_skill(),
-    )?;
+    crate::sandbox::preflight_launch(isolation, &child.kind, posture.launch.skills.is_some())?;
     crate::harness::launch::preflight_agent_kind(
         &workspace.project_root,
         child.kind.as_str(),

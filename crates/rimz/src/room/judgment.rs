@@ -168,7 +168,9 @@ fn judge_with_config_root(
     if let Err(error) = machine.agents.hibernate.after() {
         warn("agents.hibernate.after".into(), error.to_string());
     }
-    if let Err(error) = crate::sandbox::preflight(machine.agents.isolation) {
+    if machine.agents.isolation.is_scoped()
+        && let Err(error) = crate::sandbox::preflight()
+    {
         warn(
             "agents.isolation".into(),
             crate::blocker::Blocker::from(error).to_string(),

@@ -3513,9 +3513,8 @@ fn list_prints_the_plan_its_own_usage_refresh_just_read() {
 
 #[test]
 fn accounts_add_antigravity_defaults_to_shared_and_keeps_standalone_separate() {
-    let bwrap = match rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
-        Ok(Some(path)) => path,
-        Ok(None) => unreachable!("scoped preflight returns bwrap"),
+    let bwrap = match rimz::sandbox::preflight() {
+        Ok(path) => path,
         Err(err) => {
             crate::common::skip(&format!("bubblewrap unusable: {err}"));
             return;

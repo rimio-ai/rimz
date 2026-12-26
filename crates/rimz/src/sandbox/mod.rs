@@ -352,33 +352,45 @@ pub fn preflight_launch(
     isolation: Isolation,
     kind: &AgentKind,
     skills_configured: bool,
-    manual: ManualSkill,
 ) -> Result<Option<PathBuf>, SandboxErr> {
     if Isolation::process_in_mount_view() {
-        let command = crate::utils::env::process::args()
-            .take(3)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(SandboxErr::InMountView(relay::backstop_refusal(
-            if command.is_empty() { "rimz" } else { &command },
-        )));
+        return Err(SandboxErr::InMountView(backstop_refusal()));
     }
-    if isolation.is_scoped() && skills_configured && manual == ManualSkill::Unsupported {
+    if !isolation.is_scoped() {
+        return Ok(None);
+    }
+    if skills_configured
+        && crate::agents::find_definition(kind.as_str())
+            .is_none_or(|adapter| adapter.manual_skill() == ManualSkill::Unsupported)
+    {
         return Err(SandboxErr::ManualSkillsUnsupported {
             kind: kind.to_string(),
         });
     }
-    preflight(isolation)
+    preflight().map(Some)
 }
 
-pub fn preflight(isolation: Isolation) -> Result<Option<PathBuf>, SandboxErr> {
-    if !isolation.is_scoped() {
-        return Ok(None);
-    }
+pub fn preflight() -> Result<PathBuf, SandboxErr> {
     #[cfg(target_os = "linux")]
-    return linux::probe().map(Some);
+    return linux::probe();
     #[cfg(not(target_os = "linux"))]
     Err(SandboxErr::UnsupportedOs)
+}
+
+pub fn backstop_refusal() -> String {
+    let command = crate::utils::env::process::args()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let command = if command.is_empty() {
+        "rimz"
+    } else {
+        command.as_str()
+    };
+    format!(
+        "`{command}` reached launch preflight inside a scoped view; this is a RimZ bug \
+         (the command was not forwarded to the host); run it from a room terminal"
+    )
 }
 
 impl SandboxErr {
@@ -883,13 +895,8 @@ mod tests {
     #[test]
     fn launch_preflight_host_skips_unsupported_skills() {
         assert_eq!(
-            preflight_launch(
-                Isolation::Host,
-                &AgentKind::new_unchecked("codex"),
-                true,
-                ManualSkill::Unsupported,
-            )
-            .map_err(|err| err.to_string()),
+            preflight_launch(Isolation::Host, &AgentKind::new_unchecked("amp"), true)
+                .map_err(|err| err.to_string()),
             Ok(None)
         );
     }
@@ -897,30 +904,41 @@ mod tests {
     #[test]
     fn launch_preflight_rejects_unsupported_skills_before_probing() {
         assert!(matches!(
-            preflight_launch(
-                Isolation::Scoped,
-                &AgentKind::new_unchecked("codex"),
-                true,
-                ManualSkill::Unsupported,
-            ),
-            Err(SandboxErr::ManualSkillsUnsupported { kind }) if kind == "codex"
+            preflight_launch(Isolation::Scoped, &AgentKind::new_unchecked("amp"), true),
+            Err(SandboxErr::ManualSkillsUnsupported { kind }) if kind == "amp"
         ));
     }
 
     #[test]
     fn launch_preflight_without_skills_preserves_the_probe_result() {
         for isolation in [Isolation::Host, Isolation::Scoped, Isolation::Sandbox] {
+            let expected = if isolation.is_scoped() {
+                preflight().map(Some)
+            } else {
+                Ok(None)
+            };
             assert_eq!(
-                preflight_launch(
-                    isolation,
-                    &AgentKind::new_unchecked("codex"),
-                    false,
-                    ManualSkill::Unsupported,
-                )
-                .map_err(|err| err.to_string()),
-                preflight(isolation).map_err(|err| err.to_string())
+                preflight_launch(isolation, &AgentKind::new_unchecked("amp"), false)
+                    .map_err(|err| err.to_string()),
+                expected.map_err(|err| err.to_string())
             );
         }
+    }
+
+    #[test]
+    fn backstop_refusal_names_the_current_command_and_fix() {
+        let command = crate::utils::env::process::args()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected_cmd = if command.is_empty() { "rimz" } else { &command };
+        assert_eq!(
+            backstop_refusal(),
+            format!(
+                "`{expected_cmd}` reached launch preflight inside a scoped view; this is a RimZ bug \
+                 (the command was not forwarded to the host); run it from a room terminal"
+            )
+        );
     }
 
     #[test]

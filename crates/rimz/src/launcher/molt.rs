@@ -431,13 +431,8 @@ fn launch_replacement(
     };
     let adapter =
         agents::find_definition(kind.as_str()).ok_or_else(|| MoltErr::UnknownKind(kind.clone()))?;
-    crate::sandbox::preflight_launch(
-        isolation,
-        &kind,
-        posture.launch.skills.is_some(),
-        adapter.manual_skill(),
-    )
-    .map_err(MoltErr::other)?;
+    crate::sandbox::preflight_launch(isolation, &kind, posture.launch.skills.is_some())
+        .map_err(MoltErr::other)?;
     posture
         .launch
         .validate_fresh_agent_file_lists(&kind)
