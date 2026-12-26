@@ -405,22 +405,24 @@ fn dispatch_inner(
             wake_warnings: Vec::new(),
         });
     }
-    let caller_lane = request
-        .target_scope
-        .as_deref()
-        .or(request
-            .current_channel
-            .channel
-            .as_ref()
-            .map(LaneName::as_str))
-        .map(str::to_owned);
-    exclude_broadcast_caller(
-        &request.target,
-        &mut targets,
-        &durable_agents,
-        request.caller.as_ref(),
-        caller_lane.as_deref(),
-    )?;
+    if !selecting {
+        let caller_lane = request
+            .target_scope
+            .as_deref()
+            .or(request
+                .current_channel
+                .channel
+                .as_ref()
+                .map(LaneName::as_str))
+            .map(str::to_owned);
+        exclude_broadcast_caller(
+            &request.target,
+            &mut targets,
+            &durable_agents,
+            request.caller.as_ref(),
+            caller_lane.as_deref(),
+        )?;
+    }
     if !selecting
         && targets.len() > 1
         && !request.allow_fanout
