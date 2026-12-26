@@ -323,8 +323,8 @@ fn judge_with_config_root(
     let mut remote_control_off = BTreeSet::new();
     let (readiness, checked) = loop {
         let config = config.without(remote_control_off.iter().map(AgentKind::as_str));
-        crate::remote_control::prepare_hosts(&config, &envs);
-        let readiness = ReadinessSnapshot::probe(&config, &envs, Some(&workspace.project_root));
+        let readiness =
+            ReadinessSnapshot::prepare_and_probe(&config, &envs, Some(&workspace.project_root));
         let Err(mut block) = readiness.start_gate() else {
             break (readiness, config);
         };

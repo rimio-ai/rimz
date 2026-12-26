@@ -30,12 +30,10 @@ impl RemoteControlHost {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{blocker}")]
-pub struct StartBlock {
-    pub host: RemoteControlHost,
-    #[source]
-    pub blocker: crate::blocker::Blocker,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StartBlock {
+    pub(crate) host: RemoteControlHost,
+    pub(crate) blocker: crate::blocker::Blocker,
 }
 
 /// The remote-control policy one room runs under: machine intent with the hosts
@@ -65,15 +63,6 @@ pub struct HostLoginEnvs {
     codex: Result<BTreeMap<String, String>, Arc<crate::agents::RoomLoginErr>>,
 }
 
-impl Default for HostLoginEnvs {
-    fn default() -> Self {
-        Self {
-            claude: Ok(BTreeMap::new()),
-            codex: Ok(BTreeMap::new()),
-        }
-    }
-}
-
 impl HostLoginEnvs {
     pub fn ambient() -> Self {
         let ambient = crate::agents::ambient_env();
@@ -85,15 +74,15 @@ impl HostLoginEnvs {
 
     pub fn from_logins(accounts: &AccountsConfig, logins: &crate::agents::RoomAccounts) -> Self {
         let ambient = crate::agents::ambient_env();
+        let resolve = |kind: &str| {
+            logins
+                .login(&AgentKind::new_unchecked(kind), accounts)
+                .map(|login| login.env(&ambient))
+                .map_err(Arc::new)
+        };
         Self {
-            claude: logins
-                .login(&AgentKind::new_unchecked("claude"), accounts)
-                .map(|login| login.env(&ambient))
-                .map_err(Arc::new),
-            codex: logins
-                .login(&AgentKind::new_unchecked("codex"), accounts)
-                .map(|login| login.env(&ambient))
-                .map_err(Arc::new),
+            claude: resolve("claude"),
+            codex: resolve("codex"),
         }
     }
 
@@ -156,10 +145,10 @@ impl ReadinessSnapshot {
             }
             Err(_) => RuntimeControlReadiness::Disabled,
         };
-        Self::from_readiness(
-            readiness(RemoteControlHost::Claude),
-            readiness(RemoteControlHost::Codex),
-        )
+        Self {
+            claude: readiness(RemoteControlHost::Claude),
+            codex: readiness(RemoteControlHost::Codex),
+        }
     }
 
     pub fn probe(
@@ -170,24 +159,19 @@ impl ReadinessSnapshot {
         Self::probe_with(config, envs, project_root, runtime_control::readiness)
     }
 
-    pub(crate) fn disabled() -> Self {
-        Self::from_readiness(
-            RuntimeControlReadiness::Disabled,
-            RuntimeControlReadiness::Disabled,
-        )
+    pub(crate) fn prepare_and_probe(
+        config: &RemoteControlConfig,
+        envs: &HostLoginEnvs,
+        project_root: Option<&Path>,
+    ) -> Self {
+        prepare_hosts(config, envs);
+        Self::probe(config, envs, project_root)
     }
 
-    fn probe_transition(host: RemoteControlHost) -> Self {
-        let login_env = crate::agents::ambient_env();
-        match host {
-            RemoteControlHost::Claude => Self::from_readiness(
-                runtime_control::readiness("claude", true, &login_env, None),
-                RuntimeControlReadiness::Disabled,
-            ),
-            RemoteControlHost::Codex => Self::from_readiness(
-                RuntimeControlReadiness::Disabled,
-                runtime_control::readiness("codex", true, &login_env, None),
-            ),
+    pub(crate) fn disabled() -> Self {
+        Self {
+            claude: RuntimeControlReadiness::Disabled,
+            codex: RuntimeControlReadiness::Disabled,
         }
     }
 
@@ -208,24 +192,20 @@ impl ReadinessSnapshot {
     }
 
     /// Skip uninstalled providers and refuse the first installed-provider block.
-    pub fn start_gate(&self) -> Result<(), StartBlock> {
-        self.blocked_host().map_err(|(host, blocker)| StartBlock {
-            host,
-            blocker: blocker.with_fix(
-                format!("Turn {} remote control off for good", host.kind()),
-                Some(format!(
-                    "rimz config set remote_control.{} false",
-                    host.kind()
-                )),
-                crate::blocker::Surface::Plain,
-            ),
-        })
-    }
-
-    fn blocked_host(&self) -> Result<(), (RemoteControlHost, crate::blocker::Blocker)> {
+    pub(crate) fn start_gate(&self) -> Result<(), StartBlock> {
         for host in [RemoteControlHost::Codex, RemoteControlHost::Claude] {
             if let RuntimeControlReadiness::Blocked(blocker) = self.for_host(host) {
-                return Err((host, blocker.clone()));
+                return Err(StartBlock {
+                    host,
+                    blocker: blocker.clone().with_fix(
+                        format!("Turn {} remote control off for good", host.kind()),
+                        Some(format!(
+                            "rimz config set remote_control.{} false",
+                            host.kind()
+                        )),
+                        crate::blocker::Surface::Plain,
+                    ),
+                });
             }
         }
         Ok(())
@@ -236,10 +216,6 @@ impl ReadinessSnapshot {
         claude: RuntimeControlReadiness,
         codex: RuntimeControlReadiness,
     ) -> Self {
-        Self::from_readiness(claude, codex)
-    }
-
-    fn from_readiness(claude: RuntimeControlReadiness, codex: RuntimeControlReadiness) -> Self {
         Self { claude, codex }
     }
 }
@@ -248,24 +224,13 @@ impl ReadinessSnapshot {
 /// launches, so [`ReadinessSnapshot::probe`] judges each host on the state it
 /// will actually start with. Best-effort and idempotent: a provider that cannot
 /// fill its precondition reports it through readiness instead of failing here.
-pub fn prepare_hosts(config: &RemoteControlConfig, envs: &HostLoginEnvs) {
+fn prepare_hosts(config: &RemoteControlConfig, envs: &HostLoginEnvs) {
     for host in [RemoteControlHost::Claude, RemoteControlHost::Codex] {
         let Ok(env) = envs.for_host(host) else {
             continue;
         };
         runtime_control::prepare(host.kind(), config.enabled_for(host.kind()), env);
     }
-}
-
-/// Gate turning one host on before the config records it. Seeding runs first because the request to
-/// enable is the intent a host's own precondition needs; judging the pre-transition state would
-/// refuse the very configuration the toggle is about to create.
-pub fn preflight_enable(host: RemoteControlHost) -> Result<(), crate::blocker::Blocker> {
-    let login_env = crate::agents::ambient_env();
-    runtime_control::prepare(host.kind(), true, &login_env);
-    ReadinessSnapshot::probe_transition(host)
-        .blocked_host()
-        .map_err(|(_, blocker)| blocker)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -283,7 +248,13 @@ pub enum ToggleErr {
 /// Persist machine intent and apply it to running hosts for the config command.
 pub fn persist_toggle(host: RemoteControlHost, enabled: bool) -> Result<String, ToggleErr> {
     if enabled {
-        preflight_enable(host)?;
+        let login_env = crate::agents::ambient_env();
+        runtime_control::prepare(host.kind(), true, &login_env);
+        if let RuntimeControlReadiness::Blocked(blocker) =
+            runtime_control::readiness(host.kind(), true, &login_env, None)
+        {
+            return Err(ToggleErr::Blocked(blocker));
+        }
     }
     let receipt = crate::config::ConfigEditor::machine().set(
         &format!("remote_control.{}", host.kind()),
@@ -336,51 +307,16 @@ pub fn apply_runtime_toggle(
             let Some(mux) = live.mux_of(&workspace.session_name) else {
                 continue;
             };
-            let paths = match StatePaths::for_project_root(&workspace.project_root) {
-                Ok(paths) => paths,
-                Err(err) => {
-                    tracing::debug!(
-                        workspace = %workspace.workspace_id,
-                        error = &err as &dyn std::error::Error,
-                        "remote-control toggle skipped a workspace with unavailable state paths",
-                    );
-                    continue;
-                }
-            };
-            let record = match record::read(&paths.workspace_record) {
-                Ok(record) => record,
-                Err(err) => {
-                    tracing::debug!(
-                        workspace = %workspace.workspace_id,
-                        error = &err as &dyn std::error::Error,
-                        "remote-control toggle skipped a workspace with unavailable metadata",
-                    );
-                    continue;
-                }
-            };
-            let envs = match HostLoginEnvs::for_room(&paths.workspace_record, machine) {
-                Ok(envs) => envs,
-                Err(err) => {
-                    tracing::debug!(
-                        workspace = %workspace.workspace_id,
-                        error = &err as &dyn std::error::Error,
-                        "remote-control toggle skipped a workspace with unavailable accounts",
-                    );
-                    continue;
-                }
-            };
-            let room = room_config(&machine.remote_control, &record);
-            prepare_hosts(&room, &envs);
-            let readiness = ReadinessSnapshot::probe(&room, &envs, Some(&record.project_root));
             let backend = crate::mux::backend_for(mux);
-            crate::daemon_view::ensure_daemon_view_with_readiness(
-                backend.as_ref(),
-                &workspace.workspace_id,
-                &workspace.session_name,
-                &record,
-                machine,
-                &readiness,
-            );
+            if let Err(error) =
+                crate::daemon_view::sync_daemons(backend.as_ref(), workspace, machine)
+            {
+                tracing::debug!(
+                    workspace = %workspace.workspace_id,
+                    %error,
+                    "remote-control toggle skipped a workspace",
+                );
+            }
         }
     }
 
