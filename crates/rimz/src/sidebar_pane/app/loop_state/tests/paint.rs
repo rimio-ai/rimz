@@ -710,11 +710,11 @@ fn zellij_kitty_query_triggers_at_attach_debounced_resize_client_growth_and_10s_
     );
     assert!(
         attach_text.contains("a=p,"),
-        "client attach re-places visible placements: {attach_text}"
+        "client attach re-places visible placements: {attach_text:?}"
     );
     assert!(
         !attach_text.contains("a=t,"),
-        "client attach does not retransmit PNGs under Zellij: {attach_text}"
+        "client attach does not retransmit PNGs under Zellij: {attach_text:?}"
     );
 }
 
