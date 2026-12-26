@@ -234,7 +234,7 @@ fn keep_warm_runs_its_first_ping_even_when_cap_is_shorter_than_cache_ttl() {
 
     agent.keepalive_since = Some(ts(0));
     agent.pinged_at = Some(ts(3550));
-    assert!(run_reached_cap(&agent, &config, Duration::from_secs(3600)));
+    assert!(run_reached_cap(&agent, &config));
     assert_eq!(holds(&agent, horizon, &config, ts(3600)), None);
     assert!(!should_keepalive(&agent, &config, horizon, ts(7090)));
 }
@@ -252,16 +252,8 @@ fn configured_margin_controls_the_ping_window_and_cap() {
         Some(Duration::from_secs(7200))
     );
     assert_eq!(final_ping(&agent, &config, ts(3959)), None);
-    assert!(run_reached_cap(
-        &pinged_at(0, 3960),
-        &config,
-        Duration::from_secs(3600)
-    ));
-    assert!(!run_reached_cap(
-        &pinged_at(0, 3959),
-        &config,
-        Duration::from_secs(3600)
-    ));
+    assert!(run_reached_cap(&pinged_at(0, 3960), &config));
+    assert!(!run_reached_cap(&pinged_at(0, 3959), &config));
 
     let mut short = sleeping();
     short.context = Some(crate::agents::AgentContext {
