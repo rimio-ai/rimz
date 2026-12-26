@@ -20,12 +20,6 @@ const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const BASIC_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"RimZ\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RelayTarget {
-    pub upstream: SocketAddr,
-    pub authorization: String,
-}
-
 struct RequestAuth {
     upstream_authorization: String,
     sign_in: SignIn,
@@ -233,25 +227,57 @@ pub(super) fn serve(
     )
 }
 
-pub(super) fn serve_tunnel(listener: TcpListener, target: Arc<Mutex<RelayTarget>>) -> Result<()> {
-    accept_loop(
-        listener,
-        "accepting a tunnel relay connection",
-        |peer| peer_allowed(peer, &[]),
-        || {
-            let current = target
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            (
-                current.upstream,
-                Arc::new(RequestAuth {
-                    upstream_authorization: current.authorization,
-                    sign_in: SignIn::Open,
-                }),
-            )
-        },
-    )
+struct TunnelTarget {
+    upstream: SocketAddr,
+    auth: Arc<RequestAuth>,
+}
+
+impl TunnelTarget {
+    fn new(forward_port: u16, credential: &WebCredential) -> Self {
+        Self {
+            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
+            auth: Arc::new(RequestAuth {
+                upstream_authorization: credential.authorization(),
+                sign_in: SignIn::Open,
+            }),
+        }
+    }
+}
+
+pub struct TunnelRelay {
+    target: Arc<Mutex<TunnelTarget>>,
+}
+
+impl TunnelRelay {
+    pub fn spawn(
+        listener: TcpListener,
+        forward_port: u16,
+        credential: &WebCredential,
+    ) -> io::Result<Self> {
+        let target = Arc::new(Mutex::new(TunnelTarget::new(forward_port, credential)));
+        let served = Arc::clone(&target);
+        std::thread::Builder::new()
+            .name("rimz-web-tunnel-relay".to_owned())
+            .spawn(move || {
+                if let Err(error) = accept_loop(
+                    listener,
+                    "accepting a tunnel relay connection",
+                    |peer| peer_allowed(peer, &[]),
+                    || {
+                        let current = served.lock().unwrap_or_else(PoisonError::into_inner);
+                        (current.upstream, Arc::clone(&current.auth))
+                    },
+                ) {
+                    tracing::error!(%error, "local web tunnel relay stopped");
+                }
+            })?;
+        Ok(Self { target })
+    }
+
+    pub fn retarget(&self, forward_port: u16, credential: &WebCredential) {
+        *self.target.lock().unwrap_or_else(PoisonError::into_inner) =
+            TunnelTarget::new(forward_port, credential);
+    }
 }
 
 fn accept_loop(

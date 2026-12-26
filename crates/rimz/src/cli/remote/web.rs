@@ -4,10 +4,9 @@
 //! the process injects that credential into traffic forwarded over SSH.
 
 use std::io::{IsTerminal, Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -138,11 +137,8 @@ fn run_direct_web(remote: &RemoteConnect, client_size: Option<(u16, u16)>) -> Re
     let local_port = relay_listener.local_addr()?.port();
     let forward_port = rimz::remote::web::reserve_forward_port()
         .context("reserving local SSH web forward port")?;
-    let relay_target = Arc::new(Mutex::new(rimz::web::RelayTarget {
-        upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
-        authorization: credential.authorization(),
-    }));
-    spawn_tunnel_relay(relay_listener, relay_target)?;
+    let _relay = rimz::web::TunnelRelay::spawn(relay_listener, forward_port, &credential)
+        .context("starting local web tunnel relay")?;
     let spec = rimz::remote::web::web_tunnel_spec(&remote.target, forward_port, tunnel_port);
     let mut tunnel = RemoteTunnel::start(&spec, remote.target.host_display())?;
     match tunnel.wait_until_ready(forward_port)? {
@@ -204,7 +200,7 @@ fn run_supervised_web(remote: &RemoteConnect, client_size: Option<(u16, u16)>) -
 struct WebRounds {
     first_prep: bool,
     first_round: bool,
-    relay: Option<(u16, Arc<Mutex<rimz::web::RelayTarget>>)>,
+    relay: Option<(u16, rimz::web::TunnelRelay)>,
 }
 
 enum RoundTransport {
@@ -247,20 +243,16 @@ impl WebRounds {
         let (payload, tunnel_port, credential) = parse_web_payload(&prep)?;
         let forward_port = rimz::remote::web::reserve_forward_port()
             .context("reserving local SSH web forward port")?;
-        let round_target = rimz::web::RelayTarget {
-            upstream: SocketAddr::from(([127, 0, 0, 1], forward_port)),
-            authorization: credential.authorization(),
-        };
-        let (local_port, relay_target) = match &self.relay {
+        let (local_port, relay) = match &self.relay {
             Some(relay) => relay,
             None => {
                 let listener =
                     rimz::remote::web::bind_local_relay(&payload.session, remote.web.port)
                         .context("binding local web tunnel relay")?;
                 let port = listener.local_addr()?.port();
-                let target = Arc::new(Mutex::new(round_target.clone()));
-                spawn_tunnel_relay(listener, Arc::clone(&target))?;
-                self.relay.insert((port, target))
+                let relay = rimz::web::TunnelRelay::spawn(listener, forward_port, &credential)
+                    .context("starting local web tunnel relay")?;
+                self.relay.insert((port, relay))
             }
         };
         let mut transport = match round_control {
@@ -293,7 +285,7 @@ impl WebRounds {
             });
         }
         supervisor.round_ready();
-        *relay_target.lock().unwrap_or_else(PoisonError::into_inner) = round_target;
+        relay.retarget(forward_port, &credential);
         if self.first_round {
             let url = payload.local_url(*local_port);
             writeln!(std::io::stdout().lock(), "{url}")?;
@@ -341,21 +333,6 @@ fn parse_web_payload(
     let (tunnel_port, credential) = payload.tunnel()?;
     let credential = credential.clone();
     Ok((payload, tunnel_port, credential))
-}
-
-fn spawn_tunnel_relay(
-    listener: TcpListener,
-    target: Arc<Mutex<rimz::web::RelayTarget>>,
-) -> Result<()> {
-    std::thread::Builder::new()
-        .name("rimz-web-tunnel-relay".to_owned())
-        .spawn(move || {
-            if let Err(error) = rimz::web::serve_tunnel_relay(listener, target) {
-                tracing::error!(%error, "local web tunnel relay stopped");
-            }
-        })
-        .context("starting local web tunnel relay")?;
-    Ok(())
 }
 
 enum WebPrepOutcome {

@@ -1,9 +1,8 @@
 //! Browser access through writable and broadcast daemons, with named tokens at the writable gate.
 
 use std::io::{self, Write as _};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -20,7 +19,7 @@ use crate::room::session::{LiveRoom, room_inventory_with, workspace_record_for_s
 mod gate;
 mod ttyd;
 
-pub use gate::RelayTarget;
+pub use gate::TunnelRelay;
 
 const TTYD_AMBIENT_CONTEXT_ENV: [&[&str]; 2] = [
     &[
@@ -196,7 +195,7 @@ pub struct WebCredential {
 }
 
 impl WebCredential {
-    pub fn authorization(&self) -> String {
+    fn authorization(&self) -> String {
         format!(
             "Basic {}",
             STANDARD.encode(format!("{}:{}", self.username, self.secret))
@@ -504,10 +503,6 @@ pub fn serve_gate(
         .map(|value| gate::Cidr::parse(value))
         .collect::<Result<Vec<_>>>()?;
     gate::serve(listen, upstream, allow, auth, auth_users)
-}
-
-pub fn serve_tunnel_relay(listener: TcpListener, target: Arc<Mutex<RelayTarget>>) -> Result<()> {
-    gate::serve_tunnel(listener, target)
 }
 
 pub fn revoke_token(config: &MachineConfig, name: Option<&str>) -> Result<TokenRevoked> {
