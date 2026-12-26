@@ -61,6 +61,7 @@ pub struct RemoteAlias {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteAliases {
     #[serde(default, rename = "remote")]
     entries: Vec<RemoteAlias>,
@@ -299,6 +300,35 @@ mod tests {
                     .to_string()
                     .contains(key)
             );
+        }
+    }
+
+    #[test]
+    fn unknown_top_level_keys_refuse_load() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("remote.toml");
+        for (key, body) in [
+            (
+                "remotes",
+                "[[remotes]]\nname = 'dev'\ntarget = 'dev-box:room'\n",
+            ),
+            ("default_host", "default_host = 'dev-box'\n"),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            let error =
+                RemoteAliases::load_from(&path).expect_err("unknown top-level key must refuse");
+            assert!(
+                matches!(error, AliasErr::Parse { .. }),
+                "expected Parse error for `{key}`, got {error:?}"
+            );
+            assert!(
+                std::error::Error::source(&error)
+                    .unwrap()
+                    .to_string()
+                    .contains(key),
+                "diagnosis for `{key}` should name the unknown field"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         }
     }
 
