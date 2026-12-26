@@ -4048,3 +4048,44 @@ fn outline_node_matches_whole_declaration_range_to_its_own_name_not_a_nested_nam
         [Some("Outer::Greeter"), Some("Outer::Greeter::greet")]
     );
 }
+
+#[test]
+fn rank_candidates_prefers_the_named_file_over_other_qualifier_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates")).unwrap();
+    std::fs::write(root.join("crates/a.rs"), "").unwrap();
+    std::fs::write(root.join("crates/b.rs"), "").unwrap();
+    let uri = |rel: &str| {
+        url::Url::from_file_path(root.join(rel))
+            .unwrap()
+            .to_string()
+    };
+    let symbols: Vec<SymbolInformation> = serde_json::from_value(json!([
+        {
+            "name": "new",
+            "kind": 6,
+            "containerName": "Wrong",
+            "location": {
+                "uri": uri("crates/b.rs"),
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}
+            }
+        },
+        {
+            "name": "new",
+            "kind": 6,
+            "containerName": "Right",
+            "location": {
+                "uri": uri("crates/a.rs"),
+                "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}}
+            }
+        }
+    ]))
+    .unwrap();
+    let ranked = rank_candidates(root, "crates/a.rs::Wrong::new", &symbols).unwrap();
+    assert_eq!(
+        ranked.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        [1, 0],
+        "candidates in the named file must rank ahead of qualifier matches in other files"
+    );
+}
