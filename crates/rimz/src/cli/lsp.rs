@@ -318,7 +318,7 @@ fn attach(server: Option<String>, version: bool, globals: &GlobalFlags) -> Resul
     }
     let mut input = std::io::BufReader::new(std::io::stdin());
     let first = rimz::lsp::protocol::read_frame(&mut input)?;
-    let target = Target::resolve(globals.root.as_deref(), &first, server.as_deref())?;
+    let mut target = Target::resolve(globals.root.as_deref(), &first, server.as_deref())?;
     let mut queue = rimz::lsp::admission::WaitQueue::default();
     let outcome = loop {
         let admitted = match target.admit(&mut queue) {
@@ -350,10 +350,24 @@ fn attach(server: Option<String>, version: bool, globals: &GlobalFlags) -> Resul
     match outcome {
         Outcome::EditorClosed => Ok(()),
         Outcome::EditorFailed(reason) => anyhow::bail!("editor stream failed: {reason}"),
-        Outcome::BrokerClosed(reason) | Outcome::Refused(reason) => {
-            writeln!(render::err(), "{target} is {reason}")?;
+        Outcome::BrokerClosed(_) | Outcome::Refused(_) => {
+            if let Some(line) = format_attach_disconnect(&target, &outcome) {
+                writeln!(render::err(), "{line}")?;
+            }
             std::process::exit(3)
         }
+    }
+}
+
+fn format_attach_disconnect(target: &impl std::fmt::Display, outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::BrokerClosed(reason) if reason.starts_with("stopped:") => {
+            Some(format!("{target} is {reason}"))
+        }
+        Outcome::BrokerClosed(reason) | Outcome::Refused(reason) => {
+            Some(format!("{target}: {reason}"))
+        }
+        Outcome::EditorClosed | Outcome::EditorFailed(_) => None,
     }
 }
 

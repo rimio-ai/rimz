@@ -764,3 +764,33 @@ fn status_predicts_memory_short_or_unknown_for_every_dormant_reason() {
         }
     }
 }
+
+#[test]
+fn attach_disconnect_formats_stopped_with_is_and_other_reasons_with_colon() {
+    let target = "language server rust for /checkout";
+    assert_eq!(
+        format_attach_disconnect(
+            &target,
+            &Outcome::BrokerClosed("stopped: checkout removed".into()),
+        )
+        .as_deref(),
+        Some("language server rust for /checkout is stopped: checkout removed"),
+    );
+    assert_eq!(
+        format_attach_disconnect(&target, &Outcome::Refused("broker is shutting down".into()))
+            .as_deref(),
+        Some("language server rust for /checkout: broker is shutting down"),
+    );
+    assert_eq!(
+        format_attach_disconnect(&target, &Outcome::BrokerClosed("closed".into())).as_deref(),
+        Some("language server rust for /checkout: closed"),
+    );
+    assert_eq!(
+        format_attach_disconnect(
+            &target,
+            &Outcome::BrokerClosed("Connection refused (os error 111)".into()),
+        )
+        .as_deref(),
+        Some("language server rust for /checkout: Connection refused (os error 111)"),
+    );
+}
