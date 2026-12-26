@@ -201,17 +201,13 @@ pub(super) fn discard_created_tree(
     else {
         return;
     };
-    let memo = crate::worktree::LandedMemo::load(&marker.repo_root);
-    let removed = crate::worktree::remove_marked_worktree(
+    if let Err(error) = crate::worktree::remove_marked_worktree(
         &marker.repo_root,
         &marker.worktree_path,
         marker,
         true,
         hooks,
-        &memo,
-    );
-    memo.save();
-    if let Err(error) = removed {
+    ) {
         tracing::warn!(%error, path = %marker.worktree_path.display(), "the refused launch's tree was not removed");
     }
 }

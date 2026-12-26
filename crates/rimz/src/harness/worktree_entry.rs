@@ -41,10 +41,7 @@ pub fn read(
     marker: &WorktreeMarker,
     audit: &[AgentState],
 ) -> Result<WorktreeEntry, WorktreeErr> {
-    let memo = worktree::LandedMemo::load(path);
-    let status = worktree::status(path, marker, &memo);
-    memo.save();
-    let status = status?;
+    let status = worktree::status(path, marker)?;
     let checkouts = std::iter::once(path.to_path_buf())
         .chain(path.canonicalize().ok())
         .map(|path| normalize_path_lexical(&path))

@@ -3897,14 +3897,9 @@ fn worktree_new_symlinks_dirs_from_worktreelink_without_dirtying_checkout() {
         .expect("read marker")
         .expect("marker");
     assert!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path),
-        )
-        .expect("inspect")
-        .removable(),
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("inspect")
+            .removable(),
         "the linked dir does not block cleanup"
     );
 }
@@ -3967,15 +3962,10 @@ fn worktree_new_with_at_base_keeps_pending_commits() {
 
     commit_file(&path, "feature.txt", "feature\n", "feature");
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Unlanded,
         "the clean commit is still pending on main"
     );
@@ -4149,15 +4139,10 @@ fn agents_exec_sighup_keeps_dirty_and_pending_worktrees() {
             .expect("marker");
         commit_file(path, "feature.txt", "feature\n", "feature");
         assert_eq!(
-            rimz::worktree::inspect(
-                path,
-                &marker,
-                &rimz::worktree::ProtectionSet::default(),
-                &rimz::worktree::LandedMemo::load(path)
-            )
-            .expect("status")
-            .status
-            .landed,
+            rimz::worktree::inspect(path, &marker, &rimz::worktree::ProtectionSet::default(),)
+                .expect("status")
+                .status
+                .landed,
             rimz::worktree::LandedVerdict::Unlanded,
             "clean local commit is pending until it lands on the base"
         );
@@ -4222,15 +4207,10 @@ fn worktree_remove_split_landed_succeeds_without_force() {
         .expect("read marker")
         .expect("marker");
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "identical trees count as landed even when one branch commit landed as multiple base commits"
     );
@@ -4322,15 +4302,10 @@ fn worktree_status_rebase_landed_with_shifted_context_is_landed() {
         "patch-id sees residue after context drift, so merge absorption proves landing"
     );
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "rebase-landed content with shifted patch context is landed"
     );
@@ -4482,15 +4457,10 @@ fn gc_sweeps_rewritten_worktree_whose_tip_tree_landed() {
         "the matching snapshot sits beyond the capped merge-tree scan"
     );
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "the complete branch-tip snapshot proves rewritten work landed"
     );
@@ -4776,15 +4746,10 @@ fn gc_keeps_unlanded_worktree_whose_tip_tree_is_only_shared_history() {
         "the shared historical tree is absent from main's exclusive history"
     );
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Unlanded,
         "shared pre-divergence history cannot prove branch content landed"
     );
@@ -4832,15 +4797,10 @@ fn gc_sweeps_merge_landed_worktree() {
         "main advanced after the merge-back, so the fixture reaches the merge-tree scan"
     );
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "leftover merge commits are landed when their tree already exists on main"
     );
@@ -4909,15 +4869,10 @@ fn gc_sweeps_worktree_whose_base_branch_landed_on_trunk() {
         "the fixture remains ahead by ancestry"
     );
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "worktree content is landed on trunk once its stale base branch is superseded"
     );
@@ -4963,15 +4918,10 @@ fn auto_remove_force_deletes_branch_merged_into_explicit_base() {
         .expect("marker");
     assert_eq!(marker.base_branch.as_deref(), Some("develop"));
     assert_eq!(
-        rimz::worktree::inspect(
-            &path,
-            &marker,
-            &rimz::worktree::ProtectionSet::default(),
-            &rimz::worktree::LandedMemo::load(&path)
-        )
-        .expect("status")
-        .status
-        .landed,
+        rimz::worktree::inspect(&path, &marker, &rimz::worktree::ProtectionSet::default(),)
+            .expect("status")
+            .status
+            .landed,
         rimz::worktree::LandedVerdict::Landed,
         "feature is landed on explicit base even though main lacks it"
     );
