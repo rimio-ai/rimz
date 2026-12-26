@@ -12,10 +12,9 @@ use crate::forge;
 
 use super::{
     Checkout, CreatedWorktree, ExternalCheckout, FreshWorktree, MarkerProvenance, PushDestination,
-    Result, WorktreeCreateTarget, WorktreeErr, WorktreeMarker, add_worktree, discover_owned,
-    ensure_repo, git_remote_output, git_run, git_stdout, is_ancestor, list_worktrees,
-    read_marker_for_worktree, resolve_base_commit, resolve_branch, resolve_fresh_worktree,
-    resolve_trunk,
+    Result, WorktreeErr, add_worktree, discover_owned, ensure_repo, git_remote_output, git_run,
+    git_stdout, is_ancestor, list_worktrees, read_marker_for_worktree, resolve_base_commit,
+    resolve_branch, resolve_fresh_worktree, resolve_trunk,
 };
 
 const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -96,11 +95,10 @@ pub fn create_from_pr(
         .into_iter()
         .find(|owned| owned.marker.from_pr == Some(pr.number))
     {
-        return Ok(existing_tree(owned.marker));
+        return Ok(CreatedWorktree::from_marker(owned.marker, true));
     }
     let default_name = format!("pr-{}", pr.number);
-    let target =
-        resolve_fresh_worktree(repo_root, config, name, Some(default_name.as_str()), false);
+    let target = resolve_fresh_worktree(repo_root, config, name, Some(default_name.as_str()));
     let remote_forge = pr.forge.unwrap_or_else(|| {
         remote_repo
             .as_ref()
@@ -115,7 +113,7 @@ pub fn create_from_pr(
     };
 
     if let Some(branch) = review_branch {
-        let fresh = require_fresh(target)?;
+        let fresh = target?;
         let branch = resolve_branch(Some(branch), None, &fresh.name)?;
         return review_only_checkout(repo_root, fresh, &context, branch, None, external);
     }
@@ -125,7 +123,7 @@ pub fn create_from_pr(
         .as_ref()
         .and_then(|remote| remote.forge_cli().map(|cli| (remote, cli)))
     else {
-        let fresh = require_fresh(target)?;
+        let fresh = target?;
         let branch = resolve_branch(None, fresh.branch.as_deref(), &fresh.name)?;
         return review_only_checkout(
             repo_root,
@@ -138,7 +136,7 @@ pub fn create_from_pr(
     };
     let program = cli.program();
     if crate::utils::env::which(program).is_err() {
-        let fresh = require_fresh(target)?;
+        let fresh = target?;
         let branch = resolve_branch(None, fresh.branch.as_deref(), &fresh.name)?;
         return review_only_checkout(
             repo_root,
@@ -166,31 +164,7 @@ pub fn create_from_pr(
     if same_repo {
         same_repo_checkout(repo_root, target, &context, head.branch)
     } else {
-        fork_checkout(repo_root, require_fresh(target)?, &context, head, external)
-    }
-}
-
-/// The tree a PR checkout names instead of creating one: reported as reused, left as it is.
-fn existing_tree(marker: WorktreeMarker) -> CreatedWorktree {
-    CreatedWorktree {
-        stale_base: None,
-        trunk_fetch: None,
-        marker,
-        reused: true,
-        included: 0,
-        linked: 0,
-        push_destination: None,
-        review_only_reason: None,
-    }
-}
-
-fn require_fresh(target: Result<WorktreeCreateTarget>) -> Result<FreshWorktree> {
-    match target? {
-        WorktreeCreateTarget::Fresh(fresh) => Ok(fresh),
-        WorktreeCreateTarget::Reuse(reused) => Err(WorktreeErr::Exists {
-            name: reused.marker.name,
-            path: reused.marker.worktree_path,
-        }),
+        fork_checkout(repo_root, target?, &context, head, external)
     }
 }
 
@@ -254,7 +228,7 @@ fn review_only_checkout(
 /// any fetch; with no holder, fetches the head and creates the tree on the branch.
 fn same_repo_checkout(
     repo_root: &Path,
-    target: Result<WorktreeCreateTarget>,
+    target: Result<FreshWorktree>,
     context: &PrContext<'_>,
     branch: String,
 ) -> Result<CreatedWorktree> {
@@ -262,7 +236,7 @@ fn same_repo_checkout(
     if let Some((path, main)) = branch_worktree(repo_root, &branch)? {
         return holder_tree(&path, main, branch, context.number);
     }
-    let fresh = require_fresh(target)?;
+    let fresh = target?;
     let remote_ref = format!("origin/{branch}");
     let fetch_refspec = format!("+refs/heads/{branch}:refs/remotes/{remote_ref}");
     git_remote_output(
@@ -290,8 +264,7 @@ fn same_repo_checkout(
     };
     add_worktree(
         repo_root,
-        fresh.name,
-        fresh.path,
+        fresh,
         branch,
         provenance,
         checkout,
@@ -325,7 +298,7 @@ fn holder_tree(path: &Path, main: bool, branch: String, number: u64) -> Result<C
             requested: number,
         });
     }
-    Ok(existing_tree(marker))
+    Ok(CreatedWorktree::from_marker(marker, true))
 }
 
 fn fork_checkout(
@@ -517,8 +490,7 @@ fn add_pr_worktree(
 ) -> Result<CreatedWorktree> {
     add_worktree(
         repo_root,
-        fresh.name,
-        fresh.path,
+        fresh,
         branch,
         MarkerProvenance {
             external,
@@ -656,7 +628,7 @@ fn branch_worktree(repo_root: &Path, branch: &str) -> Result<Option<(PathBuf, bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worktree::read_marker_for_worktree;
+    use crate::worktree::{WorktreeMarker, read_marker_for_worktree};
 
     #[test]
     fn adopted_local_tip_survives_failed_creation_hook() {
@@ -672,8 +644,11 @@ mod tests {
         let path = dir.path().join("feature");
         let result = add_worktree(
             &repo,
-            "feature".into(),
-            path.clone(),
+            FreshWorktree {
+                name: "feature".into(),
+                path: path.clone(),
+                branch: None,
+            },
             "feature".into(),
             pr_marker_provenance(&repo, &head, 1),
             Checkout::Existing,
