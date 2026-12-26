@@ -48926,3 +48926,43 @@ fn team_mixed_roles_and_plain_cells_partly_live_words_preview_and_plan() {
         "command cells must never appear as palette seats"
     );
 }
+
+#[test]
+fn validate_blocking_allows_existing_root_worktree_with_from_trunk() {
+    let mut existing = setup();
+    existing.trees = Some(vec![Tree {
+        name: "root".to_owned(),
+        path: PathBuf::from("/workspace/worktrees/root"),
+        branch: "root".to_owned(),
+    }]);
+    let mut state = launch_state(existing, None);
+    state.set_query("+coder -w root --from-trunk".to_owned());
+    let entries = state.entries();
+    let (view, _) = state.resolve_new_draft_and_picker(&entries);
+    let view = view.expect("draft view");
+    assert!(
+        view.block.is_none(),
+        "existing managed `root` worktree must remain enterable with --from-trunk: {:?}",
+        view.block
+    );
+
+    let mut fresh = setup();
+    fresh.trees = Some(Vec::new());
+    let mut state = launch_state(fresh, None);
+    state.set_query("+coder -w root --from-trunk".to_owned());
+    let entries = state.entries();
+    let (view, _) = state.resolve_new_draft_and_picker(&entries);
+    let view = view.expect("fresh draft view");
+    let expected_err = rimz::worktree::admit_fresh_name("root")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        matches!(
+            view.block,
+            Some(super::new_draft::DraftBlock::Error { ref notice, .. })
+                if notice == &expected_err
+        ),
+        "non-existent `root` worktree must still be refused with --from-trunk: {:?}",
+        view.block
+    );
+}
