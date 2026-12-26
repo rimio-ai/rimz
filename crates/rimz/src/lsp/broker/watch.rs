@@ -158,9 +158,12 @@ pub(super) fn changes(
             let marker = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    config_files.contains(&name)
-                        || config.root_markers.iter().any(|marker| marker == name)
+                .is_some_and(|name| config_files.contains(&name))
+                || config.root_markers.iter().any(|marker| {
+                    let marker_path = Path::new(marker);
+                    relative == marker_path
+                        || (marker_path.components().count() == 1
+                            && path.file_name() == Some(marker_path.as_os_str()))
                 });
             if excluded(relative)
                 || (!deleted_tree
@@ -447,6 +450,31 @@ mod tests {
         assert_eq!(
             output,
             json!({"changes": [{"uri": early_uri.as_str(), "type": 1}]})
+        );
+    }
+
+    #[test]
+    fn nested_root_markers_match_checkout_relative_path_not_basename() {
+        let output = changes(
+            &mut NoopWatcher,
+            Path::new("/checkout"),
+            &config(
+                crate::config::LspServerKind::RustAnalyzer,
+                &["rs"],
+                &["sub/Cargo.toml"],
+            ),
+            vec![
+                Ok(Event::new(EventKind::Modify(ModifyKind::Any))
+                    .add_path("/checkout/sub/Cargo.toml".into())),
+                Ok(Event::new(EventKind::Modify(ModifyKind::Any))
+                    .add_path("/checkout/other/Cargo.toml".into())),
+            ],
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            Some(json!({"changes": [{"uri": "file:///checkout/sub/Cargo.toml", "type": 2}]}))
         );
     }
 }
