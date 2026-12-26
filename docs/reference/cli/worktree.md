@@ -236,7 +236,7 @@ removed feat-a
 | ``worktree `NAME` is in use by HOLDERS; use --force to remove it`` | A live agent or an open pane other than your own holds the tree. `HOLDERS` lists handles, then `an open pane` or `N open panes` for panes with no agent, separated by commas. A stale record from a crashed agent does not count. Loop tasks and team boards do not block `remove`. |
 | ``worktree `NAME` is in use by HOLDERS; cancel with `rimz workflow cancel ID`, or use --force to remove it and cancel its unfinished workflow runs`` | An unfinished workflow run is scoped inside the tree; `HOLDERS` includes `workflow run ID`. Several runs are joined with `and`. |
 | ``worktree `NAME` has uncommitted changes (N files); commit or stash them, or pass --force to discard them`` | The tree is dirty. |
-| ``worktree `NAME` has N commits not landed on TARGET; run `rimz worktree merge NAME`, or pass --force to delete them`` | The work is unlanded on its comparison ref. |
+| ``worktree `NAME` has N commits not landed on TARGET; run `rimz worktree merge NAME`, or pass --force to delete them`` | The work is unlanded on its comparison ref (`1 commit` and `delete it` for one). |
 | ``worktree `NAME` has work RimZ cannot prove landed; land it yourself, or pass --force to delete its branch`` | RimZ cannot prove whether the work landed, or it is unlanded with no commit count to report. |
 
 Without `--force`, the branch is deleted when Git considers it merged or RimZ proves its work landed. Otherwise the branch stays and the report adds `  branch kept: its work is not proven landed on TARGET`.

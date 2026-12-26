@@ -1509,13 +1509,21 @@ fn worktree_remove_unlanded_names_count_target_and_restore_tip() {
         .success();
     let path = env.home_root.join("project-worktrees/demo");
     commit_file(&path, "feature.txt", "feature\n", "feature");
+    env.rimz()
+        .args(["worktree", "remove", "demo"])
+        .assert()
+        .failure()
+        .stderr(contains(
+            "has 1 commit not landed on main; run `rimz worktree merge demo`, or pass --force to delete it",
+        ));
+    commit_file(&path, "feature-two.txt", "feature two\n", "feature two");
     let tip = git_stdout(&path, &["rev-parse", "HEAD"]);
     env.rimz()
         .args(["worktree", "remove", "demo"])
         .assert()
         .failure()
         .stderr(contains(
-            "has 1 commits not landed on main; run `rimz worktree merge demo`",
+            "has 2 commits not landed on main; run `rimz worktree merge demo`, or pass --force to delete them",
         ));
     env.rimz()
         .args(["worktree", "remove", "demo", "--force"])
