@@ -236,14 +236,29 @@ fn reconcile_entry(entry: &Entry, disposition: Disposition, report: &mut Report)
                 Some(message.into()),
             )
         }
-        Err(_) if broker_is_gone(entry, entry.broker_liveness()) => ("gone", None, None),
         Err(error) => {
-            let message = error.to_string();
-            (
-                "unreachable",
-                Some(format!("cannot reach {server} for {root}: {message}")),
-                Some(message),
-            )
+            let liveness = entry.broker_liveness();
+            if broker_is_gone(entry, liveness)
+                || (liveness == ProcessLiveness::ForeignNamespace
+                    && matches!(
+                        &error,
+                        super::LspErr::Io(io)
+                            if matches!(
+                                io.kind(),
+                                std::io::ErrorKind::ConnectionRefused
+                                    | std::io::ErrorKind::NotFound
+                            )
+                    ))
+            {
+                ("gone", None, None)
+            } else {
+                let message = error.to_string();
+                (
+                    "unreachable",
+                    Some(format!("cannot reach {server} for {root}: {message}")),
+                    Some(message),
+                )
+            }
         }
     };
     report.warnings.extend(warning);
@@ -752,6 +767,16 @@ mod tests {
                 "replaced-nonce foreign-ns row must count as gone on RPC error: {replaced_report:?}"
             );
             assert!(wait_for_exit(&replaced_old));
+
+            let mut killed_report = Report::default();
+            reconcile_entry(&replaced_new, Disposition::Untrusted, &mut killed_report);
+            assert!(
+                killed_report.warnings.is_empty(),
+                "stale foreign-ns socket returning ConnectionRefused must not warn: {killed_report:?}"
+            );
+            let killed_records = reconciled_records(&replaced_new);
+            assert_eq!(killed_records.len(), 2, "{killed_records:?}");
+            assert_eq!(killed_records[1]["details"]["outcome"], "gone");
         });
     }
 }
