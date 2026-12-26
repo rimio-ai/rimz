@@ -102,6 +102,7 @@ fn refuse_repeat(store: &Store, agent: &AgentState, now: Timestamp) -> Result<()
         message.body == MessageBody::Command
             && !message.status.is_terminal()
             && message.same_agent_card(agent)
+            && !message.expired(now)
             && !(message.status == MessageStatus::Queued && message.idle_compaction_lapsed(agent))
     }) {
         return Err(CompactErr::Pending {

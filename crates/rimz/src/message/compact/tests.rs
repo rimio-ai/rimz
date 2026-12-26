@@ -541,3 +541,24 @@ fn compact_at_ceiling_does_not_join_an_automated_command() {
     assert_eq!(store.list_messages().unwrap().len(), 1);
     assert!(store.list_message_history().unwrap().is_empty());
 }
+
+#[test]
+fn refuse_repeat_ignores_expired_automatic_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (workspace, store) = room(dir.path());
+    let agent = AgentState::stub("claude", "sess-expired-cmd", AgentStatus::Idle);
+    let now = Timestamp::now();
+    let mut command = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        &agent,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_body(MessageBody::Command)
+    .with_sender(MessageSender::System)
+    .with_automated(true);
+    command.enqueued_at = now - crate::store::message::command_validity();
+    store.queue_message(&command, "room").unwrap();
+
+    assert!(refuse_repeat(&store, &agent, now).is_ok());
+}
