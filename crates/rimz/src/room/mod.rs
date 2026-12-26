@@ -32,10 +32,11 @@ pub use birth::{
     RoomResetReport, admit_birth,
 };
 pub use recovery::ParkedRecoveryOutcome;
+pub(crate) use standing::known_agents_by_login;
 pub use standing::{
     AccountAgents, AccountSelection, AccountStanding, AgentStateCounts, AwakeAgent,
-    AwakeAgentState, Deciding, LoginLiveAgents, Scope, Scopes, known_agents_by_login,
-    live_agents_by_login, live_agents_on_machine_default, other_live_agents_on,
+    AwakeAgentState, Deciding, LoginLiveAgents, Scope, Scopes, live_agents_by_login,
+    live_agents_on_machine_default, other_live_agents_on,
 };
 pub use views::FixedView;
 

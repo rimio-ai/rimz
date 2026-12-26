@@ -875,7 +875,7 @@ fn command_is_dashboard_stats(command: &str) -> bool {
 }
 
 /// Whether the managed Claude remote-control host pane is present in `rimzd`.
-pub fn claude_host_present(panes: &[PaneRef]) -> bool {
+pub(crate) fn claude_host_present(panes: &[PaneRef]) -> bool {
     !matching_managed_panes(
         panes,
         DAEMONS_VIEW_NAME,
@@ -998,7 +998,7 @@ fn load_room_inputs(
 /// frame with unchanged pane membership take the pure zero-child path; changed
 /// inputs rebuild the effective specifications, while changed membership or
 /// stale or unhealthy frame truth falls back to authoritative backend repair.
-pub struct DaemonRepairTracker {
+pub(crate) struct DaemonRepairTracker {
     workspace_id: WorkspaceId,
     session_name: String,
     cached: Option<(DaemonViewInputsStamp, BackgroundViewSpecs)>,
@@ -1007,7 +1007,7 @@ pub struct DaemonRepairTracker {
 }
 
 impl DaemonRepairTracker {
-    pub fn new(workspace_id: WorkspaceId, session_name: String) -> Self {
+    pub(crate) fn new(workspace_id: WorkspaceId, session_name: String) -> Self {
         Self {
             workspace_id,
             session_name,
@@ -1017,7 +1017,7 @@ impl DaemonRepairTracker {
         }
     }
 
-    pub fn maintain(
+    pub(crate) fn maintain(
         &mut self,
         backend: &dyn MuxBackend,
         frame: Option<&crate::sidebar::frame::PaneFrame>,
