@@ -214,13 +214,16 @@ pub fn bridge(
                     Err(error) => break Outcome::EditorFailed(error.to_string()),
                 };
                 let exit = frame["method"] == "exit";
-                let mut forwarded = editor_exit.lock().unwrap_or_else(|e| e.into_inner());
-                if protocol::write_frame(&mut writer, &frame).is_err() {
-                    return;
-                }
                 if exit {
+                    let mut forwarded = editor_exit.lock().unwrap_or_else(|e| e.into_inner());
+                    if protocol::write_frame(&mut writer, &frame).is_err() {
+                        return;
+                    }
                     *forwarded = true;
                     break Outcome::EditorClosed;
+                }
+                if protocol::write_frame(&mut writer, &frame).is_err() {
+                    return;
                 }
             };
             let _ = editor_done.send(outcome);
@@ -720,6 +723,123 @@ mod tests {
         assert!(
             matches!(&err, LspErr::Held(got) if *got == refusal),
             "expected held refusal, got {err}"
+        );
+    }
+
+    #[test]
+    fn bridge_non_exit_write_block_does_not_deadlock_stop_reason() {
+        use std::os::unix::net::UnixListener;
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct NotifyingInput {
+            bytes: std::io::Cursor<Vec<u8>>,
+            delivered: Option<mpsc::Sender<()>>,
+        }
+
+        impl Read for NotifyingInput {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.bytes.read(buf)?;
+                if self.bytes.position() as usize >= self.bytes.get_ref().len()
+                    && let Some(delivered) = self.delivered.take()
+                {
+                    let _ = delivered.send(());
+                }
+                Ok(n)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = registry::directory(root.path(), "rust").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let listener = UnixListener::bind(dir.join("sock")).unwrap();
+
+        let (frame_fed_tx, frame_fed_rx) = mpsc::channel();
+        let (release_broker_tx, release_broker_rx) = mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            writeln!(
+                stream,
+                r#"{{"ok":true,"nonce":"test-nonce","client_id":1}}"#
+            )
+            .unwrap();
+            let _init = protocol::read_frame(&mut reader).unwrap();
+            frame_fed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = protocol::write_frame(
+                &mut stream,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": protocol::STOPPED,
+                    "params": {"reason": "checkout removed"}
+                }),
+            );
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = release_broker_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let mut large_frame = Vec::new();
+        protocol::write_frame(
+            &mut large_frame,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {"text": "x".repeat(4 * 1024 * 1024)}
+            }),
+        )
+        .unwrap();
+        let entry: registry::Entry = serde_json::from_value(json!({
+            "root": root.path(),
+            "server": "rust",
+            "nonce": "test-nonce",
+            "broker_pid": std::process::id(),
+            "broker_start_token": "tok",
+            "server_pid": null,
+            "server_start_token": null,
+            "state": "ready",
+            "started_at_ms": 0,
+            "ready_at_ms": 0,
+            "estimate_bytes": 1,
+            "settings_hash": "s",
+            "request_count": 0,
+            "last_request_at_ms": null,
+            "peak_rss_kb": 0,
+            "leases": []
+        }))
+        .unwrap();
+        let input = NotifyingInput {
+            bytes: std::io::Cursor::new(large_frame),
+            delivered: Some(frame_fed_tx),
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        let bridge_thread = std::thread::spawn(move || {
+            let result = bridge(
+                &entry,
+                input,
+                Vec::<u8>::new(),
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            );
+            let _ = done_tx.send(result);
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(2));
+        let _ = release_broker_tx.send(());
+        broker.join().unwrap();
+        let outcome = result
+            .expect("bridge must not deadlock when a non-exit write blocks while broker closes")
+            .unwrap();
+        bridge_thread.join().unwrap();
+        assert!(
+            matches!(&outcome, Outcome::BrokerClosed(reason) if reason == "stopped: checkout removed"),
+            "expected stopped reason from output pump"
         );
     }
 }
