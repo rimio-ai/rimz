@@ -361,7 +361,12 @@ fn view_under(
 ) -> Result<LaunchHistoryView, LaunchHistoryErr> {
     let record_path = paths::launch_history_path_under(home);
     let history = load_from(&record_path)?;
-    let palette = MachineConfig::load_palette_from(&home.join("config.toml"));
+    let palette =
+        MachineConfig::load_palette_from(&home.join("config.toml")).map_err(|source| {
+            LaunchHistoryErr::Config(ConfigEditErr::Load {
+                source: Box::new(source),
+            })
+        })?;
 
     let by_key: HashMap<&CombinationKey, &CombinationRecord> = history
         .combinations

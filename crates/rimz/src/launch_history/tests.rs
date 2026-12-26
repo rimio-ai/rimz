@@ -722,7 +722,7 @@ fn pin_unpin_forget_contracts_and_noop_write_avoidance() {
         Err(LaunchHistoryErr::Newer { found: 99, .. })
     ));
     let pins_after =
-        crate::config::MachineConfig::load_palette_from(&home.path().join("config.toml"));
+        crate::config::MachineConfig::load_palette_from(&home.path().join("config.toml")).unwrap();
     assert_eq!(pins_after.pins(), &[combo]);
 }
 
@@ -1388,5 +1388,35 @@ fn forget_without_history_file_skips_dir_creation_and_writes_enforce_0700_dir() 
     assert_eq!(
         tightened, 0o700,
         "record_team_under must tighten existing launch-history dir to mode 0700"
+    );
+}
+
+#[test]
+fn view_returns_config_error_on_malformed_or_unreadable_config_toml() {
+    let missing_home = tempfile::tempdir().unwrap();
+    let now = ts("2026-12-09T10:00:00Z");
+    let ok = view_under(missing_home.path(), now, |_| true).unwrap();
+    assert!(ok.pins.is_empty());
+
+    let malformed_home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        malformed_home.path().join("config.toml"),
+        "[[palette.pins]\nprofile = ",
+    )
+    .unwrap();
+    let err = view_under(malformed_home.path(), now, |_| true)
+        .expect_err("malformed config.toml must fail view_under instead of silently defaulting");
+    assert!(
+        matches!(err, LaunchHistoryErr::Config(ConfigEditErr::Load { .. })),
+        "expected Config(Load) error, got {err:?}"
+    );
+
+    let unreadable_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(unreadable_home.path().join("config.toml")).unwrap();
+    let err = view_under(unreadable_home.path(), now, |_| true)
+        .expect_err("unreadable config.toml must fail view_under instead of silently defaulting");
+    assert!(
+        matches!(err, LaunchHistoryErr::Config(ConfigEditErr::Load { .. })),
+        "expected Config(Load) error, got {err:?}"
     );
 }

@@ -508,7 +508,11 @@ fn record_rechecks_prompt_history_setting_uncached_before_writing() {
     let config_path = home.path().join("config.toml");
     let path = paths::prompt_history_path_under(home.path());
 
-    assert!(crate::config::MachineConfig::load_palette_from(&config_path).prompt_history);
+    assert!(
+        crate::config::MachineConfig::load_palette_from(&config_path)
+            .unwrap()
+            .prompt_history
+    );
     assert!(record_under(home.path(), "allowed while on", "coder", ts(100)).unwrap());
     assert!(path.exists());
 

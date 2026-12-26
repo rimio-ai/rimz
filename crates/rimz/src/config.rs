@@ -870,14 +870,9 @@ impl MachineConfig {
             .map(|loop_| loop_.unwrap_or_default())
     }
 
-    pub(crate) fn load_palette_from(path: &Path) -> PaletteConfig {
-        recover_parsed(
-            path,
-            parse_core_text_collecting,
-            &mut ConfigNotices::default(),
-        )
-        .value
-        .palette
+    pub(crate) fn load_palette_from(path: &Path) -> Result<PaletteConfig> {
+        load_optional(path, parse_core_text)
+            .map(|core| core.map(|core| core.palette).unwrap_or_default())
     }
 
     pub fn load_lenient() -> Arc<Self> {
