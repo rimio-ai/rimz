@@ -1699,6 +1699,165 @@ fn remote_control_claude_config_set_keeps_an_explicit_refusal() {
 }
 
 #[test]
+fn remote_control_claude_config_set_leaves_config_unchanged_when_blocked() {
+    let env = Env::new();
+    let config_path = machine_config_path(&env);
+    let seed = "[remote_control]\nclaude = false\n";
+    write_machine_file(&config_path, seed);
+    let bin = write_claude_version_stub(&env);
+    let global = claude_global_config(&env);
+    std::fs::write(&global, "{\n  \"remoteDialogSeen\": false\n}\n").expect("write global config");
+
+    let output = env
+        .rimz()
+        .args(["config", "set", "remote_control.claude", "true"])
+        .env("PATH", crate::common::path_with_front(&bin))
+        .output()
+        .expect("run blocked config set");
+
+    assert!(
+        !output.status.success(),
+        "blocked Claude host must fail config set: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "blocked config set must print no receipt: {:?}",
+        String::from_utf8_lossy(&output.stdout),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`remoteDialogSeen` is not true"),
+        "expected blocker text in stderr: {stderr}",
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config_path).expect("read config.toml"),
+        seed,
+        "blocked toggle must leave config.toml unchanged",
+    );
+}
+
+#[test]
+fn remote_control_claude_toggle_skips_unresolvable_room_and_handles_next() {
+    let env = Env::new();
+    let bin = write_claude_version_stub(&env);
+    let trace_path = env.home_root.join("toggle.trace");
+
+    let skipped_orig = env.home_root.join("aaa-orig");
+    let skipped_moved = env.home_root.join("aaa-moved");
+    let skipped_paths =
+        rimz::StatePaths::for_project_root_under(&skipped_orig, &env.rimz_home()).expect("paths");
+    skipped_paths.ensure_dirs().expect("dirs");
+    let skipped_record: rimz::workspace::record::WorkspaceRecord =
+        serde_json::from_value(serde_json::json!({
+            "layout": 2,
+            "workspace_id": skipped_paths.workspace_id,
+            "session_name": "aaa-skipped",
+            "project_root": skipped_moved,
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("skipped record");
+    rimz::workspace::record::write(&skipped_paths, &skipped_record).expect("write skipped record");
+
+    let bad_root = env.home_root.join("bbb-bad-account");
+    std::fs::create_dir_all(&bad_root).expect("mkdir bad room");
+    let bad_root = bad_root.canonicalize().expect("canonicalize bad room");
+    let bad_paths =
+        rimz::StatePaths::for_project_root_under(&bad_root, &env.rimz_home()).expect("bad paths");
+    bad_paths.ensure_dirs().expect("bad dirs");
+    let bad_record: rimz::workspace::record::WorkspaceRecord =
+        serde_json::from_value(serde_json::json!({
+            "layout": 2,
+            "workspace_id": bad_paths.workspace_id,
+            "session_name": "bbb-bad-account",
+            "project_root": bad_root,
+            "pins": { "claude": "missing" },
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("bad account record");
+    rimz::workspace::record::write(&bad_paths, &bad_record).expect("write bad account record");
+
+    let healthy_root = env.home_root.join("zzz-healthy");
+    std::fs::create_dir_all(&healthy_root).expect("mkdir healthy room");
+    let healthy_root = healthy_root
+        .canonicalize()
+        .expect("canonicalize healthy room");
+    let healthy_paths = rimz::StatePaths::for_project_root_under(&healthy_root, &env.rimz_home())
+        .expect("healthy paths");
+    healthy_paths.ensure_dirs().expect("healthy dirs");
+    let healthy_record: rimz::workspace::record::WorkspaceRecord =
+        serde_json::from_value(serde_json::json!({
+            "layout": 2,
+            "workspace_id": healthy_paths.workspace_id,
+            "session_name": "zzz-healthy",
+            "project_root": healthy_root,
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("healthy record");
+    rimz::workspace::record::write(&healthy_paths, &healthy_record).expect("write healthy record");
+
+    let global = claude_global_config(&env);
+    std::fs::write(
+        &global,
+        serde_json::to_vec(&serde_json::json!({
+            "projects": {
+                bad_root.to_string_lossy().as_ref(): { "hasTrustDialogAccepted": true },
+                healthy_root.to_string_lossy().as_ref(): { "hasTrustDialogAccepted": true },
+            }
+        }))
+        .expect("serialize claude global"),
+    )
+    .expect("write claude global");
+
+    let output = env
+        .rimz()
+        .args(["config", "set", "remote_control.claude", "true"])
+        .env("PATH", crate::common::path_with_front(&bin))
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &trace_path)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            "aaa-skipped [Created 1m ago]\nbbb-bad-account [Created 1m ago]\nzzz-healthy [Created 1m ago]\n",
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", "[]")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+            "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 sh\n",
+        )
+        .output()
+        .expect("run claude toggle");
+    assert!(
+        output.status.success(),
+        "toggle failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let trace = std::fs::read_to_string(&trace_path).expect("read zellij trace");
+    assert!(
+        !trace
+            .lines()
+            .any(|line| line.contains("--session\taaa-skipped")),
+        "skipped room must not be touched by the toggle:\n{trace}",
+    );
+    assert!(
+        !trace
+            .lines()
+            .any(|line| line.contains("--session\tbbb-bad-account") && line.contains("new-tab")),
+        "room with unresolvable Claude account must not open rimzd:\n{trace}",
+    );
+    assert!(
+        trace
+            .lines()
+            .any(|line| line.contains("--session\tzzz-healthy")
+                && line.contains("action\tnew-tab")
+                && line.contains("--name\trimzd")),
+        "healthy room after skipped rooms must still open rimzd:\n{trace}",
+    );
+}
+
+#[test]
 fn config_set_compaction_defaults_accept_off_and_native_windows() {
     let env = Env::new();
     env.rimz()

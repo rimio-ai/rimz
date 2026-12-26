@@ -318,6 +318,66 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
 }
 
 #[test]
+fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
+    use std::cell::Cell;
+
+    let ready = Cell::new(false);
+    let mut opened = Vec::new();
+    let outcome = reopen_daemon_view_with(
+        ReopenTarget::All,
+        || {
+            let panes = if ready.get() {
+                vec![pane(None, Some(DAEMONS_VIEW_NAME))]
+            } else {
+                Vec::new()
+            };
+            Ok(reopen_listing(panes, true))
+        },
+        || {
+            let build = if ready.get() { "new" } else { "old" };
+            let mut record = reopen_record(build);
+            record.project_root = PathBuf::from(format!("/project-{build}"));
+            Some((record, PathBuf::from(format!("/{build}/rimz"))))
+        },
+        |record| {
+            assert_eq!(record.rimz_build.as_deref(), Some("old"));
+            ready.set(true);
+            Some(crate::remote_control::ReadinessSnapshot::disabled())
+        },
+        |record, rimz_bin, readiness| {
+            effective_daemons_spec(
+                &record.workspace_id,
+                &record.session_name,
+                record,
+                rimz_bin,
+                readiness,
+                true,
+            )
+        },
+        |record, rimz_bin| effective_dashboard_view(&record.workspace_id, record, rimz_bin),
+        |view, rimz_bin| {
+            opened.push((
+                view.name,
+                view.panes[0].argv[0].clone(),
+                view.panes[0].cwd.clone(),
+                rimz_bin.to_path_buf(),
+            ));
+            Ok(BackgroundViewLaunch::Launched)
+        },
+    );
+    assert_eq!(outcome, ReopenOutcome::Reopened);
+    assert_eq!(
+        opened,
+        vec![(
+            DASHBOARD_VIEW_NAME.to_owned(),
+            "/new/rimz".to_owned(),
+            PathBuf::from("/project-new"),
+            PathBuf::from("/new/rimz"),
+        )]
+    );
+}
+
+#[test]
 fn explicit_reopen_refuses_inputs_that_become_unavailable_during_readiness() {
     let ready = std::cell::Cell::new(false);
     assert_eq!(
@@ -524,6 +584,33 @@ fn effective_daemons_keeps_a_healthy_host_when_its_sibling_account_fails() {
             .claude_settings
             .is_none(),
         "a failed Claude account must not stamp ambient settings"
+    );
+}
+
+#[test]
+fn daemon_readiness_treats_unresolvable_room_accounts_as_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
+        "layout": crate::disk::paths::WORKSPACE_LAYOUT,
+        "workspace_id": workspace_id,
+        "session_name": "rimz-demo",
+        "project_root": dir.path(),
+        "updated_at": "2026-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    let machine: crate::config::MachineConfig =
+        toml::from_str("[remote_control]\nclaude = true\ncodex = true\n").unwrap();
+    let host_envs = crate::remote_control::HostLoginEnvs::for_room(dir.path(), &machine);
+    assert!(
+        host_envs.is_err(),
+        "reading a directory as workspace.json must fail room account resolution"
+    );
+
+    let readiness = daemon_readiness(&record, &machine, &host_envs);
+    assert_eq!(
+        readiness,
+        crate::remote_control::ReadinessSnapshot::disabled()
     );
 }
 

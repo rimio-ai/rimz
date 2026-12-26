@@ -1140,3 +1140,236 @@ fn judgment_reports_invalid_worktree_hooks_without_claiming_default_fallback() {
         "{entry:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn judgment_prepares_hosts_before_every_start_gate_probe() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(root_dir) = std::env::var("RIMZ_TEST_JUDGMENT_PREPARE_ROOT") else {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude_bin = bin.join("claude");
+        let strip_flag = root.path().join("strip-once");
+        let unseeded_src = root.path().join("unseeded.json");
+        let global_cfg = root.path().join(".claude.json");
+        std::fs::write(
+            &claude_bin,
+            format!(
+                concat!(
+                    "#!/bin/sh\n",
+                    "if [ \"$1\" = \"--version\" ]; then\n",
+                    "  if [ -e '{}' ]; then\n",
+                    "    rm -f '{}'\n",
+                    "    cp '{}' '{}'\n",
+                    "  fi\n",
+                    "  echo '2.1.215 (Claude Code)'\n",
+                    "fi\n",
+                ),
+                strip_flag.display(),
+                strip_flag.display(),
+                unseeded_src.display(),
+                global_cfg.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "room::judgment::tests::judgment_prepares_hosts_before_every_start_gate_probe",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_UNIT_TEST_XDG_RUNTIME_DIR", root.path())
+            .env("HOME", root.path())
+            .env("TMPDIR", root.path())
+            .env("PATH", &path)
+            .env("RIMZ_TEST_JUDGMENT_PREPARE_ROOT", root.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    let root = PathBuf::from(root_dir);
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let canonical = project.canonicalize().unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+
+    let unseeded_body = serde_json::to_string(&serde_json::json!({
+        "projects": {
+            canonical.to_string_lossy().as_ref(): { "hasTrustDialogAccepted": true }
+        }
+    }))
+    .unwrap();
+    let global_cfg = root.join(".claude.json");
+    let unseeded_src = root.join("unseeded.json");
+    let strip_flag = root.join("strip-once");
+    std::fs::write(&unseeded_src, &unseeded_body).unwrap();
+    std::fs::write(&global_cfg, &unseeded_body).unwrap();
+    std::fs::write(&strip_flag, b"").unwrap();
+    let missing_codex = root.join("missing-codex");
+    let loop_machine = MachineConfig {
+        accounts: toml::from_str(&format!(
+            "[codex.broken]\nhome = '{}'\n[use]\ncodex = 'broken'\n",
+            missing_codex.display()
+        ))
+        .unwrap(),
+        remote_control: toml::from_str("claude = true\ncodex = true\n").unwrap(),
+        ..Default::default()
+    };
+    let looped = judge(&loop_machine, &workspace, MuxName::Tmux, false, None).unwrap();
+    assert!(
+        !strip_flag.exists(),
+        "first iteration must have probed claude and stripped consent"
+    );
+    assert_eq!(
+        looped.remote_control_off,
+        BTreeSet::from([AgentKind::new_unchecked("codex")]),
+        "second loop iteration must re-prepare claude before probing: skipped={:?}",
+        looped.skipped
+    );
+    assert!(
+        looped.readiness.claude_host_argv().is_some(),
+        "second loop iteration must leave claude ready: {:?}",
+        looped.readiness
+    );
+
+    std::fs::write(&global_cfg, &unseeded_body).unwrap();
+    let single_machine = MachineConfig {
+        remote_control: toml::from_str("claude = true\ncodex = false\n").unwrap(),
+        ..Default::default()
+    };
+    let single = judge(&single_machine, &workspace, MuxName::Tmux, false, None).unwrap();
+    assert!(
+        single.remote_control_off.is_empty(),
+        "prepare must seed consent before the probe reads it: off={:?} skipped={:?}",
+        single.remote_control_off,
+        single.skipped
+    );
+    assert!(
+        single.readiness.claude_host_argv().is_some(),
+        "prepared Claude host must be ready: {:?}",
+        single.readiness
+    );
+    assert!(
+        std::fs::read_to_string(&global_cfg)
+            .unwrap()
+            .contains("\"remoteDialogSeen\": true"),
+        "prepare must write remoteDialogSeen"
+    );
+}
+
+#[test]
+fn judgment_second_probe_for_live_room_does_not_prepare() {
+    let Ok(home_dir) = std::env::var("RIMZ_TEST_JUDGMENT_SECOND_PROBE_HOME") else {
+        let rimz_home = tempfile::tempdir().unwrap();
+        let user_home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "room::judgment::tests::judgment_second_probe_for_live_room_does_not_prepare",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", rimz_home.path())
+            .env("RIMZ_UNIT_TEST_XDG_RUNTIME_DIR", user_home.path())
+            .env("HOME", user_home.path())
+            .env("TMPDIR", user_home.path())
+            .env("PATH", "/no-rimz-test-binaries")
+            .env("RIMZ_TEST_JUDGMENT_SECOND_PROBE_HOME", user_home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+
+    std::fs::write(
+        PathBuf::from(home_dir).join(".claude.json"),
+        "{\n  \"remoteDialogSeen\": false\n}\n",
+    )
+    .unwrap();
+
+    let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state.clone(), runtime).unwrap();
+    store
+        .set_room_birth_settings(
+            &workspace,
+            BTreeSet::from([AgentKind::new_unchecked("codex")]),
+            None,
+        )
+        .unwrap();
+
+    let machine = MachineConfig {
+        remote_control: toml::from_str("claude = true\ncodex = true\n").unwrap(),
+        ..Default::default()
+    };
+
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Arc::new(logs.reopen().unwrap()))
+        .finish();
+    let judgment = tracing::subscriber::with_default(subscriber, || {
+        judge(&machine, &workspace, MuxName::Tmux, true, None).unwrap()
+    });
+    let captured = std::fs::read_to_string(logs.path()).unwrap();
+
+    assert!(
+        judgment.remote_control_off.is_empty(),
+        "uninstalled hosts must not be waived: {:?}",
+        judgment.remote_control_off
+    );
+    assert_eq!(
+        judgment
+            .readiness
+            .for_host(crate::remote_control::RemoteControlHost::Codex),
+        &crate::agents::runtime_control::RuntimeControlReadiness::Disabled,
+        "second probe must reflect the live room's codex waiver: {:?}",
+        judgment.readiness
+    );
+    assert!(
+        matches!(
+            judgment
+                .readiness
+                .for_host(crate::remote_control::RemoteControlHost::Claude),
+            crate::agents::runtime_control::RuntimeControlReadiness::Uninstalled(_)
+        ),
+        "second probe must still keep claude enabled: {:?}",
+        judgment.readiness
+    );
+    let prepare_warnings = captured
+        .lines()
+        .filter(|line| line.contains("Claude remote-control consent was not recorded"))
+        .count();
+    assert_eq!(
+        prepare_warnings, 1,
+        "second probe for a live room must not prepare hosts again:\n{captured}"
+    );
+}
