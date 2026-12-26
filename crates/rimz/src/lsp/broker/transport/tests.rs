@@ -225,7 +225,7 @@ fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
                     folders: Value::Null,
                 },
                 "workspace/configuration",
-                &json!({"items":[{"section":"python"},{"section":"pyright"},{"section":"python.analysis"},{"section":"absent"},{"section":"rust-analyzer.python"},{}]}),
+                &json!({"items":[{"section":"python"},{"section":"pyright"},{"section":"python.analysis"},{"section":"absent"},{"section":"rust-analyzer.python"},{"section":""},{}]}),
             ),
             Ok(json!([
                 options["python"],
@@ -233,6 +233,7 @@ fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
                 options["python"]["analysis"],
                 null,
                 null,
+                options,
                 options
             ]))
         );
@@ -289,6 +290,15 @@ fn server_requests_receive_configuration_folders_and_acknowledgements() {
             &folders
         ),
         Ok(json!([options, false, null]))
+    );
+    assert_eq!(
+        server_response(
+            "workspace/configuration",
+            &json!({"items": [{"section": ""}, {"section": null}, {}]}),
+            &options,
+            &folders
+        ),
+        Ok(json!([options, options, options]))
     );
     assert_eq!(
         server_response(
