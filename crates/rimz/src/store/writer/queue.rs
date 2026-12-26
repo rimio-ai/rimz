@@ -925,12 +925,17 @@ impl Store {
         session_name: &str,
     ) -> Result<Option<(bool, Option<MessageRecord>)>> {
         self.commit_queue(|queue| {
-            if !queue
-                .live()
-                .iter()
-                .any(|live| live.message_id == *command_id && live.status == MessageStatus::Queued)
-            {
+            let now = Timestamp::now();
+            let Some(mut command) = queue
+                .get(command_id)
+                .filter(|live| live.status == MessageStatus::Queued && !live.expired(now))
+            else {
                 return Ok(None);
+            };
+            if command.automated {
+                command.automated = false;
+                command.updated_at = now;
+                queue.upsert(command);
             }
             let mut replaced = None;
             if let Some(follower) = queue
@@ -946,7 +951,7 @@ impl Store {
                     MessageStatus::Canceled,
                     session_name,
                     Some("replaced by a continue owed past the stop that ends the turn now"),
-                    Timestamp::now(),
+                    now,
                 ));
             }
             let Some(tail) = tail else {
