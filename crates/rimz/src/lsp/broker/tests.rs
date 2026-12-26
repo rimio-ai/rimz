@@ -513,3 +513,73 @@ fn housekeeping_skips_publish_and_watchdog_when_broker_is_exiting() {
         victim_thread.join().unwrap();
     });
 }
+
+#[test]
+fn stop_cancels_pending_dormant_start_and_notifies_router() {
+    for dormant_reason in [None, Some(StopReason::Crashed)] {
+        let (router_tx, router_rx) = mpsc::channel();
+        let shared = test_shared(
+            State::Dormant {
+                since_ms: 42,
+                reason: dormant_reason,
+            },
+            router_tx,
+        );
+        shared.model().start_requested = true;
+
+        shared.stop(StopReason::StoppedByHand);
+
+        let model = shared.model();
+        assert!(
+            !model.start_requested,
+            "dormant {dormant_reason:?}: stop must clear pending start_requested"
+        );
+        assert_eq!(
+            model.stop_epoch, 1,
+            "dormant {dormant_reason:?}: stop cancelling a wake must advance stop_epoch"
+        );
+        assert!(
+            matches!(
+                model.entry.state,
+                State::Dormant {
+                    reason: Some(StopReason::StoppedByHand),
+                    ..
+                }
+            ),
+            "dormant {dormant_reason:?}: unexpected state {:?}",
+            model.entry.state
+        );
+        assert!(
+            matches!(
+                router_rx.try_recv(),
+                Ok(router::RouterEvent::Ended(StopReason::StoppedByHand))
+            ),
+            "dormant {dormant_reason:?}: cancelling pending wake must notify router Ended"
+        );
+    }
+
+    let (router_tx, router_rx) = mpsc::channel();
+    let shared = test_shared(
+        State::Dormant {
+            since_ms: 42,
+            reason: None,
+        },
+        router_tx,
+    );
+    shared.model().start_requested = true;
+    shared.stop(StopReason::CheckoutRemoved);
+    let model = shared.model();
+    assert!(!model.start_requested);
+    assert_eq!(model.stop_epoch, 1);
+    assert!(matches!(
+        model.entry.state,
+        State::Stopped {
+            reason: StopReason::CheckoutRemoved,
+            ..
+        }
+    ));
+    assert!(
+        router_rx.try_recv().is_err(),
+        "terminal stop must leave Close notification to serve_inner rather than sending Ended"
+    );
+}
