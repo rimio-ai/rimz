@@ -475,7 +475,7 @@ fn launch_script_clears_unlisted_tmux_env_and_fails_closed_without_awk() {
     write_exec(
         &child_bin,
         &format!(
-            "#!/bin/sh\nprintf 'ALLOWED=%s\\nUNLISTED=%s\\nPLAIN=%s\\n' \"$ALLOWED_SECRET\" \"$UNLISTED_TMUX_SENTINEL\" \"$PLAIN_KEY\" > \"{}\"\n",
+            "#!/bin/sh\nprintf 'ALLOWED=%s\\nUNLISTED=%s\\nPLAIN=%s\\n' \"$ALLOWED_SECRET\" \"$UNLISTED_TMUX_SENTINEL\" \"$PLAIN_KEY\" > \"{0}.partial\"\nmv \"{0}.partial\" \"{0}\"\n",
             env_dump.display()
         ),
     );
