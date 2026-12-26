@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,10 @@ pub enum AliasErr {
     Atomic(#[from] atomic::AtomicErr),
     #[error("remote alias `{0}` already exists")]
     DuplicateName(String),
+    #[error(
+        "remote alias `{name}` is defined more than once in {path}; remove or rename one `[[remote]]` entry in that file"
+    )]
+    DuplicateInFile { path: PathBuf, name: String },
     #[error("remote alias `{0}` does not exist")]
     NotFound(String),
     #[error(
@@ -100,7 +105,12 @@ impl RemoteAliases {
                     path: path.to_path_buf(),
                     diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
                 })?;
-                Ok(parsed.validated()?.sorted())
+                Ok(parsed
+                    .validated(|name| AliasErr::DuplicateInFile {
+                        path: path.to_path_buf(),
+                        name,
+                    })?
+                    .sorted())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(AliasErr::Io {
@@ -111,7 +121,7 @@ impl RemoteAliases {
     }
 
     fn save_to(&self, path: &Path) -> Result<()> {
-        let sorted = self.clone().validated()?.sorted();
+        let sorted = self.clone().validated(AliasErr::DuplicateName)?.sorted();
         let text = toml::to_string_pretty(&sorted)?;
         atomic::write_bytes_atomically(path, text.as_bytes())?;
         Ok(())
@@ -158,9 +168,7 @@ impl RemoteAliases {
             .iter()
             .position(|entry| entry.name == name)
             .ok_or_else(|| AliasErr::NotFound(name.to_owned()))?;
-        let removed = self.entries.remove(index);
-        self.entries.retain(|entry| entry.name != name);
-        Ok(removed)
+        Ok(self.entries.remove(index))
     }
 
     pub fn rename(&mut self, old: &str, new: String) -> Result<()> {
@@ -183,9 +191,13 @@ impl RemoteAliases {
         self
     }
 
-    fn validated(self) -> Result<Self> {
+    fn validated(self, duplicate: impl FnOnce(String) -> AliasErr) -> Result<Self> {
+        let mut seen = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             validate_name(&entry.name)?;
+            if !seen.insert(entry.name.as_str()) {
+                return Err(duplicate(entry.name.clone()));
+            }
         }
         Ok(self)
     }
@@ -402,25 +414,11 @@ mod tests {
         list.add(alias("dev", "dev-box:query-engine")).unwrap();
         let err = list.rename("dev", "prod".to_owned()).unwrap_err();
         assert!(matches!(err, AliasErr::DuplicateName(_)));
-    }
 
-    #[test]
-    fn remove_returns_the_first_duplicate_and_drops_every_one() {
-        let mut list = RemoteAliases {
-            entries: vec![
-                alias("prod", "first-box:app"),
-                alias("prod", "second-box:app"),
-                alias("dev", "dev-box:app"),
-            ],
-        };
-        let removed = list.remove("prod").unwrap();
-        assert_eq!(
-            (removed, list.entries),
-            (
-                alias("prod", "first-box:app"),
-                vec![alias("dev", "dev-box:app")]
-            )
-        );
+        let removed = list.remove("dev").unwrap();
+        assert_eq!(removed, alias("dev", "dev-box:query-engine"));
+        assert!(!list.contains("dev"));
+        assert!(list.contains("prod"));
     }
 
     #[test]
@@ -476,5 +474,59 @@ mod tests {
         let err = RemoteAliases::load_from(&path).unwrap_err();
 
         assert!(matches!(err, AliasErr::InvalidName(_)));
+    }
+
+    #[test]
+    fn duplicate_names_refuse_load_and_save() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("remote.toml");
+        std::fs::write(
+            &path,
+            concat!(
+                "[[remote]]\nname = \"dev\"\ntarget = \"first-box:app\"\n",
+                "[[remote]]\nname = \"dev\"\ntarget = \"second-box:app\"\n",
+            ),
+        )
+        .unwrap();
+        let err = RemoteAliases::load_from(&path).expect_err("duplicate names must refuse load");
+        assert!(
+            matches!(
+                err,
+                AliasErr::DuplicateInFile {
+                    path: ref err_path,
+                    ref name,
+                } if err_path == &path && name == "dev"
+            ),
+            "expected DuplicateInFile for dev at {}, got {err:?}",
+            path.display()
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("`dev`")
+                && message.contains("defined more than once")
+                && message.contains(&path.display().to_string())
+                && message.contains("remove or rename"),
+            "load duplicate error should name alias, file, and fix: {message}"
+        );
+
+        let save_path = dir.path().join("saved.toml");
+        let dup = RemoteAliases {
+            entries: vec![
+                alias("dev", "first-box:app"),
+                alias("dev", "second-box:app"),
+            ],
+        };
+        let err = dup
+            .save_to(&save_path)
+            .expect_err("duplicate names must refuse save");
+        assert!(
+            matches!(err, AliasErr::DuplicateName(ref name) if name == "dev"),
+            "expected DuplicateName(\"dev\"), got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("already exists"),
+            "save duplicate error: {err}"
+        );
+        assert!(!save_path.exists());
     }
 }
