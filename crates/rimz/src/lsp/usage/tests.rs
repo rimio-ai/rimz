@@ -259,3 +259,21 @@ fn append_compacts_at_the_cap_and_skips_a_busy_compaction() {
     assert!(std::fs::metadata(&log.path).unwrap().len() < COMPACT_BYTES);
     assert_eq!(log.read().total.answered, 2);
 }
+
+#[test]
+fn compact_if_over_skips_rewriting_when_size_is_under_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log(dir.path());
+    log.append(&record(Some(dir.path()), "def", "results", 1))
+        .unwrap();
+    log.append(&record(Some(dir.path()), "def", "results", 1))
+        .unwrap();
+    let before = std::fs::read_to_string(&log.path).unwrap();
+    assert_eq!(before.lines().count(), 2);
+    log.compact_if_over().unwrap();
+    let after = std::fs::read_to_string(&log.path).unwrap();
+    assert_eq!(
+        after, before,
+        "compact_if_over must not rewrite a log already under COMPACT_BYTES"
+    );
+}

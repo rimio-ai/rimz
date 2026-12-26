@@ -181,7 +181,7 @@ fn server_error_and_exit_codes_three_and_four_are_one_class() {
         }
         .into(),
         QueryErr::UncoveredExtension {
-            extension: "md".into(),
+            extension: Some("md".into()),
             coverage: BTreeMap::new(),
         },
         QueryErr::NoNavigatingServer {
@@ -674,6 +674,7 @@ fn entry(root: &str, server: &str, state: State) -> registry::Entry {
         nonce: String::new(),
         broker_pid: 1,
         broker_start_token: String::new(),
+        broker_build_id: None,
         server_pid: Some(2),
         server_start_token: None,
         state,
@@ -1129,4 +1130,132 @@ fn check_directory_unreadable_dir_reports_error_and_continues() {
         "{lone_text:?}"
     );
     assert_eq!(lone.failure_text(&lone_text), None);
+}
+
+#[test]
+fn query_memoizes_failed_selection_across_targets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let mut row = entry(&root.display().to_string(), "rust", State::Ready);
+    row.broker_pid = pid;
+    row.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    let reg_dir = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let _cleanup = Cleanup(reg_dir.clone());
+    let sock = reg_dir.join("sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepts_bg = accepts.clone();
+    let done_bg = done.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let config: crate::config::LspServerConfig = serde_json::from_value(
+        serde_json::json!({"command":["stub"],"extensions":["rs"],"root-markers":[]}),
+    )
+    .unwrap();
+    let context = QueryContext {
+        root: root.clone(),
+        folder: PathBuf::new(),
+        dir: root,
+        entries: vec![row],
+        servers: BTreeMap::from([("rust".into(), config)]),
+        held_servers: BTreeMap::new(),
+        usage: None,
+        server: None,
+        surface: query::Surface::Cli,
+    };
+    let targets = ["A", "B", "C"].map(str::to_owned);
+    let answered = query(
+        &context,
+        Verb::Def,
+        &targets,
+        false,
+        ListOptions::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    done.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock);
+    server.join().unwrap();
+
+    assert_eq!(answered.code, 3);
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "failed selection must be memoized across targets in invoke::query"
+    );
+}
+
+#[test]
+fn held_unconfigured_server_is_never_selected_for_file_or_symbol_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let mut row = entry(&root.to_string_lossy(), "rust", State::Ready);
+    row.broker_pid = pid;
+    row.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    row.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+    let refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+        crate::trust::ItemState::New,
+        None,
+        None,
+    );
+    let checkout = Checkout {
+        root: root.clone(),
+        project: root.clone(),
+        entries: vec![row],
+        servers: BTreeMap::new(),
+        held_servers: BTreeMap::from([("rust".into(), refusal)]),
+        machine: crate::config::MachineConfig::default(),
+        runtime: crate::RuntimePaths::for_project_root(&root).unwrap(),
+    };
+    let reconciled = checkout.reconcile_and_revive().unwrap();
+    assert!(
+        reconciled.entries.is_empty(),
+        "held unconfigured row must be dropped before selection: {:?}",
+        reconciled.entries
+    );
+    for path in [Some(Path::new("src/lib.rs")), None] {
+        let error = query::select(
+            &root,
+            &reconciled.entries,
+            &reconciled.servers,
+            None,
+            path,
+            Some(query::Surface::Cli),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                QueryErr::Server(query::ServerErr::Unavailable {
+                    reason: query::UnavailableReason::NoneConfigured,
+                    ..
+                })
+            ),
+            "held server must never be selected for {path:?}: {error}"
+        );
+    }
 }

@@ -211,7 +211,8 @@ fn done_stops_the_checkout_language_server_not_the_archive() {
     std::fs::create_dir_all(&directory).unwrap();
     let entry = json!({
         "root": checkout, "server": "fake", "nonce": "test",
-        "broker_pid": std::process::id(), "broker_start_token": "test",
+        "broker_pid": std::process::id(),
+        "broker_start_token": rimz::proc::process_start_token(std::process::id()).unwrap(),
         "state": "ready", "started_at_ms": 0, "estimate_bytes": 0,
         "settings_hash": "test", "request_count": 0, "peak_rss_kb": 0, "leases": []
     });

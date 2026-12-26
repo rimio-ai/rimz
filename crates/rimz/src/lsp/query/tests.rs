@@ -1542,6 +1542,47 @@ fn ranked_requests_keep_the_original_alias_representative() {
 }
 
 #[test]
+fn collapsed_listed_candidates_keep_indexed_reexport_location() {
+    let def_location = serde_json::from_value::<Location>(
+        json!({"uri": "file:///checkout/src/def.rs", "range": range()}),
+    )
+    .unwrap();
+    let reexport = SymbolInformation {
+        name: "Foo".into(),
+        kind: 12,
+        location: serde_json::from_value::<Location>(
+            json!({"uri": "file:///checkout/src/reexport.rs", "range": range()}),
+        )
+        .unwrap(),
+        container_name: None,
+    };
+    let (not_found, unresolved) = collapse_candidates(
+        Path::new("/checkout"),
+        "wrong::Foo",
+        vec![reexport.clone()],
+        |_| Ok(vec![vec![def_location.clone()]]),
+    )
+    .unwrap();
+    assert_eq!(unresolved, 0);
+    assert_eq!(not_found.len(), 1);
+    assert_eq!(not_found[0].location, reexport.location);
+
+    let (resolution, unresolved) = collapse_ranked(
+        Path::new("/checkout"),
+        "new",
+        broad_candidates(31),
+        |symbols| Ok(vec![vec![def_location.clone()]; symbols.len()]),
+    )
+    .unwrap();
+    assert_eq!(unresolved, 1);
+    let SymbolResolution::Ambiguous(symbols) = resolution else {
+        panic!("unresolved tail stays ambiguous");
+    };
+    assert_eq!(symbols.len(), 1);
+    assert_ne!(symbols[0].location, def_location);
+}
+
+#[test]
 fn unresolved_candidate_counts_are_explicit_even_when_the_head_collapses() {
     let root = Path::new("/checkout");
     for output in [
@@ -2491,6 +2532,56 @@ fn test_only_lists_keep_counts_and_boundary() {
 }
 
 #[test]
+fn render_find_with_no_tests_counts_only_production_and_reports_hidden_tests() {
+    let items = json!([
+        list_item(Verb::Find, "file:///checkout/src/a.rs", 0),
+        list_item(Verb::Find, "file:///checkout/src/b.rs", 1),
+        list_item(Verb::Find, "file:///checkout/tests/c.rs", 2)
+    ]);
+    let truncated = render_with_source(
+        Surface::Cli,
+        Verb::Find,
+        Path::new("/checkout"),
+        None,
+        items.clone(),
+        ListOptions {
+            external: false,
+            limit: NonZeroUsize::new(1),
+            no_tests: true,
+        },
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!([])),
+    )
+    .unwrap();
+    assert_eq!(
+        truncated,
+        "2 symbols (showing 1)\nfunction a::work  src/a.rs:1:1\n1 more; add --limit N or --all\n1 test symbols hidden; drop --no-tests to show them\n"
+    );
+
+    let full = render_with_source(
+        Surface::Cli,
+        Verb::Find,
+        Path::new("/checkout"),
+        None,
+        items,
+        ListOptions {
+            external: false,
+            limit: NonZeroUsize::new(50),
+            no_tests: true,
+        },
+        &BTreeSet::new(),
+        |_, _| Ok("source".into()),
+        |_| Ok(json!([])),
+    )
+    .unwrap();
+    assert_eq!(
+        full,
+        "function a::work  src/a.rs:1:1\nfunction b::work  src/b.rs:2:1\n1 test symbols hidden; drop --no-tests to show them\n"
+    );
+}
+
+#[test]
 fn list_caps_count_locations_and_only_read_displayed_source() {
     for (verb, noun) in [
         (Verb::Refs, "references"),
@@ -3216,7 +3307,11 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     }
     for error in [
         QueryErr::UncoveredExtension {
-            extension: "txt".into(),
+            extension: Some("txt".into()),
+            coverage: BTreeMap::new(),
+        },
+        QueryErr::UncoveredExtension {
+            extension: None,
             coverage: BTreeMap::new(),
         },
         QueryErr::NoNavigatingServer {
@@ -3558,7 +3653,7 @@ fn execute_refuses_a_target_its_verb_cannot_answer() {
         (Verb::Def, Target::Find("Type".into())),
         (Verb::Refs, Target::File("src/lib.rs".into())),
     ] {
-        let Err(error) = execute(&entry, verb, &target) else {
+        let Err(error) = execute(&entry, &BTreeMap::new(), verb, &target) else {
             panic!("{verb:?} {target:?} answered");
         };
         assert!(
@@ -4046,5 +4141,46 @@ fn outline_node_matches_whole_declaration_range_to_its_own_name_not_a_nested_nam
             .map(|symbol| symbol.container_name.as_deref())
             .collect::<Vec<_>>(),
         [Some("Outer::Greeter"), Some("Outer::Greeter::greet")]
+    );
+}
+
+#[test]
+fn rank_candidates_prefers_the_named_file_over_other_qualifier_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates")).unwrap();
+    std::fs::write(root.join("crates/a.rs"), "").unwrap();
+    std::fs::write(root.join("crates/b.rs"), "").unwrap();
+    let uri = |rel: &str| {
+        url::Url::from_file_path(root.join(rel))
+            .unwrap()
+            .to_string()
+    };
+    let symbols: Vec<SymbolInformation> = serde_json::from_value(json!([
+        {
+            "name": "new",
+            "kind": 6,
+            "containerName": "Wrong",
+            "location": {
+                "uri": uri("crates/b.rs"),
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}
+            }
+        },
+        {
+            "name": "new",
+            "kind": 6,
+            "containerName": "Right",
+            "location": {
+                "uri": uri("crates/a.rs"),
+                "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}}
+            }
+        }
+    ]))
+    .unwrap();
+    let ranked = rank_candidates(root, "crates/a.rs::Wrong::new", &symbols).unwrap();
+    assert_eq!(
+        ranked.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        [1, 0],
+        "candidates in the named file must rank ahead of qualifier matches in other files"
     );
 }

@@ -448,6 +448,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         broker_pid: pid,
         broker_start_token: crate::proc::process_start_token(pid)
             .ok_or_else(|| LspErr::Protocol("broker has no process start token".into()))?,
+        broker_build_id: crate::build_id::current().map(str::to_owned),
         server_pid: None,
         server_start_token: None,
         state: if request.eager {
@@ -672,6 +673,9 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         model.start_requested = false;
         return Ok(false);
     }
+    if eager && model.entry.state != State::Starting && model.stop_epoch > 0 {
+        return Ok(false);
+    }
     let now = crate::utils::time::unix_now_ms();
     model.dormant_ms = match model.entry.state {
         State::Dormant {
@@ -753,7 +757,7 @@ fn initialize_and_run(
     epoch: u64,
     server: &mut Server,
 ) -> Result<()> {
-    memory::raise_oom_score(server.child.id())?;
+    memory::raise_oom_score(server.child.id());
     let (params, initial_check_on_save) = {
         let settings = shared.settings();
         (initialize_params(&settings), settings.editor_check_on_save)

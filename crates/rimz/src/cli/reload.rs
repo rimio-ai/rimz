@@ -607,6 +607,13 @@ fn machine_problem(problem: MachineProblem) -> (String, &'static str) {
             "no readable rimz on PATH; brokers not checked".into(),
             "put rimz on PATH, then rimz reload",
         ),
+        MachineProblem::UnknownBrokerBuild(n) => (
+            format!(
+                "{} with unknown build; not checked",
+                count(n, "language-server broker")
+            ),
+            "kill broker pid (rimz lsp status) or end leases, then rimz reload",
+        ),
         MachineProblem::Web(error) => (
             format!("web daemon restart failed: {error}"),
             "rimz web restart",

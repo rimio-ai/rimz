@@ -19,22 +19,28 @@ fn bounded_map<T: Sync, R: Send, E: Send>(
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let results = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<_>>());
+    let frame = crate::utils::env::current_frame();
     std::thread::scope(|scope| {
+        let (next, failed, results, map) = (&next, &failed, &results, &map);
         for _ in 0..QUERY_WORKERS.min(items.len()) {
-            scope.spawn(|| {
-                while !failed.load(Ordering::Relaxed) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else {
-                        break;
-                    };
-                    let result = map(item);
-                    if result.is_err() {
-                        failed.store(true, Ordering::Relaxed);
+            let frame = frame.clone();
+            scope.spawn(move || {
+                crate::utils::env::with_scope(frame, || {
+                    while !failed.load(Ordering::Relaxed) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else {
+                            break;
+                        };
+                        let result = map(item);
+                        if result.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        results
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[index] =
+                            Some(result);
                     }
-                    results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
-                }
+                });
             });
         }
     });
@@ -100,14 +106,21 @@ pub(in crate::lsp) fn select(
     )
 }
 
-fn entry_navigates(
+fn entry_kind(
     entry: &Entry,
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
-) -> bool {
+) -> Option<crate::config::LspServerKind> {
     servers
         .get(&entry.server)
         .map(crate::config::LspServerConfig::resolved_kind)
         .or(entry.kind)
+}
+
+fn entry_navigates(
+    entry: &Entry,
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
+) -> bool {
+    entry_kind(entry, servers)
         .unwrap_or(crate::config::LspServerKind::Generic)
         .supports_navigation()
 }
@@ -139,7 +152,9 @@ pub(in crate::lsp) fn matching_entries<'a>(
         if let Some(server) = server {
             return entry.server == server;
         }
-        extension.is_none_or(|extension| covers_extension(servers, Some(&entry.server), extension))
+        (servers.is_empty()
+            || extension
+                .is_none_or(|extension| covers_extension(servers, Some(&entry.server), extension)))
             && entry_navigates(entry, servers)
     })
 }
@@ -153,29 +168,32 @@ fn select_with_probe(
     server_hint: Option<Surface>,
     probe: impl FnOnce() -> bool,
 ) -> std::result::Result<Entry, QueryErr> {
-    let extension = path.and_then(Path::extension).and_then(|ext| ext.to_str());
+    let extension = path
+        .and_then(Path::extension)
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty());
     if server.is_none() && !servers.is_empty() {
-        match extension {
-            Some(extension) => {
-                if !covers_extension(servers, None, extension) {
-                    let coverage = servers
-                        .iter()
-                        .filter(|(_, config)| config.resolved_kind().supports_navigation())
-                        .map(|(name, config)| (name.clone(), config.extensions.clone()))
-                        .collect();
-                    return Err(QueryErr::UncoveredExtension {
-                        extension: extension.into(),
-                        coverage,
-                    });
-                }
+        match (path, extension) {
+            (Some(_), Some(extension)) if covers_extension(servers, None, extension) => {}
+            (Some(_), extension) => {
+                let coverage = servers
+                    .iter()
+                    .filter(|(_, config)| config.resolved_kind().supports_navigation())
+                    .map(|(name, config)| (name.clone(), config.extensions.clone()))
+                    .collect();
+                return Err(QueryErr::UncoveredExtension {
+                    extension: extension.map(str::to_owned),
+                    coverage,
+                });
             }
-            None if !servers
-                .values()
-                .any(|config| config.resolved_kind().supports_navigation()) =>
+            (None, _)
+                if !servers
+                    .values()
+                    .any(|config| config.resolved_kind().supports_navigation()) =>
             {
                 return Err(QueryErr::NoNavigatingServer { root: root.into() });
             }
-            None => {}
+            (None, _) => {}
         }
     }
     let matches: Vec<_> = matching_entries(root, entries, servers, server, extension).collect();
@@ -292,6 +310,13 @@ fn reply(
         if error["code"] == -32003 {
             let reason = serde_json::from_value(error["message"].clone()).map_err(LspErr::from)?;
             return Err(QueryErr::stopped(entry, &reason));
+        }
+        if error.get("broker").and_then(Value::as_bool) == Some(true) {
+            let mut public = error.clone();
+            if let Some(object) = public.as_object_mut() {
+                object.remove("broker");
+            }
+            return Err(LspErr::Protocol(public.to_string()).into());
         }
         return Ok(Err(error.clone()));
     }
@@ -445,6 +470,7 @@ fn recover_outline(
 
 pub(in crate::lsp) fn execute(
     entry: &Entry,
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
     verb: Verb,
     target: &Target,
 ) -> std::result::Result<Output, QueryErr> {
@@ -542,11 +568,11 @@ pub(in crate::lsp) fn execute(
                             let outline = outlines.get(&symbol.location.uri);
                             enrich_available_container(symbol, outline);
                         }
-                        let (resolution, unresolved) =
-                            collapse_ranked(&entry.root, name, candidates, definition)?;
+                        let (symbols, unresolved) =
+                            collapse_candidates(&entry.root, name, candidates, definition)?;
                         return Ok(Output::NotFound {
                             name: name.clone(),
-                            symbols: resolution.into_symbols(),
+                            symbols,
                             unresolved,
                             listed_symbols,
                         });
@@ -598,7 +624,8 @@ pub(in crate::lsp) fn execute(
         }
     };
     let mut result = request(entry, method, params)?;
-    let rust_analyzer = entry.kind == Some(crate::config::LspServerKind::RustAnalyzer);
+    let rust_analyzer =
+        entry_kind(entry, servers) == Some(crate::config::LspServerKind::RustAnalyzer);
     if verb == Verb::Refs && rust_analyzer {
         result = alias::references(entry, &uri, position, result)?;
     }

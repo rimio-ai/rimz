@@ -139,6 +139,40 @@ fn forced_retire_transitions_dormant_and_blocks_prepare_start() {
 }
 
 #[test]
+fn eager_prepare_start_honors_hand_stop_after_publish() {
+    let root = tempfile::tempdir().unwrap();
+    let request = ServeRequest {
+        root: root.path().into(),
+        project: root.path().into(),
+        server: "rust".into(),
+        config: serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+        policy: Default::default(),
+        eager: true,
+        settings_hash: "s".into(),
+    };
+    let shared = test_shared(State::Starting, mpsc::channel().0);
+    shared.model().entry.root = request.root.clone();
+    shared.stop(StopReason::StoppedByHand);
+    shared.model().start_requested = true;
+
+    let admitted = prepare_start(&shared, &request, true).unwrap();
+    let _ = std::fs::remove_dir_all(registry::directory(&request.root, &request.server).unwrap());
+    assert!(!admitted);
+    let model = shared.model();
+    assert!(matches!(
+        model.entry.state,
+        State::Dormant {
+            reason: Some(StopReason::StoppedByHand),
+            ..
+        }
+    ));
+    assert!(model.start_requested);
+}
+
+#[test]
 fn retirement_waits_for_dormancy_without_start_or_editor() {
     let dormant = dormant_model(None).entry.state;
     let cases = [
@@ -327,6 +361,7 @@ fn broker_replaces_dead_foreign_socket_and_preserves_live_foreign_socket() {
         editor_check_on_save: None,
         broker_pid: 999_999,
         broker_start_token: foreign_token.clone(),
+        broker_build_id: None,
         server_pid: None,
         server_start_token: None,
         state: State::Ready,

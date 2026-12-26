@@ -225,7 +225,7 @@ fn handle(stream: UnixStream, shared: &Shared) -> Result<()> {
     };
     let mut response = response.unwrap_or_else(|error| match error {
         LspErr::Server { code, message } => json!({"error": {"code": code, "message": message}}),
-        error => json!({"error": {"code": -32603, "message": error.to_string()}}),
+        error => json!({"error": {"code": -32603, "message": error.to_string(), "broker": true}}),
     });
     response["nonce"] = json!(shared.model().entry.nonce);
     let result = (|| {
@@ -315,6 +315,8 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
                     "forced retire requires a non-terminal stop reason".into(),
                 ));
             }
+            let already_closing =
+                model.request_phase == RequestPhase::Closing || model.exit().is_some();
             let changed = model.force_retire(reason);
             let published = if changed {
                 registry::publish(&model.entry)
@@ -323,16 +325,26 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
             };
             shared.changed.notify_all();
             published?;
-            return Ok(json!({"ok": true, "exiting": true}));
+            return Ok(if already_closing || !changed {
+                json!({"ok": true, "exiting": true, "already_closing": true})
+            } else {
+                json!({"ok": true, "exiting": true})
+            });
         }
         Operation::Retire { reason: None } => {
+            let already_closing =
+                model.request_phase == RequestPhase::Closing || model.exit().is_some();
             model.retiring = true;
-            let exiting = model.request_phase == RequestPhase::Closing || model.should_retire();
+            let exiting = already_closing || model.should_retire();
             if exiting {
                 model.request_phase = RequestPhase::Closing;
             }
             shared.changed.notify_all();
-            return Ok(json!({"ok": true, "exiting": exiting}));
+            return Ok(if already_closing {
+                json!({"ok": true, "exiting": true, "already_closing": true})
+            } else {
+                json!({"ok": true, "exiting": exiting})
+            });
         }
         Operation::Lease {
             launch_id,

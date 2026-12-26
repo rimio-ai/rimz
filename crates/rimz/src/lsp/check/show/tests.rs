@@ -636,3 +636,40 @@ fn show_validates_the_whole_batch_before_reading() {
         .is_err()
     );
 }
+
+#[test]
+fn show_parses_position_hinted_symbol_and_external_anchors() {
+    let (symbol_anchor, symbol_pos) = parse_argument("src/lib.rs::Parent::child:4:2").unwrap();
+    assert_eq!(symbol_pos, None);
+    assert_eq!(symbol_anchor.path, "src/lib.rs");
+    assert_eq!(
+        symbol_anchor.symbol,
+        Some(vec!["Parent".into(), "child".into()])
+    );
+    assert_eq!(
+        read("src/lib.rs::Parent::child:4:2", false, false),
+        read("src/lib.rs::Parent::child", false, false)
+    );
+
+    let (external_anchor, external_pos) = parse_argument("owner/repo@ref:src/lib.rs:12:5").unwrap();
+    assert_eq!(external_pos, None);
+    assert_eq!(external_anchor.qualifier.as_deref(), Some("owner/repo@ref"));
+    assert_eq!(external_anchor.path, "src/lib.rs");
+
+    let blocks = show_named("", &["owner/repo@ref:src/lib.rs:12:5"], |_, name| {
+        panic!("looked up {name}")
+    });
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].1, 5);
+    assert!(blocks[0].0.contains("  external  "), "{}", blocks[0].0);
+
+    let (bare_anchor, bare_pos) = parse_argument("src/lib.rs:12:5").unwrap();
+    assert_eq!(bare_anchor.path, "src/lib.rs");
+    assert_eq!(
+        bare_pos,
+        Some(Position {
+            line: 11,
+            character: 4
+        })
+    );
+}

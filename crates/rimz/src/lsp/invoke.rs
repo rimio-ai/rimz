@@ -72,7 +72,7 @@ impl Checkout {
             policy: &self.machine.lsp,
             runtime: &self.runtime,
         })?;
-        if !report.stopped.is_empty() || revived {
+        if report.exited || revived {
             self.entries = registry::read_entries()?;
         }
         self.entries.retain(|entry| {
@@ -354,27 +354,27 @@ impl<'a> Asker<'a> {
         result
     }
 
-    pub(super) fn ask_file(
+    fn select_with(
         &mut self,
-        extension: &str,
+        extension: Option<&str>,
+        counted: bool,
         select: impl FnOnce(&Self) -> std::result::Result<registry::Entry, QueryErr>,
-        request: impl FnOnce(&registry::Entry) -> std::result::Result<query::Output, QueryErr>,
-    ) -> std::result::Result<query::Output, QueryErr> {
+    ) -> std::result::Result<registry::Entry, QueryErr> {
         let mut candidates = query::matching_entries(
             &self.context.root,
             &self.context.entries,
             &self.context.servers,
             self.context.server.as_deref(),
-            Some(extension),
+            extension,
         );
         let server = candidates.next().filter(|_| candidates.next().is_none());
         if let Some(server) = server
-            && let Some(error) = self.replay(server, true)
+            && let Some(error) = self.replay(server, counted)
         {
             return Err(error);
         }
         match select(self) {
-            Ok(selected) => self.send(&selected, true, || request(&selected)),
+            Ok(selected) => Ok(selected),
             Err(error) => {
                 if let Some(server) = server
                     && let Some(error) = error.server_error()
@@ -385,6 +385,25 @@ impl<'a> Asker<'a> {
                 Err(error)
             }
         }
+    }
+
+    pub(super) fn select_for(
+        &mut self,
+        path: Option<&Path>,
+        counted: bool,
+    ) -> std::result::Result<registry::Entry, QueryErr> {
+        let extension = path.map(|path| path.extension().and_then(OsStr::to_str).unwrap_or(""));
+        self.select_with(extension, counted, |asker| asker.select(path))
+    }
+
+    pub(super) fn ask_file(
+        &mut self,
+        extension: &str,
+        select: impl FnOnce(&Self) -> std::result::Result<registry::Entry, QueryErr>,
+        request: impl FnOnce(&registry::Entry) -> std::result::Result<query::Output, QueryErr>,
+    ) -> std::result::Result<query::Output, QueryErr> {
+        let selected = self.select_with(Some(extension), true, select)?;
+        self.send(&selected, true, || request(&selected))
     }
 }
 
@@ -408,13 +427,14 @@ pub fn query(
                 Err(super::LspErr::MissingColumn { path, line, .. }) => {
                     let path = query::typed_path(root, folder, &path)?;
                     let outline = asker
-                        .select(Some(&path))
+                        .select_for(Some(&path), false)
                         .ok()
                         .and_then(|entry| {
                             asker
                                 .ask(&entry, false, || {
                                     query::execute(
                                         &entry,
+                                        &context.servers,
                                         Verb::Symbols,
                                         &query::Target::File(path.clone()),
                                     )
@@ -429,8 +449,10 @@ pub fn query(
                 }
                 Err(error) => return Err(error.into()),
             };
-            let entry = asker.select(target.path())?;
-            let output = asker.ask(&entry, true, || query::execute(&entry, verb, &target))?;
+            let entry = asker.select_for(target.path(), true)?;
+            let output = asker.ask(&entry, true, || {
+                query::execute(&entry, &context.servers, verb, &target)
+            })?;
             Ok::<_, QueryErr>((entry, output))
         })();
         let text = match result {

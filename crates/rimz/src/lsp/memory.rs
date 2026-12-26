@@ -31,14 +31,22 @@ fn tree_with(
     status: impl FnOnce(u32) -> Option<crate::proc::TreeMemory>,
     rss: impl FnOnce(u32) -> Option<u64>,
 ) -> Reading {
-    let status = status(pid).unwrap_or_default();
-    let rss_kb = rss(pid).unwrap_or(0);
-    Reading {
-        rss_kb,
-        swap_kb: status.swap_kb,
-        peak_kb: status
-            .peak_rss_kb
-            .max(rss_kb.saturating_add(status.swap_kb)),
+    match status(pid) {
+        Some(status) => Reading {
+            rss_kb: status.rss_kb,
+            swap_kb: status.swap_kb,
+            peak_kb: status
+                .peak_rss_kb
+                .max(status.rss_kb.saturating_add(status.swap_kb)),
+        },
+        None => {
+            let rss_kb = rss(pid).unwrap_or(0);
+            Reading {
+                rss_kb,
+                swap_kb: 0,
+                peak_kb: rss_kb,
+            }
+        }
     }
 }
 
@@ -53,9 +61,18 @@ pub(super) fn sample() -> Result<crate::proc::memory::Memory> {
     })
 }
 
-pub(super) fn raise_oom_score(pid: u32) -> Result<()> {
-    std::fs::write(format!("/proc/{pid}/oom_score_adj"), "800")?;
-    Ok(())
+pub(super) fn raise_oom_score(pid: u32) {
+    #[cfg(target_os = "linux")]
+    raise_oom_score_at(std::path::Path::new(&format!("/proc/{pid}/oom_score_adj")));
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn raise_oom_score_at(path: &std::path::Path) {
+    if let Err(error) = std::fs::write(path, "800") {
+        tracing::debug!(%error, path = %path.display(), "cannot raise language-server oom_score_adj");
+    }
 }
 
 #[cfg(test)]
@@ -75,10 +92,11 @@ mod tests {
                 tree_with(
                     1,
                     |_| peak.map(|peak_rss_kb| crate::proc::TreeMemory {
+                        rss_kb: rss.unwrap_or(0),
                         peak_rss_kb,
-                        swap_kb: 50
+                        swap_kb: 50,
                     }),
-                    |_| rss
+                    |_| rss,
                 ),
                 Reading {
                     rss_kb: rss.unwrap_or(0),
@@ -87,5 +105,39 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn tree_uses_status_rss_without_second_walk() {
+        let reading = tree_with(
+            1,
+            |_| {
+                Some(crate::proc::TreeMemory {
+                    rss_kb: 120,
+                    peak_rss_kb: 150,
+                    swap_kb: 40,
+                })
+            },
+            |_| panic!("fallback rss walk must not run when status walk succeeded"),
+        );
+        assert_eq!(
+            reading,
+            Reading {
+                rss_kb: 120,
+                swap_kb: 40,
+                peak_kb: 160,
+            }
+        );
+    }
+
+    #[test]
+    fn raise_oom_score_ignores_missing_or_unwritable_proc_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let writable = dir.path().join("oom_score_adj");
+        raise_oom_score_at(&writable);
+        assert_eq!(std::fs::read_to_string(&writable).unwrap(), "800");
+        raise_oom_score_at(dir.path());
+        raise_oom_score_at(&dir.path().join("missing/oom_score_adj"));
+        raise_oom_score(u32::MAX);
     }
 }

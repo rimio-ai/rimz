@@ -583,7 +583,8 @@ pub fn reload_user_sidebars(repair: bool) -> Result<ReloadReport, StageBuildErr>
             brokers_retired: brokers.retired,
             brokers_marked: brokers.marked,
             brokers_kept: brokers.kept,
-            brokers_unchecked: brokers.unchecked,
+            brokers_unchecked: brokers.unchecked_installed,
+            brokers_unknown_build: brokers.unchecked_unknown_build,
             ..MachineReload::default()
         },
         ..ReloadReport::default()

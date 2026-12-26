@@ -129,6 +129,134 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
 }
 
 #[test]
+fn outline_asks_named_unconfigured_running_server_and_keeps_configured_extension_gate() {
+    let root = tempfile::tempdir().unwrap();
+    let entry: registry::Entry = serde_json::from_value(json!({
+        "root": root.path(), "server": "rust", "nonce": "test",
+        "broker_pid": 0, "broker_start_token": "unused", "state": "ready",
+        "started_at_ms": 0, "estimate_bytes": 0, "settings_hash": "",
+        "request_count": 0, "peak_rss_kb": 0, "leases": []
+    }))
+    .unwrap();
+    let unconfigured = test_query_context(
+        root.path(),
+        vec![entry.clone()],
+        BTreeMap::new(),
+        Some("rust"),
+        None,
+    );
+    let mut context = Context::for_test(&unconfigured, vec![], BTreeMap::new(), "show", None);
+    let outline = context
+        .outline_with(
+            Path::new("src/lib.rs"),
+            |_| Ok(entry.clone()),
+            |_, _| {
+                Ok(query::Output::Answer {
+                    result: json!([]),
+                    document_uri: None,
+                })
+            },
+        )
+        .unwrap();
+    assert!(
+        outline.is_some(),
+        "named running server removed from config must still answer outline"
+    );
+
+    let configured_servers = BTreeMap::from([(
+        "rust".into(),
+        serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let configured = test_query_context(
+        root.path(),
+        vec![entry.clone()],
+        configured_servers,
+        Some("rust"),
+        None,
+    );
+    let mut configured_context =
+        Context::for_test(&configured, vec![], BTreeMap::new(), "show", None);
+    assert!(
+        configured_context
+            .outline_with(
+                Path::new("app.py"),
+                |_| panic!("configured extension gate must still reject app.py"),
+                |_, _| panic!("configured extension gate must still reject app.py"),
+            )
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn definitions_memoizes_failed_selection_across_targets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let entry: registry::Entry = serde_json::from_value(json!({
+        "root": root, "server": "rust", "nonce": "test",
+        "broker_pid": pid,
+        "broker_start_token": crate::proc::process_start_token(pid).unwrap(),
+        "state": "ready", "started_at_ms": 0, "estimate_bytes": 0,
+        "settings_hash": "", "request_count": 0, "peak_rss_kb": 0, "leases": []
+    }))
+    .unwrap();
+    let reg_dir = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let _cleanup = Cleanup(reg_dir.clone());
+    let sock = reg_dir.join("sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepts_bg = accepts.clone();
+    let done_bg = done.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let servers = BTreeMap::from([(
+        "rust".into(),
+        serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let query = test_query_context(&root, vec![entry], servers, None, None);
+    let mut context = Context::for_test(&query, vec![], BTreeMap::new(), "show", None);
+    assert_eq!(context.definitions("Foo").err().unwrap().exit_code(), 3);
+    assert_eq!(context.definitions("Bar").err().unwrap().exit_code(), 3);
+    done.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock);
+    server.join().unwrap();
+
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "failed selection must be memoized across Context::definitions calls"
+    );
+}
+
+#[test]
 fn outline_requests_stop_after_server_failure() {
     let root = tempfile::tempdir().unwrap();
     let (paths, usage) = usage_room(root.path());
@@ -1071,6 +1199,47 @@ fn bare_ranges_after_symbol_anchors_remain_prose() {
 }
 
 #[test]
+fn prose_quantities_after_anchors_are_not_hints_or_rewritten() {
+    for source in [
+        "`a.rs::Type::method` ~10ms",
+        "`a.rs::Type::method` ~50%",
+        "`a.rs::Type::method` ~1.5s",
+        "`a.rs::Type::method` ~1.5",
+        "`a.rs::Type::method` ~10-20ms",
+        "`a.rs::Type::method` ~10_000",
+        "`a.rs::Type::method` ~10,000 rows",
+        "`a.rs::Type::method` ~10..20",
+        "`a.rs::Type::method` ~10..=20",
+        "`a.rs::Type::method` ~10/s",
+        "`a.rs::Type::method ~10ms`",
+        "`a.rs::Type::method :10ms`",
+    ] {
+        let anchors = extract(source);
+        assert_eq!(anchors.len(), 1, "{source}");
+        assert_eq!(anchors[0].hint, None, "{source}");
+        let (updated, fixes) = rewrite_with(source, false);
+        assert_eq!(updated, source, "{source}");
+        assert!(fixes.is_empty(), "{source}");
+    }
+    for (source, expected) in [
+        (
+            "`a.rs::Type::method` ~90, then",
+            "`a.rs::Type::method` ~11, then",
+        ),
+        ("`a.rs::Type::method` ~90.", "`a.rs::Type::method` ~11."),
+        ("`a.rs::Type::method` ~90...", "`a.rs::Type::method` ~11..."),
+        (
+            "(see `a.rs::Type::method` ~90)",
+            "(see `a.rs::Type::method` ~11)",
+        ),
+    ] {
+        let (updated, fixes) = rewrite_with(source, false);
+        assert_eq!(updated, expected, "{source}");
+        assert_eq!(fixes.len(), 1, "{source}");
+    }
+}
+
+#[test]
 fn pasted_definition_span_is_a_line_anchor() {
     let anchors = extract("`src/lib.rs:124:12 (120-184)`");
     assert_eq!(anchors.len(), 1, "pasted definition must be recognized");
@@ -1225,6 +1394,27 @@ fn extractor_handles_decorations_hints_and_excludes_nonanchors() {
             "../../../tests/fixtures/lsp-check/plan-sample.md"
         ))
         .is_empty()
+    );
+}
+
+#[test]
+fn generic_function_pointer_arrow_does_not_end_symbol_anchor() {
+    let anchors = extract(
+        "`a.rs::Wrap<fn(u8) -> u8>::call`\n`a.rs::Wrap<fn(u8) -> u8>::call ~11`\n`a.rs::Wrap<fn(A) -> Result<B, C>>::call`\n",
+    );
+    assert_eq!(anchors.len(), 3);
+    assert_eq!(
+        anchors[0].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
+    );
+    assert_eq!(
+        anchors[1].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
+    );
+    assert_eq!(anchors[1].hint.map(|hint| hint.lines), Some([11, 11]));
+    assert_eq!(
+        anchors[2].symbol.as_deref(),
+        Some(["Wrap".to_owned(), "call".to_owned()].as_slice())
     );
 }
 
@@ -1754,5 +1944,105 @@ fn reports_include_all_json_keys_but_only_non_ok_text_lines() {
     assert_eq!(
         Report::new(Path::new("empty.md"), Path::new("/root"), vec![]).exit_code(),
         0
+    );
+}
+
+#[test]
+fn is_dirty_resolves_symlinks_and_ignores_dead_or_stopped_brokers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let real = root.join("real.rs");
+    let link = root.join("link.rs");
+    std::fs::write(&real, "fn f() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real_uri = url::Url::from_file_path(&real).unwrap().to_string();
+    let live_pid = std::process::id();
+    let live_token = crate::proc::process_start_token(live_pid).unwrap();
+    let entry = |pid: u32, token: &str, state: serde_json::Value| -> registry::Entry {
+        serde_json::from_value(json!({
+            "root": root,
+            "server": "rust",
+            "nonce": "test",
+            "broker_pid": pid,
+            "broker_start_token": token,
+            "state": state,
+            "started_at_ms": 0,
+            "estimate_bytes": 0,
+            "settings_hash": "",
+            "request_count": 0,
+            "peak_rss_kb": 0,
+            "leases": [],
+            "attached": [{
+                "pid": 0,
+                "name": "test",
+                "since_ms": 0,
+                "open": [{"uri": real_uri, "owner": true, "dirty": true}]
+            }]
+        }))
+        .unwrap()
+    };
+
+    let live_query = test_query_context(
+        &root,
+        vec![entry(live_pid, &live_token, json!("ready"))],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let live = Context::for_test(&live_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(live.is_dirty(Path::new("real.rs")).unwrap());
+    assert!(
+        live.is_dirty(Path::new("link.rs")).unwrap(),
+        "symlink to dirty real file must read as dirty"
+    );
+
+    let dead_query = test_query_context(
+        &root,
+        vec![entry(live_pid, "stale-token", json!("ready"))],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let dead = Context::for_test(&dead_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(
+        !dead.is_dirty(Path::new("real.rs")).unwrap(),
+        "dead broker entry must not mark file dirty"
+    );
+
+    let stopped_query = test_query_context(
+        &root,
+        vec![entry(
+            live_pid,
+            &live_token,
+            json!({"stopped": {"reason": "released", "at_ms": 0}}),
+        )],
+        BTreeMap::new(),
+        None,
+        None,
+    );
+    let stopped = Context::for_test(&stopped_query, Vec::new(), BTreeMap::new(), "show", None);
+    assert!(
+        !stopped.is_dirty(Path::new("real.rs")).unwrap(),
+        "stopped broker entry must not mark file dirty"
+    );
+}
+
+#[test]
+fn unchecked_detail_handles_extensionless_and_dotted_paths() {
+    assert_eq!(
+        unchecked_detail(Path::new("Makefile")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("dir/Dockerfile")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("foo.")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("a.py")),
+        "no navigating server configured for .py"
     );
 }

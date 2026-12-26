@@ -47,6 +47,7 @@ fn pressure_from(proc_root: &Path) -> Option<Pressure> {
     parse_pressure(&std::fs::read_to_string(proc_root.join("pressure/memory")).ok()?)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn headroom(path: &Path, limit: &str, usage: &str) -> Result<Option<u64>> {
     let limit = match std::fs::read_to_string(path.join(limit)) {
         Ok(limit) => limit,
@@ -65,6 +66,7 @@ fn headroom(path: &Path, limit: &str, usage: &str) -> Result<Option<u64>> {
     Ok(Some(parse(&limit)?.saturating_sub(parse(&current)?)))
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_meminfo(text: &str) -> Result<Memory> {
     let read = |key: &str| -> Result<u64> {
         text.lines()
@@ -85,10 +87,53 @@ pub(crate) fn parse_meminfo(text: &str) -> Result<Memory> {
     })
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn sample() -> Result<Memory> {
     sample_from(Path::new("/proc"), Path::new("/sys/fs/cgroup"))
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn sample() -> Result<Memory> {
+    let system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing().with_memory(sysinfo::MemoryRefreshKind::everything()),
+    )
+    .map_err(|error| MemoryErr::Invalid(format!("cannot sample host memory: {error}")))?;
+    memory_from_totals(
+        system.total_memory(),
+        system.available_memory(),
+        system.total_swap(),
+        system.free_swap(),
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn sample() -> Result<Memory> {
+    Err(MemoryErr::Invalid(
+        "host memory sampling is unsupported on this platform".into(),
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn memory_from_totals(
+    total_bytes: u64,
+    available_bytes: u64,
+    swap_total_bytes: u64,
+    swap_free_bytes: u64,
+) -> Result<Memory> {
+    if total_bytes == 0 {
+        return Err(MemoryErr::Invalid(
+            "host memory sample reported zero total memory".into(),
+        ));
+    }
+    Ok(Memory {
+        total_bytes,
+        available_bytes: available_bytes.min(total_bytes),
+        swap_total_bytes,
+        swap_free_bytes: swap_free_bytes.min(swap_total_bytes),
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn sample_from(proc_root: &Path, cgroup_root: &Path) -> Result<Memory> {
     let mut memory = parse_meminfo(&std::fs::read_to_string(proc_root.join("meminfo"))?)?;
     let cgroups = std::fs::read_to_string(proc_root.join("self/cgroup"))?;
@@ -233,5 +278,28 @@ mod tests {
         std::fs::create_dir(host.path().join("pressure")).unwrap();
         std::fs::write(host.path().join("pressure/memory"), text).unwrap();
         assert_eq!(pressure_from(host.path()).unwrap().full_avg10, 0.75);
+    }
+
+    #[test]
+    fn memory_from_totals_rejects_zero_total_and_caps_free_values() {
+        assert!(memory_from_totals(0, 0, 0, 0).is_err());
+        assert_eq!(
+            memory_from_totals(1000, 1200, 500, 600).unwrap(),
+            Memory {
+                total_bytes: 1000,
+                available_bytes: 1000,
+                swap_total_bytes: 500,
+                swap_free_bytes: 500,
+            }
+        );
+        assert_eq!(
+            memory_from_totals(1000, 400, 500, 200).unwrap(),
+            Memory {
+                total_bytes: 1000,
+                available_bytes: 400,
+                swap_total_bytes: 500,
+                swap_free_bytes: 200,
+            }
+        );
     }
 }

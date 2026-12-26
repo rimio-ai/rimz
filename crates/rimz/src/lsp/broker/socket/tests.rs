@@ -260,10 +260,31 @@ fn retire_while_closing_acknowledges_exit_idempotently() {
             assert_eq!(
                 respond(Operation::Retire { reason: None }, &shared)
                     .map_err(|error| error.to_string()),
-                Ok(json!({"ok": true, "exiting": true}))
+                Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
             );
         }
+        assert_eq!(
+            respond(
+                Operation::Retire {
+                    reason: Some(StopReason::Untrusted),
+                },
+                &shared
+            )
+            .map_err(|error| error.to_string()),
+            Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
+        );
     }
+
+    let marked_dormant = shared(State::Dormant {
+        since_ms: 0,
+        reason: None,
+    });
+    marked_dormant.model.lock().unwrap().retiring = true;
+    assert_eq!(
+        respond(Operation::Retire { reason: None }, &marked_dormant)
+            .map_err(|error| error.to_string()),
+        Ok(json!({"ok": true, "exiting": true, "already_closing": true}))
+    );
 }
 
 #[test]
@@ -693,4 +714,32 @@ fn hand_stop_during_crash_teardown_cancels_waiting_query_without_erasing_crash()
         ),
         "idle dormant stop cancelling a pending wake must notify router Ended"
     );
+}
+
+#[test]
+fn closing_broker_query_reply_marks_broker_synthesized_error() {
+    let shared = shared(State::Dormant {
+        since_ms: 0,
+        reason: None,
+    });
+    shared.model.lock().unwrap().request_phase = RequestPhase::Closing;
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| handle(server, &shared).unwrap());
+        writeln!(client, r#"{{"op":"query","method":"textDocument/definition","params":{{"textDocument":{{"uri":"file:///a.rs"}},"position":{{"line":0,"character":0}}}},"wait_ms":0}}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["error"]["code"], -32603, "{response}");
+        assert_eq!(response["error"]["broker"], true, "{response}");
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("broker is shutting down")
+        );
+    });
 }

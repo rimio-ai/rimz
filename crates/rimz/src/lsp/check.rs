@@ -194,24 +194,37 @@ impl<'a> Context<'a> {
 
     fn is_dirty(&self, path: &Path) -> Result<bool, LspErr> {
         let root = &self.query.root;
-        let uri = url::Url::from_file_path(root.join(path))
+        let joined = root.join(path);
+        let uri = url::Url::from_file_path(&joined)
             .map_err(|()| LspErr::Protocol(format!("not an absolute path: {}", path.display())))?;
         let key = query::DocumentKey::new(uri.as_str());
-        Ok(self
-            .query
-            .entries
-            .iter()
-            .flat_map(query::dirty_documents)
-            .any(|dirty| query::DocumentKey::new(&dirty) == key))
+        let resolved = std::fs::canonicalize(&joined)
+            .ok()
+            .and_then(|canonical| url::Url::from_file_path(canonical).ok())
+            .map(|uri| query::DocumentKey::new(uri.as_str()));
+        Ok(self.query.entries.iter().any(|entry| {
+            !matches!(entry.state, registry::State::Stopped { .. })
+                && query::dirty_documents(entry).into_iter().any(|dirty| {
+                    let dirty = query::DocumentKey::new(&dirty);
+                    dirty == key || resolved.as_ref().is_some_and(|resolved| dirty == *resolved)
+                })
+                && match entry.broker_liveness() {
+                    crate::proc::ProcessLiveness::Live => true,
+                    crate::proc::ProcessLiveness::Dead => false,
+                    crate::proc::ProcessLiveness::ForeignNamespace => registry::is_live(entry),
+                }
+        }))
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
+        let servers = &self.query.servers;
         self.outline_with(
             path,
             |asker| asker.select(Some(path)),
             |server, path| {
                 query::execute(
                     server,
+                    servers,
                     query::Verb::Symbols,
                     &query::Target::File(path.to_owned()),
                 )
@@ -220,10 +233,10 @@ impl<'a> Context<'a> {
     }
 
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
-        let entry = self.asker.select(None)?;
+        let entry = self.asker.select_for(None, true)?;
         let target = query::Target::Symbol(name.to_owned());
         self.asker.ask(&entry, true, || {
-            query::execute(&entry, query::Verb::Def, &target)
+            query::execute(&entry, &self.query.servers, query::Verb::Def, &target)
         })
     }
 
@@ -234,7 +247,21 @@ impl<'a> Context<'a> {
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-        if !query::covers_extension(&self.query.servers, self.query.server.as_deref(), extension) {
+        let unconfigured_named_server = self.query.server.as_deref().is_some_and(|name| {
+            !self.query.servers.contains_key(name)
+                && self
+                    .query
+                    .entries
+                    .iter()
+                    .any(|entry| entry.root == self.query.root && entry.server == name)
+        });
+        if !unconfigured_named_server
+            && !query::covers_extension(
+                &self.query.servers,
+                self.query.server.as_deref(),
+                extension,
+            )
+        {
             return Ok(None);
         }
         if !self.outlines.contains_key(path) {
@@ -260,8 +287,14 @@ impl<'a> Context<'a> {
 }
 
 fn unchecked_detail(path: &Path) -> String {
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    format!("no navigating server configured for .{extension}")
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+    {
+        Some(extension) => format!("no navigating server configured for .{extension}"),
+        None => "no navigating server configured for files without an extension".into(),
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -503,12 +536,15 @@ fn parse_anchor(code: &str, line: usize) -> Option<Anchor> {
     }
     let (symbol, hint, hint_text) = if let Some(raw) = rest.strip_prefix(':') {
         let mut depth = 0_u32;
+        let mut previous = None;
         let end = raw
             .char_indices()
             .find_map(|(i, ch)| {
+                let was_dash = previous == Some('-');
+                previous = Some(ch);
                 match ch {
                     '<' => depth += 1,
-                    '>' => depth = depth.saturating_sub(1),
+                    '>' if !was_dash => depth = depth.saturating_sub(1),
                     _ if depth == 0
                         && (ch.is_whitespace()
                             || "({[,~#!=;".contains(ch)
@@ -605,6 +641,8 @@ fn parse_hint(raw: &str, line_only: bool) -> Option<(Hint, usize)> {
     }
     if parenthesized {
         tail = tail.strip_prefix(')')?;
+    } else if !line_only && !valid_hint_boundary(tail) {
+        return None;
     }
     if line_only && !tail.trim().is_empty() {
         return None;
@@ -616,6 +654,26 @@ fn parse_hint(raw: &str, line_only: bool) -> Option<(Hint, usize)> {
         },
         raw.len() - tail.len(),
     ))
+}
+
+fn valid_hint_boundary(tail: &str) -> bool {
+    match tail.chars().next() {
+        None => true,
+        Some(ch) if ch.is_whitespace() => true,
+        Some('.') => {
+            let rest = &tail[1..];
+            if rest.starts_with(|ch: char| ch.is_alphanumeric()) {
+                false
+            } else if let Some(after_dots) = rest.strip_prefix('.') {
+                !after_dots.starts_with(|ch: char| ch.is_ascii_digit() || ch == '=')
+            } else {
+                true
+            }
+        }
+        Some(',') => !tail[1..].starts_with(|ch: char| ch.is_ascii_digit()),
+        Some(';' | ')' | ']' | '}' | '*' | '!' | '?' | '|') => true,
+        Some(_) => false,
+    }
 }
 
 fn segments(name: &str) -> Vec<String> {
