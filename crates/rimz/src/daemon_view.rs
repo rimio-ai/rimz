@@ -119,7 +119,10 @@ fn reopen_daemon_view_for(
         }
     };
     reopen_daemon_view_with(
+        &sidebar.workspace_id,
+        &sidebar.session_name,
         target,
+        codex_present,
         || list_daemon_panes(backend, &sidebar.session_name, &sidebar.workspace_id),
         resolve,
         |record| {
@@ -140,24 +143,6 @@ fn reopen_daemon_view_for(
             let envs =
                 crate::remote_control::HostLoginEnvs::for_room(&state.workspace_record, machine);
             Some(daemon_readiness(record, machine, &envs))
-        },
-        |record, rimz_bin, readiness| {
-            ViewRoom::recorded(
-                &sidebar.workspace_id,
-                &sidebar.session_name,
-                record,
-                rimz_bin,
-            )
-            .daemons(readiness, codex_present)
-        },
-        |record, rimz_bin| {
-            ViewRoom::recorded(
-                &sidebar.workspace_id,
-                &sidebar.session_name,
-                record,
-                rimz_bin,
-            )
-            .dashboard()
         },
         |view, rimz_bin| {
             let mut launch_sidebar = sidebar.clone();
@@ -217,45 +202,35 @@ fn fold_reopen_launch(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reopen_daemon_view_with(
+    workspace_id: &WorkspaceId,
+    session_name: &str,
     target: ReopenTarget,
+    codex_present: bool,
     mut list: impl FnMut() -> crate::mux::Result<PaneListing>,
     mut resolve: impl FnMut() -> Option<(record::WorkspaceRecord, PathBuf)>,
     prepare: impl FnOnce(&record::WorkspaceRecord) -> Option<crate::remote_control::ReadinessSnapshot>,
-    build_daemons: impl FnOnce(
-        &record::WorkspaceRecord,
-        &Path,
-        &crate::remote_control::ReadinessSnapshot,
-    ) -> Option<DaemonView>,
-    build_dashboard: impl FnOnce(&record::WorkspaceRecord, &Path) -> DaemonView,
     mut open: impl FnMut(DaemonView, &Path) -> crate::mux::Result<BackgroundViewLaunch>,
 ) -> ReopenOutcome {
-    let Some((dashboard_closed, daemons_closed)) = closed_targets(list(), target) else {
+    let Some((mut dashboard_closed, mut daemons_closed)) = closed_targets(list(), target) else {
         return ReopenOutcome::None;
     };
-    if !dashboard_closed && !daemons_closed {
-        return ReopenOutcome::None;
-    }
-
-    if !daemons_closed {
-        let Some((record, rimz_bin)) = resolve() else {
+    let readiness = if daemons_closed {
+        let Some((record, _)) = resolve() else {
             return ReopenOutcome::Failed;
         };
-        return fold_reopen_launch(
-            ReopenOutcome::None,
-            open(build_dashboard(&record, &rimz_bin), &rimz_bin),
-        );
-    }
-
-    let Some((record, _)) = resolve() else {
-        return ReopenOutcome::Failed;
-    };
-    let Some(readiness) = prepare(&record) else {
-        return ReopenOutcome::Failed;
-    };
-    // Readiness can block. Refresh absence and launch inputs after it finishes.
-    let Some((dashboard_closed, daemons_closed)) = closed_targets(list(), target) else {
-        return ReopenOutcome::None;
+        let Some(readiness) = prepare(&record) else {
+            return ReopenOutcome::Failed;
+        };
+        // Readiness can block. Refresh absence and launch inputs after it finishes.
+        let Some(refreshed) = closed_targets(list(), target) else {
+            return ReopenOutcome::None;
+        };
+        (dashboard_closed, daemons_closed) = refreshed;
+        Some(readiness)
+    } else {
+        None
     };
     if !dashboard_closed && !daemons_closed {
         return ReopenOutcome::None;
@@ -263,20 +238,17 @@ fn reopen_daemon_view_with(
     let Some((record, rimz_bin)) = resolve() else {
         return ReopenOutcome::Failed;
     };
-
+    let room = ViewRoom::recorded(workspace_id, session_name, &record, &rimz_bin);
     let mut views = Vec::new();
     if dashboard_closed {
-        views.push(build_dashboard(&record, &rimz_bin));
+        views.push(room.dashboard());
     }
-    if daemons_closed {
-        match build_daemons(&record, &rimz_bin, &readiness) {
+    if daemons_closed && let Some(readiness) = readiness {
+        match room.daemons(&readiness, codex_present) {
             Some(view) => views.push(view),
             None if target == ReopenTarget::Daemons => return ReopenOutcome::NoDaemons,
             None => {}
         }
-    }
-    if views.is_empty() {
-        return ReopenOutcome::None;
     }
     let mut outcome = ReopenOutcome::None;
     for view in views {
@@ -1034,20 +1006,14 @@ impl ResolvedDaemonInputs {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DaemonFrameAction {
-    Skip,
-    Repair,
-}
-
-fn classify_daemon_frame(
+fn daemon_frame_is_settled(
     frame: Option<&crate::sidebar::frame::PaneFrame>,
     session_name: &str,
     specs: &BackgroundViewSpecs,
     now_ms: u64,
-) -> DaemonFrameAction {
+) -> bool {
     let Some(frame) = frame else {
-        return DaemonFrameAction::Repair;
+        return false;
     };
     if frame.session_name != session_name
         || !crate::sidebar::cache::snapshot_cache_is_fresh(
@@ -1057,16 +1023,20 @@ fn classify_daemon_frame(
             crate::sidebar::timing::EVENT_PANE_TTL,
         )
     {
-        return DaemonFrameAction::Repair;
+        return false;
     }
     let refs = frame.to_pane_refs();
-    if next_repair_step(&refs, &specs.dashboard) == RepairStep::Done
+    next_repair_step(&refs, &specs.dashboard) == RepairStep::Done
         && next_repair_step(&refs, &specs.daemons) == RepairStep::Done
-    {
-        DaemonFrameAction::Skip
-    } else {
-        DaemonFrameAction::Repair
-    }
+}
+
+fn load_room_inputs(
+    workspace_id: &WorkspaceId,
+) -> anyhow::Result<(StatePaths, RuntimePaths, record::WorkspaceRecord)> {
+    let state = StatePaths::for_workspace(workspace_id.clone())?;
+    let runtime = RuntimePaths::for_state(&state)?;
+    let record = record::read(&state.workspace_record)?;
+    Ok((state, runtime, record))
 }
 
 /// Long-lived elder maintenance state. Stable inputs and a healthy published
@@ -1076,8 +1046,7 @@ fn classify_daemon_frame(
 pub struct DaemonRepairTracker {
     workspace_id: WorkspaceId,
     session_name: String,
-    inputs: Option<DaemonViewInputsStamp>,
-    specs: Option<BackgroundViewSpecs>,
+    cached: Option<(DaemonViewInputsStamp, BackgroundViewSpecs)>,
     repair_pending: bool,
     last_pass_pane_ids: Option<HashSet<PaneId>>,
 }
@@ -1087,8 +1056,7 @@ impl DaemonRepairTracker {
         Self {
             workspace_id,
             session_name,
-            inputs: None,
-            specs: None,
+            cached: None,
             repair_pending: false,
             last_pass_pane_ids: None,
         }
@@ -1099,35 +1067,13 @@ impl DaemonRepairTracker {
         backend: &dyn MuxBackend,
         frame: Option<&crate::sidebar::frame::PaneFrame>,
     ) {
-        let state = match StatePaths::for_workspace(self.workspace_id.clone()) {
-            Ok(state) => state,
-            Err(err) => {
+        let (state, runtime, record) = match load_room_inputs(&self.workspace_id) {
+            Ok(inputs) => inputs,
+            Err(error) => {
                 tracing::debug!(
                     workspace = %self.workspace_id,
-                    error = &err as &dyn std::error::Error,
-                    "background view maintenance skipped; state paths unavailable",
-                );
-                return;
-            }
-        };
-        let runtime = match RuntimePaths::for_state(&state) {
-            Ok(runtime) => runtime,
-            Err(err) => {
-                tracing::debug!(
-                    workspace = %self.workspace_id,
-                    error = &err as &dyn std::error::Error,
-                    "background view maintenance skipped; runtime paths unavailable",
-                );
-                return;
-            }
-        };
-        let record = match record::read(&state.workspace_record) {
-            Ok(record) => record,
-            Err(err) => {
-                tracing::debug!(
-                    workspace = %self.workspace_id,
-                    error = &err as &dyn std::error::Error,
-                    "background view maintenance skipped; workspace record unavailable",
+                    %error,
+                    "background view maintenance skipped",
                 );
                 return;
             }
@@ -1148,12 +1094,12 @@ impl DaemonRepairTracker {
             crate::utils::time::unix_now_ms(),
             || {
                 let readiness = daemon_readiness(&record, &machine, &host_envs);
-                Some(BackgroundViewSpecs {
+                BackgroundViewSpecs {
                     dashboard: room.dashboard(),
                     daemons: room
                         .daemons(&readiness, codex_present)
                         .unwrap_or_else(empty_daemons_view),
-                })
+                }
             },
             |specs| {
                 let sidebar = room.sidebar(&runtime, &machine);
@@ -1167,19 +1113,16 @@ impl DaemonRepairTracker {
         inputs: DaemonViewInputsStamp,
         frame: Option<&crate::sidebar::frame::PaneFrame>,
         now_ms: u64,
-        build: impl FnOnce() -> Option<BackgroundViewSpecs>,
+        build: impl FnOnce() -> BackgroundViewSpecs,
         repair: impl FnOnce(&BackgroundViewSpecs) -> RepairOutcome,
     ) {
-        if self.inputs.as_ref() != Some(&inputs) || self.specs.is_none() {
-            let Some(specs) = build() else {
-                return;
-            };
-            self.specs = Some(specs);
-            self.inputs = Some(inputs);
-            self.repair_pending = true;
-        }
-
-        let specs = self.specs.as_ref().expect("specs rebuilt above");
+        let specs = match &mut self.cached {
+            Some((stamp, specs)) if *stamp == inputs => &*specs,
+            slot => {
+                self.repair_pending = true;
+                &slot.insert((inputs, build())).1
+            }
+        };
         let pane_ids = frame.map(|frame| {
             frame
                 .tabs
@@ -1190,8 +1133,7 @@ impl DaemonRepairTracker {
         });
         if !self.repair_pending
             && pane_ids == self.last_pass_pane_ids
-            && classify_daemon_frame(frame, &self.session_name, specs, now_ms)
-                == DaemonFrameAction::Skip
+            && daemon_frame_is_settled(frame, &self.session_name, specs, now_ms)
         {
             return;
         }
