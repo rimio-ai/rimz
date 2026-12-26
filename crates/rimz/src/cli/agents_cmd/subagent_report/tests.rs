@@ -1675,3 +1675,205 @@ fn a_fired_peer_reports_to_its_booker_the_outcomes_its_on_keeps() {
         );
     }
 }
+
+#[test]
+fn report_fleet_skips_rested_conversation_on_parent_launch() {
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let (_dir, workspace, store) = fixture();
+    let kind = AgentKind::new_unchecked("claude");
+    for id in ["a-rested", "b-active"] {
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                "report-test",
+                &kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: id.into(),
+                    launch_id: Some("parent-launch".into()),
+                    agent_name: id.to_owned(),
+                    agent_name_explicit: false,
+                    launch: rimz::agents::LaunchParams::default(),
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(workspace.worktree_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let obs = AgentLifecycleObservation::new(
+            Some(id.into()),
+            LifecycleSignal::TurnStarted { turn_id: None },
+        );
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "report-test",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    let rest_at = Timestamp::now() + jiff::SignedDuration::from_secs(60);
+    let mut ctx = rimz::agents::context::AgentContext::new(kind.as_str(), rest_at);
+    ctx.settle = Some(rimz::agents::context::TurnSettle::new(
+        rest_at,
+        rimz::agents::context::TurnSettleOutcome::Complete,
+    ));
+    rimz::store::agent_context::write(
+        store.runtime_paths(),
+        kind.as_str(),
+        "a-rested",
+        &ctx,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let mut child_obs =
+        AgentLifecycleObservation::new(Some("child".into()), LifecycleSignal::Registered);
+    child_obs.agent_name = Some("child".into());
+    child_obs.launch.parent_agent_id = Some("parent-launch".into());
+    child_obs.launch.parent_agent_kind = Some(kind.clone());
+    child_obs.launch.launch_depth = Some(1);
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "report-test",
+            agent_kind: kind.clone(),
+            event_name: "test",
+            observation: &child_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let mut record = child_run(&workspace.workspace_id, "child", RunStatus::Completed);
+    record.kind = kind.clone();
+    record.last_message = Some("done".into());
+    run::create(store.paths(), &record).unwrap();
+
+    assert!(matches!(
+        report_fleet_with_kind(&workspace, &store, &"parent-launch".into(), Some(&kind)).unwrap(),
+        ReportOutcome::Queued { .. }
+    ));
+    let messages = store.list_messages().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].agent_id.as_str(), "b-active");
+}
+
+#[test]
+fn settle_peer_turns_skips_rested_conversation_on_peer_launch() {
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let (_dir, workspace, store) = fixture();
+    let kind = AgentKind::new_unchecked("claude");
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            "report-test",
+            &kind,
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: "launcher".into(),
+                launch_id: Some("launcher".into()),
+                agent_name: "launcher".to_owned(),
+                agent_name_explicit: false,
+                launch: rimz::agents::LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(workspace.worktree_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    let dead_owner = rimz::pane::RuntimeOwner::new(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        "b-active",
+        std::process::id(),
+        Some("stale-start-token".to_owned()),
+    );
+    for (id, owner) in [("a-rested", None), ("b-active", Some(dead_owner))] {
+        let launch = rimz::agents::LaunchParams {
+            launched_by: Some(Box::new(rimz::agents::LaunchedBy {
+                kind: kind.clone(),
+                agent_id: "launcher".into(),
+            })),
+            ..Default::default()
+        };
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                "report-test",
+                &kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: id.into(),
+                    launch_id: Some("peer-launch".into()),
+                    agent_name: id.to_owned(),
+                    agent_name_explicit: false,
+                    launch,
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: owner,
+                    worktree_path: Some(workspace.worktree_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let obs = AgentLifecycleObservation::new(
+            Some(id.into()),
+            LifecycleSignal::TurnStarted { turn_id: None },
+        );
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "report-test",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    let rest_at = Timestamp::now() + jiff::SignedDuration::from_secs(60);
+    let mut ctx = rimz::agents::context::AgentContext::new(kind.as_str(), rest_at);
+    ctx.settle = Some(rimz::agents::context::TurnSettle::new(
+        rest_at,
+        rimz::agents::context::TurnSettleOutcome::Complete,
+    ));
+    rimz::store::agent_context::write(
+        store.runtime_paths(),
+        kind.as_str(),
+        "a-rested",
+        &ctx,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let mut record = child_run(&workspace.workspace_id, "b-active", RunStatus::Running);
+    record.kind = kind;
+    record.completed_at = None;
+    record.subagent = false;
+    record.peer = Some(rimz::store::run::PeerRun {
+        launch_id: "peer-launch".into(),
+        opened_by: Vec::new(),
+    });
+    run::create(store.paths(), &record).unwrap();
+
+    settle_peer_turns(&store, &"launcher".into()).unwrap();
+    assert_eq!(
+        run::load(store.paths(), &record.run_id).unwrap().status,
+        RunStatus::Failed
+    );
+}

@@ -68,6 +68,10 @@ pub(super) fn report_fleet_with_kind(
     parent_kind: Option<&AgentKind>,
 ) -> Result<ReportOutcome, ReportErr> {
     let mut projection = store.runtime_projection(RuntimeScope::Audit)?;
+    rimz::store::agent_context::attach_rest_certificates(
+        store.runtime_paths(),
+        &mut projection.agents,
+    );
     let Some(parent) = report_parent(&projection.agents, parent_id, parent_kind) else {
         return Ok(ReportOutcome::NoParent);
     };
@@ -302,7 +306,11 @@ pub(super) fn backstop_digest(request: super::SubagentDigestRequest) -> anyhow::
 fn settle_peer_turns(store: &Store, parent_id: &AgentSessionId) -> Result<(), ReportErr> {
     let mut previous = None::<HashMap<RunId, jiff::Timestamp>>;
     loop {
-        let projection = store.runtime_projection(RuntimeScope::Audit)?;
+        let mut projection = store.runtime_projection(RuntimeScope::Audit)?;
+        rimz::store::agent_context::attach_rest_certificates(
+            store.runtime_paths(),
+            &mut projection.agents,
+        );
         let Some(parent) = report_parent(&projection.agents, parent_id, None) else {
             return Ok(());
         };
