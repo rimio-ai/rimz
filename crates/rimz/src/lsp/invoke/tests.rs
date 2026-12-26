@@ -1130,3 +1130,78 @@ fn check_directory_unreadable_dir_reports_error_and_continues() {
     );
     assert_eq!(lone.failure_text(&lone_text), None);
 }
+
+#[test]
+fn query_memoizes_failed_selection_across_targets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let mut row = entry(&root.display().to_string(), "rust", State::Ready);
+    row.broker_pid = pid;
+    row.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    let reg_dir = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let _cleanup = Cleanup(reg_dir.clone());
+    let sock = reg_dir.join("sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepts_bg = accepts.clone();
+    let done_bg = done.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let config: crate::config::LspServerConfig = serde_json::from_value(
+        serde_json::json!({"command":["stub"],"extensions":["rs"],"root-markers":[]}),
+    )
+    .unwrap();
+    let context = QueryContext {
+        root: root.clone(),
+        folder: PathBuf::new(),
+        dir: root,
+        entries: vec![row],
+        servers: BTreeMap::from([("rust".into(), config)]),
+        held_servers: BTreeMap::new(),
+        usage: None,
+        server: None,
+        surface: query::Surface::Cli,
+    };
+    let targets = ["A", "B", "C"].map(str::to_owned);
+    let answered = query(
+        &context,
+        Verb::Def,
+        &targets,
+        false,
+        ListOptions::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    done.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock);
+    server.join().unwrap();
+
+    assert_eq!(answered.code, 3);
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "failed selection must be memoized across targets in invoke::query"
+    );
+}

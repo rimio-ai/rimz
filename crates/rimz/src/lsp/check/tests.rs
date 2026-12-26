@@ -192,6 +192,71 @@ fn outline_asks_named_unconfigured_running_server_and_keeps_configured_extension
 }
 
 #[test]
+fn definitions_memoizes_failed_selection_across_targets() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let pid = std::process::id();
+    let entry: registry::Entry = serde_json::from_value(json!({
+        "root": root, "server": "rust", "nonce": "test",
+        "broker_pid": pid,
+        "broker_start_token": crate::proc::process_start_token(pid).unwrap(),
+        "state": "ready", "started_at_ms": 0, "estimate_bytes": 0,
+        "settings_hash": "", "request_count": 0, "peak_rss_kb": 0, "leases": []
+    }))
+    .unwrap();
+    let reg_dir = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let _cleanup = Cleanup(reg_dir.clone());
+    let sock = reg_dir.join("sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let accepts_bg = accepts.clone();
+    let done_bg = done.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let servers = BTreeMap::from([(
+        "rust".into(),
+        serde_json::from_value(json!({
+            "command": ["stub"], "extensions": ["rs"], "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let query = test_query_context(&root, vec![entry], servers, None, None);
+    let mut context = Context::for_test(&query, vec![], BTreeMap::new(), "show", None);
+    assert_eq!(context.definitions("Foo").err().unwrap().exit_code(), 3);
+    assert_eq!(context.definitions("Bar").err().unwrap().exit_code(), 3);
+    done.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock);
+    server.join().unwrap();
+
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "failed selection must be memoized across Context::definitions calls"
+    );
+}
+
+#[test]
 fn outline_requests_stop_after_server_failure() {
     let root = tempfile::tempdir().unwrap();
     let (paths, usage) = usage_room(root.path());
