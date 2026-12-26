@@ -190,16 +190,9 @@ pub fn run(args: WebArgs, globals: &GlobalFlags) -> Result<()> {
             auth_header,
             auth_users,
         } => {
-            let auth = auth_header
-                .map(|header_name| -> rimz::web::Result<_> {
-                    Ok(rimz::web::GateAuth {
-                        header_name,
-                        allowed_users: auth_users,
-                        authorization: rimz::web::gate_authorization()?,
-                    })
-                })
-                .transpose()?;
-            rimz::web::serve_gate(listen, upstream, &allow, auth).map_err(Into::into)
+            let auth =
+                auth_header.map_or(WebAuth::Basic, |header| WebAuth::TrustedHeader { header });
+            rimz::web::serve_gate(listen, upstream, &allow, auth, auth_users).map_err(Into::into)
         }
     }
 }

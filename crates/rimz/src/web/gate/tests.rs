@@ -6,8 +6,14 @@ fn parse(value: &str) -> Cidr {
     Cidr::parse(value).expect("valid CIDR")
 }
 
-fn auth() -> GateAuth {
-    GateAuth {
+struct TestAuth {
+    header_name: String,
+    allowed_users: Vec<String>,
+    authorization: String,
+}
+
+fn auth() -> TestAuth {
+    TestAuth {
         header_name: "X-Forwarded-User".to_owned(),
         allowed_users: Vec::new(),
         authorization: "Basic cmltejphYmNk".to_owned(),

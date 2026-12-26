@@ -440,13 +440,6 @@ fn basic_auth(credential: &TtydCredential) -> WebCredential {
     }
 }
 
-pub(super) fn authorization_header() -> Result<String> {
-    Ok(read_tokens()?
-        .ok_or(WebErr::TtydCredentialMissing)?
-        .upstream
-        .authorization())
-}
-
 fn ensure_credential() -> Result<WebCredential> {
     let mut store = read_tokens()?.unwrap_or_else(|| TokenStore::new(Vec::new()));
     if store.tokens.is_empty() {

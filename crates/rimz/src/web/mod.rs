@@ -20,7 +20,7 @@ use crate::room::session::{LiveRoom, room_inventory_with, workspace_record_for_s
 mod gate;
 mod ttyd;
 
-pub use gate::{GateAuth, RelayTarget};
+pub use gate::RelayTarget;
 
 const TTYD_AMBIENT_CONTEXT_ENV: [&[&str]; 2] = [
     &[
@@ -492,21 +492,18 @@ pub fn create_token(config: &MachineConfig, name: &str) -> Result<TokenCreated> 
     ttyd::create_token(config, name)
 }
 
-pub fn gate_authorization() -> Result<String> {
-    ttyd::authorization_header()
-}
-
 pub fn serve_gate(
     listen: SocketAddr,
     upstream: SocketAddr,
     allow: &[String],
-    auth: Option<GateAuth>,
+    auth: WebAuth,
+    auth_users: Vec<String>,
 ) -> Result<()> {
     let allow = allow
         .iter()
         .map(|value| gate::Cidr::parse(value))
         .collect::<Result<Vec<_>>>()?;
-    gate::serve(listen, upstream, allow, auth)
+    gate::serve(listen, upstream, allow, auth, auth_users)
 }
 
 pub fn serve_tunnel_relay(listener: TcpListener, target: Arc<Mutex<RelayTarget>>) -> Result<()> {
