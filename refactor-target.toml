@@ -267,7 +267,7 @@ surface-budget = 57
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1623
+surface-budget = 1621
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -706,7 +706,7 @@ allowed-dependencies = [
     # Reads launch ancestry variables through the frame-aware env accessor.
     "utils::env",
 ]
-surface-budget = 17
+surface-budget = 15
 
 [[module]]
 path = "crates/rimz/src/harness/plan.rs"
