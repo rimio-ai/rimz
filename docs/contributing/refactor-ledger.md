@@ -351,8 +351,8 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `web` | holds; landed pass-28b | `83b184ffb` | 30 | `pixel_ttyd_pids` is the renderer's one read of current-page ttyd daemons. |
 | `pixel_wire` | holds; landed pass-28b | `67e525bf6` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
 | `workspace` | holds; landed pass-22b; pass-r1-003 | `03a73e5a81` | 30 | owns the room identity pin keys, the verified env-pin reader (`verified_env_pin`) and `workspace.json`. |
-| `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
-| `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
+| `worktree` | holds; landed pass-8; pass-23b; pass-r1-037 | `6967f2225c` | 30 | outside the module only the sidebar's refresh pass handles a `LandedMemo`; `add_worktree` is the one place that runs `git worktree add`; one assembly builds the checkout and branch statuses. |
+| `forge` | holds; landed pass-8; pass-24c; pass-r1-037 | `6967f2225c` | 30 | one Gitea list parser returns the links by branch and the open set, one typed reader serves the `pr`, `facts`, `sha` and `open` aliases of the GitHub bulk response; `PrLink` floored by `RefreshedLanes::pr_states`. |
 | `osc` | holds; landed pass-8; pass-24c | `11b68c9b9a` | 30 | one escape writer. |
 | `build_id` | holds; landed pass-8; pass-24c; pass-34a | `ccd385fc2` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
