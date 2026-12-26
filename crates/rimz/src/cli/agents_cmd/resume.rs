@@ -20,7 +20,7 @@ use rimz::harness::resume::{
 use rimz::mux::{ResumeTab, SplitPaneOptions, SplitPlacement, SplitTarget};
 
 use super::placement::{self, Placement, PlacementErrors, PlacementRequest};
-use super::{GlobalFlags, RoomContext, RoomSizing};
+use super::{GlobalFlags, RoomContext};
 
 fn validate_recorded_resume(
     agent: &rimz::agents::AgentState,
@@ -507,8 +507,7 @@ fn resume_selected(
         }
     };
     let mux = rimz::room::require_live_mux(globals.mux, workspace)?;
-    let room =
-        RoomContext::from_resolved(workspace, machine.clone(), mux, RoomSizing::OrdinaryTab)?;
+    let room = RoomContext::from_resolved(workspace, machine.clone(), mux)?;
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(args.cohort.bg, caller.as_ref());
     let lane_path = match source {
@@ -796,12 +795,7 @@ pub(super) fn resume_lane(
     if fresh {
         machine_config.require_readable_core_for_launch()?;
     }
-    let room = RoomContext::from_resolved(
-        &workspace,
-        machine_config.clone(),
-        mux,
-        RoomSizing::OrdinaryTab,
-    )?;
+    let room = RoomContext::from_resolved(&workspace, machine_config.clone(), mux)?;
     let backend = room.backend();
     let mut projection = store
         .runtime_projection(rimz::RuntimeScope::Audit)

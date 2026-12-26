@@ -208,7 +208,6 @@ fn execute_fresh(
             &fresh.context.workspace,
             fresh.context.machine.clone(),
             mux,
-            crate::room::RoomSizing::Birth,
         )?
         .with_agent_shell_persistence(fresh.agent_shell_persistence);
         if let Some(reason) = budget_gate(&fresh, false) {

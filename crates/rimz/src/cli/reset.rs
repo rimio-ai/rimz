@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use super::{AttachFlags, GlobalFlags, StartArgs};
-use rimz::room::{RoomContext, RoomSizing};
+use rimz::room::RoomContext;
 use rimz::workspace::WorkspaceResolver;
 
 #[derive(Debug, Args)]
@@ -88,12 +88,7 @@ pub fn run(args: ResetArgs, globals: &GlobalFlags) -> Result<()> {
     if let Some(room) = incompatible {
         super::render::room::print_replaced_room(&room.replace(backend.as_ref())?)?;
     } else {
-        let context = RoomContext::from_resolved(
-            &workspace,
-            super::machine_config(),
-            mux,
-            RoomSizing::OrdinaryTab,
-        )?;
+        let context = RoomContext::from_resolved(&workspace, super::machine_config(), mux)?;
         let report = context.reset(args.hard)?;
         super::render::room::print_reset_report(&report)?;
     }

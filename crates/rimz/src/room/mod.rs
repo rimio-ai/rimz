@@ -142,15 +142,6 @@ pub fn pane_identity_env(
     )
 }
 
-/// Terminal sizing policy for room operations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RoomSizing {
-    /// Resolve one terminal-size seed for a room/session birth.
-    Birth,
-    /// Leave view sizing unknown for a tab opened inside a live room.
-    OrdinaryTab,
-}
-
 /// Identity source for a managed room birth.
 #[derive(Clone, Copy)]
 pub enum RoomBirthSource<'a> {
@@ -184,21 +175,18 @@ impl RoomContext {
         source: RoomBirthSource<'_>,
         machine_config: Arc<MachineConfig>,
         mux: MuxName,
-        logins: Option<&crate::ids::RoomLogins>,
+        logins: &crate::ids::RoomLogins,
         admission: BirthAdmission,
     ) -> Result<Self> {
         let mut context = match source {
             RoomBirthSource::Resolved(workspace) => {
-                let mut context =
-                    Self::from_resolved(workspace, machine_config, mux, RoomSizing::Birth)?;
+                let mut context = Self::from_resolved(workspace, machine_config, mux)?;
                 context.claims_owner = true;
                 context
             }
-            RoomBirthSource::Recorded(record) => {
-                Self::from_record(record, machine_config, mux, RoomSizing::Birth)?
-            }
+            RoomBirthSource::Recorded(record) => Self::from_record(record, machine_config, mux)?,
         };
-        context.birth_logins = logins.cloned();
+        context.birth_logins = Some(logins.clone());
         context.birth_admission = Some(admission);
         Ok(context)
     }
@@ -210,7 +198,7 @@ impl RoomContext {
         explicit: Option<MuxName>,
     ) -> Result<Self> {
         let mux = crate::mux::auto_detect_backend(explicit)?;
-        let context = Self::from_resolved(workspace, machine_config, mux, RoomSizing::OrdinaryTab)?;
+        let context = Self::from_resolved(workspace, machine_config, mux)?;
         require_live_session(context.backend(), &workspace.session_name)?;
         Ok(context)
     }
@@ -220,11 +208,10 @@ impl RoomContext {
         workspace: &ResolvedWorkspace,
         machine_config: Arc<MachineConfig>,
         mux: MuxName,
-        sizing: RoomSizing,
     ) -> Result<Self> {
         let mut workspace = workspace.clone();
         workspace.mux_hint = Some(mux);
-        Self::new(workspace, machine_config, mux, sizing, None)
+        Self::new(workspace, machine_config, mux, None)
     }
 
     /// Build context from durable workspace identity.
@@ -232,14 +219,12 @@ impl RoomContext {
         record: &WorkspaceRecord,
         machine_config: Arc<MachineConfig>,
         mux: MuxName,
-        sizing: RoomSizing,
     ) -> Result<Self> {
         let workspace = Self::workspace_from_record(record, mux);
         Self::new(
             workspace,
             machine_config,
             mux,
-            sizing,
             Some(crate::workspace::resolve_recorded_rimz_bin(
                 &record.workspace_id,
                 record.rimz_bin.as_deref(),
@@ -267,7 +252,6 @@ impl RoomContext {
         workspace: ResolvedWorkspace,
         machine_config: Arc<MachineConfig>,
         mux: MuxName,
-        sizing: RoomSizing,
         rimz_bin: Option<PathBuf>,
     ) -> Result<Self> {
         let state = StatePaths::for_project_root(&workspace.project_root)
@@ -287,12 +271,6 @@ impl RoomContext {
             .context("preparing adapter runtime directories")?;
         let mux_config = MultiplexerConfig::from(machine_config.as_ref());
         let width = SidebarWidth::from_config(&machine_config.theme);
-        let detected_size = match sizing {
-            RoomSizing::Birth => {
-                crate::mux::detect_terminal_size().or_else(crate::mux::client_size_from_env)
-            }
-            RoomSizing::OrdinaryTab => None,
-        };
         let mut extra_env = crate::agents::registry::room_env(&runtime);
         for key in [
             crate::harness::loop_task::LOOP_TASK_ENV,
@@ -309,7 +287,7 @@ impl RoomContext {
             mux_config,
             extra_env,
             width,
-            detected_size,
+            detected_size: None,
             rimz_bin,
             state,
             runtime,
@@ -915,7 +893,6 @@ mod tests {
                 workspace.clone(),
                 Arc::new(MachineConfig::default()),
                 mux,
-                RoomSizing::OrdinaryTab,
                 Some(PathBuf::from("rimz")),
             )
             .expect("room context");

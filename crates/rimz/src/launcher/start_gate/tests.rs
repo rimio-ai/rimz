@@ -1125,7 +1125,6 @@ fn verify_retry_reuses_turn_and_never_queues_again() {
             &room.workspace,
             machine.clone(),
             crate::ids::MuxName::Tmux,
-            crate::room::RoomSizing::OrdinaryTab,
         )
         .unwrap(),
     );
@@ -7783,7 +7782,6 @@ fn labeled_supervised_and_retry_reservation_lifecycle() {
                 &room.workspace,
                 machine.clone(),
                 crate::ids::MuxName::Tmux,
-                crate::room::RoomSizing::OrdinaryTab,
             )
             .unwrap(),
         ));

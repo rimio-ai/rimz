@@ -418,7 +418,6 @@ fn prepare_child_resume(
         &parent_workspace,
         machine,
         parent_pane.pane_id.mux(),
-        crate::room::RoomSizing::OrdinaryTab,
     )?;
     let env = relaunch_identity_env(
         &parent_workspace,
