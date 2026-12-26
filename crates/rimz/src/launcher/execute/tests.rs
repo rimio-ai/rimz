@@ -32,13 +32,7 @@ impl Fixture {
             mux_hint: Some(MuxName::Tmux),
         };
         let machine = Arc::new(crate::config::MachineConfig::default());
-        let room = RoomContext::from_resolved(
-            &workspace,
-            machine.clone(),
-            MuxName::Tmux,
-            crate::room::RoomSizing::OrdinaryTab,
-        )
-        .unwrap();
+        let room = RoomContext::from_resolved(&workspace, machine.clone(), MuxName::Tmux).unwrap();
         let launch = crate::worktree::resolve_launch_checkout(
             &workspace,
             &machine.agents.worktree,

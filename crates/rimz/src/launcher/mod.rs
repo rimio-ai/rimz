@@ -1575,7 +1575,6 @@ fn settle_layout(
                         workspace,
                         machine_config.clone(),
                         crate::mux::auto_detect_backend(ctx.mux)?,
-                        crate::room::RoomSizing::Birth,
                     )?,
                     RoomEntry::Birth,
                 ),

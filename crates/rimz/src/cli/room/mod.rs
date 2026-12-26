@@ -17,7 +17,7 @@ use rimz::room::session::{
     pick_mux_for_session, session_is_live, session_probe_retry_timeout, session_probe_timeout,
     workspace_record_for_session,
 };
-use rimz::room::{AttendedRecovery, Rebirth, RoomBirth, RoomBirthSource, RoomContext, RoomSizing};
+use rimz::room::{AttendedRecovery, Rebirth, RoomBirth, RoomBirthSource, RoomContext};
 use rimz::utils::time::format_duration_bound;
 use rimz::{RuntimePaths, workspace::record::WorkspaceRecord};
 
@@ -353,7 +353,7 @@ pub(crate) fn ensure_session_room_for_web(
 pub(crate) fn web_room_for_session(session: &str, globals: &GlobalFlags) -> Result<RoomContext> {
     let mux = render::room::present_mux_pick(pick_mux_for_session(session, globals.mux))?;
     let record = workspace_record_for_web_session(session)?;
-    RoomContext::from_record(&record, machine_config(), mux, RoomSizing::OrdinaryTab)
+    RoomContext::from_record(&record, machine_config(), mux)
 }
 
 pub(crate) fn existing_web_room_for_path(
@@ -374,7 +374,7 @@ pub(crate) fn existing_web_room_for_path(
     };
     let mux =
         render::room::present_mux_pick(pick_mux_for_session(&record.session_name, globals.mux))?;
-    RoomContext::from_record(&record, machine_config(), mux, RoomSizing::OrdinaryTab)
+    RoomContext::from_record(&record, machine_config(), mux)
 }
 
 fn managed_context_from_ready(ready: ReadyRoom) -> Result<RoomContext> {
@@ -687,24 +687,21 @@ fn prepare_room(
     let background_view = starting;
 
     let ready = if let Some((source, admission)) = admitted {
-        let mut context = RoomContext::prepare_birth(
-            source,
-            machine_config.clone(),
-            mux,
-            Some(&requested),
-            admission,
-        )?
-        .with_agent_shell_persistence(match &entry {
-            RoomEntry::StartDetached {
-                agent_shell_persistence,
-                ..
-            } => *agent_shell_persistence,
-            _ => rimz::harness::launch::AgentShellPersistence::Room,
-        })
-        .saving_terminal_path(matches!(
-            entry,
-            RoomEntry::Start { .. } | RoomEntry::AttachCwd { .. } | RoomEntry::AttachSession { .. }
-        ));
+        let mut context =
+            RoomContext::prepare_birth(source, machine_config.clone(), mux, &requested, admission)?
+                .with_agent_shell_persistence(match &entry {
+                    RoomEntry::StartDetached {
+                        agent_shell_persistence,
+                        ..
+                    } => *agent_shell_persistence,
+                    _ => rimz::harness::launch::AgentShellPersistence::Room,
+                })
+                .saving_terminal_path(matches!(
+                    entry,
+                    RoomEntry::Start { .. }
+                        | RoomEntry::AttachCwd { .. }
+                        | RoomEntry::AttachSession { .. }
+                ));
         let cwd = match source {
             RoomBirthSource::Resolved(workspace) => workspace.worktree_root.clone(),
             RoomBirthSource::Recorded(record) => record.project_root.clone(),

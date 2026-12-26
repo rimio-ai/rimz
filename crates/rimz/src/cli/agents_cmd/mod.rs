@@ -92,7 +92,7 @@ use rimz::harness::run_timeout::RunTimeoutRequest;
 use rimz::harness::spec::{Cell, LayoutSpec};
 use rimz::ids::{AgentKind, AgentSessionId};
 use rimz::mux::{LayoutColumn, LayoutPanes, PaneCmd, own_pane_id};
-use rimz::room::{RoomContext, RoomSizing};
+use rimz::room::RoomContext;
 use rimz::sidebar::refresh::usage::AccountUsageRefreshRequest;
 use rimz::store::run::{RunRecord, RunStatus};
 use rimz::store::{

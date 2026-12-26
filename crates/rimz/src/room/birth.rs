@@ -201,6 +201,8 @@ impl RoomContext {
 
     /// Execute shared room birth ordering for a normal or supervised caller.
     pub fn birth(&mut self, birth: RoomBirth) -> Result<BirthOutcome> {
+        self.detected_size =
+            crate::mux::detect_terminal_size().or_else(crate::mux::client_size_from_env);
         let BirthAdmission {
             session_name,
             pre_existed,

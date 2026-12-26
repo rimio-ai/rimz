@@ -6,7 +6,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use rimz::room::{FixedView, RoomContext, RoomSizing};
+use rimz::room::{FixedView, RoomContext};
 
 use super::{GlobalFlags, render};
 
@@ -52,12 +52,7 @@ pub fn run(args: TabArgs, globals: &GlobalFlags) -> Result<()> {
     let mux = rimz::mux::auto_detect_backend(globals.mux)?;
     let record = rimz::room::session::workspace_record_for_session(&session)?
         .ok_or_else(|| anyhow::anyhow!("session {session} is not a managed RimZ room"))?;
-    let room = RoomContext::from_record(
-        &record,
-        super::machine_config(),
-        mux,
-        RoomSizing::OrdinaryTab,
-    )?;
+    let room = RoomContext::from_record(&record, super::machine_config(), mux)?;
     let shown = match args.command {
         TabSubcmd::Dashboard { .. } => room.show_dashboard()?,
         TabSubcmd::Daemons { .. } => room.show_daemons()?,
