@@ -255,6 +255,50 @@ fn quote_and_display_are_shell_safe() {
 }
 
 #[test]
+fn quote_remote_path_only_expands_whole_home_component() {
+    assert_eq!(quote_remote_path("$HOME"), "\"$HOME\"");
+    assert_eq!(quote_remote_path("$HOME/"), "\"$HOME\"'/'");
+    assert_eq!(
+        quote_remote_path("$HOME/code/query-engine"),
+        "\"$HOME\"'/code/query-engine'"
+    );
+    assert_eq!(quote_remote_path("$HOMEBREW/x"), "\"$HOME\"/'$HOMEBREW/x'");
+    assert_eq!(quote_remote_path("$HOME_DIR/x"), "\"$HOME\"/'$HOME_DIR/x'");
+
+    let plan = attach_plan("dev-box:$HOMEBREW/x", false, None, TermPlan::Keep, false);
+    let (preflight, path) = plan
+        .path_preflight(Path::new("/tmp/rimz.sock"))
+        .expect("path target has a preflight");
+    assert_eq!(path, "$HOMEBREW/x");
+    assert_eq!(
+        preflight.args.last().map(String::as_str),
+        Some("test -d \"$HOME\"/'$HOMEBREW/x'")
+    );
+
+    for (raw, expected) in [
+        ("$HOME", "/home/u"),
+        ("$HOME/code/query-engine", "/home/u/code/query-engine"),
+        ("$HOMEBREW/x", "/home/u/$HOMEBREW/x"),
+        ("$HOME_DIR/x", "/home/u/$HOME_DIR/x"),
+    ] {
+        let quoted = quote_remote_path(raw);
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("printf '%s' {quoted}")])
+            .env("HOME", "/home/u")
+            .env("HOMEBREW", "/opt/homebrew")
+            .env("HOME_DIR", "/var/other")
+            .output()
+            .expect("expand quoted path in /bin/sh");
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).expect("utf-8"),
+            expected,
+            "quoted form {quoted} for {raw}"
+        );
+    }
+}
+
+#[test]
 fn master_spec_pins_supervised_lifecycle_and_has_no_remote_command() {
     let spec = attach_plan("dev-box:query-engine", false, None, TermPlan::Keep, false).master(
         Path::new("/tmp/rimz.sock"),
