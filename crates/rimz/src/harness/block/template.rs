@@ -1,6 +1,3 @@
-//! The answer `rimz workflow try` offers for a call it has none for: the result the call's block
-//! gives, read from that result's schema with a placeholder in each value.
-
 use serde_json::{Map, Value};
 
 use super::{
@@ -8,11 +5,6 @@ use super::{
 };
 use crate::harness::when::WhenExpr;
 
-/// The result a call of `block` with `object` gives, each value a placeholder: an empty string,
-/// zero, `false`, `null`, a literal or a union's first member, an empty list, `{}` for `object`
-/// or `any`, or an object shape with its required fields. An agent's call with a `schema` string
-/// gives a placeholder derived from that parsed type (`schema: null` gives the default agent
-/// result), and a watch's `readings` name each key its condition reads, unread.
 pub fn template(block: BlockName, object: &Value) -> Value {
     let result = match block {
         BlockName::Agent => {

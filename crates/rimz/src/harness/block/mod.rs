@@ -1,16 +1,3 @@
-//! The eight blocks a workflow script calls: one Rust type, one schema, and one parser per
-//! block, each block's result, and the one failure a call that did not end as asked gives in
-//! place of a result. Beside them, the two field grammars a script also reads by hand: a
-//! duration (`ms`) and a condition's truth over readings (`reads`).
-//!
-//! The parser knows its caller: a script awaits its calls, so the fields that tell RimZ when to
-//! wake a calling agent are refused there. A field grammar this module cannot reach without
-//! the loop scheduler (a `schedule` block's `cron` value) is checked by the booking.
-//!
-//! A doc on a block's type or one of its fields is also the text `rimz workflow types` prints,
-//! which `tests::the_types_are_stable` pins: a change to one accepts that snapshot in the same
-//! commit, and a note for maintainers goes in a `//` comment instead.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -31,15 +18,12 @@ pub use template::template;
 pub use type_schema::Schema;
 pub use typescript::typescript;
 
-/// Who made a call: an agent through its MCP tool, or a workflow script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Caller {
     Tool,
     Script,
 }
 
-/// The name of a block, which is also the name of its script function and, for every block but
-/// `now` and `sleep`, of its tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockName {
@@ -68,24 +52,15 @@ impl BlockName {
     }
 }
 
-/// One block: its object, the fields a script may not pass, and its result.
 pub(crate) trait Block: DeserializeOwned + JsonSchema {
     const NAME: BlockName;
-    /// Fields that tell RimZ when to wake a calling agent, or that belong to a script's own run;
-    /// a script awaits its calls, so the parser refuses these from one.
     const SCRIPT_REFUSED: &'static [&'static str] = &[];
-    /// A block with no fields: a script calls it bare, as `now()`, and its call's object is `{}`.
     const BARE: bool = false;
-    /// What an awaited call gives.
     type Result: JsonSchema;
 
-    /// Why an object that fits the block's shape still cannot run.
     fn refusal(&self, caller: Caller) -> Option<String>;
 }
 
-/// Deserializer for the retired JSON `agent` key on `block::Agent`, `SelfMoltArgs`, and
-/// `FanoutTask`. Consumes any value (including `null` or a non-string) so serde never reports a
-/// type mismatch before the retirement error, then refuses naming `harness` and `model`.
 pub fn retired_agent_field<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(), D::Error> {
@@ -95,8 +70,6 @@ pub fn retired_agent_field<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
-/// Remove a hidden tombstone or merged top-level key from a serde `expected one of ...` list so
-/// unknown-field errors never advertise it.
 pub fn drop_expected_field(mut reason: String, field: &str) -> String {
     if let Some((head, tail)) = reason.split_once("expected one of ") {
         let mid = format!(", `{field}`");
@@ -107,7 +80,6 @@ pub fn drop_expected_field(mut reason: String, field: &str) -> String {
     reason
 }
 
-/// Parse a block's object for `caller`: the typed block, or the sentence that refuses it.
 pub(crate) fn parse<B: Block>(object: Value, caller: Caller) -> Result<B, String> {
     let Value::Object(fields) = &object else {
         return Err(format!(
@@ -133,17 +105,12 @@ pub(crate) fn parse<B: Block>(object: Value, caller: Caller) -> Result<B, String
     }
 }
 
-/// Lowercase hex SHA-256 over the block's name, a newline, and the canonical JSON of the
-/// object it was called with (keys sorted at every depth), so a call's digest covers everything
-/// it passed, a prompt's text included.
 pub(in crate::harness) fn digest(block: BlockName, object: &Value) -> String {
     let mut text = format!("{}\n", block.as_str());
     write_canonical(&mut text, object);
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-/// The field that tells one call of a block from another, as `rimz workflow try` and a run's
-/// answer log show it.
 pub fn summary(block: BlockName, object: &Value) -> String {
     let field = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
     match block {
@@ -203,10 +170,6 @@ fn write_canonical(out: &mut String, value: &Value) {
     }
 }
 
-/// The draft-07 schema of `T`, inlined, with an optional field's `null` dropped: a caller
-/// omits a field rather than passing `null`. A value that holds `null` (a map's) keeps it.
-/// Every MCP tool's input schema is made here too, a tool's arguments that are no block's
-/// included.
 pub(crate) fn schema<T: JsonSchema>() -> Value {
     let mut schema = schemars::generate::SchemaSettings::draft07()
         .with(|settings| {
@@ -312,18 +275,12 @@ pub struct Agent {
     /// and a script's call read timed out. A script's call pauses this clock while the agent
     /// waits on the user; the MCP tool's clock runs from launch without pausing. None by default.
     pub timeout: Option<String>,
-    /// Ask for an `AGENT_REPORT` when the agent settles (`true`), or suppress a `stay: false`
-    /// run's report (`false`). Absent follows `stay`: staying agents send no report, while
-    /// `stay: false` reports by default.
     pub report: Option<bool>,
     #[serde(default, rename = "agent", deserialize_with = "retired_agent_field")]
     #[schemars(skip)]
     pub(crate) _agent: (),
 }
 
-/// How long a launched agent stays: until it is closed, until its turn ends, or until it has
-/// rested a duration after its first turn ends. A tool or a script spells it `true`, `false`,
-/// or a duration, each also as a string; `rimz agents --stay` parses the same strings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stay {
     #[default]
@@ -333,7 +290,6 @@ pub enum Stay {
 }
 
 impl Stay {
-    /// The rest a `Rest` stay closes after.
     pub(crate) fn rest(self) -> Option<std::time::Duration> {
         match self {
             Self::Rest(rest) => Some(rest),
@@ -404,8 +360,6 @@ impl<'de> Deserialize<'de> for Stay {
     }
 }
 
-/// A boolean or a string, written by hand: a derived union renders an `anyOf`, which no tool
-/// schema carries.
 impl JsonSchema for Stay {
     fn inline_schema() -> bool {
         true
@@ -420,7 +374,6 @@ impl JsonSchema for Stay {
     }
 }
 
-/// What an agent's call gives without a `schema`; with one, the answer it handed in.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AgentResult {
@@ -457,12 +410,9 @@ pub struct Team {
     /// seat waits on the user; the MCP tool's clock runs from launch without pausing. None by
     /// default.
     pub timeout: Option<String>,
-    /// Ask for a `TEAM_REPORT` each time the team's board reaches `Done` (`true`). Absent or
-    /// `false`: no report is sent; read the result with `join`.
     pub report: Option<bool>,
 }
 
-/// What a team's call gives.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TeamResult {
@@ -470,7 +420,6 @@ pub(crate) struct TeamResult {
     pub report: String,
 }
 
-/// Which ending of a command wakes the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum On {
@@ -490,10 +439,7 @@ pub struct Shell {
     /// A JSON object the command reads as `input` from the `context.json` in the directory
     /// `RIMZ_WORKFLOW_DIR` names to it.
     pub input: Option<Map<String, Value>>,
-    /// Wake only on this outcome (default either; `fail` for a server left running).
     pub on: Option<On>,
-    /// Repeating status interval while the command runs, whatever `on` says (never a stop); 20m
-    /// when absent.
     pub check_in: Option<String>,
     /// Directory to run in; relative paths read against, and omitting defaults to, the caller's
     /// base (an agent's session start directory, or a script body's base).
@@ -503,7 +449,6 @@ pub struct Shell {
     pub timeout: Option<String>,
 }
 
-/// What a command's call gives.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShellResult {
@@ -524,7 +469,6 @@ pub struct Watch {
     /// What you will do on waking, one line, cut past 60 characters; the wake carries only what
     /// fired.
     pub label: Option<String>,
-    /// One still-not-met notice after this long (never a stop); 30m when absent.
     pub check_in: Option<String>,
     /// Directory to arm in, whose branch bare forge terms read; relative paths read against, and
     /// omitting defaults to, the caller's base (an agent's session start directory, or a script
@@ -535,7 +479,6 @@ pub struct Watch {
     pub timeout: Option<String>,
 }
 
-/// What a watch's call gives.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WatchResult {
@@ -544,7 +487,6 @@ pub(crate) struct WatchResult {
     pub readings: BTreeMap<String, Option<String>>,
 }
 
-/// Which workflow a `workflow` block names, and its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowTarget<'a> {
     Name(&'a str),
@@ -553,7 +495,6 @@ pub enum WorkflowTarget<'a> {
 }
 
 impl<'a> WorkflowTarget<'a> {
-    /// The workflow's name, path, or script text.
     pub(in crate::harness) const fn text(self) -> &'a str {
         match self {
             Self::Name(text) | Self::Path(text) | Self::Script(text) => text,
@@ -570,9 +511,6 @@ impl<'a> WorkflowTarget<'a> {
 }
 
 /// Runs a workflow; the call gives what its script returned, and fails with what it threw.
-// Read by key, or by a type of their own, where a change of this shape does not stop compiling:
-// `summary`, `workflow_run::step::owner`, `cli::workflow_view::render::format_what_ran`, and
-// `mcp_tools::schedule::ScriptBookedWorkflow`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -589,7 +527,6 @@ pub(in crate::harness) struct Workflow {
     pub script: Option<String>,
     /// Any JSON value, which the script reads as the global `args`.
     pub args: Option<Value>,
-    /// RimZ-owned worktree to run in, created when missing; not with `cwd`.
     pub worktree: Option<String>,
     /// Existing directory the called workflow's steps work in unless a step names its own
     /// place: absolute, or relative to the caller's base (must be a checkout root when booked
@@ -598,7 +535,6 @@ pub(in crate::harness) struct Workflow {
     /// How long the call may take (`8h`, `5d`); pauses while an agent or team step under it waits
     /// on the user. None by default.
     pub timeout: Option<String>,
-    /// The run's launch cap.
     pub max_launches: Option<u32>,
     /// When to give up capacity waits: a workflow time (`8h`, `18:00`, `mon 09:00`, a date, a
     /// date-time, or a timestamp).
@@ -606,12 +542,10 @@ pub(in crate::harness) struct Workflow {
     /// Launch agent steps past every capacity hold.
     #[serde(default)]
     pub skip_capacity: bool,
-    /// Send no report when the run ends and do not hold the calling session open.
     #[serde(default)]
     pub detach: bool,
 }
 
-/// What fires a booking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ScheduleTrigger {
@@ -620,7 +554,6 @@ pub enum ScheduleTrigger {
     When,
 }
 
-/// The block a booking launches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ScheduleTool {
@@ -630,7 +563,6 @@ pub enum ScheduleTool {
     Shell,
 }
 
-/// What a repeating booking does about a trigger during a live fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ScheduleOverlap {
@@ -682,7 +614,6 @@ pub struct Schedule {
     pub max_strikes: Option<u32>,
 }
 
-/// What a booking's call gives.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScheduleResult {
@@ -702,32 +633,21 @@ pub(in crate::harness) struct Now {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(in crate::harness) struct Sleep {
-    /// How long to sleep, in the grammar `timeout` takes (`15m`, `2h`, `3d`).
     #[serde(rename = "for")]
     pub duration: String,
 }
 
-/// Why a call did not end as asked, or why a run ended without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Cause {
-    // A command's nonzero exit.
     Exit,
-    // An agent or a team gone with its task unfinished.
     Died,
     Timeout,
-    // A launch whose wait for headroom was given up.
     Capacity,
-    // An agent whose answers never fit its schema, a call whose object does not fit its block,
-    // or a script over a cap.
     Invalid,
-    // A replayed call whose block or object differs from the one its log answers.
     Replay,
-    // A script that can run no further while no call of it but a `workflow` call is open.
     Stuck,
-    // A run that would launch past its launch cap.
     Launches,
-    // A run whose script would make a call past its step cap.
     Steps,
 }
 
@@ -779,7 +699,6 @@ impl Cause {
         }
     }
 
-    /// The causes a call can fail with and a workflow script can catch.
     pub(in crate::harness) const fn catchable() -> &'static [Self] {
         &[
             Self::Exit,
@@ -852,8 +771,6 @@ impl Block for Watch {
 }
 
 impl Workflow {
-    /// The single workflow target this call names (`name`, `path`, or `script`), or `None` when
-    /// none or more than one is set.
     pub(in crate::harness) fn target(&self) -> Option<WorkflowTarget<'_>> {
         match (
             self.name.as_deref(),
@@ -933,7 +850,6 @@ impl Block for Schedule {
         let value_refusal = match self.trigger {
             At => at_refusal("value", &self.value),
             When => when_refusal("value", &self.value),
-            // The cron grammar lives with the loop scheduler, which the booking reaches.
             Cron => blank_field(&[("value", &self.value)]),
         };
         value_refusal
@@ -966,14 +882,10 @@ impl Block for Sleep {
 }
 
 impl Schedule {
-    /// Whether the booking's trigger can fire more than once.
     pub(crate) fn repeats(&self) -> bool {
         self.trigger == ScheduleTrigger::Cron || self.repeat
     }
 
-    /// `arguments`, with top-level `worktree` merged in, as the launch each fire stores. A fire
-    /// starts it afresh, outside any script, so it parses as a tool's call. A `shell` call takes
-    /// no `worktree`: its fires run the command in the tree the row's own `worktree` names.
     pub(crate) fn booked<B: Booked>(&self) -> Result<B, String> {
         let mut carried = self.arguments.clone();
         if let Some(worktree) = &self.worktree
@@ -998,12 +910,8 @@ impl Schedule {
     }
 }
 
-/// A launch a booking stores for its fires, which pass each of its fields as a word of a `rimz`
-/// argv.
 pub(crate) trait Booked: Sized {
-    /// The carried object, parsed as a call of its own and refused with that call's sentence.
     fn parse_call(object: Value) -> Result<Self, String>;
-    /// Why a call that runs on its own cannot ride a fire's stored launch.
     fn booking_refusal(&self) -> Option<String>;
 }
 
@@ -1060,8 +968,6 @@ impl Booked for Agent {
                     .then(|| "`arguments.profile` is a profile, not an address or scope".to_owned())
             })
             .or_else(|| {
-                // `launch` is the verb a launch spec may follow, so a spec named that is a verb
-                // too.
                 let launches = profile != "launch"
                     && crate::pane::command_is_launch_chrome(&format!(
                         "rimz agents {profile} prompt"
@@ -1132,8 +1038,6 @@ impl Booked for Workflow {
     }
 }
 
-/// A carried call's refusal, pointed at `arguments`. Top-level `worktree` is merged in before
-/// the parse, so a refusal naming it says so, and a list of expected fields drops it.
 fn carried_reason(reason: String) -> String {
     let reason = drop_expected_field(reason, "worktree");
     if reason.contains("`worktree`") {
@@ -1185,7 +1089,6 @@ fn blank_worktree(worktree: Option<&str>) -> Option<String> {
         .then(|| "`worktree` is blank".to_owned())
 }
 
-/// Why a value a fire's launch passes as a word of its own would read as a flag there.
 pub(crate) fn flag_refusal(field: &str, value: &str) -> Option<String> {
     value
         .starts_with('-')
@@ -1198,15 +1101,11 @@ pub(crate) fn nul_refusal(field: &str, value: Option<&str>) -> Option<String> {
         .then(|| format!("`{field}` holds a NUL character, which a fire's launch cannot pass"))
 }
 
-/// A duration in the grammar `timeout` and `for` take, in milliseconds: what a script's `ms`
-/// gives.
 pub(in crate::harness) fn ms(raw: &str) -> Result<u64, String> {
     let duration = crate::harness::duration::duration(raw).map_err(|error| error.to_string())?;
     u64::try_from(duration.as_millis()).map_err(|error| error.to_string())
 }
 
-/// The truth of condition `when` over `readings` on the one walk a `watch` fires on, three-valued:
-/// none for unknown, and a key absent or `None` is not read. What a script's `reads` gives.
 pub(in crate::harness) fn reads(
     when: &str,
     readings: &BTreeMap<String, Option<String>>,
@@ -1215,15 +1114,10 @@ pub(in crate::harness) fn reads(
     Ok(condition.truth(readings))
 }
 
-/// A launch's `timeout` in the grammar the blocks take it: one number and `s`, `m`, `h`, or
-/// `d`, at most `365d`. `rimz agents`, `rimz teams`, `rimz shell`, and `rimz watch` parse
-/// their `--timeout` with it.
 pub fn timeout(raw: &str) -> Result<std::time::Duration, String> {
     crate::harness::duration::duration(raw).map_err(|error| error.to_string())
 }
 
-/// A duration in the loop scheduler's grammar, which a booking's `for` reaches: more than zero,
-/// with no cap.
 fn delay_refusal(field: &str, raw: Option<&str>) -> Option<String> {
     match crate::utils::time::parse_compact_duration(raw?) {
         Err(error) => Some(format!("`{field}`: {error}")),
@@ -1237,8 +1131,6 @@ fn duration_refusal(field: &str, raw: Option<&str>) -> Option<String> {
     Some(format!("`{field}`: {error}"))
 }
 
-/// A duration a timer repeats or fires after: more than zero, and under a day for a poll or a
-/// notice.
 fn interval_refusal(field: &str, raw: Option<&str>) -> Option<String> {
     let raw = raw?;
     let interval = match crate::harness::duration::duration(raw) {

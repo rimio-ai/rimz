@@ -157,7 +157,7 @@ The caller resolver ([`harness/ancestry.rs`](../../../crates/rimz/src/harness/an
 | launch environment without a launch id | the agent kind plus the ambient pane id | the single live, same-kind, non-provider-subagent row stamped with that pane. More than one match refuses |
 | no launch environment | `from_process_ancestry` | the nearest ancestor whose PID matches a live agent `RuntimeOwner`, and whose process-start token matches when the owner recorded one, preferring the current pane when rows share an owner |
 
-Resolving a launch id to its current occupant, instead of the first row that carries it, keeps a child off an ended predecessor after a compaction, a `/new`, or a fork. Kind corroboration stops a stale cross-provider environment from attaching a child to the wrong row. The second tier covers an agent process that was already running across an upgrade and so has no launch id.
+Resolving a launch id to its current occupant, instead of the first row that carries it, keeps a child off an ended predecessor after a compaction, a `/new`, or a fork. Kind corroboration stops a stale cross-provider environment from attaching a child to the wrong row. The second tier covers an agent process that was already running across an upgrade and so has no launch id. A command acting on its caller's descendants must resolve the caller through `crates/rimz/src/harness/ancestry.rs::resolve_caller` and `crates/rimz/src/harness/ancestry.rs::resolve_launch_caller` (`crates/rimz/src/harness/ancestry.rs::resolve_calling_agent` runs both), never from the pane environment itself.
 
 `resolve_launch_ancestry` then reads the caller's durable `launch_depth` as a launch generation:
 

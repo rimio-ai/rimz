@@ -1,5 +1,3 @@
-//! Agent harness — spawn, address, drive, and reclaim agent sessions.
-
 pub mod ancestry;
 pub mod assist_log;
 pub mod auto_approve;

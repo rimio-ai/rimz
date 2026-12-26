@@ -1,12 +1,5 @@
-//! Durable caller identity and launch-chain policy.
-//!
-//! RimZ-launched providers identify themselves through their launch
-//! environment. A provider running without that environment is identified by
-//! matching its process ancestry against a live durable runtime owner.
-
 use crate::ids::{AgentKind, AgentSessionId};
 
-/// Whether a launch may move the user's focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchFocus {
     Take,
@@ -14,9 +7,6 @@ pub enum LaunchFocus {
 }
 
 impl LaunchFocus {
-    /// A background launch, one an agent makes, one forwarded from an agent's
-    /// mount view, one a loop fire makes, and one a workflow step command makes
-    /// keep the user's focus: automation never moves it.
     pub fn resolve(background: bool, caller: Option<&CallerIdentity>) -> Self {
         if background
             || caller.is_some()
@@ -35,15 +25,12 @@ impl LaunchFocus {
     }
 }
 
-/// Durable launch stamp for an agent started by another agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchAncestry {
-    /// A top-level peer that participates in an agent-launch chain.
     Peer {
         launch_generation: u8,
         launched_by: Option<crate::agents::LaunchedBy>,
     },
-    /// A pane-backed child created through `rimz subagents`.
     Subagent {
         parent_agent_id: AgentSessionId,
         parent_agent_kind: AgentKind,
@@ -51,11 +38,6 @@ pub enum LaunchAncestry {
     },
 }
 
-/// Stable identity for the agent calling a RimZ command.
-///
-/// A launch id is authoritative when present; process ancestry may supply a
-/// legacy session-id alias. Older launch environments without either retain
-/// the unambiguous-pane fallback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerIdentity {
     pub kind: AgentKind,
@@ -162,9 +144,6 @@ fn from_ancestors(
     None
 }
 
-/// The workflow run this process executes a step command for: non-empty `RIMZ_WORKFLOW_RUN`
-/// when no non-empty `RIMZ_AGENT_KIND` is set. Emptiness, not presence, is the test (OpenCode
-/// blanks both variables). A step agent carries both and returns `None`.
 pub fn workflow_run_env() -> Option<String> {
     if env_string(crate::harness::launch::ENV_AGENT_KIND).is_some() {
         return None;
@@ -207,7 +186,6 @@ pub enum LaunchAncestryError {
     SubagentCaller,
 }
 
-/// Check an explicit launch root against the caller's verified room pin.
 pub fn check_launch_room(
     caller: &CallerIdentity,
     pinned: (&crate::ids::WorkspaceId, &crate::ids::WorkspaceDirName),
@@ -229,7 +207,6 @@ pub fn check_launch_room(
     })
 }
 
-/// Resolve the launch generation and optional direct subagent parent.
 pub fn resolve_launch_ancestry(
     caller: Option<&crate::agents::AgentState>,
     subagent: bool,
@@ -261,11 +238,6 @@ pub fn resolve_launch_ancestry(
     }))
 }
 
-/// Resolve the pane-backed agent that owns the current process environment.
-///
-/// Command doorways that operate on the caller's descendants use the same
-/// current launch-row rules as ancestry stamping, so a stale pane environment
-/// cannot select another agent's children.
 pub fn resolve_calling_agent(
     agents: &[crate::agents::AgentState],
 ) -> Result<&crate::agents::AgentState, LaunchAncestryError> {
@@ -278,8 +250,6 @@ pub fn resolve_launch_caller<'a>(
     caller: &CallerIdentity,
 ) -> Result<&'a crate::agents::AgentState, LaunchAncestryError> {
     let resolved = if let Some(launch_id) = caller.launch_id.as_ref() {
-        // A launch's members span kinds once it molts across providers, but
-        // a calling process is its holder only in its own kind.
         crate::address::launch_row(agents, &caller.kind, launch_id)
             .filter(|row| row.kind == caller.kind)
     } else {
@@ -306,11 +276,6 @@ pub fn resolve_launch_caller<'a>(
     Ok(resolved)
 }
 
-/// The agents behind a loop booking, nearest first: `booker`, then each agent that started
-/// the one before it, through its peer launcher or its subagent parent. A row that a loop
-/// fire started takes the firing booking's chain, which the fire stamped on it
-/// (`AgentState::loop_booked_by`), in place of walking further. A link whose row is
-/// unreadable is recorded and ends the walk, as do a repeated id and the bound.
 pub fn booking_chain(
     agents: &[crate::agents::AgentState],
     booker: &crate::agents::AgentState,
@@ -342,10 +307,8 @@ pub fn booking_chain(
     chain
 }
 
-/// The most agents a booking chain records.
 const BOOKING_CHAIN_BOUND: usize = 16;
 
-/// Append `link` unless the chain is full or already holds it; whether it was appended.
 fn extend(chain: &mut Vec<crate::agents::LaunchedBy>, link: crate::agents::LaunchedBy) -> bool {
     let fits = chain.len() < BOOKING_CHAIN_BOUND && !chain.contains(&link);
     if fits {

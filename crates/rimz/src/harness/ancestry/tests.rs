@@ -146,6 +146,12 @@ fn caller_uses_durable_identity_and_only_legacy_missing_ids_use_the_pane() {
     };
     assert!(resolve_launch_caller(&agents, &stale).is_err());
 
+    let wrong_kind = CallerIdentity {
+        kind: AgentKind::new_unchecked("codex"),
+        ..legacy.clone()
+    };
+    assert!(resolve_launch_caller(&agents, &wrong_kind).is_err());
+
     let mut duplicate = agents[0].clone();
     duplicate.agent_id = AgentSessionId::from("duplicate");
     assert!(resolve_launch_caller(&[agents[0].clone(), duplicate], &legacy).is_err());
@@ -233,6 +239,35 @@ fn launch_id_resolves_to_the_live_row_and_stamps_the_launch() {
             })
         );
     }
+
+    let mut molted_old = crate::agents::AgentState::stub("claude", "m-old", AgentStatus::Idle);
+    molted_old.launch_id = Some(AgentSessionId::from("launch-molted"));
+    molted_old.ended_at = Some(jiff::Timestamp::from_second(100).unwrap());
+    let mut molted_new = crate::agents::AgentState::stub("codex", "m-new", AgentStatus::Idle);
+    molted_new.launch_id = Some(AgentSessionId::from("launch-molted"));
+    let molted = [molted_old, molted_new];
+    let claude_caller = CallerIdentity {
+        kind: AgentKind::new_unchecked("claude"),
+        launch_id: Some(AgentSessionId::from("launch-molted")),
+        pane_id: None,
+        name: None,
+        profile: None,
+        role: None,
+    };
+    let codex_caller = CallerIdentity {
+        kind: AgentKind::new_unchecked("codex"),
+        ..claude_caller.clone()
+    };
+    assert_eq!(
+        resolve_launch_caller(&molted, &claude_caller),
+        Err(LaunchAncestryError::UnresolvedCaller)
+    );
+    assert_eq!(
+        resolve_launch_caller(&molted, &codex_caller)
+            .unwrap()
+            .agent_id,
+        "m-new"
+    );
 }
 
 #[test]
@@ -313,7 +348,6 @@ fn booking_chain_walks_launchers_and_parents_into_a_booked_chain() {
     leader.loop_booked_by = vec![link("first-booker"), link("its-launcher")];
     let mut unbooked = launched("unbooked-launcher", "never-read");
     unbooked.loop_task = Some("unbooked".to_owned());
-    // A team member the fire launched: no `loop_task`, no `launched_by`, only the chain.
     let mut member = crate::agents::AgentState::stub("claude", "member", AgentStatus::Idle);
     member.loop_booked_by = vec![link("first-booker")];
     let ids = |chain: Vec<crate::agents::LaunchedBy>| {
