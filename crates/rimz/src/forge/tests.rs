@@ -1028,8 +1028,6 @@ fn github_facts_errors_are_scoped() {
 fn github_check_suite_errors_cost_only_the_fallback() {
     use serde_json::json;
 
-    // The shape GraphQL gives a field the token may not read: the field null, the error at
-    // its path.
     let suites = json!({"nodes": [{"status": "COMPLETED", "conclusion": "FAILURE",
         "checkRuns": {"totalCount": 12}, "workflowRun": null}]});
     let forbidden = |alias: &str| {
@@ -1053,7 +1051,6 @@ fn github_check_suite_errors_cost_only_the_fallback() {
 fn github_queue_field_errors_fail_the_probe() {
     use serde_json::json;
 
-    // A queued PR whose last removal is older: a nulled entry would read as dequeued.
     let mut raw = json!({"data": {"repository": {
         "pr0": {"nodes": [{"number": 42, "state": "OPEN"}]},
         "facts0": {"nodes": [{"number": 42, "headRefOid": "head-a",
@@ -1576,7 +1573,6 @@ fn parses_gt_combined_commit_status() {
 
 #[test]
 fn gt_combined_status_without_statuses_has_no_verdict() {
-    // Gitea's answer for a commit no check reported on: the aggregate reads pending.
     for state in ["pending", "success"] {
         for statuses in [serde_json::Value::Null, serde_json::json!([])] {
             let raw = serde_json::json!({
@@ -1598,7 +1594,6 @@ fn gt_combined_status_without_statuses_has_no_verdict() {
         );
     }
 
-    // A reported status, by count or by record, keeps the aggregate state.
     let pending = serde_json::json!([{"state": "pending", "context": "ci"}]);
     for (count, statuses) in [
         (1, pending.clone()),
@@ -1889,7 +1884,6 @@ fn github_null_rollup_falls_back_to_actions_check_suites_on_sha_and_ref() {
         assert_eq!(response.refs.get(&0), Some(&expected), "ref alias: {case}");
     }
 
-    // PR aliases and their mergeCommit keep the rollup alone.
     let pr_raw = json!({"data": {"repository": {
         "pr0": {"nodes": [{
             "number": 2051,

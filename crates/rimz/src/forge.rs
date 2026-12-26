@@ -1,5 +1,3 @@
-//! Pure forge PR and remote parsing; command execution stays in callers.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
@@ -9,7 +7,6 @@ use crate::store::snapshot::{PrStack, StackPr, WorktreeCi, WorktreePrState};
 
 pub mod pr_state;
 
-/// Signals derived from successful forge probes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForgeSignal {
     CiPassed,
@@ -121,7 +118,6 @@ pub(crate) struct GhBulkPr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GhBulkResponse {
     pub(crate) refs: BTreeMap<usize, Option<WorktreeCi>>,
-    /// The commit each answered branch ref points at, keyed as `refs` is.
     pub(crate) ref_heads: BTreeMap<usize, String>,
     pub(crate) open: Option<Vec<OpenPr>>,
     pub(crate) prs: Vec<Option<GhBulkPr>>,
@@ -462,7 +458,6 @@ fn parse_gh_pr_view_json(raw: &str) -> Result<PrHead, String> {
     })
 }
 
-/// Parse the Gitea pull request from `gt api repos/<slug>/pulls/<N>`.
 fn parse_gt_pr_head_json(raw: &str) -> Result<PrHead, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| format!("gt PR payload: {err}"))?;
     let head = value
@@ -612,9 +607,8 @@ fn clean_segment(segment: &str) -> &str {
 }
 
 const GH_COMMIT_CI_FIELDS: &str = "oid statusCheckRollup { state } checkSuites(last: 20) { nodes { status conclusion checkRuns { totalCount } workflowRun { runNumber workflow { id } } } }";
+const EMPTY_PLAN_REPOSITORY_FIELD: &str = "id";
 
-/// Build one aliased GitHub GraphQL query for branch PRs, commit rollups, and commit check suites
-/// (queried on `sha` and `ref` aliases only, as the fallback when a commit has no rollup).
 pub(crate) fn github_bulk_query(
     include_open: bool,
     repo_slug: &str,
@@ -624,8 +618,7 @@ pub(crate) fn github_bulk_query(
 ) -> String {
     let (owner, repo) = repo_slug.split_once('/').unwrap_or(("", repo_slug));
     let mut fields = Vec::with_capacity(branches.len() + oids.len() + 1);
-    // Keep an empty alias plan valid for a repo whose local HEAD is unavailable.
-    fields.push("id".to_owned());
+    fields.push(EMPTY_PLAN_REPOSITORY_FIELD.to_owned());
     if include_open {
         fields.push("open: pullRequests(first: 100, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number headRefName baseRefName isCrossRepository } }".to_owned());
     }
@@ -664,11 +657,6 @@ fn graphql_string(raw: &str) -> String {
     Value::String(raw.to_owned()).to_string()
 }
 
-/// Parse the indexed aliases from a GitHub bulk GraphQL response.
-///
-/// For `sha` and `ref` commit aliases, CI comes from `statusCheckRollup` when present, falling
-/// back to the commit's Actions `checkSuites` only when `statusCheckRollup` is null. Pull-request
-/// aliases and their merge commits read only `statusCheckRollup`.
 pub(crate) fn parse_github_bulk_response(
     include_open: bool,
     raw: &str,
@@ -827,11 +815,6 @@ pub(crate) fn parse_github_bulk_response(
         id: Option<String>,
     }
 
-    /// The CI of a commit GitHub gives no rollup, from its Actions suites that ran anything.
-    /// Only the newest run of each workflow counts: every dispatch adds a suite of its own, so
-    /// an older failed one would otherwise outlive the run that replaced it. A newest run with
-    /// no check runs counts for nothing and still hides the runs before it: it may be a
-    /// dispatch whose jobs have not started, whose older verdict no longer stands.
     fn ci_from_check_suites(connection: &CheckSuiteConnection) -> Option<WorktreeCi> {
         let mut latest: BTreeMap<Option<&str>, (Option<u64>, &CheckSuite)> = BTreeMap::new();
         for suite in connection.nodes.iter().flatten().flatten() {
@@ -915,8 +898,6 @@ pub(crate) fn parse_github_bulk_response(
     let mut failed_reviews = BTreeSet::new();
     for error in response.errors.iter().flatten() {
         let path = error.get("path").and_then(Value::as_array);
-        // Check suites are only the fallback of a commit with no rollup, so an error inside
-        // them (a token that cannot read Actions runs) costs that fallback, never the probe.
         if path.is_some_and(|path| path.iter().any(|segment| segment == "checkSuites")) {
             continue;
         }
@@ -927,7 +908,6 @@ pub(crate) fn parse_github_bulk_response(
         }) else {
             return Err("github GraphQL response contains errors".to_owned());
         };
-        // A nulled entry or re-arm request would surface a stale removal.
         let queue_field = |segment: &Value| {
             matches!(
                 segment.as_str(),
@@ -1037,11 +1017,9 @@ pub(crate) fn parse_github_bulk_response(
                     .timeline_items
                     .and_then(|removals| removals.nodes)
                     .and_then(|nodes| nodes.into_iter().flatten().next_back())
-                    // A removal by merge belongs to `pr.merged`, even while the PR still reads open.
                     .filter(|removal| removal.reason.as_deref() != Some("merged"))
                     .and_then(|removal| {
                         let at = removal.created_at?;
-                        // An auto-merge request enabled since re-armed the PR.
                         if let Some(enabled_at) = enabled_at
                             && at
                                 .parse::<jiff::Timestamp>()
@@ -1052,7 +1030,9 @@ pub(crate) fn parse_github_bulk_response(
                         Some(pr_state::PrQueueFact::Dequeued {
                             at,
                             reason: removal.reason,
-                            commit: removal.before_commit.and_then(|commit| nonempty(commit.oid)),
+                            commit: removal
+                                .before_commit
+                                .and_then(|commit| nonempty(commit.oid)),
                         })
                     }),
             };
@@ -1184,7 +1164,6 @@ pub(crate) fn parse_gt_pr_list(
     Ok((links, open))
 }
 
-/// Parse the Gitea payload from `gt api repos/<slug>/pulls/<number>`.
 pub(crate) fn parse_gt_pr_detail_json(
     raw: &str,
     origin_slug: Option<&str>,
@@ -1210,7 +1189,6 @@ pub(crate) fn parse_gt_pr_detail_json(
     })
 }
 
-/// Build bounded `gt pr list` argv for open-set and transition probes.
 pub(crate) fn gt_pr_list_args<'a>(state: &'a str, repo_url: &'a str) -> Vec<&'a str> {
     vec![
         "pr",
@@ -1231,7 +1209,6 @@ pub(crate) fn gt_api_args<'a>(endpoint: &'a str, repo_url: &'a str) -> Vec<&'a s
     vec!["api", endpoint, "-R", repo_url, "--no-input"]
 }
 
-/// Build the Gitea combined commit-status endpoint used for CI enrichment.
 pub(crate) fn gt_commit_status_endpoint(repo_slug: &str, branch: &str) -> String {
     let branch = url::form_urlencoded::byte_serialize(branch.as_bytes())
         .collect::<String>()
@@ -1239,11 +1216,6 @@ pub(crate) fn gt_commit_status_endpoint(repo_slug: &str, branch: &str) -> String
     format!("repos/{repo_slug}/commits/{branch}/status")
 }
 
-/// Parse Gitea's combined commit status and the commit it was resolved at.
-///
-/// Gitea answers a commit no check reported on with `state: "pending"`, `total_count: 0`, and
-/// `statuses` null or empty. That response carries no verdict, so the commit has no CI rather
-/// than CI in progress.
 pub(crate) fn parse_gt_combined_status(
     raw: &str,
 ) -> Result<(Option<WorktreeCi>, Option<String>), String> {
@@ -1277,8 +1249,6 @@ pub(crate) fn parse_gt_error_status(stderr: &str) -> Option<u16> {
     })
 }
 
-/// Whether a combined status says outright that no status was reported: a zero `total_count`
-/// and no status record beside it. A response without a count keeps its aggregate state.
 fn reports_no_statuses(object: &serde_json::Map<String, Value>) -> bool {
     object.get("total_count").and_then(Value::as_u64) == Some(0)
         && object

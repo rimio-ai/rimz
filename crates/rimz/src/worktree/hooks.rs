@@ -1,5 +1,3 @@
-//! Machine-local lifecycle commands, captured and bounded before returning to the caller.
-
 use std::process::Stdio;
 use std::time::Duration;
 

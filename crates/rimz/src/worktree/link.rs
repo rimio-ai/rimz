@@ -1,20 +1,9 @@
-//! Symlink directories from the project checkout into a freshly created worktree.
-//!
-//! `.worktreelink` is the sharing twin of `.worktreeinclude`: one relative
-//! directory path per line, with blank lines and `#` comments ignored. RimZ
-//! links those directories from the main checkout into each new worktree, then
-//! registers an anchored exclude pattern so the machine-local link never
-//! dirties the checkout.
-
 use std::path::Path;
 
 use super::include::{has_parent_segment, parse_patterns};
 
 const LINK_FILE: &str = ".worktreelink";
 
-/// Symlink directories listed in `<repo_root>/.worktreelink` into `worktree`,
-/// returning the number of links created. Best-effort: never errors and never
-/// blocks worktree creation; problems surface as `tracing::warn!`.
 pub(crate) fn link_dirs(repo_root: &Path, worktree: &Path) -> usize {
     let link_path = repo_root.join(LINK_FILE);
     let text = match std::fs::read_to_string(&link_path) {

@@ -1,5 +1,3 @@
-//! The PR-state record the sidebar's forge probe publishes and harness policy reads.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -12,49 +10,28 @@ pub(crate) const UNSUPPORTED_REPO_KEY: &str = "<unsupported>";
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub(crate) struct PrStateCache {
-    /// PR link by absolute worktree path.
     #[serde(default)]
     pub states: BTreeMap<String, PrLink>,
-    /// Commit-level CI verdict for paths without a PR link.
     #[serde(default)]
     pub branch_ci: BTreeMap<String, WorktreeCi>,
-    /// Commit SHA the forge reported each `branch_ci` verdict for. An older file
-    /// without this field decodes empty, leaving each verdict's SHA unknown.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) branch_ci_sha: BTreeMap<String, String>,
-    /// Branch PR and head CI readings by repository key, then head branch.
     #[serde(default)]
     pub(crate) branches: BTreeMap<String, BTreeMap<String, BranchRow>>,
-    /// Probe freshness by origin repo key.
     #[serde(default)]
     pub(crate) repos: BTreeMap<String, RepoProbe>,
-    /// Last HEAD SHA observed when a worktree's repo was probed.
     #[serde(default)]
     pub(crate) head_seen: BTreeMap<String, String>,
-    /// Last repo classification seen for a worktree. Supported repos store
-    /// their repo key; definitively unsupported paths store
-    /// `UNSUPPORTED_REPO_KEY`. A path whose discovery failed keeps its prior
-    /// binding. This preserves the no-fork fresh path: per-repo TTL can be
-    /// evaluated before shelling out for branch/remote metadata.
     #[serde(default)]
     pub(crate) path_repos: BTreeMap<String, String>,
-    /// Branch/incarnation identity of each supported worktree's last
-    /// successful PR reading.
     #[serde(default)]
     pub(crate) target_seen: BTreeMap<String, TargetStamp>,
-    /// Retry backoff by worktree path, for needed paths whose latest discovery
-    /// attempt failed on a read rather than finding no forge. Each entry is
-    /// `ok: false` with at least one consecutive failure.
     #[serde(default)]
     pub(crate) discovery_failures: BTreeMap<String, RepoProbe>,
-    /// The needed paths in `path_repos` as `UNSUPPORTED_REPO_KEY` because their HEAD is
-    /// detached, not because their remote has no forge. A reader older than this field reads
-    /// them as no forge, as every reader did before it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) detached: BTreeSet<String>,
 }
 
-/// Opaque snapshot of the PR-state cache produced or reused by a refresh pass.
 #[derive(Debug, Clone)]
 pub struct PrStateSnapshot(pub(crate) PrStateCache);
 
@@ -64,13 +41,8 @@ pub(crate) struct BranchRow {
     pub(crate) pr: Option<PrLink>,
     #[serde(default)]
     pub(crate) ci: Option<WorktreeCi>,
-    /// The commit `ci` was read at, the branch head on the forge; `None` while unknown, as in
-    /// a row an older RimZ wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ci_sha: Option<String>,
-    /// Set on the placeholder a failed first lookup leaves, so the row's first successful
-    /// reading is a first sight and emits no signal. A reader older than this field reads
-    /// the placeholder as a reading of no pull request and no CI, as it did before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unread: bool,
 }
@@ -96,16 +68,12 @@ impl TargetStamp {
 pub struct PrLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) open: Option<OpenPrFacts>,
-    /// Head branch this link was resolved for. Legacy path-only links have no
-    /// stamp and are re-resolved before reuse.
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cross_repo: Option<bool>,
-    /// RimZ worktree creation time this link was resolved for. Legacy links
-    /// have no stamp and are re-resolved before reuse by managed worktrees.
     #[serde(default)]
     pub incarnation: Option<jiff::Timestamp>,
     pub state: WorktreePrState,
@@ -115,19 +83,15 @@ pub struct PrLink {
     pub url: Option<String>,
     #[serde(default)]
     pub ci: Option<WorktreeCi>,
-    /// The commit `ci` was read at, absent when the verdict or commit is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_sha: Option<String>,
     #[serde(default)]
     pub merge_sha: Option<String>,
-    /// Same-repo open PRs stacked below and above this one; empty unless the
-    /// link is open and its repo's open set was read.
     #[serde(default, skip_serializing_if = "PrStack::is_empty")]
     pub stack: PrStack,
 }
 
 impl PrLink {
-    /// The settled mergeability of an open link at its current nonempty forge head.
     pub(crate) fn current_mergeability(&self) -> Option<&SettledMergeability> {
         if self.state != WorktreePrState::Open {
             return None;
@@ -147,7 +111,6 @@ impl PrLink {
         }
     }
 
-    /// The merge-queue fact of a link that is still open.
     pub(crate) fn queue(&self) -> Option<&PrQueueFact> {
         (self.state == WorktreePrState::Open)
             .then_some(self.open.as_ref()?.queue.as_ref())
@@ -157,7 +120,6 @@ impl PrLink {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OpenPrFacts {
-    /// PR head OID (GitHub `headRefOid`), set only for open GitHub PRs; empty in legacy files.
     #[serde(default)]
     pub(crate) head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,9 +146,6 @@ pub(crate) enum PrReview {
     None,
 }
 
-/// Where an open PR stands with the merge queue. `at` and `reason` are the
-/// forge's strings verbatim; a removal by merge, or one that an auto-merge
-/// request enabled since has re-armed, is no fact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub(crate) enum PrQueueFact {
@@ -197,7 +156,6 @@ pub(crate) enum PrQueueFact {
         at: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-        /// The queue's own commit, whose checks decided the removal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,
     },
@@ -210,8 +168,6 @@ pub(crate) enum SettledMergeability {
     Conflicting(String),
 }
 
-/// Coarse cause of a failed forge probe, recorded on [`RepoProbe`] while its
-/// latest attempt failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ProbeFailureReason {
@@ -223,29 +179,17 @@ pub(crate) enum ProbeFailureReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RepoProbe {
     pub refreshed_at_ms: u64,
-    /// Whether the last repo probe completed without an infrastructure
-    /// failure. A logged-in repo with no PR is a success and keeps an empty map.
     #[serde(default = "pr_state_probe_ok_default")]
     pub ok: bool,
-    /// Consecutive failed probes, for escalating retry backoff on deterministic
-    /// forge CLI failures.
     #[serde(default)]
     pub consecutive_failures: u32,
-    /// Unix epoch milliseconds of the last successful probe, preserved across
-    /// subsequent failures. An older file without this field decodes as `None`;
-    /// [`Self::last_ok_at_ms`] reads `refreshed_at_ms` while `ok` is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ok_at_ms: Option<u64>,
-    /// Coarse cause of the latest failed probe; absent after a successful probe.
-    /// An older file without this field decodes as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<ProbeFailureReason>,
 }
 
 impl RepoProbe {
-    /// Last successful probe time in Unix milliseconds, falling back to
-    /// `refreshed_at_ms` for an older file written with `ok: true` before
-    /// `last_ok_at_ms` existed.
     pub(crate) fn last_ok_at_ms(&self) -> Option<u64> {
         self.last_ok_at_ms
             .or_else(|| self.ok.then_some(self.refreshed_at_ms))
@@ -308,9 +252,6 @@ impl<'de> Deserialize<'de> for PrStateCache {
             detached: disk.detached,
         };
         if legacy {
-            // Old freshness stamps predate branch CI, and trunk paths were
-            // classified as unsupported. Reclassify every path once so all
-            // no-PR branches enter the commit probe without waiting for TTL.
             cache.repos.clear();
             cache.head_seen.clear();
             cache.path_repos.clear();
@@ -479,7 +420,6 @@ mod tests {
         assert_eq!(decoded.branch_ci_sha, populated.branch_ci_sha);
         assert_eq!(decoded.repos, populated.repos);
 
-        // An orphan branch_ci_sha without a matching branch_ci entry is dropped on load.
         let orphan: PrStateCache = serde_json::from_value(json!({
             "branch_ci": {},
             "branch_ci_sha": {"/repo/orphan": "deadbeef"}
