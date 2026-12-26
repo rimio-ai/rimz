@@ -30,7 +30,7 @@ The second split is library versus process. [`crates/rimz/src/remote/`](../../cr
 | [`cli/remote/outage_ui.rs`](../../crates/rimz/src/cli/remote/outage_ui.rs) | The alternate-screen connection panel and its plain-line fallback. |
 | [`cli/remote/relay.rs`](../../crates/rimz/src/cli/remote/relay.rs) | Per-attach stdout relay, bounded output drain, scrollback framing, and screen-aware session-end cleanup. |
 | [`cli/remote/keyboard.rs`](../../crates/rimz/src/cli/remote/keyboard.rs) | Per-attach keyboard relay: the pty pair in front of SSH, raw-follows-slave, resize, and input dispatch. |
-| [`cli/remote/web.rs`](../../crates/rimz/src/cli/remote/web.rs) | Web prep, the local auth relay, and tunnel supervision. |
+| [`cli/remote/web.rs`](../../crates/rimz/src/cli/remote/web.rs) | Web prep and the one-shot and supervised tunnels. The local auth relay it starts is in [`web/gate.rs`](../../crates/rimz/src/web/gate.rs). |
 | [`cli/remote/link_stats.rs`](../../crates/rimz/src/cli/remote/link_stats.rs) | The remote-side `rimz remote link-stats ingest` service, listener sampling, and the browser relay's open socket. |
 | [`cli/remote/open_url.rs`](../../crates/rimz/src/cli/remote/open_url.rs) | The hidden `rimz remote open-url` browser helper: relay, the exec of the user's saved browser, the platform opener, and clipboard fallback. |
 | [`cli/remote/upload_receiver.rs`](../../crates/rimz/src/cli/remote/upload_receiver.rs) | The remote-side `rimz remote upload` receiver behind a paste upload, and the upload lane it publishes. |
@@ -522,7 +522,7 @@ The laptop appends a `port_forward` assist for each report-driven SSH open attem
 
 ## Web tunnels
 
-`rimz remote connect <target> --web` opens the remote room in a local browser and stays in the foreground supervising the tunnel. The prep payload, the local auth relay, its port selection, and the security boundary belong to [web.md](./web.md#remote-rooms). This section covers only how the tunnel rides the SSH supervision above.
+`rimz remote connect <target> --web` opens the remote room in a local browser and stays in the foreground supervising the tunnel. The tunnel target, the local auth relay, and its security boundary belong to [web.md](./web.md#remote-rooms). This section covers only how the tunnel rides the SSH supervision above.
 
 `run_supervised_web` creates a `LinkSupervisor`, which establishes the initial master through `wait_for_master` with a Web tunnel row in place of Multiplexer. `WebRounds` keeps the relay port and target together and runs each round with either a master control forward or an owned tunnel child. Each round runs three steps over the confirmed master:
 

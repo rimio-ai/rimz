@@ -92,7 +92,7 @@ These verbs act on the daemons without naming a room. Each daemon keeps its reco
 | Verb | Writable daemon | Broadcast daemon | Prints |
 | --- | --- | --- | --- |
 | `start` | Requires `[web] enabled = true`. Starts it, or keeps a running daemon that matches the config and replaces one that does not. | Untouched. | `writable daemon online at <url> (listening on <address>, gate pid <n>, ttyd pid <m>)` |
-| `restart` | Requires `[web] enabled = true`. Always starts fresh. Run it after changing `[web]` or `[theme]`. | Restarted when the share list is non-empty, stopped when empty. | The `start` line, then `writable daemon was offline; started fresh` if it was down, then `broadcast daemon online at <url> (pid <n>)` if restarted. |
+| `restart` | Requires `[web] enabled = true`. Always starts fresh. Run it after changing `[web]` or `[theme]`. | Started fresh when the share list is non-empty (online or not), stopped when empty. | The `start` line, then `writable daemon was offline; started fresh` if it was down, then `broadcast daemon online at <url> (pid <n>)` if restarted. |
 | `stop` | Stops it. | Stops it. The share list is kept. | Names the stopped daemon(s), or `no browser daemon was running`. Stopping the broadcast adds `; the share list is kept`. |
 | `status` | Reports its URL, sign-in mode, listener, and both pids. | Reports its URL, listener, pid, and share list. | Four lines, below. |
 
@@ -108,7 +108,7 @@ Setting `[web] enabled = false` does not stop a running daemon; use `rimz web st
 
 An offline daemon reports the configured listener as `would listen on <address>`. The broadcast line lists shared sessions even while stopped. Sign-in is `tokens <names> (rimz web token show <name>)`, `no token (rimz web token create <name>)`, or `reverse proxy (header <header>)`. `status --json` prints the [status payload](#status-payload).
 
-Listener and auth settings have no command-line flags: set them under `[web]` and run `rimz web restart`. Both daemons serve plain HTTP; HTTPS comes from a reverse proxy in front. `rimz start` also starts the writable daemon, best-effort, when `[web] enabled` is true (see [Browser access at start](./getting-started.md#browser-access-at-start)). Which command starts or stops which daemon, `rimz reload` included, is tabulated in [web internals](../../internals/web.md#who-starts-and-stops-them).
+Listener and auth settings have no command-line flags: set them under `[web]` and run `rimz web restart`. Both daemons serve plain HTTP; HTTPS comes from a reverse proxy in front. Ensuring or restarting the writable daemon with `[web] auth_header` on a non-loopback `[web] interface` and an empty `[web] trusted_proxies` prints ``rimz: warning: trusted-header auth on <interface>:<port> accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host`` on stderr, except when `rimz web restart` or `rimz reload` then fails at the broadcast daemon. `rimz start` also starts the writable daemon, best-effort, when `[web] enabled` is true (see [Browser access at start](./getting-started.md#browser-access-at-start)). `rimz reload` restarts the writable daemon only when it is already online, whatever `[web] enabled` says, and restarts the broadcast daemon only when it is already online and the share list is non-empty, or stops an online broadcast daemon when the share list is empty; stopped daemons stay stopped, a `[web]` value the restart rejects leaves a live daemon running, a writable restart failure skips the broadcast restart, and a failed web restart appears in reload's closing block and exits 1. Why `rimz start` is best-effort about web failures is in [web internals](../../internals/web.md#who-starts-and-stops-them).
 
 ## Share a read-only broadcast
 
@@ -123,13 +123,13 @@ On a non-loopback `[web] interface`, stderr also gets `rimz: warning: broadcast 
 
 `share` needs a room RimZ has born and that is running now. A room with no record fails like `url`; a stopped room fails with ``<session> is not running, and only a running room can be shared; start it with `rimz start`, then retry``. When the broadcast daemon fails to start, the room is taken off the list again. The share list survives `rimz web stop` and a reboot, and the next `share` or `restart` serves every room on it again.
 
-A viewer URL whose room is not on the list, not known to RimZ, or not running shows `this room is not shared` and nothing else, so a viewer cannot discover other rooms by editing `?room=`. tmux viewers attach read-only and cannot resize the room; Zellij has no read-only attach, so ttyd's dropped input is the only barrier and a viewer's window size can change the room's layout.
+A viewer URL whose room is not on the list, not known to RimZ, or not running shows `this room is not shared` and nothing else, so a viewer cannot discover other rooms by editing `?room=`. tmux viewers attach read-only, and their window size changes the room's layout only while nobody but viewers has the room open. Zellij viewers attach normally, so ttyd's dropped input is the only barrier and a viewer's window size can change the room's layout.
 
 `rimz web unshare` removes rooms from the list:
 
 | Form | Effect | Prints |
 | --- | --- | --- |
-| `unshare [PATH]` or `unshare --session <name>` | Removes that room. The room need not be running. Restarts the broadcast when rooms remain, otherwise stops it. | ``stopped sharing `<session>`; viewers of <n> other shared rooms were disconnected and will reconnect`` (singular for 1), or ``stopped sharing `<session>`; the broadcast daemon is stopped`` for the last room. An unchanged list prints `` `<session>` was not shared ``. |
+| `unshare [PATH]` or `unshare --session <name>` | Removes that room. The room need not be running. When the room was shared, starts a fresh broadcast if rooms remain (online or not), otherwise stops it. | ``stopped sharing `<session>`; viewers of <n> other shared rooms were disconnected and will reconnect`` (singular for 1), or ``stopped sharing `<session>`; the broadcast daemon is stopped`` for the last room. An unchanged list prints `` `<session>` was not shared ``. |
 | `unshare --all` | Empties the list and stops the broadcast daemon. | `stopped sharing all rooms`, or `no rooms were shared`. |
 
 Removing one room stops the old broadcast process before checking the config, so an invalid `[web]` setting or a missing ttyd fails the command with viewers already disconnected and no broadcast daemon running.
@@ -221,4 +221,4 @@ Neither block includes a credential.
 
 ## Configuration
 
-The `[web]` keys and their defaults are in the [configuration guide](../../guide/configuration.md#web-access) and the [web internals key table](../../internals/web.md#configuration). Changes to a running daemon take effect at `rimz web restart`.
+The `[web]` keys and their defaults are in the [configuration guide](../../guide/configuration.md#web-access). Changes to a running daemon take effect at `rimz web restart`.

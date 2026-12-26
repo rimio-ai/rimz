@@ -224,7 +224,7 @@ rimz reload [--repair]
 - restarts standalone `rimz stats --refresh` dashboards;
 - retires outdated language-server brokers without interrupting running servers or attached editors;
 - reaps sidebar processes whose pane is gone, and sweeps leftover processes and runtime files from stopped sessions;
-- restarts the shared [web](./web.md) daemon if it is running. A stopped daemon stays stopped; a failed restart appears in the report's closing block.
+- restarts each running [web](./web.md) daemon, writable then broadcast; a writable failure skips the broadcast, and a broadcast daemon with nothing shared is stopped instead. A stopped daemon stays stopped; a failed restart appears in the report's closing block.
 
 It never starts a stopped session, closes or replaces a pane, moves or resizes an existing sidebar or any pane of another window or tab, or touches an agent wrapper, loop run, or `rimz shell` watcher. If the new build fails to start, the sidebar and following background-view processes keep running on their old build.
 
