@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::SandboxPlan;
 use super::view::{CallerView, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyRequestWire};
 use crate::config::Isolation;
 use crate::mcp::{Answer, Failure};
@@ -33,6 +34,25 @@ pub struct WrapperContext {
     pub wrapper_identity_env: BTreeMap<String, String>,
     /// The launching agent's handle (for Contract 8 version-mismatch refusals).
     pub agent_handle: Option<String>,
+}
+
+impl WrapperContext {
+    pub fn for_plan(
+        plan: &SandboxPlan,
+        wrapper_identity_env: BTreeMap<String, String>,
+        agent_handle: Option<String>,
+    ) -> Self {
+        Self {
+            v: WRAPPER_EDGE_VERSION,
+            caller_view: CallerView {
+                temp_unit_dir: Some(plan.tmp_dir.clone()),
+                host_bound_paths: plan.plan.host_bound_paths(),
+            },
+            wrapper_temp_env: capture_wrapper_temp_env(),
+            wrapper_identity_env,
+            agent_handle,
+        }
+    }
 }
 
 /// First frame sent by a client over `RIMZ_HOST_RELAY`.
@@ -332,7 +352,7 @@ pub fn build_host_env(
 }
 
 /// Capture the wrapper's host temp-dir env keys for [`WrapperContext::wrapper_temp_env`].
-pub fn capture_wrapper_temp_env() -> BTreeMap<String, Option<String>> {
+fn capture_wrapper_temp_env() -> BTreeMap<String, Option<String>> {
     let mut keys: Vec<&'static str> = vec![
         "TMPDIR",
         crate::child_process::USER_TMPDIR_ENV,
@@ -1436,5 +1456,54 @@ mod tests {
         let sample: serde_json::Value = serde_json::from_str(V1_OUTCOME).unwrap();
         let decoded: VerifyOutcomeWire = serde_json::from_str(V1_OUTCOME).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), sample);
+    }
+
+    #[test]
+    fn wrapper_context_for_plan_fills_version_view_temp_identity_and_handle() {
+        use super::super::{Mount, MountPlan};
+
+        let unit = PathBuf::from("/state/tmp/scout");
+        let shared = PathBuf::from("/tmp/shared");
+        let bind = |source: PathBuf, target: PathBuf| Mount::Bind { source, target };
+        let plan = SandboxPlan {
+            plan: MountPlan {
+                mounts: vec![
+                    bind(unit.clone(), "/tmp".into()),
+                    bind(shared.clone(), shared.clone()),
+                ],
+            },
+            pins: BTreeMap::new(),
+            skipped: Vec::new(),
+            copies: Vec::new(),
+            ungoverned: None,
+            tmp_dir: unit.clone(),
+            file_bind_targets: Vec::new(),
+            guarded_entries: Vec::new(),
+        };
+        let identity = BTreeMap::from([("RIMZ_AGENT_KIND".into(), "claude".into())]);
+        let ctx = crate::utils::env::with_frame(
+            BTreeMap::from([("TMPDIR".into(), "/host/tmp".into())]),
+            PathBuf::from("/"),
+            || WrapperContext::for_plan(&plan, identity.clone(), Some("scout".into())),
+        );
+        assert_eq!(ctx.v, WRAPPER_EDGE_VERSION);
+        assert_eq!(
+            ctx.caller_view,
+            CallerView {
+                temp_unit_dir: Some(unit),
+                host_bound_paths: vec![shared],
+            }
+        );
+        assert_eq!(
+            ctx.wrapper_temp_env.get("TMPDIR"),
+            Some(&Some("/host/tmp".into()))
+        );
+        assert_eq!(
+            ctx.wrapper_temp_env
+                .get(crate::child_process::USER_TMPDIR_ENV),
+            Some(&None)
+        );
+        assert_eq!(ctx.wrapper_identity_env, identity);
+        assert_eq!(ctx.agent_handle.as_deref(), Some("scout"));
     }
 }

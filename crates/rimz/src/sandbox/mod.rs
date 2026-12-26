@@ -210,10 +210,6 @@ impl SandboxPlan {
     pub fn guarded_entries(&self) -> &[PathBuf] {
         &self.guarded_entries
     }
-
-    pub fn tmp_dir(&self) -> &Path {
-        &self.tmp_dir
-    }
 }
 
 #[derive(Debug, serde::Serialize)]

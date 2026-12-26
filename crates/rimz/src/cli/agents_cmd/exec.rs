@@ -616,20 +616,15 @@ fn launch_and_supervise(
     #[cfg(unix)]
     let host_relay =
         if let (Some(sandbox_plan), Some(relay_path)) = (plan.sandbox.as_ref(), host_relay_path) {
-            let caller_view = rimz::sandbox::CallerView {
-                temp_unit_dir: Some(sandbox_plan.tmp_dir().to_path_buf()),
-                host_bound_paths: sandbox_plan.plan.host_bound_paths(),
-            };
-            let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
-                v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
-                caller_view,
-                wrapper_temp_env: rimz::sandbox::relay::capture_wrapper_temp_env(),
-                wrapper_identity_env: rimz::harness::launch::exec_identity_env(request),
-                agent_handle: launch_identity
-                    .as_ref()
-                    .map(|identity| identity.name.clone())
-                    .or_else(|| request.identity.name.clone()),
-            };
+            let agent_handle = launch_identity
+                .as_ref()
+                .map(|identity| identity.name.clone())
+                .or_else(|| request.identity.name.clone());
+            let wrapper_ctx = rimz::sandbox::relay::WrapperContext::for_plan(
+                sandbox_plan,
+                rimz::harness::launch::exec_identity_env(request),
+                agent_handle,
+            );
             let context_json = serde_json::to_string(&wrapper_ctx)
                 .context("encoding host launch relay context")?;
             let listener = rimz::sandbox::relay::HostRelayListener::bind(relay_path)
