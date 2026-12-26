@@ -1081,12 +1081,12 @@ impl Store {
             let mut message = match queue.get(message_id) {
                 Some(message) => message,
                 None => {
-                    return Ok(message::list_history(&queue.txn.paths.message_history_dir)?
-                        .into_iter()
-                        .find(|message| message.message_id == *message_id)
-                        .map_or(EditOutcome::NotFound, |message| {
-                            EditOutcome::NotOpen(message.status)
-                        }));
+                    return Ok(message::retained_status(
+                        &queue.txn.paths.messages_dir,
+                        &queue.txn.paths.message_history_dir,
+                        message_id,
+                    )?
+                    .map_or(EditOutcome::NotFound, EditOutcome::NotOpen));
                 }
             };
             if message.status != MessageStatus::Queued {

@@ -200,6 +200,43 @@ fn edit_message_refuses_claimed_terminal_and_missing_records() {
 }
 
 #[test]
+fn edit_message_reports_status_for_history_beyond_recent_window() {
+    let q = Queue::new();
+    let now = Timestamp::now();
+    let mut oldest = q.record(1);
+    oldest.status = MessageStatus::Delivered;
+    oldest.updated_at = now - Duration::from_secs(30 * 86_400);
+    let mut history = vec![oldest.clone()];
+    for index in 2..=505 {
+        let mut record = q.record(index);
+        record.status = MessageStatus::Canceled;
+        record.updated_at = now;
+        history.push(record);
+    }
+    message::append_history_many(&q.paths().message_history_dir, &history).unwrap();
+    assert!(
+        !q.history()
+            .iter()
+            .any(|record| record.message_id == oldest.message_id),
+        "oldest record must sit past the recent history cap"
+    );
+
+    let edit = || MessageEdit {
+        text: Some("edited".to_owned()),
+        ..MessageEdit::default()
+    };
+    assert_eq!(
+        q.edit_message(&oldest.message_id, edit(), "session")
+            .unwrap(),
+        EditOutcome::NotOpen(MessageStatus::Delivered)
+    );
+    assert_eq!(
+        q.edit_message(&message_id(999), edit(), "session").unwrap(),
+        EditOutcome::NotFound
+    );
+}
+
+#[test]
 fn orphan_gc_keeps_provisional_message_when_registered_card_name_is_live() {
     let q = Queue::new();
     let mut provisional = agent();
