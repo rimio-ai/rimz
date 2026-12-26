@@ -28,7 +28,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - State current behaviour; keep change-relative words ("unchanged", "now", "no longer") out of docs.
 - Run `cargo xtask docs-links` after Markdown changes (`cargo xtask lint` skips Markdown).
 - When moving, renaming, or deleting a page or heading, grep the repo for old links or anchors, including [CHANGELOG.md](../CHANGELOG.md) for moved or deleted pages.
-- List a new page in its tree's index ([Documentation map](#documentation-map) indexes `contributing/`), and update linking-page summaries when a page gains a new kind of content.
+- List a new page in its tree's index ([Documentation map](#documentation-map) indexes `contributing/`), and when a page gains or loses a kind of content, reread the sentences that link to it and update them.
 - Edit `AGENTS.md` (never its `CLAUDE.md` symlink), and add a `CLAUDE.md` symlink beside every new `AGENTS.md`.
 
 ## Sentences about the code
