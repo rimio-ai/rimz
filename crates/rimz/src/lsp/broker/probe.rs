@@ -177,6 +177,14 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
     let outcome = match result {
         Ok(Ok(value)) => {
             transport.shutdown(Duration::from_millis(100));
+            drop(transport);
+            let exit_deadline = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < exit_deadline {
+                if !matches!(server.child.try_wait(), Ok(None)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Outcome::Started {
                 version: value["serverInfo"]["version"].as_str().map(str::to_owned),
             }
@@ -461,5 +469,62 @@ cat >> "$log"
             methods.push(frame["method"].as_str().unwrap().to_owned());
         }
         assert_eq!(methods, vec!["initialize", "shutdown", "exit"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_gives_cooperative_server_time_to_exit_before_sigkill() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("marker"), "").unwrap();
+        let marker = root.path().join("clean-exit");
+        let script = r#"
+marker=$1
+cr=$(printf '\r')
+read_frame() {
+  len=
+  while IFS= read -r line; do
+    clean=${line%"$cr"}
+    [ -z "$clean" ] && break
+    case "$clean" in
+      Content-Length:*) len=$(printf '%s' "${clean#Content-Length:}" | tr -dc '0-9') ;;
+    esac
+  done
+  [ -n "$len" ] || return 1
+  dd bs=1 count="$len" >/dev/null 2>&1
+}
+reply() {
+  printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+}
+read_frame && reply '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{},"serverInfo":{"version":"2.0"}}}'
+read_frame && reply '{"jsonrpc":"2.0","id":2,"result":null}'
+sleep 0.03
+read_frame
+: > "$marker"
+"#;
+        let config: LspServerConfig = serde_json::from_value(serde_json::json!({
+            "command": ["sh", "-c", script, "sh", marker.to_str().unwrap()],
+            "extensions": ["rs"],
+            "root-markers": ["marker"]
+        }))
+        .unwrap();
+        let checks = check_startup(
+            root.path(),
+            &BTreeMap::from([("rust".into(), config)]),
+            &BTreeMap::new(),
+            &[],
+        );
+        assert_eq!(checks.len(), 1);
+        assert!(
+            matches!(
+                &checks[0].outcome,
+                Outcome::Started { version } if version.as_deref() == Some("2.0")
+            ),
+            "{:?}",
+            checks[0]
+        );
+        assert!(
+            marker.exists(),
+            "cooperative server should finish processing exit before SIGKILL"
+        );
     }
 }
