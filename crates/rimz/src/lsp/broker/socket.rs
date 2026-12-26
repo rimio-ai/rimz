@@ -262,6 +262,7 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
         wait_ms,
     } = operation
     {
+        validate_query(&method, &params)?;
         {
             let mut model = shared.model();
             if model.request_phase == RequestPhase::Serving {
@@ -360,6 +361,11 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     Ok(json!({"ok": true}))
 }
 
+fn validate_query(method: &str, params: &Value) -> Result<()> {
+    let _: QueryRequest = serde_json::from_value(json!({"method": method, "params": params}))?;
+    Ok(())
+}
+
 fn query(shared: &Shared, method: &str, params: Value, wait_ms: u64) -> Result<Value> {
     query_with_answer_timeout(shared, method, params, wait_ms, QUERY_ANSWER_TIMEOUT)
 }
@@ -371,7 +377,7 @@ fn query_with_answer_timeout(
     wait_ms: u64,
     answer_timeout: Duration,
 ) -> Result<Value> {
-    let _: QueryRequest = serde_json::from_value(json!({"method": method, "params": params}))?;
+    validate_query(method, &params)?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(110_000));
     let mut model = shared.model();
     if let Some(reason) = model.forced_retire {
@@ -927,5 +933,33 @@ mod tests {
             respond(terminal, &shared).is_err(),
             "forced retire must reject terminal reasons"
         );
+    }
+
+    #[test]
+    fn invalid_query_method_does_not_stamp_last_request_or_publish() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let shared = shared(State::Ready);
+        shared.model().entry.root = root.path().to_path_buf();
+        let dir = registry::directory(root.path(), "rust").unwrap();
+        let _cleanup = Cleanup(dir.clone());
+
+        let err = respond(
+            Operation::Query {
+                method: "textDocument/didOpen".into(),
+                params: json!({}),
+                wait_ms: 0,
+            },
+            &shared,
+        );
+        assert!(err.is_err());
+        assert_eq!(shared.model().entry.last_request_at_ms, None);
+        assert!(!dir.join("entry.json").exists());
     }
 }
