@@ -238,6 +238,7 @@ struct SlotKey {
 struct FoldedMember {
     channel: Option<LaneName>,
     team: Option<String>,
+    sessions: Vec<AgentSessionId>,
     attribution: AttributionMember,
     models: BTreeMap<Option<String>, spending::SlotEffort>,
     opened_turn: bool,
@@ -288,6 +289,11 @@ pub fn build(request: AttributionRequest<'_>) -> Attribution {
             Some(FoldedMember {
                 channel: slot.channel,
                 team,
+                sessions: seat
+                    .identity
+                    .iter()
+                    .map(|agent| agent.agent_id.clone())
+                    .collect(),
                 attribution: member,
                 models,
                 opened_turn,
@@ -772,38 +778,61 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
         let (base, explicit_label) = from
             .split_once('#')
             .map_or((from, None), |(base, label)| (base, Some(label)));
-        if let Some(member) = members
-            .iter_mut()
-            .filter(|member| {
-                let same_lane = match explicit_label {
-                    Some(label) => member
-                        .channel
-                        .as_ref()
-                        .is_some_and(|name| name.as_str() == label),
-                    None => member.channel == entry.channel,
-                };
-                super::petname::sender_handle(
-                    member.attribution.role.as_deref(),
-                    member.attribution.name.as_deref(),
-                    &member.attribution.kind,
-                ) == base
-                    && same_lane
-                    && member
-                        .attribution
-                        .registered_at
-                        .is_none_or(|registered| registered <= entry.at)
-            })
-            .max_by(|left, right| {
-                left.attribution
-                    .registered_at
-                    .cmp(&right.attribution.registered_at)
-                    .then_with(|| member_order(&right.attribution, &left.attribution))
+        let session_id = explicit_label
+            .is_none()
+            .then(|| base.strip_prefix('@'))
+            .flatten()
+            .filter(|id| !id.is_empty());
+        if let Some(id) = session_id
+            && let Some(member) = best_credit_member(members, entry.at, |member| {
+                member.sessions.iter().any(|session| session.as_str() == id)
             })
         {
             member.attribution.messages.to_teammates =
                 member.attribution.messages.to_teammates.saturating_add(1);
+            continue;
+        }
+        if let Some(member) = best_credit_member(members, entry.at, |member| {
+            let same_lane = match explicit_label {
+                Some(label) => member
+                    .channel
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == label),
+                None => member.channel == entry.channel,
+            };
+            super::petname::sender_handle(
+                member.attribution.role.as_deref(),
+                member.attribution.name.as_deref(),
+                &member.attribution.kind,
+            ) == base
+                && same_lane
+        }) {
+            member.attribution.messages.to_teammates =
+                member.attribution.messages.to_teammates.saturating_add(1);
         }
     }
+}
+
+fn best_credit_member(
+    members: &mut [FoldedMember],
+    at: Timestamp,
+    predicate: impl Fn(&FoldedMember) -> bool,
+) -> Option<&mut FoldedMember> {
+    members
+        .iter_mut()
+        .filter(|member| {
+            predicate(member)
+                && member
+                    .attribution
+                    .registered_at
+                    .is_none_or(|registered| registered <= at)
+        })
+        .max_by(|left, right| {
+            left.attribution
+                .registered_at
+                .cmp(&right.attribution.registered_at)
+                .then_with(|| member_order(&right.attribution, &left.attribution))
+        })
 }
 
 fn subagent_stats(

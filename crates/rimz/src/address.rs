@@ -260,6 +260,12 @@ trait Candidate<'a>: Copy {
         self.lane_name().map(String::from)
     }
 
+    fn addressable_lane_label(self) -> Option<String> {
+        let label = self.lane_label()?;
+        self.in_lane(&LaneSelector::parse(Some(&label)))
+            .then_some(label)
+    }
+
     fn channel_label(self) -> String {
         self.lane_label()
             .unwrap_or_else(|| "no-worktree".to_owned())
@@ -317,12 +323,14 @@ impl<'a> Candidate<'a> for &'a PaneAgent {
         if self.agent_id.is_none() {
             return self.pane_id.to_string();
         }
-        let channel = Candidate::lane_label(self);
-        let lane = PaneAgent::lane_name(self);
+        let channel = Candidate::addressable_lane_label(self);
+        let lane = channel
+            .as_deref()
+            .map(|channel| LaneSelector::parse(Some(channel)));
         let scoped_peers = peers
             .iter()
             .copied()
-            .filter(|peer| lane.is_none() || PaneAgent::lane_name(peer) == lane)
+            .filter(|peer| lane.as_ref().is_none_or(|lane| peer.in_lane(lane)))
             .collect::<Vec<_>>();
         let Some(base) =
             candidate_handle_base(self, &scoped_peers, &scoped_peers, channel.is_some())
@@ -557,7 +565,7 @@ impl<'a> Roster<'a> {
                             .map(crate::config::display_profile_name)
                             != Some(*name))
             })
-            .map(|name| match Candidate::lane_label(agent) {
+            .map(|name| match Candidate::addressable_lane_label(agent) {
                 Some(lane) => format!("@{name}#{lane}"),
                 None => format!("@{name}"),
             });
@@ -1251,8 +1259,7 @@ fn no_match_error<'a, C: Candidate<'a>>(
         let elsewhere = select_with_launch_candidates(selector, everywhere, launch_candidates);
         if !elsewhere.is_empty() {
             let correction_channel = elsewhere.iter().find_map(|candidate| {
-                candidate.lane_name()?;
-                let lane = candidate.channel_label();
+                let lane = candidate.addressable_lane_label()?;
                 let address = format!("@{}#{lane}", selector_of(raw));
                 (parse_target(&address).is_ok() && shlex::try_quote(&address).is_ok())
                     .then_some(lane)
@@ -1351,11 +1358,14 @@ impl TeamCohort<'_> {
 
     pub fn unique_leader_address(&self, cohorts: &[Self]) -> Option<String> {
         let lane = self.instance.lane()?;
-        (cohorts
-            .iter()
-            .filter(|other| other.instance.lane() == Some(lane))
-            .count()
-            == 1)
+        let selector = LaneSelector::parse(Some(lane.as_str()));
+        let in_selector = |cohort: &Self| {
+            cohort
+                .members
+                .iter()
+                .any(|member| member.in_lane(&selector))
+        };
+        (in_selector(self) && cohorts.iter().filter(|other| in_selector(other)).count() == 1)
             .then(|| format!("@leader#{lane}"))
     }
 
@@ -1578,7 +1588,7 @@ pub(crate) fn recipient_channel(
 }
 
 pub fn agent_handle(agent: &AgentState, peers: &[&AgentState], include_channel: bool) -> String {
-    let channel = Candidate::lane_label(agent);
+    let channel = Candidate::addressable_lane_label(agent);
     let suffix = include_channel && channel.is_some();
     let scoped = suffix || !include_channel;
     let base = handle_base(agent, peers, scoped);
@@ -1722,20 +1732,31 @@ pub fn agent_sender_handle(
         return None;
     };
     let live = live_sender(sender, peers);
-    let live_channel = live.and_then(AgentState::lane_name);
+    let live_channel = live.and_then(Candidate::addressable_lane_label);
+    if let Some(agent) = live
+        && live_channel.is_none()
+        && Candidate::lane_name(agent).is_some()
+        && let Some(session_id) = Candidate::session_id(agent)
+    {
+        return Some(format!("@{session_id}"));
+    }
     let (kind, name, role, channel) = live.map_or(
-        (kind, name.as_deref(), role.as_deref(), channel.as_ref()),
+        (
+            kind,
+            name.as_deref(),
+            role.as_deref(),
+            channel.as_ref().map(LaneName::as_str),
+        ),
         |agent| {
             (
                 &agent.kind,
                 agent.name.as_deref(),
                 agent.role.as_deref(),
-                live_channel.as_ref(),
+                live_channel.as_deref(),
             )
         },
     );
-    let include_channel = channel != target_channel;
-    let channel = channel.map(LaneName::as_str);
+    let include_channel = channel != target_channel.map(LaneName::as_str);
     let mut handle = sender_handle(role, name, kind);
     if include_channel && let Some(channel) = channel.filter(|value| !value.is_empty()) {
         handle.push('#');
@@ -1746,9 +1767,20 @@ pub fn agent_sender_handle(
 
 fn handle_base(agent: &AgentState, peers: &[&AgentState], scoped: bool) -> String {
     let lane = agent.lane_name();
+    let in_trunk = agent.in_trunk();
+    let selector = scoped
+        .then(|| Candidate::addressable_lane_label(agent))
+        .flatten()
+        .map(|label| LaneSelector::parse(Some(&label)));
     let scoped_peers = peers
         .iter()
-        .filter(|peer| !scoped || peer.lane_name() == lane)
+        .filter(|peer| {
+            !scoped
+                || selector.as_ref().map_or_else(
+                    || peer.lane_name() == lane && peer.in_trunk() == in_trunk,
+                    |selector| peer.in_lane(selector),
+                )
+        })
         .copied()
         .collect::<Vec<_>>();
     let target_peer = scoped_peers

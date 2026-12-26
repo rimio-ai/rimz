@@ -9,14 +9,23 @@ pub(super) fn render_entry_for_log_entry(
     identities: &HashMap<AgentKey, Identity>,
     include_channel: bool,
 ) -> RenderEntry {
+    let chat = chat_entry_for_log_entry(entry, identities, include_channel);
+    let sender = (chat.to.is_some() && chat.origin != EntryOrigin::Human)
+        .then(|| super::scope::resolve_session_identity(&chat.from, identities))
+        .flatten()
+        .map(|(key, identity)| SenderIdentity {
+            kind: key.0.clone(),
+            base_handle: identity.base_handle.clone(),
+        });
     RenderEntry {
         source: LineSource::Log {
             kind: entry.entry,
             agent: entry_key(entry),
+            sender,
             id: entry.id.clone(),
             opener_hidden: false,
         },
-        chat: chat_entry_for_log_entry(entry, identities, include_channel),
+        chat,
     }
 }
 
@@ -244,6 +253,10 @@ pub(super) fn render_display_chat_to(
             _ => entry.chat.to.as_deref().unwrap_or(entry.chat.from.as_str()),
         };
         brands.insert(handle, agent.0.clone());
+        brands.insert(&format!("@{}", agent.1.as_str()), agent.0.clone());
+        if let Some(sender) = entry.sender() {
+            brands.insert(&entry.chat.from, sender.kind.clone());
+        }
     }
     let mut last_date = Some(today);
     let mut first_entry = true;

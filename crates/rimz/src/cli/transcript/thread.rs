@@ -93,7 +93,7 @@ pub(super) fn assemble_threads(
     let mut current = None;
     let mut latest_by_sender = HashMap::<&str, usize>::new();
     for (index, entry) in entries.iter().enumerate() {
-        let sender = base_handle(&entry.chat.from);
+        let sender = entry.sender_base_handle();
         let ordered = !is_turn_output(entry) && entry.kind() != Some(TranscriptKind::Answer);
         let target = if entry.is_stage() {
             latest_by_sender
@@ -345,7 +345,7 @@ fn thread_edge(parent: &RenderEntry, child: &RenderEntry) -> bool {
                     .chat
                     .to
                     .as_deref()
-                    .is_some_and(|to| base_handle(to) == base_handle(&parent.chat.from))
+                    .is_some_and(|to| base_handle(to) == parent.sender_base_handle())
         }
     }
 }

@@ -1649,8 +1649,7 @@ impl<'a> Roster<'a> {
             channel: None,
             origin: ChannelOrigin::Explicit,
         };
-        let handle =
-            rimz::address::lane_label(agent).map(|_| agent_handle(agent, &self.peers, true));
+        let handle = Some(agent_handle(agent, &self.peers, true)).filter(|form| form.contains('#'));
         let session = (!agent.agent_id.is_provisional()).then(|| format!("@{}", agent.agent_id));
         [handle, session]
             .into_iter()
