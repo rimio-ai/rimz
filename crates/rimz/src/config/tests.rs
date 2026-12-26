@@ -4100,11 +4100,11 @@ fn retired_redeem_keys_and_unknown_auto_redeem_names_warn_without_changing_the_p
         load_lenient_no_fragments(&path),
     ] {
         assert_eq!(
-            config
-                .harness
-                .auto_redeem
-                .policy(&crate::ids::AgentKind::new_unchecked("codex")),
-            crate::config::RedeemPolicy {
+            crate::harness::auto_redeem::redeem_policy(
+                &config.harness.auto_redeem,
+                &crate::ids::AgentKind::new_unchecked("codex"),
+            ),
+            crate::harness::auto_redeem::RedeemPolicy {
                 level: crate::config::RedeemLevel::Gain,
                 min_gain: Duration::from_secs(4 * 3_600),
                 spend_order: crate::config::SpendOrder::CreditsFirst,

@@ -9,8 +9,9 @@ use rimz::agents::AgentStatus;
 use rimz::config::keys::{KeyChord, KeyMode, RoomKeymap};
 use rimz::config::{
     CellAspect, ColorDepth, ConfigEditor, IdleCompact, MachineConfig, PetsConfig, RedeemLevel,
-    RedeemPolicy, RoomStyle, ThemeMode,
+    RoomStyle, ThemeMode,
 };
+use rimz::harness::auto_redeem::{RedeemPolicy, redeem_policy};
 use rimz::ids::MuxName;
 use rimz::sidebar_pane::pets::{self, PetRenderTier};
 use rimz::theme::{nerd_font_probe_glyphs, nerd_font_probe_gradient};
@@ -90,10 +91,10 @@ static AWAY_ROWS: [AwayRow; 3] = [
 ];
 
 fn codex_redeem_policy(config: &MachineConfig) -> RedeemPolicy {
-    config
-        .harness
-        .auto_redeem
-        .policy(&rimz::ids::AgentKind::new_unchecked("codex"))
+    redeem_policy(
+        &config.harness.auto_redeem,
+        &rimz::ids::AgentKind::new_unchecked("codex"),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

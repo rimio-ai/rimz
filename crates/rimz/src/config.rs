@@ -85,7 +85,7 @@ pub(crate) use animation::{
 };
 pub use attention::AttentionConfig;
 use auto_redeem::parse_min_gain;
-pub use auto_redeem::{AutoRedeemConfig, RedeemLevel, RedeemPolicy, SpendOrder};
+pub use auto_redeem::{AutoRedeemConfig, RedeemLevel, SpendOrder};
 pub use capabilities::RimzEntry;
 pub use color::{ColorDepth, ThemeColor, ThemeMode};
 pub(crate) use color::{PaletteRole, Semantic, nearest_xterm_index, parse_hex, xterm_rgb};

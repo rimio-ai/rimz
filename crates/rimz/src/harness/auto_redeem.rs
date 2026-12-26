@@ -37,7 +37,7 @@ use crate::agents::{
     AccountUsageIdentity, AccountUsageSnapshot, ProviderLogin, RateLimitWindow, RedeemEffect,
     ResetCredits, ResetGrant, RoomLoginSet,
 };
-use crate::config::{AutoRedeemConfig, RedeemLevel};
+use crate::config::{AutoRedeemConfig, RedeemLevel, SpendOrder};
 use crate::disk::atomic::write_temp_then_rename_cache;
 use crate::harness::assist_log::AssistWindowReset;
 use crate::harness::auto_continue::limit_marker_active;
@@ -135,8 +135,65 @@ pub fn supports_kind(kind: &AgentKind) -> bool {
 
 /// Whether `paced` means more than `gain` for this provider: its credits
 /// restart the window.
-pub(crate) fn can_pace(kind: &AgentKind) -> bool {
+fn can_pace(kind: &AgentKind) -> bool {
     redeemer(kind).is_some_and(|redeemer| redeemer.paces)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RedeemPolicy {
+    pub level: RedeemLevel,
+    pub min_gain: Duration,
+    pub spend_order: SpendOrder,
+}
+
+pub fn redeem_policy(config: &AutoRedeemConfig, kind: &AgentKind) -> RedeemPolicy {
+    let provider = config
+        .providers
+        .get(kind.as_str())
+        .filter(|_| supports_kind(kind));
+    let level = provider
+        .and_then(|provider| provider.level)
+        .unwrap_or(config.level);
+    RedeemPolicy {
+        level: if level == RedeemLevel::Paced && !can_pace(kind) {
+            RedeemLevel::Gain
+        } else {
+            level
+        },
+        min_gain: config.min_gain_for(provider),
+        spend_order: provider
+            .and_then(|provider| provider.spend_order)
+            .unwrap_or(config.spend_order),
+    }
+}
+
+pub(crate) fn provider_warnings(config: &AutoRedeemConfig) -> Vec<(String, String)> {
+    config
+        .providers
+        .iter()
+        .filter_map(|(kind, provider)| {
+            let agent = AgentKind::new_unchecked(kind.as_str());
+            if !supports_kind(&agent) {
+                return Some((
+                    format!("harness.auto_redeem.{kind}"),
+                    format!(
+                        "`[harness.auto_redeem.{kind}]` is ignored: {kind} has no automatic \
+                         reset-credit redemption; remove the table"
+                    ),
+                ));
+            }
+            (provider.level == Some(RedeemLevel::Paced) && !can_pace(&agent)).then(|| {
+                (
+                    format!("harness.auto_redeem.{kind}.level"),
+                    format!(
+                        "`harness.auto_redeem.{kind}.level = \"paced\"` runs as `gain`: \
+                             a {kind} reset credit keeps the window's schedule, so there is \
+                             nothing to pace"
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Whether a redemption claims the provider's selected grant. A provider
@@ -255,7 +312,7 @@ pub fn prepare_manual_redeem(
         .map_err(AutoRedeemErr::Provider)?;
     let capacity = offer.capacity.as_ref();
     let credits = offer.credits.clone();
-    let min_gain = config.policy(&key.kind).min_gain;
+    let min_gain = redeem_policy(config, &key.kind).min_gain;
     let rate = cached_rate(read_rate_stamp(&runtime.shared_auto_redeem_rate_path(key)).as_ref());
     let mut facts = SpendFacts::from_offer(key, &offer, rate);
     facts.last_attempt = stamp_at_read.clone();
@@ -446,7 +503,7 @@ pub(super) fn automatic_verdict(
     config: &AutoRedeemConfig,
     now: Timestamp,
 ) -> Option<RedeemReason> {
-    let policy = config.policy(&facts.kind);
+    let policy = redeem_policy(config, &facts.kind);
     let rescue_only = claims_selected_grant(&facts.kind)
         && !facts
             .reset_credits
@@ -555,7 +612,7 @@ fn redeem_forecast(
     if facts.reset_credits.as_ref()?.count == 0 {
         return None;
     }
-    if config.policy(&facts.kind).level == RedeemLevel::Rescue {
+    if redeem_policy(config, &facts.kind).level == RedeemLevel::Rescue {
         return Some(RedeemForecast::Manual);
     }
     if claims_selected_grant(&facts.kind) && claimable_grant(facts, true, now).is_none() {
@@ -614,7 +671,7 @@ fn marker_forecast(
     limit_stopped: bool,
     now: Timestamp,
 ) -> Option<RedeemForecast> {
-    if facts.supports_reset() && config.policy(&facts.kind).level != RedeemLevel::Rescue {
+    if facts.supports_reset() && redeem_policy(config, &facts.kind).level != RedeemLevel::Rescue {
         return redeem_forecast(facts, config, now);
     }
     if facts.reset_credits.as_ref()?.count == 0 {

@@ -3,11 +3,12 @@ use crate::agents::{RateLimitWindow, RedeemEffect};
 use crate::config::SpendOrder;
 
 fn config(spend_order: SpendOrder, min_gain: &str) -> AutoRedeemConfig {
-    let mut config = AutoRedeemConfig::default();
-    config.level = RedeemLevel::Paced;
-    config.spend_order = spend_order;
-    config.min_gain = min_gain.into();
-    config
+    AutoRedeemConfig {
+        level: RedeemLevel::Paced,
+        spend_order,
+        min_gain: min_gain.into(),
+        ..Default::default()
+    }
 }
 
 fn now() -> Timestamp {

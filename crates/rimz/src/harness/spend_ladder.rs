@@ -92,7 +92,10 @@ impl SpendFacts {
             .extra_credits
             .as_ref()
             .is_some_and(ExtraCredits::is_usable);
-        if paid && config.policy(&self.kind).spend_order == SpendOrder::CreditsFirst {
+        if paid
+            && auto_redeem::redeem_policy(config, &self.kind).spend_order
+                == SpendOrder::CreditsFirst
+        {
             return SpendStep::PaidCredit;
         }
         if verdict.is_some()
@@ -141,7 +144,7 @@ impl SpendFacts {
     ) -> Option<RedeemReason> {
         let verdict = auto_redeem::claimed_verdict(
             self,
-            config.policy(&self.kind).min_gain,
+            auto_redeem::redeem_policy(config, &self.kind).min_gain,
             RedeemLevel::Paced,
             expiry_lead,
             now,
