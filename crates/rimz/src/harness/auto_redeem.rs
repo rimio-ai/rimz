@@ -369,7 +369,6 @@ impl ManualRedeem {
             key,
             report,
             self.stamp_at_read.as_ref(),
-            now,
             &request_id,
             || self.offer.consume(&request_id),
         )
@@ -381,7 +380,6 @@ fn consume_manual_redemption(
     key: &LoginKey,
     report: RedeemReport,
     stamp_at_read: Option<&RedeemStamp>,
-    now: Timestamp,
     request_id: &str,
     consume: impl FnOnce() -> Result<ResetCreditResult, String>,
 ) -> Result<Redeemed, AutoRedeemErr> {
@@ -389,7 +387,8 @@ fn consume_manual_redemption(
     let stamp = read_stamp(&stamp_path);
     let live_reservation = stamp.as_ref().is_some_and(|stamp| {
         stamp.outcome.is_none()
-            && now.as_second() - stamp.attempted_at.as_second() < duration_seconds(ATTEMPT_COOLDOWN)
+            && report.attempted_at.as_second() - stamp.attempted_at.as_second()
+                < duration_seconds(ATTEMPT_COOLDOWN)
     });
     if stamp.as_ref() != stamp_at_read || live_reservation {
         return Err(AutoRedeemErr::RacingAttempt);
@@ -397,12 +396,7 @@ fn consume_manual_redemption(
     finish_redemption(
         key,
         &stamp_path,
-        RedeemStamp {
-            attempted_at: now,
-            request_id: request_id.to_owned(),
-            reason: RedeemReason::Manual,
-            outcome: None,
-        },
+        request_id,
         report,
         RedeemReason::Manual,
         consume,
@@ -1224,12 +1218,7 @@ pub fn execute_auto_redeem(
     let redeemed = finish_redemption(
         key,
         &stamp_path,
-        RedeemStamp {
-            attempted_at: now,
-            request_id: request_id.to_owned(),
-            reason,
-            outcome: None,
-        },
+        &request_id,
         report,
         requested_reason,
         || offer.consume(&request_id),
@@ -1274,13 +1263,27 @@ fn redemption_report(
 fn finish_redemption(
     key: &LoginKey,
     stamp_path: &Path,
-    mut stamp: RedeemStamp,
+    request_id: &str,
     mut report: RedeemReport,
     requested_reason: RedeemReason,
     consume: impl FnOnce() -> Result<ResetCreditResult, String>,
 ) -> Result<Redeemed, AutoRedeemErr> {
+    let mut stamp = RedeemStamp {
+        attempted_at: report.attempted_at,
+        request_id: request_id.to_owned(),
+        reason: report.reason,
+        outcome: None,
+    };
+    write_stamp(stamp_path, &stamp).map_err(|error| attempted_error(&report, error))?;
+    tracing::info!(
+        target: crate::observability::BREADCRUMB_TARGET,
+        kind = key.kind.as_str(),
+        requested_reason = requested_reason.as_str(),
+        reason = report.reason.as_str(),
+        "auto-redeem: consuming reset credit",
+    );
     let action =
-        consume_reserved_reset_credit(key, stamp_path, &stamp, &report, requested_reason, consume)?;
+        consume().map_err(|message| attempted_error(&report, AutoRedeemErr::Provider(message)))?;
     report.outcome = Some(action.outcome);
     report.windows_reset = action.windows_reset > 0;
     stamp.outcome = Some(action.outcome.as_str().to_owned());
@@ -1362,25 +1365,6 @@ fn redeem_login(
         );
     }
     login
-}
-
-fn consume_reserved_reset_credit(
-    key: &LoginKey,
-    stamp_path: &Path,
-    stamp: &RedeemStamp,
-    report: &RedeemReport,
-    requested_reason: RedeemReason,
-    consume: impl FnOnce() -> Result<ResetCreditResult, String>,
-) -> Result<ResetCreditResult, AutoRedeemErr> {
-    write_stamp(stamp_path, stamp).map_err(|error| attempted_error(report, error))?;
-    tracing::info!(
-        target: crate::observability::BREADCRUMB_TARGET,
-        kind = key.kind.as_str(),
-        requested_reason = requested_reason.as_str(),
-        reason = report.reason.as_str(),
-        "auto-redeem: consuming reset credit",
-    );
-    consume().map_err(|message| attempted_error(report, AutoRedeemErr::Provider(message)))
 }
 
 fn attempted_error(report: &RedeemReport, error: AutoRedeemErr) -> AutoRedeemErr {
