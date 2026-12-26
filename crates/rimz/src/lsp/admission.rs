@@ -853,6 +853,11 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
     if crate::workspace::record::workspace_id_is_foreign_pid_ns(&request.runtime.workspace_id) {
         return Ok(false);
     }
+    match validate_policy(request.policy) {
+        Ok(()) => {}
+        Err(LspErr::Configuration(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    }
     let root = std::fs::canonicalize(request.root)?;
     let lost: Vec<String> = registry::read_entries()?
         .into_iter()
@@ -867,7 +872,7 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
             request
                 .servers
                 .get(server)
-                .is_some_and(|config| matches!(select_server(&root, server, config), Ok(true)))
+                .is_some_and(|config| matches!(validate_server(&root, server, config), Ok(Some(_))))
         })
         .collect();
     if lost.is_empty() {
@@ -875,6 +880,7 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
     }
     let _lock = registry::lock()?;
     let live = registry::sweep_locked()?;
+    let mut changed = false;
     for server in lost {
         let swept = !registry::directory(&root, &server)?
             .join("entry.json")
@@ -884,6 +890,7 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
                 .iter()
                 .any(|entry| entry.root == root && entry.server == server)
         {
+            changed = true;
             continue;
         }
         let config = &request.servers[&server];
@@ -896,9 +903,11 @@ pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
             policy: request.policy.clone(),
             eager: false,
         };
-        let _ = spawn_broker(request.runtime, &serve, LspPolicy::Optional)?;
+        if spawn_broker(request.runtime, &serve, LspPolicy::Optional)?.is_ok() {
+            changed = true;
+        }
     }
-    Ok(true)
+    Ok(changed)
 }
 
 fn spawn_broker(

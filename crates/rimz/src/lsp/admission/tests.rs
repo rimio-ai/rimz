@@ -919,3 +919,115 @@ fn admit_query_ignores_victim_rss_when_server_pid_start_token_is_stale() {
         );
     });
 }
+
+#[test]
+fn revive_skips_invalid_policy_and_invalid_servers_without_spawning() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::for_project_root(&root).unwrap();
+    let pid = std::process::id();
+    let token = crate::proc::process_start_token(pid).unwrap();
+    assert_ne!(token, "0");
+
+    let dir = registry::directory(&root, "rust").unwrap();
+    struct RegistryCleanup(PathBuf);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RegistryCleanup(dir);
+
+    let lost_entry: registry::Entry = serde_json::from_value(serde_json::json!({
+        "root": root,
+        "project": root,
+        "server": "rust",
+        "nonce": "dead-broker",
+        "broker_pid": pid,
+        "broker_start_token": "0",
+        "server_pid": null,
+        "server_start_token": null,
+        "state": "ready",
+        "started_at_ms": 1,
+        "ready_at_ms": 1,
+        "estimate_bytes": 1,
+        "settings_hash": "s",
+        "request_count": 0,
+        "last_request_at_ms": null,
+        "peak_rss_kb": 0,
+        "leases": [{"launch_id": null, "pid": pid, "start_token": token, "since_ms": 1}]
+    }))
+    .unwrap();
+    registry::publish(&lost_entry).unwrap();
+
+    let held = BTreeMap::new();
+    let cases = [
+        (
+            "invalid policy",
+            crate::config::LspConfig {
+                idle_timeout: "tomorrow".into(),
+                ..Default::default()
+            },
+            serde_json::json!({
+                "command": ["sh"],
+                "extensions": ["rs"],
+                "root-markers": ["Cargo.toml"]
+            }),
+        ),
+        (
+            "invalid memory-estimate",
+            crate::config::LspConfig::default(),
+            serde_json::json!({
+                "command": ["sh"],
+                "extensions": ["rs"],
+                "root-markers": ["Cargo.toml"],
+                "memory-estimate": "not-a-size"
+            }),
+        ),
+        (
+            "missing executable",
+            crate::config::LspConfig::default(),
+            serde_json::json!({
+                "command": ["rimz-missing-lsp-binary-for-test"],
+                "extensions": ["rs"],
+                "root-markers": ["Cargo.toml"]
+            }),
+        ),
+    ];
+
+    for (label, policy, server_json) in cases {
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "rust".into(),
+            serde_json::from_value::<crate::config::LspServerConfig>(server_json).unwrap(),
+        );
+        let request = AdmissionRequest {
+            root: &root,
+            project: &root,
+            servers: &servers,
+            held_servers: &held,
+            policy: &policy,
+            runtime: &runtime,
+        };
+        let started = Instant::now();
+        let revived = revive(&request).unwrap();
+        assert!(
+            !revived,
+            "{label}: revive must return false without spawning"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{label}: revive must fail fast without waiting for startup"
+        );
+    }
+
+    let log_path = crate::disk::paths::rimz_home().join("logs/lsp.log.jsonl");
+    let refused = std::fs::read_to_string(&log_path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|record| record["event"] == "refused" && record["root"] == serde_json::json!(root))
+        .count();
+    assert_eq!(refused, 0, "skipped revive must not log refused events");
+}
