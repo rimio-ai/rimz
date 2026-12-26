@@ -11,12 +11,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,7 +24,7 @@ use crate::agents::{
     AgentState, AgentStatus, BudgetPark, BudgetScope, BudgetWindow, LoginCatalog, RoomLoginSet,
 };
 use crate::config::MachineConfig;
-use crate::disk::atomic::write_temp_then_rename_cache;
+use crate::disk::atomic::{read_json_cache, write_temp_then_rename_cache};
 use crate::disk::parse_cache::KeyedParseCache;
 use crate::ids::{AgentKind, AgentSessionId, LoginKey, PaneId, WorkspaceId};
 use crate::store::Store;
@@ -151,16 +150,6 @@ impl DailyBudgetScope {
         self.subscription_member(cap.window, config, runtime)
             .is_none()
             .then_some(cap)
-    }
-
-    pub fn effective_cap_usd(
-        &self,
-        ledger: &DailyBudgetLedger,
-        config: &MachineConfig,
-        runtime: &RuntimePaths,
-    ) -> Option<f64> {
-        self.effective_cap(ledger, config, runtime)
-            .map(|cap| cap.cap_usd)
     }
 
     /// Stored cap before the subscription exemption, so raises can adjust a
@@ -340,18 +329,10 @@ impl DailyBudgetScope {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn ledger_path(&self, runtime: &RuntimePaths, state: &crate::StatePaths) -> PathBuf {
-        self.file(runtime, &state.fleet_budget_record).path
-    }
-
-    pub fn day_spend_usd(
-        &self,
-        runtime: &RuntimePaths,
-        config: &MachineConfig,
-        now: Timestamp,
-        provider: Option<&crate::agents::spending::ProviderSpendingCache>,
-    ) -> f64 {
-        self.spend_usd(runtime, config, now, provider, BudgetWindow::Day)
-            .unwrap_or_default()
+        match self {
+            Self::Fleet => state.fleet_budget_record.clone(),
+            Self::Account(key) => account_record_path(runtime, key),
+        }
     }
 
     pub fn spend_usd(
@@ -384,15 +365,12 @@ impl DailyBudgetScope {
         runtime: &RuntimePaths,
         state: Option<&crate::StatePaths>,
     ) -> DailyBudgetLedger {
-        let mut ledger: DailyBudgetLedger = match self {
-            Self::Fleet => state
-                .map(|state| crate::disk::atomic::read_json_cache(&state.fleet_budget_record))
-                .unwrap_or_default(),
-            Self::Account(key) => account_ledger_file(runtime, key).read(),
-        };
+        let mut ledger: DailyBudgetLedger = self
+            .record_path(runtime, state)
+            .map(|path| read_json_cache(&path))
+            .unwrap_or_default();
         if matches!(self, Self::Fleet) {
-            ledger.parked =
-                crate::disk::atomic::read_json_cache(&runtime.lane_path("budget.fleet-park.json"));
+            ledger.parked = read_json_cache(&fleet_park_path(runtime));
         }
         ledger
     }
@@ -402,11 +380,8 @@ impl DailyBudgetScope {
         runtime: &RuntimePaths,
         state: Option<&crate::StatePaths>,
     ) -> DailyBudgetLedger {
-        let path = match self {
-            Self::Fleet => state.map(|state| state.fleet_budget_record.clone()),
-            Self::Account(key) => Some(account_ledger_file(runtime, key).path),
-        };
-        let mut ledger = path
+        let mut ledger = self
+            .record_path(runtime, state)
             .and_then(|path| {
                 PARSED_DAILY_LEDGERS
                     .with(|cache| cache.read_json(&path).ok().flatten().as_deref().cloned())
@@ -415,7 +390,7 @@ impl DailyBudgetScope {
         if matches!(self, Self::Fleet) {
             ledger.parked = PARSED_FLEET_PARK.with(|cache| {
                 cache
-                    .read_json(&runtime.lane_path("budget.fleet-park.json"))
+                    .read_json(&fleet_park_path(runtime))
                     .ok()
                     .flatten()
                     .and_then(|value| (*value).clone())
@@ -432,16 +407,18 @@ impl DailyBudgetScope {
         state: &crate::StatePaths,
         ledger: &DailyBudgetLedger,
     ) -> Result<(), ScopeLedgerWriteError> {
-        let file = self.file(runtime, &state.fleet_budget_record);
+        let _guard = crate::disk::lock::WorkspaceLock::acquire(&self.lock_path(runtime))?;
         match self {
             Self::Fleet => {
                 let mut choices = ledger.clone();
                 choices.parked = None;
-                let _guard = crate::disk::lock::WorkspaceLock::acquire(&file.lock_path)?;
-                crate::disk::atomic::write_temp_then_rename(&file.path, &choices)?;
+                crate::disk::atomic::write_temp_then_rename(&state.fleet_budget_record, &choices)?;
                 self.merge_park(runtime, None)
             }
-            Self::Account(_) => file.write(ledger),
+            Self::Account(key) => {
+                write_temp_then_rename_cache(&account_record_path(runtime, key), ledger)?;
+                Ok(())
+            }
         }
     }
 
@@ -452,32 +429,38 @@ impl DailyBudgetScope {
     ) -> Result<(), ScopeLedgerWriteError> {
         match self {
             Self::Fleet => {
-                write_temp_then_rename_cache(
-                    &runtime.lane_path("budget.fleet-park.json"),
-                    &parked,
-                )?;
+                write_temp_then_rename_cache(&fleet_park_path(runtime), &parked)?;
                 Ok(())
             }
-            Self::Account(key) => account_ledger_file(runtime, key).merge_park(parked),
+            Self::Account(key) => {
+                let _guard = crate::disk::lock::WorkspaceLock::acquire(&self.lock_path(runtime))?;
+                let path = account_record_path(runtime, key);
+                let mut current: DailyBudgetLedger = read_json_cache(&path);
+                current.parked = parked;
+                write_temp_then_rename_cache(&path, &current)?;
+                Ok(())
+            }
         }
     }
 
-    fn file(&self, runtime: &RuntimePaths, fleet_record: &Path) -> ScopeLedgerFile {
+    fn record_path(
+        &self,
+        runtime: &RuntimePaths,
+        state: Option<&crate::StatePaths>,
+    ) -> Option<PathBuf> {
         match self {
-            Self::Fleet => ScopeLedgerFile {
-                path: fleet_record.to_owned(),
-                lock_path: runtime.lock_path("budget.fleet.lock"),
-            },
-            Self::Account(key) => account_ledger_file(runtime, key),
+            Self::Fleet => state.map(|state| state.fleet_budget_record.clone()),
+            Self::Account(key) => Some(account_record_path(runtime, key)),
         }
     }
-}
 
-fn account_ledger_file(runtime: &RuntimePaths, key: &LoginKey) -> ScopeLedgerFile {
-    let component = account_ledger_component(key);
-    ScopeLedgerFile {
-        path: runtime.shared_account_budget_ledger(&component),
-        lock_path: runtime.shared_account_budget_lock(&component),
+    fn lock_path(&self, runtime: &RuntimePaths) -> PathBuf {
+        match self {
+            Self::Fleet => runtime.lock_path("budget.fleet.lock"),
+            Self::Account(key) => {
+                runtime.shared_account_budget_lock(&account_ledger_component(key))
+            }
+        }
     }
 }
 
@@ -1738,13 +1721,13 @@ pub(crate) fn project_budget_views(
     let fleet_scope = DailyBudgetScope::Fleet;
     let fleet = fleet_scope.cached_ledger(runtime, state);
     snapshot.fleet_budget = fleet_scope
-        .effective_cap_usd(&fleet, config, runtime)
-        .map(|cap_usd| {
+        .effective_cap(&fleet, config, runtime)
+        .map(|cap| {
             let spend_usd = snapshot.fleet_day_spend_usd.unwrap_or_default();
             crate::store::snapshot::DailyBudgetView {
-                cap_usd,
+                cap_usd: cap.cap_usd,
                 spend_usd,
-                parked: fleet.parked.is_some() && spend_usd >= cap_usd,
+                parked: fleet.parked.is_some() && spend_usd >= cap.cap_usd,
             }
         });
     let in_use = logins.keys_in_use();
@@ -1895,8 +1878,7 @@ pub fn read_ledger(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> Option<BudgetLedger> {
-    let bytes = std::fs::read(budget_ledger_path(runtime, kind, agent_id)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    read_json_cache(&budget_ledger_path(runtime, kind, agent_id))
 }
 
 pub fn write_ledger(
@@ -1940,36 +1922,12 @@ fn account_ledger_component(key: &LoginKey) -> String {
     }
 }
 
-struct ScopeLedgerFile {
-    path: PathBuf,
-    lock_path: PathBuf,
+fn account_record_path(runtime: &RuntimePaths, key: &LoginKey) -> PathBuf {
+    runtime.shared_account_budget_ledger(&account_ledger_component(key))
 }
 
-impl ScopeLedgerFile {
-    fn read<T: DeserializeOwned + Default>(&self) -> T {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    fn write<T: Serialize>(&self, value: &T) -> Result<(), ScopeLedgerWriteError> {
-        let _guard = crate::disk::lock::WorkspaceLock::acquire(&self.lock_path)?;
-        self.write_unlocked(value)?;
-        Ok(())
-    }
-
-    fn merge_park(&self, parked: Option<BudgetParkStamp>) -> Result<(), ScopeLedgerWriteError> {
-        let _guard = crate::disk::lock::WorkspaceLock::acquire(&self.lock_path)?;
-        let mut current: DailyBudgetLedger = self.read();
-        current.parked = parked;
-        self.write_unlocked(&current)?;
-        Ok(())
-    }
-
-    fn write_unlocked<T: Serialize>(&self, value: &T) -> crate::disk::atomic::Result<()> {
-        write_temp_then_rename_cache(&self.path, value)
-    }
+fn fleet_park_path(runtime: &RuntimePaths) -> PathBuf {
+    runtime.lane_path("budget.fleet-park.json")
 }
 
 fn scope_state_path(runtime: &RuntimePaths) -> PathBuf {
@@ -1977,10 +1935,7 @@ fn scope_state_path(runtime: &RuntimePaths) -> PathBuf {
 }
 
 pub fn read_scope_state(runtime: &RuntimePaths) -> BudgetScopeState {
-    std::fs::read(scope_state_path(runtime))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read_json_cache(&scope_state_path(runtime))
 }
 
 fn write_scope_state(

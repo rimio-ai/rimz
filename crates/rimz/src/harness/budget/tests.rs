@@ -1776,7 +1776,9 @@ fn scope_ledgers_allow_runtime_absolute_caps_but_raises_need_a_base() {
                 ..Default::default()
             };
             assert_eq!(
-                scope.effective_cap_usd(&ledger, config, &runtime),
+                scope
+                    .effective_cap(&ledger, config, &runtime)
+                    .map(|cap| cap.cap_usd),
                 expected,
                 "{scope:?}: {ledger:?}"
             );
@@ -1805,7 +1807,12 @@ fn unsupported_account_budget_is_ignored_by_projection_and_enforcement() {
         ..Default::default()
     };
     let scope = DailyBudgetScope::Account(LoginKey::default_for(kind));
-    assert_eq!(scope.effective_cap_usd(&ledger, &config, &runtime), None);
+    assert_eq!(
+        scope
+            .effective_cap(&ledger, &config, &runtime)
+            .map(|cap| cap.cap_usd),
+        None
+    );
     assert_eq!(
         scope.cap_source(&ledger, &config, &runtime),
         BudgetCapSource::None
