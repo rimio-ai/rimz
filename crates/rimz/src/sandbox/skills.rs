@@ -26,6 +26,16 @@ struct ProviderEntries {
     owned: BTreeMap<String, PathBuf>,
 }
 
+impl SkillInputs<'_> {
+    fn has_policy(&self) -> bool {
+        self.callable.is_some() || !self.withheld.is_empty() || self.grant.is_some()
+    }
+
+    fn allows(&self, name: &str) -> bool {
+        crate::agents::skills::launch_callable(self.callable, self.withheld, self.grant, name)
+    }
+}
+
 pub(super) fn plan(
     env: &BTreeMap<String, String>,
     skills_dir: &Path,
@@ -106,7 +116,6 @@ fn plan_view(
             entries.insert(
                 name.clone(),
                 DirEntry {
-                    name: name.clone(),
                     source: skill.source.clone(),
                     kind: DirEntryKind::Bind,
                 },
@@ -122,8 +131,8 @@ fn plan_view(
             .inventory(|name| !entries.contains_key(name) && !tier_skills.contains_key(name))?;
         conflicts = inventory.conflicts;
         for (name, skill) in inventory.skills {
-            if let std::collections::btree_map::Entry::Vacant(entry) = entries.entry(name.clone()) {
-                let kind = match owned.remove(&name) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = entries.entry(name) {
+                let kind = match owned.remove(entry.key()) {
                     Some(target)
                         if crate::utils::path::normalize_path_lexical(&home.join(&target))
                             == skill.path =>
@@ -136,7 +145,6 @@ fn plan_view(
                     }
                 };
                 entry.insert(DirEntry {
-                    name,
                     source: skill.source,
                     kind,
                 });
@@ -201,18 +209,13 @@ fn plan_view(
             }
         }
     }
-    if inputs.callable.is_some() || !inputs.withheld.is_empty() || inputs.grant.is_some() {
+    if inputs.has_policy() {
         let mut policies = BTreeMap::new();
         for (name, entry) in &entries {
             if !entry.source.is_dir() || !entry.source.join("SKILL.md").is_file() {
                 continue;
             }
-            let listed = crate::agents::skills::launch_callable(
-                inputs.callable,
-                inputs.withheld,
-                inputs.grant,
-                name,
-            );
+            let listed = inputs.allows(name);
             if let Some((other_name, other_listed)) = policies.get(&entry.source) {
                 if listed != *other_listed {
                     return Err(SandboxErr::ConflictingSkillAliases {
@@ -250,36 +253,27 @@ fn plan_view(
             changed = true;
         }
     }
-    let ungoverned = native
-        .filter(|_| {
-            inputs.callable.is_some() || !inputs.withheld.is_empty() || inputs.grant.is_some()
+    let ungoverned = native.filter(|_| inputs.has_policy()).and_then(|folder| {
+        // A copy its author marks user-only stays out of the model's reach, and a kind that
+        // loads its user root first loads the view's copy of a name the view holds.
+        let user_first = project.as_ref().is_some_and(ProjectTier::user_first);
+        let left_out: Vec<String> = crate::agents::skills::project_skills(&folder, |name| {
+            !inputs.allows(name) && !(user_first && entries.contains_key(name))
         })
-        .and_then(|folder| {
-            // A copy its author marks user-only stays out of the model's reach, and a kind that
-            // loads its user root first loads the view's copy of a name the view holds.
-            let user_first = project.as_ref().is_some_and(ProjectTier::user_first);
-            let left_out: Vec<String> = crate::agents::skills::project_skills(&folder, |name| {
-                !crate::agents::skills::launch_callable(
-                    inputs.callable,
-                    inputs.withheld,
-                    inputs.grant,
-                    name,
-                ) && !(user_first && entries.contains_key(name))
-            })
-            .ok()?
-            .into_iter()
-            .filter(|(_, skill)| {
-                !matches!(
-                    crate::agents::skills::is_user_only(&skill.source, inputs.manual, |path| {
-                        std::fs::read_to_string(path)
-                    }),
-                    Ok(true)
-                )
-            })
-            .map(|(name, _)| name)
-            .collect();
-            (!left_out.is_empty()).then_some((folder, left_out))
-        });
+        .ok()?
+        .into_iter()
+        .filter(|(_, skill)| {
+            !matches!(
+                crate::agents::skills::is_user_only(&skill.source, inputs.manual, |path| {
+                    std::fs::read_to_string(path)
+                }),
+                Ok(true)
+            )
+        })
+        .map(|(name, _)| name)
+        .collect();
+        (!left_out.is_empty()).then_some((folder, left_out))
+    });
     if !changed {
         return Ok(SkillView {
             ungoverned,
@@ -313,14 +307,12 @@ fn plan_view(
     shadows.retain(|target, _| {
         entries.values().any(|entry| {
             matches!(entry.kind, DirEntryKind::Symlink { .. }) && entry.source == *target
-        }) && !entries
-            .values()
-            .any(|entry| root.join(&entry.name) == *target)
+        }) && !entries.keys().any(|name| root.join(name) == *target)
     });
     Ok(SkillView {
         dir: Some(DirView {
             root,
-            entries: entries.into_values().collect(),
+            entries,
             shadows,
         }),
         skipped,
@@ -383,7 +375,7 @@ fn list_dir(root: &Path, chain: Option<&SkillChain>) -> Result<ProviderEntries, 
         } else {
             DirEntryKind::Bind
         };
-        entries.insert(name.clone(), DirEntry { name, source, kind });
+        entries.insert(name, DirEntry { source, kind });
     }
     Ok(ProviderEntries { entries, owned })
 }
@@ -466,7 +458,7 @@ mod tests {
         view.dir
             .iter()
             .flat_map(|dir| &dir.entries)
-            .map(|entry| (entry.name.clone(), entry.source.clone()))
+            .map(|(name, entry)| (name.clone(), entry.source.clone()))
             .collect()
     }
 
