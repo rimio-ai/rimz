@@ -764,6 +764,7 @@ fn give_up_after_cancel_keeps_one_terminal_record_and_event() {
             std::slice::from_ref(&held),
             DeliveryFailureDisposition::Terminal,
             "late failure",
+            false,
             "session",
         )
         .unwrap();

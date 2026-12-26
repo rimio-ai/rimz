@@ -546,9 +546,13 @@ fn fail_delivery(
     message: &mut MessageRecord,
     disposition: DeliveryFailureDisposition,
     error: &str,
+    compacted: bool,
     now: Timestamp,
 ) -> MessageUpdate {
     message.requeue(now, error);
+    if compacted {
+        message.auto_compact = None;
+    }
     if disposition == DeliveryFailureDisposition::Retry {
         message.last_attempt_at = None;
     }
@@ -1668,7 +1672,7 @@ impl Store {
                 {
                     const REASON: &str = "claim expired; sender gone";
                     let update =
-                        fail_delivery(message, DeliveryFailureDisposition::Retry, REASON, now);
+                        fail_delivery(message, DeliveryFailureDisposition::Retry, REASON, false, now);
                     if matches!(update, MessageUpdate::Finalize { .. }) {
                         report.abandoned += 1;
                         return update;
@@ -1792,6 +1796,7 @@ impl Store {
         held: &[MessageRecord],
         disposition: DeliveryFailureDisposition,
         error: &str,
+        compacted: bool,
         session_name: &str,
     ) -> Result<DeliveryFailureResult> {
         self.commit_queue(|queue| {
@@ -1807,7 +1812,7 @@ impl Store {
                 if !held.iter().any(|claim| holds(claim, message)) {
                     return MessageUpdate::Keep;
                 }
-                fail_delivery(message, disposition, error, now)
+                fail_delivery(message, disposition, error, compacted, now)
             });
             Ok(result)
         })
@@ -1838,7 +1843,7 @@ impl Store {
                     message.last_error = Some(error.to_owned());
                     return MessageUpdate::finalize(MessageStatus::Canceled, error);
                 }
-                fail_delivery(message, disposition, error, now)
+                fail_delivery(message, disposition, error, false, now)
             });
             Ok(result)
         })

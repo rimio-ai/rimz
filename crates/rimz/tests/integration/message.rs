@@ -22282,3 +22282,219 @@ fn a_bare_word_send_names_the_missing_sigil() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn compact_first_steer_clears_auto_compact_when_prompt_is_deferred_or_skipped() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let pane_env: &[(&str, &str)] = &[("ZELLIJ_PANE_ID", "3")];
+    register_resting_agent(&env, "sess-b7-defer", "b7-defer", pane_env);
+    seed_context_fill(&env, "sess-b7-defer", 80);
+    let trace = env.project_root.join("b7-defer.log");
+    let before = DeliveryRendezvous::new(&env, "b7-defer-before-write");
+    let child = traced_rimz(&env, &trace)
+        .env("RIMZ_TEST_MESSAGE_BEFORE_WRITE", &before.path)
+        .args([
+            "message",
+            "--steer",
+            "@claude",
+            "--smart-compact",
+            "70%",
+            "--",
+            "after compact deferred",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    before.arrive().write_all(&[1]).unwrap();
+    let mut second = before.arrive();
+    rimz::store::hibernate::record(
+        env.store().paths(),
+        rimz::store::hibernate::Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from("sess-b7-defer"),
+            pane_id: PaneId::from_parts(MuxName::Zellij, TRACE_PANE),
+            since: jiff::Timestamp::now(),
+            reclaimed_bytes: 0,
+            wake_error: None,
+            wake_retry: None,
+            restart: None,
+            stage: rimz::store::hibernate::Stage::Hibernating,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    second.write_all(&[1]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let prompt = env
+        .store()
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .find(|message| message.body == MessageBody::Prompt)
+        .expect("deferred prompt remains queued");
+    assert_eq!(prompt.status, MessageStatus::Queued);
+    assert_eq!(prompt.auto_compact, None);
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_resting_agent(&env, "sess-b7-wait", "b7-wait", pane_env);
+    seed_context_fill(&env, "sess-b7-wait", 80);
+    let agent = env.store().snapshot_cached().unwrap().agents[0].clone();
+    let mut queued = MessageRecord::new(
+        env.workspace_id.clone(),
+        &agent,
+        "after compact waiting".to_owned(),
+        DeliveryGate::Done,
+    );
+    queued.auto_compact = Some(AutoCompact::Percent(70));
+    queue_messages(&env, &[&queued]);
+    let trace = env.project_root.join("b7-wait.log");
+    let before = DeliveryRendezvous::new(&env, "b7-wait-before-write");
+    let child = traced_rimz(&env, &trace)
+        .env("RIMZ_TEST_MESSAGE_BEFORE_WRITE", &before.path)
+        .args(["message", "steer", queued.message_id.as_str()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    before.arrive().write_all(&[1]).unwrap();
+    let mut second = before.arrive();
+    push_pending_agent_ask(&env, "sess-b7-wait");
+    second.write_all(&[1]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let prompt = message_by_id(&env, &queued.message_id);
+    assert_eq!(prompt.status, MessageStatus::Queued);
+    assert_eq!(prompt.auto_compact, None);
+    assert_eq!(
+        prompt.last_error.as_deref(),
+        Some("agent is waiting on input in its pane")
+    );
+}
+
+#[test]
+fn fanout_steer_compaction_does_not_leak_to_later_targets() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_resting_agent(&env, "sess-r1-a", "r1-a", &[("ZELLIJ_PANE_ID", "3")]);
+    register_resting_agent(&env, "sess-r1-b", "r1-b", &[("ZELLIJ_PANE_ID", "4")]);
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let peers = rimz::address::addressable_agents(&snapshot);
+    assert_eq!(peers.len(), 2);
+    let first = peers[0];
+    let second = peers[1];
+    let first_handle = rimz::address::agent_handle(first, &peers, true);
+    let second_handle = rimz::address::agent_handle(second, &peers, true);
+    seed_context_fill(&env, first.agent_id.as_str(), 80);
+    seed_context_fill(&env, second.agent_id.as_str(), 20);
+    let trace = env.project_root.join("r1-fanout-receipt.log");
+    let output = run_success(
+        traced_rimz(&env, &trace).args([
+            "message",
+            "--steer",
+            "@all",
+            "--smart-compact",
+            "70%",
+            "--",
+            "fanout receipt",
+        ]),
+        "fanout smart-compact steer",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, compacted) = stdout
+        .split_once("; compacted: ")
+        .unwrap_or_else(|| panic!("expected compacted receipt in stdout: {stdout}"));
+    assert!(
+        compacted.contains(&first_handle),
+        "first target should be listed as compacted: {stdout}"
+    );
+    assert!(
+        !compacted.contains(&second_handle),
+        "uncompacted second target must not be listed as compacted: {stdout}"
+    );
+    let first_pane = first.pane.as_ref().unwrap().pane_id.raw();
+    let second_pane = second.pane.as_ref().unwrap().pane_id.raw();
+    let lines = trace_lines(&trace);
+    assert!(
+        lines.iter().any(|line| line.contains(&format!(
+            "\taction\twrite-chars\t--pane-id\t{first_pane}\t--\t/compact"
+        ))),
+        "first target should receive /compact: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(&format!(
+            "\taction\twrite-chars\t--pane-id\t{second_pane}\t--\t/compact"
+        ))),
+        "second target must not receive /compact: {lines:?}"
+    );
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_resting_agent(&env, "sess-r1-c", "r1-c", &[("ZELLIJ_PANE_ID", "3")]);
+    register_resting_agent(&env, "sess-r1-d", "r1-d", &[("ZELLIJ_PANE_ID", "4")]);
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let peers = rimz::address::addressable_agents(&snapshot);
+    assert_eq!(peers.len(), 2);
+    let first = peers[0];
+    let second = peers[1];
+    let second_pane = second.pane.as_ref().unwrap().pane_id.clone();
+    seed_context_fill(&env, first.agent_id.as_str(), 80);
+    seed_context_fill(&env, second.agent_id.as_str(), 20);
+    let trace = env.project_root.join("r1-fanout-defer.log");
+    let before = DeliveryRendezvous::new(&env, "r1-fanout-before-write");
+    let child = traced_rimz(&env, &trace)
+        .env("RIMZ_TEST_MESSAGE_BEFORE_WRITE", &before.path)
+        .args([
+            "message",
+            "--steer",
+            "@all",
+            "--smart-compact",
+            "70%",
+            "--",
+            "fanout defer",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    before.arrive().write_all(&[1]).unwrap();
+    before.arrive().write_all(&[1]).unwrap();
+    let mut third = before.arrive();
+    rimz::store::hibernate::record(
+        env.store().paths(),
+        rimz::store::hibernate::Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: second.agent_id.clone(),
+            pane_id: second_pane,
+            since: jiff::Timestamp::now(),
+            reclaimed_bytes: 0,
+            wake_error: None,
+            wake_retry: None,
+            restart: None,
+            stage: rimz::store::hibernate::Stage::Hibernating,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    third.write_all(&[1]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let deferred = env
+        .store()
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .find(|message| message.body == MessageBody::Prompt && message.agent_id == second.agent_id)
+        .expect("deferred second prompt remains queued");
+    assert_eq!(deferred.status, MessageStatus::Queued);
+    assert_eq!(deferred.auto_compact, Some(AutoCompact::Percent(70)));
+}

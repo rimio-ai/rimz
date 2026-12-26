@@ -618,6 +618,7 @@ fn batch_failure_preserves_sent_and_requeues_or_abandons_the_rest() {
             &claimed,
             DeliveryFailureDisposition::Retry,
             "pane missing",
+            false,
             "session",
         )
         .unwrap();
@@ -736,6 +737,7 @@ fn stale_hold_gives_up_nothing_and_the_new_claims_sent_lands() {
             std::slice::from_ref(&stale),
             DeliveryFailureDisposition::Terminal,
             "write failed",
+            false,
             "session",
         )
         .unwrap();
@@ -1071,6 +1073,7 @@ fn failure_after_sent_leaves_the_record_sent_and_reports_it() {
             std::slice::from_ref(&stale),
             DeliveryFailureDisposition::Terminal,
             "write failed",
+            false,
             "session",
         )
         .unwrap();
@@ -1350,6 +1353,37 @@ fn claim_steer_batch_spends_stored_force_on_head_and_paired_tail_only_when_reque
         assert!(
             q.by_id(&unrelated.message_id).force,
             "unrelated queued record keeps its force"
+        );
+    }
+}
+
+#[test]
+fn record_message_delivery_failures_clears_auto_compact_when_compacted() {
+    for compacted in [false, true] {
+        let q = Queue::new();
+        let record = q
+            .record(1)
+            .with_auto_compact(Some(AutoCompact::Percent(70)));
+        q.queue_message(&record, "session").unwrap();
+        let claimed = q
+            .claim_message_for_delivery(&record.message_id, Timestamp::now())
+            .unwrap()
+            .expect("claimed");
+
+        q.record_message_delivery_failures(
+            std::slice::from_ref(&claimed),
+            DeliveryFailureDisposition::Retry,
+            "write failed",
+            compacted,
+            "session",
+        )
+        .unwrap();
+
+        let requeued = q.by_id(&record.message_id);
+        assert_eq!(requeued.status, MessageStatus::Queued);
+        assert_eq!(
+            requeued.auto_compact,
+            (!compacted).then_some(AutoCompact::Percent(70))
         );
     }
 }
