@@ -69,7 +69,7 @@ An `Auto` target is resolved again each time a snippet runs. If a same-named dir
 
 `crates/rimz/src/remote/mod.rs::SshDestination::parse` handles the colon-less `[user@]host` form that `rimz remote setup` accepts.
 
-Aliases persist per machine at `$RIMZ_HOME/remote.toml` (`~/.rimz/remote.toml` by default), one `[[remote]]` table per entry, sorted by name and written with temp-file-plus-rename (`crates/rimz/src/remote/aliases.rs::RemoteAliases`). Unknown keys inside a `[[remote]]` table fail the load (`crates/rimz/src/remote/aliases.rs::RemoteAlias`).
+Aliases persist per machine at `$RIMZ_HOME/remote.toml` (`~/.rimz/remote.toml` by default), one `[[remote]]` table per entry, sorted by name and written with temp-file-plus-rename (`crates/rimz/src/remote/aliases.rs::RemoteAliases`). Unknown keys at the top level or inside a `[[remote]]` table fail the load (`crates/rimz/src/remote/aliases.rs::RemoteAliases`, `crates/rimz/src/remote/aliases.rs::RemoteAlias`).
 
 | Field | Default | Effect |
 | --- | --- | --- |
