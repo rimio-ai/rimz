@@ -469,14 +469,14 @@ fn broken_config_notice(err: &crate::config::ConfigErr) -> String {
     let home = crate::utils::env::var("HOME").ok();
     let path = home_relative_path_to(home.as_deref(), err.path());
     if let crate::config::ConfigErr::Theme { message, .. } = err {
-        let detail = one_line(message);
+        let detail = crate::theme::fmt::one_line(message);
         return format!("{path}: {detail}");
     }
     let detail = err
         .diagnosis()
         .map(crate::config::ConfigFileDiagnosis::summary)
         .unwrap_or_else(|| {
-            one_line(
+            crate::theme::fmt::one_line(
                 &std::error::Error::source(err)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| err.to_string()),
@@ -503,13 +503,6 @@ fn home_relative_path_to(home: Option<&str>, path: &std::path::Path) -> String {
             |tail| std::path::Path::new("~").join(tail).display().to_string(),
         )
 }
-fn one_line(message: &str) -> String {
-    message
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ")
-}
+
 #[cfg(test)]
 mod tests;
