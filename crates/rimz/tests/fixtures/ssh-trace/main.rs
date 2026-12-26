@@ -758,6 +758,17 @@ fn wait_for_probe_if_requested(log_path: &std::ffi::OsStr) {
     }
 }
 
+fn claim_probe_silence() -> bool {
+    let Some(path) = env::var_os("RIMZ_TEST_PROBE_SILENT_ONCE_FILE") else {
+        return true;
+    };
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(error) => panic!("claim probe silence: {error}"),
+    }
+}
+
 fn ack_probe_stream() {
     use std::os::fd::AsFd as _;
 
@@ -772,7 +783,8 @@ fn ack_probe_stream() {
     // supervisor's 30-probe window, even after a read backlog.
     let silent_after_acks = env::var("RIMZ_TEST_PROBE_SILENT_AFTER_ACKS")
         .ok()
-        .and_then(|value| value.parse::<u64>().ok());
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|_| claim_probe_silence());
     let mut ack_count = 0u64;
     let reported_port = env::var("RIMZ_TEST_PROBE_PORT")
         .ok()

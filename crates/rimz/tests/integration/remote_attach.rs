@@ -3227,6 +3227,10 @@ fn reachable_host_and_probe_blackout_kill_a_zombie_transport() {
         .env("RIMZ_TEST_SSH_G_FILE", &ssh_config)
         .env("RIMZ_TEST_CONTROL_MASTER_READY", &ready)
         .env("RIMZ_TEST_PROBE_SILENT_AFTER_ACKS", "2")
+        .env(
+            "RIMZ_TEST_PROBE_SILENT_ONCE_FILE",
+            env.project_root.join("probe-silenced"),
+        )
         .env("RIMZ_TEST_SSH_SLEEP_MS", PARKED.as_millis().to_string())
         .env("RIMZ_REMOTE_PROBE_MS", "20")
         .env("RIMZ_REMOTE_PROBE_TIMEOUT_MS", "20")
