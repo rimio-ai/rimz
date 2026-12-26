@@ -661,3 +661,128 @@ fn unconfigured_live_server_handles_both_file_and_symbol_queries() {
         "dead unconfigured row must still fail liveness: {dead_err}"
     );
 }
+
+#[test]
+fn broker_synthesized_error_fails_alias_pass_while_keeping_ordinary_query_text() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let plain = query_response(
+        "workspace/symbol",
+        Some(json!({"error":{"code":-32603,"message":"language-server protocol: broker is shutting down"}})),
+        QUERY_WAIT_MS,
+    )
+    .unwrap_err();
+    let marked = query_response(
+        "workspace/symbol",
+        Some(json!({"error":{"code":-32603,"message":"language-server protocol: broker is shutting down","broker":true}})),
+        QUERY_WAIT_MS,
+    )
+    .unwrap_err();
+    assert_eq!(marked.exit_code(), plain.exit_code());
+    assert_eq!(marked.to_string(), plain.to_string());
+
+    let run_alias_error = |alias_error: Value| -> std::result::Result<Output, QueryErr> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let file = src.join("lib.rs");
+        std::fs::write(
+            &file,
+            "pub fn target() {}\nuse crate::target as alias;\npub fn caller() { alias(); }\n",
+        )
+        .unwrap();
+        let file_uri = url::Url::from_file_path(&file).unwrap().to_string();
+
+        let mut row = entry(&root);
+        row.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+        let socket_dir = registry::directory(&root, "rust").unwrap();
+        std::fs::create_dir_all(&socket_dir).unwrap();
+        let sock = socket_dir.join("sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let done_server = done.clone();
+        let server_uri = file_uri.clone();
+        let server = std::thread::spawn(move || {
+            while !done_server.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                if done_server.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let method = request["method"].as_str().unwrap_or("");
+                let line_no = request["params"]["position"]["line"].as_u64().unwrap_or(0);
+                let reply = match method {
+                    "textDocument/references" => json!({
+                        "nonce": "test",
+                        "result": [
+                            {"uri": server_uri, "range": {"start": {"line": 1, "character": 11}, "end": {"line": 1, "character": 17}}}
+                        ]
+                    }),
+                    "textDocument/definition" if line_no == 0 => json!({
+                        "nonce": "test",
+                        "result": [
+                            {"uri": server_uri, "range": {"start": {"line": 0, "character": 7}, "end": {"line": 0, "character": 13}}}
+                        ]
+                    }),
+                    "textDocument/definition" => json!({
+                        "nonce": "test",
+                        "error": alias_error
+                    }),
+                    _ => json!({"nonce": "test", "result": []}),
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+
+        let servers = BTreeMap::from([(
+            "rust".to_owned(),
+            serde_json::from_value(json!({
+                "command": ["rust-analyzer"],
+                "extensions": ["rs"],
+                "root-markers": []
+            }))
+            .unwrap(),
+        )]);
+        let target = Target::Position {
+            path: PathBuf::from("src/lib.rs"),
+            position: Position {
+                line: 0,
+                character: 7,
+            },
+        };
+        let result = execute(&row, &servers, Verb::Refs, &target);
+        done.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&sock);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&socket_dir);
+        result
+    };
+
+    let broker_err = run_alias_error(json!({
+        "code": -32603,
+        "message": "language-server protocol: broker is shutting down",
+        "broker": true
+    }))
+    .err()
+    .expect("broker-synthesized error must fail alias pass instead of dropping alias uses");
+    assert_eq!(broker_err.exit_code(), 1);
+    assert_eq!(broker_err.to_string(), plain.to_string());
+
+    assert!(
+        run_alias_error(json!({
+            "code": -32603,
+            "message": "file not in module graph"
+        }))
+        .is_ok(),
+        "language-server error at alias position must stay unconfirmed"
+    );
+}

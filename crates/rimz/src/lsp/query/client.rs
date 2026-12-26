@@ -311,6 +311,13 @@ fn reply(
             let reason = serde_json::from_value(error["message"].clone()).map_err(LspErr::from)?;
             return Err(QueryErr::stopped(entry, &reason));
         }
+        if error.get("broker").and_then(Value::as_bool) == Some(true) {
+            let mut public = error.clone();
+            if let Some(object) = public.as_object_mut() {
+                object.remove("broker");
+            }
+            return Err(LspErr::Protocol(public.to_string()).into());
+        }
         return Ok(Err(error.clone()));
     }
     response
