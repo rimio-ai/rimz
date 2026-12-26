@@ -281,7 +281,6 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
         deadline,
         CheckEcho::Tee { file },
         &env,
-        &mut None,
     )?;
     // A stop ends the watcher along with its command, so its outcome goes unsent.
     if outcome.interrupted() {

@@ -149,7 +149,6 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         &cwd,
         command,
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &interrupted,
             spawned: &mut spawned,
         },
@@ -158,7 +157,6 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
             stdout_cap: STDOUT_CAP,
         },
         &env,
-        &mut None,
     );
     drop(guard);
     let output = log.display().to_string();

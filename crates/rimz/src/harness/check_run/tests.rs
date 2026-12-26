@@ -5,33 +5,9 @@ use std::time::{Duration, Instant};
 use super::*;
 
 #[test]
-fn a_missing_program_given_as_a_path_names_no_path_variable() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing.sh");
-    let env = BTreeMap::from([("PATH".to_owned(), "/searched".to_owned())]);
-    let error = find_hosted_program(missing.as_os_str(), &env, dir.path()).unwrap_err();
-    assert_eq!(
-        (error.kind(), error.to_string()),
-        (
-            std::io::ErrorKind::NotFound,
-            format!("`{}` does not exist", missing.display())
-        )
-    );
-}
-
-#[test]
 fn run_check_captures_output_status_and_timeout() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let check = |cmd: &str, timeout| {
-        run_check(
-            dir.path(),
-            cmd,
-            timeout,
-            CheckEcho::Capture,
-            &BTreeMap::new(),
-        )
-        .expect("check ran")
-    };
+    let check = |cmd: &str, timeout| run_check(dir.path(), cmd, timeout).expect("check ran");
 
     let passed = check("printf out; printf err >&2", Duration::from_secs(1));
     assert!(passed.passed);
@@ -72,7 +48,6 @@ fn hosted_check_publishes_its_process_group_and_tees_both_streams() {
         dir.path(),
         "printf out; printf err >&2; exit 7",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| false,
             spawned: &mut |pid| {
                 assert_eq!(
@@ -87,7 +62,6 @@ fn hosted_check_publishes_its_process_group_and_tees_both_streams() {
             file: File::create(&path).unwrap(),
         },
         &BTreeMap::new(),
-        &mut None,
     );
     assert!(
         output.is_ok(),
@@ -111,7 +85,6 @@ fn hosted_command_keeps_its_stdout_apart_and_logs_both_streams() {
         dir.path(),
         "printf '{\"a\":1}'; printf err >&2; printf '{\"b\":2}'",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| false,
             spawned: &mut |_| Ok(()),
         },
@@ -120,7 +93,6 @@ fn hosted_command_keeps_its_stdout_apart_and_logs_both_streams() {
             stdout_cap: 7,
         },
         &BTreeMap::new(),
-        &mut None,
     )
     .unwrap();
     assert!(output.passed, "{}", output.output);
@@ -135,45 +107,12 @@ fn hosted_command_keeps_its_stdout_apart_and_logs_both_streams() {
 }
 
 #[test]
-fn hosted_check_argv_preserves_literal_words_without_a_shell() {
-    let dir = tempfile::tempdir().unwrap();
-    let argv: Vec<std::ffi::OsString> = [
-        "sh",
-        "-c",
-        "printf '%s\\n' \"$@\"; test ! -t 0",
-        "script",
-        "two words",
-        "$HOME",
-        "*",
-    ]
-    .into_iter()
-    .map(Into::into)
-    .collect();
-    let output = run_command(
-        dir.path(),
-        "printf shell-was-used",
-        WatchDeadline::Hosted {
-            argv: Some(&argv),
-            interrupted: &|| false,
-            spawned: &mut |_| Ok(()),
-        },
-        CheckEcho::Capture,
-        &BTreeMap::new(),
-        &mut None,
-    )
-    .unwrap();
-    assert_eq!(output.output, "two words\n$HOME\n*\n");
-    assert!(output.passed, "{}", output.output);
-}
-
-#[test]
 fn hosted_check_keeps_an_exited_childs_status_when_the_interrupt_is_due() {
     let dir = tempfile::tempdir().unwrap();
     let output = run_command(
         dir.path(),
         "exec >/dev/null 2>&1; sleep 0.1; exit 7",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| true,
             spawned: &mut |pid| {
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -187,7 +126,6 @@ fn hosted_check_keeps_an_exited_childs_status_when_the_interrupt_is_due() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     )
     .unwrap();
     assert_eq!(output.code, Some(7));
@@ -203,7 +141,6 @@ fn hosted_check_interrupt_kills_the_group_without_a_timeout() {
         dir.path(),
         "sleep 60 & echo $! > descendant.pid; wait",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| {
                 polls.set(polls.get() + 1);
                 polls.get() >= 3
@@ -218,7 +155,6 @@ fn hosted_check_interrupt_kills_the_group_without_a_timeout() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     );
     assert!(output.is_ok(), "hosted interruption must return an outcome");
     let output = output.unwrap();
@@ -248,7 +184,6 @@ fn hosted_check_interrupts_pipe_holders_after_the_shell_exits() {
         dir.path(),
         "sleep 60 & echo $! > descendant.pid",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| {
                 polls.set(polls.get() + 1);
                 polls.get() >= 3
@@ -260,7 +195,6 @@ fn hosted_check_interrupts_pipe_holders_after_the_shell_exits() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     );
     assert!(
         output.is_ok(),
@@ -288,7 +222,6 @@ fn hosted_check_publication_error_kills_the_group_and_returns_the_error() {
         dir.path(),
         "sleep 60 & echo $! > descendant.pid; wait",
         WatchDeadline::Hosted {
-            argv: None,
             interrupted: &|| false,
             spawned: &mut |pid| {
                 published = Some(pid);
@@ -305,7 +238,6 @@ fn hosted_check_publication_error_kills_the_group_and_returns_the_error() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     );
     assert!(
         published.is_some(),
@@ -336,7 +268,6 @@ fn polled_watch_probe_runs_to_exit() {
         WatchDeadline::Watch,
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     )
     .unwrap();
     assert_eq!(output.code, Some(3));
@@ -355,7 +286,6 @@ fn a_watch_past_its_timeout_is_killed_whole() {
         WatchDeadline::WatchKillAfter(Duration::from_millis(500)),
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     )
     .unwrap();
     assert!(output.timed_out && !output.passed);
@@ -382,7 +312,6 @@ fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
         WatchDeadline::WatchKillAfter(Duration::from_millis(500)),
         CheckEcho::Capture,
         &BTreeMap::new(),
-        &mut None,
     )
     .unwrap();
     assert!(output.timed_out && !output.passed, "{:?}", output.code);
@@ -406,10 +335,10 @@ fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
 fn watched_check_keeps_full_output_and_a_bounded_tail() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("watch.log");
-    let output = run_check(
+    let output = run_command(
         dir.path(),
         "seq 1 5000; printf stderr >&2",
-        Duration::from_secs(5),
+        WatchDeadline::KillAfter(Duration::from_secs(5)),
         CheckEcho::Tee {
             file: File::create(&path).unwrap(),
         },
@@ -443,21 +372,6 @@ fn check_capture_bounds_chatty_chunks_before_decoding() {
         assert!(capture.tail.len() <= WAIT_TAIL_CAP);
     }
     assert_eq!(capture.tail, vec![b'c'; WAIT_TAIL_CAP]);
-}
-
-#[test]
-fn pipe_forward_buffers_partial_lines_and_terminates_the_tail() {
-    let mut pending = b"first".to_vec();
-    assert_eq!(take_complete_line(&mut pending), None);
-
-    pending.extend_from_slice(b" line\nsecond");
-    assert_eq!(
-        take_complete_line(&mut pending),
-        Some(b"first line\n".to_vec())
-    );
-    assert_eq!(pending, b"second");
-    assert_eq!(take_trailing_line(&mut pending), Some(b"second\n".to_vec()));
-    assert!(pending.is_empty());
 }
 
 /// Whether `pid` exits within `grace`, polled as the scheduler's stop ladder polls a holder.

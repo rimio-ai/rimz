@@ -104,26 +104,15 @@ pub enum CheckEcho {
         file: File,
         stdout_cap: usize,
     },
-    Stream {
-        announcement: Option<String>,
-        prefix: String,
-    },
 }
 
-pub fn run_check(
-    dir: &Path,
-    cmd: &str,
-    timeout: Duration,
-    echo: CheckEcho,
-    env: &BTreeMap<String, String>,
-) -> Result<CheckOutcome> {
+pub fn run_check(dir: &Path, cmd: &str, timeout: Duration) -> Result<CheckOutcome> {
     run_command(
         dir,
         cmd,
         WatchDeadline::KillAfter(timeout),
-        echo,
-        env,
-        &mut None,
+        CheckEcho::Capture,
+        &BTreeMap::new(),
     )
 }
 
@@ -135,7 +124,6 @@ pub(crate) enum WatchDeadline<'a> {
     /// watcher receives.
     WatchKillAfter(Duration),
     Hosted {
-        argv: Option<&'a [std::ffi::OsString]>,
         interrupted: &'a dyn Fn() -> bool,
         spawned: &'a mut dyn FnMut(u32) -> std::io::Result<()>,
     },
@@ -150,34 +138,20 @@ fn check_command(command: &str) -> Command {
 
 /// A workflow's shell check or command step, through the same session trampoline as a loop
 /// check: a command that opens `/dev/tty` must not stop on the caller's terminal job control.
-/// Hosted argv comes from the validated workflow resolver.
 #[cfg(not(test))]
 fn hosted_command(
     dir: &Path,
     env: &BTreeMap<String, String>,
     cmd: &str,
-    argv: Option<&[std::ffi::OsString]>,
 ) -> std::io::Result<Command> {
     // The trampoline's failed exec would read as the command's exit, so a missing program
     // fails here as a direct spawn would, against the child's PATH.
-    find_hosted_program(
-        argv.map_or("sh".as_ref(), |argv| argv[0].as_os_str()),
-        env,
-        dir,
-    )?;
-    let Some(argv) = argv else {
-        return Ok(check_command(cmd));
-    };
-    let mut child = crate::child_process::command(crate::proc::rimz_exe());
-    child.args(["loop", "check-exec", "--"]).args(argv);
-    Ok(child)
+    find_hosted_program(env, dir)?;
+    Ok(check_command(cmd))
 }
 
-/// Find `program` as a hosted child run with `env` in `dir` would: on the child's `PATH`,
-/// else this process's. A bare program found nowhere names the `PATH` searched; a program given
-/// as a path never searched one, so its error says the file is missing or not executable.
+#[cfg(not(test))]
 pub(in crate::harness) fn find_hosted_program(
-    program: &std::ffi::OsStr,
     env: &BTreeMap<String, String>,
     dir: &Path,
 ) -> std::io::Result<std::path::PathBuf> {
@@ -186,21 +160,10 @@ pub(in crate::harness) fn find_hosted_program(
         .map(std::ffi::OsString::from)
         .or_else(|| crate::utils::env::var_os("PATH"))
         .unwrap_or_default();
-    crate::utils::env::which_in(program, Some(&path), Some(dir)).map_err(|_| {
-        let shown = program.to_string_lossy();
-        if !program.as_encoded_bytes().contains(&b'/') {
-            let searched = path.to_string_lossy();
-            let reason = format!("cannot find `{shown}` on PATH \"{searched}\"");
-            return std::io::Error::new(std::io::ErrorKind::NotFound, reason);
-        }
-        if dir.join(program).exists() {
-            let reason = format!("`{shown}` is not executable");
-            return std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason);
-        }
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("`{shown}` does not exist"),
-        )
+    crate::utils::env::which_in("sh", Some(&path), Some(dir)).map_err(|_| {
+        let searched = path.to_string_lossy();
+        let reason = format!("cannot find `sh` on PATH \"{searched}\"");
+        std::io::Error::new(std::io::ErrorKind::NotFound, reason)
     })
 }
 
@@ -209,16 +172,8 @@ fn hosted_command(
     _dir: &Path,
     _env: &BTreeMap<String, String>,
     cmd: &str,
-    argv: Option<&[std::ffi::OsString]>,
 ) -> std::io::Result<Command> {
-    use std::os::unix::process::CommandExt;
-
-    let Some((program, args)) = argv.and_then(<[std::ffi::OsString]>::split_first) else {
-        return Ok(check_command(cmd));
-    };
-    let mut child = Command::new(program);
-    child.args(args).process_group(0);
-    Ok(child)
+    Ok(check_command(cmd))
 }
 
 #[cfg(test)]
@@ -293,14 +248,14 @@ impl Drop for CheckSignalGuard {
 
 struct CheckSignals {
     signals: signal_hook::iterator::Signals,
+    _guard: CheckSignalGuard,
 }
 
 impl CheckSignals {
-    fn new(signals: &[i32], record_hold: &mut Option<CheckSignalGuard>) -> std::io::Result<Self> {
-        let (signals, guard) =
+    fn new(signals: &[i32]) -> std::io::Result<Self> {
+        let (signals, _guard) =
             CheckSignalGuard::register(|| signal_hook::iterator::Signals::new(signals))?;
-        *record_hold = Some(guard);
-        Ok(Self { signals })
+        Ok(Self { signals, _guard })
     }
 
     fn pending(&mut self) -> impl Iterator<Item = i32> + '_ {
@@ -333,12 +288,6 @@ pub(crate) fn drop_room_identity(command: &mut Command) {
         command.env_remove(key);
     }
     for key in [
-        crate::harness::loop_task::LOOP_TASK_ENV,
-        crate::harness::loop_task::LOOP_FIRE_ENV,
-        crate::harness::loop_task::LOOP_TRIGGER_ENV,
-        crate::harness::loop_task::LOOP_BOOKED_BY_ENV,
-        crate::harness::loop_task::LOOP_ON_ENV,
-        crate::harness::loop_task::LOOP_BOOKED_TIER_ENV,
         crate::harness::launch::ENV_RUN_ID,
         crate::harness::launch::ENV_TEAM,
         crate::harness::launch::ENV_LAUNCH_GROUP,
@@ -365,25 +314,11 @@ pub(crate) fn run_command(
     mut deadline: WatchDeadline<'_>,
     echo: CheckEcho,
     env: &BTreeMap<String, String>,
-    record_hold: &mut Option<CheckSignalGuard>,
 ) -> Result<CheckOutcome> {
-    let (prefix, file, cap, stdout_cap) = match echo {
-        CheckEcho::Capture => (None, None, CHECK_OUTPUT_CAP, None),
-        CheckEcho::Tee { file } => (None, Some(file), WAIT_TAIL_CAP, None),
-        CheckEcho::TeeApart { file, stdout_cap } => {
-            (None, Some(file), WAIT_TAIL_CAP, Some(stdout_cap))
-        }
-        CheckEcho::Stream {
-            announcement,
-            prefix,
-        } => {
-            if let Some(announcement) = announcement {
-                let mut out = anstream::AutoStream::auto(std::io::stdout().lock());
-                out.write_all(announcement.as_bytes())?;
-                out.flush()?;
-            }
-            (Some(prefix), None, CHECK_OUTPUT_CAP, None)
-        }
+    let (file, cap, stdout_cap) = match echo {
+        CheckEcho::Capture => (None, CHECK_OUTPUT_CAP, None),
+        CheckEcho::Tee { file } => (Some(file), WAIT_TAIL_CAP, None),
+        CheckEcho::TeeApart { file, stdout_cap } => (Some(file), WAIT_TAIL_CAP, Some(stdout_cap)),
     };
     let capture = Arc::new(Mutex::new(CheckCapture {
         file,
@@ -405,12 +340,12 @@ pub(crate) fn run_command(
     };
     let spawn_context = || format!("running loop check `{cmd}` in {}", dir.display());
     let (mut command, mut interrupts, kill_after) = match &deadline {
-        WatchDeadline::KillAfter(timeout) => (
+        WatchDeadline::KillAfter(timeout) | WatchDeadline::WatchKillAfter(timeout) => (
             check_command(cmd),
-            Some(CheckSignals::new(
-                &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM],
-                record_hold,
-            )?),
+            Some(CheckSignals::new(&[
+                signal_hook::consts::SIGINT,
+                signal_hook::consts::SIGTERM,
+            ])?),
             Some(*timeout),
         ),
         WatchDeadline::Watch => {
@@ -418,16 +353,8 @@ pub(crate) fn run_command(
             command.args(["-c", cmd]);
             (command, None, None)
         }
-        WatchDeadline::WatchKillAfter(timeout) => (
-            check_command(cmd),
-            Some(CheckSignals::new(
-                &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM],
-                record_hold,
-            )?),
-            Some(*timeout),
-        ),
-        WatchDeadline::Hosted { argv, .. } => (
-            hosted_command(dir, env, cmd, *argv).with_context(spawn_context)?,
+        WatchDeadline::Hosted { .. } => (
+            hosted_command(dir, env, cmd).with_context(spawn_context)?,
             None,
             None,
         ),
@@ -443,20 +370,8 @@ pub(crate) fn run_command(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(spawn_context)?;
-    let stdout = drain_pipe(
-        child.stdout.take(),
-        Arc::clone(&capture),
-        apart.clone(),
-        prefix
-            .clone()
-            .map(|prefix| PipeForward::new(PipeDestination::Stdout, prefix)),
-    );
-    let stderr = drain_pipe(
-        child.stderr.take(),
-        Arc::clone(&capture),
-        None,
-        prefix.map(|prefix| PipeForward::new(PipeDestination::Stderr, prefix)),
-    );
+    let stdout = drain_pipe(child.stdout.take(), Arc::clone(&capture), apart.clone());
+    let stderr = drain_pipe(child.stderr.take(), Arc::clone(&capture), None);
     let mut kill_at = kill_after.map(|timeout| Instant::now() + timeout);
     let publication_error = match &mut deadline {
         WatchDeadline::Hosted { spawned, .. } => spawned(child.id()).err(),
@@ -591,73 +506,6 @@ pub(crate) fn run_command(
     })
 }
 
-#[derive(Clone, Copy)]
-enum PipeDestination {
-    Stdout,
-    Stderr,
-}
-
-struct PipeForward {
-    destination: PipeDestination,
-    prefix: Vec<u8>,
-    pending: Vec<u8>,
-}
-
-impl PipeForward {
-    fn new(destination: PipeDestination, prefix: String) -> Self {
-        Self {
-            destination,
-            prefix: prefix.into_bytes(),
-            pending: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        self.pending.extend_from_slice(bytes);
-        while let Some(line) = take_complete_line(&mut self.pending) {
-            let _ = self.write_line(&line);
-        }
-    }
-
-    fn finish(mut self) {
-        if let Some(line) = take_trailing_line(&mut self.pending) {
-            let _ = self.write_line(&line);
-        }
-    }
-
-    fn write_line(&self, line: &[u8]) -> std::io::Result<()> {
-        let mut painted = Vec::with_capacity(self.prefix.len() + line.len());
-        painted.extend_from_slice(&self.prefix);
-        painted.extend_from_slice(line);
-        match self.destination {
-            PipeDestination::Stdout => {
-                let mut out = anstream::AutoStream::auto(std::io::stdout().lock());
-                out.write_all(&painted)?;
-                out.flush()
-            }
-            PipeDestination::Stderr => {
-                let mut err = anstream::AutoStream::auto(std::io::stderr().lock());
-                err.write_all(&painted)?;
-                err.flush()
-            }
-        }
-    }
-}
-
-fn take_complete_line(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let end = pending.iter().position(|byte| *byte == b'\n')?;
-    Some(pending.drain(..=end).collect())
-}
-
-fn take_trailing_line(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
-    if pending.is_empty() {
-        return None;
-    }
-    let mut line = std::mem::take(pending);
-    line.push(b'\n');
-    Some(line)
-}
-
 struct CheckCapture {
     file: Option<File>,
     tail: Vec<u8>,
@@ -695,7 +543,6 @@ fn drain_pipe(
     pipe: Option<impl Read + Send + 'static>,
     capture: Arc<Mutex<CheckCapture>>,
     apart: Option<Arc<Mutex<CheckCapture>>>,
-    mut forward: Option<PipeForward>,
 ) -> std::thread::JoinHandle<std::io::Result<()>> {
     std::thread::spawn(move || {
         if let Some(mut pipe) = pipe {
@@ -716,13 +563,7 @@ fn drain_pipe(
                         .map_err(|_| std::io::Error::other("loop check output lock poisoned"))?
                         .push(bytes)?;
                 }
-                if let Some(forward) = &mut forward {
-                    forward.push(bytes);
-                }
             }
-        }
-        if let Some(forward) = forward {
-            forward.finish();
         }
         Ok(())
     })
