@@ -1411,11 +1411,16 @@ impl Store {
                     let trimmed_end = prompt.trim_end().len();
                     while cursor < trimmed_end {
                         let rest = &prompt[cursor..trimmed_end];
-                        let mut matched_end = None;
+                        let mut checked: Vec<&MessageRecord> = Vec::new();
+                        let mut best: Option<(Vec<&MessageRecord>, Option<&str>, Option<&str>)> =
+                            None;
                         for first in &confirmable {
-                            if SelectedBatch::find(&selected, &first.message_id).is_some() {
+                            if SelectedBatch::find(&selected, &first.message_id).is_some()
+                                || checked.iter().any(|seen| same_submitted_batch(seen, first))
+                            {
                                 continue;
                             }
+                            checked.push(first);
                             let batch = confirmable
                                 .iter()
                                 .copied()
@@ -1427,35 +1432,41 @@ impl Store {
                             if let Some((leading, _, trailing)) =
                                 crate::store::message::align_submitted_prompt(rest, &batch)
                             {
-                                let parts = [(leading, "before"), (trailing, "after")]
-                                    .into_iter()
-                                    .filter_map(|(text, side)| {
-                                        text.filter(|text| !text.is_empty()).map(|text| {
-                                            format!("{} stray bytes {side}", text.len())
-                                        })
-                                    })
-                                    .collect::<Vec<_>>();
-                                let reason = (!parts.is_empty()).then(|| {
-                                    format!("confirmed inside a mixed submit; {}", parts.join(", "))
-                                });
-                                let rel_end = trailing
-                                    .map_or(rest.len(), |trailing| rest.len() - trailing.len());
-                                let end = cursor + rel_end;
-                                selected.push(SelectedBatch {
-                                    prompt_range: Some(cursor..end),
-                                    reason,
-                                    ids: batch
-                                        .iter()
-                                        .map(|message| message.message_id.clone())
-                                        .collect(),
-                                });
-                                matched_end = Some(end);
-                                break;
+                                let leading_len = leading.map_or(0, str::len);
+                                if best.as_ref().is_none_or(|(_, best_leading, _)| {
+                                    leading_len < best_leading.map_or(0, str::len)
+                                }) {
+                                    best = Some((batch, leading, trailing));
+                                    if leading.is_none() {
+                                        break;
+                                    }
+                                }
                             }
                         }
-                        let Some(end) = matched_end else {
+                        let Some((batch, leading, trailing)) = best else {
                             break;
                         };
+                        let parts = [(leading, "before"), (trailing, "after")]
+                            .into_iter()
+                            .filter_map(|(text, side)| {
+                                text.filter(|text| !text.is_empty())
+                                    .map(|text| format!("{} stray bytes {side}", text.len()))
+                            })
+                            .collect::<Vec<_>>();
+                        let reason = (!parts.is_empty()).then(|| {
+                            format!("confirmed inside a mixed submit; {}", parts.join(", "))
+                        });
+                        let rel_end =
+                            trailing.map_or(rest.len(), |trailing| rest.len() - trailing.len());
+                        let end = cursor + rel_end;
+                        selected.push(SelectedBatch {
+                            prompt_range: Some(cursor..end),
+                            reason,
+                            ids: batch
+                                .iter()
+                                .map(|message| message.message_id.clone())
+                                .collect(),
+                        });
                         let next_slice = &prompt[end..trimmed_end];
                         cursor = trimmed_end - next_slice.trim_start().len();
                     }
