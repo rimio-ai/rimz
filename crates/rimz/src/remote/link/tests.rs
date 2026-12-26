@@ -522,7 +522,7 @@ fn link_protocol_serializes_and_builds_control_specs() {
     assert_eq!(
         path_spec.args[6],
         format!(
-            "{path_prefix}; exec rimz remote link-stats ingest --dir \"$HOME\"'/code/query-engine'"
+            "{path_prefix}; exec rimz remote link-stats ingest --dir=\"$HOME\"'/code/query-engine'"
         )
     );
     let auto_spec = probe_stream_spec(&target("dev-box:query-engine"), &control);
@@ -531,7 +531,7 @@ fn link_protocol_serializes_and_builds_control_specs() {
     assert_eq!(
         auto_spec.args[6],
         format!(
-            "{path_prefix}; if test -d \"$HOME\"/'query-engine'; then exec rimz remote link-stats ingest --dir \"$HOME\"/'query-engine'; else exec rimz remote link-stats ingest --session 'query-engine'; fi"
+            "{path_prefix}; if test -d \"$HOME\"/'query-engine'; then exec rimz remote link-stats ingest --dir=\"$HOME\"/'query-engine'; else exec rimz remote link-stats ingest --session='query-engine'; fi"
         )
     );
 
@@ -563,4 +563,23 @@ fn validated_control_path_rejects_overlong_runtime_roots() {
     assert_eq!(err.path, control);
     assert!(err.used > err.limit);
     assert!(err.to_string().contains(sock::XDG_REMEDY));
+}
+
+#[test]
+fn probe_stream_spec_passes_leading_hyphen_sessions_with_equals() {
+    let control = PathBuf::from("/tmp/rimz.sock");
+    let path_prefix =
+        "PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"";
+    let session_spec = probe_stream_spec(&target("dev-box:session:-app"), &control);
+    assert_eq!(
+        session_spec.args[6],
+        format!("{path_prefix}; exec rimz remote link-stats ingest --session='-app'")
+    );
+    let auto_spec = probe_stream_spec(&target("dev-box:-app"), &control);
+    assert_eq!(
+        auto_spec.args[6],
+        format!(
+            "{path_prefix}; if test -d \"$HOME\"/'-app'; then exec rimz remote link-stats ingest --dir=\"$HOME\"/'-app'; else exec rimz remote link-stats ingest --session='-app'; fi"
+        )
+    );
 }

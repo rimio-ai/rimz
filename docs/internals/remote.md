@@ -356,7 +356,7 @@ Ctrl-C is polled as a terminal event in raw mode while the panel owns the termin
 When reconnect is enabled, the supervisor runs a long-lived probe stream over the same ControlMaster connection as the attach, so its measurements describe the user's session path instead of an ICMP round trip:
 
 ```text
-ssh -S <control-sock> -o BatchMode=yes -- <host> '<PATH repair>; exec rimz remote link-stats ingest --session <name>|--dir <path>'
+ssh -S <control-sock> -o BatchMode=yes -- <host> '<PATH repair>; exec rimz remote link-stats ingest --session=<name>|--dir=<path>'
 ```
 
 The local side writes one JSON line every two seconds (`LINK_PROBE_INTERVAL`), plus a stats-refresh line whenever the displayed RTT changes. The remote `ingest` replies with one JSON ack per line and republishes a sidecar file. A session's first stream skips this wait only when it starts on a confirmed master. Every other stream, the interactive fallback's first and every respawn, first waits for `crates/rimz/src/remote/link.rs::control_check_spec` to succeed: `ssh -S <path>` without `-O check` would open a fresh TCP connection when the socket is absent and measure a link nobody uses.

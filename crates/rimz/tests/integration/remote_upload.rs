@@ -286,3 +286,42 @@ fn upload_receiver_keeps_a_newer_transfers_row() {
     assert!(receiver.wait().status.success());
     assert_eq!(lane(&env), Some(newer), "only the owner removes its row");
 }
+
+#[test]
+fn helper_commands_accept_leading_hyphen_session_and_dir_values() {
+    let env = Env::new();
+    for args in [
+        &["remote", "upload", "--session=-app"][..],
+        &["remote", "upload", "--session", "-app"][..],
+        &["remote", "link-stats", "ingest", "--session=-app"][..],
+        &["remote", "link-stats", "ingest", "--session", "-app"][..],
+    ] {
+        let out = env.rimz().args(args).bounded_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("no RimZ workspace record for session `-app`"),
+            "{args:?} should pass clap and reach session lookup, got: {stderr}"
+        );
+    }
+
+    let hyphen_dir = env.project_root.join("-app");
+    std::fs::create_dir_all(&hyphen_dir).unwrap();
+    for args in [
+        &["remote", "upload", "--dir=-app"][..],
+        &["remote", "upload", "--dir", "-app"][..],
+        &["remote", "link-stats", "ingest", "--dir=-app"][..],
+        &["remote", "link-stats", "ingest", "--dir", "-app"][..],
+    ] {
+        let out = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(args)
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("no room at ") && stderr.contains("-app"),
+            "{args:?} should pass clap and reach room store lookup, got: {stderr}"
+        );
+    }
+}

@@ -32,10 +32,10 @@ const OPEN_REBIND_INTERVAL: Duration = Duration::from_secs(1);
 #[group(required = true, multiple = false)]
 pub(super) struct RoomArgs {
     /// Existing room session name.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     session: Option<String>,
     /// Room directory, resolved like `rimz start <dir>`.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     dir: Option<PathBuf>,
 }
 
