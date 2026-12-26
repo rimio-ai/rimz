@@ -246,7 +246,7 @@ Removal deletes the branch with the tree when Git considers it merged or RimZ pr
 
 `rimz worktree cd auth` opens your user shell rooted in that checkout, for the times you want to look before you decide. Exit the shell to return to the directory where you started.
 
-The full landed-content proof is in [the worktree internals](../internals/harness/worktrees.md#the-content-landed-ladder), and every refusal each verb can print is in [the worktree CLI reference](../reference/cli/worktree.md).
+How RimZ recognizes work that landed through a rebase, a cherry-pick, or a squash is in [the worktree internals](../internals/harness/worktrees.md#the-content-landed-ladder), and every refusal each verb can print is in [the worktree CLI reference](../reference/cli/worktree.md).
 
 ## See also
 
