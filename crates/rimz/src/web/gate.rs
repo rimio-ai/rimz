@@ -26,6 +26,54 @@ pub struct RelayTarget {
     pub authorization: String,
 }
 
+struct RequestAuth {
+    upstream_authorization: String,
+    sign_in: SignIn,
+}
+
+enum SignIn {
+    Tokens(Vec<WebCredential>),
+    TrustedHeader {
+        header: String,
+        allowed_users: Vec<String>,
+    },
+    Open,
+}
+
+impl SignIn {
+    fn allows(&self, headers: &[httparse::Header<'_>]) -> bool {
+        match self {
+            Self::Tokens(tokens) => basic_authenticated(headers, tokens),
+            Self::TrustedHeader {
+                header,
+                allowed_users,
+            } => single_header_value(headers, header).is_some_and(|identity| {
+                !identity.is_empty()
+                    && (allowed_users.is_empty()
+                        || allowed_users
+                            .iter()
+                            .any(|allowed| allowed.as_bytes() == identity))
+            }),
+            Self::Open => true,
+        }
+    }
+
+    fn unauthorized_response(&self) -> &'static [u8] {
+        match self {
+            Self::Tokens(_) => BASIC_UNAUTHORIZED,
+            Self::TrustedHeader { .. } | Self::Open => UNAUTHORIZED,
+        }
+    }
+}
+
+fn single_header_value<'a>(headers: &[httparse::Header<'a>], name: &str) -> Option<&'a [u8]> {
+    let mut matches = headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case(name));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.value.trim_ascii())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Cidr {
     V4 { network: u32, prefix: u8 },
@@ -118,16 +166,9 @@ fn public_peer_allowed(peer: IpAddr, allow: &[Cidr], trusted_header: bool) -> bo
 }
 
 fn basic_authenticated(headers: &[httparse::Header<'_>], tokens: &[WebCredential]) -> bool {
-    let mut authorization = headers
-        .iter()
-        .filter(|header| header.name.eq_ignore_ascii_case("Authorization"));
-    let Some(header) = authorization.next() else {
-        return false;
-    };
-    if authorization.next().is_some() {
-        return false;
-    }
-    let Ok(value) = std::str::from_utf8(trim_ascii(header.value)) else {
+    let Some(value) = single_header_value(headers, "Authorization")
+        .and_then(|value| std::str::from_utf8(value).ok())
+    else {
         return false;
     };
     let Some((scheme, encoded)) = value.split_once(' ') else {
@@ -168,73 +209,57 @@ pub(super) fn serve(
     auth_users: Vec<String>,
 ) -> Result<()> {
     let (credential, tokens) = super::ttyd::gate_credentials()?;
-    let authorization = credential.authorization();
     let listener = TcpListener::bind(listen).map_err(|source| WebErr::GateIo {
         action: "binding its listener",
         source,
     })?;
-    let unauthenticated = UnauthenticatedSlots::new(MAX_UNAUTHENTICATED);
-    let trusted_header = matches!(auth, WebAuth::TrustedHeader { .. });
-    loop {
-        let (client, peer) = match listener.accept() {
-            Ok(connection) => connection,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(source) => {
-                return Err(WebErr::GateIo {
-                    action: "accepting a connection",
-                    source,
-                });
-            }
-        };
-        if !public_peer_allowed(peer.ip(), &allow, trusted_header) {
-            continue;
-        }
-        let Some(slot) = unauthenticated.acquire() else {
-            continue;
-        };
-        match &auth {
-            WebAuth::TrustedHeader { header } => {
-                let header = header.clone();
-                let allowed_users = auth_users.clone();
-                let authorization = authorization.clone();
-                let _ = std::thread::Builder::new().spawn(move || {
-                    relay_authorized(
-                        client,
-                        || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
-                        Some(&header),
-                        &allowed_users,
-                        &authorization,
-                        None,
-                        HeadLimits {
-                            deadline: HEAD_DEADLINE,
-                            slot: Some(slot),
-                        },
-                    );
-                });
-            }
-            WebAuth::Basic => {
-                let tokens = tokens.clone();
-                let authorization = authorization.clone();
-                let _ = std::thread::Builder::new().spawn(move || {
-                    relay_authorized(
-                        client,
-                        || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
-                        None,
-                        &[],
-                        &authorization,
-                        Some(&tokens),
-                        HeadLimits {
-                            deadline: HEAD_DEADLINE,
-                            slot: Some(slot),
-                        },
-                    );
-                });
-            }
-        }
-    }
+    let sign_in = match auth {
+        WebAuth::Basic => SignIn::Tokens(tokens),
+        WebAuth::TrustedHeader { header } => SignIn::TrustedHeader {
+            header,
+            allowed_users: auth_users,
+        },
+    };
+    let trusted_header = matches!(sign_in, SignIn::TrustedHeader { .. });
+    let request_auth = Arc::new(RequestAuth {
+        upstream_authorization: credential.authorization(),
+        sign_in,
+    });
+    accept_loop(
+        listener,
+        "accepting a connection",
+        |peer| public_peer_allowed(peer, &allow, trusted_header),
+        || (upstream, Arc::clone(&request_auth)),
+    )
 }
 
 pub(super) fn serve_tunnel(listener: TcpListener, target: Arc<Mutex<RelayTarget>>) -> Result<()> {
+    accept_loop(
+        listener,
+        "accepting a tunnel relay connection",
+        |peer| peer_allowed(peer, &[]),
+        || {
+            let current = target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            (
+                current.upstream,
+                Arc::new(RequestAuth {
+                    upstream_authorization: current.authorization,
+                    sign_in: SignIn::Open,
+                }),
+            )
+        },
+    )
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    accept_action: &'static str,
+    allow_peer: impl Fn(IpAddr) -> bool,
+    mut next_target: impl FnMut() -> (SocketAddr, Arc<RequestAuth>),
+) -> Result<()> {
     let unauthenticated = UnauthenticatedSlots::new(MAX_UNAUTHENTICATED);
     loop {
         let (client, peer) = match listener.accept() {
@@ -242,29 +267,23 @@ pub(super) fn serve_tunnel(listener: TcpListener, target: Arc<Mutex<RelayTarget>
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(source) => {
                 return Err(WebErr::GateIo {
-                    action: "accepting a tunnel relay connection",
+                    action: accept_action,
                     source,
                 });
             }
         };
-        if !peer_allowed(peer.ip(), &[]) {
+        if !allow_peer(peer.ip()) {
             continue;
         }
         let Some(slot) = unauthenticated.acquire() else {
             continue;
         };
-        let target = target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let (upstream, auth) = next_target();
         let _ = std::thread::Builder::new().spawn(move || {
             relay_authorized(
                 client,
-                || TcpStream::connect_timeout(&target.upstream, UPSTREAM_CONNECT_TIMEOUT),
-                None,
-                &[],
-                &target.authorization,
-                None,
+                || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
+                &auth,
                 HeadLimits {
                     deadline: HEAD_DEADLINE,
                     slot: Some(slot),
@@ -323,10 +342,7 @@ enum RequestAction {
 fn relay_authorized(
     mut client: TcpStream,
     mut connect_upstream: impl FnMut() -> io::Result<TcpStream>,
-    required_header: Option<&str>,
-    allowed_users: &[String],
-    authorization: &str,
-    tokens: Option<&[WebCredential]>,
+    auth: &RequestAuth,
     mut limits: HeadLimits,
 ) {
     let _ = client.set_nodelay(true);
@@ -338,19 +354,18 @@ fn relay_authorized(
 
     loop {
         let deadline = Instant::now() + limits.deadline;
-        let action = match read_head_until(&mut client_read, || {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            client.set_read_timeout(Some(remaining))
-        }) {
-            Ok(Some(head)) => {
-                rewrite_request_head(&head, required_header, allowed_users, authorization, tokens)
-            }
-            Ok(None) => break,
-            Err(_) => RequestAction::Close,
-        };
+        let action =
+            match read_until_delimiter(&mut client_read, b"\r\n\r\n", MAX_REQUEST_HEAD, || {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|remaining| !remaining.is_zero())
+                    .ok_or(io::ErrorKind::TimedOut)?;
+                client.set_read_timeout(Some(remaining))
+            }) {
+                Ok(Some(head)) => rewrite_request_head(&head, auth),
+                Ok(None) => break,
+                Err(_) => RequestAction::Close,
+            };
         if client.set_read_timeout(None).is_err() {
             break;
         }
@@ -362,11 +377,7 @@ fn relay_authorized(
         } = action
         else {
             if action == RequestAction::Unauthorized {
-                let _ = client.write_all(if tokens.is_some() {
-                    BASIC_UNAUTHORIZED
-                } else {
-                    UNAUTHORIZED
-                });
+                let _ = client.write_all(auth.sign_in.unauthorized_response());
                 let _ = client.shutdown(Shutdown::Both);
             }
             break;
@@ -416,10 +427,11 @@ fn relay_response(
     upgrade_request: bool,
 ) -> io::Result<ResponseAction> {
     loop {
-        let Some(head) = read_request_head(upstream)? else {
+        let Some(head) = read_until_delimiter(upstream, b"\r\n\r\n", MAX_REQUEST_HEAD, || Ok(()))?
+        else {
             return Ok(ResponseAction::Close);
         };
-        let response = parse_response_head(&head)?;
+        let response = parse_response_head(&head).ok_or(io::ErrorKind::InvalidData)?;
         client.write_all(&head)?;
         if response.status == 101 {
             return Ok(if upgrade_request {
@@ -458,43 +470,24 @@ struct ResponseHead {
     connection_close: bool,
 }
 
-fn parse_response_head(head: &[u8]) -> io::Result<ResponseHead> {
+fn parse_response_head(head: &[u8]) -> Option<ResponseHead> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut response = httparse::Response::new(&mut headers);
-    let httparse::Status::Complete(parsed_len) = response
-        .parse(head)
-        .map_err(|err| invalid_http(format!("invalid HTTP response: {err}")))?
-    else {
-        return Err(invalid_http("incomplete HTTP response"));
+    let httparse::Status::Complete(parsed_len) = response.parse(head).ok()? else {
+        return None;
     };
     if parsed_len != head.len() {
-        return Err(invalid_http("HTTP response head has trailing bytes"));
+        return None;
     }
-    let status = response
-        .code
-        .ok_or_else(|| invalid_http("HTTP response omitted its status"))?;
-    let mut content_length = None;
+    let status = response.code?;
+    let mut content_length = parse_content_length(response.headers)?;
     let mut chunked = false;
     let mut transfer_encoded = false;
     let mut connection_close = response.version == Some(0);
     for header in response.headers.iter() {
-        if header.name.eq_ignore_ascii_case("Content-Length") {
-            let text = std::str::from_utf8(trim_ascii(header.value))
-                .map_err(|_| invalid_http("HTTP response Content-Length is not UTF-8"))?;
-            let value = text
-                .parse::<u64>()
-                .map_err(|_| invalid_http("HTTP response Content-Length is invalid"))?;
-            if content_length.is_some_and(|existing| existing != value) {
-                return Err(invalid_http(
-                    "HTTP response has conflicting Content-Length values",
-                ));
-            }
-            content_length = Some(value);
-        }
         if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
             transfer_encoded = true;
-            chunked |=
-                header_tokens(header.value).any(|token| token.eq_ignore_ascii_case(b"chunked"));
+            chunked |= has_chunked_token(header.value);
         }
         if header.name.eq_ignore_ascii_case("Connection") {
             for token in header_tokens(header.value) {
@@ -509,7 +502,7 @@ fn parse_response_head(head: &[u8]) -> io::Result<ResponseHead> {
     if transfer_encoded {
         content_length = None;
     }
-    Ok(ResponseHead {
+    Some(ResponseHead {
         status,
         content_length,
         chunked,
@@ -524,9 +517,9 @@ fn relay_chunked(reader: &mut impl BufRead, writer: &mut impl Write) -> io::Resu
         let size = line
             .strip_suffix(b"\r\n")
             .and_then(|line| line.split(|byte| *byte == b';').next())
-            .and_then(|size| std::str::from_utf8(trim_ascii(size)).ok())
+            .and_then(|size| std::str::from_utf8(size.trim_ascii()).ok())
             .and_then(|size| u64::from_str_radix(size, 16).ok())
-            .ok_or_else(|| invalid_http("HTTP response chunk size is invalid"))?;
+            .ok_or(io::ErrorKind::InvalidData)?;
         if size == 0 {
             loop {
                 let trailer = read_crlf_line(reader, MAX_REQUEST_HEAD)?;
@@ -540,52 +533,25 @@ fn relay_chunked(reader: &mut impl BufRead, writer: &mut impl Write) -> io::Resu
         let mut ending = [0_u8; 2];
         reader.read_exact(&mut ending)?;
         if ending != *b"\r\n" {
-            return Err(invalid_http("HTTP response chunk omitted its CRLF"));
+            return Err(io::ErrorKind::InvalidData.into());
         }
         writer.write_all(&ending)?;
     }
 }
 
 fn read_crlf_line(reader: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "HTTP line ended before CRLF",
-            ));
-        }
-        let mut consumed = 0;
-        for byte in available {
-            if line.len() == limit {
-                return Err(invalid_http("HTTP line exceeds its size limit"));
-            }
-            line.push(*byte);
-            consumed += 1;
-            if line.ends_with(b"\r\n") {
-                reader.consume(consumed);
-                return Ok(line);
-            }
-        }
-        reader.consume(consumed);
-    }
+    let line = read_until_delimiter(reader, b"\r\n", limit, || Ok(()))?
+        .filter(|line| line.ends_with(b"\r\n"))
+        .ok_or(io::ErrorKind::UnexpectedEof)?;
+    Ok(line)
 }
 
 fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, length: u64) -> io::Result<()> {
-    let copied = io::copy(&mut reader.take(length), writer)?;
-    if copied == length {
+    if io::copy(&mut reader.take(length), writer)? == length {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            format!("HTTP body ended after {copied} of {length} bytes"),
-        ))
+        Err(io::ErrorKind::UnexpectedEof.into())
     }
-}
-
-fn invalid_http(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
 fn splice_buffered(
@@ -602,53 +568,58 @@ fn splice_buffered(
     let _ = client_write.shutdown(Shutdown::Write);
 }
 
-fn read_request_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
-    read_head_until(reader, || Ok(()))
-}
-
-/// Read one head, calling `before_fill` before each buffer refill so a caller
-/// can bound the whole head rather than each socket read.
-fn read_head_until(
+fn read_until_delimiter(
     reader: &mut impl BufRead,
+    delimiter: &[u8],
+    limit: usize,
     mut before_fill: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Option<Vec<u8>>> {
-    let mut head = Vec::new();
+    let mut bytes = Vec::new();
     loop {
         before_fill()?;
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok((!head.is_empty()).then_some(head));
+            return Ok((!bytes.is_empty()).then_some(bytes));
         }
         let mut consumed = 0;
-        let mut complete = false;
         for byte in available {
-            if head.len() == MAX_REQUEST_HEAD {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "HTTP request head exceeds 64 KiB",
-                ));
+            if bytes.len() == limit {
+                return Err(io::ErrorKind::InvalidData.into());
             }
-            head.push(*byte);
+            bytes.push(*byte);
             consumed += 1;
-            if head.ends_with(b"\r\n\r\n") {
-                complete = true;
-                break;
+            if bytes.ends_with(delimiter) {
+                reader.consume(consumed);
+                return Ok(Some(bytes));
             }
         }
         reader.consume(consumed);
-        if complete {
-            return Ok(Some(head));
-        }
     }
 }
 
-fn rewrite_request_head(
-    head: &[u8],
-    required_header: Option<&str>,
-    allowed_users: &[String],
-    authorization: &str,
-    tokens: Option<&[WebCredential]>,
-) -> RequestAction {
+fn parse_content_length(headers: &[httparse::Header<'_>]) -> Option<Option<u64>> {
+    let mut content_length = None;
+    for header in headers {
+        if !header.name.eq_ignore_ascii_case("Content-Length") {
+            continue;
+        }
+        let value = std::str::from_utf8(header.value.trim_ascii())
+            .ok()?
+            .parse::<u64>()
+            .ok()?;
+        if content_length.is_some_and(|existing| existing != value) {
+            return None;
+        }
+        content_length = Some(value);
+    }
+    Some(content_length)
+}
+
+fn has_chunked_token(value: &[u8]) -> bool {
+    header_tokens(value).any(|token| token.eq_ignore_ascii_case(b"chunked"))
+}
+
+fn rewrite_request_head(head: &[u8], auth: &RequestAuth) -> RequestAction {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut request = httparse::Request::new(&mut headers);
     let Ok(httparse::Status::Complete(parsed_len)) = request.parse(head) else {
@@ -661,71 +632,38 @@ fn rewrite_request_head(
     else {
         return RequestAction::Close;
     };
-    if tokens.is_some_and(|tokens| !basic_authenticated(request.headers, tokens)) {
+    if !auth.sign_in.allows(request.headers) {
         return RequestAction::Unauthorized;
     }
-    if let Some(required_header) = required_header {
-        let mut identity_header_count = 0_usize;
-        let mut identity = None;
-        for header in request.headers.iter() {
-            if header.name.eq_ignore_ascii_case(required_header) {
-                identity_header_count += 1;
-                if identity_header_count == 1 {
-                    identity = Some(trim_ascii(header.value));
-                }
-            }
-        }
-        let Some(identity) = identity else {
-            return RequestAction::Unauthorized;
-        };
-        if identity_header_count != 1
-            || identity.is_empty()
-            || (!allowed_users.is_empty()
-                && !allowed_users
-                    .iter()
-                    .any(|allowed| allowed.as_bytes() == identity))
-        {
-            return RequestAction::Unauthorized;
-        }
+    let Some(content_length) = parse_content_length(request.headers) else {
+        return RequestAction::Close;
+    };
+    if request.headers.iter().any(|header| {
+        header.name.eq_ignore_ascii_case("Transfer-Encoding") && has_chunked_token(header.value)
+    }) {
+        return RequestAction::Close;
     }
-
-    let mut content_length = None;
     let mut upgrade = false;
-    for header in request.headers.iter() {
-        if header.name.eq_ignore_ascii_case("Transfer-Encoding")
-            && header_tokens(header.value).any(|token| token.eq_ignore_ascii_case(b"chunked"))
-        {
-            return RequestAction::Close;
-        }
-        if header.name.eq_ignore_ascii_case("Content-Length") {
-            let Ok(text) = std::str::from_utf8(trim_ascii(header.value)) else {
-                return RequestAction::Close;
-            };
-            let Ok(value) = text.parse::<u64>() else {
-                return RequestAction::Close;
-            };
-            if content_length.is_some_and(|existing| existing != value) {
-                return RequestAction::Close;
-            }
-            content_length = Some(value);
-        }
-        if header.name.eq_ignore_ascii_case("Upgrade")
-            && trim_ascii(header.value).eq_ignore_ascii_case(b"websocket")
-        {
-            upgrade = true;
-        }
-    }
-    let mut rewritten = Vec::with_capacity(head.len() + authorization.len() + 24);
+    let mut rewritten = Vec::with_capacity(head.len() + auth.upstream_authorization.len() + 24);
     let _ = write!(rewritten, "{method} {path} HTTP/1.{version}\r\n");
     for header in request.headers.iter() {
         if header.name.eq_ignore_ascii_case("Authorization") {
             continue;
         }
+        if header.name.eq_ignore_ascii_case("Upgrade")
+            && header.value.trim_ascii().eq_ignore_ascii_case(b"websocket")
+        {
+            upgrade = true;
+        }
         let _ = write!(rewritten, "{}: ", header.name);
         rewritten.extend_from_slice(header.value);
         rewritten.extend_from_slice(b"\r\n");
     }
-    let _ = write!(rewritten, "Authorization: {authorization}\r\n\r\n");
+    let _ = write!(
+        rewritten,
+        "Authorization: {}\r\n\r\n",
+        auth.upstream_authorization
+    );
     RequestAction::Forward {
         head: rewritten,
         content_length: content_length.unwrap_or(0),
@@ -734,18 +672,8 @@ fn rewrite_request_head(
     }
 }
 
-fn trim_ascii(mut value: &[u8]) -> &[u8] {
-    while value.first().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[1..];
-    }
-    while value.last().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[..value.len() - 1];
-    }
-    value
-}
-
 fn header_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> {
-    value.split(|byte| *byte == b',').map(trim_ascii)
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
 }
 
 #[cfg(test)]
