@@ -9421,3 +9421,49 @@ fn wait_multi_json_timeout_stamps_pending_entries() {
     let pending = rimz::harness::run::load(store.paths(), &fox.run_id).expect("load pending run");
     assert_eq!(pending.status, RunStatus::Running);
 }
+
+#[cfg(unix)]
+#[test]
+fn retrying_print_cleans_up_owned_worktree_on_verify_error() {
+    let env = Env::new();
+    if !init_git_repo(&env.project_root) {
+        return;
+    }
+    env.record(&env.project_root);
+    let store = env.store();
+    let worktree = env
+        .home_root
+        .join("project-worktrees")
+        .join("retry-worktree");
+    let mut child = spawn_retrying_print(
+        &env,
+        "retry-verify-err",
+        true,
+        "fix it",
+        &["--verify", "exit 1", "--max-attempts", "2"],
+    );
+
+    let mut records = wait_for_run_count(&store, &mut child, 1);
+    assert!(worktree.is_dir(), "attempt 1 created the owned worktree");
+    let mut completed = records.pop().expect("first run");
+    completed.status = RunStatus::Completed;
+    completed.last_message = Some("done".to_owned());
+    end_retry_agents(&env, &store);
+    finish_run(&store, &mut completed);
+
+    let out = child.wait_with_output().expect("wait retrying print");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "verify error must exit non-zero\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&out.stdout),
+    );
+    assert!(
+        stderr.contains("verify re-prompt"),
+        "expected verify error on stderr:\n{stderr}"
+    );
+    assert!(
+        !worktree.exists(),
+        "owned clean worktree must be cleaned up when verify errors under --retries:\n{stderr}"
+    );
+}
