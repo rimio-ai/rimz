@@ -313,7 +313,7 @@ upward-dependencies = [
     "launcher::agent_pane",
     "sidebar::produce",
 ]
-surface-budget = 97
+surface-budget = 95
 
 [[module]]
 path = "crates/rimz/src/mux"
@@ -1484,27 +1484,22 @@ reason = "Pass 12: unicode and nerd_font are wire vocabulary in an Option<String
 [[verdict]]
 kind = "item"
 key = "message::deliver::sweep"
-reason = "Pass 13: one caller, deep: single-flight lock, stale-Sent reconcile, condition stamps, FIFO heads, wake refresh."
+reason = "Deep: behind one call the sweep takes its single-flight lock, reconciles stale Sent records, stamps conditions that came true, attempts FIFO heads and typing holds that ran out, archives for an ended receiver, sends long-queued notices, and rearms the wake (pass 13, rechecked in pass r1-034)."
 
 [[verdict]]
 kind = "item"
 key = "message::deliver::explain"
-reason = "Pass 13: the public projection of the private evaluation; exposing evaluate_delivery would widen the surface."
+reason = "Public projection of DeliveryCheck from private evaluate_delivery for steer and interrupt failure diagnostics, keeping DeliveryEvaluation private (pass 13, rechecked in pass r1-034)."
 
 [[verdict]]
 kind = "item"
 key = "message::compact::send_compact"
-reason = "Pass 13: standalone compaction; smart compaction in send.rs is a different policy (cc8b1bba6, f0355c61b, 055a5cc46); idle preflight absorption deferred."
+reason = "Standalone compaction entry shared by operator, ceiling, flip and idle callers; smart compaction in send.rs is a separate prompt-triggered write-path policy (cc8b1bba6, f0355c61b, 055a5cc46). idle_compaction_spent records why idle compaction keeps its own preflight (pass 13, rechecked in pass r1-034)."
 
 [[verdict]]
 kind = "item"
-key = "message::compact::refuse_repeat"
-reason = "Pass 13, 27c: idle compaction's preflight pair with already_compacted_at; stays public until compact_idle can absorb the preflight (CompactErr must separate a pre-queue check failure from a publication failure)."
-
-[[verdict]]
-kind = "item"
-key = "message::send::already_compacted_at"
-reason = "Pass 13, 27c: idle compaction's preflight pair with refuse_repeat; stays public until compact_idle can absorb the preflight (CompactErr must separate a pre-queue check failure from a publication failure)."
+key = "message::compact::idle_compaction_spent"
+reason = "The one public door to idle compaction's preflight (refuse_repeat and send::already_compacted_at). Folding it into send_compact is rejected: the preflight refuses before the pane lookup and writes no assist, while a refusal or a store read failure inside send_compact is recorded as a failed one (pass 13, 27c, replaced in pass r1-034)."
 
 [[verdict]]
 kind = "item"
