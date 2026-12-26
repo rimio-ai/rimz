@@ -233,7 +233,7 @@ impl<'a> Context<'a> {
     }
 
     fn definitions(&mut self, name: &str) -> Result<query::Output, query::QueryErr> {
-        let entry = self.asker.select(None)?;
+        let entry = self.asker.select_for(None, true)?;
         let target = query::Target::Symbol(name.to_owned());
         self.asker.ask(&entry, true, || {
             query::execute(&entry, &self.query.servers, query::Verb::Def, &target)
