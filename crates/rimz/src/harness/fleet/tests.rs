@@ -451,8 +451,14 @@ fn fleet_deduplicates_runs_in_member_order_and_reports_only_settled_rows() {
         "settled, it still owes nothing"
     );
     assert_eq!(fleet.settled().len(), 1);
-    assert!(has_members(&agents, &parent), "runs are not membership");
-    assert!(!has_members(&agents, &children[0]), "a child launched none");
+    assert!(
+        !reporting_fleet(&agents, &parent).is_empty(),
+        "runs are not membership"
+    );
+    assert!(
+        reporting_fleet(&agents, &children[0]).is_empty(),
+        "a child launched none"
+    );
 }
 
 #[test]
@@ -499,10 +505,9 @@ fn launch_rows_members_matches_launch_members_for_session_id_launches() {
     ];
     for (kind, id) in probes {
         let id = AgentSessionId::from(id);
-        let mut from_rows: Vec<_> = rows
-            .members(kind, &id)
+        let mut from_rows: Vec<_> = crate::agents::state::launch_members(rows.near(&id), kind, &id)
             .into_iter()
-            .map(|index| (agents[index].kind.as_str(), agents[index].agent_id.as_str()))
+            .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()))
             .collect();
         from_rows.sort_unstable();
         let mut from_state: Vec<_> = crate::agents::state::launch_members(&agents, kind, &id)
@@ -512,11 +517,12 @@ fn launch_rows_members_matches_launch_members_for_session_id_launches() {
         from_state.sort_unstable();
         assert_eq!(from_rows, from_state, "probe ({kind}, {id})");
     }
-    let mut by_clear: Vec<_> = rows
-        .members(&claude, &"sess-2".into())
-        .into_iter()
-        .map(|index| (agents[index].kind.as_str(), agents[index].agent_id.as_str()))
-        .collect();
+    let clear_id: AgentSessionId = "sess-2".into();
+    let mut by_clear: Vec<_> =
+        crate::agents::state::launch_members(rows.near(&clear_id), &claude, &clear_id)
+            .into_iter()
+            .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()))
+            .collect();
     by_clear.sort_unstable();
     assert_eq!(
         by_clear,
