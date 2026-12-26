@@ -415,6 +415,7 @@ pub fn query(
                                 .ask(&entry, false, || {
                                     query::execute(
                                         &entry,
+                                        &context.servers,
                                         Verb::Symbols,
                                         &query::Target::File(path.clone()),
                                     )
@@ -430,7 +431,9 @@ pub fn query(
                 Err(error) => return Err(error.into()),
             };
             let entry = asker.select(target.path())?;
-            let output = asker.ask(&entry, true, || query::execute(&entry, verb, &target))?;
+            let output = asker.ask(&entry, true, || {
+                query::execute(&entry, &context.servers, verb, &target)
+            })?;
             Ok::<_, QueryErr>((entry, output))
         })();
         let text = match result {

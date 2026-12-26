@@ -217,12 +217,14 @@ impl<'a> Context<'a> {
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
+        let servers = &self.query.servers;
         self.outline_with(
             path,
             |asker| asker.select(Some(path)),
             |server, path| {
                 query::execute(
                     server,
+                    servers,
                     query::Verb::Symbols,
                     &query::Target::File(path.to_owned()),
                 )
@@ -234,7 +236,7 @@ impl<'a> Context<'a> {
         let entry = self.asker.select(None)?;
         let target = query::Target::Symbol(name.to_owned());
         self.asker.ask(&entry, true, || {
-            query::execute(&entry, query::Verb::Def, &target)
+            query::execute(&entry, &self.query.servers, query::Verb::Def, &target)
         })
     }
 

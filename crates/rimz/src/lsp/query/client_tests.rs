@@ -354,3 +354,122 @@ fn pool_workers_inherit_the_scoped_env_frame() {
     });
     assert_eq!(values, vec![Some("inherited".into()); 4]);
 }
+
+#[test]
+fn execute_uses_configured_rust_analyzer_kind_for_alias_pass() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let file = src.join("lib.rs");
+    std::fs::write(
+        &file,
+        "pub struct Target;\nuse crate::Target as Alias;\nfn use_it(_: Alias) {}\n",
+    )
+    .unwrap();
+    let file_uri = url::Url::from_file_path(&file).unwrap().to_string();
+    let target_loc = json!({
+        "uri": file_uri,
+        "range": {"start": {"line": 0, "character": 11}, "end": {"line": 0, "character": 17}}
+    });
+    let import_loc = json!({
+        "uri": file_uri,
+        "range": {"start": {"line": 1, "character": 11}, "end": {"line": 1, "character": 17}}
+    });
+
+    let mut row = entry(&root);
+    row.kind = Some(crate::config::LspServerKind::Generic);
+    let reg_dir = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let _cleanup = Cleanup(reg_dir.clone());
+    let sock = reg_dir.join("sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = done.clone();
+    let server = std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "textDocument/references" => json!([target_loc, import_loc]),
+                "textDocument/definition" => json!([target_loc]),
+                other => panic!("unexpected method {other}"),
+            };
+            let reply = json!({"result": result, "nonce": "test"});
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+
+    let servers = BTreeMap::from([(
+        "rust".to_owned(),
+        serde_json::from_value(json!({
+            "command": ["my-wrapper"],
+            "kind": "rust-analyzer",
+            "extensions": ["rs"],
+            "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let target = Target::Position {
+        path: PathBuf::from("src/lib.rs"),
+        position: Position {
+            line: 0,
+            character: 11,
+        },
+    };
+    let output = execute(&row, &servers, Verb::Refs, &target).unwrap();
+    done.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock);
+    server.join().unwrap();
+
+    let Output::Answer { result, .. } = output else {
+        panic!("expected Answer");
+    };
+    let lines: Vec<_> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|loc| loc["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    assert!(
+        lines.contains(&2),
+        "configured kind = rust-analyzer must run alias pass: got lines {lines:?}"
+    );
+    let generic_servers = BTreeMap::from([(
+        "rust".to_owned(),
+        serde_json::from_value(json!({
+            "command": ["my-wrapper"],
+            "kind": "generic",
+            "extensions": ["rs"],
+            "root-markers": []
+        }))
+        .unwrap(),
+    )]);
+    let mut ra_row = entry(&root);
+    ra_row.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+    assert_eq!(
+        entry_kind(&ra_row, &generic_servers),
+        Some(crate::config::LspServerKind::Generic)
+    );
+    assert_eq!(
+        entry_kind(&ra_row, &BTreeMap::new()),
+        Some(crate::config::LspServerKind::RustAnalyzer)
+    );
+}

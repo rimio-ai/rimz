@@ -3649,7 +3649,7 @@ fn execute_refuses_a_target_its_verb_cannot_answer() {
         (Verb::Def, Target::Find("Type".into())),
         (Verb::Refs, Target::File("src/lib.rs".into())),
     ] {
-        let Err(error) = execute(&entry, verb, &target) else {
+        let Err(error) = execute(&entry, &BTreeMap::new(), verb, &target) else {
             panic!("{verb:?} {target:?} answered");
         };
         assert!(

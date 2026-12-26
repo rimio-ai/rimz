@@ -106,14 +106,21 @@ pub(in crate::lsp) fn select(
     )
 }
 
-fn entry_navigates(
+fn entry_kind(
     entry: &Entry,
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
-) -> bool {
+) -> Option<crate::config::LspServerKind> {
     servers
         .get(&entry.server)
         .map(crate::config::LspServerConfig::resolved_kind)
         .or(entry.kind)
+}
+
+fn entry_navigates(
+    entry: &Entry,
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
+) -> bool {
+    entry_kind(entry, servers)
         .unwrap_or(crate::config::LspServerKind::Generic)
         .supports_navigation()
 }
@@ -451,6 +458,7 @@ fn recover_outline(
 
 pub(in crate::lsp) fn execute(
     entry: &Entry,
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
     verb: Verb,
     target: &Target,
 ) -> std::result::Result<Output, QueryErr> {
@@ -604,7 +612,8 @@ pub(in crate::lsp) fn execute(
         }
     };
     let mut result = request(entry, method, params)?;
-    let rust_analyzer = entry.kind == Some(crate::config::LspServerKind::RustAnalyzer);
+    let rust_analyzer =
+        entry_kind(entry, servers) == Some(crate::config::LspServerKind::RustAnalyzer);
     if verb == Verb::Refs && rust_analyzer {
         result = alias::references(entry, &uri, position, result)?;
     }
