@@ -953,7 +953,13 @@ fn leader_holders<'a>(
 }
 
 pub(crate) fn is_broadcast(raw: &str) -> bool {
-    !raw.contains(':') && selector_of(raw) == "all"
+    matches!(
+        parse_target(raw),
+        Ok(Target::Mention {
+            selector: AgentSelector::All,
+            ..
+        })
+    )
 }
 
 pub(crate) fn group_prefixed(raw: &str, text: &str) -> String {
