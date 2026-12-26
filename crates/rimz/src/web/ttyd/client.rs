@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ use crate::disk::{atomic, paths};
 use crate::mux::CommandSpec;
 
 use super::{
-    START_TIMEOUT, WritableDaemonRecord, choose_ephemeral_port, random_secret, spawn_detached,
-    terminate_record, wait_for_port,
+    START_TIMEOUT, choose_ephemeral_port, random_secret, spawn_detached, terminate_processes,
+    wait_for_address,
 };
 use crate::pixel_wire::{PLACEHOLDER, ROW_COLUMN_DIACRITICS};
 use crate::web::WebWarning;
@@ -152,19 +153,19 @@ fn ensure_custom_index(
 
 fn fetch_stock_index(program: &Path) -> Result<String, String> {
     let port = choose_ephemeral_port().map_err(|err| err.to_string())?;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
     let secret = random_secret();
     let pid =
         spawn_detached(stock_index_spec(program, port, &secret)).map_err(|err| err.to_string())?;
-    let record = WritableDaemonRecord::basic_loopback(pid, port);
-    if !wait_for_port(port, START_TIMEOUT) {
-        terminate_record(&record);
+    if !wait_for_address(address, START_TIMEOUT) {
+        terminate_processes(&[pid], Some(address));
         return Err(format!(
-            "stock ttyd did not accept connections on 127.0.0.1:{port} within 5 seconds"
+            "stock ttyd did not accept connections on {address} within 5 seconds"
         ));
     }
 
     let fetched = get_stock_index(port, &secret);
-    terminate_record(&record);
+    terminate_processes(&[pid], Some(address));
     fetched
 }
 

@@ -25,12 +25,12 @@ fn pixel_daemon_filter_requires_current_protocol_records() {
         return;
     }
     let pids = crate::web::pixel_ttyd_pids;
-    let mut writable = WritableDaemonRecord::basic_loopback(42, 8200);
+    let mut writable = basic_loopback(42, 8200);
     writable.process.pixel_protocol = Some(crate::web::TTYD_PIXEL_PROTOCOL);
     let mut broadcast = writable.process.clone();
     broadcast.pid = 43;
     broadcast.port = 8201;
-    write_daemon(&writable).expect("writable record");
+    write_record(&writable).expect("writable record");
     write_cache_json(&state_path(SHARE_DAEMON_FILE), &broadcast).expect("broadcast record");
     assert_eq!(pids(), [42, 43]);
 
@@ -40,7 +40,7 @@ fn pixel_daemon_filter_requires_current_protocol_records() {
         None,
     ] {
         writable.process.pixel_protocol = protocol;
-        write_daemon(&writable).expect("writable record");
+        write_record(&writable).expect("writable record");
         assert_eq!(pids(), [43]);
         broadcast.pixel_protocol = protocol;
         write_cache_json(&state_path(SHARE_DAEMON_FILE), &broadcast).expect("broadcast record");
@@ -81,7 +81,7 @@ fn broadcast_argv_has_no_write_or_auth_and_uses_share_shim() {
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
         8201,
-        TtydMode::Broadcast,
+        None,
         &["-t".to_owned(), "cursorBlink=false".to_owned()],
     );
 
@@ -224,7 +224,7 @@ fn argv_uses_loopback_auth_url_args_and_rimz_shim() {
         Path::new("/opt/rimz/bin/rimz"),
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         8201,
-        TtydMode::Writable(&credential()),
+        Some(&credential()),
         &["-t".to_owned(), "macOptionIsMeta=true".to_owned()],
     );
     assert_eq!(
@@ -266,7 +266,7 @@ fn argv_uses_basic_auth_for_a_trusted_header_daemon() {
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
         8399,
-        TtydMode::Writable(&credential()),
+        Some(&credential()),
         &[],
     );
 
@@ -296,7 +296,7 @@ fn styled_argv_keeps_all_client_options_before_rimz_shim() {
         Path::new("/opt/rimz/bin/rimz"),
         "127.0.0.1".parse().expect("IP"),
         8202,
-        TtydMode::Writable(&credential()),
+        Some(&credential()),
         &extra,
     );
 
@@ -455,7 +455,7 @@ fn pre_pixel_daemon_state_deserializes_without_protocol() {
 fn daemon_reuse_requires_context_marker_and_generated_index_key() {
     let config = MachineConfig::default();
     let desired = desired_spec(&config).expect("desired daemon");
-    let mut daemon = WritableDaemonRecord::basic_loopback(42, config.web.port);
+    let mut daemon = basic_loopback(42, config.web.port);
     let mut profile = ClientProfile::default();
 
     assert!(!record_matches(&daemon, &desired, &profile));
@@ -511,6 +511,24 @@ fn pid_guard_requires_ttyd_as_the_program() {
     assert!(!is_gate_process(&process(
         "env A=b rimz web gate --listen 0.0.0.0:8200"
     )));
+}
+
+fn basic_loopback(pid: u32, port: u16) -> WritableDaemonRecord {
+    writable_record(
+        TtydProcessRecord {
+            pid,
+            port,
+            interface: default_interface(),
+            launch_context_scrubbed: true,
+            pixel_protocol: None,
+            index_key: None,
+        },
+        WebAuth::Basic,
+        Vec::new(),
+        Vec::new(),
+        None,
+        false,
+    )
 }
 
 fn writable_record(

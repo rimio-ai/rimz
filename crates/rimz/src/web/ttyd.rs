@@ -16,8 +16,8 @@ use crate::mux::CommandSpec;
 
 use super::{
     CredentialSummary, Result, TokenCreated, TokenDaemonChange, TokenRevoked, WebAuth,
-    WebCredential, WebDaemonOutcome, WebErr, WebShareOutcome, WebSharePayload, WebUnshareOutcome,
-    WebUrlPayload, WebWarning, WebWritableStatus, gate::Cidr,
+    WebCredential, WebDaemonOutcome, WebErr, WebShareOutcome, WebSharePayload, WebStopOutcome,
+    WebUnshareOutcome, WebUrlPayload, WebWarning, WebWritableStatus, gate::Cidr,
 };
 
 mod client;
@@ -64,6 +64,16 @@ struct TtydCredential {
     name: String,
     created_at: Timestamp,
     secret: String,
+}
+
+impl TtydCredential {
+    fn mint(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            created_at: Timestamp::now(),
+            secret: random_secret(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,9 +182,9 @@ impl TtydProcessRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct WritableDaemonRecord {
+struct WritableDaemonRecord {
     #[serde(flatten)]
-    pub(super) process: TtydProcessRecord,
+    process: TtydProcessRecord,
     #[serde(default)]
     auth: WebAuth,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -193,23 +203,36 @@ struct GateRecord {
     upstream_port: u16,
 }
 
-impl WritableDaemonRecord {
-    fn basic_loopback(pid: u32, port: u16) -> Self {
-        Self {
-            process: TtydProcessRecord {
-                pid,
-                port,
-                interface: default_interface(),
-                launch_context_scrubbed: true,
-                pixel_protocol: None,
-                index_key: None,
-            },
-            auth: WebAuth::Basic,
-            auth_users: Vec::new(),
-            trusted_proxies: Vec::new(),
-            gate: None,
-            token_auth: false,
-        }
+trait DaemonRecord: Sized + Serialize + for<'de> Deserialize<'de> {
+    const STATE_FILE: &'static str;
+    const LOCK_FILE: &'static str;
+
+    fn process(&self) -> &TtydProcessRecord;
+
+    fn gate(&self) -> Option<&GateRecord> {
+        None
+    }
+}
+
+impl DaemonRecord for WritableDaemonRecord {
+    const STATE_FILE: &'static str = DAEMON_FILE;
+    const LOCK_FILE: &'static str = DAEMON_LOCK_FILE;
+
+    fn process(&self) -> &TtydProcessRecord {
+        &self.process
+    }
+
+    fn gate(&self) -> Option<&GateRecord> {
+        self.gate.as_ref()
+    }
+}
+
+impl DaemonRecord for TtydProcessRecord {
+    const STATE_FILE: &'static str = SHARE_DAEMON_FILE;
+    const LOCK_FILE: &'static str = SHARE_DAEMON_LOCK_FILE;
+
+    fn process(&self) -> &TtydProcessRecord {
+        self
     }
 }
 
@@ -220,9 +243,25 @@ struct ListenerSpec {
 }
 
 #[derive(Clone, Copy)]
-enum ListenerKind {
+enum DaemonKind {
     Writable,
     Broadcast,
+}
+
+impl DaemonKind {
+    fn port_in_use(self, port: u16) -> WebErr {
+        match self {
+            Self::Writable => WebErr::ConfiguredPortInUse { port },
+            Self::Broadcast => WebErr::ConfiguredSharePortInUse { port },
+        }
+    }
+
+    fn start_timeout(self, address: SocketAddr) -> WebErr {
+        match self {
+            Self::Writable => WebErr::TtydStartTimeout { address },
+            Self::Broadcast => WebErr::ShareStartTimeout { address },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,20 +360,22 @@ pub(super) fn open_daemon(config: &MachineConfig, may_start: bool) -> Result<Wri
         ensure_daemon(config)
     } else {
         let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-        let Some(record) = daemon_status_locked()? else {
+        let Some(record) = live_record_locked::<WritableDaemonRecord>()? else {
             return Err(WebErr::TtydOffline);
         };
         if !record.token_auth {
             return Err(WebErr::TtydOffline);
         }
-        let credential = required_credential()?;
+        let credential = read_tokens()?
+            .ok_or(WebErr::TtydCredentialMissing)?
+            .upstream;
         Ok(running_daemon(config, record, credential, Vec::new()))
     }
 }
 
 pub(super) fn inspect_session(session: &str, config: &MachineConfig) -> Result<WebUrlPayload> {
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    let daemon = daemon_status_locked()?;
+    let daemon = live_record_locked::<WritableDaemonRecord>()?;
     let port = daemon
         .as_ref()
         .map_or(config.web.port, |record| record.process.port);
@@ -367,10 +408,6 @@ pub(super) fn token_summaries() -> Result<Vec<CredentialSummary>> {
 
 pub(super) fn token_credential(name: &str) -> Result<WebCredential> {
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    token_credential_locked(name)
-}
-
-fn token_credential_locked(name: &str) -> Result<WebCredential> {
     let tokens = read_tokens()?.map_or_else(Vec::new, |store| store.tokens);
     tokens
         .iter()
@@ -394,45 +431,39 @@ fn basic_auth(credential: &TtydCredential) -> WebCredential {
 }
 
 pub(super) fn authorization_header() -> Result<String> {
-    let credential = required_credential()?;
-    Ok(credential.authorization())
-}
-
-fn mint_credential() -> Result<WebCredential> {
-    let record = TtydCredential {
-        name: "rimz".to_owned(),
-        created_at: Timestamp::now(),
-        secret: random_secret(),
-    };
-    let mut store = read_tokens()?.unwrap_or_else(|| TokenStore::new(Vec::new()));
-    store.tokens = vec![record];
-    write_tokens(&store)?;
-    Ok(store.upstream)
-}
-
-fn read_credential() -> Result<Option<WebCredential>> {
-    Ok(read_tokens()?.map(|store| store.upstream))
+    Ok(read_tokens()?
+        .ok_or(WebErr::TtydCredentialMissing)?
+        .upstream
+        .authorization())
 }
 
 fn ensure_credential() -> Result<WebCredential> {
-    match read_tokens()? {
-        Some(store) if !store.tokens.is_empty() => Ok(store.upstream),
-        _ => mint_credential(),
+    let mut store = read_tokens()?.unwrap_or_else(|| TokenStore::new(Vec::new()));
+    if store.tokens.is_empty() {
+        store.tokens.push(TtydCredential::mint("rimz"));
+        write_tokens(&store)?;
     }
+    Ok(store.upstream)
 }
 
 pub(super) fn ensure_daemon(config: &MachineConfig) -> Result<WritableDaemon> {
-    let desired = desired_spec(config)?;
-    let (program, version) = required_program_with_version()?;
+    let validated = ValidatedWritableStart::new(config)?;
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    let daemon = daemon_status_locked()?;
-    let prepared = prepare_writable_start(config, &desired, daemon.as_ref(), program, &version)?;
+    let daemon = live_record_locked::<WritableDaemonRecord>()?;
+    let prepared = prepare_fresh_start(
+        config,
+        &validated.desired.listener,
+        daemon.as_ref().map(|record| &record.process),
+        validated.program,
+        &validated.version,
+        DaemonKind::Writable,
+    )?;
     if let Some(record) = &daemon
-        && record_matches(record, &desired, &prepared.2)
+        && record_matches(record, &validated.desired, &prepared.profile)
         && let Some(store) = read_tokens()?.filter(|store| !store.tokens.is_empty())
     {
-        let mut warnings = auth_warnings(&desired);
-        warnings.extend(prepared.2.warnings.clone());
+        let mut warnings = auth_warnings(&validated.desired);
+        warnings.extend(prepared.profile.warnings);
         return Ok(running_daemon(
             config,
             record.clone(),
@@ -441,7 +472,7 @@ pub(super) fn ensure_daemon(config: &MachineConfig) -> Result<WritableDaemon> {
         ));
     }
     let credential = ensure_credential()?;
-    start_fresh_locked(config, &desired, daemon, credential, prepared)
+    start_fresh_locked(config, &validated.desired, daemon, credential, prepared)
 }
 
 fn running_daemon(
@@ -464,10 +495,6 @@ fn running_daemon(
         credential,
         tunnel_port,
     }
-}
-
-fn required_credential() -> Result<WebCredential> {
-    read_credential()?.ok_or(WebErr::TtydCredentialMissing)
 }
 
 fn tunnel_port(record: &WritableDaemonRecord) -> u16 {
@@ -561,79 +588,11 @@ fn is_ttyd_process(process: &crate::proc::ProcInfo) -> bool {
     crate::proc::command::argv0_label(&process.cmdline) == "ttyd"
 }
 
-fn start_daemon_with_profile(
-    program: &Path,
-    desired: &WritableDaemonSpec,
-    credential: &WebCredential,
-    profile: &ClientProfile,
-) -> Result<WritableDaemonRecord> {
-    let ttyd_port = choose_ephemeral_port().map_err(|source| WebErr::GateIo {
-        action: "choosing the ttyd upstream port",
-        source,
-    })?;
-    let ttyd_interface = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    let process = spawn_ttyd_process(
-        program,
-        ttyd_interface,
-        ttyd_port,
-        &desired.listener,
-        TtydMode::Writable(credential),
-        profile,
-        ListenerKind::Writable,
-    )?;
-    let pid = process.pid;
-    let ttyd_address = SocketAddr::new(ttyd_interface, ttyd_port);
-    let public_address = socket_address(&desired.listener.interface, desired.listener.port)?;
-    let gate_pid = match spawn_gate(
-        public_address,
-        ttyd_address,
-        &desired.trusted_proxies,
-        &desired.auth,
-        &desired.auth_users,
-    ) {
-        Ok(pid) => pid,
-        Err(err) => {
-            terminate_pids(&[pid]);
-            return Err(err);
-        }
-    };
-    let record = WritableDaemonRecord {
-        process,
-        auth: desired.auth.clone(),
-        auth_users: desired.auth_users.clone(),
-        trusted_proxies: desired.trusted_proxies.clone(),
-        gate: Some(GateRecord {
-            pid: gate_pid,
-            upstream_port: ttyd_port,
-        }),
-        token_auth: true,
-    };
-    let public_address = record_public_address(&record)?;
-    if !wait_for_address(public_address, START_TIMEOUT) {
-        let _ = stop_record(&record);
-        return Err(WebErr::TtydStartTimeout {
-            address: public_address,
-        });
-    }
-    if let Err(err) = write_daemon(&record) {
-        let _ = stop_record(&record);
-        return Err(err);
-    }
-    Ok(record)
-}
-
-fn spawn_gate(
-    listen: SocketAddr,
-    upstream: SocketAddr,
-    allow: &[String],
-    auth: &WebAuth,
-    auth_users: &[String],
-) -> Result<u32> {
-    let exe = crate::utils::env::process::current_exe().map_err(|source| WebErr::Io {
+fn current_exe() -> Result<PathBuf> {
+    crate::utils::env::process::current_exe().map_err(|source| WebErr::Io {
         path: PathBuf::from("/proc/self/exe"),
         source,
-    })?;
-    spawn_detached(gate_spec(&exe, listen, upstream, allow, auth, auth_users))
+    })
 }
 
 fn gate_spec(
@@ -674,11 +633,7 @@ pub(super) fn create_token(config: &MachineConfig, name: &str) -> Result<TokenCr
             name: name.to_owned(),
         });
     }
-    let token = TtydCredential {
-        name: name.to_owned(),
-        created_at: Timestamp::now(),
-        secret: random_secret(),
-    };
+    let token = TtydCredential::mint(name);
     let credential = basic_auth(&token);
     store.tokens.push(token);
     store.tokens.sort_by(|a, b| a.name.cmp(&b.name));
@@ -695,21 +650,18 @@ fn apply_tokens_locked(
     store: &mut TokenStore,
 ) -> Result<(TokenDaemonChange, Vec<WebWarning>)> {
     store.upstream.secret = random_secret();
-    let Some(daemon) = daemon_status_locked()? else {
+    let Some(daemon) = live_record_locked::<WritableDaemonRecord>()? else {
         write_tokens(store)?;
         return Ok((TokenDaemonChange::Offline, Vec::new()));
     };
-    stop_record(&daemon)?;
+    stop_daemon_record(&daemon)?;
     write_tokens(store)?;
     if store.tokens.is_empty() {
         return Ok((TokenDaemonChange::Stopped, Vec::new()));
     }
-    let restart = (|| {
-        let desired = desired_spec(config)?;
-        let (program, version) = required_program_with_version()?;
-        let prepared = prepare_writable_start(config, &desired, None, program, &version)?;
-        start_fresh_locked(config, &desired, None, store.upstream.clone(), prepared)
-    })();
+    let restart = ValidatedWritableStart::new(config).and_then(|validated| {
+        replace_writable_locked(config, validated, None, Some(store.upstream.clone()))
+    });
     match restart {
         Ok(running) => Ok((TokenDaemonChange::Restarted, running.outcome.warnings)),
         Err(err) => Ok((
@@ -722,46 +674,44 @@ fn apply_tokens_locked(
 }
 
 pub(super) fn restart_daemon(config: &MachineConfig) -> Result<(WritableDaemon, bool)> {
-    let desired = desired_spec(config)?;
-    let (program, version) = required_program_with_version()?;
+    let validated = ValidatedWritableStart::new(config)?;
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    let daemon = daemon_status_locked()?;
+    let daemon = live_record_locked::<WritableDaemonRecord>()?;
     let was_online = daemon.is_some();
-    let prepared = prepare_writable_start(config, &desired, daemon.as_ref(), program, &version)?;
-    let credential = ensure_credential()?;
-    start_fresh_locked(config, &desired, daemon, credential, prepared)
-        .map(|daemon| (daemon, was_online))
+    replace_writable_locked(config, validated, daemon, None).map(|daemon| (daemon, was_online))
 }
 
 pub(super) fn restart_if_online(config: &MachineConfig) -> Result<Option<WritableDaemon>> {
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    let Some(daemon) = daemon_status_locked()? else {
+    let Some(daemon) = live_record_locked::<WritableDaemonRecord>()? else {
         return Ok(None);
     };
-    let desired = desired_spec(config)?;
-    let (program, version) = required_program_with_version()?;
-    let prepared = prepare_writable_start(config, &desired, Some(&daemon), program, &version)?;
-    let credential = ensure_credential()?;
-    start_fresh_locked(config, &desired, Some(daemon), credential, prepared).map(Some)
+    let validated = ValidatedWritableStart::new(config)?;
+    replace_writable_locked(config, validated, Some(daemon), None).map(Some)
 }
 
-type FreshStart = (PathBuf, SocketAddr, ClientProfile);
-
-fn prepare_writable_start(
-    config: &MachineConfig,
-    desired: &WritableDaemonSpec,
-    daemon: Option<&WritableDaemonRecord>,
+struct ValidatedWritableStart {
+    desired: WritableDaemonSpec,
     program: PathBuf,
-    version: &str,
-) -> Result<FreshStart> {
-    prepare_fresh_start(
-        config,
-        &desired.listener,
-        daemon.map(|record| &record.process),
-        program,
-        version,
-        ListenerKind::Writable,
-    )
+    version: String,
+}
+
+impl ValidatedWritableStart {
+    fn new(config: &MachineConfig) -> Result<Self> {
+        let desired = desired_spec(config)?;
+        let (program, version) = required_program_with_version()?;
+        Ok(Self {
+            desired,
+            program,
+            version,
+        })
+    }
+}
+
+struct FreshStart {
+    program: PathBuf,
+    address: SocketAddr,
+    profile: ClientProfile,
 }
 
 fn prepare_fresh_start(
@@ -770,16 +720,41 @@ fn prepare_fresh_start(
     daemon: Option<&TtydProcessRecord>,
     program: PathBuf,
     version: &str,
-    kind: ListenerKind,
+    kind: DaemonKind,
 ) -> Result<FreshStart> {
-    let public_address = socket_address(&desired.interface, desired.port)?;
-    if daemon.is_none_or(|record| {
-        socket_address(&record.interface, record.port).ok() != Some(public_address)
-    }) {
-        ensure_port_available(public_address, kind)?;
+    let address = socket_address(&desired.interface, desired.port)?;
+    if daemon
+        .is_none_or(|record| socket_address(&record.interface, record.port).ok() != Some(address))
+    {
+        ensure_port_available(address, kind)?;
     }
     let profile = client::profile(config, &program, version);
-    Ok((program, public_address, profile))
+    Ok(FreshStart {
+        program,
+        address,
+        profile,
+    })
+}
+
+fn replace_writable_locked(
+    config: &MachineConfig,
+    validated: ValidatedWritableStart,
+    daemon: Option<WritableDaemonRecord>,
+    credential: Option<WebCredential>,
+) -> Result<WritableDaemon> {
+    let prepared = prepare_fresh_start(
+        config,
+        &validated.desired.listener,
+        daemon.as_ref().map(|record| &record.process),
+        validated.program,
+        &validated.version,
+        DaemonKind::Writable,
+    )?;
+    let credential = match credential {
+        Some(credential) => credential,
+        None => ensure_credential()?,
+    };
+    start_fresh_locked(config, &validated.desired, daemon, credential, prepared)
 }
 
 fn start_fresh_locked(
@@ -787,15 +762,61 @@ fn start_fresh_locked(
     desired: &WritableDaemonSpec,
     daemon: Option<WritableDaemonRecord>,
     credential: WebCredential,
-    (program, public_address, profile): FreshStart,
+    prepared: FreshStart,
 ) -> Result<WritableDaemon> {
     if let Some(record) = daemon {
-        stop_record(&record)?;
+        stop_daemon_record(&record)?;
     }
-    ensure_port_available(public_address, ListenerKind::Writable)?;
-    let record = start_daemon_with_profile(&program, desired, &credential, &profile)?;
+    ensure_port_available(prepared.address, DaemonKind::Writable)?;
+    let ttyd_port = choose_ephemeral_port().map_err(|source| WebErr::GateIo {
+        action: "choosing the ttyd upstream port",
+        source,
+    })?;
+    let ttyd_address = SocketAddr::from(([127, 0, 0, 1], ttyd_port));
+    let process = spawn_ttyd_process(
+        &prepared.program,
+        ttyd_address,
+        &desired.listener,
+        DaemonKind::Writable,
+        Some(&credential),
+        &prepared.profile,
+    )?;
+    let pid = process.pid;
+    let gate_pid = match current_exe().and_then(|exe| {
+        spawn_detached(gate_spec(
+            &exe,
+            prepared.address,
+            ttyd_address,
+            &desired.trusted_proxies,
+            &desired.auth,
+            &desired.auth_users,
+        ))
+    }) {
+        Ok(pid) => pid,
+        Err(err) => {
+            terminate_processes(&[pid], None);
+            return Err(err);
+        }
+    };
+    let record = WritableDaemonRecord {
+        process,
+        auth: desired.auth.clone(),
+        auth_users: desired.auth_users.clone(),
+        trusted_proxies: desired.trusted_proxies.clone(),
+        gate: Some(GateRecord {
+            pid: gate_pid,
+            upstream_port: ttyd_port,
+        }),
+        token_auth: true,
+    };
+    let probe = probe_address(prepared.address);
+    if !wait_for_address(probe, START_TIMEOUT) {
+        let _ = stop_daemon_record(&record);
+        return Err(WebErr::TtydStartTimeout { address: probe });
+    }
+    publish_record(&record)?;
     let mut warnings = auth_warnings(desired);
-    warnings.extend(profile.warnings);
+    warnings.extend(prepared.profile.warnings);
     Ok(running_daemon(config, record, credential, warnings))
 }
 
@@ -805,7 +826,7 @@ pub(super) fn revoke_token(config: &MachineConfig, name: Option<&str>) -> Result
         if let Some(name) = name {
             return Err(token_not_found(name, &[]));
         }
-        let daemon = if stop_daemon_locked()? {
+        let daemon = if stop_live_locked::<WritableDaemonRecord>()? {
             TokenDaemonChange::Stopped
         } else {
             TokenDaemonChange::Offline
@@ -837,7 +858,7 @@ pub(super) fn revoke_token(config: &MachineConfig, name: Option<&str>) -> Result
 
 pub(super) fn writable_status(config: &MachineConfig) -> Result<WebWritableStatus> {
     let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    let daemon = daemon_status_locked()?;
+    let daemon = live_record_locked::<WritableDaemonRecord>()?;
     let port = daemon
         .as_ref()
         .map_or(config.web.port, |record| record.process.port);
@@ -863,23 +884,34 @@ pub(super) fn writable_status(config: &MachineConfig) -> Result<WebWritableStatu
     })
 }
 
-pub(super) fn pixel_daemon_record() -> Option<(u32, u32)> {
-    let bytes = fs::read(state_path(DAEMON_FILE)).ok()?;
-    let record = serde_json::from_slice::<WritableDaemonRecord>(&bytes).ok()?;
-    record
-        .process
+fn pixel_record<R: DaemonRecord>() -> Option<(u32, u32)> {
+    let bytes = fs::read(state_path(R::STATE_FILE)).ok()?;
+    let record = serde_json::from_slice::<R>(&bytes).ok()?;
+    let process = record.process();
+    process
         .pixel_protocol
-        .map(|protocol| (record.process.pid, protocol))
+        .map(|protocol| (process.pid, protocol))
 }
 
-fn daemon_status_locked() -> Result<Option<WritableDaemonRecord>> {
-    let path = state_path(DAEMON_FILE);
-    let Some(record) = read_json_optional::<WritableDaemonRecord>(&path)? else {
+pub(super) fn pixel_records() -> [Option<(u32, u32)>; 2] {
+    [
+        pixel_record::<WritableDaemonRecord>(),
+        pixel_record::<TtydProcessRecord>(),
+    ]
+}
+
+fn live_record_locked<R: DaemonRecord>() -> Result<Option<R>> {
+    let path = state_path(R::STATE_FILE);
+    let Some(record) = read_json_optional::<R>(&path)? else {
         return Ok(None);
     };
     let processes = crate::proc::list_processes();
-    let (ttyd_live, listening) = ttyd_process_status(&record.process, &processes);
-    let gate_live = record.gate.as_ref().is_none_or(|gate| {
+    let ttyd_live = processes
+        .iter()
+        .any(|process| process.pid == record.process().pid && is_ttyd_process(process));
+    let address = process_address(record.process()).ok();
+    let listening = address.is_some_and(|address| TcpStream::connect(address).is_ok());
+    let gate_live = record.gate().is_none_or(|gate| {
         processes
             .iter()
             .any(|process| process.pid == gate.pid && is_gate_process(process))
@@ -887,22 +919,15 @@ fn daemon_status_locked() -> Result<Option<WritableDaemonRecord>> {
     if ttyd_live && gate_live && listening {
         return Ok(Some(record));
     }
-    terminate_live_record(&record, ttyd_live, gate_live);
+    let gate_pid = record.gate().filter(|_| gate_live).map(|gate| gate.pid);
+    let ttyd_pid = ttyd_live.then_some(record.process().pid);
+    match (gate_pid, ttyd_pid) {
+        (Some(gate), Some(ttyd)) => terminate_processes(&[gate, ttyd], address),
+        (Some(pid), None) | (None, Some(pid)) => terminate_processes(&[pid], address),
+        (None, None) => {}
+    }
     remove_optional(&path)?;
     Ok(None)
-}
-
-fn ttyd_process_status(
-    record: &TtydProcessRecord,
-    processes: &[crate::proc::ProcInfo],
-) -> (bool, bool) {
-    let live = processes
-        .iter()
-        .any(|process| process.pid == record.pid && is_ttyd_process(process));
-    let listening = process_address(record)
-        .ok()
-        .is_some_and(|address| TcpStream::connect(address).is_ok());
-    (live, listening)
 }
 
 fn is_gate_process(process: &crate::proc::ProcInfo) -> bool {
@@ -915,67 +940,48 @@ fn is_gate_process(process: &crate::proc::ProcInfo) -> bool {
             .any(|args| args == ["web", "gate"])
 }
 
-pub(super) fn stop_daemon() -> Result<bool> {
-    let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
-    stop_daemon_locked()
+pub(super) fn stop_daemons() -> Result<WebStopOutcome> {
+    Ok(WebStopOutcome {
+        writable: stop_live::<WritableDaemonRecord>()?,
+        broadcast: stop_live::<TtydProcessRecord>()?,
+    })
 }
 
-fn stop_daemon_locked() -> Result<bool> {
-    let Some(record) = daemon_status_locked()? else {
+fn stop_live<R: DaemonRecord>() -> Result<bool> {
+    let _guard = acquire_lock(R::LOCK_FILE)?;
+    stop_live_locked::<R>()
+}
+
+fn stop_live_locked<R: DaemonRecord>() -> Result<bool> {
+    let Some(record) = live_record_locked::<R>()? else {
         return Ok(false);
     };
-    stop_record(&record)?;
+    stop_daemon_record(&record)?;
     Ok(true)
 }
 
-fn stop_record(record: &WritableDaemonRecord) -> Result<()> {
-    terminate_record(record);
-    remove_optional(&state_path(DAEMON_FILE))?;
+fn stop_daemon_record<R: DaemonRecord>(record: &R) -> Result<()> {
+    let address = process_address(record.process()).ok();
+    match record.gate() {
+        Some(gate) => terminate_processes(&[gate.pid, record.process().pid], address),
+        None => terminate_processes(&[record.process().pid], address),
+    }
+    remove_optional(&state_path(R::STATE_FILE))?;
     Ok(())
 }
 
-fn terminate_record(record: &WritableDaemonRecord) {
-    terminate_live_record(record, true, record.gate.is_some());
-}
-
-fn terminate_ttyd_process(record: &TtydProcessRecord) {
-    terminate_pids(&[record.pid]);
-    #[cfg(unix)]
-    if let Ok(address) = process_address(record) {
-        wait_for_address_close(address, Duration::from_secs(1));
-    }
-}
-
-fn terminate_live_record(record: &WritableDaemonRecord, ttyd_live: bool, gate_live: bool) {
-    #[cfg(unix)]
-    {
-        let mut pids = Vec::new();
-        if gate_live && let Some(gate) = &record.gate {
-            pids.push(gate.pid);
-        }
-        if ttyd_live {
-            pids.push(record.process.pid);
-        }
-        let terminated = !pids.is_empty();
-        terminate_pids(&pids);
-        if terminated && let Ok(address) = record_public_address(record) {
-            wait_for_address_close(address, Duration::from_secs(1));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (record, ttyd_live, gate_live);
-}
-
-#[cfg(unix)]
-fn terminate_pids(pids: &[u32]) {
+fn terminate_processes(pids: &[u32], address: Option<SocketAddr>) {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
 
+    if pids.is_empty() {
+        return;
+    }
     let mut survivors = Vec::new();
-    for pid in pids {
-        if let Ok(raw) = i32::try_from(*pid) {
+    for &pid in pids {
+        if let Ok(raw) = i32::try_from(pid) {
             let _ = kill(Pid::from_raw(raw), Signal::SIGTERM);
-            survivors.push(*pid);
+            survivors.push(pid);
         }
     }
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -991,35 +997,9 @@ fn terminate_pids(pids: &[u32]) {
             let _ = kill(Pid::from_raw(raw), Signal::SIGKILL);
         }
     }
-}
-
-#[cfg(not(unix))]
-fn terminate_pids(_pids: &[u32]) {}
-
-#[derive(Clone, Copy)]
-enum TtydMode<'a> {
-    Writable(&'a WebCredential),
-    Broadcast,
-}
-
-fn spawn_spec(
-    program: &Path,
-    interface: IpAddr,
-    port: u16,
-    mode: TtydMode<'_>,
-    extra_args: &[String],
-) -> Result<CommandSpec> {
-    Ok(spawn_spec_for(
-        program,
-        &crate::utils::env::process::current_exe().map_err(|source| WebErr::Io {
-            path: PathBuf::from("/proc/self/exe"),
-            source,
-        })?,
-        interface,
-        port,
-        mode,
-        extra_args,
-    ))
+    if let Some(address) = address {
+        wait_for_address_close(address, Duration::from_secs(1));
+    }
 }
 
 fn spawn_spec_for(
@@ -1027,18 +1007,16 @@ fn spawn_spec_for(
     rimz_exe: &Path,
     interface: IpAddr,
     port: u16,
-    mode: TtydMode<'_>,
+    credential: Option<&WebCredential>,
     extra_args: &[String],
 ) -> CommandSpec {
     let mut spec = CommandSpec::new(program.display().to_string());
-    if matches!(mode, TtydMode::Writable(_)) {
-        spec = spec.arg("-W");
-    }
-    spec = spec.args(["-O", "-a", "-P", "3600"]);
-    if let TtydMode::Writable(credential) = mode {
+    if let Some(credential) = credential {
         spec = spec
-            .arg("-c")
+            .args(["-W", "-O", "-a", "-P", "3600", "-c"])
             .arg(format!("{}:{}", credential.username, credential.secret));
+    } else {
+        spec = spec.args(["-O", "-a", "-P", "3600"]);
     }
     spec = spec
         .args(["-i", &interface.to_string(), "-p"])
@@ -1046,7 +1024,7 @@ fn spawn_spec_for(
         .args(extra_args.iter().cloned())
         .arg(rimz_exe.display().to_string())
         .args(["web", "exec"]);
-    if matches!(mode, TtydMode::Broadcast) {
+    if credential.is_none() {
         spec = spec.arg("--share");
     }
     super::without_ttyd_launch_context(spec)
@@ -1054,24 +1032,24 @@ fn spawn_spec_for(
 
 fn spawn_ttyd_process(
     program: &Path,
-    interface: IpAddr,
-    port: u16,
+    listen: SocketAddr,
     public_listener: &ListenerSpec,
-    mode: TtydMode<'_>,
+    kind: DaemonKind,
+    credential: Option<&WebCredential>,
     profile: &ClientProfile,
-    kind: ListenerKind,
 ) -> Result<TtydProcessRecord> {
-    let pid = spawn_detached(spawn_spec(program, interface, port, mode, &profile.args)?)?;
-    let address = probe_address(SocketAddr::new(interface, port));
+    let pid = spawn_detached(spawn_spec_for(
+        program,
+        &current_exe()?,
+        listen.ip(),
+        listen.port(),
+        credential,
+        &profile.args,
+    ))?;
+    let address = probe_address(listen);
     if !wait_for_address(address, START_TIMEOUT) {
-        terminate_pids(&[pid]);
-        if matches!(kind, ListenerKind::Writable) {
-            wait_for_address_close(address, Duration::from_secs(1));
-        }
-        return Err(match kind {
-            ListenerKind::Writable => WebErr::TtydStartTimeout { address },
-            ListenerKind::Broadcast => WebErr::ShareStartTimeout { address },
-        });
+        terminate_processes(&[pid], Some(address));
+        return Err(kind.start_timeout(address));
     }
     Ok(TtydProcessRecord {
         pid,
@@ -1084,6 +1062,8 @@ fn spawn_ttyd_process(
 }
 
 fn spawn_detached(spec: CommandSpec) -> Result<u32> {
+    use std::os::unix::process::CommandExt;
+
     crate::child_process::spawn_detached_reaped(
         &spec.program,
         |command| {
@@ -1095,11 +1075,7 @@ fn spawn_detached(spec: CommandSpec) -> Result<u32> {
             if let Some(cwd) = &spec.cwd {
                 command.current_dir(cwd);
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                command.process_group(0);
-            }
+            command.process_group(0);
             Ok(())
         },
         "ttyd-web",
@@ -1110,29 +1086,15 @@ fn spawn_detached(spec: CommandSpec) -> Result<u32> {
     })
 }
 
-fn ensure_port_available(address: SocketAddr, kind: ListenerKind) -> Result<()> {
+fn ensure_port_available(address: SocketAddr, kind: DaemonKind) -> Result<()> {
     TcpListener::bind(address)
         .map(|_| ())
-        .map_err(|_| match kind {
-            ListenerKind::Writable => WebErr::ConfiguredPortInUse {
-                port: address.port(),
-            },
-            ListenerKind::Broadcast => WebErr::ConfiguredSharePortInUse {
-                port: address.port(),
-            },
-        })
+        .map_err(|_| kind.port_in_use(address.port()))
 }
 
 fn choose_ephemeral_port() -> io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.local_addr().map(|address| address.port())
-}
-
-fn wait_for_port(port: u16, timeout: Duration) -> bool {
-    wait_for_address(
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-        timeout,
-    )
 }
 
 fn wait_for_address(address: SocketAddr, timeout: Duration) -> bool {
@@ -1146,7 +1108,6 @@ fn wait_for_address(address: SocketAddr, timeout: Duration) -> bool {
     false
 }
 
-#[cfg(unix)]
 fn wait_for_address_close(address: SocketAddr, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline && TcpStream::connect(address).is_ok() {
@@ -1161,10 +1122,6 @@ fn socket_address(interface: &str, port: u16) -> Result<SocketAddr> {
             value: interface.to_owned(),
         })?;
     Ok(SocketAddr::new(interface, port))
-}
-
-fn record_public_address(record: &WritableDaemonRecord) -> Result<SocketAddr> {
-    process_address(&record.process)
 }
 
 fn process_address(record: &TtydProcessRecord) -> Result<SocketAddr> {
@@ -1207,8 +1164,16 @@ fn random_secret() -> String {
         .collect()
 }
 
-fn write_daemon(record: &WritableDaemonRecord) -> Result<()> {
-    write_cache_json(&state_path(DAEMON_FILE), record)
+fn publish_record<R: DaemonRecord>(record: &R) -> Result<()> {
+    if let Err(err) = write_record(record) {
+        let _ = stop_daemon_record(record);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn write_record<R: DaemonRecord>(record: &R) -> Result<()> {
+    write_cache_json(&state_path(R::STATE_FILE), record)
 }
 
 fn write_cache_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -1304,7 +1269,8 @@ pub(super) fn remove_shared_session(
         });
     }
     write_allowlist(&allowlist)?;
-    let daemon = restart_or_stop_broadcast_locked(config, &allowlist)?;
+    stop_live_locked::<TtydProcessRecord>()?;
+    let daemon = sync_broadcast_locked(config)?;
     Ok(WebUnshareOutcome {
         changed: true,
         sessions: allowlist.sessions,
@@ -1319,7 +1285,7 @@ pub(super) fn remove_all_shared_sessions() -> Result<WebUnshareOutcome> {
     if changed {
         write_allowlist(&Allowlist::default())?;
     }
-    stop_broadcast_locked()?;
+    stop_live_locked::<TtydProcessRecord>()?;
     Ok(WebUnshareOutcome {
         changed,
         sessions: Vec::new(),
@@ -1334,97 +1300,53 @@ pub(super) fn shared_sessions() -> Result<Vec<String>> {
 
 pub(super) fn broadcast_status() -> Result<Option<TtydProcessRecord>> {
     let _guard = acquire_lock(SHARE_DAEMON_LOCK_FILE)?;
-    broadcast_status_locked()
-}
-
-pub(super) fn pixel_broadcast_record() -> Option<(u32, u32)> {
-    let bytes = fs::read(state_path(SHARE_DAEMON_FILE)).ok()?;
-    let record = serde_json::from_slice::<TtydProcessRecord>(&bytes).ok()?;
-    record.pixel_protocol.map(|protocol| (record.pid, protocol))
+    live_record_locked::<TtydProcessRecord>()
 }
 
 pub(super) fn restart_broadcast_if_shared(
     config: &MachineConfig,
 ) -> Result<Option<WebDaemonOutcome>> {
     let _guard = acquire_lock(SHARE_DAEMON_LOCK_FILE)?;
-    let allowlist = read_allowlist()?;
-    if allowlist.sessions.is_empty() {
-        stop_broadcast_locked()?;
-        return Ok(None);
-    }
-    let desired = desired_listener(config, config.web.share_port)?;
-    restart_broadcast_locked(config, &desired).map(Some)
+    sync_broadcast_locked(config)
 }
 
 pub(super) fn restart_broadcast_if_online(
     config: &MachineConfig,
 ) -> Result<Option<WebDaemonOutcome>> {
     let _guard = acquire_lock(SHARE_DAEMON_LOCK_FILE)?;
-    if broadcast_status_locked()?.is_none() {
+    if live_record_locked::<TtydProcessRecord>()?.is_none() {
         return Ok(None);
     }
+    sync_broadcast_locked(config)
+}
+
+fn sync_broadcast_locked(config: &MachineConfig) -> Result<Option<WebDaemonOutcome>> {
     if read_allowlist()?.sessions.is_empty() {
-        stop_broadcast_locked()?;
+        stop_live_locked::<TtydProcessRecord>()?;
         return Ok(None);
     }
     let desired = desired_listener(config, config.web.share_port)?;
-    restart_broadcast_locked(config, &desired).map(Some)
-}
-
-pub(super) fn stop_broadcast() -> Result<bool> {
-    let _guard = acquire_lock(SHARE_DAEMON_LOCK_FILE)?;
-    stop_broadcast_locked()
-}
-
-fn restart_or_stop_broadcast_locked(
-    config: &MachineConfig,
-    allowlist: &Allowlist,
-) -> Result<Option<WebDaemonOutcome>> {
-    if allowlist.sessions.is_empty() {
-        stop_broadcast_locked()?;
-        Ok(None)
-    } else {
-        // Revocation wins over config or restart failures: disconnect the old
-        // process before validating and starting the replacement.
-        stop_broadcast_locked()?;
-        let desired = desired_listener(config, config.web.share_port)?;
-        replace_broadcast_locked(config, &desired, None).map(Some)
-    }
+    let daemon = live_record_locked::<TtydProcessRecord>()?;
+    let prepared = prepare_broadcast_start(config, &desired, daemon.as_ref())?;
+    start_broadcast_prepared(config, &desired, daemon, prepared).map(Some)
 }
 
 fn ensure_broadcast_locked(
     config: &MachineConfig,
     desired: &ListenerSpec,
 ) -> Result<WebDaemonOutcome> {
-    let daemon = broadcast_status_locked()?;
+    let daemon = live_record_locked::<TtydProcessRecord>()?;
     let prepared = prepare_broadcast_start(config, desired, daemon.as_ref())?;
     if let Some(record) = daemon.as_ref()
-        && record.matches(desired, &prepared.2)
+        && record.matches(desired, &prepared.profile)
     {
         return Ok(running_broadcast(
             config,
             record.clone(),
             desired,
-            prepared.2.warnings.clone(),
+            prepared.profile.warnings,
         ));
     }
-    start_broadcast_prepared(config, desired, daemon, prepared)
-}
-
-fn restart_broadcast_locked(
-    config: &MachineConfig,
-    desired: &ListenerSpec,
-) -> Result<WebDaemonOutcome> {
-    let daemon = broadcast_status_locked()?;
-    replace_broadcast_locked(config, desired, daemon)
-}
-
-fn replace_broadcast_locked(
-    config: &MachineConfig,
-    desired: &ListenerSpec,
-    daemon: Option<TtydProcessRecord>,
-) -> Result<WebDaemonOutcome> {
-    let prepared = prepare_broadcast_start(config, desired, daemon.as_ref())?;
     start_broadcast_prepared(config, desired, daemon, prepared)
 }
 
@@ -1440,7 +1362,7 @@ fn prepare_broadcast_start(
         daemon,
         program,
         &version,
-        ListenerKind::Broadcast,
+        DaemonKind::Broadcast,
     )
 }
 
@@ -1448,32 +1370,27 @@ fn start_broadcast_prepared(
     config: &MachineConfig,
     desired: &ListenerSpec,
     daemon: Option<TtydProcessRecord>,
-    (program, address, profile): FreshStart,
+    prepared: FreshStart,
 ) -> Result<WebDaemonOutcome> {
     if let Some(record) = daemon {
-        stop_broadcast_record(&record)?;
+        stop_daemon_record(&record)?;
     }
-    ensure_port_available(address, ListenerKind::Broadcast)?;
-    let interface = desired
-        .interface
-        .parse::<IpAddr>()
-        .map_err(|_| WebErr::InvalidInterface {
-            value: desired.interface.clone(),
-        })?;
+    ensure_port_available(prepared.address, DaemonKind::Broadcast)?;
     let record = spawn_ttyd_process(
-        &program,
-        interface,
-        desired.port,
+        &prepared.program,
+        prepared.address,
         desired,
-        TtydMode::Broadcast,
-        &profile,
-        ListenerKind::Broadcast,
+        DaemonKind::Broadcast,
+        None,
+        &prepared.profile,
     )?;
-    if let Err(err) = write_cache_json(&state_path(SHARE_DAEMON_FILE), &record) {
-        let _ = stop_broadcast_record(&record);
-        return Err(err);
-    }
-    Ok(running_broadcast(config, record, desired, profile.warnings))
+    publish_record(&record)?;
+    Ok(running_broadcast(
+        config,
+        record,
+        desired,
+        prepared.profile.warnings,
+    ))
 }
 
 fn running_broadcast(
@@ -1500,37 +1417,6 @@ fn running_broadcast(
         interface: record.interface,
         warnings,
     }
-}
-
-fn broadcast_status_locked() -> Result<Option<TtydProcessRecord>> {
-    let path = state_path(SHARE_DAEMON_FILE);
-    let Some(record) = read_json_optional::<TtydProcessRecord>(&path)? else {
-        return Ok(None);
-    };
-    let processes = crate::proc::list_processes();
-    let (live, listening) = ttyd_process_status(&record, &processes);
-    if live && listening {
-        return Ok(Some(record));
-    }
-    if live {
-        terminate_ttyd_process(&record);
-    }
-    remove_optional(&path)?;
-    Ok(None)
-}
-
-fn stop_broadcast_locked() -> Result<bool> {
-    let Some(record) = broadcast_status_locked()? else {
-        return Ok(false);
-    };
-    stop_broadcast_record(&record)?;
-    Ok(true)
-}
-
-fn stop_broadcast_record(record: &TtydProcessRecord) -> Result<()> {
-    terminate_ttyd_process(record);
-    remove_optional(&state_path(SHARE_DAEMON_FILE))?;
-    Ok(())
 }
 
 fn normalize_sessions(sessions: &mut Vec<String>) {
