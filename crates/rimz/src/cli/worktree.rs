@@ -574,11 +574,17 @@ fn report_created(created: &rimz::worktree::CreatedWorktree, created_hook_ran: b
             writeln!(out, "  push   : git push {remote} HEAD:{head}")?;
         }
     }
-    if let Some(reason) = created.review_only_reason.as_deref() {
-        writeln!(
-            out,
-            "  review : review-only checkout ({reason}); pushes are not configured — install gh/gt for a pushable checkout"
-        )?;
+    if let Some(reason) = created.review_only_reason {
+        match reason {
+            rimz::worktree::ReviewOnlyReason::UnsupportedOrigin => writeln!(
+                out,
+                "  review : review-only checkout (origin has no supported forge CLI); pushes are not configured"
+            )?,
+            rimz::worktree::ReviewOnlyReason::MissingCli(program) => writeln!(
+                out,
+                "  review : review-only checkout (`{program}` is not installed); pushes are not configured — install {program} for a pushable checkout"
+            )?,
+        }
     }
     if let Some(source) = source {
         writeln!(out, "{source}")?;

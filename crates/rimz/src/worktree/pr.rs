@@ -7,9 +7,9 @@ use crate::forge;
 
 use super::{
     Checkout, CreatedWorktree, ExternalCheckout, FreshWorktree, MarkerProvenance, PushDestination,
-    Result, WorktreeErr, add_worktree, discover_owned, ensure_repo, git_remote_output, git_run,
-    git_stdout, is_ancestor, list_worktrees, read_marker_for_worktree, resolve_base_commit,
-    resolve_branch, resolve_fresh_worktree, resolve_trunk,
+    Result, ReviewOnlyReason, WorktreeErr, add_worktree, discover_owned, ensure_repo,
+    git_remote_output, git_run, git_stdout, is_ancestor, list_worktrees, read_marker_for_worktree,
+    resolve_base_commit, resolve_branch, resolve_fresh_worktree, resolve_trunk,
 };
 
 const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -112,7 +112,7 @@ pub fn create_from_pr(
             fresh,
             &context,
             branch,
-            Some("origin has no supported forge CLI".to_owned()),
+            Some(ReviewOnlyReason::UnsupportedOrigin),
             external,
         );
     };
@@ -125,7 +125,7 @@ pub fn create_from_pr(
             fresh,
             &context,
             branch,
-            Some(format!("`{program}` is not installed")),
+            Some(ReviewOnlyReason::MissingCli(program)),
             external,
         );
     }
@@ -182,7 +182,7 @@ fn review_only_checkout(
     fresh: FreshWorktree,
     context: &PrContext<'_>,
     branch: String,
-    review_only_reason: Option<String>,
+    review_only_reason: Option<ReviewOnlyReason>,
     external: Option<ExternalCheckout>,
 ) -> Result<CreatedWorktree> {
     let pr_head = fetch_pr_head(repo_root, context.number, &context.remote, &context.refspec)?;

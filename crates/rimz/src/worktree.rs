@@ -250,6 +250,12 @@ impl std::fmt::Display for StaleBase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum ReviewOnlyReason {
+    UnsupportedOrigin,
+    MissingCli(&'static str),
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CreatedWorktree {
     pub stale_base: Option<StaleBase>,
@@ -259,7 +265,7 @@ pub struct CreatedWorktree {
     pub included: usize,
     pub linked: usize,
     pub push_destination: Option<PushDestination>,
-    pub review_only_reason: Option<String>,
+    pub review_only_reason: Option<ReviewOnlyReason>,
 }
 
 impl CreatedWorktree {

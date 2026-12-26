@@ -2780,8 +2780,9 @@ fn worktree_new_from_pr_url_fetches_gitlab_ref() {
         .stdout(contains("created pr-1"))
         .stdout(contains("branch : pr-1"))
         .stdout(contains(
-            "review-only checkout (origin has no supported forge CLI)",
-        ));
+            "  review : review-only checkout (origin has no supported forge CLI); pushes are not configured\n",
+        ))
+        .stdout(contains("install ").not());
 
     let path = env.home_root.join("project-worktrees").join("pr-1");
     assert_eq!(
@@ -3503,7 +3504,10 @@ fn worktree_new_from_pr_without_forge_cli_is_review_only() {
         .assert()
         .success()
         .stdout(contains("branch : pr-1"))
-        .stdout(contains("review-only checkout"));
+        .stdout(contains(
+            "  review : review-only checkout (origin has no supported forge CLI); pushes are not configured\n",
+        ))
+        .stdout(contains("install ").not());
 
     let path = env.home_root.join("project-worktrees/pr-1");
     assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), pr_head);
@@ -3554,6 +3558,41 @@ fn worktree_new_from_pr_without_forge_cli_is_review_only() {
         !git_succeeds(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "explicit review branch has no upstream"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_new_from_pr_missing_forge_cli_advises_installing_it() {
+    if git_missing() {
+        return;
+    }
+    let real_git = which::which("git").unwrap();
+    for (label, configure, expected_cli) in [
+        ("github", configure_github_origin_rewrite as fn(&Env), "gh"),
+        ("gitea", configure_gitea_origin_rewrite as fn(&Env), "gt"),
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let (pr_head, _) = publish_pr_ref_without_branch(&env, "refs/pull/1/head");
+        configure(&env);
+
+        let git_only_bin = env.home_root.join(format!("git-only-{label}"));
+        std::fs::create_dir_all(&git_only_bin).unwrap();
+        std::os::unix::fs::symlink(&real_git, git_only_bin.join("git")).unwrap();
+
+        env.rimz()
+            .args(["worktree", "new", "--from-pr", "1", "--allow-external"])
+            .env("PATH", &git_only_bin)
+            .assert()
+            .success()
+            .stdout(contains("branch : pr-1"))
+            .stdout(contains(format!(
+                "  review : review-only checkout (`{expected_cli}` is not installed); pushes are not configured — install {expected_cli} for a pushable checkout\n"
+            )));
+
+        let path = env.home_root.join("project-worktrees/pr-1");
+        assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), pr_head);
+    }
 }
 
 /// An outside head stops an unattended checkout with the warning and the flag, before any tree
