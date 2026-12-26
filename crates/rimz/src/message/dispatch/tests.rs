@@ -96,6 +96,72 @@ fn completed_permission_cell_allows_unforced_steer_and_interrupt() {
 }
 
 #[test]
+fn prepare_mode_refuses_unforced_interrupt_for_turn_ended_reserved_pane() {
+    let mut receiver = agent("session", AgentStatus::Waiting);
+    receiver.kind = AgentKind::new_unchecked("claude");
+    receiver.last_activity = now() - Duration::from_secs(10);
+    receiver.waiting_since = Some(receiver.last_activity);
+    receiver.context = Some(crate::agents::AgentContext {
+        turn_error: Some(crate::agents::AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: crate::agents::TurnErrorClass::Failed,
+            at: receiver.last_activity + Duration::from_secs(5),
+            label: None,
+            refill_at: None,
+        }),
+        ..crate::agents::AgentContext::new("claude", now())
+    });
+    assert_eq!(receiver.effective_status(now()), AgentStatus::Failed);
+    assert!(receiver.is_awaiting_input());
+    assert!(!receiver.is_reviewing_permission(now()));
+
+    let snapshot = snapshot_with_panes(vec![receiver.clone()], Vec::new());
+    let channel = context(None);
+    let view = resolution(&snapshot, &[], &channel, false);
+    let targets = vec![ResolvedTarget {
+        pane: None,
+        agent: Some(receiver),
+    }];
+    let mut request = DispatchRequest {
+        about_run: None,
+        selected: Vec::new(),
+        reply_wanted: false,
+        premises: crate::store::message::Premise::NONE,
+        target: "@session".into(),
+        text: "continue".into(),
+        target_scope: None,
+        current_channel: channel.clone(),
+        caller: None,
+        sender: MessageSender::Human,
+        automated: false,
+        allow_fanout: false,
+        mux: None,
+        force: false,
+        auto_compact: None,
+        mode: DispatchMode::Interrupt,
+        resuming_recipient: None,
+    };
+
+    let err = prepare_mode(&request, &view, &targets, &[])
+        .err()
+        .expect("unforced interrupt must refuse a turn-ended reserved pane");
+    assert!(
+        matches!(
+            err,
+            DispatchErr::WaitingOnInput {
+                reason: crate::message::InputWait::TurnEnded,
+                ..
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    request.force = true;
+    assert!(prepare_mode(&request, &view, &targets, &[]).is_ok());
+}
+
+#[test]
 fn dispatch_copies_only_live_rows_and_the_resuming_child() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = ResolvedWorkspace {

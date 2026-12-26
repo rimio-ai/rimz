@@ -850,6 +850,7 @@ fn prepare_mode(
             })?;
             if !request.force
                 && (agent.effective_status(resolution.snapshot.now) == AgentStatus::Waiting
+                    || agent.is_awaiting_input()
                     || agent.is_reviewing_permission(resolution.snapshot.now))
             {
                 return Err(DispatchErr::WaitingOnInput {
