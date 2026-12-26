@@ -528,7 +528,7 @@ fn generated_launch_name_is_exposed_only_for_bare_checkout() {
         repo_root: Some(PathBuf::from("/code/query-engine")),
         worktree_name: Some("swift-orbit".to_owned()),
         generated_name: true,
-        ownership: CheckoutOwnership::Rimz,
+        owns_checkout_lifecycle: true,
     };
     let named = LaunchCheckout {
         generated_name: false,
@@ -610,13 +610,13 @@ fn a_new_worktree_named_root_is_refused_and_main_is_accepted() {
         "`root` is the project checkout's lane; pick another worktree name"
     );
     assert!(matches!(
-        resolve_fresh_worktree(&repo, &config, None, Some("root"), true),
+        resolve_fresh_worktree(&repo, &config, None, Some("root")),
         Err(WorktreeErr::TrunkName)
     ));
     assert!(!worktree_path(&repo, &config, "root").unwrap().exists());
 
     assert!(admit_fresh_name("main").is_ok());
-    assert!(resolve_fresh_worktree(&repo, &config, None, Some("main"), true).is_ok());
+    assert!(resolve_fresh_worktree(&repo, &config, None, Some("main")).is_ok());
     let created = create(
         &repo,
         &config,

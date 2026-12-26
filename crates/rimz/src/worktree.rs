@@ -291,6 +291,21 @@ pub struct CreatedWorktree {
     pub review_only_reason: Option<String>,
 }
 
+impl CreatedWorktree {
+    fn from_marker(marker: WorktreeMarker, reused: bool) -> Self {
+        Self {
+            stale_base: None,
+            trunk_fetch: None,
+            marker,
+            reused,
+            included: 0,
+            linked: 0,
+            push_destination: None,
+            review_only_reason: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct PushDestination {
     pub remote: String,
@@ -310,18 +325,27 @@ pub struct LaunchCheckout {
     pub repo_root: Option<PathBuf>,
     pub worktree_name: Option<String>,
     generated_name: bool,
-    ownership: CheckoutOwnership,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckoutOwnership {
-    User,
-    Rimz,
+    owns_checkout_lifecycle: bool,
 }
 
 impl LaunchCheckout {
+    fn user_owned(cwd: PathBuf, repo_root: Option<PathBuf>, worktree_name: Option<String>) -> Self {
+        let branch = current_branch(&cwd);
+        Self {
+            stale_base: None,
+            trunk_fetch: None,
+            created: None,
+            cwd,
+            branch,
+            repo_root,
+            worktree_name,
+            generated_name: false,
+            owns_checkout_lifecycle: false,
+        }
+    }
+
     pub fn owns_checkout_lifecycle(&self) -> bool {
-        self.ownership == CheckoutOwnership::Rimz
+        self.owns_checkout_lifecycle
     }
 
     /// Return the auto-generated name for a bare `--worktree` request.
@@ -1030,15 +1054,16 @@ pub fn create(
 ) -> Result<CreatedWorktree> {
     config.hooks.validate()?;
     ensure_repo(repo_root)?;
-    let FreshWorktree {
-        name,
-        path,
-        branch: derived_branch,
-    } = match resolve_fresh_worktree(repo_root, config, name, None, reuse_existing)? {
-        WorktreeCreateTarget::Fresh(fresh) => fresh,
-        WorktreeCreateTarget::Reuse(reused) => return Ok(*reused),
+    let fresh = match resolve_fresh_worktree(repo_root, config, name, None) {
+        Ok(fresh) => fresh,
+        Err(WorktreeErr::Exists { name, path }) if reuse_existing => {
+            let marker =
+                read_marker_for_worktree(&path)?.ok_or(WorktreeErr::Unmarked { name, path })?;
+            return Ok(CreatedWorktree::from_marker(marker, true));
+        }
+        Err(err) => return Err(err),
     };
-    let branch = resolve_branch(branch, derived_branch.as_deref(), &name)?;
+    let branch = resolve_branch(branch, fresh.branch.as_deref(), &fresh.name)?;
 
     let configured_base = base.or_else(|| config.base.clone());
     let defaulted = configured_base.is_none();
@@ -1074,8 +1099,7 @@ pub fn create(
     };
     let mut created = add_worktree(
         repo_root,
-        name,
-        path,
+        fresh,
         branch,
         MarkerProvenance {
             base_branch,
@@ -1196,31 +1220,15 @@ pub fn resolve_launch_checkout(
     base: LaunchBase,
 ) -> Result<LaunchCheckout> {
     if let Some(cwd) = cwd {
-        return Ok(LaunchCheckout {
-            stale_base: None,
-            trunk_fetch: None,
-            created: None,
-            cwd: cwd.to_path_buf(),
-            branch: current_branch(cwd),
-            repo_root: None,
-            worktree_name: None,
-            generated_name: false,
-            ownership: CheckoutOwnership::User,
-        });
+        return Ok(LaunchCheckout::user_owned(cwd.to_path_buf(), None, None));
     }
     let repo_root = workspace.launch_repo_root();
     let Some(raw_name) = worktree else {
-        return Ok(LaunchCheckout {
-            stale_base: None,
-            trunk_fetch: None,
-            created: None,
-            branch: current_branch(&workspace.worktree_root),
-            cwd: workspace.worktree_root.clone(),
-            repo_root: workspace.cwd_project_root.clone(),
-            worktree_name: None,
-            generated_name: false,
-            ownership: CheckoutOwnership::User,
-        });
+        return Ok(LaunchCheckout::user_owned(
+            workspace.worktree_root.clone(),
+            workspace.cwd_project_root.clone(),
+            None,
+        ));
     };
     if workspace.cwd_project_root.is_none() && workspace.root_class != RootClass::Repo {
         return Err(WorktreeErr::LaunchWorktreeRequiresRepo);
@@ -1246,7 +1254,7 @@ pub fn resolve_launch_checkout(
         repo_root: Some(repo_root.to_path_buf()),
         worktree_name: Some(marker.name),
         generated_name: name.is_empty(),
-        ownership: CheckoutOwnership::Rimz,
+        owns_checkout_lifecycle: true,
     })
 }
 
@@ -1293,17 +1301,11 @@ pub fn resolve_unmanaged_launch_checkout(
     let name = parse_requested_name(name)?.name;
     let path = worktree_path(repo_root, config, &name)?;
     verify_linked_worktree(repo_root, &path)?;
-    Ok(LaunchCheckout {
-        stale_base: None,
-        trunk_fetch: None,
-        created: None,
-        branch: current_branch(&path),
-        cwd: path,
-        repo_root: Some(repo_root.to_path_buf()),
-        worktree_name: Some(name),
-        generated_name: false,
-        ownership: CheckoutOwnership::User,
-    })
+    Ok(LaunchCheckout::user_owned(
+        path,
+        Some(repo_root.to_path_buf()),
+        Some(name),
+    ))
 }
 
 /// Remove the named worktree checked out at `path`, refusing unless `force`
@@ -2379,52 +2381,25 @@ struct MarkerProvenance {
     pr_head: Option<String>,
 }
 
-enum WorktreeCreateTarget {
-    Fresh(FreshWorktree),
-    Reuse(Box<CreatedWorktree>),
-}
-
 fn resolve_fresh_worktree(
     repo_root: &Path,
     config: &WorktreeConfig,
     name: Option<&str>,
     default_name: Option<&str>,
-    reuse_existing: bool,
-) -> Result<WorktreeCreateTarget> {
-    let requested = match (name, default_name) {
-        (Some(raw), _) | (None, Some(raw)) => parse_requested_name(raw)?,
-        (None, None) => RequestedName {
+) -> Result<FreshWorktree> {
+    let RequestedName { name, branch } = match name.or(default_name) {
+        Some(raw) => parse_requested_name(raw)?,
+        None => RequestedName {
             name: available_auto_name(repo_root, config)?,
             branch: None,
         },
     };
-    let RequestedName { name, branch } = requested;
     let path = worktree_path(repo_root, config, &name)?;
     if path.exists() {
-        if reuse_existing {
-            let marker = read_marker_for_worktree(&path)?.ok_or_else(|| WorktreeErr::Unmarked {
-                name: name.clone(),
-                path: path.clone(),
-            })?;
-            return Ok(WorktreeCreateTarget::Reuse(Box::new(CreatedWorktree {
-                stale_base: None,
-                trunk_fetch: None,
-                reused: true,
-                marker,
-                included: 0,
-                linked: 0,
-                push_destination: None,
-                review_only_reason: None,
-            })));
-        }
         return Err(WorktreeErr::Exists { name, path });
     }
     admit_fresh_name(&name)?;
-    Ok(WorktreeCreateTarget::Fresh(FreshWorktree {
-        name,
-        path,
-        branch,
-    }))
+    Ok(FreshWorktree { name, path, branch })
 }
 
 enum Checkout<'a> {
@@ -2435,59 +2410,28 @@ enum Checkout<'a> {
 
 fn add_worktree(
     repo_root: &Path,
-    name: String,
-    path: PathBuf,
+    fresh: FreshWorktree,
     branch: String,
     provenance: MarkerProvenance,
     checkout: Checkout<'_>,
     hooks: &WorktreeHooks,
 ) -> Result<CreatedWorktree> {
+    let FreshWorktree { name, path, .. } = fresh;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let path_arg = path.to_string_lossy().into_owned();
+    let path_arg = path.to_string_lossy();
+    let mut args = vec!["worktree", "add"];
     match checkout {
-        Checkout::NewBranch(checkout_ref) => git_run(
-            repo_root,
-            [
-                "worktree",
-                "add",
-                "--no-track",
-                "-b",
-                branch.as_str(),
-                path_arg.as_str(),
-                checkout_ref,
-            ],
-        )?,
-        Checkout::Tracking(remote_ref) => git_run(
-            repo_root,
-            [
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                branch.as_str(),
-                path_arg.as_str(),
-                remote_ref,
-            ],
-        )?,
-        Checkout::Existing => git_run(
-            repo_root,
-            ["worktree", "add", path_arg.as_str(), branch.as_str()],
-        )?,
+        Checkout::NewBranch(checkout_ref) => {
+            args.extend(["--no-track", "-b", &branch, &path_arg, checkout_ref]);
+        }
+        Checkout::Tracking(remote_ref) => {
+            args.extend(["--track", "-b", &branch, &path_arg, remote_ref]);
+        }
+        Checkout::Existing => args.extend([path_arg.as_ref(), branch.as_str()]),
     }
-    finish_worktree(repo_root, name, path, branch, provenance, checkout, hooks)
-}
-
-fn finish_worktree(
-    repo_root: &Path,
-    name: String,
-    path: PathBuf,
-    branch: String,
-    provenance: MarkerProvenance,
-    checkout: Checkout<'_>,
-    hooks: &WorktreeHooks,
-) -> Result<CreatedWorktree> {
+    git_run(repo_root, args)?;
     let MarkerProvenance {
         base_branch,
         base_ref,
@@ -2497,21 +2441,22 @@ fn finish_worktree(
     } = provenance;
     let marker = WorktreeMarker {
         version: MARKER_VERSION,
-        name: name.clone(),
-        branch: branch.clone(),
-        base_branch: base_branch.clone(),
+        name,
+        branch,
+        base_branch,
         from_pr,
-        base_ref: base_ref.clone(),
+        base_ref,
         repo_root: repo_root.to_path_buf(),
-        worktree_path: path.clone(),
+        worktree_path: path,
         created_at: jiff::Timestamp::now(),
         loop_fire: None,
         external,
         pr_head,
     };
-    write_marker(&path, &marker)?;
-    let included = include::copy_includes(repo_root, &path);
-    let linked = link::link_dirs(repo_root, &path);
+    let path = &marker.worktree_path;
+    write_marker(path, &marker)?;
+    let included = include::copy_includes(repo_root, path);
+    let linked = link::link_dirs(repo_root, path);
     if let Err(error) = hooks::run_hook(
         hooks,
         hooks::WorktreeHookEvent::Created,
@@ -2519,10 +2464,10 @@ fn finish_worktree(
         hooks::TIMEOUT,
     ) {
         let removal = match checkout {
-            Checkout::Existing => remove_checkout(repo_root, &path, &marker, true, hooks),
+            Checkout::Existing => remove_checkout(repo_root, path, &marker, true, hooks),
             Checkout::NewBranch(_) | Checkout::Tracking(_) => {
                 let memo = LandedMemo::load(repo_root);
-                let removed = remove_marked_worktree(repo_root, &path, &marker, true, hooks, &memo);
+                let removed = remove_marked_worktree(repo_root, path, &marker, true, hooks, &memo);
                 memo.save();
                 removed.map(|_| ())
             }
@@ -2536,16 +2481,10 @@ fn finish_worktree(
             rollback,
         });
     }
-    Ok(CreatedWorktree {
-        stale_base: None,
-        trunk_fetch: None,
-        reused: false,
-        marker,
-        included,
-        linked,
-        push_destination: None,
-        review_only_reason: None,
-    })
+    let mut created = CreatedWorktree::from_marker(marker, false);
+    created.included = included;
+    created.linked = linked;
+    Ok(created)
 }
 
 fn write_marker(path: &Path, marker: &WorktreeMarker) -> Result<()> {
