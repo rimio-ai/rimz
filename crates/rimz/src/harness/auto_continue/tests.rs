@@ -3818,3 +3818,72 @@ fn request_retry_does_not_arm_auto_continue() {
         "transient request retry must not arm auto-continue"
     );
 }
+
+#[test]
+fn fire_if_due_sends_whole_request_with_present_or_null_last_prompt_at() {
+    for last_prompt_at in [Some(ts(1_500)), None] {
+        let (_dir, runtime) = temp_runtime();
+        let path = park_path(&runtime);
+        let mut parked = agent(1_000);
+        parked.last_prompt_at = last_prompt_at;
+        write_park(&path, &rate_record(5_000, 1_000, None, 0));
+        let mut snapshot = SidebarSnapshot::build_with_agents(
+            runtime.workspace_id.clone(),
+            vec![parked.clone()],
+            ts(6_000),
+        );
+        snapshot.agent_panes = vec![live_pane()].into();
+        let config = ResumeConfig {
+            auto_continue: true,
+            ..ResumeConfig::default()
+        };
+        crate::child_process::DETACHED_RIMZ_LAST_ARGV.take();
+        fire_if_due(
+            &parked,
+            &path,
+            FireContext {
+                snapshot: &snapshot,
+                runtime: &runtime,
+                now: snapshot.now,
+                text: "continue",
+                config: &config,
+                resume_messages: &[],
+            },
+        );
+        let argv = crate::child_process::DETACHED_RIMZ_LAST_ARGV
+            .take()
+            .expect("detached helper argv recorded");
+        let argv: Vec<String> = argv
+            .into_iter()
+            .map(|arg| arg.into_string().expect("utf-8 helper arg"))
+            .collect();
+        assert_eq!(&argv[..3], ["agents", "auto-continue", "--request"]);
+        assert_eq!(argv.len(), 4);
+        let raw: Value = serde_json::from_str(&argv[3]).expect("valid request JSON");
+        assert!(
+            raw.as_object()
+                .expect("request object")
+                .contains_key("last_prompt_at"),
+            "last_prompt_at key must stay explicit in {raw}"
+        );
+        let decoded: AutoContinueRequest =
+            serde_json::from_str(&argv[3]).expect("decode AutoContinueRequest");
+        let peers = crate::address::addressable_agents(&snapshot);
+        let expected_label = crate::address::agent_handle(&parked, &peers, false);
+        assert_eq!(
+            decoded,
+            AutoContinueRequest {
+                workspace_id: runtime.workspace_id.clone(),
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "sess".into(),
+                pane_id: live_pane().pane_id,
+                message_id: None,
+                parked_since: ts(1_000),
+                text: "continue".to_owned(),
+                reason: "rate_limit_window_reset".to_owned(),
+                label: Some(expected_label),
+                last_prompt_at: Some(last_prompt_at),
+            }
+        );
+    }
+}

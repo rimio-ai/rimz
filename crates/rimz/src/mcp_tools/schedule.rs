@@ -889,4 +889,103 @@ mod tests {
             .collect();
         assert_eq!(got, want);
     }
+
+    #[test]
+    fn book_for_run_refuses_carried_fault_for_agent_team_and_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(&checkout).expect("checkout dir");
+        let state =
+            crate::StatePaths::for_project_root_under(&checkout, dir.path()).expect("state paths");
+        let cases = [
+            (
+                "agent",
+                serde_json::json!({
+                    "name": "nightly",
+                    "trigger": "cron",
+                    "value": "0 9 * * *",
+                    "tool": "agent",
+                    "arguments": {
+                        "profile": "coder",
+                        "prompt": "go",
+                        "report": false,
+                    },
+                }),
+                "`arguments.report`: a fire's launch always reports to its booker",
+            ),
+            (
+                "team",
+                serde_json::json!({
+                    "name": "nightly",
+                    "trigger": "cron",
+                    "value": "0 9 * * *",
+                    "tool": "team",
+                    "worktree": "fix",
+                    "arguments": {
+                        "team": "forge#lane",
+                        "prompt": "go",
+                    },
+                }),
+                "`arguments.team` cannot include `#lane`; pass top-level `worktree` instead",
+            ),
+            (
+                "shell",
+                serde_json::json!({
+                    "name": "nightly",
+                    "trigger": "cron",
+                    "value": "0 9 * * *",
+                    "tool": "shell",
+                    "arguments": {
+                        "command": "make",
+                        "on": "fail",
+                    },
+                }),
+                "`arguments.on`: pass top-level `on`",
+            ),
+        ];
+        let got: Vec<_> = cases
+            .iter()
+            .map(|(tool_name, body, _)| {
+                (
+                    *tool_name,
+                    book_for_run(
+                        &state,
+                        &checkout,
+                        &checkout,
+                        &Starter::Hand,
+                        body.clone(),
+                        None,
+                    )
+                    .err(),
+                )
+            })
+            .collect();
+        let want: Vec<_> = cases
+            .iter()
+            .map(|(tool_name, _, expected)| (*tool_name, Some((*expected).to_owned())))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn script_booked_workflow_with_blank_name_and_blank_cwd_keeps_cwd_sentence() {
+        let schedule = block::parse::<Schedule>(
+            serde_json::json!({
+                "name": "nightly",
+                "trigger": "cron",
+                "value": "0 9 * * *",
+                "tool": "workflow",
+                "arguments": {
+                    "name": " ",
+                    "cwd": " ",
+                },
+            }),
+            Caller::Tool,
+        )
+        .expect("top-level schedule parses");
+        assert_eq!(
+            schedule.booked::<ScriptBookedWorkflow>().err(),
+            Some("`arguments`: `cwd` is blank".to_owned())
+        );
+    }
 }

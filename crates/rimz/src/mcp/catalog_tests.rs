@@ -1559,3 +1559,84 @@ fn tool_table_columns_match_the_catalog() {
         ]
     );
 }
+
+#[test]
+fn workflow_refusal_reports_first_fault_in_order() {
+    let cases = [
+        (
+            "blank name before path and roots",
+            json!({"name": " ", "worktree": " ", "cwd": " ", "timeout": "bogus"}),
+            "invalid arguments: `name` is blank",
+        ),
+        (
+            "path name before roots, blank cwd, blank worktree, bad timeout",
+            json!({"name": "a/b", "worktree": " ", "cwd": " ", "timeout": "bogus"}),
+            "invalid arguments: `name` is an installed workflow's name, not a path",
+        ),
+        (
+            "both roots before blank cwd, blank worktree, bad timeout",
+            json!({"name": "ship", "worktree": " ", "cwd": " ", "timeout": "bogus"}),
+            "invalid arguments: give at most one of `worktree` and `cwd`",
+        ),
+        (
+            "blank cwd before bad timeout",
+            json!({"name": "ship", "cwd": " ", "timeout": "bogus"}),
+            "invalid arguments: `cwd` is blank",
+        ),
+        (
+            "blank worktree before bad timeout",
+            json!({"name": "ship", "worktree": " ", "timeout": "bogus"}),
+            "invalid arguments: `worktree` is blank",
+        ),
+        (
+            "bad timeout alone",
+            json!({"name": "ship", "timeout": "bogus"}),
+            "invalid arguments: `timeout`: unknown duration unit `bogus`; use s/m/h/d",
+        ),
+    ];
+    let got: Vec<_> = cases
+        .iter()
+        .map(|(label, args, _)| {
+            (
+                *label,
+                tool("workflow").call(args.clone()).err().map(|e| e.error),
+            )
+        })
+        .collect();
+    let want: Vec<_> = cases
+        .iter()
+        .map(|(label, _, expected)| (*label, Some((*expected).to_owned())))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn schedule_reports_top_level_fault_before_carried_arguments_for_every_tool() {
+    let tools = ["agent", "team", "workflow", "shell"];
+    let got: Vec<_> = tools
+        .iter()
+        .map(|tool_name| {
+            let err = tool("schedule")
+                .call(json!({
+                    "name": " ",
+                    "trigger": "cron",
+                    "value": "0 9 * * *",
+                    "tool": tool_name,
+                    "arguments": {},
+                }))
+                .err()
+                .map(|e| e.error);
+            (*tool_name, err)
+        })
+        .collect();
+    let want: Vec<_> = tools
+        .iter()
+        .map(|tool_name| {
+            (
+                *tool_name,
+                Some("invalid arguments: `name` is blank".to_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(got, want);
+}
