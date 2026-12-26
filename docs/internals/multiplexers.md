@@ -187,7 +187,7 @@ Replacement is add-before-close: [`mount_proof.rs`](../../crates/rimz/src/mux/mo
 
 [`width.rs`](../../crates/rimz/src/mux/width.rs) and [`width_target.rs`](../../crates/rimz/src/mux/width_target.rs) resolve one room target from configured policy and live geometry, and [`sidebar_pane/app/width_control.rs`](../../crates/rimz/src/sidebar_pane/app/width_control.rs) converges each renderer's pane toward it. Every view receives the same permille share; only a `crates/rimz/src/mux/width.rs::SidebarTarget` and the `max_percent` bound cross the backend seam, never the percentage policy. The unpinned default widens while pets are enabled, because the pet dashboard needs the wide default. The unpinned `max_cols` default in `crates/rimz/src/config/display.rs::DisplayConfig::default` sits past the widest card tier so the split does not swallow an ultra-wide terminal.
 
-`crates/rimz/src/mux/width.rs::detect_terminal_size` probes the invoking terminal through stdout, stderr, then stdin, and room birth (`crates/rimz/src/room/birth.rs::RoomContext::birth`) falls back to `crates/rimz/src/mux/width.rs::client_size_from_env` (`RIMZ_CLIENT_SIZE`) over SSH, so a command that can birth a room sizes a detached birth before any client attaches. `crates/rimz/src/mux/mod.rs::SessionOptions::detected_size` sizes a detached tmux birth (`-x`/`-y`) while Zellij adopts the attaching client's viewport; `crates/rimz/src/mux/mod.rs::SidebarPaneOptions::detected_view_size` seeds initial sidebar column width on tmux detached births and reconciles without an attached client and picks the initial `crates/rimz/src/mux/width.rs::SidebarTarget::zellij_step` percentage for Zellij birth and background-view layouts (`crates/rimz/src/mux/zellij/layout.rs::render_session_layout`, `crates/rimz/src/mux/zellij/layout.rs::render_background_view_layout`), while reload passes `None` because the caller's terminal is unrelated to the session's clients.
+`crates/rimz/src/mux/width.rs::detect_terminal_size` probes the invoking terminal through stdout, stderr, then stdin, and room birth (`crates/rimz/src/room/birth.rs::RoomContext::birth`) falls back to `crates/rimz/src/mux/width.rs::client_size_from_env` (`RIMZ_CLIENT_SIZE`) over SSH, so a command that can birth a room can size a detached birth before any client attaches. `crates/rimz/src/mux/mod.rs::SessionOptions::detected_size` sizes a detached tmux birth (`-x`/`-y`) while Zellij adopts the attaching client's viewport; `crates/rimz/src/mux/mod.rs::SidebarPaneOptions::detected_view_size` seeds initial sidebar column width on tmux detached births and reconciles without an attached client and picks the initial `crates/rimz/src/mux/width.rs::SidebarTarget::zellij_step` percentage for Zellij birth and background-view layouts (`crates/rimz/src/mux/zellij/layout.rs::render_session_layout`, `crates/rimz/src/mux/zellij/layout.rs::render_background_view_layout`), while reload passes `None` because the caller's terminal is unrelated to the session's clients.
 
 Each plane shares one width observation per backend (`crates/rimz/src/mux/zellij/raw_pane.rs::WidthMemo` and `crates/rimz/src/mux/tmux.rs::WidthMemo`), checking freshness and each caller's observation floor on every lookup rather than memoizing a verdict; `crates/rimz/src/mux/zellij/raw_pane.rs::WidthMemo` also checks session identity on every lookup, while `crates/rimz/src/mux/tmux.rs::WidthMemo` stores only a timestamped width sample with no session check.
 
@@ -207,19 +207,21 @@ Zellij fullscreen holds width convergence for its whole tab instead of being geo
 
 ### Room admission
 
-One mux session per project holds the room, and the room claim (`crates/rimz/src/disk/lock.rs::RoomLock` at `crates/rimz/src/disk/paths.rs::RuntimePaths::room_lock`) decides whether a birth may proceed, so a second backend or a renamed session cannot birth a rival room.
+One mux session per project holds the room, and once the backend has listed its sessions the room claim (`crates/rimz/src/disk/lock.rs::RoomLock` at `crates/rimz/src/disk/paths.rs::RuntimePaths::room_lock`) decides whether a birth may proceed, so a second backend or a renamed session cannot birth a rival room; when that list fails, `crates/rimz/src/room/birth.rs::claim_birth` takes no claim and the birth goes on.
 
-`crates/rimz/src/room/birth.rs::admit_birth` runs before hook detection, recovery inspection, and every startup prompt except the first-start multiplexer question (`crates/rimz/src/cli/first_run.rs::ask_first_start_mux`), whose answer picks the backend that admits.
+`crates/rimz/src/room/birth.rs::admit_birth` runs before hook detection, recovery inspection, and every startup prompt except the first-start multiplexer question (`crates/rimz/src/cli/first_run.rs::ask_first_start_mux`), whose answer picks the backend that admits unless the room went live on either backend while it waited.
 
-A sidebar supervisor ([`supervise.rs`](../../crates/rimz/src/sidebar_pane/supervise.rs)) takes its `crates/rimz/src/disk/paths.rs::RuntimePaths::sidebar_supervisor_lock` inside its shared room hold and keeps both across host retries, so `crates/rimz/src/room/session.rs::claim_listed_room` admits a listed room whose supervisor lives while its first heartbeat is pending or its host restarts.
+A sidebar supervisor ([`supervise.rs`](../../crates/rimz/src/sidebar_pane/supervise.rs)) takes its `crates/rimz/src/disk/paths.rs::RuntimePaths::sidebar_supervisor_lock` (scoped to its runtime workspace root, backend, and session) inside its shared room hold and keeps both across host retries, so `crates/rimz/src/room/session.rs::claim_listed_room` admits a listed room in that runtime domain whose supervisor lives while its first heartbeat is pending or its host restarts.
 
 Only that poll trusts the supervisor lock: the fast path in `crates/rimz/src/room/birth.rs::claim_birth` and birth's handoff wait read the heartbeat alone, so a start waits behind a birth in progress.
 
-A claimed admission is held across the startup prompts and consumed by birth; a claimless one is decided again at birth, because the sidebar it trusted may have died during the prompts.
+A claimed admission is held across the startup prompts and consumed by `crates/rimz/src/room/birth.rs::RoomContext::birth`; a claimless admission drops any `recovery.lock` it holds and re-runs `claim_birth`, because live-room evidence from before the prompts can be stale by birth and `claim_birth` can acquire `recovery.lock` again.
+
+When `RoomContext::birth` holds a claim, inherits `recovery.lock` from `claim_birth`, or runs `Rebirth::Selected`, it holds `recovery.lock` across `ensure_session` and `confirm_resume_tabs`, because resumed agents stay pending until confirmation and a concurrent live-room entry (`crates/rimz/src/room/recovery.rs::RoomContext::reconcile_parked_recovery`) would otherwise settle them a second time.
 
 Birth downgrades the claim to shared (`crates/rimz/src/disk/lock.rs::RoomLock::share`) right after `ensure_session`, so pane supervisors can hold it too; on Zellij `ensure_session` is a no-op and the sidebar launch creates the session under the shared claim.
 
-A claimed birth whose sidebar launch did not fail waits a bounded time for its own sidebar heartbeat, since only that heartbeat proves the final supervisor holds the room, and the claim drops before birth returns, never across client attach.
+A claimed birth whose initial sidebar launch did not fail waits a bounded time after `ensure_healthy` succeeds for its own sidebar heartbeat and drops the claim when `RoomContext::birth` returns, before client attach, because health recovery can rebirth the session and only a fresh heartbeat proves the final supervisor holds the room.
 
 Accepted gaps: converting a lock between exclusive and shared releases and retakes the flock on Linux and macOS, and a supervisor exec drops and retakes its hold, each leaving a brief admission gap; separate RimZ homes have separate locks.
 
@@ -235,15 +237,21 @@ Accepted gap: a gate error other than socket-path overflow or a command timeout 
 
 A Zellij socket path that overflows is an environment precondition, not a health verdict, so it never offers a reset.
 
+`crates/rimz/src/room/birth.rs::RoomContext::birth` confirms `Rebirth::Selected` resume tabs against the session (`confirm_resume_tabs`) before propagating an `ensure_healthy` error, because every birth site that opens resume tabs (`launch_sidebar_if_needed` and `ensure_healthy`) has already run.
+
 ### Reset
 
-`crates/rimz/src/room/teardown.rs::teardown_room` runs each step best-effort and independently, so one failure never blocks the others; it reads `crates/rimz/src/mux/mod.rs::MuxBackend::server_socket_name` before `kill_session`, because Zellij 0.46+ drops the session's index row on delete, and kills the session before the process sweep, so the only server matching that name is the corpse.
+`crates/rimz/src/room/teardown.rs::teardown_room` continues past a failed step, except that it keeps the runtime directories when the hook drainer will not stop; it reads `crates/rimz/src/mux/mod.rs::MuxBackend::server_socket_name` before `kill_session`, because Zellij 0.46+ drops the session's index row on delete, and kills the session before the process sweep, so the only server matching that name is the corpse. It also snapshots any existing `live_roster` before `kill_session` and restores it after `sweep_orphan_processes` finishes its exit barrier, because a dying producer can publish after `kill_session` returns.
 
 The process sweep (`crates/rimz/src/mux/recovery.rs::select_sweep_targets`) is the dangerous step, because it signals processes by heuristic. At teardown it also takes `rimz hooks` writers pinned to the workspace, since hooks can outlive their pane, and `crates/rimz/src/mux/domain.rs::ProcessDomain` is the last guard: a process in a foreign domain, or whose environment cannot be read, is spared.
 
 `crates/rimz/src/mux/recovery.rs::kill_pids` is the shared `SIGTERM`, grace, `SIGKILL`, and bounded exit-confirmation barrier (`crates/rimz/src/mux/recovery.rs::wait_for_exit`) used by `rimz reset` orphan sweeps (`crates/rimz/src/mux/recovery.rs::sweep_orphan_processes`), `rimz reset --hard` temp-unit holder cleanup (`crates/rimz/src/room/birth.rs::RoomContext::reset_with`), `rimz reload` sidebar reaping (`crates/rimz/src/reload.rs::reap_orphan_sidebars`), and failed Zellij sidebar-add cleanup (`crates/rimz/src/mux/recovery.rs::kill_sidebar_serve_for_pane`), and its process identity tokens keep it from waiting on or escalating a reused PID. On Unix, `crates/rimz/src/mux/recovery.rs::SWEEP_GRACE` gives a well-behaved daemon time to exit before `SIGKILL` while staying short enough not to stall `rimz reset`.
 
 Without a terminal, `rimz start` refuses a stuck room with the `rimz reset` fix instead of destroying it unattended.
+
+A health-recovery reset inside `crates/rimz/src/room/birth.rs::RoomContext::ensure_healthy` uses `crates/rimz/src/store/writer/reset.rs::Store::reset_records_keeping_logins` instead of `Store::reset_records`, because recovery rebuilds the same room and must keep its recorded account pins and birth settings, which `rimz reset` clears.
+
+A hard reset (`crates/rimz/src/room/birth.rs::RoomContext::reset_with`) lists the room's temp unit directories after teardown and calls `end_view_holders_then`, which re-checks `holders` after `kill_pids` (because `kill_pids` warns on survivors without failing) and refuses before it resets the records when a process still holds a scoped view.
 
 ### Sidebar orphan reaping
 

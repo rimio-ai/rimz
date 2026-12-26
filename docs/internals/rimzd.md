@@ -1,96 +1,26 @@
 # The background views (`dashboard` and `rimzd`)
 
-RimZ owns two background views in a managed room, kept out of the user's focus:
-
-- `dashboard`: a tmux window or Zellij tab holding the sidebar beside one build-following stats pane. It leads the tab order at birth (`lead: true`), and `Alt+0` or `rimz tab dashboard` shows it. A wholly closed `dashboard` stays closed under automatic repair until `rimz tab dashboard`, `rimz sidebar repair`, `rimz reload --repair`, or a later `rimz start` from outside the room.
-- `rimzd`: a tmux window or Zellij tab holding the sidebar beside the room's scheduled daemon hosts (the Codex app-server broker and the Claude remote-control host), tiled side by side. It exists only while at least one daemon host is scheduled, trails the birth tabs (`lead: false`, never leading), and is reached with `rimz tab daemons` (no default keybinding). While at least one host is scheduled, automatic repair reopens an absent `rimzd` tab ([Repair](#repair)).
-
-[`daemon_view.rs`](../../crates/rimz/src/daemon_view.rs) builds both pane specifications, matches live panes against them, and repairs the difference. [`daemon_content.rs`](../../crates/rimz/src/daemon_content.rs) supervises the dashboard stats pane and wraps the Claude host. Shared build watching and in-place exec live in [`reload.rs`](../../crates/rimz/src/reload.rs). Both views have fixed panes with no `[daemon]` configuration surface ([configuration.md](../guide/configuration.md#dashboard-and-daemons-tabs)).
+RimZ manages two fixed background views built from `crates/rimz/src/daemon_view.rs::ViewRoom` across birth, reopen, and repair, with no `[daemon]` configuration surface ([configuration.md](../guide/configuration.md#dashboard-and-daemons-tabs)): `dashboard` (`lead: true`, sidebar beside the stats supervisor) and `rimzd` (`lead: false`, sidebar beside any scheduled daemon hosts).
 
 ## What the views contain
 
-Each view is a flat horizontal row with the sidebar on the left and its managed panes tiled side by side to the right:
+`crates/rimz/src/daemon_view.rs::ViewRoom::daemons` schedules the Codex app-server broker whenever `crates/rimz/src/agents/runtime_control.rs::installed_broker_bin` finds the binary, independent of `[remote_control] codex`, because the broker keeps a handshaked `codex app-server` warm for context enrichment ([adapter_codex.md](./agents/adapter_codex.md#app-server-enrichment)). The Claude host runs from `project_root` rather than `worktree_root` so worktrees created by `--spawn worktree` for phone sessions hang off the canonical repository rather than the room's current checkout ([remote.md](../guide/remote.md#answer-asks-from-your-phone)); its argv and readiness checks live in [adapter_claude.md](./agents/adapter_claude.md#remote-control). When neither host is scheduled, `ViewRoom::daemons` returns `None` so callers do not open an empty `rimzd` tab, whereas repair paths substitute `crates/rimz/src/daemon_view.rs::empty_daemons_view` so a live `rimzd` tab still retires disabled Claude host panes.
 
-```text
-dashboard:  ┌─────────┬────────────────────────────────────────┐
-            │ sidebar │ stats supervisor (rimz stats --refresh)│
-            └─────────┴────────────────────────────────────────┘
+`crates/rimz/src/remote_control.rs::room_config` subtracts the workspace record's `remote_control_off` from machine `[remote_control]`, so a host waived at room birth stays off on later repairs even when machine config enables it. `crates/rimz/src/remote_control.rs::room_config_at` falls back to machine intent when the record is absent or unreadable, so a host stays enabled rather than turning off silently. In machine config, `crates/rimz/src/config/remote_control.rs::RemoteControlConfig` flattens its kind map into `[remote_control]`, and its `Deserialize` implementation skips non-boolean values on unregistered keys for forward compatibility with future non-toggle fields while rejecting non-booleans on registered kinds or aliases and rejecting booleans on unsupported, alias, or unknown kinds.
 
-rimzd:      ┌─────────┬──────────────────┬─────────────────────┐
-            │ sidebar │ Codex broker     │ Claude host         │
-            └─────────┴──────────────────┴─────────────────────┘
-```
-
-The sidebar is the room's ordinary renderer, kept to one per view by [sidebar reconcile](./multiplexers.md#one-sidebar-per-view). This module manages the other three kinds of pane, each launched from a fixed argv (`rimz` is the room's resolved RimZ binary):
-
-| Pane | View | Argv | Present when | Runs from |
-| --- | --- | --- | --- | --- |
-| Stats supervisor | `dashboard` | `rimz daemon content --workspace-id <id>` | Always | Worktree root |
-| Codex app-server broker | `rimzd` | `rimz codex app-server serve --workspace-id <id> --session-name <name>` | The Codex binary resolves: a non-empty `RIMZ_CODEX_BIN`, else `codex`, looked up through `PATH` | Worktree root |
-| Claude remote-control host | `rimzd` | `rimz daemon host --workspace-id <id> -- env CLAUDE_CONFIG_DIR=<home> claude remote-control --spawn worktree`, or the same wrapper over `env -u CLAUDE_CONFIG_DIR claude remote-control --spawn worktree` when the room's Claude login sets no config directory | Remote control is on for Claude in this room and the readiness probe reports ready | Project root |
-
-The broker keeps one handshaked `codex app-server` warm for context enrichment ([adapter_codex.md](./agents/adapter_codex.md#app-server-enrichment)), whatever `[remote_control] codex` says. The Claude host runs from the project root so the worktrees `--spawn worktree` creates for phone sessions hang off the canonical repository, never the room's current checkout ([remote.md](../guide/remote.md#answer-asks-from-your-phone)). Its argv and readiness checks are in [adapter_claude.md](./agents/adapter_claude.md#readiness). When neither host is scheduled, `rimzd` is omitted at birth and closed down once its managed panes exit.
-
-## Building the specifications
-
-Two pure functions build the `DaemonView` values the mux consumes, so birth and every repair path construct the same specifications from the same resolved facts:
-
-- `dashboard_view_spec(rimz_bin, workspace_id, worktree_root)` returns `DaemonView { name: "dashboard", panes: [stats], lead: true }`.
-- `daemons_view_spec(DaemonsViewSpecParams)` returns `Option<DaemonView>`, producing `Some(DaemonView { name: "rimzd", panes, lead: false })` when at least one host is scheduled and `None` when none is scheduled. Repair paths represent an unscheduled `rimzd` tab with `empty_daemons_view()` so disabled hosts still close.
-
-| Input | Decides | Callers take it from |
-| --- | --- | --- |
-| `codex_present` | The broker pane in `rimzd` | `agents::runtime_control::installed_broker_bin` is `Some` |
-| `claude_host_argv` | The Claude host pane and its argv in `rimzd` | `ReadinessSnapshot::claude_host_argv`, `Some` only when Claude remote control is on for the room and the probe returned ready |
-| `project_root` | The Claude host's working directory | The workspace record |
-| `worktree_root` | The dashboard stats supervisor and Codex broker working directory | The workspace record, falling back to `project_root` |
-| `rimz_bin`, `workspace_id`, `session_name` | Argv tokens | The room |
-
-Hosts are ordered broker first, then Claude, and that order is `rimzd`'s left-to-right placement order. A host is on for the room under `remote_control::room_config`: machine `[remote_control]` minus the hosts listed in the workspace record's `remote_control_off`. So a host that room birth waived gets no pane on any later repair, even though machine config enables it. In machine config, `crates/rimz/src/config/remote_control.rs::RemoteControlConfig` flattens its kind map directly into `[remote_control]` (producing `claude = true` and `codex = true` keys without fixed per-host fields), and its `Deserialize` implementation treats boolean entries as toggles for canonical agent kinds whose remote-control capability supports pane or background sessions (rejecting non-boolean values on any registered agent kind or alias and rejecting boolean values on unsupported, alias, or unknown kinds) while consuming and skipping non-boolean values on unregistered keys for forward compatibility with future non-toggle fields.
-
-### Where start gets its readiness
-
-At room birth, only `rimz start` and detached start request the background views (`RoomBirth::Normal`'s `background_view`). Attach and web-session entry request none and inherit whatever views exist.
-
-Room judgment ([`room/judgment.rs`](../../crates/rimz/src/room/judgment.rs) `judge`) produces the readiness the specifications are built from. It runs `remote_control::prepare_hosts`, probes `ReadinessSnapshot`, and for each installed host that `ReadinessSnapshot::start_gate` reports blocked, it warns, turns that host off, and probes again. A fresh room records the hosts it turned off in `remote_control_off`, so they stay off for this run without asking. A live room keeps its applied policy and only warns. `RoomContext::background_views` then builds the ordered slice: `dashboard` first, followed by `rimzd` when `daemons_view_spec` returns `Some`. A `crates/rimz/src/blocker.rs::Fix` command runs later in the user's own shell rather than under the start that judged it, so it carries that start's path, named accounts, and provider home (such as `CLAUDE_CONFIG_DIR`) explicitly instead of resolving them from the working directory or defaults.
+Only `RoomEntry::Start` and `RoomEntry::StartDetached` in `crates/rimz/src/cli/room/mod.rs::prepare_room` request background views at birth (`background_view: true`); attach (`AttachCwd`, `AttachSession`), `WebSession`, and `crates/rimz/src/room/birth.rs::RoomBirth::supervised` (`crates/rimz/src/launcher/execute.rs::execute_fresh`) pass `background_view: false`, so a room they birth has no `dashboard` until an explicit reopen or a later start that requests one ([Repair](#repair)). During birth (`crates/rimz/src/room/birth.rs::RoomContext::birth`, except on a live `Rebirth::Supervised` join), `crates/rimz/src/room/judgment.rs::judge_with_config_root` runs after the requested account pins are recorded, because it reads them from `workspace.json`, and prepares and probes hosts in a loop, warning and turning off each host blocked by `start_gate`. On a stopped birth (`!pre_existed`), `RoomContext::birth` persists `remote_control_off` so repairs keep those hosts off for that run without asking; on a live room (`pre_existed`), `RoomContext::birth` does not persist `remote_control_off`, and `judge_with_config_root` re-probes with plain `ReadinessSnapshot::probe` (without preparing again) only when the room's applied policy (`room_config_at` minus any newly blocked hosts) differs from the checked config.
 
 ## How managed panes are identified
 
-Managed panes are matched by their launch command, scoped strictly to the target view's name (`view.name`). A pane id names a live pane, not its managed role, and the foreground command alone cannot serve either, because the stats supervisor or the Claude host puts a child in the foreground. A pane listing offers three strings per pane, and `matching_managed_panes` accepts a pane in `view.name` when any one of them matches a marker. It does not look at whether the pane floats:
+`crates/rimz/src/daemon_view.rs::matching_managed_panes` identifies managed panes by command markers scoped to the target view's name across each pane's spawn command, foreground command, and title (without checking `is_floating`), because a pane id names a live pane rather than its role and the stats supervisor or Claude host puts a child in the foreground.
 
-| String | Zellij | tmux |
-| --- | --- | --- |
-| Spawn command | The command Zellij launched the pane with | `pane_start_command` |
-| Foreground command | The presence plugin's last observed command | `pane_current_command` |
-| Title | The layout's pane name, set to the joined argv at birth and at repair | `@rimz_title`, set to the joined argv when repair spawns the pane |
-
-The markers are the variants of `ManagedPaneMarker` (`command_matches_marker`). `command_marker` tries them in this order, so the first match classifies a command:
-
-| Marker | Matches a command that | View |
-| --- | --- | --- |
-| `DashboardStats` | runs `rimz daemon content` with a non-empty `--workspace-id` argument, read through wrappers (`effective_argv`) | `dashboard` |
-| `CodexAppServer` | has a token equal to `app-server` (`pane::APP_SERVER_MARKER`) | `rimzd` |
-| `ClaudeRemoteControl` | runs `claude remote-control` (or a JS launcher script whose path names `claude` on `remote-control`), through wrappers and the `rimz daemon host ... --` envelope (`pane::command_is_claude_host`) | `rimzd` |
-
-Token and argv matching keep commands such as `nvim remote-control.md` and `nvim daemon content` out of the managed set, and view-name scoping keeps a pane in `dashboard` from matching `rimzd` (or vice versa). It is still a trap for a user's own pane inside the same view: a command with an `app-server` token or a run of `claude remote-control` inside `rimzd`, or a `rimz daemon content --workspace-id <id>` invocation inside `dashboard`, counts as a managed pane. Reconciliation closes it as a duplicate when it is newer than the real one, and keeps it as the real one when it is older.
+Token and argv matching in `crates/rimz/src/daemon_view.rs::command_matches_marker` keep editors such as `nvim remote-control.md` and `nvim daemon content` out of the managed set, and view-name scoping keeps `dashboard` and `rimzd` disjoint. Accepted trap: a user pane whose command or title carries an `app-server` token or parses as `claude remote-control` inside `rimzd`, or parses as `rimz daemon content --workspace-id <id>` inside `dashboard`, counts as a managed pane, so `managed_pane_reconciliation` closes it when newer than the real one (or at any age for `claude remote-control` when `rimzd` schedules no Claude host) and keeps it as the survivor when older.
 
 ## How the rest of the room treats the views
 
-Five predicates in [`pane.rs`](../../crates/rimz/src/pane.rs) classify background views and daemon hosts outside this module:
+Tab status, the sidebar bell, and sidebar close protection stay view-level across `dashboard` and `rimzd`, so a stamped agent in either view gets no tab-status glyph or bell from that view: `crates/rimz/src/sidebar/produce/tab_status.rs::desired_tab_renames` skips names matching `crates/rimz/src/pane.rs::is_background_view_name`; `crates/rimz/src/sidebar/frame.rs::SidebarOwnView::from_frame` sets `own_view_is_daemon` when a view has at least one non-sidebar sibling and every non-sidebar sibling matches `crates/rimz/src/pane.rs::pane_is_host`, causing `crates/rimz/src/sidebar_pane/app/notify.rs::bell_decision` to return `BellDecision::DaemonView` (a lone sidebar with no non-sidebar sibling returns `BellDecision::PaneNotInView`); and `crates/rimz/src/cli/sidebar/cards.rs::closes_nothing` makes `rimz sidebar close --pane`, `--from-pane`, and `--tab` no-ops on panes in either view.
 
-| Predicate | Role | Used by |
-| --- | --- | --- |
-| `is_background_view_name(name)` | Identifies the managed background view names (`DASHBOARD_VIEW_NAME`, `DAEMONS_VIEW_NAME`) | `pane_is_host`, `pane_admits_card`, `tab_status.rs`, `cli/sidebar/cards.rs` (`closes_nothing`), `DaemonRepairTracker` |
-| `command_is_host(command)` | Identifies a daemon-host command: Claude (a `claude` program or a JS launcher script whose path names `claude`) on `remote-control`, Codex (a `codex` or `codex-*` program, or a JS launcher script whose path names `codex`, such as `node .../codex/bin/codex.js`) on its `app-server` or `remote-control` subcommand, or `rimz codex app-server`, read from the program and its first argument through wrappers and the `rimz daemon host ... --` envelope, without matching agent prompts, worktree paths, or the stats supervisor | `pane_runs_daemon_host`, `sidebar/produce/tab_status.rs`, and `agents/adapters/codex/process.rs` (excluding Claude hosts) |
-| `command_is_claude_host(command)` | Narrows `command_is_host` to the Claude remote-control host | `daemon_view.rs` (`ManagedPaneMarker::ClaudeRemoteControl`), `agents/adapters/claude/remote_control.rs`, and `agents/adapters/codex/process.rs` |
-| `pane_runs_daemon_host(pane)` | Checks a pane's spawn and foreground commands through `command_is_host` | `pane_is_host`, `pane_admits_card`, `sidebar/produce/hosting.rs`, and `store/snapshot/view/reap.rs` |
-| `pane_is_host(pane)` | View-level classification for a daemon-host pane or any pane inside `dashboard` or `rimzd` | `sidebar/frame.rs` (`own_view_is_daemon`) and `store/snapshot/view/reap.rs` (`only_daemon_view`) |
-
-Card admission ([`store/snapshot/panes.rs`](../../crates/rimz/src/store/snapshot/panes.rs) `pane_admits_card`) reads `pane_runs_daemon_host` and adds one rule for both background views: a pane in `dashboard` or `rimzd` admits a card only when an agent or a launched child is durably stamped on it. Both views' own infrastructure stays chrome, while an agent a user starts there remains addressable. Admission feeds rows, `rimz agents list`, and `agent_panes`, which is where message delivery binds a receiver's pane, so a pane dropped there is also a pane no message can reach.
-
-Tab status, the sidebar bell, and sidebar close protection stay view-level across both views. `tab_status.rs` skips both `dashboard` and `rimzd`, a sidebar whose own view is either returns `BellDecision::DaemonView`, and `closes_nothing` (`cli/sidebar/cards.rs`) makes `rimz sidebar close` and `rimz sidebar close --tab` no-ops on every pane in either view. A stamped agent in either view is addressable and rendered, but gets no tab-status glyph or bell from that view.
-
-The sidebar's remote-control health reads one fact from this module: `claude_host_present` over the frame's panes (`sidebar/enrich.rs`), which looks for `ClaudeRemoteControl` specifically in `rimzd`, the same marker repair uses.
+`crates/rimz/src/sidebar/enrich.rs::RemoteControlServerHealth::probe` checks `crates/rimz/src/daemon_view.rs::claude_host_present` so sidebar remote-control health reads the same `ClaudeRemoteControl` marker in `rimzd` that repair uses.
 
 ## The stats supervisor
 
@@ -112,108 +42,21 @@ The Claude wrapper (`daemon_content::run_host`) inherits cwd, environment, and s
 
 A room born on an older single-`rimzd` build still carries the combined tab, and panes from before build following never follow. After upgrading, close that `rimzd` tab (RimZ reopens a clean `rimzd` tab when a room daemon is scheduled), then press `Alt+0` or run `rimz tab dashboard` to open the `dashboard` tab. A process deliberately launched from another build stays on it until the next record change; neither build following nor reload changes agent wrappers, loop runs, or `rimz shell` watchers.
 
-## Reconciliation
-
-`managed_pane_reconciliation` diffs one view's specification against a pane listing and returns a spawn list and a close list. For each pane in the specification, it collects the live panes in `view.name` matching that marker, ordered by pane creation ordinal:
-
-- No match: the pane goes on the spawn list.
-- One match: nothing to do.
-- Several matches: the oldest survives and the rest go on the close list.
-
-Keeping the oldest makes repeated passes stable, so two racing passes converge on the same survivor. Panes that match no marker in the specification are left alone, so a shell a user opened in the view stays.
-
-One rule sits outside that loop. When the `rimzd` specification carries no Claude host (including `empty_daemons_view()`), every live pane in `rimzd` that matches `ClaudeRemoteControl` goes on the close list, so turning remote control off removes the pane. A `claude remote-control` session the user started inside `rimzd` is closed with it. Once the last managed pane in `rimzd` closes and no foreign pane remains, its docked sidebar self-closes and the `rimzd` tab disappears.
-
 ## Repair
 
-`repair_daemon_view` applies one view's diff one pane at a time and returns `Converged` or `Retry`. It plans each step from an authoritative pane listing (`PaneReadConsistency::RequireAuthoritative`, with the 3-second `REPAIR_LIST_TIMEOUT`). A listing that fails or times out returns `Retry`, so cached topology never drives a close or a spawn.
+`crates/rimz/src/daemon_view.rs::managed_pane_reconciliation` keeps the oldest pane matching each scheduled host's marker (by creation ordinal, then raw pane id) and closes the newer matches, so racing repair passes converge on the same survivor. It leaves alone a pane that matches no scheduled host, so a user pane inside a background view stays, except that when `rimzd` schedules no Claude host (including `empty_daemons_view`) it closes every live `ClaudeRemoteControl` pane there, so disabling remote control removes the pane.
 
-### Absent-view policy
+`crates/rimz/src/daemon_view.rs::repair_daemon_view` plans from authoritative pane listings (`PaneReadConsistency::RequireAuthoritative`) and returns `RepairOutcome::Retry` on a failed listing, so cached topology never drives a close or spawn. When a view is absent, `auto_open_when_absent` leaves `dashboard` and an empty `rimzd` closed (treating a wholly closed `dashboard` as deliberate until an explicit reopen or a birth with `background_view: true`), while an absent scheduled `rimzd` acquires `sidebar_reconcile_lock` (`open_absent_view`) and re-lists authoritatively before opening.
 
-When an authoritative listing has no pane in `view.name`, `auto_open_when_absent` decides whether automatic repair opens the view or treats closure as deliberate:
+When a view is present, `repair_daemon_view` withdraws hibernation entries (`crates/rimz/src/harness/hibernate/wake.rs::withdraw_pane_for_close`) and closes surplus panes first (`close_surplus_panes`), returning `Retry` before any spawn if state-path lookup, withdrawal, or close fails. Each missing pane is split with `close_on_exit: true` (`split_managed_pane`, matching view-born managed panes on both backends, `crates/rimz/src/mux/zellij/layout.rs::render_named_command_pane` and `crates/rimz/src/mux/tmux/backend.rs::TmuxBackend::pin_background_window`, so an exit leaves no pane; tmux's retention pin is in [multiplexers.md](./multiplexers.md#tmux-backend-caveats)) and awaited in a fresh authoritative listing before planning the next split, so each restored pane anchors the next in specification order. When no preceding managed pane is live but a following one is, `crates/rimz/src/daemon_view.rs::spawn_anchor` splits `SplitDirection::Left` of the nearest following one so recreating a missing leading host splits the surviving host at full height instead of the narrow sidebar (landing `sidebar | broker | claude` on tmux and `sidebar | claude | broker` on Zellij; [multiplexers.md](./multiplexers.md#zellij-backend-caveats)).
 
-- `dashboard`: returns `Converged` without opening. Closing the whole `dashboard` tab is treated as deliberate until explicit reopen (`rimz tab dashboard` / `Alt+0`, `rimz sidebar repair`, `rimz reload --repair`) or a later `rimz start` from outside the room.
-- `rimzd` with at least one scheduled daemon: calls `open_absent_view`, which acquires the session's sidebar reconcile lock (2-second `AUTO_OPEN_LOCK_WAIT`), re-lists authoritatively, and calls `backend.open_background_view` if the view is still absent. A lock timeout, failed or deferred open (for example, a detached Zellij session), or `AlreadyRunning` race returns `Retry` so the next pass tries again; `Launched` returns `Converged`. If the view appeared while waiting on the lock, the pass continues into normal pane reconciliation.
-- `rimzd` with no scheduled daemon (`empty_daemons_view()`): returns `Converged` without opening.
-
-Explicit reopen runs through `reopen_daemon_view` with a `ReopenTarget`: `Dashboard` (`rimz tab dashboard`), `Daemons` (`rimz tab daemons`), or `All` (`rimz sidebar repair` and `rimz reload --repair`, which reopens a closed `dashboard` and any closed scheduled `rimzd`). Before taking the sidebar reconcile lock, resolving the workspace record, verifying the staged build, or probing readiness, it checks the cheap machine upper bound (whether Codex is installed or `machine.remote_control.enabled_for("claude")` is true): when neither can be scheduled, `ReopenTarget::Daemons` returns `ReopenOutcome::NoDaemons` immediately and `ReopenTarget::All` narrows to `ReopenTarget::Dashboard` without touching the record or build for `rimzd`. Otherwise it takes the sidebar reconcile lock, resolves the record, probes Claude readiness only when `remote_control::room_config` enables Claude for the room, re-checks absence authoritatively, then rereads the workspace record and resolves the record's staged build (the caller's binary for a record without one). An unreadable record or unverifiable build fails an active reopen (`ReopenOutcome::Failed`). For `ReopenTarget::Daemons` when no daemon is scheduled after room checks, it returns `ReopenOutcome::NoDaemons` so `rimz tab daemons` refuses with a clear message. A detached Zellij session defers the reopen (`ReopenOutcome::Deferred`); repair reports it separately and exits 1, asking the user to attach and retry ([multiplexers.md](./multiplexers.md#the-background-views-and-resumed-births)).
-
-### Pane repair and placement
-
-When the view is present, closes run first, then spawns. Before closing a surplus pane, `close_surplus_panes` withdraws any hibernation entry (`harness::hibernate::withdraw_pane_for_close`). A withdrawal or close failure ends the pass with `Retry` before any spawn. Each spawn is then its own round trip: place one pane, wait for its marker to appear in a fresh listing (`SETTLE_ATTEMPTS`, 5 attempts, `SETTLE_POLL`, 100 ms apart), and plan the next placement from that listing. Each restored pane is an anchor for the next, so missing hosts come back side by side in specification order. A failed split or a pane that never settles ends the pass with `Retry`.
-
-Each repair split targets the anchor and direction chosen by `spawn_anchor` in specification order:
-
-1. `SplitDirection::Right` of the oldest live pane matching the nearest preceding marker in the view's specification.
-2. With no preceding live managed pane, `SplitDirection::Left` of the oldest live pane matching the nearest following marker, so recreating a missing leading host splits the surviving host at full height instead of the narrow sidebar; tmux lands `sidebar | broker | claude` and Zellij `sidebar | claude | broker` ([multiplexers.md](./multiplexers.md#zellij-backend-caveats)).
-3. With no live managed pane in the view, `SplitDirection::Right` of the sidebar in the view.
-4. With no sidebar either, `SplitDirection::Right` of the first pane in the view.
-
-Managed panes close with their command on both backends (`close_on_exit` on Zellij layouts and repair splits and on tmux repair splits); tmux's window-scope retention pin and start-time dead-pane sweep are in [multiplexers.md](./multiplexers.md#tmux-backend-caveats).
+For `ReopenTarget::Daemons` and `ReopenTarget::All`, `crates/rimz/src/daemon_view.rs::reopen_daemon_view` and `reopen_daemon_view_for` check whether Codex is installed or machine `[remote_control] claude` is enabled before taking `sidebar_reconcile_lock`, reading state, or probing readiness: because room policy only waives machine-enabled hosts via `remote_control_off`, this upper bound is sound and lets `Daemons` return `NoDaemons` (and `All` narrow to `Dashboard`) without touching the record or build for `rimzd`. Inside the lock, `reopen_daemon_view_with` refreshes view absence, the workspace record, and the binary after probing readiness for a closed `rimzd`, because readiness can block while the room changes. Creating an absent numbered terminal (`crates/rimz/src/room/views.rs::RoomContext::show_terminal`) takes the same `sidebar_reconcile_lock`, waits for it as long as `reopen_daemon_view_for` does, and re-checks `show_named` inside it so concurrent calls open one tab; a fixed view's name is its whole identity, so closing one leaves no durable record to clear.
 
 ## Who repairs, and when
 
-Four callers drive repair:
+- Room birth (`crates/rimz/src/room/birth.rs::RoomContext::launch_background_views`): `crates/rimz/src/daemon_view.rs::open_background_view_for_birth` takes `sidebar_reconcile_lock` only for views `auto_open_when_absent` covers (`rimzd` with scheduled hosts) and drops it on return, so `rimzd` serializes against the tracker's `open_absent_view`, a busy lock does not leave a fresh room without `dashboard`, and `launch_background_views` can run follow-up `repair_daemon_view` (on `AlreadyRunning`, or with `empty_daemons_view` on a pre-existing room with no scheduled daemons) without re-entering the lock; if the lock is busy or fails on `rimzd`, birth skips opening it and leaves it for the tracker's next pass.
+- Host tracker (`crates/rimz/src/daemon_view.rs::DaemonRepairTracker::maintain`, called by `crates/rimz/src/sidebar_pane/app/cache_refresh.rs::refresh_loop` at most once per `DAEMON_VIEW_REPAIR_TTL`, skipping passes with no subscribed sidebar): caches `(DaemonViewInputsStamp, BackgroundViewSpecs)` so a tick with a matching stamp, no pending retry, a fresh settled frame (`daemon_frame_is_settled`), and the same pane ids across `dashboard` and `rimzd` as the last pass skips readiness probing and backend repair. `DaemonWorkspaceInputs` excludes `updated_at` and other non-view fields so record writes that touch no view input (such as `Store::set_terminal_path` or launch-store recording) do not trigger a rebuild, while a change to the room's Claude settings file updates `claude_settings` (resolved without parsing or spawning Claude via `crates/rimz/src/remote_control.rs::claude_settings_path`). Because the tracker probes readiness only on a stamp change, a readiness change while stamped inputs stay equal is not picked up by the tracker until a stamp change or a sidebar host restart.
+- Remote-control toggle (`crates/rimz/src/remote_control.rs::apply_runtime_toggle`, called by `persist_toggle` on `rimz config set remote_control.<host> <bool>` and `crates/rimz/src/cli/config.rs::unset` on `rimz config unset remote_control[.<host>]`): for Claude, calls `crates/rimz/src/daemon_view.rs::sync_daemons` per live room so the change does not wait for the tracker. Inside `sync_daemons`, `RuntimePaths::for_state` runs after `ReadinessSnapshot::prepare_and_probe` so a room whose runtime paths fail validation still gets its hosts prepared, and an unreadable record or `HostLoginEnvs::for_room` error skips that workspace instead of stopping the loop (whereas `daemon_readiness`, used by the tracker and reopen, warns on `HostLoginEnvs::for_room` errors and returns `ReadinessSnapshot::disabled()`). For Codex, `crates/rimz/src/remote_control.rs::codex_daemon_envs` collects one environment per account key: the default Codex login (ambient when the login catalog cannot be loaded) and each known workspace's resolvable Codex account, plus every declared Codex account in machine config when turning Codex off so a daemon left behind by a reset room stops too.
+- Explicit reopen (`crates/rimz/src/reload.rs::repair_live` on `rimz sidebar repair` and `rimz reload --repair`, and `crates/rimz/src/room/views.rs::RoomContext::show_dashboard` / `show_daemons` on `rimz tab dashboard` / `daemons`): `repair_live` reopens with `ReopenTarget::All` after sidebar reconciliation in every live room with a usable build (supervised-born rooms included), and skips the reopen when reconciliation already hit a busy session lock (`outcome.busy > 0`) because it takes the same lock.
 
-| Caller | When | Scope | On `Retry` |
-| --- | --- | --- | --- |
-| Room birth (`room/birth.rs`, `launch_background_views`) | `rimz start` or detached start opens each requested view through `open_background_view_for_birth` (taking `sidebar_reconcile_lock` only for views `auto_open_when_absent` covers, so `rimzd` serializes against the tracker's `open_absent_view` while `dashboard` opens unlocked even when the lock is busy), then repairs any view already running (`BackgroundViewLaunch::AlreadyRunning`) after dropping the lock, or retires stale hosts on a pre-existing room with no scheduled daemons | Every requested view (`dashboard`, plus `rimzd` when scheduled); on a pre-existing room with no scheduled daemons, also runs `repair_daemon_view` with `empty_daemons_view()` to retire any stale Claude host | Discarded |
-| Host tracker (`DaemonRepairTracker`) | A pass of the sidebar host's cache refresher, at most once per 30 seconds (`DAEMON_VIEW_REPAIR_TTL` in `sidebar_pane/app/cache_refresh.rs`), after that pass's cache work. The refresher skips passes while no sidebar subscribes to the host. | Both `dashboard` and `rimzd` (`repair_background_views`) | Kept pending for the next pass |
-| Remote-control toggle (`remote_control::apply_runtime_toggle`) | `rimz config set remote_control.claude <bool>`, for every known workspace with a live session | The `rimzd` view, through `ensure_daemon_view_with_readiness`, so the Claude host appears (opening `rimzd` if absent) or closes at once | Discarded |
-| Explicit repair (`reload::repair_live`) | `rimz sidebar repair` or `rimz reload --repair`, after sidebar reconciliation in every live room, including Supervised-born rooms, and skipped when that reconciliation found the session lock busy | Reopens wholly closed `dashboard` and scheduled `rimzd` views through `reopen_daemon_view` (`ReopenTarget::All`) | Reopen failures and lock timeouts are reported and fail the command; an unavailable listing makes no change |
-
-The tracker and explicit reopen share `daemon_readiness`, which runs `remote_control::prepare_hosts` before `ReadinessSnapshot::probe`. When the room's host logins cannot be resolved at all (`HostLoginEnvs::for_room` fails), it warns and returns `ReadinessSnapshot::disabled()`, so `rimzd` carries no Claude host. The toggle and room judgment use the same prepare-then-probe order. Probing first would read a precondition the pass can restore, and close a working host over a gap that lasts only until the pass refills it.
-
-### The host tracker
-
-The tracker makes the common tick free: it rebuilds `BackgroundViewSpecs` only when its `DaemonViewInputsStamp` changes. Readiness is probed inside that rebuild, so a host whose readiness changes while every stamped input stays the same keeps its pane, or its absence, until a stamp change, a host restart, or the next `rimz start`. The shared data plane it runs on is in [state.md](./sidebar/state.md#the-room-data-plane).
-
-| Stamp field | Source |
-| --- | --- |
-| `config_generation` | `MachineConfig::load_stamp_generation`, a hash over the stamped `config.toml`, `theme.toml`, and `loop.toml` and the Markdown definition, pack, and skill library paths the config loader reads |
-| `workspace` | The workspace record's `project_root`, `worktree_root`, and `remote_control_off` (`crates/rimz/src/daemon_view.rs::DaemonWorkspaceInputs`), leaving out `updated_at` and other fields that do not shape background views so workspace-record writes that restamp `updated_at` (through `crates/rimz/src/store/writer.rs`, such as live room re-entry via `Store::set_terminal_path`, account pin switches, or launch-store recording) do not trigger a rebuild |
-| `rimz_bin` | Stamped path of the RimZ executable |
-| `claude_bin` | Stamped path of `claude` as resolved on `PATH` |
-| `codex_bin` | Stamped path of the binary `installed_broker_bin` resolves |
-| `claude_settings` | Stamped path of Claude's settings file under the room's Claude login |
-
-A rebuilt specification always gets one authoritative repair. With a stable stamp and no repair outstanding, the tracker reads the host's retained pane frame instead of the backend. The tick ends with no work and no child processes when the frame:
-
-- is for this session
-- is fresh within `EVENT_PANE_TTL` (10 seconds)
-- satisfies both `specs.dashboard` and `specs.daemons` (`daemon_frame_is_settled`, including auto-opening an absent `rimzd` when daemons are scheduled)
-- has the same set of pane ids across `dashboard` and `rimzd` as the last pass
-
-Anything else escalates to `repair_background_views`, and a `Retry` outcome on either view keeps the repair outstanding until a later tick converges. When the workspace's state paths or record cannot be read, the tick is skipped.
-
-## Where the code lives
-
-| File | What it holds |
-| --- | --- |
-| [`daemon_view.rs`](../../crates/rimz/src/daemon_view.rs) | `dashboard` and `rimzd` specifications, markers and matching, reconciliation, absent-view policy, repair and placement, explicit reopen, shared readiness, the host tracker |
-| [`daemon_view/tests.rs`](../../crates/rimz/src/daemon_view/tests.rs) | Specification, planner, reconciliation, view-scoped identity, absent-view policy, explicit reopen, withdraw-before-close, and tracker tests |
-| [`daemon_content.rs`](../../crates/rimz/src/daemon_content.rs) | Stats supervisor (`run_supervisor`), Claude host wrapper (`run_host`), child termination ladder, and build following |
-| [`cli/daemon.rs`](../../crates/rimz/src/cli/daemon.rs) | The hidden `rimz daemon content` and `rimz daemon host` entry points and their exit codes |
-| [`cli/tab.rs`](../../crates/rimz/src/cli/tab.rs), [`room/views.rs`](../../crates/rimz/src/room/views.rs) | `rimz tab dashboard` and `rimz tab daemons` CLI entry points and room-view show/reopen helpers |
-| [`reload.rs`](../../crates/rimz/src/reload.rs) | Shared record watcher, room-build follower, same-process exec helper, and explicit reopen reporting |
-| [`reload/tests.rs`](../../crates/rimz/src/reload/tests.rs) | Record-change verification, executable staging, and reload convergence tests |
-| [`pane.rs`](../../crates/rimz/src/pane.rs) | `DASHBOARD_VIEW_NAME`, `DAEMONS_VIEW_NAME`, `is_background_view_name`, host markers, `command_is_host`, `command_is_claude_host`, `pane_runs_daemon_host`, `pane_is_host` |
-| [`remote_control.rs`](../../crates/rimz/src/remote_control.rs) | `room_config`, `ReadinessSnapshot`, `prepare_hosts`, `apply_runtime_toggle` |
-| [`room/judgment.rs`](../../crates/rimz/src/room/judgment.rs) | Start-time readiness and the hosts a fresh room turns off |
-| [`room/mod.rs`](../../crates/rimz/src/room/mod.rs), [`room/birth.rs`](../../crates/rimz/src/room/birth.rs) | Start-time `background_views` assembly and birth-time launch and repair |
-| [`sidebar_pane/app/cache_refresh.rs`](../../crates/rimz/src/sidebar_pane/app/cache_refresh.rs) | The host pass that calls `DaemonRepairTracker::maintain` |
-
-## Tests
-
-The specification, planner, and reconciliation tests in `daemon_view/tests.rs` build specifications, hand them synthetic listings, and assert the next step. They cover `dashboard` leading with its `--workspace-id` stats supervisor, `rimzd` ordering the broker before Claude and omitting an empty tab, missing daemons chaining side by side in spec order (including restoring a missing leading broker with `SplitDirection::Left` against a surviving following Claude host with or without a sidebar), view-scoped identity surviving foreground command churn and requiring managed `rimz daemon content --workspace-id` argv, surplus panes withdrawing hibernation entries and closing down to the oldest, a closed `dashboard` staying closed under automatic repair while an absent scheduled `rimzd` auto-opens, birth and tracker auto-open serializing `rimzd` under `sidebar_reconcile_lock` while `dashboard` still opens at birth when the lock is busy, and `claude_host_present` staying scoped to `rimzd`. Explicit reopen tests inject the listing and opener to cover `Dashboard`, `Daemons`, and `All` targets across closed, present, `NoDaemons` (including skipping record/build resolution and readiness when no daemon can be scheduled), unavailable, failed-open, and already-running outcomes. The tracker tests drive `maintain_with` directly with injected build and repair closures, covering stamp invalidation, pane-id changes across both views, and frame classification. Unit tests in `daemon_content.rs` cover `stats_argv`, signal delivery to an unreaped child, and keeping the stats wrapper out of host markers. Integration tests in `crates/rimz/tests/integration/daemon_content.rs` prove same-pid build moves with one fresh child, fallback respawn on exec failure, off-target supervisors ignoring ordinary record writes, and host signal forwarding and bounded shutdown. `codex_broker.rs` proves the old app-server is reaped and the new socket serves; `loop_schedule.rs` proves standalone `rimz loop watch` build moves and repainting. These followers use two real executable generations with different build ids.
-
-Run them with `cargo xtask test 'daemon_view::'` and `cargo xtask test 'daemon_content::'`, which matches both the unit and integration modules. Live-backend coverage lives in `crates/rimz/tests/integration/backend/zellij/daemon.rs`, `crates/rimz/tests/integration/backend/tmux/layout.rs`, and `crates/rimz/tests/integration/backend/tab_commands.rs`; run it with `cargo xtask test -P live -E 'binary(integration) & test(/^backend::zellij::daemon::/)'`, the same filter on `backend::tmux::layout::`, and `tab_commands`. Backend placement belongs to the live-backend tier ([multiplexers.md](./multiplexers.md)).
-
-## See also
-
-- [configuration.md](../guide/configuration.md#dashboard-and-daemons-tabs): the fixed `dashboard` and `rimzd` views and removal of `[daemon]`.
-- [tab.md](../reference/cli/tab.md): `rimz tab dashboard` and `rimz tab daemons`.
-- [multiplexers.md](./multiplexers.md#the-background-views-and-resumed-births): how each backend births both views and lays out their panes.
-- [stats.md](./stats.md): the dashboard stats pane.
-- [adapter_codex.md](./agents/adapter_codex.md#app-server-enrichment): the broker's place in Codex enrichment.
-- [adapter_claude.md](./agents/adapter_claude.md#remote-control): the Claude host and its readiness.
+`crates/rimz/src/remote_control.rs::ReadinessSnapshot::prepare_and_probe` runs best-effort, idempotent `prepare_hosts` before `ReadinessSnapshot::probe` on room judgment's loop, tracker/reopen readiness (`daemon_readiness`), and toggle sync (`sync_daemons`), because probing first would read a restorable precondition gap and tear down or waive a working host over a gap the pass can refill. `rimz doctor` (`crates/rimz/src/cli/doctor/runtime.rs::collect_remote_control`) calls `ReadinessSnapshot::probe` directly, because it must not mutate host state.
