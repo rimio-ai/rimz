@@ -4137,3 +4137,511 @@ fn worktree_state_word_formats_landed_unlanded_unknown_dirty_and_external() {
         assert_eq!(word.to_string(), expected_text);
     }
 }
+
+#[test]
+fn delete_branch_handles_merged_squash_unlanded_missing_and_checked_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let main_oid = resolve_base_commit(&repo, "main").expect("main oid");
+    let marker_for = |branch: &str| WorktreeMarker {
+        version: MARKER_VERSION,
+        name: branch.to_owned(),
+        branch: branch.to_owned(),
+        base_branch: Some("main".to_owned()),
+        from_pr: None,
+        base_ref: main_oid.clone(),
+        repo_root: repo.clone(),
+        worktree_path: dir.path().join("worktrees").join(branch),
+        created_at: at(100),
+        loop_fire: None,
+        external: None,
+        pr_head: None,
+    };
+    let branch_exists = |branch: &str| {
+        git_run(
+            &repo,
+            [
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok()
+    };
+    let memo = LandedMemo::load(&repo);
+
+    git_run(&repo, ["checkout", "-b", "merged"]).expect("checkout merged");
+    commit_merge_file(&repo, "merged.txt", "merged\n");
+    git_run(&repo, ["checkout", "main"]).expect("checkout main");
+    git_run(&repo, ["merge", "--ff-only", "merged"]).expect("ff merge");
+    assert_eq!(
+        delete_branch(&repo, &marker_for("merged"), false, &memo).expect("delete merged"),
+        BranchDeletion::Deleted
+    );
+    assert!(!branch_exists("merged"));
+
+    git_run(&repo, ["checkout", "-b", "squashed"]).expect("checkout squashed");
+    commit_merge_file(&repo, "squashed.txt", "squashed\n");
+    git_run(&repo, ["checkout", "main"]).expect("checkout main");
+    git_run(&repo, ["merge", "--squash", "squashed"]).expect("squash");
+    git_run(&repo, ["commit", "-m", "squash"]).expect("commit squash");
+    assert!(!is_ancestor(&repo, "squashed", "main"));
+    assert_eq!(
+        delete_branch(&repo, &marker_for("squashed"), false, &memo).expect("delete squashed"),
+        BranchDeletion::Deleted
+    );
+    assert!(!branch_exists("squashed"));
+
+    git_run(&repo, ["checkout", "-b", "unlanded"]).expect("checkout unlanded");
+    commit_merge_file(&repo, "unlanded.txt", "unlanded\n");
+    git_run(&repo, ["checkout", "main"]).expect("checkout main");
+    assert_eq!(
+        delete_branch(&repo, &marker_for("unlanded"), false, &memo).expect("keep unlanded"),
+        BranchDeletion::KeptUnmerged
+    );
+    assert!(branch_exists("unlanded"));
+    assert_eq!(
+        delete_branch(&repo, &marker_for("unlanded"), true, &memo).expect("force delete unlanded"),
+        BranchDeletion::Deleted
+    );
+    assert!(!branch_exists("unlanded"));
+
+    assert_eq!(
+        delete_branch(&repo, &marker_for("already-gone"), false, &memo)
+            .expect("already gone unforced"),
+        BranchDeletion::Deleted
+    );
+    assert_eq!(
+        delete_branch(&repo, &marker_for("already-gone"), true, &memo)
+            .expect("already gone forced"),
+        BranchDeletion::Deleted
+    );
+
+    let held_path = dir.path().join("held-worktree");
+    git_run(
+        &repo,
+        [
+            "worktree",
+            "add",
+            "-b",
+            "held",
+            held_path.to_str().expect("utf8 path"),
+            "main",
+        ],
+    )
+    .expect("add held worktree");
+    let forced_err = delete_branch(&repo, &marker_for("held"), true, &memo)
+        .expect_err("forced delete on checked-out branch must fail");
+    assert!(
+        matches!(forced_err, WorktreeErr::Git { .. }),
+        "expected Git error, got {forced_err:?}"
+    );
+    assert!(branch_exists("held"));
+    let unforced_err = delete_branch(&repo, &marker_for("held"), false, &memo)
+        .expect_err("unforced delete on checked-out branch must fail");
+    assert!(
+        matches!(unforced_err, WorktreeErr::Git { .. }),
+        "expected Git error, got {unforced_err:?}"
+    );
+    assert!(branch_exists("held"));
+}
+
+#[test]
+fn worktree_signal_payloads_match_exact_json_for_created_and_removed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let runtime = dir.path().join("runtime");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&repo);
+    let paths = crate::StatePaths::under(workspace_id.clone(), &state).expect("paths");
+    let runtime_paths =
+        crate::RuntimePaths::under(workspace_id.clone(), &runtime).expect("runtime");
+    let store = crate::Store::open(paths, runtime_paths).expect("store");
+    let ws = ResolvedWorkspace {
+        workspace_id,
+        project_root: repo.clone(),
+        cwd_project_root: Some(repo.clone()),
+        root_class: RootClass::Repo,
+        worktree_root: repo.clone(),
+        worktree_branch: None,
+        session_name: "rimz-test".to_owned(),
+        mux_hint: None,
+    };
+    let plain_path = dir.path().join("worktrees/feat-demo");
+    let pr_path = dir.path().join("worktrees/pr-42");
+
+    emit_worktree_created(
+        &store,
+        &ws,
+        &WorktreeMarker {
+            version: MARKER_VERSION,
+            name: "feat-demo".to_owned(),
+            branch: "feat/demo".to_owned(),
+            base_branch: Some("main".to_owned()),
+            from_pr: None,
+            base_ref: "abc1234".to_owned(),
+            repo_root: repo.clone(),
+            worktree_path: plain_path.clone(),
+            created_at: at(100),
+            loop_fire: None,
+            external: None,
+            pr_head: None,
+        },
+    );
+    emit_worktree_created(
+        &store,
+        &ws,
+        &WorktreeMarker {
+            version: MARKER_VERSION,
+            name: "pr-42".to_owned(),
+            branch: "feature".to_owned(),
+            base_branch: None,
+            from_pr: Some(42),
+            base_ref: "def5678".to_owned(),
+            repo_root: repo.clone(),
+            worktree_path: pr_path.clone(),
+            created_at: at(101),
+            loop_fire: None,
+            external: None,
+            pr_head: None,
+        },
+    );
+
+    let retire = |removed: &RemovalOutcome| {
+        retire_removal(
+            &store,
+            removed,
+            WORKTREE_REMOVED_ARCHIVE_REASON,
+            "rimz-test",
+        )
+    };
+    let _ = retire(&RemovalOutcome {
+        repo_root: repo.clone(),
+        from_pr: None,
+        worktree_name: "feat-demo".to_owned(),
+        branch: "feat/demo".to_owned(),
+        removed_path: plain_path.clone(),
+        branch_deletion: BranchDeletion::Deleted,
+        branch_tip: None,
+        target: None,
+    });
+    let _ = retire(&RemovalOutcome {
+        repo_root: repo.clone(),
+        from_pr: Some(42),
+        worktree_name: "pr-42".to_owned(),
+        branch: "feature".to_owned(),
+        removed_path: pr_path.clone(),
+        branch_deletion: BranchDeletion::KeptUnmerged,
+        branch_tip: None,
+        target: None,
+    });
+
+    let payloads: Vec<String> = store
+        .read_events()
+        .expect("read events")
+        .into_iter()
+        .filter(|event| event.method == "signal.emit")
+        .map(|event| event.params.get().to_owned())
+        .collect();
+    let repo_json = serde_json::to_string(&repo.to_string_lossy()).unwrap();
+    let plain_json = serde_json::to_string(&plain_path.to_string_lossy()).unwrap();
+    let pr_json = serde_json::to_string(&pr_path.to_string_lossy()).unwrap();
+    assert_eq!(
+        payloads,
+        vec![
+            format!(
+                r#"{{"name":"worktree.created","payload":{{"base":"main","branch":"feat/demo","name":"feat-demo","path":{plain_json},"repo":{repo_json}}},"source":"worktree"}}"#
+            ),
+            format!(
+                r#"{{"name":"worktree.created","payload":{{"base":"def5678","branch":"feature","from_pr":42,"name":"pr-42","path":{pr_json},"repo":{repo_json}}},"source":"worktree"}}"#
+            ),
+            format!(
+                r#"{{"name":"worktree.removed","payload":{{"branch":"feat/demo","branch_deleted":true,"name":"feat-demo","path":{plain_json},"repo":{repo_json}}},"source":"worktree"}}"#
+            ),
+            format!(
+                r#"{{"name":"worktree.removed","payload":{{"branch":"feature","branch_deleted":false,"from_pr":42,"name":"pr-42","path":{pr_json},"repo":{repo_json}}},"source":"worktree"}}"#
+            ),
+        ]
+    );
+}
+
+#[test]
+fn create_handles_existing_plain_and_managed_directories_with_and_without_reuse() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+
+    let plain_path = worktree_path(&repo, &config, "plain").expect("plain path");
+    std::fs::create_dir_all(&plain_path).expect("create plain dir");
+    let plain_reuse = create(
+        &repo,
+        &config,
+        Some("plain"),
+        None,
+        None,
+        true,
+        LaunchBase::Configured,
+    )
+    .expect_err("plain dir with reuse must return Unmarked");
+    assert!(
+        matches!(
+            plain_reuse,
+            WorktreeErr::Unmarked { ref name, ref path } if name == "plain" && path == &plain_path
+        ),
+        "expected Unmarked, got {plain_reuse:?}"
+    );
+    let plain_fresh = create(
+        &repo,
+        &config,
+        Some("plain"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect_err("plain dir without reuse must return Exists");
+    assert!(
+        matches!(
+            plain_fresh,
+            WorktreeErr::Exists { ref name, ref path } if name == "plain" && path == &plain_path
+        ),
+        "expected Exists, got {plain_fresh:?}"
+    );
+
+    let managed = create(
+        &repo,
+        &config,
+        Some("managed"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create managed");
+    let reused = create(
+        &repo,
+        &config,
+        Some("managed"),
+        None,
+        None,
+        true,
+        LaunchBase::Configured,
+    )
+    .expect("reuse managed");
+    assert!(reused.reused);
+    assert_eq!(reused.marker, managed.marker);
+    assert_eq!((reused.included, reused.linked), (0, 0));
+
+    let managed_fresh = create(
+        &repo,
+        &config,
+        Some("managed"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect_err("managed dir without reuse must return Exists");
+    assert!(
+        matches!(
+            managed_fresh,
+            WorktreeErr::Exists { ref name, ref path }
+                if name == "managed" && path == &managed.marker.worktree_path
+        ),
+        "expected Exists, got {managed_fresh:?}"
+    );
+}
+
+#[test]
+fn team_network_fetch_sets_terminal_prompt_zero_and_c_locale() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, _origin, _local, tip) = init_remote_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let env_log = dir.path().join("uploadpack-env.log");
+    let uploadpack = dir.path().join("upload-pack.sh");
+    std::fs::write(
+        &uploadpack,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s\\n' \"${{GIT_TERMINAL_PROMPT-}}\" \"${{LC_ALL-}}\" >> '{}'\nexec git upload-pack \"$@\"\n",
+            env_log.display()
+        ),
+    )
+    .expect("write uploadpack");
+    std::fs::set_permissions(&uploadpack, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod uploadpack");
+    git_run(
+        &repo,
+        [
+            "config",
+            "remote.origin.uploadpack",
+            uploadpack.to_str().expect("utf8 path"),
+        ],
+    )
+    .expect("configure uploadpack");
+
+    let mut frame_env = std::collections::BTreeMap::from([
+        (
+            "PATH".to_owned(),
+            crate::utils::env::var_os("PATH")
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
+        ("GIT_TERMINAL_PROMPT".to_owned(), "1".to_owned()),
+        ("LC_ALL".to_owned(), "not-a-locale".to_owned()),
+    ]);
+    if let Some(tmpdir) = crate::utils::env::var_os("TMPDIR") {
+        frame_env.insert("TMPDIR".to_owned(), tmpdir.to_string_lossy().into_owned());
+    }
+
+    let created = crate::utils::env::with_frame(frame_env, repo.clone(), || {
+        create(
+            &repo,
+            &config,
+            Some("demo"),
+            None,
+            None,
+            false,
+            LaunchBase::Team,
+        )
+    })
+    .expect("team create");
+    assert!(created.trunk_fetch.is_none(), "{:?}", created.trunk_fetch);
+    assert_eq!(created.marker.base_ref, tip);
+    let recorded = std::fs::read_to_string(&env_log).expect("read uploadpack env log");
+    assert_eq!(recorded.lines().collect::<Vec<_>>(), vec!["0|C", "0|C"]);
+}
+
+#[test]
+fn bounded_git_timeout_formats_elapsed_seconds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+
+    let zero_err = resolve_trunk_bounded(&repo, Duration::ZERO)
+        .expect_err("zero timeout must return a timeout error");
+    assert!(
+        matches!(&zero_err, WorktreeErr::Git { stderr, .. } if stderr == "timed out after 0s"),
+        "expected timed out after 0s, got {zero_err:?}"
+    );
+
+    let rev_parse_err = {
+        let _timeout = crate::proc::replay::timeout_matching(|_, args| {
+            args.iter().any(|arg| arg == "rev-parse")
+        });
+        resolve_trunk_bounded(&repo, Duration::from_secs(7))
+            .expect_err("timed-out rev-parse must return a timeout error")
+    };
+    assert!(
+        matches!(&rev_parse_err, WorktreeErr::Git { stderr, .. } if stderr == "timed out after 7s"),
+        "expected timed out after 7s, got {rev_parse_err:?}"
+    );
+}
+
+#[test]
+fn remove_persists_landed_proof_on_success_and_refusal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let memo_path = repo.join(".git/rimz-landed-memo.json");
+    let run_remove = |name: &str, path: &Path| {
+        let memo = LandedMemo::load(&repo);
+        let result = remove(
+            &repo,
+            &config,
+            name,
+            path,
+            false,
+            &ProtectionSet::default(),
+            &memo,
+        );
+        memo.save();
+        result
+    };
+    let read_memo = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&memo_path).expect("memo file"))
+            .expect("memo json")
+    };
+
+    let unlanded = create(
+        &repo,
+        &config,
+        Some("unlanded"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create unlanded");
+    commit_merge_file(&unlanded.marker.worktree_path, "wip.txt", "wip\n");
+    let main_oid = git_stdout(&repo, ["rev-parse", "main"]).expect("main oid");
+    let unlanded_oid =
+        git_stdout(&unlanded.marker.worktree_path, ["rev-parse", "HEAD"]).expect("unlanded oid");
+    assert!(!memo_path.exists());
+
+    let refused = run_remove("unlanded", &unlanded.marker.worktree_path)
+        .expect_err("unlanded worktree must be refused");
+    assert!(
+        matches!(
+            refused,
+            WorktreeErr::Unlanded {
+                ref name,
+                ahead: 1,
+                ..
+            } if name == "unlanded"
+        ),
+        "expected Unlanded refusal, got {refused:?}"
+    );
+    let refused_memo = read_memo();
+    let refused_key = format!("{main_oid}:{unlanded_oid}");
+    assert_eq!(
+        refused_memo["entries"][&refused_key]["landed"],
+        serde_json::json!(false),
+        "{refused_memo}"
+    );
+    assert_eq!(
+        refused_memo["entries"][&refused_key]["ahead"],
+        serde_json::json!(1),
+        "{refused_memo}"
+    );
+
+    std::fs::remove_file(&memo_path).expect("clear memo before removal case");
+    let landed = create(
+        &repo,
+        &config,
+        Some("landed"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create landed");
+    commit_merge_file(&landed.marker.worktree_path, "done.txt", "done\n");
+    git_run(&repo, ["merge", "--squash", "landed"]).expect("squash landed");
+    git_run(&repo, ["commit", "-m", "squash landed"]).expect("commit squash");
+    let main_oid = git_stdout(&repo, ["rev-parse", "main"]).expect("main oid");
+    let landed_oid =
+        git_stdout(&landed.marker.worktree_path, ["rev-parse", "HEAD"]).expect("landed oid");
+    assert!(!memo_path.exists());
+
+    let outcome = run_remove("landed", &landed.marker.worktree_path)
+        .expect("squash-landed worktree should be removed");
+    assert_eq!(outcome.branch_deletion(), BranchDeletion::Deleted);
+    assert!(!landed.marker.worktree_path.exists());
+    let removed_memo = read_memo();
+    let removed_key = format!("{main_oid}:{landed_oid}");
+    assert_eq!(
+        removed_memo["entries"][&removed_key]["landed"],
+        serde_json::json!(true),
+        "{removed_memo}"
+    );
+    assert_eq!(
+        removed_memo["entries"][&removed_key]["ahead"],
+        serde_json::json!(1),
+        "{removed_memo}"
+    );
+}

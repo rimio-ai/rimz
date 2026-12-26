@@ -828,4 +828,73 @@ mod tests {
         git_run(&path, ["commit", "-m", "on top"]).expect("commit on top");
         assert!(!contains(&marker), "a commit on top is the tree's own");
     }
+
+    #[test]
+    fn same_repo_checkout_prefers_branch_holder_over_taken_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        git_run(&repo, ["init", "-b", "main"]).expect("git init");
+        git_run(&repo, ["config", "user.email", "rimz@example.test"]).expect("git email");
+        git_run(&repo, ["config", "user.name", "RimZ Test"]).expect("git name");
+        git_run(&repo, ["commit", "--allow-empty", "-m", "base"]).expect("initial commit");
+
+        let config = WorktreeConfig {
+            dir: dir.path().join("worktrees").display().to_string(),
+            ..WorktreeConfig::default()
+        };
+        let holder = crate::worktree::create(
+            &repo,
+            &config,
+            Some("holder"),
+            None,
+            Some("feature"),
+            false,
+            crate::worktree::LaunchBase::Configured,
+        )
+        .expect("managed holder");
+        let unmanaged = dir.path().join("unmanaged-holder");
+        git_run(
+            &repo,
+            [
+                "worktree",
+                "add",
+                "-b",
+                "unmanaged-feat",
+                unmanaged.to_str().expect("utf8 path"),
+                "main",
+            ],
+        )
+        .expect("unmanaged holder");
+
+        let hooks = WorktreeHooks::default();
+        let context = PrContext {
+            hooks: &hooks,
+            number: 1,
+            remote: "https://github.com/org/repo.git".to_owned(),
+            remote_repo: forge::RemoteRepo::parse("https://github.com/org/repo.git"),
+            refspec: "refs/pull/1/head".to_owned(),
+        };
+        let taken = || {
+            Err(WorktreeErr::Exists {
+                name: "pr-1".to_owned(),
+                path: dir.path().join("worktrees/pr-1"),
+            })
+        };
+
+        let reused = same_repo_checkout(&repo, taken(), &context, "feature".to_owned())
+            .expect("managed holder must win over taken pr-N name");
+        assert!(reused.reused);
+        assert_eq!(reused.marker, holder.marker);
+
+        let conflict = same_repo_checkout(&repo, taken(), &context, "unmanaged-feat".to_owned())
+            .expect_err("unmanaged holder must report branch conflict before taken pr-N name");
+        assert!(
+            matches!(
+                conflict,
+                WorktreeErr::PrBranchConflict { ref branch, .. } if branch == "unmanaged-feat"
+            ),
+            "expected PrBranchConflict, got {conflict:?}"
+        );
+    }
 }

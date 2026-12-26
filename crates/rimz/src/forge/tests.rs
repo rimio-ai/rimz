@@ -2049,3 +2049,62 @@ fn gt_2_1_0_error_json_extracts_http_status_only_when_server_answered() {
         Some(404)
     );
 }
+
+#[test]
+fn gt_2_1_0_pr_list_ranks_rows_and_filters_open_set() {
+    let payload = r#"[
+        {"base":"main","created_at":"2026-09-20T09:00:00Z","head":"multi","head_repo":"org/repo","number":1,"state":"closed"},
+        {"base":"main","created_at":"2026-09-20T10:00:00Z","head":"multi","head_repo":"org/repo","number":2,"state":"open"},
+        {"base":"main","created_at":"2026-09-20T11:00:00Z","head":"multi","head_repo":"ORG/Repo","number":3,"state":"merged"},
+        {"base":"main","created_at":"2026-09-20T12:00:00Z","head":"multi","head_repo":"org/repo","number":4,"state":"merged"},
+        {"base":"main","created_at":"2026-09-20T13:00:00Z","head":"forked","head_repo":"alice/repo","number":5,"state":"open"},
+        {"base":"main","created_at":"2026-09-20T14:00:00Z","head":"null-repo","head_repo":null,"number":6,"state":"open"},
+        {"base":"main","created_at":"2026-09-20T15:00:00Z","head":"empty-repo","head_repo":"","number":7,"state":"open"},
+        {"base":"","created_at":"2026-09-20T16:00:00Z","head":"empty-base","head_repo":"org/repo","number":8,"state":"open"}
+    ]"#;
+
+    let links = parse_gt_pr_list_links(payload, Some("org/repo")).unwrap();
+    assert_eq!(
+        links.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["empty-base", "empty-repo", "forked", "multi", "null-repo"]
+    );
+    assert_eq!(
+        links["multi"],
+        PrCandidate {
+            number: 3,
+            state: WorktreePrState::Merged,
+            created_at: Some("2026-09-20T11:00:00Z".parse().unwrap()),
+            head_branch: Some("multi".to_owned()),
+            cross_repo: Some(false),
+        }
+    );
+    assert_eq!(links["forked"].number, 5);
+    assert_eq!(links["forked"].cross_repo, Some(true));
+    assert_eq!(links["null-repo"].number, 6);
+    assert_eq!(links["null-repo"].cross_repo, None);
+    assert_eq!(links["empty-repo"].number, 7);
+    assert_eq!(links["empty-repo"].cross_repo, Some(true));
+    assert_eq!(links["empty-base"].number, 8);
+    assert_eq!(links["empty-base"].cross_repo, Some(false));
+    assert_eq!(
+        parse_gt_pr_list_json(payload, "multi", Some("org/repo")).unwrap(),
+        Some(links["multi"].clone())
+    );
+    assert_eq!(
+        parse_gt_open_prs(payload, "org/repo").unwrap(),
+        vec![open_pr(2, "multi", "main")]
+    );
+
+    let links_no_slug = parse_gt_pr_list_links(payload, None).unwrap();
+    assert_eq!(links_no_slug["multi"].number, 3);
+    assert_eq!(links_no_slug["multi"].cross_repo, None);
+    assert_eq!(links_no_slug["forked"].cross_repo, None);
+    assert_eq!(links_no_slug["null-repo"].cross_repo, None);
+    assert_eq!(links_no_slug["empty-repo"].cross_repo, Some(true));
+    assert_eq!(links_no_slug["empty-base"].cross_repo, None);
+    assert_eq!(
+        parse_gt_pr_list_json(payload, "multi", None).unwrap(),
+        Some(links_no_slug["multi"].clone())
+    );
+    assert!(parse_gt_open_prs(payload, "").unwrap().is_empty());
+}
