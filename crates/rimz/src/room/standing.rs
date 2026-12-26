@@ -374,7 +374,7 @@ fn live_room_agents(
     Ok(rooms)
 }
 
-pub fn known_agents_by_login(
+pub(crate) fn known_agents_by_login(
     now: jiff::Timestamp,
 ) -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
     known_agents_by_login_under(

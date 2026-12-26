@@ -72,7 +72,10 @@ impl HostLoginEnvs {
         }
     }
 
-    pub fn from_logins(accounts: &AccountsConfig, logins: &crate::agents::RoomAccounts) -> Self {
+    pub(crate) fn from_logins(
+        accounts: &AccountsConfig,
+        logins: &crate::agents::RoomAccounts,
+    ) -> Self {
         let ambient = crate::agents::ambient_env();
         let resolve = |kind: &str| {
             logins
@@ -182,7 +185,7 @@ impl ReadinessSnapshot {
         }
     }
 
-    pub fn claude_host_argv(&self) -> Option<&[String]> {
+    pub(crate) fn claude_host_argv(&self) -> Option<&[String]> {
         match self.for_host(RemoteControlHost::Claude) {
             RuntimeControlReadiness::Ready {
                 host_argv: Some(argv),
