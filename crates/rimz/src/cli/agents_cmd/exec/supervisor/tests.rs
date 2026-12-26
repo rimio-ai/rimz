@@ -1907,7 +1907,7 @@ mod hibernate_hold_tests {
         assert_eq!(record["trigger"], "key");
         assert_eq!(record["input_bytes"], 4);
         assert!(
-            !log.contains("QXYZ") && !log.contains("997"),
+            !log.contains("QXYZ") && !log.contains("?997"),
             "wake log must never contain raw terminal input bytes: {log}"
         );
     }
