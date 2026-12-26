@@ -72,7 +72,7 @@ impl Checkout {
             policy: &self.machine.lsp,
             runtime: &self.runtime,
         })?;
-        if !report.stopped.is_empty() || revived {
+        if report.exited || revived {
             self.entries = registry::read_entries()?;
         }
         self.entries.retain(|entry| {
