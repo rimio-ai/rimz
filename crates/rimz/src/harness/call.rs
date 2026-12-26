@@ -27,7 +27,7 @@ pub struct CallSpec {
 
 impl CallSpec {
     /// The launch reminder section that tells the agent its schema and how to hand in the answer.
-    pub fn reminder(&self) -> Option<ReminderSection> {
+    pub(crate) fn reminder(&self) -> Option<ReminderSection> {
         self.schema
             .as_ref()
             .map(crate::harness::launch_reminders::answer_section)
@@ -40,7 +40,7 @@ impl CallSpec {
 
     /// Publish the call record of the launch that opened `seats`, its leader first, when the call
     /// `asks` anything; a call that asks nothing keeps none.
-    pub fn publish(
+    pub(crate) fn publish(
         &self,
         paths: &StatePaths,
         seats: Vec<Seat>,
@@ -98,7 +98,7 @@ pub enum SeatRefusal {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum BookRestErr {
+pub(crate) enum BookRestErr {
     #[error(transparent)]
     Call(#[from] CallStoreErr),
     #[error(transparent)]
@@ -111,7 +111,7 @@ pub enum BookRestErr {
 /// booked during that turn stands. Returns the rest it booked, in seconds; none for a launch with
 /// no rest, whose rest an earlier turn end claimed, so a close a typed prompt withdrew is never
 /// booked again, or whose own booked close stands.
-pub fn book_rest(
+pub(crate) fn book_rest(
     paths: &StatePaths,
     agent: &crate::agents::AgentState,
     turn_ended_at: Timestamp,
@@ -195,7 +195,7 @@ pub fn submit(
 /// The JSON text of the answer launch `launch_id` handed in from `since` to `until`: the
 /// response of the turn that started and ended then, in place of its last message. An answer
 /// handed in after the turn ended is a later turn's, which a late turn end never takes.
-pub fn handed_answer(
+pub(super) fn handed_answer(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
     since: Timestamp,
@@ -216,7 +216,7 @@ pub fn handed_answer(
 /// shell, its subagents) is woken by that and told nothing. The notice's id is stored before it
 /// is queued, so a later turn end queues a notice the first never queued (a queue error, a stop
 /// between the two writes) under that id, which `queue_message_once` keeps to one.
-pub fn queue_answer_notice(
+pub(crate) fn queue_answer_notice(
     store: &Store,
     session_name: &str,
     run_id: &RunId,

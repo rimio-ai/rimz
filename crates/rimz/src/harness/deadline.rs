@@ -131,7 +131,7 @@ pub fn stop_due_by_pane(record: &RunRecord, now: Timestamp) -> bool {
 }
 
 /// How long an interrupted subagent turn holds its run open for a new turn.
-pub(super) const INTERRUPT_WINDOW: Duration = Duration::from_secs(60);
+const INTERRUPT_WINDOW: Duration = Duration::from_secs(60);
 
 /// Whether interrupt evidence at `at` opens a hold on `record`: a running
 /// `rimz subagents` turn run (not a peer run) with no hold open,

@@ -64,7 +64,7 @@ impl When {
     /// The instant this time names from `now`: a duration after it, `HH:MM` and `<weekday>
     /// HH:MM` at their first instant strictly after it, and a date or date-time as written in
     /// `zone`, even when it has passed.
-    pub fn resolve(
+    pub(super) fn resolve(
         self,
         now: jiff::Timestamp,
         zone: &jiff::tz::TimeZone,

@@ -55,13 +55,13 @@ impl SeatPolicy {
         ))
     }
 
-    pub(crate) fn from_launch(launch: crate::config::effective::LaunchAgents) -> Self {
+    fn from_launch(launch: crate::config::effective::LaunchAgents) -> Self {
         Self {
             launch: Arc::new(launch),
         }
     }
 
-    pub fn teams(&self) -> &TeamsConfig {
+    pub(crate) fn teams(&self) -> &TeamsConfig {
         &self.launch.teams
     }
 
@@ -87,7 +87,7 @@ impl SeatPolicy {
     /// the hold, so an unknown one keeps it; a while with no resolved maximum takes the ping
     /// cap. A `rimz subagents` child has no configured horizon; an explicit session override
     /// also applies to a child.
-    pub fn horizon(
+    pub(crate) fn horizon(
         &self,
         agent: &AgentState,
         peers: &[AgentState],
@@ -128,7 +128,7 @@ impl SeatPolicy {
     /// override, else the first value up the seat's profile chain (a Markdown role's value lives on
     /// its `<team>.<role>` profile), else `harness.idle_compact`. A `rimz subagents` child has no
     /// configured floor, but honours an explicit session override.
-    pub fn idle_compact_floor(
+    pub(super) fn idle_compact_floor(
         &self,
         agent: &AgentState,
         peers: &[AgentState],
@@ -147,7 +147,7 @@ impl SeatPolicy {
     }
 
     /// The seat's smart-compaction line, including a pane-backed child's launch namespace.
-    pub fn smart_compact(
+    pub(super) fn smart_compact(
         &self,
         agent: &AgentState,
         peers: &[AgentState],
@@ -166,7 +166,7 @@ impl SeatPolicy {
     }
 
     /// Declared configuration without session overrides, TTL admission, or board evaluation.
-    pub fn configured_values(
+    pub(super) fn configured_values(
         &self,
         agent: &AgentState,
         peers: &[AgentState],
@@ -183,7 +183,7 @@ impl SeatPolicy {
     }
 
     /// The declared horizon when `holds` says keep-warm is holding the agent at `now`.
-    pub fn holding(
+    pub(super) fn holding(
         &self,
         agent: &AgentState,
         peers: &[AgentState],
@@ -330,7 +330,7 @@ impl SeatPolicy {
 }
 
 /// The configured values a session's runtime overrides replace.
-pub struct ConfiguredValues {
+pub(super) struct ConfiguredValues {
     pub keep_warm: Option<(Duration, Option<String>)>,
     pub idle_compact: Option<u64>,
     pub smart_compact: Option<crate::store::message::AutoCompact>,
@@ -616,14 +616,14 @@ impl<'a> RoomCapacities<'a> {
 
     /// [`ProviderCapacity::window_spent`] on this pass's reading of `agent`'s login; no reading is
     /// not spent.
-    pub(crate) fn window_spent(&self, agent: &AgentState, now: Timestamp) -> bool {
+    fn window_spent(&self, agent: &AgentState, now: Timestamp) -> bool {
         self.reading(agent)
             .is_some_and(|capacity| capacity.window_spent(agent, now))
     }
 
     /// [`ProviderCapacity::compaction_blocked`] on this pass's readings of `agent`'s login; no
     /// capacity reading is not blocked, and no credits entry carries nothing.
-    pub(crate) fn compaction_blocked(&self, agent: &AgentState, now: Timestamp) -> bool {
+    pub(super) fn compaction_blocked(&self, agent: &AgentState, now: Timestamp) -> bool {
         self.reading(agent).is_some_and(|capacity| {
             capacity.compaction_blocked(agent, now, || {
                 self.credits
@@ -639,7 +639,7 @@ impl<'a> RoomCapacities<'a> {
     }
 
     /// [`ParkDemotion`] over this pass's capacity readings (no exhausted-resume overrides).
-    pub(crate) fn park_demotion(&self, now: Timestamp) -> crate::agents::ParkDemotion {
+    pub(super) fn park_demotion(&self, now: Timestamp) -> crate::agents::ParkDemotion {
         crate::agents::ParkDemotion::new(self.readings(), std::collections::BTreeSet::new(), now)
     }
 
