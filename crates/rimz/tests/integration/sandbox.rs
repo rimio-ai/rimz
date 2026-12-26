@@ -3239,7 +3239,7 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
     let fd = guard.prepare_handoff().unwrap();
     let (tx, handed_rx) = mpsc::channel();
     let handed = BindGuard::handover(
-        Some(fd),
+        fd,
         plan.guarded_entries(),
         &env.rimz_bin(),
         move |outcome| {
@@ -3249,7 +3249,7 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
     .unwrap();
     // A real exec discards the old owner without running its destructor.
     std::mem::forget(guard);
-    let guard = handed.unwrap();
+    let guard = handed;
     guard.point(child.id());
     let restored = handed_rx.recv_timeout(Duration::from_secs(30));
     assert!(
@@ -3384,7 +3384,7 @@ fn bind_guard_handover_reports_ebadf_as_worker_and_closes_inherited_fd() {
     drop((pad_a, pad_b, probe));
 
     let err = match BindGuard::handover(
-        Some(closed_fd),
+        closed_fd,
         std::slice::from_ref(&watched),
         Path::new("/no/helper"),
         |_| {},
@@ -3416,9 +3416,7 @@ fn bind_guard_handover_reports_ebadf_as_worker_and_closes_inherited_fd() {
     std::mem::forget(guard);
     drop((pad_a, pad_b));
 
-    let handed = BindGuard::handover(Some(fd), &[watched], Path::new("/no/helper"), |_| {})
-        .unwrap()
-        .unwrap();
+    let handed = BindGuard::handover(fd, &[watched], Path::new("/no/helper"), |_| {}).unwrap();
     assert!(
         !Path::new(&format!("/proc/self/fd/{fd}")).exists(),
         "BindGuard::handover must close the inherited fd {fd}"

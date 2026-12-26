@@ -706,15 +706,18 @@ fn run_loop(
         workspace.session_name.clone(),
         None,
     );
-    let bind_guard = match state.bind_guard.take() {
-        Some(handoff) => rimz::sandbox::BindGuard::handover(
-            Some(handoff.fd),
-            &handoff.entries,
-            &handoff.helper,
-            bind_restore_sink(&diag, &state.request),
-        )?,
-        None => None,
-    };
+    let bind_guard = state
+        .bind_guard
+        .take()
+        .map(|handoff| {
+            rimz::sandbox::BindGuard::handover(
+                handoff.fd,
+                &handoff.entries,
+                &handoff.helper,
+                bind_restore_sink(&diag, &state.request),
+            )
+        })
+        .transpose()?;
     #[cfg(unix)]
     let mut host_relay = None;
     #[cfg(unix)]
