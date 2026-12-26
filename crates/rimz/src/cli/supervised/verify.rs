@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use rimz::harness::check_run::{CheckEcho, CheckOutcome, run_check};
+use rimz::harness::check_run::{CheckOutcome, run_check};
 use rimz::message::synthetic::{self, SyntheticMessage};
 use rimz::store::message::{DeliveryGate, MessageSender};
 use rimz::store::run::RunRecord;
@@ -18,13 +18,7 @@ pub(super) fn run_verify(cwd: &Path, cmd: &str, cap: Duration) -> Result<CheckOu
     if let Some(outcome) = rimz::sandbox::request_forwarded_verify(cwd, cmd, cap) {
         return outcome.map_err(|err| anyhow::anyhow!(err));
     }
-    run_check(
-        cwd,
-        cmd,
-        cap,
-        CheckEcho::Capture,
-        &std::collections::BTreeMap::new(),
-    )
+    run_check(cwd, cmd, cap)
 }
 
 pub(super) fn deliver_reprompt(

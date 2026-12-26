@@ -840,8 +840,6 @@ pub fn forward_cli(
                     &req.cwd,
                     &req.cmd,
                     Duration::from_millis(req.timeout_ms),
-                    crate::harness::check_run::CheckEcho::Capture,
-                    &BTreeMap::new(),
                 )
                 .map(|outcome| VerifyOutcomeWire { outcome })
                 .map_err(|err| format!("{err:#}"));
