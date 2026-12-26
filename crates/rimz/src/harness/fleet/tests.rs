@@ -561,3 +561,271 @@ fn reporting_fleet_joins_children_and_own_peers_once() {
 
     assert_eq!(fleet, ["child", "peer"]);
 }
+
+#[test]
+fn fleet_runs_picks_the_later_run_when_started_at_ties() {
+    let at = Timestamp::from_second(1_000).unwrap();
+    let parent = AgentState::stub("codex", "parent", AgentStatus::Idle);
+    let mut same_key_child = AgentState::stub("codex", "same-key", AgentStatus::Idle);
+    same_key_child.registered_at = Some(at);
+    same_key_child.parent_agent_id = Some(parent.agent_id.clone());
+    same_key_child.parent_agent_kind = Some(parent.kind.clone());
+    same_key_child.launch_depth = Some(1);
+    let mut split_key_child = AgentState::stub("codex", "split-key", AgentStatus::Idle);
+    split_key_child.registered_at = Some(at);
+    split_key_child.parent_agent_id = Some(parent.agent_id.clone());
+    split_key_child.parent_agent_kind = Some(parent.kind.clone());
+    split_key_child.launch_depth = Some(1);
+    split_key_child.name = Some("split-name".to_owned());
+
+    let make_run = |kind: &AgentKind| {
+        let mut run = RunRecord::new(
+            WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+            kind.clone(),
+            PermissionMode::Auto,
+            "work".to_owned(),
+            "/repo".into(),
+        );
+        run.started_at = at;
+        run
+    };
+    let mut same_first = make_run(&same_key_child.kind);
+    same_first.agent_id = Some(same_key_child.agent_id.clone());
+    let mut same_second = make_run(&same_key_child.kind);
+    same_second.agent_id = Some(same_key_child.agent_id.clone());
+
+    let mut split_first = make_run(&split_key_child.kind);
+    split_first.agent_id = Some(split_key_child.agent_id.clone());
+    let mut split_second = make_run(&split_key_child.kind);
+    split_second.agent_name = split_key_child.name.clone();
+
+    let agents = [
+        parent.clone(),
+        same_key_child.clone(),
+        split_key_child.clone(),
+    ];
+    let runs = [
+        same_first,
+        same_second.clone(),
+        split_first,
+        split_second.clone(),
+    ];
+    let selected: Vec<_> = fleet_runs(&agents, &runs, &parent)
+        .0
+        .into_iter()
+        .map(|(agent, run)| (agent.agent_id.clone(), run.run_id.clone()))
+        .collect();
+    assert_eq!(
+        selected,
+        vec![
+            (same_key_child.agent_id, same_second.run_id),
+            (split_key_child.agent_id, split_second.run_id),
+        ]
+    );
+}
+
+#[test]
+fn fleet_and_owed_team_runs_pin_rebound_cross_kind_sibling_seat_fire_and_run_kinds() {
+    let ended = Timestamp::from_second(500).unwrap();
+    let mut reb_root = AgentState::stub("claude", "reb-old", AgentStatus::Idle);
+    reb_root.ended_at = Some(ended);
+    let mut rebound = AgentState::stub("claude", "reb-sess", AgentStatus::Idle);
+    rebound.launch_id = Some("reb-new".into());
+    rebound.prior_launch_ids = vec!["reb-old".into()];
+
+    let mut molt_root = AgentState::stub("claude", "molt-old", AgentStatus::Idle);
+    molt_root.launch_id = Some("molt-launch".into());
+    molt_root.ended_at = Some(ended);
+    let mut molt_succ = AgentState::stub("codex", "molt-new", AgentStatus::Idle);
+    molt_succ.launch_id = Some("molt-launch".into());
+
+    let mut solo_molt = AgentState::stub("codex", "solo-molt-new", AgentStatus::Idle);
+    solo_molt.launch_id = Some("solo-molt-launch".into());
+
+    let mut sib_a = AgentState::stub("claude", "sib-1", AgentStatus::Idle);
+    sib_a.launch_id = Some("sib-launch".into());
+    let mut sib_b = AgentState::stub("claude", "sib-2", AgentStatus::Idle);
+    sib_b.launch_id = Some("sib-launch".into());
+
+    let mut child_by_name = AgentState::stub("claude", "c-named", AgentStatus::Idle);
+    child_by_name.registered_at = Some(ended);
+    child_by_name.name = Some("named-worker".to_owned());
+    child_by_name.parent_agent_id = Some("reb-new".into());
+    child_by_name.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child_by_name.launch_depth = Some(1);
+
+    let mut fired_child = AgentState::stub("claude", "c-fired", AgentStatus::Idle);
+    fired_child.registered_at = Some(ended);
+    fired_child.launch_id = Some("fired-launch".into());
+    fired_child.loop_fire = Some(crate::ids::FireId::new(&crate::ids::TaskId::new()));
+    fired_child.loop_booked_by = vec![crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "reb-old".into(),
+    }];
+
+    let mut child_by_launch = AgentState::stub("claude", "c-launch", AgentStatus::Idle);
+    child_by_launch.launch_id = Some("c-launch-id".into());
+    child_by_launch.launched_by = Some(crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "molt-old".into(),
+    });
+
+    let mut child_cross_kind = AgentState::stub("claude", "c-xkind", AgentStatus::Idle);
+    child_cross_kind.launch_id = Some("c-xkind-launch".into());
+    child_cross_kind.launched_by = Some(crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "solo-molt-launch".into(),
+    });
+
+    let mut child_by_session = AgentState::stub("claude", "c-sess", AgentStatus::Idle);
+    child_by_session.parent_agent_id = Some("sib-1".into());
+    child_by_session.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child_by_session.launch_depth = Some(1);
+
+    let mut team_leader_old = AgentState::stub("codex", "lead-sess-1", AgentStatus::Idle);
+    team_leader_old.team = Some("forge".into());
+    team_leader_old.launch_id = Some("lead-launch".into());
+    team_leader_old.ended_at = Some(ended);
+
+    let mut team_leader_live = AgentState::stub("codex", "lead-sess-2", AgentStatus::Idle);
+    team_leader_live.team = Some("forge".into());
+    team_leader_live.launch_id = Some("lead-launch".into());
+    team_leader_live.launched_by = Some(crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "molt-launch".into(),
+    });
+
+    let mut team_leader_reb = AgentState::stub("claude", "reb-lead", AgentStatus::Idle);
+    team_leader_reb.team = Some("forge".into());
+    team_leader_reb.launch_id = Some("reb-lead-new".into());
+    team_leader_reb.prior_launch_ids = vec!["reb-lead-old".into()];
+    team_leader_reb.launched_by = Some(crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "reb-old".into(),
+    });
+
+    let make_run = |kind: &str| {
+        let mut run = RunRecord::new(
+            WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+            AgentKind::new_unchecked(kind),
+            PermissionMode::Auto,
+            "work".to_owned(),
+            "/repo".into(),
+        );
+        run.status = crate::store::run::RunStatus::Running;
+        run
+    };
+
+    let mut run_launch = make_run("codex");
+    run_launch.launch_id = Some("c-launch-id".into());
+
+    let mut run_cross_kind = make_run("claude");
+    run_cross_kind.launch_id = Some("c-xkind-launch".into());
+
+    let mut run_peer = make_run("claude");
+    run_peer.peer = Some(crate::store::run::PeerRun {
+        launch_id: "fired-launch".into(),
+        opened_by: Vec::new(),
+    });
+
+    let mut run_team_molt = make_run("codex");
+    run_team_molt.team = Some(crate::store::run::TeamRun {
+        launch_id: "lead-sess-1".into(),
+        instance: "forge#molt".parse().unwrap(),
+    });
+
+    let mut run_team_reb = make_run("claude");
+    run_team_reb.team = Some(crate::store::run::TeamRun {
+        launch_id: "reb-lead-old".into(),
+        instance: "forge#reb".parse().unwrap(),
+    });
+
+    let mut run_session = make_run("claude");
+    run_session.agent_id = Some("c-sess".into());
+
+    let mut run_name = make_run("claude");
+    run_name.agent_name = Some("named-worker".to_owned());
+
+    let agents = [
+        reb_root,
+        rebound,
+        molt_root,
+        molt_succ,
+        solo_molt,
+        sib_a,
+        sib_b,
+        child_by_name,
+        fired_child,
+        child_by_launch,
+        child_cross_kind,
+        child_by_session,
+        team_leader_old,
+        team_leader_live,
+        team_leader_reb,
+    ];
+    let runs = [
+        run_launch.clone(),
+        run_cross_kind.clone(),
+        run_peer.clone(),
+        run_team_molt.clone(),
+        run_team_reb.clone(),
+        run_session.clone(),
+        run_name.clone(),
+    ];
+
+    let expected_fleet = vec![
+        (
+            "reb-old",
+            vec![
+                ("c-fired", run_peer.run_id.clone()),
+                ("c-named", run_name.run_id.clone()),
+            ],
+        ),
+        (
+            "reb-sess",
+            vec![
+                ("c-fired", run_peer.run_id.clone()),
+                ("c-named", run_name.run_id.clone()),
+            ],
+        ),
+        ("molt-old", vec![("c-launch", run_launch.run_id.clone())]),
+        ("molt-new", vec![("c-launch", run_launch.run_id.clone())]),
+        (
+            "solo-molt-new",
+            vec![("c-xkind", run_cross_kind.run_id.clone())],
+        ),
+        ("sib-1", vec![("c-sess", run_session.run_id.clone())]),
+        ("sib-2", vec![("c-sess", run_session.run_id.clone())]),
+    ];
+    let expected_owed = vec![
+        ("reb-old", vec![run_team_reb.run_id.clone()]),
+        ("reb-sess", vec![run_team_reb.run_id.clone()]),
+        ("molt-old", vec![run_team_molt.run_id.clone()]),
+        ("molt-new", vec![run_team_molt.run_id.clone()]),
+    ];
+
+    let fleet: Vec<_> = agents
+        .iter()
+        .map(|launcher| {
+            let rows: Vec<_> = fleet_runs(&agents, &runs, launcher)
+                .0
+                .into_iter()
+                .map(|(agent, run)| (agent.agent_id.as_str(), run.run_id.clone()))
+                .collect();
+            (launcher.agent_id.as_str(), rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let owed: Vec<_> = agents
+        .iter()
+        .map(|launcher| {
+            let rows: Vec<_> = owed_runs(&agents, &runs, launcher)
+                .into_iter()
+                .map(|run| run.run_id.clone())
+                .collect();
+            (launcher.agent_id.as_str(), rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    assert_eq!((fleet, owed), (expected_fleet, expected_owed));
+}
