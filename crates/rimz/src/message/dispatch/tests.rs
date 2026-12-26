@@ -2006,3 +2006,121 @@ setup-doc = "README.md"
         ]
     );
 }
+
+#[test]
+fn selecting_with_broadcast_target_does_not_exclude_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_config = dir.path().join("claude");
+    let claude_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            claude_config.to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .install_hooks(&claude_env, Default::default())
+        .unwrap();
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("CLAUDE_CONFIG_DIR", &claude_config);
+    }
+    let (workspace, store) = wake_test_store(dir.path());
+    let launch_id = AgentSessionId::from("launch-planner");
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        workspace.worktree_root.to_string_lossy().into_owned(),
+    )
+    .named(LaneName::dashed("project"));
+    store
+        .append_event(&crate::EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            crate::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from("caller"),
+                launch_id: Some(launch_id.clone()),
+                agent_name: "planner".to_owned(),
+                agent_name_explicit: true,
+                launch: crate::agents::LaunchParams {
+                    lane: Some(lane),
+                    ..Default::default()
+                },
+                state: crate::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(workspace.worktree_root.to_string_lossy().into_owned()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    store
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "UserPromptSubmit",
+            &crate::agents::AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("caller")),
+                crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+            ),
+        ))
+        .unwrap();
+    let caller = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "caller")
+        .cloned()
+        .expect("durable caller row");
+
+    let result = dispatch(
+        &workspace,
+        &store,
+        DispatchRequest {
+            about_run: None,
+            selected: vec![crate::address::selector::Selected {
+                address: "@planner".into(),
+                agent: Some((caller.kind.clone(), caller.agent_id.clone())),
+            }],
+            reply_wanted: false,
+            premises: crate::store::message::Premise::NONE,
+            resuming_recipient: None,
+            target: "@all".into(),
+            text: "self note".into(),
+            target_scope: None,
+            current_channel: context(Some("project")),
+            caller: Some(launch_caller("launch-planner")),
+            sender: MessageSender::Human,
+            automated: false,
+            allow_fanout: false,
+            mux: None,
+            force: false,
+            auto_compact: None,
+            mode: DispatchMode::Boundary {
+                gate: DeliveryGate::Done,
+                not_before: None,
+                after: Vec::new(),
+                when: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+
+    assert!(result.missed.is_empty());
+    assert_eq!(result.outcomes.len(), 1);
+    let queued = store.list_messages().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].message_id, result.outcomes[0].message_id);
+    assert_eq!(queued[0].agent_id, caller.agent_id);
+}
