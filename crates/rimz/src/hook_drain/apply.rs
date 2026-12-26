@@ -565,11 +565,6 @@ fn map_sandbox_paths(store: &Store, frame: &mut HookIngress) -> Result<()> {
     {
         return Ok(());
     }
-    let view = crate::sandbox::TmpView::current(
-        crate::config::Isolation::Scoped,
-        frame.env.get("RIMZ_AGENT_NAME").map(String::as_str),
-        store.paths(),
-    );
     let rebound: Vec<PathBuf> = serde_json::from_str(
         frame
             .env
@@ -577,7 +572,11 @@ fn map_sandbox_paths(store: &Store, frame: &mut HookIngress) -> Result<()> {
             .context("sandbox hook requires RIMZ_SANDBOX_HOST_PATHS")?,
     )?;
     let caller_view = crate::sandbox::CallerView {
-        temp_unit_dir: Some(view.unit_dir().to_path_buf()),
+        temp_unit_dir: Some(
+            store
+                .paths()
+                .temp_unit_dir(frame.env.get("RIMZ_AGENT_NAME").map(String::as_str)),
+        ),
         host_bound_paths: rebound,
     };
     frame.cwd = caller_view.map_path(&frame.cwd);
