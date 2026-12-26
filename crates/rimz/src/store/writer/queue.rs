@@ -1877,8 +1877,8 @@ impl Store {
 
     #[must_use = "durability barrier; check the result"]
     pub fn archive_orphan_messages(&self, session_name: &str) -> Result<usize> {
-        let live_agents = self.snapshot()?.agents;
         self.commit_queue(|queue| {
+            let live_agents = self.snapshot()?.agents;
             let archived = queue
                 .finalize_matching(MessageStatus::Archived, session_name, |message| {
                     if !message.status.is_open() {

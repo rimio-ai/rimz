@@ -234,6 +234,46 @@ fn orphan_gc_keeps_provisional_message_when_registered_card_name_is_live() {
 }
 
 #[test]
+fn archive_orphan_messages_reads_live_agents_under_the_workspace_lock() {
+    let q = Queue::new();
+    let lock = crate::store::lock::WorkspaceLock::acquire(&q.paths().workspace_lock).unwrap();
+    let store = q.store.clone();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        entered_tx.send(()).unwrap();
+        store.archive_orphan_messages("session").unwrap()
+    });
+    entered_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+
+    let live = agent();
+    let observation =
+        AgentLifecycleObservation::new(Some(live.agent_id.clone()), LifecycleSignal::Registered);
+    let event = EventEnvelope::agent_lifecycle(
+        q.workspace_id.clone(),
+        "session",
+        live.kind.as_str(),
+        "SessionStart",
+        &observation,
+    );
+    event_log::append_batch(&q.paths().events_log, &[event]).unwrap();
+    let queued = q.record(1);
+    message::write_queue(&q.paths().messages_dir, std::slice::from_ref(&queued)).unwrap();
+    drop(lock);
+
+    let archived = worker.join().unwrap();
+    assert_eq!(
+        archived,
+        0,
+        "live={:?}, history={:?}",
+        q.live(),
+        q.history()
+    );
+    assert_eq!(q.live(), vec![queued]);
+    assert!(q.history().is_empty());
+}
+
+#[test]
 fn archive_selects_only_matching_open_messages() {
     type Setup = fn(&Queue) -> Vec<MessageRecord>;
     type Archive = fn(&Queue, &[MessageRecord]) -> usize;
