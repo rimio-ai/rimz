@@ -377,7 +377,10 @@ fn server_response(
                 items
                     .iter()
                     .map(|item| {
-                        let Some(section) = item["section"].as_str() else {
+                        let Some(section) = item["section"]
+                            .as_str()
+                            .filter(|section| !section.is_empty())
+                        else {
                             return options.clone();
                         };
                         let rust_analyzer =
