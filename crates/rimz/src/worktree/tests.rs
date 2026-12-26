@@ -360,7 +360,7 @@ fn removal_retirement_returns_both_independent_results() {
         target: None,
     };
 
-    let retirement = retire_removal(&store, &removed, "worktree removed", "rimz-test");
+    let retirement = retire_removal(&store, &removed, "rimz-test");
 
     assert_eq!(retirement.session_retirement.expect("sessions"), 0);
     assert_eq!(retirement.message_archival.expect("messages"), 0);
@@ -2532,12 +2532,7 @@ fn discovery_returns_owned_identity_before_explicit_inspection() {
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].marker, created.marker);
     assert_eq!(discovered[0].branch.as_deref(), Some("demo"));
-    let inspected = status(
-        &discovered[0].path,
-        &discovered[0].marker,
-        &LandedMemo::load(&repo),
-    )
-    .expect("inspect");
+    let inspected = status(&discovered[0].path, &discovered[0].marker).expect("inspect");
     assert!(inspected.dirty());
     assert_eq!(inspected.landed, LandedVerdict::Unlanded);
 }
@@ -2634,7 +2629,6 @@ fn remove_refuses_an_occupied_worktree_until_forced() {
         &created.marker.worktree_path,
         false,
         &occupied,
-        &LandedMemo::load(&repo),
     )
     .expect_err("in-use refusal");
 
@@ -2654,7 +2648,6 @@ fn remove_refuses_an_occupied_worktree_until_forced() {
         &created.marker.worktree_path,
         true,
         &occupied,
-        &LandedMemo::load(&repo),
     )
     .expect("forced removal");
     assert!(!created.marker.worktree_path.exists());
@@ -2683,7 +2676,6 @@ fn remove_accepts_a_clean_worktree_no_one_occupies() {
         &created.marker.worktree_path,
         false,
         &ProtectionSet::default(),
-        &LandedMemo::load(&repo),
     )
     .expect("remove");
 
@@ -3338,7 +3330,6 @@ fn removed_hook_uses_repo_cwd_and_failure_is_best_effort() {
         &created.marker.worktree_path,
         true,
         &ProtectionSet::default(),
-        &LandedMemo::load(&repo),
     )
     .unwrap();
     assert_eq!(
@@ -3935,8 +3926,7 @@ fn comparison_and_landing_target_follow_origin_head_over_leftover_local_main() {
     git_run(&repo, ["merge", "--ff-only", "feat"]).unwrap();
     let mut marker = created.marker.clone();
     marker.base_branch = Some("deleted-base".to_owned());
-    let memo = LandedMemo::load(wt);
-    let st = status(wt, &marker, &memo).unwrap();
+    let st = status(wt, &marker).unwrap();
     assert_eq!(st.target.as_deref(), Some("develop"));
     assert_eq!(st.landed, LandedVerdict::Landed);
 }
@@ -3978,7 +3968,7 @@ fn landed_proof_and_landing_plan_ignore_tag_named_like_trunk() {
     assert_eq!(marker.base_branch.as_deref(), Some("develop"));
 
     let memo = LandedMemo::load(wt);
-    let st = status(wt, marker, &memo).unwrap();
+    let st = status(wt, marker).unwrap();
     assert_eq!(st.target.as_deref(), Some("develop"));
     assert_eq!(st.ahead, Some(1));
     assert_eq!(st.landed, LandedVerdict::Unlanded);
@@ -4001,7 +3991,7 @@ fn landed_proof_and_landing_plan_ignore_tag_named_like_trunk() {
     std::fs::write(child_wt.join("child.txt"), "child\n").unwrap();
     git_run(child_wt, ["add", "child.txt"]).unwrap();
     git_run(child_wt, ["commit", "-q", "-m", "child work"]).unwrap();
-    let child_st = status(child_wt, &stacked.marker, &memo).unwrap();
+    let child_st = status(child_wt, &stacked.marker).unwrap();
     assert_eq!(child_st.target.as_deref(), Some("feat"));
     assert_eq!(child_st.ahead, Some(1));
     assert_eq!(child_st.landed, LandedVerdict::Unlanded);
@@ -4309,14 +4299,7 @@ fn worktree_signal_payloads_match_exact_json_for_created_and_removed() {
         },
     );
 
-    let retire = |removed: &RemovalOutcome| {
-        retire_removal(
-            &store,
-            removed,
-            WORKTREE_REMOVED_ARCHIVE_REASON,
-            "rimz-test",
-        )
-    };
+    let retire = |removed: &RemovalOutcome| retire_removal(&store, removed, "rimz-test");
     let _ = retire(&RemovalOutcome {
         repo_root: repo.clone(),
         from_pr: None,
@@ -4549,18 +4532,7 @@ fn remove_persists_landed_proof_on_success_and_refusal() {
     let config = test_worktree_config(dir.path());
     let memo_path = repo.join(".git/rimz-landed-memo.json");
     let run_remove = |name: &str, path: &Path| {
-        let memo = LandedMemo::load(&repo);
-        let result = remove(
-            &repo,
-            &config,
-            name,
-            path,
-            false,
-            &ProtectionSet::default(),
-            &memo,
-        );
-        memo.save();
-        result
+        remove(&repo, &config, name, path, false, &ProtectionSet::default())
     };
     let read_memo = || -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(&memo_path).expect("memo file"))

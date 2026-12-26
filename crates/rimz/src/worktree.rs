@@ -38,7 +38,7 @@ mod status;
 pub use own_lane::own_lane;
 
 pub use exclude::exclude_team_scratch;
-pub use landed_memo::LandedMemo;
+pub(crate) use landed_memo::LandedMemo;
 pub use pr::{ExternalPrHead, create_from_pr};
 pub use status::{CheckoutLaneStatus, CheckoutLaneSummary, checkout_status};
 
@@ -46,7 +46,6 @@ const MARKER_FILE: &str = "rimz-worktree.json";
 const MARKER_VERSION: u32 = 4;
 const TRUNK_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const LANDED_BASE_SCAN_CAP: u32 = 500;
-pub const WORKTREE_REMOVED_ARCHIVE_REASON: &str = "worktree removed";
 const AUTO_ADJECTIVES: &[&str] = &[
     "brisk", "calm", "clear", "daring", "fleet", "fresh", "keen", "lively", "nimble", "quiet",
     "rapid", "ready", "sharp", "steady", "swift", "vivid",
@@ -466,7 +465,7 @@ impl WorktreeStatus {
         self.changed_files > 0
     }
 
-    pub const fn unknown() -> Self {
+    const fn unknown() -> Self {
         Self {
             changed_files: 0,
             ahead: None,
@@ -959,7 +958,6 @@ pub fn emit_worktree_created(
 pub fn retire_removal(
     store: &crate::Store,
     removed: &RemovalOutcome,
-    archive_reason: &str,
     session_name: &str,
 ) -> RemovalRetirement {
     let session_retirement =
@@ -969,7 +967,7 @@ pub fn retire_removal(
         removed.removed_path.to_string_lossy(),
     );
     let message_archival =
-        store.archive_channel_messages(&lane.routing_name(), archive_reason, session_name);
+        store.archive_channel_messages(&lane.routing_name(), "worktree removed", session_name);
     let mut signal = crate::harness::signal::Signal {
         name: "worktree.removed"
             .parse()
@@ -1321,45 +1319,46 @@ pub fn remove(
     path: &Path,
     force: bool,
     protections: &ProtectionSet,
-    memo: &LandedMemo,
 ) -> Result<RemovalOutcome> {
     ensure_repo(repo_root)?;
     let marker = owned_marker(name, path)?;
-    let state = inspect(path, &marker, protections, memo)?;
-    if !force {
-        match state.keep_reasons().first() {
-            None => {}
-            Some(KeepReason::InUse) => {
-                return Err(WorktreeErr::InUse {
-                    name: name.to_owned(),
-                });
-            }
-            Some(KeepReason::Dirty) => {
-                return Err(WorktreeErr::Dirty {
-                    name: name.to_owned(),
-                    files: state.status.changed_files,
-                });
-            }
-            Some(KeepReason::Unlanded) => {
-                if let (Some(ahead), Some(target)) = (state.status.ahead, state.status.target) {
-                    return Err(WorktreeErr::Unlanded {
+    with_landed_memo(repo_root, |memo| {
+        let state = inspect_with_memo(path, &marker, protections, memo)?;
+        if !force {
+            match state.keep_reasons().first() {
+                None => {}
+                Some(KeepReason::InUse) => {
+                    return Err(WorktreeErr::InUse {
                         name: name.to_owned(),
-                        ahead,
-                        target,
                     });
                 }
-                return Err(WorktreeErr::Unproven {
-                    name: name.to_owned(),
-                });
-            }
-            Some(KeepReason::Unknown) => {
-                return Err(WorktreeErr::Unproven {
-                    name: name.to_owned(),
-                });
+                Some(KeepReason::Dirty) => {
+                    return Err(WorktreeErr::Dirty {
+                        name: name.to_owned(),
+                        files: state.status.changed_files,
+                    });
+                }
+                Some(KeepReason::Unlanded) => {
+                    if let (Some(ahead), Some(target)) = (state.status.ahead, state.status.target) {
+                        return Err(WorktreeErr::Unlanded {
+                            name: name.to_owned(),
+                            ahead,
+                            target,
+                        });
+                    }
+                    return Err(WorktreeErr::Unproven {
+                        name: name.to_owned(),
+                    });
+                }
+                Some(KeepReason::Unknown) => {
+                    return Err(WorktreeErr::Unproven {
+                        name: name.to_owned(),
+                    });
+                }
             }
         }
-    }
-    remove_marked_worktree(repo_root, path, &marker, force, &config.hooks, memo)
+        remove_marked_worktree_with_memo(repo_root, path, &marker, force, &config.hooks, memo)
+    })
 }
 
 /// Resolve one named RimZ-owned worktree without accepting an arbitrary Git
@@ -1404,9 +1403,9 @@ pub fn classify_named(
 /// Resolve a local landing branch from the status comparison and its checkout.
 pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Result<LandingPlan> {
     let managed = resolve_owned(repo_root, config, name)?;
-    let memo = LandedMemo::load(repo_root);
-    let target = comparison_ref(&managed.path, &managed.marker, &memo);
-    memo.save();
+    let target = with_landed_memo(repo_root, |memo| {
+        comparison_ref(&managed.path, &managed.marker, memo)
+    });
     let target = target
         .and_then(|target| {
             let symbolic = git_stdout(
@@ -1461,18 +1460,14 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
 
 /// Rebase a clean managed branch onto its planned target, then fast-forward it.
 /// A failed rebase is aborted before returning; the target is never forced.
-pub fn land(
-    plan: &LandingPlan,
-    protections: &ProtectionSet,
-    memo: &LandedMemo,
-) -> Result<WorktreeMerge> {
+pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeMerge> {
     let LandingPlan {
         managed,
         target,
         target_checkout,
     } = plan;
     let name = &managed.marker.name;
-    let state = inspect(&managed.path, &managed.marker, protections, memo)?;
+    let state = inspect(&managed.path, &managed.marker, protections)?;
     if !state.holders.is_empty() {
         return Err(WorktreeErr::MergeInUse {
             name: name.to_owned(),
@@ -1573,66 +1568,69 @@ pub fn sweep_owned(
     hooks: &WorktreeHooks,
 ) -> Result<WorktreeSweep> {
     hooks.validate()?;
-    let memo = LandedMemo::load(repo_root);
-    let entries = inspect_owned_with_memo(repo_root, protections, &memo)?;
-    let (candidates, kept) = partition_sweep_candidates(entries);
-    let mut sweep = WorktreeSweep {
-        kept,
-        ..WorktreeSweep::default()
-    };
-    for inspected in candidates {
-        let entry = inspected.managed;
-        let bytes = crate::disk::usage::dir_size(&entry.path);
-        if dry_run {
-            sweep.removed.push(SweptWorktree {
-                name: entry.marker.name,
-                branch: entry.marker.branch,
-                path: entry.path,
-                bytes,
-                branch_deletion: None,
-                archive_error: None,
-            });
-            continue;
-        }
-        match remove_marked_worktree(repo_root, &entry.path, &entry.marker, false, hooks, &memo) {
-            Ok(removed) => {
-                let retirement = retire_removal(
-                    store,
-                    &removed,
-                    WORKTREE_REMOVED_ARCHIVE_REASON,
-                    session_name,
-                );
-                if let Err(err) = retirement.session_retirement {
-                    tracing::warn!(
-                        worktree = %removed.worktree_name,
-                        error = %err,
-                        "could not retire sessions for removed worktree",
-                    );
-                }
-                let archive_error = retirement.message_archival.err().map(|err| err.to_string());
+    with_landed_memo(repo_root, |memo| {
+        let entries = inspect_owned_with_memo(repo_root, protections, memo)?;
+        let (candidates, kept) = partition_sweep_candidates(entries);
+        let mut sweep = WorktreeSweep {
+            kept,
+            ..WorktreeSweep::default()
+        };
+        for inspected in candidates {
+            let entry = inspected.managed;
+            let bytes = crate::disk::usage::dir_size(&entry.path);
+            if dry_run {
                 sweep.removed.push(SweptWorktree {
-                    name: removed.worktree_name,
-                    branch: removed.branch,
-                    path: removed.removed_path,
+                    name: entry.marker.name,
+                    branch: entry.marker.branch,
+                    path: entry.path,
                     bytes,
-                    branch_deletion: Some(removed.branch_deletion),
-                    archive_error,
+                    branch_deletion: None,
+                    archive_error: None,
                 });
+                continue;
             }
-            Err(err) => sweep.failed.push(FailedWorktree {
-                path: entry.path,
-                error: err.to_string(),
-            }),
+            match remove_marked_worktree_with_memo(
+                repo_root,
+                &entry.path,
+                &entry.marker,
+                false,
+                hooks,
+                memo,
+            ) {
+                Ok(removed) => {
+                    let retirement = retire_removal(store, &removed, session_name);
+                    if let Err(err) = retirement.session_retirement {
+                        tracing::warn!(
+                            worktree = %removed.worktree_name,
+                            error = %err,
+                            "could not retire sessions for removed worktree",
+                        );
+                    }
+                    let archive_error =
+                        retirement.message_archival.err().map(|err| err.to_string());
+                    sweep.removed.push(SweptWorktree {
+                        name: removed.worktree_name,
+                        branch: removed.branch,
+                        path: removed.removed_path,
+                        bytes,
+                        branch_deletion: Some(removed.branch_deletion),
+                        archive_error,
+                    });
+                }
+                Err(err) => sweep.failed.push(FailedWorktree {
+                    path: entry.path,
+                    error: err.to_string(),
+                }),
+            }
         }
-    }
-    if !sweep.removed.is_empty()
-        && !dry_run
-        && let Err(err) = git_run(repo_root, ["worktree", "prune"])
-    {
-        tracing::debug!(error = %err, "could not prune worktree metadata after sweep");
-    }
-    memo.save();
-    Ok(sweep)
+        if !sweep.removed.is_empty()
+            && !dry_run
+            && let Err(err) = git_run(repo_root, ["worktree", "prune"])
+        {
+            tracing::debug!(error = %err, "could not prune worktree metadata after sweep");
+        }
+        Ok(sweep)
+    })
 }
 
 fn partition_sweep_candidates(
@@ -1657,6 +1655,18 @@ fn partition_sweep_candidates(
 }
 
 pub fn remove_marked_worktree(
+    repo_root: &Path,
+    path: &Path,
+    marker: &WorktreeMarker,
+    force: bool,
+    hooks: &WorktreeHooks,
+) -> Result<RemovalOutcome> {
+    with_landed_memo(repo_root, |memo| {
+        remove_marked_worktree_with_memo(repo_root, path, marker, force, hooks, memo)
+    })
+}
+
+fn remove_marked_worktree_with_memo(
     repo_root: &Path,
     path: &Path,
     marker: &WorktreeMarker,
@@ -1863,7 +1873,18 @@ fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<Worktre
     Ok(cache[repo_root].rows.clone())
 }
 
-pub fn status(
+fn with_landed_memo<T>(checkout: &Path, run: impl FnOnce(&LandedMemo) -> T) -> T {
+    let memo = LandedMemo::load(checkout);
+    let result = run(&memo);
+    memo.save();
+    result
+}
+
+pub(crate) fn status(worktree: &Path, marker: &WorktreeMarker) -> Result<WorktreeStatus> {
+    with_landed_memo(worktree, |memo| status_with_memo(worktree, marker, memo))
+}
+
+fn status_with_memo(
     worktree: &Path,
     marker: &WorktreeMarker,
     memo: &LandedMemo,
@@ -1886,10 +1907,20 @@ pub fn inspect(
     path: &Path,
     marker: &WorktreeMarker,
     protections: &ProtectionSet,
+) -> Result<WorktreeState> {
+    with_landed_memo(path, |memo| {
+        inspect_with_memo(path, marker, protections, memo)
+    })
+}
+
+fn inspect_with_memo(
+    path: &Path,
+    marker: &WorktreeMarker,
+    protections: &ProtectionSet,
     memo: &LandedMemo,
 ) -> Result<WorktreeState> {
     Ok(WorktreeState {
-        status: status(path, marker, memo)?,
+        status: status_with_memo(path, marker, memo)?,
         holders: protections.holders(path),
     })
 }
@@ -1904,10 +1935,9 @@ pub fn inspect_owned(
     repo_root: &Path,
     protections: &ProtectionSet,
 ) -> Result<Vec<InspectedWorktree>> {
-    let memo = LandedMemo::load(repo_root);
-    let inspected = inspect_owned_with_memo(repo_root, protections, &memo);
-    memo.save();
-    inspected
+    with_landed_memo(repo_root, |memo| {
+        inspect_owned_with_memo(repo_root, protections, memo)
+    })
 }
 
 fn inspect_owned_with_memo(
@@ -1921,12 +1951,10 @@ fn inspect_owned_with_memo(
         8,
         &entries,
         |managed| {
-            let state =
-                inspect(&managed.path, &managed.marker, protections, memo).unwrap_or_else(|_| {
-                    WorktreeState {
-                        status: WorktreeStatus::unknown(),
-                        holders: protections.holders(&managed.path),
-                    }
+            let state = inspect_with_memo(&managed.path, &managed.marker, protections, memo)
+                .unwrap_or_else(|_| WorktreeState {
+                    status: WorktreeStatus::unknown(),
+                    holders: protections.holders(&managed.path),
                 });
             InspectedWorktree {
                 managed: managed.clone(),
@@ -2057,7 +2085,7 @@ pub fn parse_requested_name(raw: &str) -> Result<RequestedName> {
 
 /// Stamp the loop fire a tree was just made under on its RimZ marker; a tree without one is
 /// left alone.
-pub fn stamp_loop_fire(worktree: &Path, fire: &crate::ids::FireId) -> Result<()> {
+pub(crate) fn stamp_loop_fire(worktree: &Path, fire: &crate::ids::FireId) -> Result<()> {
     let Some(mut marker) = read_marker_for_worktree(worktree)? else {
         return Ok(());
     };
@@ -2466,10 +2494,7 @@ fn add_worktree(
         let removal = match checkout {
             Checkout::Existing => remove_checkout(repo_root, path, &marker, true, hooks),
             Checkout::NewBranch(_) | Checkout::Tracking(_) => {
-                let memo = LandedMemo::load(repo_root);
-                let removed = remove_marked_worktree(repo_root, path, &marker, true, hooks, &memo);
-                memo.save();
-                removed.map(|_| ())
+                remove_marked_worktree(repo_root, path, &marker, true, hooks).map(|_| ())
             }
         };
         let rollback = match removal {

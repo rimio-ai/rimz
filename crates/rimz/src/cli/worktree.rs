@@ -771,7 +771,6 @@ fn remove_worktree(
         )?;
     }
     // The domain owns the refusal; this only names who is holding the checkout.
-    let memo = rimz::worktree::LandedMemo::load(&workspace.project_root);
     let result = rimz::worktree::remove(
         &workspace.project_root,
         config,
@@ -779,9 +778,7 @@ fn remove_worktree(
         &path,
         force,
         &guard.protections,
-        &memo,
     );
-    memo.save();
     let removed = match result {
         Err(rimz::worktree::WorktreeErr::InUse { .. }) => {
             let holders = guard.protections.holders(&path);
@@ -803,12 +800,7 @@ fn remove_worktree(
         }
         result => named_worktree_result(result, workspace, config, &name)?,
     };
-    let retirement = rimz::worktree::retire_removal(
-        &store,
-        &removed,
-        rimz::worktree::WORKTREE_REMOVED_ARCHIVE_REASON,
-        &workspace.session_name,
-    );
+    let retirement = rimz::worktree::retire_removal(&store, &removed, &workspace.session_name);
     let session_retirement = retirement
         .session_retirement
         .context("retiring sessions for removed worktree");
@@ -1180,9 +1172,7 @@ fn merge_worktree(
         }
     }
     let guard = super::worktree_protection::for_merge(&[&workspace.project_root], globals);
-    let memo = rimz::worktree::LandedMemo::load(&workspace.project_root);
-    let result = rimz::worktree::land(&plan, &guard.protections, &memo);
-    memo.save();
+    let result = rimz::worktree::land(&plan, &guard.protections);
     let merged = match result {
         Err(rimz::worktree::WorktreeErr::MergeInUse { path, .. }) => bail!(
             "cannot merge worktree `{name}`: it is in use by {}",
@@ -1239,51 +1229,44 @@ pub(super) fn cleanup_worktree(
                 return Ok(());
             }
         };
-    let memo = rimz::worktree::LandedMemo::load(path);
-    let state = rimz::worktree::inspect(path, &marker, &protections, &memo)?;
-    let result = (|| {
-        match state.keep_reasons().first() {
-            None => {
-                let removed = remove_for_cleanup(
-                    path,
-                    &marker,
-                    &workspace,
-                    false,
-                    &config.agents.worktree.hooks,
-                    &memo,
-                )?;
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "rimz: removed clean worktree {}",
-                    path.display()
-                );
-                report_kept_branch(&removed);
-            }
-            Some(KeepReason::Dirty | KeepReason::Unlanded | KeepReason::Unknown) => {
-                if interactive {
-                    match dirty_choice(path)? {
-                        DirtyChoice::Keep => {}
-                        DirtyChoice::Remove => {
-                            let removed = remove_for_cleanup(
-                                path,
-                                &marker,
-                                &workspace,
-                                true,
-                                &config.agents.worktree.hooks,
-                                &memo,
-                            )?;
-                            report_kept_branch(&removed);
-                        }
-                        DirtyChoice::Shell => exec_shell(path)?,
+    let state = rimz::worktree::inspect(path, &marker, &protections)?;
+    match state.keep_reasons().first() {
+        None => {
+            let removed = remove_for_cleanup(
+                path,
+                &marker,
+                &workspace,
+                false,
+                &config.agents.worktree.hooks,
+            )?;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "rimz: removed clean worktree {}",
+                path.display()
+            );
+            report_kept_branch(&removed);
+        }
+        Some(KeepReason::Dirty | KeepReason::Unlanded | KeepReason::Unknown) => {
+            if interactive {
+                match dirty_choice(path)? {
+                    DirtyChoice::Keep => {}
+                    DirtyChoice::Remove => {
+                        let removed = remove_for_cleanup(
+                            path,
+                            &marker,
+                            &workspace,
+                            true,
+                            &config.agents.worktree.hooks,
+                        )?;
+                        report_kept_branch(&removed);
                     }
+                    DirtyChoice::Shell => exec_shell(path)?,
                 }
             }
-            Some(KeepReason::InUse) => {}
         }
-        Ok(())
-    })();
-    memo.save();
-    result
+        Some(KeepReason::InUse) => {}
+    }
+    Ok(())
 }
 
 fn cleanup_workspace(
@@ -1314,25 +1297,14 @@ fn remove_for_cleanup(
     workspace: &ResolvedWorkspace,
     force: bool,
     hooks: &rimz::config::WorktreeHooks,
-    memo: &rimz::worktree::LandedMemo,
 ) -> Result<rimz::worktree::RemovalOutcome> {
-    let removed = rimz::worktree::remove_marked_worktree(
-        &marker.repo_root,
-        path,
-        marker,
-        force,
-        hooks,
-        memo,
-    )?;
+    let removed =
+        rimz::worktree::remove_marked_worktree(&marker.repo_root, path, marker, force, hooks)?;
     let store = require_existing_store(workspace);
     match store {
         Ok(store) => {
-            let retirement = rimz::worktree::retire_removal(
-                &store,
-                &removed,
-                rimz::worktree::WORKTREE_REMOVED_ARCHIVE_REASON,
-                &workspace.session_name,
-            );
+            let retirement =
+                rimz::worktree::retire_removal(&store, &removed, &workspace.session_name);
             if let Err(err) = retirement.session_retirement {
                 tracing::debug!(
                     branch = %marker.branch,

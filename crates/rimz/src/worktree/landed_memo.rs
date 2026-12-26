@@ -36,14 +36,14 @@ impl Default for File {
     }
 }
 
-pub struct LandedMemo {
+pub(crate) struct LandedMemo {
     path: Option<PathBuf>,
     entries: Mutex<HashMap<String, Entry>>,
     dirty: AtomicBool,
 }
 
 impl LandedMemo {
-    pub fn load(checkout: &Path) -> Self {
+    pub(super) fn load(checkout: &Path) -> Self {
         Self::load_with_timeout(checkout, None)
     }
 
@@ -95,7 +95,7 @@ impl LandedMemo {
             .0
     }
 
-    pub fn save(&self) {
+    pub(super) fn save(&self) {
         let Some(path) = self.path.as_deref() else {
             return;
         };
