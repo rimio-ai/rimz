@@ -1497,6 +1497,92 @@ fn reconcile_expires_a_live_resumed_follow_up_only_when_its_kind_reports_a_start
 }
 
 #[test]
+fn reconcile_failed_resume_expires_every_queued_record_on_the_card_including_operator_commands() {
+    let q = Queue::new();
+    let now = Timestamp::now();
+    let receiver = crate::testkit::agent_state("claude", "sess-1", now);
+    let other = crate::testkit::agent_state("claude", "sess-2", now);
+    let mut observation = AgentLifecycleObservation::new(
+        Some(receiver.agent_id.clone()),
+        LifecycleSignal::Registered,
+    );
+    observation.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    let mut event = EventEnvelope::agent_lifecycle(
+        q.workspace_id.clone(),
+        "session",
+        "claude",
+        "rimz.agent-resumed",
+        &observation,
+    );
+    event.timestamp = now - Duration::from_secs(60);
+    q.append_event(&event).unwrap();
+
+    let mut operator_before = MessageRecord::new(
+        q.workspace_id.clone(),
+        &receiver,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    );
+    operator_before.message_id = message_id(1);
+    operator_before.body = MessageBody::Command;
+    operator_before.automated = false;
+    operator_before.enqueued_at = now - Duration::from_secs(120);
+
+    let mut follow_up = MessageRecord::new(
+        q.workspace_id.clone(),
+        &receiver,
+        "resume follow-up".to_owned(),
+        DeliveryGate::Done,
+    );
+    follow_up.message_id = message_id(2);
+    follow_up.enqueued_at = now - Duration::from_secs(120);
+    follow_up.register_by = Some(now - Duration::from_secs(1));
+
+    let mut prompt_after = MessageRecord::new(
+        q.workspace_id.clone(),
+        &receiver,
+        "later prompt".to_owned(),
+        DeliveryGate::Done,
+    );
+    prompt_after.message_id = message_id(3);
+    prompt_after.enqueued_at = now - Duration::from_secs(30);
+
+    let mut other_operator = MessageRecord::new(
+        q.workspace_id.clone(),
+        &other,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    );
+    other_operator.message_id = message_id(4);
+    other_operator.body = MessageBody::Command;
+    other_operator.automated = false;
+    other_operator.enqueued_at = Timestamp::UNIX_EPOCH;
+
+    for record in [&operator_before, &follow_up, &prompt_after, &other_operator] {
+        q.queue_message(record, "session").unwrap();
+    }
+
+    let report = q.reconcile_stale_messages("session", now, 3).unwrap();
+    assert_eq!(report.expired, 3);
+    assert_eq!(q.live(), vec![other_operator]);
+    let history = q.history();
+    assert_eq!(history.len(), 3);
+    for expired in &history {
+        assert_eq!(expired.status, MessageStatus::Expired);
+        let reason = expired.last_error.as_deref().expect("expiry reason");
+        assert!(reason.contains("did not start a session by"), "{reason}");
+        assert!(reason.contains("launch a fresh child"), "{reason}");
+    }
+    assert_eq!(
+        history
+            .iter()
+            .map(|record| record.message_id.clone())
+            .collect::<Vec<_>>(),
+        vec![message_id(1), message_id(2), message_id(3)]
+    );
+}
+
+#[test]
 fn reconcile_expires_only_past_window_automatic_queued_commands() {
     let q = Queue::new();
     let now = Timestamp::now();
