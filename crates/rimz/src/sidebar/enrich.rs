@@ -152,7 +152,11 @@ fn enrich_agent_sidecars(
 
 /// Fold the remote-link stats sidecar onto the snapshot. Local rooms never have
 /// this file; corrupt, unknown-version, and expired files erase the badge.
-fn fold_link_stats(snapshot: &mut SidebarSnapshot, runtime: &RuntimePaths, now_ms: u64) {
+fn fold_link_stats(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+    now_ms: impl FnOnce() -> u64,
+) {
     let path = crate::remote::link::stats_path(runtime);
     let Ok(bytes) = std::fs::read(path) else {
         snapshot.link = None;
@@ -166,7 +170,10 @@ fn fold_link_stats(snapshot: &mut SidebarSnapshot, runtime: &RuntimePaths, now_m
         snapshot.link = None;
         return;
     }
-    let age_ms = now_ms.saturating_sub(file.received_at_ms);
+    let Some(age_ms) = now_ms().checked_sub(file.received_at_ms) else {
+        snapshot.link = None;
+        return;
+    };
     if age_ms > LINK_STATS_EXPIRE.as_millis() as u64 {
         snapshot.link = None;
         return;
@@ -188,12 +195,16 @@ fn fold_link_stats(snapshot: &mut SidebarSnapshot, runtime: &RuntimePaths, now_m
 
 /// Fold the room's paste upload lane onto the snapshot. A missing, corrupt,
 /// unknown-version, or expired record (a dead receiver's) clears the row.
-fn fold_upload(snapshot: &mut SidebarSnapshot, runtime: &RuntimePaths, now_ms: u64) {
+fn fold_upload(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+    now_ms: impl FnOnce() -> u64,
+) {
     use crate::remote::upload::{UploadLane, UploadState};
     snapshot.upload = std::fs::read(crate::remote::upload::lane_path(runtime))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<UploadLane>(&bytes).ok())
-        .filter(|lane| lane.live_at(now_ms))
+        .filter(|lane| lane.live_at(now_ms()))
         .map(|lane| match lane.state {
             UploadState::Running => SidebarUpload::Running {
                 received: lane.received,
@@ -772,9 +783,8 @@ fn enrich_core(
     // fold builds provider panels and stamps context severity.
     snapshot.apply_machine_config(&machine_config);
     snapshot.typing_until = typing_deadlines(runtime, frame, machine_config.harness.typing_hold);
-    let now_ms = crate::utils::time::unix_now_ms();
-    fold_link_stats(&mut snapshot, runtime, now_ms);
-    fold_upload(&mut snapshot, runtime, now_ms);
+    fold_link_stats(&mut snapshot, runtime, crate::utils::time::unix_now_ms);
+    fold_upload(&mut snapshot, runtime, crate::utils::time::unix_now_ms);
     let diff_cache = read_diff_stats_cache(&runtime.diff_stats_path());
     let cohort_spend_cache = read_cohort_spend_cache(&runtime.cohort_spend_path());
     let pipeline_cache = super::refresh::pipeline::read_pipeline_cache(&runtime.pipeline_path());
@@ -816,7 +826,7 @@ fn enrich_core(
     snapshot.wired_default_models = opts.agent_projection.wiring.default_models;
 
     let frame_panes = frame.map(PaneFrame::to_pane_refs);
-    let daemon_inputs = read_daemon_reap(runtime, now_ms);
+    let daemon_inputs = read_daemon_reap(runtime, crate::utils::time::unix_now_ms());
     let empty_daemon_pids = BTreeSet::new();
     snapshot.reap_runtime(RuntimeReapInputs {
         daemon_pids: daemon_inputs

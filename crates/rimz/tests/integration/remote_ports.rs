@@ -202,6 +202,32 @@ fn absent_expired_or_wrong_version_sidecars_fall_back_to_machine_scope() {
 }
 
 #[test]
+fn future_stamped_room_sidecar_falls_back_to_machine_scope() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let sidecar = rimz::remote::link::stats_path(&env.runtime_paths());
+    let future_ms = rimz::utils::time::unix_now_ms() + 60_000;
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &sidecar,
+        &json!({
+            "v":"rimz.link.v1",
+            "received_at_ms":future_ms,
+            "client":"client",
+            "stats":{"miss_pct":0,"window":1},
+            "forwards":record(111, 10)
+        }),
+    )
+    .unwrap();
+    let out = env
+        .rimz()
+        .args(["remote", "ports", "--json"])
+        .bounded_output()
+        .unwrap();
+    let value: Value = serde_json::from_str(&stdout_line(&out)).unwrap();
+    assert_eq!(value, json!({"scope":"machine","connections":[]}));
+}
+
+#[test]
 fn unavailable_machine_record_does_not_stop_connect_or_forwarding() {
     let env = Env::new();
     let dir = records_dir(&env);
