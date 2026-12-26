@@ -194,15 +194,26 @@ impl<'a> Context<'a> {
 
     fn is_dirty(&self, path: &Path) -> Result<bool, LspErr> {
         let root = &self.query.root;
-        let uri = url::Url::from_file_path(root.join(path))
+        let joined = root.join(path);
+        let uri = url::Url::from_file_path(&joined)
             .map_err(|()| LspErr::Protocol(format!("not an absolute path: {}", path.display())))?;
         let key = query::DocumentKey::new(uri.as_str());
-        Ok(self
-            .query
-            .entries
-            .iter()
-            .flat_map(query::dirty_documents)
-            .any(|dirty| query::DocumentKey::new(&dirty) == key))
+        let resolved = std::fs::canonicalize(&joined)
+            .ok()
+            .and_then(|canonical| url::Url::from_file_path(canonical).ok())
+            .map(|uri| query::DocumentKey::new(uri.as_str()));
+        Ok(self.query.entries.iter().any(|entry| {
+            !matches!(entry.state, registry::State::Stopped { .. })
+                && query::dirty_documents(entry).into_iter().any(|dirty| {
+                    let dirty = query::DocumentKey::new(&dirty);
+                    dirty == key || resolved.as_ref().is_some_and(|resolved| dirty == *resolved)
+                })
+                && match entry.broker_liveness() {
+                    crate::proc::ProcessLiveness::Live => true,
+                    crate::proc::ProcessLiveness::Dead => false,
+                    crate::proc::ProcessLiveness::ForeignNamespace => registry::is_live(entry),
+                }
+        }))
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
