@@ -183,6 +183,13 @@ pub struct SessionLinkUpdate {
     pub next_deadline: Option<Duration>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutageState {
+    Clear,
+    Blackout,
+    TransportLost,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionLinkState {
     gatetime: Duration,
@@ -191,7 +198,7 @@ pub struct SessionLinkState {
     gatetime_observed: bool,
     zombie_watch: bool,
     next_zombie_verification: Duration,
-    outage_active: bool,
+    outage: OutageState,
     restore_outage_at_gatetime: bool,
 }
 
@@ -204,7 +211,7 @@ impl SessionLinkState {
             gatetime_observed: false,
             zombie_watch: false,
             next_zombie_verification: Duration::ZERO,
-            outage_active: false,
+            outage: OutageState::Clear,
             restore_outage_at_gatetime: false,
         }
     }
@@ -214,7 +221,7 @@ impl SessionLinkState {
         self.gatetime_observed = false;
         self.zombie_watch = false;
         self.next_zombie_verification = Duration::ZERO;
-        self.restore_outage_at_gatetime = self.outage_active;
+        self.restore_outage_at_gatetime = self.outage != OutageState::Clear;
         SessionLinkUpdate {
             actions: Vec::new(),
             next_deadline: Some(self.gatetime),
@@ -254,11 +261,12 @@ impl SessionLinkState {
     }
 
     pub fn transport_lost(&mut self) -> Option<SessionLinkAction> {
-        if self.outage_active {
-            None
-        } else {
-            self.outage_active = true;
-            Some(SessionLinkAction::NotifyTransportLoss)
+        match self.outage {
+            OutageState::Clear | OutageState::Blackout => {
+                self.outage = OutageState::TransportLost;
+                Some(SessionLinkAction::NotifyTransportLoss)
+            }
+            OutageState::TransportLost => None,
         }
     }
 
@@ -282,8 +290,8 @@ impl SessionLinkState {
             }
             LinkEvent::Blackout(duration) => {
                 self.zombie_watch = true;
-                if !self.outage_active {
-                    self.outage_active = true;
+                if self.outage == OutageState::Clear {
+                    self.outage = OutageState::Blackout;
                     actions.push(SessionLinkAction::NotifyBlackout(duration));
                 }
             }
@@ -295,8 +303,8 @@ impl SessionLinkState {
     }
 
     fn restore(&mut self, actions: &mut Vec<SessionLinkAction>) {
-        if self.outage_active {
-            self.outage_active = false;
+        if self.outage != OutageState::Clear {
+            self.outage = OutageState::Clear;
             self.restore_outage_at_gatetime = false;
             actions.push(SessionLinkAction::Restore);
         }

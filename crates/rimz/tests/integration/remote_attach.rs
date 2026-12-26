@@ -3208,8 +3208,10 @@ fn reachable_host_and_probe_blackout_kill_a_zombie_transport() {
     const PARKED: Duration = Duration::from_secs(15);
 
     let env = Env::new();
+    write_link_notify_command_config(&env);
     let log = env.project_root.join("ssh-trace.log");
     let stderr_path = env.project_root.join("stderr.log");
+    let notify_log = env.project_root.join("notify.log");
     let ready = env.project_root.join("control-master-ready");
     let ssh_config = env.project_root.join("ssh-config.txt");
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind reachable endpoint");
@@ -3231,6 +3233,7 @@ fn reachable_host_and_probe_blackout_kill_a_zombie_transport() {
         .env("RIMZ_REMOTE_BLACKOUT_MS", "100")
         .env("RIMZ_REMOTE_GATETIME_MS", "0")
         .env("RIMZ_REMOTE_DIAL_MS", "50")
+        .env("RIMZ_NOTIFY_TEST_LOG", &notify_log)
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()
@@ -3240,6 +3243,24 @@ fn reachable_host_and_probe_blackout_kill_a_zombie_transport() {
     let first_attach_seen = Instant::now();
     wait_for_main_invocations(&mut child, &log, 2, KILL_BOUND);
     let reattached_after = first_attach_seen.elapsed();
+    drop(listener);
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let notifications = loop {
+        let text = std::fs::read_to_string(&notify_log).unwrap_or_default();
+        if text.contains("link_lost|RimZ: remote link lost|SSH to dev-box dropped; reconnecting.")
+            && text.contains(
+                "link_restored|RimZ: remote link restored|SSH to dev-box is responsive again.",
+            )
+        {
+            break text;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("zombie recovery did not log link_lost and link_restored; saw:\n{text}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     child
         .kill()
         .expect("stop supervisor after observing reattach");
@@ -3250,6 +3271,20 @@ fn reachable_host_and_probe_blackout_kill_a_zombie_transport() {
             "link to dev-box confirmed dead — host reachable, session silent; reconnecting now"
         ),
         "zombie kill notice after reattach in {reattached_after:?}: {stderr}"
+    );
+    assert_eq!(
+        notifications.matches("link_lost|").count(),
+        1,
+        "lost edge: {notifications}"
+    );
+    assert_eq!(
+        notifications.matches("link_restored|").count(),
+        1,
+        "restored edge: {notifications}"
+    );
+    assert!(
+        notifications.find("link_lost|") < notifications.find("link_restored|"),
+        "restore follows loss: {notifications}"
     );
 }
 

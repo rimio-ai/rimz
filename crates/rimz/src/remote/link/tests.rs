@@ -127,6 +127,65 @@ fn session_link_transport_lost_notifies_once_per_outage() {
 }
 
 #[test]
+fn session_link_transport_loss_after_blackout_notifies_once_and_restores() {
+    let mut state = SessionLinkState::new(Duration::from_secs(30), Some(Duration::from_secs(5)));
+    state.begin_session();
+    state.advance(Duration::from_secs(1), [LinkEvent::FirstAck]);
+
+    let blackout = state.advance(
+        Duration::from_secs(2),
+        [LinkEvent::Blackout(Duration::from_secs(8))],
+    );
+    assert_eq!(
+        blackout.actions,
+        [
+            SessionLinkAction::NotifyBlackout(Duration::from_secs(8)),
+            SessionLinkAction::VerifyZombie,
+        ]
+    );
+
+    assert_eq!(
+        state.transport_lost(),
+        Some(SessionLinkAction::NotifyTransportLoss),
+        "confirmed drop after probe blackout must still notify transport loss"
+    );
+    assert_eq!(state.transport_lost(), None);
+
+    state.begin_session();
+    assert_eq!(state.transport_lost(), None);
+    let suppressed_blackout = state.advance(
+        Duration::from_secs(2),
+        [LinkEvent::Blackout(Duration::from_secs(8))],
+    );
+    assert!(
+        !suppressed_blackout
+            .actions
+            .iter()
+            .any(|action| matches!(action, SessionLinkAction::NotifyBlackout(_))),
+        "transport-lost outage must not re-emit blackout"
+    );
+
+    let restored = state.advance(Duration::from_secs(3), [LinkEvent::FirstAck]);
+    assert_eq!(restored.actions, [SessionLinkAction::Restore]);
+
+    let second_blackout = state.advance(
+        Duration::from_secs(4),
+        [LinkEvent::Blackout(Duration::from_secs(8))],
+    );
+    assert_eq!(
+        second_blackout.actions,
+        [
+            SessionLinkAction::NotifyBlackout(Duration::from_secs(8)),
+            SessionLinkAction::VerifyZombie,
+        ]
+    );
+    assert_eq!(
+        state.transport_lost(),
+        Some(SessionLinkAction::NotifyTransportLoss)
+    );
+}
+
+#[test]
 fn tier_and_badge_heat_boundaries_are_exact() {
     for (rtt, loss, expected) in [
         (Some(150), 0, LinkTier::Good),
