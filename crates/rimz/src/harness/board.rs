@@ -21,23 +21,18 @@ pub enum BoardSection {
 }
 
 impl BoardSection {
-    pub fn heading(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Goal => "## Goal",
-            Self::Decisions => "## Decisions",
-            Self::Result => "## Result",
+            Self::Goal => "Goal",
+            Self::Decisions => "Decisions",
+            Self::Result => "Result",
         }
     }
 }
 
 impl std::fmt::Display for BoardSection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self {
-            Self::Goal => "Goal",
-            Self::Decisions => "Decisions",
-            Self::Result => "Result",
-        };
-        f.write_str(name)
+        f.write_str(self.name())
     }
 }
 
@@ -73,11 +68,11 @@ pub fn record(request: RecordRequest<'_>) -> Result<(), BoardErr> {
     } else {
         &board.text
     };
-    board.write(&append_section(text, request.section.heading(), &entry))?;
+    board.write(&append_section(text, request.section.name(), &entry))?;
     Ok(())
 }
 
-fn append_section(text: &str, heading: &str, entry: &str) -> String {
+fn append_section(text: &str, name: &str, entry: &str) -> String {
     const ORDER: [&str; 4] = ["Goal", "Decisions", "Progress", "Result"];
     let rank = |title: &str| {
         let title = if title == "Progress log" {
@@ -87,7 +82,6 @@ fn append_section(text: &str, heading: &str, entry: &str) -> String {
         };
         ORDER.iter().position(|candidate| *candidate == title)
     };
-    let name = heading.trim_start_matches("## ");
     let mut offset = 0;
     let mut insertion = None;
     let mut later = None;
@@ -135,7 +129,7 @@ fn append_section(text: &str, heading: &str, entry: &str) -> String {
         "\n\n"
     };
     let suffix = if at < text.len() { "\n" } else { "" };
-    result.insert_str(at, &format!("{prefix}{heading}\n{entry}\n{suffix}"));
+    result.insert_str(at, &format!("{prefix}## {name}\n{entry}\n{suffix}"));
     result
 }
 
@@ -289,7 +283,7 @@ pub(super) fn rewrite_board(text: &str, to: &str, owner: Option<&str>, ledger: &
         };
         result.insert_str(at, &format!("{prefix}{stage}\n"));
     }
-    append_section(&result, "## Progress", ledger)
+    append_section(&result, "Progress", ledger)
 }
 
 #[cfg(test)]
@@ -378,22 +372,45 @@ mod tests {
 
     #[test]
     fn section_names_accept_case_and_distinguish_flip_owned_names() {
-        for (name, section) in [
-            ("goal", BoardSection::Goal),
-            ("DECISIONS", BoardSection::Decisions),
-            ("Result", BoardSection::Result),
+        let root = tempfile::tempdir().unwrap();
+        let id = crate::WorkspaceId::from_project_root(root.path());
+        let state = crate::StatePaths::under(id.clone(), &root.path().join("state")).unwrap();
+        let runtime = crate::RuntimePaths::under(id, &root.path().join("runtime")).unwrap();
+        let store = Store::open(state, runtime).unwrap();
+        super::super::team_notes::register(
+            &store,
+            root.path(),
+            "forge",
+            &toml::from_str("stages = ['Plan']").unwrap(),
+            super::super::team_notes::Launch::Resume,
+        )
+        .unwrap();
+        let entry = entry_line(Timestamp::UNIX_EPOCH, "user", "note").unwrap();
+        for (input, section, expected) in [
+            ("goal", BoardSection::Goal, "Goal"),
+            ("DECISIONS", BoardSection::Decisions, "Decisions"),
+            ("Result", BoardSection::Result, "Result"),
         ] {
-            assert_eq!(name.parse::<BoardSection>().unwrap(), section);
+            assert_eq!(input.parse::<BoardSection>().unwrap(), section);
+            assert_eq!(section.to_string(), expected);
+            std::fs::write(
+                super::super::scratch::board_path(root.path()),
+                "# Blackboard\n",
+            )
+            .unwrap();
+            record(RecordRequest {
+                store: &store,
+                worktree: root.path(),
+                team: None,
+                section,
+                by: "user",
+                text: "note",
+                now: Timestamp::UNIX_EPOCH,
+            })
+            .unwrap();
             assert_eq!(
-                section.heading(),
-                format!(
-                    "## {}",
-                    match section {
-                        BoardSection::Goal => "Goal",
-                        BoardSection::Decisions => "Decisions",
-                        BoardSection::Result => "Result",
-                    }
-                )
+                std::fs::read_to_string(super::super::scratch::board_path(root.path())).unwrap(),
+                format!("# Blackboard\n\n## {expected}\n{entry}\n")
             );
         }
         for name in ["Progress", "Progress log", "Stage"] {
@@ -415,47 +432,46 @@ mod tests {
         assert_eq!(
             append_section(
                 "# Board\r\n\r\n## Goal\r\nFirst\r\n\r\nLast\r\n\r\n## Result\r\nKeep\r\n",
-                "## Goal",
+                "Goal",
                 "- next"
             ),
             "# Board\r\n\r\n## Goal\r\nFirst\r\n\r\nLast\r\n- next\n\r\n## Result\r\nKeep\r\n"
         );
         assert_eq!(
-            append_section("## Goal\nlast", "## Goal", "- next"),
+            append_section("## Goal\nlast", "Goal", "- next"),
             "## Goal\nlast\n- next\n"
         );
     }
 
     #[test]
     fn section_bounds_match_the_board_reader() {
-        for (board, heading, expected) in [
+        for (board, section, expected) in [
             (
                 "## Result\nPR: x\n#412 merged\n- ok\n",
-                "## Result",
+                "Result",
                 "## Result\nPR: x\n#412 merged\n- ok\n- NEW\n",
             ),
             (
                 "## Goal\nRun:\n```sh\n# repro\ncargo test\n```\n\n## Result\n",
-                "## Goal",
+                "Goal",
                 "## Goal\nRun:\n```sh\n# repro\ncargo test\n```\n- NEW\n\n## Result\n",
             ),
             (
                 "## Result \nPR: x\n",
-                "## Result",
+                "Result",
                 "## Result \nPR: x\n- NEW\n",
             ),
             (
                 "## Goal\nKeep\n\n## Result \nEnd\n",
-                "## Decisions",
+                "Decisions",
                 "## Goal\nKeep\n\n## Decisions\n- NEW\n\n## Result \nEnd\n",
             ),
         ] {
-            let appended = append_section(board, heading, "- NEW");
+            let appended = append_section(board, section, "- NEW");
             assert_eq!(appended, expected);
             let root = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(root.path().join(".rimz/team")).unwrap();
             std::fs::write(super::super::scratch::board_path(root.path()), &appended).unwrap();
-            let section = heading.trim_start_matches("## ");
             assert!(
                 super::super::scratch::board_section(root.path(), section)
                     .is_some_and(|text| text.ends_with("- NEW"))
@@ -468,21 +484,17 @@ mod tests {
         assert_eq!(
             append_section(
                 "## Goal\r\nKeep\r\n\r\n## Progress log\r\n",
-                "## Decisions",
+                "Decisions",
                 "- next"
             ),
             "## Goal\r\nKeep\r\n\r\n## Decisions\n- next\n\n## Progress log\r\n"
         );
         assert_eq!(
-            append_section(
-                "## Goal\nKeep\n\n## Result\nEnd\n",
-                "## Decisions",
-                "- next"
-            ),
+            append_section("## Goal\nKeep\n\n## Result\nEnd\n", "Decisions", "- next"),
             "## Goal\nKeep\n\n## Decisions\n- next\n\n## Result\nEnd\n"
         );
         assert_eq!(
-            append_section("## Goal\nKeep", "## Result", "- next"),
+            append_section("## Goal\nKeep", "Result", "- next"),
             "## Goal\nKeep\n\n## Result\n- next\n"
         );
         assert_eq!(
@@ -507,7 +519,7 @@ mod tests {
             now
         );
         let original = "# Board\nStage: Plan (@planner)\n\n## Goal\n\n## Result\nUnchanged\n";
-        let board = append_section(original, "## Goal", &entry);
+        let board = append_section(original, "Goal", &entry);
         assert_eq!(
             super::super::scratch::parse_board_stage(&board),
             super::super::scratch::parse_board_stage(original)
