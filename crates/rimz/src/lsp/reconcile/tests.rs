@@ -417,7 +417,6 @@ fn foreign_namespace_gone_skips_unlinked_and_replaced_entries() {
     let mut replaced_new = replaced_old.clone();
     replaced_new.nonce = "new-nonce".into();
     let listener = UnixListener::bind(replaced_dir.join("sock")).unwrap();
-    drop(listener);
     std::fs::write(
         replaced_dir.join("entry.json"),
         serde_json::to_vec(&replaced_new).unwrap(),
@@ -448,14 +447,17 @@ fn foreign_namespace_gone_skips_unlinked_and_replaced_entries() {
             report.warnings.is_empty() && report.stopped.is_empty(),
             "force-stopped foreign-ns row with unlinked socket must be skipped without unreachable warnings: {report:?}"
         );
-        assert!(broker_is_gone(&unlinked, unlinked.broker_liveness()));
-        assert!(broker_is_gone(
+        assert!(registry::broker_is_gone(
+            &unlinked,
+            unlinked.broker_liveness()
+        ));
+        assert!(registry::broker_is_gone(
             &replaced_old,
             replaced_old.broker_liveness()
         ));
         assert!(
-            !broker_is_gone(&replaced_new, replaced_new.broker_liveness()),
-            "foreign-ns row with live socket path and matching nonce is not gone"
+            !registry::broker_is_gone(&replaced_new, replaced_new.broker_liveness()),
+            "foreign-ns row with listening socket and matching nonce is not gone"
         );
 
         let mut replaced_report = Report::default();
@@ -466,15 +468,45 @@ fn foreign_namespace_gone_skips_unlinked_and_replaced_entries() {
         );
         assert!(wait_for_exit(&replaced_old));
 
+        drop(listener);
+        assert!(
+            registry::broker_is_gone(&replaced_new, replaced_new.broker_liveness()),
+            "foreign-ns row with refused socket must count as gone"
+        );
+        let started = Instant::now();
+        assert!(wait_for_exit(&replaced_new));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "wait_for_exit must not wait out EXIT_WAIT on a refused foreign-ns socket"
+        );
+        let before = reconciled_records(&replaced_new).len();
+        let killed_run = run(
+            Scope::Checkout {
+                checkout: &replaced_root,
+                project: &replaced_root,
+            },
+            &empty,
+            &held,
+        )
+        .unwrap();
+        assert!(
+            killed_run.warnings.is_empty() && killed_run.stopped.is_empty(),
+            "run must skip refused foreign-ns socket cleanly: {killed_run:?}"
+        );
+        assert_eq!(
+            reconciled_records(&replaced_new).len(),
+            before,
+            "run must not append a reconciled record for a killed host broker"
+        );
         let mut killed_report = Report::default();
         reconcile_entry(&replaced_new, Disposition::Untrusted, &mut killed_report);
         assert!(
             killed_report.warnings.is_empty(),
-            "stale foreign-ns socket returning ConnectionRefused must not warn: {killed_report:?}"
+            "refused foreign-ns socket must count as gone on RPC error: {killed_report:?}"
         );
-        let killed_records = reconciled_records(&replaced_new);
-        assert_eq!(killed_records.len(), 2, "{killed_records:?}");
-        assert_eq!(killed_records[1]["details"]["outcome"], "gone");
+        let after = reconciled_records(&replaced_new);
+        assert_eq!(after.len(), before + 1, "{after:?}");
+        assert_eq!(after[before]["details"]["outcome"], "gone");
     });
 }
 
