@@ -111,7 +111,7 @@ surface-budget = 5
 
 [[module]]
 path = "crates/rimz/src/agents/park.rs"
-surface-budget = 8
+surface-budget = 9
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/antigravity"

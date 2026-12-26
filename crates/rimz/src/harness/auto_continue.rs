@@ -414,12 +414,9 @@ pub(crate) fn resume_gate_recovered(
         return park.resets_at.is_some_and(|resets_at| now >= resets_at);
     }
     let capacity = ProviderCapacity::read(runtime, &agent.login_key());
-    if let Some(capacity) = capacity.as_ref()
-        && refused(
-            &BTreeMap::from([(agent.login_key(), capacity.clone())]),
-            agent,
-            now,
-        )
+    if capacity
+        .as_ref()
+        .is_some_and(|capacity| capacity.refused(agent, AgentStatus::Paused, now).is_some())
     {
         return false;
     }
@@ -450,7 +447,6 @@ pub(crate) fn resume_parked(
     let text = config.auto_continue_text.trim();
     let now = snapshot.now;
     let provider_capacities = ProviderCapacity::read_all(runtime, logins);
-    let refusals = crate::agents::ParkDemotion::new(&provider_capacities, BTreeSet::new(), now);
     let ctx = FireContext {
         snapshot,
         runtime,
@@ -511,13 +507,14 @@ pub(crate) fn resume_parked(
         }
         // No continue reaches a model its provider refuses on the account: it would only be
         // refused again.
-        if refusals
-            .refused(agent, agent.effective_status(now), now)
-            .is_some()
-        {
+        let capacity = provider_capacities.get(&agent.login_key());
+        if capacity.is_some_and(|capacity| {
+            capacity
+                .refused(agent, agent.effective_status(now), now)
+                .is_some()
+        }) {
             continue;
         }
-        let capacity = provider_capacities.get(&agent.login_key());
         match resume_park(agent, capacity, now) {
             Some(ResumeArm::RateLimit { deadline }) => {
                 arm_park(&path, ParkKind::RateLimit { deadline }, agent.last_activity);
@@ -680,17 +677,6 @@ fn limit_recovered(
 ) -> bool {
     capacity_recovered(capacity, agent, now)
         || agent.stated_refill_lifted(capacity, agent.current_model(), now)
-}
-
-/// Whether the provider refuses `agent` on its model and account, from `capacities`.
-fn refused(
-    capacities: &BTreeMap<crate::ids::LoginKey, ProviderCapacity>,
-    agent: &AgentState,
-    now: Timestamp,
-) -> bool {
-    crate::agents::ParkDemotion::new(capacities, BTreeSet::new(), now)
-        .refused(agent, agent.effective_status(now), now)
-        .is_some()
 }
 
 /// Whether the row's displayed turn error is a provider limit: the one
