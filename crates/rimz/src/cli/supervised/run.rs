@@ -498,6 +498,12 @@ pub(in crate::cli) fn run_supervised(
         }
         drop(waiter);
         if let Some(err) = verify_error {
+            cleanup_owned_worktree(
+                &prepared.cwd,
+                prepared.owns_checkout_lifecycle,
+                retries,
+                globals,
+            );
             return Err(err);
         }
         let retry = record.status.is_retryable() && attempt < retries;
@@ -509,16 +515,12 @@ pub(in crate::cli) fn run_supervised(
         // the retry opens.
         let out_of_time = retry && deadline_passed(&prepared.store, &record)?;
         if out_of_time || !retry {
-            if retries > 0
-                && prepared.owns_checkout_lifecycle
-                && let Err(err) =
-                    crate::cli::worktree::cleanup_worktree(&prepared.cwd, globals, false)
-            {
-                let _ = writeln!(
-                    render::err(),
-                    "rimz: worktree cleanup did not complete: {err}"
-                );
-            }
+            cleanup_owned_worktree(
+                &prepared.cwd,
+                prepared.owns_checkout_lifecycle,
+                retries,
+                globals,
+            );
             if out_of_time {
                 return Ok(Some(SupervisedRunOutcome::DeadlinePassed(Box::new(record))));
             }
@@ -536,6 +538,23 @@ pub(in crate::cli) fn run_supervised(
         );
         next = run.retry(prompt, record.run_id.clone());
         attempt += 1;
+    }
+}
+
+fn cleanup_owned_worktree(
+    cwd: &std::path::Path,
+    owns_checkout_lifecycle: bool,
+    retries: u32,
+    globals: &GlobalFlags,
+) {
+    if retries > 0
+        && owns_checkout_lifecycle
+        && let Err(err) = crate::cli::worktree::cleanup_worktree(cwd, globals, false)
+    {
+        let _ = writeln!(
+            render::err(),
+            "rimz: worktree cleanup did not complete: {err}"
+        );
     }
 }
 
