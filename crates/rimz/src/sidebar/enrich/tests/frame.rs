@@ -22,7 +22,7 @@ fn link_stats_freshness_ages_from_fresh_through_stale_to_expired() {
         atomic::write_temp_then_rename_cache(&crate::remote::link::stats_path(&runtime), &file)
             .unwrap();
 
-        fold_link_stats(&mut snapshot, &runtime, now_ms);
+        fold_link_stats(&mut snapshot, &runtime, || now_ms);
 
         let Some(freshness) = expected else {
             assert!(
@@ -46,13 +46,13 @@ fn corrupt_or_wrong_version_stats_disappear() {
     let path = crate::remote::link::stats_path(&runtime);
 
     atomic::write_bytes_atomically(&path, b"not json").unwrap();
-    fold_link_stats(&mut snapshot, &runtime, 1_000);
+    fold_link_stats(&mut snapshot, &runtime, || 1_000);
     assert!(snapshot.link.is_none(), "unparseable sidecar");
 
     let mut file = LinkStatsFile::new(1_000, "client".to_owned(), stats(Some(42), 0));
     file.v = "rimz.link.v0".to_owned();
     atomic::write_temp_then_rename_cache(&path, &file).unwrap();
-    fold_link_stats(&mut snapshot, &runtime, 1_000);
+    fold_link_stats(&mut snapshot, &runtime, || 1_000);
     assert!(snapshot.link.is_none(), "wrong schema version");
 }
 
@@ -88,7 +88,7 @@ fn a_live_upload_lane_sets_the_row_and_an_expired_one_clears_it() {
         });
         atomic::write_temp_then_rename_cache(&crate::remote::upload::lane_path(&runtime), lane)
             .unwrap();
-        fold_upload(&mut snapshot, &runtime, now_ms);
+        fold_upload(&mut snapshot, &runtime, || now_ms);
         assert_eq!(snapshot.upload, expected, "{:?} at {now_ms}", lane.state);
     }
 }
@@ -103,20 +103,61 @@ fn a_missing_corrupt_or_unknown_version_upload_lane_clears_the_row() {
     });
 
     snapshot.upload = shown.clone();
-    fold_upload(&mut snapshot, &runtime, 1_000);
+    fold_upload(&mut snapshot, &runtime, || 1_000);
     assert_eq!(snapshot.upload, None, "no lane file");
 
     atomic::write_bytes_atomically(&path, b"not json").unwrap();
     snapshot.upload = shown.clone();
-    fold_upload(&mut snapshot, &runtime, 1_000);
+    fold_upload(&mut snapshot, &runtime, || 1_000);
     assert_eq!(snapshot.upload, None, "unparseable lane");
 
     let mut lane = crate::remote::upload::UploadLane::running("t".to_owned(), 0, 1, 1_000);
     lane.v = "rimz.upload-lane.v0".to_owned();
     atomic::write_temp_then_rename_cache(&path, &lane).unwrap();
     snapshot.upload = shown;
-    fold_upload(&mut snapshot, &runtime, 1_000);
+    fold_upload(&mut snapshot, &runtime, || 1_000);
     assert_eq!(snapshot.upload, None, "wrong schema version");
+}
+
+#[test]
+fn future_stamped_link_stats_and_upload_lane_clear_snapshot() {
+    use crate::remote::upload::UploadLane;
+    use crate::store::snapshot::SidebarUpload;
+
+    let (_dir, runtime, mut snapshot) = runtime();
+    let link_file = LinkStatsFile::new(10_000, "client".to_owned(), stats(Some(42), 0));
+    atomic::write_temp_then_rename_cache(&crate::remote::link::stats_path(&runtime), &link_file)
+        .unwrap();
+    snapshot.link = Some(SidebarLinkHealth {
+        rtt_ms: Some(42),
+        miss_pct: 0,
+        tier: LinkTier::Good,
+        freshness: SidebarLinkFreshness::Fresh,
+        sampled_at_ms: 9_000,
+    });
+    fold_link_stats(&mut snapshot, &runtime, || 9_999);
+    assert!(
+        snapshot.link.is_none(),
+        "future-stamped link stats must clear the badge"
+    );
+
+    for lane in [
+        UploadLane::running("t".to_owned(), 1, 2, 10_000),
+        UploadLane::failed("t".to_owned(), 2, "disk full".to_owned(), 10_000),
+    ] {
+        snapshot.upload = Some(SidebarUpload::Running {
+            received: 0,
+            total: 1,
+        });
+        atomic::write_temp_then_rename_cache(&crate::remote::upload::lane_path(&runtime), &lane)
+            .unwrap();
+        fold_upload(&mut snapshot, &runtime, || 9_999);
+        assert_eq!(
+            snapshot.upload, None,
+            "future-stamped {:?} upload lane must clear the row",
+            lane.state
+        );
+    }
 }
 
 #[test]

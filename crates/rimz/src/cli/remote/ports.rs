@@ -176,9 +176,10 @@ fn connection_stats(globals: &GlobalFlags) -> Option<LinkStatsFile> {
     let bytes = std::fs::read(stats_path(ctx.store.runtime_paths())).ok()?;
     let file: LinkStatsFile = serde_json::from_slice(&bytes).ok()?;
     (file.version_ok()
-        && unix_now_ms().saturating_sub(file.received_at_ms)
-            <= LINK_STATS_EXPIRE.as_millis() as u64)
-        .then_some(file)
+        && unix_now_ms()
+            .checked_sub(file.received_at_ms)
+            .is_some_and(|age_ms| age_ms <= LINK_STATS_EXPIRE.as_millis() as u64))
+    .then_some(file)
 }
 
 pub(super) fn run(json: bool, globals: &GlobalFlags) -> Result<()> {

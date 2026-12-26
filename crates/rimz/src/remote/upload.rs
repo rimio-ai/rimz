@@ -126,7 +126,9 @@ impl UploadLane {
             UploadState::Failed => UPLOAD_FAILED_HOLD,
         };
         self.v == UPLOAD_LANE_VERSION
-            && now_ms.saturating_sub(self.updated_at_ms) <= window.as_millis() as u64
+            && now_ms
+                .checked_sub(self.updated_at_ms)
+                .is_some_and(|age_ms| age_ms <= window.as_millis() as u64)
     }
 }
 
@@ -220,5 +222,16 @@ mod tests {
         let parsed: UploadLane =
             serde_json::from_str(&serde_json::to_string(&running).unwrap()).unwrap();
         assert_eq!(parsed, running);
+    }
+
+    #[test]
+    fn lane_records_stamped_ahead_of_clock_are_not_live() {
+        let running = UploadLane::running("t".to_owned(), 1, 2, 10_000);
+        assert!(!running.live_at(9_999));
+        assert!(!running.live_at(0));
+
+        let failed = UploadLane::failed("t".to_owned(), 2, "full".to_owned(), 10_000);
+        assert!(!failed.live_at(9_999));
+        assert!(!failed.live_at(0));
     }
 }
