@@ -15,11 +15,10 @@ fn gate_listener_does_not_inherit_the_room_pin() {
 
 #[test]
 fn pixel_daemon_filter_requires_current_protocol_records() {
-    // An inherited RIMZ_HOME can hold a live daemon's records; never clobber them.
-    if [DAEMON_FILE, SHARE_DAEMON_FILE]
+    let live_daemon_records_present = [DAEMON_FILE, SHARE_DAEMON_FILE]
         .iter()
-        .any(|file| state_path(file).exists())
-    {
+        .any(|file| state_path(file).exists());
+    if live_daemon_records_present {
         return;
     }
     let pids = crate::web::pixel_ttyd_pids;

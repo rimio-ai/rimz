@@ -306,10 +306,10 @@ fn dripping_client_closes_at_the_whole_head_deadline() {
     let elapsed = started.elapsed();
     gate.join().expect("gate");
     drip.join().expect("drip");
-    // A reset is the gate closing with an unread drip byte in its queue.
+    let gate_reset_with_unread_drip_byte =
+        || matches!(&result, Err(e) if e.kind() == io::ErrorKind::ConnectionReset);
     assert!(
-        matches!(&result, Ok(0))
-            || matches!(&result, Err(e) if e.kind() == io::ErrorKind::ConnectionReset),
+        matches!(&result, Ok(0)) || gate_reset_with_unread_drip_byte(),
         "dripping client must close at the head deadline: {result:?}"
     );
     assert!(elapsed < Duration::from_secs(1), "closed after {elapsed:?}");

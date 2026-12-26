@@ -1,5 +1,3 @@
-//! Browser-client profile generation for writable and broadcast daemons.
-
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
