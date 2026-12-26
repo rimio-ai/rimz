@@ -163,7 +163,6 @@ fn projects_github_open_pr_facts_stack_and_ci_currency() {
         })
     );
 
-    // Stale CI when local HEAD moved past ci_sha.
     let moved = project_status(
         checkout(Some("feat"), Some("head-2")),
         None,
@@ -208,7 +207,7 @@ fn projects_gitea_base_only_open_pr_with_unknown_github_fields() {
                 refreshed_at_ms: 1_700_000_000_000,
                 ok: true,
                 consecutive_failures: 0,
-                last_ok_at_ms: None, // old file without last_ok_at_ms
+                last_ok_at_ms: None,
                 failure_reason: None,
             },
         )]),
@@ -282,7 +281,6 @@ fn merged_pr_excludes_merge_sha_ci_and_branch_ci_uses_branch_ci_sha() {
     assert_eq!(excluded["pr"]["state"], "merged");
     assert_eq!(excluded["ci"], Value::Null);
 
-    // Merged PR whose CI fell back to PR head keeps that CI reading.
     let mut head_fallback = merged_with_merge_ci;
     head_fallback.ci_sha = Some("head-1".to_owned());
     cache.states.insert(PATH.to_owned(), head_fallback);
@@ -298,8 +296,6 @@ fn merged_pr_excludes_merge_sha_ci_and_branch_ci_uses_branch_ci_sha() {
         json!({"state": "passing", "sha": "head-1", "current": true})
     );
 
-    // PR-less branch CI uses branch_ci_sha; missing branch_ci_sha leaves sha null / current
-    // false.
     cache.states.clear();
     cache.branch_ci.insert(PATH.to_owned(), WorktreeCi::Failing);
     let no_sha = serde_json::to_value(project_status(
@@ -333,7 +329,6 @@ fn merged_pr_excludes_merge_sha_ci_and_branch_ci_uses_branch_ci_sha() {
 
 #[test]
 fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
-    // Prior success followed by a failed probe keeps the reading and reports last_failure.
     let cache = PrStateCache {
         branch_ci: BTreeMap::from([(PATH.to_owned(), WorktreeCi::Passing)]),
         branch_ci_sha: BTreeMap::from([(PATH.to_owned(), "head-1".to_owned())]),
@@ -375,7 +370,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
     );
     assert_eq!(carried["ci"]["state"], "passing");
 
-    // Branch change invalidates reading while preserving last_ok_at and last_failure.
     let switched_status = project_status(
         checkout(Some("other"), Some("head-1")),
         None,
@@ -392,7 +386,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
     assert_eq!(switched["freshness"]["last_ok_at"], "2023-11-14T22:13:20Z");
     assert_eq!(switched["freshness"]["last_failure"]["reason"], "auth");
 
-    // Unbound checkout in a probed repository reports not-probed while keeping repo last_ok_at.
     let unbound = PrStateCache {
         repos: cache.repos.clone(),
         ..PrStateCache::default()
@@ -413,7 +406,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
     );
     assert_eq!(unbound_json["freshness"]["last_failure"]["reason"], "auth");
 
-    // Worktree incarnation mismatch invalidates a cached reading as not-probed.
     let mut reincarnated = cache.clone();
     reincarnated.target_seen.get_mut(PATH).unwrap().incarnation =
         Some("2026-01-01T00:00:00Z".parse().unwrap());
@@ -431,7 +423,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
     assert_eq!(reborn["freshness"]["read_at"], Value::Null);
     assert_eq!(reborn["freshness"]["last_ok_at"], "2023-11-14T22:13:20Z");
 
-    // First-ever failure leaves reading unread with last_ok_at=null and last_failure.
     let first_fail = PrStateCache {
         path_repos: BTreeMap::from([(PATH.to_owned(), GH_REPO.to_owned())]),
         repos: BTreeMap::from([(
@@ -462,8 +453,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
         "cli-missing"
     );
 
-    // Detached HEAD with forge and room reports detached while preserving repo last_ok_at and
-    // last_failure.
     let det = project_status(
         checkout(None, Some("head-1")),
         None,
@@ -487,7 +476,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
         )
     );
 
-    // No-room and no-forge precede detached; summary carries forge-missing when no forge.
     for (branch, origin, has_cache, reason, unread) in [
         (
             None,
@@ -537,9 +525,6 @@ fn freshness_covers_failures_mismatches_no_room_and_no_forge() {
 
 #[test]
 fn failed_probe_after_branch_switch_with_carried_branch_ci_is_unread() {
-    // Shape written by `sidebar::refresh::pr::apply_repo_probe` when a checkout switches from
-    // `main` (which had PR-less `branch_ci`) to `feat` and the next probe fails: `target_seen`
-    // drops the mismatched stamp while `branch_ci` and `branch_ci_sha` carry by path.
     let post_failure = PrStateCache {
         branch_ci: BTreeMap::from([(PATH.to_owned(), WorktreeCi::Passing)]),
         branch_ci_sha: BTreeMap::from([(PATH.to_owned(), "head-1".to_owned())]),
@@ -623,8 +608,6 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
     let runtime = RuntimePaths::under(workspace, state_dir.path()).unwrap();
     runtime.ensure_dirs().unwrap();
 
-    // Disk holds a different reading (PR #111, failing) — simulating a peer/host overwrite
-    // between `--fresh` returning and `checkout_status` running.
     let disk_cache = PrStateCache {
         states: BTreeMap::from([(
             path_key.clone(),
@@ -669,7 +652,6 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
     )
     .unwrap();
 
-    // Supplied snapshot holds PR #222, passing.
     let supplied_cache = PrStateCache {
         states: BTreeMap::from([(
             path_key.clone(),
@@ -717,7 +699,6 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
     assert_eq!(val["ci"]["state"], "passing");
     assert_eq!(val["freshness"]["read_at"], "2023-11-14T22:14:20Z");
 
-    // Also prove an evicted empty file on disk does not disturb a supplied snapshot.
     std::fs::write(
         runtime.pr_state_path(),
         serde_json::to_vec(&PrStateCache::default()).unwrap(),
@@ -726,7 +707,6 @@ fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
     let after_eviction = checkout_status(&canon, None, Some(&runtime), Some(&supplied)).unwrap();
     assert_eq!(after_eviction, from_supplied);
 
-    // Without a supplied snapshot, `checkout_status` reads the disk file.
     let from_disk = checkout_status(&canon, None, Some(&runtime), None).unwrap();
     assert_eq!(from_disk.summary().unread, Some("not-probed"));
 }

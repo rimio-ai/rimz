@@ -68,7 +68,6 @@ fn rebase_branch_reads_merge_and_apply_state_and_rejects_non_branch_or_unreadabl
         Some("apply-branch")
     );
 
-    // Linked worktree keeps its rebase state under its per-worktree gitdir.
     let wt_root = tempfile::tempdir().unwrap();
     let repo = wt_root.path().join("repo/.git");
     let worktree = wt_root.path().join("repo/wt");
@@ -87,8 +86,6 @@ fn rebase_branch_reads_merge_and_apply_state_and_rejects_non_branch_or_unreadabl
         Some("wt-rebase")
     );
 
-    // A rebase started from detached HEAD keeps no branch, even if a stale
-    // rebase-apply directory exists beside rebase-merge.
     let detached = tempfile::tempdir().unwrap();
     write(
         &detached.path().join("rebase-merge/head-name"),
@@ -100,7 +97,6 @@ fn rebase_branch_reads_merge_and_apply_state_and_rejects_non_branch_or_unreadabl
     );
     assert_eq!(rebase_branch(detached.path()).unwrap(), None);
 
-    // Non-branch refs, empty branch names, control chars, and `git am` (no head-name) stay None.
     for (rel, content) in [
         ("rebase-merge/head-name", "refs/heads/\n"),
         ("rebase-merge/head-name", "refs/heads/bad\x07name\n"),
@@ -116,12 +112,10 @@ fn rebase_branch_reads_merge_and_apply_state_and_rejects_non_branch_or_unreadabl
         );
     }
 
-    // An unreadable head-name (EISDIR) surfaces an error instead of returning None.
     let unreadable = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(unreadable.path().join("rebase-merge/head-name")).unwrap();
     assert!(rebase_branch(unreadable.path()).is_err());
 
-    // Direct `rebase_branch_from_dirs` follows the caller's directory order.
     let custom = tempfile::tempdir().unwrap();
     let first = custom.path().join("first");
     let second = custom.path().join("second");
@@ -1963,15 +1957,12 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
         std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
     };
 
-    // Primary checkout + nested subdirectory (not a checkout root).
     let primary = root.join("primary");
     let primary_git = primary.join(".git");
     let primary_sub = primary.join("a/b");
     init_common_git(&primary_git);
     std::fs::create_dir_all(&primary_sub).unwrap();
 
-    // Linked worktree (absolute gitdir + relative commondir) + subdirectory + symlinked root
-    // + stray non-Git `.git` directory inside a subdirectory.
     let wt_abs = root.join("wt-abs");
     let wt_abs_sub = wt_abs.join("nested/dir");
     let wt_abs_admin = primary_git.join("worktrees/abs");
@@ -1990,7 +1981,6 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
     let wt_stray_empty = wt_abs.join("with-stray-empty");
     std::fs::create_dir_all(wt_stray_empty.join(".git")).unwrap();
 
-    // Linked worktree (relative gitdir + symlinked commondir target).
     let wt_rel = root.join("wt-rel");
     let wt_rel_admin = primary_git.join("worktrees/rel");
     let git_symlink = root.join("primary-git-link");
@@ -2009,7 +1999,6 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
     )
     .unwrap();
 
-    // Submodule inside primary (relative gitdir containing `..`) + subdirectory.
     let submodule = primary.join("vendor/sub");
     let submodule_sub = submodule.join("src");
     let submodule_git = primary_git.join("modules/vendor/sub");
@@ -2021,7 +2010,6 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
     )
     .unwrap();
 
-    // Separate Git directory.
     let sep_checkout = root.join("sep-checkout");
     let sep_git = root.join("external/sep.git");
     std::fs::create_dir_all(&sep_checkout).unwrap();
@@ -2032,7 +2020,6 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
     )
     .unwrap();
 
-    // Bare repository linked worktree.
     let bare = root.join("bare.git");
     let bare_admin = bare.join("worktrees/bwt");
     let bare_wt = root.join("bare-wt");
@@ -2047,9 +2034,6 @@ fn common_git_dir_resolves_every_checkout_shape_and_skips_invalid_metadata() {
     )
     .unwrap();
 
-    // Invalid cases: plain dir, empty .git dir, .git file pointing to missing/non-git dir,
-    // admin dir missing HEAD, common dir with HEAD but missing objects or refs, commondir
-    // pointing to missing/non-git/empty dir, dangling .git symlink.
     let plain = root.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
 
@@ -2222,8 +2206,6 @@ fn marker_v3_json_parses_without_pr_provenance() {
     assert_eq!(marker.pr_head, None);
 }
 
-/// A per-fire tree's marker, written before loop tasks stopped cutting a tree each fire, carries
-/// `loop_task`: it still decodes, as an ordinary RimZ-owned tree that keeps its fire.
 #[test]
 fn a_per_fire_tree_marker_still_decodes_and_keeps_its_fire() {
     let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());

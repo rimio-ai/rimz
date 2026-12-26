@@ -1,28 +1,8 @@
-//! Seed a freshly created worktree from the project's `.worktreeinclude`.
-//!
-//! `git worktree add` checks out only tracked files at the base ref, so the
-//! untracked files an agent needs to run — `.env`, local config, caches — never
-//! follow it into a new worktree. A project lists those files as glob patterns
-//! in `<repo_root>/.worktreeinclude`, one per line, and RimZ copies each
-//! pattern's matches from the checkout into the new worktree, preserving the
-//! path relative to the repo root.
-//!
-//! Seeding stays inside the project root. Absolute patterns and patterns
-//! reaching out with `..` are skipped, top-level symlinks are not followed, and
-//! every file is confined by its canonical path — so a symlinked directory a
-//! glob descends into cannot pull host files into an agent-readable worktree.
-//! Seeding is best-effort enrichment: a missing include file is a silent no-op,
-//! and a pattern that matches nothing or a file that fails to copy emits a
-//! warning and is skipped so the worktree still launches.
-
 use std::ffi::OsStr;
 use std::path::{Component, Path};
 
 const INCLUDE_FILE: &str = ".worktreeinclude";
 
-/// Copy files matching `<repo_root>/.worktreeinclude` into `worktree`, returning
-/// the number of files copied. Best-effort: never errors and never blocks
-/// worktree creation; problems surface as `tracing::warn!`.
 pub(crate) fn copy_includes(repo_root: &Path, worktree: &Path) -> usize {
     let include_path = repo_root.join(INCLUDE_FILE);
     let text = match std::fs::read_to_string(&include_path) {
@@ -34,11 +14,6 @@ pub(crate) fn copy_includes(repo_root: &Path, worktree: &Path) -> usize {
         }
     };
 
-    // Establish the boundary once: a file is seeded only if its real location is
-    // inside the canonical project root. `glob`'s `**` descends through symlinked
-    // directories, so confining by lexical path is not enough — a committed
-    // symlink plus an include pattern could otherwise pull host files into an
-    // agent-readable worktree, and `.worktreeinclude` is outside the trust hash.
     let root = match repo_root.canonicalize() {
         Ok(root) => root,
         Err(err) => {
@@ -52,22 +27,16 @@ pub(crate) fn copy_includes(repo_root: &Path, worktree: &Path) -> usize {
         .sum()
 }
 
-/// Whether `path`'s real, symlink-resolved location is inside the canonical root.
 fn within_root(root: &Path, path: &Path) -> bool {
     matches!(path.canonicalize(), Ok(real) if real.starts_with(root))
 }
 
-/// Non-blank, non-comment lines, trimmed. `#` introduces a comment.
 pub(super) fn parse_patterns(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// Conventional shell-glob semantics: `*` stays within a path component and
-/// `**` crosses directories, so `.env*` matches only the root and `**/*.key`
-/// recurses. Dotfiles match a leading `*` (the default), so `.env` need not be
-/// spelled literally in a wider pattern.
 const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
     case_sensitive: true,
     require_literal_separator: true,
@@ -83,8 +52,6 @@ fn copy_pattern(repo_root: &Path, root: &Path, worktree: &Path, pattern: &str) -
         return 0;
     }
 
-    // Root the user pattern at the repo, escaping any glob metacharacters in the
-    // repo path itself so only the user's pattern segment is interpreted.
     let rooted = format!(
         "{}/{}",
         glob::Pattern::escape(&repo_root.to_string_lossy()),
@@ -121,10 +88,7 @@ pub(super) fn has_parent_segment(pattern: &str) -> bool {
         .any(|component| matches!(component, Component::ParentDir))
 }
 
-/// Copy one matched path into the worktree at its repo-relative location.
 fn copy_match(repo_root: &Path, root: &Path, worktree: &Path, src: &Path) -> usize {
-    // Never recurse into the destination: skip the worktree itself and anything
-    // inside it when a configured `dir` places the worktree under the repo root.
     if worktree.starts_with(src) || src.starts_with(worktree) {
         return 0;
     }
@@ -146,8 +110,6 @@ fn copy_match(repo_root: &Path, root: &Path, worktree: &Path, src: &Path) -> usi
         tracing::warn!(src = %src.display(), "skipping symlink in .worktreeinclude match");
         return 0;
     }
-    // The lexical path can sit under `repo_root` while a symlinked parent
-    // component (traversed by `glob`'s `**`) resolves the real file outside it.
     if !within_root(root, src) {
         tracing::warn!(src = %src.display(), "skipping .worktreeinclude match: resolves outside the project root");
         return 0;
@@ -161,10 +123,6 @@ fn copy_match(repo_root: &Path, root: &Path, worktree: &Path, src: &Path) -> usi
     }
 }
 
-/// Recursively copy a directory's regular files, recreating its structure under
-/// `dest`. Symlinks are never followed, so the walk stays within the real,
-/// already-confined subtree; each file is reconfirmed inside the root before it
-/// is copied.
 fn copy_dir(root: &Path, src: &Path, dest: &Path) -> usize {
     let entries = match std::fs::read_dir(src) {
         Ok(entries) => entries,
@@ -329,9 +287,6 @@ mod tests {
         let worktree = tempfile::tempdir().expect("worktree");
         let outside = tempfile::tempdir().expect("outside");
         write(&outside.path().join("secret.txt"), "leak");
-        // A committed directory symlink pointing out of the repo. `glob`'s `**`
-        // descends it, so the matched file is a real file at a lexical path under
-        // the repo — the canonical-containment guard must still reject it.
         std::os::unix::fs::symlink(outside.path(), repo.path().join("linkdir")).expect("symlink");
         write(
             &repo.path().join(INCLUDE_FILE),

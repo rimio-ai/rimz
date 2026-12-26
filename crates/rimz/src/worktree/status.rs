@@ -1,6 +1,3 @@
-//! Read-only checkout status combining live local git reads with the room's
-//! `pr-state.json` cache.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -23,8 +20,6 @@ enum StatusSubject {
     Branch(String),
 }
 
-/// Read-only status of a git checkout or branch, serializable to the `rimz worktree status --json`
-/// contract and summarizable for human CLI output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CheckoutLaneStatus {
     #[serde(flatten)]
@@ -39,7 +34,6 @@ pub struct CheckoutLaneStatus {
     freshness: FreshnessStatus,
 }
 
-/// Summary fields the CLI human renderer formats without exposing internal JSON sub-types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckoutLaneSummary<'a> {
     pub path: Option<&'a Path>,
@@ -52,7 +46,6 @@ pub struct CheckoutLaneSummary<'a> {
 }
 
 impl CheckoutLaneStatus {
-    /// Summary projection for the one-line human CLI view.
     pub fn summary(&self) -> CheckoutLaneSummary<'_> {
         let unread = self.freshness.reason.map(|reason| match reason {
             UnreadReason::NoForge => self
@@ -224,9 +217,6 @@ const fn failure_reason_str(reason: ProbeFailureReason) -> &'static str {
     }
 }
 
-/// Inspect a git checkout at `toplevel` (or cached branch row when `branch` is `Some`) using
-/// live local git reads only (never forking a forge CLI and writing nothing), joined with
-/// `cached` when supplied, else `runtime`'s `pr-state.json`.
 pub fn checkout_status(
     toplevel: &Path,
     branch: Option<&str>,
@@ -392,8 +382,6 @@ fn project_pr(link: &PrLink) -> PrStatus {
         review: open.and_then(|facts| facts.review),
         mergeable,
         behind_by: open.and_then(|facts| facts.behind_by),
-        // Gitea open links leave `head` empty because only `base` is fetched; keep
-        // GitHub-only `auto_merge` unknown rather than reporting a misleading `false`.
         auto_merge: open
             .filter(|facts| !facts.head.is_empty())
             .map(|facts| facts.auto_merge),
@@ -544,9 +532,6 @@ fn project_status(
             let probe = answered.filter(|_| bound).ok_or(UnreadReason::NotProbed)?;
             let link = cache.states.get(path_key.as_ref());
             let seen = cache.target_seen.get(path_key.as_ref());
-            // When the latest probe failed, `path_repos` may come from that failed pass and
-            // `branch_ci` carries by path without a branch stamp; require `target_seen` to prove a
-            // prior successful probe still covers this checkout.
             if !probe.ok && seen.is_none() {
                 return Err(UnreadReason::NotProbed);
             }

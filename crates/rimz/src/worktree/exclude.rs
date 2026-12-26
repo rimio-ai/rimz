@@ -1,14 +1,7 @@
-//! Best-effort registration of machine-local Git exclude patterns.
-//!
-//! Linked directories and team scratch files share Git's effective
-//! `info/exclude`; Git remains the single source of truth for checkout status.
-
 use std::path::{Path, PathBuf};
 
 use super::git_stdout;
 
-/// Register every team scratch pattern in the checkout's effective
-/// `info/exclude`. Best-effort: failures warn and never block a launch.
 pub fn exclude_team_scratch(checkout: &Path, patterns: &[String]) {
     if !patterns.is_empty() {
         ensure_excluded_patterns(checkout, patterns.iter().map(String::as_str));

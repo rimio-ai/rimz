@@ -1,11 +1,3 @@
-//! RimZ-owned git worktree lifecycle, landing, and removal policy.
-//!
-//! Worktrees are identified by a marker stored in the linked worktree's git
-//! admin directory, not in the checkout. The checkout remains pristine, and
-//! removal only ever removes marked worktrees. Removal assessment combines Git
-//! safety with normalized pane and agent occupancy facts, loop-task pins,
-//! team-board pins, and workflow-run pins.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -208,24 +200,17 @@ pub struct WorktreeMarker {
     pub repo_root: PathBuf,
     pub worktree_path: PathBuf,
     pub created_at: jiff::Timestamp,
-    /// The loop fire this tree was made under: created by a launch's `-w` under it
-    /// (`stamp_loop_fire`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_fire: Option<crate::ids::FireId>,
-    /// How the checkout was confirmed when the tree holds a pull request whose head was on no
-    /// branch of `origin`; `None` for every other tree, and for trees made before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalCheckout>,
-    /// The PR head the tree was checked out at, so a tree still at it reads as holding no work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_head: Option<String>,
 }
 
-/// The confirmation that let an external pull request be checked out into a tree.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExternalCheckout {
     pub confirmed_by: ConfirmedBy,
-    /// The calling agent's name, when an agent ran the checkout.
     #[serde(default)]
     pub agent: Option<String>,
 }
@@ -233,23 +218,16 @@ pub struct ExternalCheckout {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmedBy {
-    /// A yes at the terminal prompt.
     Prompt,
-    /// `--allow-external` on the command line.
     Flag,
 }
 
-/// What a linked worktree's `.git` metadata records about where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinkedWorktree {
-    /// The branch the tree was cut from, from the RimZ marker; `None` without a marker or a
-    /// recorded base.
     pub base_branch: Option<String>,
-    /// The primary checkout: the parent of git's common `.git` directory.
     pub primary: PathBuf,
 }
 
-/// The base branch sat behind its upstream when the tree was cut, as of the last fetch.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct StaleBase {
     pub branch: String,
@@ -278,15 +256,9 @@ pub struct CreatedWorktree {
     pub trunk_fetch: Option<TrunkFetchFailure>,
     pub marker: WorktreeMarker,
     pub reused: bool,
-    /// Files copied into the worktree from the project's `.worktreeinclude`.
-    /// Zero for a reused worktree, which is never re-seeded.
     pub included: usize,
-    /// Directories symlinked into the worktree from the project's `.worktreelink`.
-    /// Zero for a reused worktree, which is never re-seeded.
     pub linked: usize,
-    /// Fork push target established while creating a PR worktree.
     pub push_destination: Option<PushDestination>,
-    /// Why a PR checkout intentionally has no configured push destination.
     pub review_only_reason: Option<String>,
 }
 
@@ -311,16 +283,13 @@ pub struct PushDestination {
     pub merge_ref: String,
 }
 
-/// Checkout selected for an agent launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchCheckout {
     pub stale_base: Option<StaleBase>,
     pub trunk_fetch: Option<TrunkFetchFailure>,
-    /// Present only after a fresh managed creation, including its hook, succeeded.
     pub created: Option<WorktreeMarker>,
     pub cwd: PathBuf,
     pub branch: Option<String>,
-    /// Repository root from workspace resolution, or `None` outside Git; `--root` can override it.
     pub repo_root: Option<PathBuf>,
     pub worktree_name: Option<String>,
     generated_name: bool,
@@ -347,7 +316,6 @@ impl LaunchCheckout {
         self.owns_checkout_lifecycle
     }
 
-    /// Return the auto-generated name for a bare `--worktree` request.
     pub fn generated_name(&self) -> Option<&str> {
         self.generated_name
             .then_some(self.worktree_name.as_deref())?
@@ -367,15 +335,10 @@ pub struct ManagedWorktree {
     pub branch: Option<String>,
 }
 
-/// Classification of an explicit `-w <name>` worktree target relative to a repository, read
-/// without creating directories or prompting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeClass {
-    /// No checkout exists at the configured worktree path; launching will create a new worktree.
     New,
-    /// A RimZ-managed worktree exists at the configured path.
     Managed,
-    /// A checkout or directory exists at the configured path without a RimZ ownership marker.
     Unmanaged,
 }
 
@@ -532,8 +495,6 @@ impl std::fmt::Display for WorktreeStateWord {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Holders {
     pub agents: Vec<String>,
-    /// Each agent holder's name, keyed by its handle in `agents`: prose pairs the two, and
-    /// the JSON keeps `agents` bare.
     #[serde(skip)]
     pub names: std::collections::BTreeMap<String, String>,
     pub panes: u32,
@@ -548,7 +509,6 @@ pub struct WorkflowRunHolder {
 }
 
 impl Holders {
-    /// The agent holders as prose names them, each with its name beside it where they differ.
     pub fn agent_labels(&self) -> Vec<String> {
         self.agents
             .iter()
@@ -654,7 +614,6 @@ fn serialize_branch_deletion<S: serde::Serializer>(
         .serialize(serializer)
 }
 
-/// One live mux pane fact gathered before worktree removal assessment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaneProtectionFact {
     pane_id: PaneId,
@@ -662,7 +621,6 @@ struct PaneProtectionFact {
     sidebar: bool,
 }
 
-/// One durable agent fact with process state already probed by CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AgentProtectionFact {
     handle: String,
@@ -672,11 +630,9 @@ struct AgentProtectionFact {
     process_cwd: Option<PathBuf>,
 }
 
-/// Normalized paths whose panes, agents, loop tasks, team boards, or workflow runs hold a checkout.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProtectionSet {
     paths: Vec<(PathBuf, Holder)>,
-    /// Each agent holder's name, keyed by its handle.
     names: HashMap<String, String>,
 }
 
@@ -689,21 +645,12 @@ enum Holder {
     WorkflowRun(WorkflowRunHolder),
 }
 
-/// Which agent records keep a checkout occupied.
-///
-/// Automatic reclamation runs with nobody watching, so an agent it cannot
-/// prove dead still holds its tree. A person naming one tree is already the
-/// decision, so only a live process holds it and a stale session record left
-/// by a crash never blocks the command that would retire it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Occupancy {
     Unproven,
     ProvenLive,
 }
 
-/// Fold current pane and agent state into worktree removal protection policy.
-///
-/// Callers add task, team, and workflow-run pins separately through [`ProtectionSet`].
 pub fn protection_set_from_runtime(
     panes: &[PaneRef],
     agents: &[AgentState],
@@ -754,12 +701,10 @@ impl ProtectionSet {
         );
     }
 
-    /// Add a task's pinned path without importing the scheduler's policy.
     pub fn insert_loop_task(&mut self, name: &str, path: &Path) {
         self.insert(Some(path), Holder::LoopTask(name.to_owned()));
     }
 
-    /// Add a team's pinned path without importing board discovery or caller policy.
     pub fn insert_team(&mut self, name: &str, path: &Path) {
         self.insert(Some(path), Holder::Team(name.to_owned()));
     }
@@ -810,7 +755,6 @@ impl ProtectionSet {
         holders
     }
 
-    /// Fold already-probed occupancy before adding task, team-board, and workflow-run pins.
     fn from_facts(
         panes: &[PaneProtectionFact],
         agents: &[AgentProtectionFact],
@@ -857,7 +801,6 @@ impl ProtectionSet {
         protected
     }
 
-    /// Whether a candidate checkout contains any protected path.
     pub fn protects(&self, candidate: &Path) -> bool {
         !self.holders(candidate).is_empty()
     }
@@ -937,7 +880,6 @@ fn worktree_signal(
     }
 }
 
-/// Announce one freshly created managed worktree as a `worktree.created` signal.
 pub fn emit_worktree_created(
     store: &crate::Store,
     workspace: &crate::ResolvedWorkspace,
@@ -963,10 +905,6 @@ pub fn emit_worktree_created(
     );
 }
 
-/// Retire every durable consequence of one removed managed worktree.
-///
-/// Session retirement runs first, and message archival still runs when it
-/// fails because Git removal is already irreversible at this boundary.
 pub fn retire_removal(
     store: &crate::Store,
     removed: &RemovalOutcome,
@@ -1004,17 +942,12 @@ pub fn retire_removal(
     }
 }
 
-/// Base policy for a freshly created launch worktree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchBase {
-    /// Use `agents.worktree.base`, or local `HEAD` when unset.
     Configured,
-    /// Use the configured base, or the remote default branch when unset. A `fresh` base, set or
-    /// unset, is fetched before branching.
     Team,
 }
 
-/// A failed team trunk fetch and the base used instead.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct TrunkFetchFailure {
     pub remote_ref: String,
@@ -1202,10 +1135,6 @@ fn fetch_team_trunk(repo_root: &Path) -> (WorktreeBase, Option<TrunkFetchFailure
     )
 }
 
-/// Resolve the cwd and optional RimZ-owned checkout for an agent launch.
-///
-/// Callers complete trust and provider preflight before entering this
-/// side-effecting boundary.
 pub fn resolve_launch_checkout(
     workspace: &ResolvedWorkspace,
     config: &WorktreeConfig,
@@ -1284,8 +1213,6 @@ fn verify_linked_worktree(repo_root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a user-owned linked checkout without adopting or seeding it.
-/// Callers must obtain confirmation before launching into the returned checkout.
 pub fn resolve_unmanaged_launch_checkout(
     workspace: &ResolvedWorkspace,
     config: &WorktreeConfig,
@@ -1302,12 +1229,6 @@ pub fn resolve_unmanaged_launch_checkout(
     ))
 }
 
-/// Remove the named worktree checked out at `path`, refusing unless `force`
-/// when `protections` or the checkout's own Git state says it is unsafe.
-/// Callers pass the tree's real path, which can sit outside the configured
-/// worktree directory, and the same [`ProtectionSet`] the wrapper and `gc`
-/// paths build, so an explicit removal answers to the live room rather than to
-/// Git alone.
 pub fn remove(
     repo_root: &Path,
     config: &WorktreeConfig,
@@ -1357,8 +1278,6 @@ pub fn remove(
     })
 }
 
-/// Resolve one named RimZ-owned worktree without accepting an arbitrary Git
-/// checkout at the configured path.
 pub fn resolve_owned(
     repo_root: &Path,
     config: &WorktreeConfig,
@@ -1375,8 +1294,6 @@ pub fn resolve_owned(
     })
 }
 
-/// Classify a named `-w <name>` target as [`WorktreeClass::New`], [`WorktreeClass::Managed`], or
-/// [`WorktreeClass::Unmanaged`] without creating anything or prompting.
 pub fn classify_named(
     repo_root: &Path,
     config: &WorktreeConfig,
@@ -1396,7 +1313,6 @@ pub fn classify_named(
     }
 }
 
-/// Resolve a local landing branch from the status comparison and its checkout.
 pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Result<LandingPlan> {
     let managed = resolve_owned(repo_root, config, name)?;
     let target = with_landed_memo(repo_root, |memo| {
@@ -1454,8 +1370,6 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
     })
 }
 
-/// Rebase a clean managed branch onto its planned target, then fast-forward it.
-/// A failed rebase is aborted before returning; the target is never forced.
 pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeMerge> {
     let LandingPlan {
         managed,
@@ -1552,9 +1466,6 @@ pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeM
     })
 }
 
-/// Remove every clean, landed RimZ-owned worktree with no holders in one repo.
-/// Per-worktree failures are retained in the report so one broken checkout
-/// does not prevent the remaining safe candidates from being reclaimed.
 pub fn sweep_owned(
     repo_root: &Path,
     protections: &ProtectionSet,
@@ -1790,13 +1701,10 @@ impl OwnedWorktreeRows {
 static OWNED_WORKTREE_ROWS: LazyLock<Mutex<HashMap<PathBuf, OwnedWorktreeRows>>> =
     LazyLock::new(Mutex::default);
 
-/// Reuse Git enumeration for host polling, revalidating ownership markers by stat each call.
 pub(crate) fn discover_owned_cached(repo_root: &Path) -> Result<Vec<ManagedWorktree>> {
     owned_worktrees(&worktree_rows_cached_at(repo_root, Instant::now())?)
 }
 
-/// The checkout whose branch is `branch`, primary or linked, owned or not, from the same
-/// 60-second rows as [`discover_owned_cached`].
 pub(crate) fn checkout_on_branch_cached(repo_root: &Path, branch: &str) -> Result<Option<PathBuf>> {
     Ok(worktree_rows_cached_at(repo_root, Instant::now())?
         .into_iter()
@@ -1970,11 +1878,8 @@ fn leave_worktree_before_removal(repo_root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Git's exit status for a usage error, such as an option it does not know.
 const GIT_USAGE_EXIT: i32 = 129;
 
-/// Every worktree checkout root of `repo_root`, in git's order, each path's
-/// bytes exactly as git printed them.
 pub(crate) fn worktree_paths(repo_root: &Path) -> Result<Vec<PathBuf>> {
     Ok(list_worktrees(repo_root)?
         .into_iter()
@@ -1986,9 +1891,6 @@ fn list_worktrees(repo_root: &Path) -> Result<Vec<WorktreeRow>> {
     list_worktrees_with(repo_root, |args| git_raw_output(repo_root, args))
 }
 
-/// `git worktree list --porcelain -z`, so a path holding a newline survives;
-/// git before 2.36 refuses `-z` as a usage error, and only then is the
-/// newline form read instead.
 fn list_worktrees_with(
     repo_root: &Path,
     mut run: impl FnMut(&[&str]) -> std::io::Result<std::process::Output>,
@@ -2004,8 +1906,6 @@ fn list_worktrees_with(
     Ok(parse_worktree_list(&output.stdout, separator))
 }
 
-/// Porcelain fields end at `separator` (NUL under `-z`, else a newline) and an
-/// empty field ends a record. Nothing is trimmed: a path keeps its bytes.
 fn parse_worktree_list(raw: &[u8], separator: u8) -> Vec<WorktreeRow> {
     let mut rows = Vec::new();
     let mut path: Option<PathBuf> = None;
@@ -2059,9 +1959,6 @@ pub fn worktree_name_for_path<'a>(
         .then_some(name)
 }
 
-/// Refuses `root` ([`crate::ids::LaneName::TRUNK`]) as a new tree's name: it is the project
-/// checkout's lane. An existing tree of that name is still reachable, so only a creation calls
-/// this.
 pub fn admit_fresh_name(name: &str) -> Result<()> {
     if name == crate::ids::LaneName::TRUNK {
         return Err(WorktreeErr::TrunkName);
@@ -2079,8 +1976,6 @@ pub fn parse_requested_name(raw: &str) -> Result<RequestedName> {
     })
 }
 
-/// Stamp the loop fire a tree was just made under on its RimZ marker; a tree without one is
-/// left alone.
 pub(crate) fn stamp_loop_fire(worktree: &Path, fire: &crate::ids::FireId) -> Result<()> {
     let Some(mut marker) = read_marker_for_worktree(worktree)? else {
         return Ok(());
@@ -2115,14 +2010,12 @@ fn owned_marker(name: &str, path: &Path) -> Result<WorktreeMarker> {
     })
 }
 
-/// A checkout's relationship to a room's project root.
 pub enum CheckoutKind<'a> {
     Main,
     Linked(&'a OsStr),
     Other,
 }
 
-/// Classify an exact checkout using Git metadata, without spawning Git.
 pub fn classify_checkout<'a>(root: &'a Path, project: &Path) -> CheckoutKind<'a> {
     if root == project {
         return CheckoutKind::Main;
@@ -2144,14 +2037,8 @@ struct MarkerParses {
     order: VecDeque<PathBuf>,
 }
 
-/// Successful parses shared across all readers' threads, oldest out at 1,024 entries.
-/// Sound only because every marker write uses `write_marker`'s temp-then-rename;
-/// future writers must do the same. Read-modify-write callers stay uncached.
 static MARKER_PARSES: LazyLock<Mutex<MarkerParses>> = LazyLock::new(Mutex::default);
 
-/// Read a RimZ marker by following the checkout's `.git` metadata on every call. This
-/// keeps sidebar projection code off the git subprocess path. It may serve a stat-validated
-/// memoized parse (`MARKER_PARSES`); a read-modify-write caller uses `read_marker_for_worktree`.
 pub(crate) fn read_marker_from_checkout_metadata(path: &Path) -> Result<Option<WorktreeMarker>> {
     let Some(marker) = marker_path_from_checkout_metadata(path)? else {
         return Ok(None);
@@ -2182,9 +2069,6 @@ pub(crate) fn read_marker_from_checkout_metadata(path: &Path) -> Result<Option<W
     Ok(value)
 }
 
-/// Resolves the checkout holding `cwd`, the nearest ancestor with a `.git` file or a `.git`
-/// directory that holds `HEAD`. `None` for a primary checkout, a directory outside git, or
-/// metadata that cannot be read. Never spawns git.
 pub(crate) fn linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
     let checkout = cwd.ancestors().find(|dir| {
         let dot_git = dir.join(".git");
@@ -2224,7 +2108,6 @@ pub(crate) fn linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
     })
 }
 
-/// Resolve current lane lifetimes once from a report's full record set.
 pub fn lane_lifetimes<'a>(records: impl IntoIterator<Item = &'a AgentState>) -> LaneLifetimes {
     let mut by_path = HashMap::new();
     for path in records.into_iter().filter_map(|record| record.lane_path()) {
@@ -2278,7 +2161,6 @@ pub(crate) struct CheckoutDiscoveryErr {
     pub(crate) source: std::io::Error,
 }
 
-/// Find the enclosing checkout by resolving `.git` metadata and requiring HEAD.
 pub(crate) fn discover_checkout(
     start: &Path,
 ) -> std::result::Result<Option<PathBuf>, CheckoutDiscoveryErr> {
@@ -2299,10 +2181,6 @@ pub(crate) fn discover_checkout(
     Ok(None)
 }
 
-/// Resolve the canonical common Git directory from `checkout`'s own `.git` entry without
-/// spawning Git. Returns `None` when `checkout` is not a checkout root or when its Git
-/// metadata does not resolve to an existing Git directory (an admin directory with a `HEAD`
-/// file and a common directory with `objects` and `refs` directories).
 pub(crate) fn common_git_dir(checkout: &Path) -> Option<PathBuf> {
     let checkout = checkout.canonicalize().ok()?;
     let git_dir = match git_admin_dir_from_checkout_metadata(&checkout) {
@@ -2334,9 +2212,6 @@ pub(crate) fn common_git_dir(checkout: &Path) -> Option<PathBuf> {
     (canonical.join("objects").is_dir() && canonical.join("refs").is_dir()).then_some(canonical)
 }
 
-/// Resolve a checkout's Git admin directory without spawning Git.
-///
-/// This does not validate repository contents: even an empty `.git` directory passes.
 pub(crate) fn git_admin_dir_from_checkout_metadata(worktree: &Path) -> Result<Option<PathBuf>> {
     let dot_git = worktree.join(".git");
     if dot_git.is_dir() {
@@ -2357,11 +2232,6 @@ pub(crate) fn git_admin_dir_from_checkout_metadata(worktree: &Path) -> Result<Op
     Ok(Some(worktree.join(git_dir)))
 }
 
-/// The branch being rebased when HEAD is detached mid-rebase, read from
-/// `<git_dir>/rebase-merge/head-name` or `<git_dir>/rebase-apply/head-name`.
-/// Returns `Ok(None)` when no rebase `head-name` exists or when the rebase
-/// started from a detached HEAD, and `Err` when an existing `head-name` could
-/// not be read.
 pub(crate) fn rebase_branch(git_dir: &Path) -> std::io::Result<Option<String>> {
     rebase_branch_from_dirs(&[&git_dir.join("rebase-merge"), &git_dir.join("rebase-apply")])
 }
@@ -2729,10 +2599,6 @@ fn origin_head_branch(target: &str) -> Option<&str> {
     (!branch.is_empty() && !branch.starts_with('-') && !branch.contains("..")).then_some(branch)
 }
 
-/// A base branch is a live destination until its own commits have landed on the
-/// trunk. Once a diverged base branch is itself content-landed there, the trunk
-/// is the authoritative comparison for work built on top of it. An ancestor base
-/// branch stays the comparison.
 fn base_branch_superseded(
     cwd: &Path,
     base_branch: &str,
@@ -2748,9 +2614,6 @@ fn base_branch_superseded(
     memo.proof(cwd, &trunk.full_ref, base_branch).0 == LandedVerdict::Landed
 }
 
-/// Whether the checkout's HEAD is published beyond the tree: in its branch's upstream, or in the PR
-/// head the tree was checked out at, which stands in for an upstream a fork or review-only checkout
-/// does not resolve.
 pub(crate) fn head_is_published(cwd: &Path, marker: &WorktreeMarker) -> bool {
     is_ancestor(cwd, "HEAD", "@{upstream}")
         || marker
@@ -2828,7 +2691,6 @@ pub(crate) fn content_landed(
         )
         .ok()?;
         if non_merge.lines().any(|line| !line.trim().is_empty()) {
-            // Fail closed if tree lookup violates the resolved-commit invariant.
             let head_tree = head_tree?;
             let exclusive_range = format!("{head_ref}..{comparison_ref}");
             let comparison_trees = git_stdout_bounded(
@@ -2934,9 +2796,6 @@ fn tree_id_bounded(
     git_stdout_bounded(cwd, ["rev-parse", tree_ref.as_str()], timeout)
 }
 
-/// True when a three-way merge of `head_ref` into `comparison_ref` produces
-/// `comparison_ref`'s own tree. The branch adds nothing, so its changes are
-/// already present even when patch context drift makes `--cherry-pick` miss it.
 fn merge_absorbed_bounded(
     cwd: &Path,
     comparison_ref: &str,
@@ -2968,9 +2827,6 @@ fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) ->
         .map_err(GitCallErr::into_worktree_err)
 }
 
-/// Merge into a throwaway object store so repeated checks do not accumulate
-/// unreferenced objects in the repository. Read the real store through
-/// `info/alternates`: `GIT_ALTERNATE_OBJECT_DIRECTORIES` splits paths on `:`.
 fn merge_tree_in_bounded(
     cwd: &Path,
     ours: &str,

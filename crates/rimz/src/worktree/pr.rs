@@ -1,8 +1,3 @@
-//! PR-based worktree checkout.
-//!
-//! Strategy selection keeps review-only, same-repository, and fork checkout paths separate. Forge
-//! CLI head resolution and fork remote configuration stay here with the PR-specific git plumbing.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,22 +13,14 @@ use super::{
 };
 
 const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-// PR refs are incremental fetches into an existing clone, but still need enough
-// room for ordinary remote latency and repository negotiation.
 const PR_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 static TEMP_REF_NONCE: AtomicU64 = AtomicU64::new(0);
 
-/// A pull request head that is on no branch of `origin`: code that is not the user's own, so a
-/// checkout holds it only on the caller's confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalPrHead {
     pub number: u64,
-    /// The fetched head commit.
     pub commit: String,
-    /// The repository the forge names as the head's home, when RimZ asked the forge.
     pub repository: Option<String>,
-    /// Why the branches of `origin` could not be read, when they could not: the head then counts
-    /// as external unchecked.
     pub branches_unread: Option<String>,
 }
 
@@ -70,9 +57,6 @@ struct PrContext<'a> {
     refspec: String,
 }
 
-/// Check `pr` out into a new tree, or name the tree that already holds it, which checks nothing.
-/// A new tree's head on no branch of `origin` refuses with [`WorktreeErr::PrExternal`] unless
-/// `external` carries the caller's confirmation, which the tree's marker then records.
 pub fn create_from_pr(
     repo_root: &Path,
     config: &WorktreeConfig,
@@ -89,8 +73,6 @@ pub fn create_from_pr(
     let remote = origin_remote(repo_root, pr.number)?;
     let remote_repo = forge::RemoteRepo::parse(&remote);
     validate_pr_origin(pr, &remote, remote_repo.as_ref())?;
-    // A tree recording the PR is named whatever NAME or --branch asks for, before the forge
-    // CLI or a fetch.
     if let Some(owned) = discover_owned(repo_root)?
         .into_iter()
         .find(|owned| owned.marker.from_pr == Some(pr.number))
@@ -224,8 +206,6 @@ fn review_only_checkout(
     Ok(created)
 }
 
-/// Names the checkout already holding the PR's branch, refusing one RimZ cannot hand on, before
-/// any fetch; with no holder, fetches the head and creates the tree on the branch.
 fn same_repo_checkout(
     repo_root: &Path,
     target: Result<FreshWorktree>,
@@ -253,8 +233,6 @@ fn same_repo_checkout(
     .map_err(pr_fetch_err(context.number, &context.remote))?;
     let remote_head = git_stdout(repo_root, ["rev-parse", remote_ref.as_str()])?;
     let provenance = pr_marker_provenance(repo_root, &remote_head, context.number);
-    // A tree that took the branch while the fetch ran stops the checkout as one that held it
-    // before, so the branch is not moved under that tree's files.
     if let Some((path, main)) = branch_worktree(repo_root, &branch)? {
         return holder_tree(&path, main, branch, context.number);
     }
@@ -272,8 +250,6 @@ fn same_repo_checkout(
     )
 }
 
-/// The answer for a PR whose head branch a tree has checked out: that tree when RimZ manages
-/// it and it records no other PR, else the refusal that names the holder.
 fn holder_tree(path: &Path, main: bool, branch: String, number: u64) -> Result<CreatedWorktree> {
     if main {
         return Err(WorktreeErr::PrBranchConflict {
@@ -432,8 +408,6 @@ fn fetch_pr_head<'a>(
     Ok(head)
 }
 
-/// The `git ls-remote --heads` listing of `origin`, or why it could not be read. Callers read it
-/// after the PR fetch, so a branch that moved in between reads as external, the side that asks.
 fn origin_branch_tips(repo_root: &Path) -> std::result::Result<String, String> {
     match git_remote_output(
         repo_root,
@@ -446,9 +420,6 @@ fn origin_branch_tips(repo_root: &Path) -> std::result::Result<String, String> {
     }
 }
 
-/// The record a tree holding `commit` carries: none when `commit` is the tip of a branch in
-/// `branch_tips`, which makes it the user's own code, else the caller's confirmation, or the
-/// refusal that asks for one. Tips that could not be read count as external, the side that asks.
 fn external_record(
     number: u64,
     commit: &str,
@@ -569,9 +540,6 @@ enum LocalPrBranch {
     Existing,
 }
 
-/// Readies the unheld local `branch` for a new tree: absent, the tree creates it tracking
-/// `remote_ref`; at or behind the PR head, it moves forward to the head; with commits the head
-/// lacks, it refuses before anything moves.
 fn prepare_local_pr_branch(
     repo_root: &Path,
     branch: &str,
@@ -662,8 +630,6 @@ mod tests {
         assert_eq!(local_branch_tip(&repo, "feature"), Some(head));
     }
 
-    /// A head on no branch of `origin` refuses until the caller confirms it, and the tree records
-    /// the confirmation; once the head is a branch tip there, the checkout needs none.
     #[test]
     fn external_pr_head_needs_a_confirmation_and_the_tree_records_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -728,8 +694,6 @@ mod tests {
         );
     }
 
-    /// Branches of `origin` that could not be read leave the head unchecked: it counts as external,
-    /// and the warning says why it was not checked.
     #[test]
     fn unreadable_origin_branches_count_as_external() {
         let unread = || Err("fatal: could not read from remote repository".to_owned());
