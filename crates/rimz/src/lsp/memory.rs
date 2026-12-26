@@ -53,9 +53,18 @@ pub(super) fn sample() -> Result<crate::proc::memory::Memory> {
     })
 }
 
-pub(super) fn raise_oom_score(pid: u32) -> Result<()> {
-    std::fs::write(format!("/proc/{pid}/oom_score_adj"), "800")?;
-    Ok(())
+pub(super) fn raise_oom_score(pid: u32) {
+    #[cfg(target_os = "linux")]
+    raise_oom_score_at(std::path::Path::new(&format!("/proc/{pid}/oom_score_adj")));
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn raise_oom_score_at(path: &std::path::Path) {
+    if let Err(error) = std::fs::write(path, "800") {
+        tracing::debug!(%error, path = %path.display(), "cannot raise language-server oom_score_adj");
+    }
 }
 
 #[cfg(test)]
@@ -87,5 +96,16 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn raise_oom_score_ignores_missing_or_unwritable_proc_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let writable = dir.path().join("oom_score_adj");
+        raise_oom_score_at(&writable);
+        assert_eq!(std::fs::read_to_string(&writable).unwrap(), "800");
+        raise_oom_score_at(dir.path());
+        raise_oom_score_at(&dir.path().join("missing/oom_score_adj"));
+        raise_oom_score(u32::MAX);
     }
 }
