@@ -556,6 +556,53 @@ fn acknowledge_all(
     acknowledge_all_at(&crate::disk::paths::lsp_runtime_dir(), entries, operation)
 }
 
+enum ForeignSocket {
+    Gone,
+    Unknown,
+    Present(PathBuf),
+}
+
+fn foreign_socket(base: &Path, entry: &Entry) -> ForeignSocket {
+    let Ok(directory) = directory_at(base, &entry.root, &entry.server) else {
+        return ForeignSocket::Unknown;
+    };
+    let sock = directory.join("sock");
+    if !sock.exists() {
+        return ForeignSocket::Gone;
+    }
+    if read_entry(&directory)
+        .ok()
+        .flatten()
+        .is_some_and(|current| current.nonce != entry.nonce)
+    {
+        return ForeignSocket::Gone;
+    }
+    ForeignSocket::Present(sock)
+}
+
+pub(super) fn broker_is_gone(entry: &Entry, liveness: crate::proc::ProcessLiveness) -> bool {
+    broker_is_gone_at(&crate::disk::paths::lsp_runtime_dir(), entry, liveness)
+}
+
+fn broker_is_gone_at(base: &Path, entry: &Entry, liveness: crate::proc::ProcessLiveness) -> bool {
+    match liveness {
+        crate::proc::ProcessLiveness::Dead => true,
+        crate::proc::ProcessLiveness::Live => false,
+        crate::proc::ProcessLiveness::ForeignNamespace => match foreign_socket(base, entry) {
+            ForeignSocket::Gone => true,
+            ForeignSocket::Unknown => false,
+            ForeignSocket::Present(sock) => matches!(
+                UnixStream::connect(&sock),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    )
+            ),
+        },
+    }
+}
+
 fn acknowledge_all_at(
     base: &Path,
     entries: impl IntoIterator<Item = Entry>,
@@ -563,7 +610,11 @@ fn acknowledge_all_at(
 ) -> Result<()> {
     let mut first_error = None;
     for entry in entries {
-        if entry.broker_liveness() == crate::proc::ProcessLiveness::Dead {
+        let liveness = entry.broker_liveness();
+        if liveness == crate::proc::ProcessLiveness::Dead
+            || (liveness == crate::proc::ProcessLiveness::ForeignNamespace
+                && matches!(foreign_socket(base, &entry), ForeignSocket::Gone))
+        {
             continue;
         }
         let response =
@@ -578,7 +629,7 @@ fn acknowledge_all_at(
                 }
             });
         if let Err(error) = response {
-            if entry.broker_liveness() == crate::proc::ProcessLiveness::Dead {
+            if broker_is_gone_at(base, &entry, entry.broker_liveness()) {
                 continue;
             }
             first_error.get_or_insert(error);

@@ -573,3 +573,64 @@ fn entry_without_broker_build_id_parses_and_round_trips() {
         serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
     assert_eq!(round_trip.broker_build_id.as_deref(), Some("0123456789ab"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acknowledge_all_and_register_lease_skip_killed_foreign_broker() {
+    use std::os::unix::net::UnixListener;
+    let base = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(checkout.path()).unwrap();
+    let pid = std::process::id();
+    let current_ns = crate::proc::pid_namespace_id().unwrap();
+    let foreign_token = format!("ns:{current_ns}9:42");
+
+    let mut killed = sample_entry();
+    killed.root = root.clone();
+    killed.server = "killed".into();
+    killed.broker_pid = 999_999;
+    killed.broker_start_token = foreign_token.clone();
+    let killed_row = directory_at(base.path(), &killed.root, &killed.server).unwrap();
+    publish_at(&killed_row, &killed).unwrap();
+    let dead_listener = UnixListener::bind(killed_row.join("sock")).unwrap();
+    drop(dead_listener);
+
+    let mut live = sample_entry();
+    live.root = root.clone();
+    live.server = "live".into();
+    live.broker_pid = 999_998;
+    live.broker_start_token = foreign_token;
+    let live_row = directory_at(base.path(), &live.root, &live.server).unwrap();
+    publish_at(&live_row, &live).unwrap();
+    let listener = UnixListener::bind(live_row.join("sock")).unwrap();
+    let nonce = live.nonce.clone();
+    let live_sock = live_row.join("sock");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        if line.is_empty() {
+            return line;
+        }
+        writeln!(stream, "{{\"ok\":true,\"nonce\":\"{nonce}\"}}").unwrap();
+        line
+    });
+
+    let result = crate::proc::with_host_pid_ns_authority(false, || {
+        assert_eq!(
+            killed.broker_liveness(),
+            crate::proc::ProcessLiveness::ForeignNamespace
+        );
+        assert_eq!(
+            live.broker_liveness(),
+            crate::proc::ProcessLiveness::ForeignNamespace
+        );
+        register_lease_at(base.path(), &root, Some("launch-1"), pid)
+    });
+    if result.is_err() {
+        let _ = UnixStream::connect(&live_sock);
+    }
+    let received = server.join().unwrap();
+    result.expect("killed foreign-namespace broker must be skipped without error");
+    assert!(received.contains("\"lease\""), "{received}");
+}

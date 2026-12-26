@@ -114,25 +114,6 @@ impl<'a> Filter<'a> {
     }
 }
 
-fn broker_is_gone(entry: &Entry, liveness: ProcessLiveness) -> bool {
-    match liveness {
-        ProcessLiveness::Dead => true,
-        ProcessLiveness::Live => false,
-        ProcessLiveness::ForeignNamespace => {
-            let Ok(directory) = registry::directory(&entry.root, &entry.server) else {
-                return false;
-            };
-            if !directory.join("sock").exists() {
-                return true;
-            }
-            registry::read_entry(&directory)
-                .ok()
-                .flatten()
-                .is_some_and(|current| current.nonce != entry.nonce)
-        }
-    }
-}
-
 fn is_foreign_pid_ns(entry: &Entry, liveness: ProcessLiveness) -> bool {
     liveness == ProcessLiveness::ForeignNamespace
         || crate::workspace::record::project_root_is_foreign_pid_ns(
@@ -153,10 +134,10 @@ pub fn run(
             continue;
         }
         let liveness = entry.broker_liveness();
-        if broker_is_gone(&entry, liveness) {
+        if disposition == Disposition::Stale && is_foreign_pid_ns(&entry, liveness) {
             continue;
         }
-        if disposition == Disposition::Stale && is_foreign_pid_ns(&entry, liveness) {
+        if registry::broker_is_gone(&entry, liveness) {
             continue;
         }
         reconcile_entry(&entry, disposition, &mut report);
@@ -244,19 +225,7 @@ fn reconcile_entry(entry: &Entry, disposition: Disposition, report: &mut Report)
             )
         }
         Err(error) => {
-            let liveness = entry.broker_liveness();
-            if broker_is_gone(entry, liveness)
-                || (liveness == ProcessLiveness::ForeignNamespace
-                    && matches!(
-                        &error,
-                        super::LspErr::Io(io)
-                            if matches!(
-                                io.kind(),
-                                std::io::ErrorKind::ConnectionRefused
-                                    | std::io::ErrorKind::NotFound
-                            )
-                    ))
-            {
+            if registry::broker_is_gone(entry, entry.broker_liveness()) {
                 ("gone", None, None)
             } else {
                 let message = error.to_string();
@@ -273,7 +242,9 @@ fn reconcile_entry(entry: &Entry, disposition: Disposition, report: &mut Report)
 }
 
 fn wait_for_exit(entry: &Entry) -> bool {
-    registry::wait_until(EXIT_WAIT, || broker_is_gone(entry, entry.broker_liveness()))
+    registry::wait_until(EXIT_WAIT, || {
+        registry::broker_is_gone(entry, entry.broker_liveness())
+    })
 }
 
 fn record_reconciled(
