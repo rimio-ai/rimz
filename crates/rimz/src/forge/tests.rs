@@ -95,14 +95,9 @@ fn github_stack_open_alias_is_required_and_excludes_forks() {
 #[test]
 fn gt_2_1_0_stack_open_set_excludes_forks_and_deleted_forks() {
     let raw = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"a","head_repo":"org/repo","number":1,"state":"open"},{"base":"a","created_at":"2026-09-25T08:00:00Z","head":"b","head_repo":"ORG/Repo","number":2,"state":"open"},{"base":"b","created_at":"2026-09-25T08:05:00Z","head":"feature","head_repo":"alice/repo","number":3,"state":"open"},{"base":"b","created_at":"2026-09-25T08:10:00Z","head":"deleted-fork","head_repo":"","number":4,"state":"open"},{"base":"b","created_at":"2026-09-25T08:15:00Z","head":"missing-repo","number":5,"state":"open"}]"#;
-    assert_eq!(
-        parse_gt_open_prs(raw, "org/repo").unwrap(),
-        [open_pr(1, "a", "main"), open_pr(2, "b", "a")]
-    );
-    assert_eq!(
-        parse_gt_pr_list_links(raw, Some("org/repo")).unwrap()["feature"].number,
-        3
-    );
+    let (links, open) = parse_gt_pr_list(raw, Some("org/repo")).unwrap();
+    assert_eq!(open, [open_pr(1, "a", "main"), open_pr(2, "b", "a")]);
+    assert_eq!(links["feature"].number, 3);
 }
 
 #[test]
@@ -1332,7 +1327,10 @@ fn rejects_incomplete_or_error_github_bulk_responses() {
 fn parses_gt_2_1_0_pr_list_and_detail_json() {
     let list = r#"[{"base":"main","created_at":"2026-09-25T07:58:38Z","head":"mill-cli","head_repo":"org/repo","number":916,"state":"merged"}]"#;
     assert_eq!(
-        parse_gt_pr_list_json(list, "mill-cli", Some("org/repo")).unwrap(),
+        parse_gt_pr_list(list, Some("org/repo"))
+            .unwrap()
+            .0
+            .remove("mill-cli"),
         Some(PrCandidate {
             number: 916,
             state: WorktreePrState::Merged,
@@ -1384,10 +1382,13 @@ fn parses_gt_2_1_0_pr_list_and_detail_json() {
         }
     );
     assert_eq!(
-        parse_gt_pr_list_json("[]", "mill-cli", Some("org/repo")).unwrap(),
+        parse_gt_pr_list("[]", Some("org/repo"))
+            .unwrap()
+            .0
+            .remove("mill-cli"),
         None
     );
-    assert!(parse_gt_pr_list_json("{}", "mill-cli", Some("org/repo")).is_err());
+    assert!(parse_gt_pr_list("{}", Some("org/repo")).is_err());
 }
 
 #[test]
@@ -1398,7 +1399,7 @@ fn parses_gt_2_1_0_pr_list_links_by_head_branch() {
         {"base":"main","created_at":"2026-09-25T07:58:38Z","head":"feature","head_repo":"org/repo","number":9,"state":"merged"},
         {"base":"main","created_at":null,"head":"other","head_repo":"org/repo","number":10,"state":"open"}
     ]"#;
-    let links = parse_gt_pr_list_links(payload, Some("org/repo")).unwrap();
+    let (links, _) = parse_gt_pr_list(payload, Some("org/repo")).unwrap();
 
     assert_eq!(
         links.get("feature"),
@@ -1411,10 +1412,6 @@ fn parses_gt_2_1_0_pr_list_links_by_head_branch() {
         })
     );
     assert_eq!(
-        parse_gt_pr_list_json(payload, "feature", Some("org/repo")).unwrap(),
-        links.get("feature").cloned()
-    );
-    assert_eq!(
         links.get("other"),
         Some(&PrCandidate {
             number: 10,
@@ -1424,8 +1421,7 @@ fn parses_gt_2_1_0_pr_list_links_by_head_branch() {
             cross_repo: Some(false),
         })
     );
-    assert!(parse_gt_pr_list_links("{}", Some("org/repo")).is_err());
-    assert!(parse_gt_pr_list_json("{}", "feature", Some("org/repo")).is_err());
+    assert!(parse_gt_pr_list("{}", Some("org/repo")).is_err());
 }
 
 #[test]
@@ -1935,7 +1931,7 @@ fn gt_2_1_0_pr_list_and_detail_record_head_branch_and_cross_repo() {
         {"base":"main","created_at":"2026-09-25T07:58:38Z","head":"deleted-fork","head_repo":"","number":3,"state":"merged"},
         {"base":"main","created_at":"2026-09-25T07:58:38Z","head":"missing-repo","number":4,"state":"closed"}
     ]"#;
-    let links = parse_gt_pr_list_links(payload, Some("org/repo")).unwrap();
+    let (links, _) = parse_gt_pr_list(payload, Some("org/repo")).unwrap();
     assert_eq!(links["same"].head_branch.as_deref(), Some("same"));
     assert_eq!(links["same"].cross_repo, Some(false));
     assert_eq!(links["forked"].head_branch.as_deref(), Some("forked"));
@@ -2063,7 +2059,7 @@ fn gt_2_1_0_pr_list_ranks_rows_and_filters_open_set() {
         {"base":"","created_at":"2026-09-20T16:00:00Z","head":"empty-base","head_repo":"org/repo","number":8,"state":"open"}
     ]"#;
 
-    let links = parse_gt_pr_list_links(payload, Some("org/repo")).unwrap();
+    let (links, open) = parse_gt_pr_list(payload, Some("org/repo")).unwrap();
     assert_eq!(
         links.keys().map(String::as_str).collect::<Vec<_>>(),
         ["empty-base", "empty-repo", "forked", "multi", "null-repo"]
@@ -2086,25 +2082,15 @@ fn gt_2_1_0_pr_list_ranks_rows_and_filters_open_set() {
     assert_eq!(links["empty-repo"].cross_repo, Some(true));
     assert_eq!(links["empty-base"].number, 8);
     assert_eq!(links["empty-base"].cross_repo, Some(false));
-    assert_eq!(
-        parse_gt_pr_list_json(payload, "multi", Some("org/repo")).unwrap(),
-        Some(links["multi"].clone())
-    );
-    assert_eq!(
-        parse_gt_open_prs(payload, "org/repo").unwrap(),
-        vec![open_pr(2, "multi", "main")]
-    );
+    assert_eq!(open, vec![open_pr(2, "multi", "main")]);
 
-    let links_no_slug = parse_gt_pr_list_links(payload, None).unwrap();
+    let (links_no_slug, open_no_slug) = parse_gt_pr_list(payload, None).unwrap();
     assert_eq!(links_no_slug["multi"].number, 3);
     assert_eq!(links_no_slug["multi"].cross_repo, None);
     assert_eq!(links_no_slug["forked"].cross_repo, None);
     assert_eq!(links_no_slug["null-repo"].cross_repo, None);
     assert_eq!(links_no_slug["empty-repo"].cross_repo, Some(true));
     assert_eq!(links_no_slug["empty-base"].cross_repo, None);
-    assert_eq!(
-        parse_gt_pr_list_json(payload, "multi", None).unwrap(),
-        Some(links_no_slug["multi"].clone())
-    );
-    assert!(parse_gt_open_prs(payload, "").unwrap().is_empty());
+    assert!(open_no_slug.is_empty());
+    assert!(parse_gt_pr_list(payload, Some("")).unwrap().1.is_empty());
 }

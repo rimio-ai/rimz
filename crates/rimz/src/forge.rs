@@ -189,34 +189,6 @@ pub(crate) fn pr_stack(
     stack
 }
 
-pub(crate) fn parse_gt_open_prs(raw: &str, origin_slug: &str) -> Result<Vec<OpenPr>, String> {
-    let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
-    let pulls = value
-        .as_array()
-        .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
-    Ok(pulls
-        .iter()
-        .filter_map(|pull| {
-            let head_repo = pull
-                .get("head_repo")
-                .and_then(Value::as_str)
-                .and_then(nonempty)?;
-            if !gt_head_repo_matches(&head_repo, origin_slug) {
-                return None;
-            }
-            let (head, candidate) = gt_pr_candidate(pull, Some(origin_slug))?;
-            (candidate.state == WorktreePrState::Open).then_some(OpenPr {
-                number: candidate.number,
-                head,
-                base: pull
-                    .get("base")
-                    .and_then(Value::as_str)
-                    .and_then(nonempty)?,
-            })
-        })
-        .collect())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GtPrDetail {
     pub(crate) state: Option<WorktreePrState>,
@@ -544,16 +516,8 @@ fn gt_pr_head_info(value: &Value) -> GtPrHeadInfo {
             .and_then(|head| head.get("label"))
             .and_then(Value::as_str)
             .and_then(strip_gt_owner_prefix),
-        repo_full_name: head_repo
-            .and_then(|repo| repo.get("full_name"))
-            .and_then(Value::as_str)
-            .and_then(nonempty),
-        base_full_name: value
-            .get("base")
-            .and_then(|base| base.get("repo"))
-            .and_then(|repo| repo.get("full_name"))
-            .and_then(Value::as_str)
-            .and_then(nonempty),
+        repo_full_name: json_text(head_repo.and_then(|repo| repo.get("full_name"))),
+        base_full_name: json_text(value.pointer("/base/repo/full_name")),
         head_repo_null: head_repo.is_some_and(Value::is_null),
     }
 }
@@ -578,6 +542,10 @@ fn required_json_text(raw: &str, label: &str) -> Result<String, String> {
 fn nonempty(raw: impl AsRef<str>) -> Option<String> {
     let raw = raw.as_ref().trim();
     (!raw.is_empty()).then(|| raw.to_owned())
+}
+
+fn json_text(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).and_then(nonempty)
 }
 
 impl Forge {
@@ -975,19 +943,14 @@ pub(crate) fn parse_github_bulk_response(
             failed_facts.insert(alias);
         }
     }
-    let repository = response
+    let mut repository = response
         .data
         .and_then(|data| data.repository)
         .ok_or_else(|| "github GraphQL response has no repository data".to_owned())?;
 
     let mut prs = Vec::with_capacity(branch_count);
     for index in 0..branch_count {
-        let alias = format!("pr{index}");
-        let value = repository
-            .get(&alias)
-            .ok_or_else(|| format!("github GraphQL response is missing alias `{alias}`"))?;
-        let connection: PullConnection =
-            serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+        let connection: PullConnection = read_github_alias(&mut repository, &format!("pr{index}"))?;
         let mut best = connection
             .nodes
             .into_iter()
@@ -1032,14 +995,10 @@ pub(crate) fn parse_github_bulk_response(
                 })
             })
             .fold(None, |current, next| {
-                Some(prefer_github_bulk_pr(current, next))
+                Some(prefer(current, next, github_bulk_pr_state_rank))
             });
         let alias = format!("facts{index}");
-        let value = repository
-            .get(&alias)
-            .ok_or_else(|| format!("github GraphQL response is missing alias `{alias}`"))?;
-        let facts: Option<FactsConnection> =
-            serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+        let facts: Option<FactsConnection> = read_github_alias(&mut repository, &alias)?;
         if let Some(pr) = &mut best
             && pr.state == WorktreePrState::Open
             && let Some(facts) = facts
@@ -1118,23 +1077,11 @@ pub(crate) fn parse_github_bulk_response(
 
     let mut commits = Vec::with_capacity(oid_count);
     for index in 0..oid_count {
-        let alias = format!("sha{index}");
-        let value = repository
-            .get(&alias)
-            .ok_or_else(|| format!("github GraphQL response is missing alias `{alias}`"))?;
-        let commit = if value.is_null() {
-            None
-        } else {
-            Some(serde_json::from_value::<Commit>(value.clone()).map_err(|err| err.to_string())?)
-        };
+        let commit: Option<Commit> = read_github_alias(&mut repository, &format!("sha{index}"))?;
         commits.push(commit.as_ref().and_then(commit_ci));
     }
     let open = if include_open {
-        let value = repository
-            .get("open")
-            .ok_or_else(|| "github GraphQL response is missing alias `open`".to_owned())?;
-        let connection: OpenConnection =
-            serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+        let connection: OpenConnection = read_github_alias(&mut repository, "open")?;
         Some(
             connection
                 .nodes
@@ -1153,9 +1100,9 @@ pub(crate) fn parse_github_bulk_response(
     let mut refs = BTreeMap::new();
     let mut ref_heads = BTreeMap::new();
     for index in 0..branch_count {
-        if let Some(value) = repository.get(&format!("ref{index}")) {
+        if let Some(value) = repository.remove(&format!("ref{index}")) {
             let reference: Option<BranchRef> =
-                serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+                serde_json::from_value(value).map_err(|err| err.to_string())?;
             let target = reference.and_then(|reference| reference.target);
             if let Some(head) = target.as_ref().and_then(|commit| nonempty(&commit.oid)) {
                 ref_heads.insert(index, head);
@@ -1173,20 +1120,25 @@ pub(crate) fn parse_github_bulk_response(
     })
 }
 
-fn prefer_github_bulk_pr(current: Option<GhBulkPr>, next: GhBulkPr) -> GhBulkPr {
+fn read_github_alias<T: serde::de::DeserializeOwned>(
+    repository: &mut serde_json::Map<String, Value>,
+    alias: &str,
+) -> Result<T, String> {
+    let value = repository
+        .remove(alias)
+        .ok_or_else(|| format!("github GraphQL response is missing alias `{alias}`"))?;
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
+fn prefer<T>(current: Option<T>, next: T, rank: impl Fn(&T) -> u8) -> T {
     match current {
-        Some(current)
-            if github_bulk_pr_state_rank(current.state)
-                >= github_bulk_pr_state_rank(next.state) =>
-        {
-            current
-        }
+        Some(current) if rank(&current) >= rank(&next) => current,
         _ => next,
     }
 }
 
-fn github_bulk_pr_state_rank(state: WorktreePrState) -> u8 {
-    match state {
+fn github_bulk_pr_state_rank(pr: &GhBulkPr) -> u8 {
+    match pr.state {
         WorktreePrState::Closed => 0,
         WorktreePrState::Merged => 1,
         WorktreePrState::Open => 2,
@@ -1202,42 +1154,34 @@ fn ci_from_gh_rollup_state(raw: &str) -> Option<WorktreeCi> {
     }
 }
 
-pub(crate) fn parse_gt_pr_list_json(
-    raw: &str,
-    branch: &str,
-    origin_slug: Option<&str>,
-) -> Result<Option<PrCandidate>, String> {
-    let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
-    let pulls = value
-        .as_array()
-        .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
-    Ok(pulls
-        .iter()
-        .filter_map(|pull| gt_pr_candidate(pull, origin_slug))
-        .filter(|(head, _)| head == branch)
-        .map(|(_, candidate)| candidate)
-        .fold(None, |current, next| Some(prefer_candidate(current, next))))
-}
-
-pub(crate) fn parse_gt_pr_list_links(
+pub(crate) fn parse_gt_pr_list(
     raw: &str,
     origin_slug: Option<&str>,
-) -> Result<BTreeMap<String, PrCandidate>, String> {
+) -> Result<(BTreeMap<String, PrCandidate>, Vec<OpenPr>), String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
     let pulls = value
         .as_array()
         .ok_or_else(|| "gt PR list output must be a JSON array".to_owned())?;
     let mut links = BTreeMap::new();
+    let mut open = Vec::new();
     for pull in pulls {
         let Some((branch, candidate)) = gt_pr_candidate(pull, origin_slug) else {
             continue;
         };
-        links.insert(
-            branch.clone(),
-            prefer_candidate(links.get(&branch).cloned(), candidate),
-        );
+        if candidate.cross_repo == Some(false)
+            && candidate.state == WorktreePrState::Open
+            && let Some(base) = json_text(pull.get("base"))
+        {
+            open.push(OpenPr {
+                number: candidate.number,
+                head: branch.clone(),
+                base,
+            });
+        }
+        let current = links.remove(&branch);
+        links.insert(branch, prefer(current, candidate, gt_pr_state_rank));
     }
-    Ok(links)
+    Ok((links, open))
 }
 
 /// Parse the Gitea payload from `gt api repos/<slug>/pulls/<number>`.
@@ -1246,13 +1190,6 @@ pub(crate) fn parse_gt_pr_detail_json(
     origin_slug: Option<&str>,
 ) -> Result<GtPrDetail, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
-    let text = |value: Option<&Value>| {
-        value
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    };
     let info = gt_pr_head_info(&value);
     let target_slug = info.base_full_name.as_deref().or(origin_slug);
     let cross_repo = gt_pr_cross_repo(
@@ -1268,8 +1205,8 @@ pub(crate) fn parse_gt_pr_detail_json(
             .and_then(|created_at| created_at.parse().ok()),
         head_branch: info.branch,
         cross_repo,
-        merged_sha: text(value.get("merge_commit_sha")),
-        head_sha: text(value.get("head").and_then(|head| head.get("sha"))),
+        merged_sha: json_text(value.get("merge_commit_sha")),
+        head_sha: json_text(value.pointer("/head/sha")),
     })
 }
 
@@ -1328,7 +1265,7 @@ pub(crate) fn parse_gt_combined_status(
             "failure" | "error" | "warning" => Some(WorktreeCi::Failing),
             _ => None,
         });
-    let sha = verdict.and_then(|_| object.get("sha").and_then(Value::as_str).and_then(nonempty));
+    let sha = verdict.and_then(|_| json_text(object.get("sha")));
     Ok((verdict, sha))
 }
 
@@ -1373,15 +1310,8 @@ fn parse_pr_state(raw: &str) -> Option<WorktreePrState> {
     }
 }
 
-fn prefer_candidate(current: Option<PrCandidate>, next: PrCandidate) -> PrCandidate {
-    match current {
-        Some(current) if pr_state_rank(current.state) >= pr_state_rank(next.state) => current,
-        _ => next,
-    }
-}
-
-fn pr_state_rank(state: WorktreePrState) -> u8 {
-    match state {
+fn gt_pr_state_rank(pr: &PrCandidate) -> u8 {
+    match pr.state {
         WorktreePrState::Closed => 0,
         WorktreePrState::Open => 1,
         WorktreePrState::Merged => 2,
@@ -1402,10 +1332,7 @@ fn gt_list_cross_repo(value: &Value, origin_slug: Option<&str>) -> Option<bool> 
 }
 
 fn gt_pr_candidate(value: &Value, origin_slug: Option<&str>) -> Option<(String, PrCandidate)> {
-    let head = value
-        .get("head")
-        .and_then(Value::as_str)
-        .and_then(nonempty)?;
+    let head = json_text(value.get("head"))?;
     let candidate = PrCandidate {
         number: value.get("number").and_then(Value::as_u64)?,
         state: value

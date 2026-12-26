@@ -40,10 +40,10 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
         );
         let (open, states) = match cli {
             ForgeCli::Gt => {
-                let open = forge::parse_gt_open_prs(raw, "org/repo").unwrap();
+                let (links, open) = forge::parse_gt_pr_list(raw, Some("org/repo")).unwrap();
                 let states = assign_states(
                     &group.targets,
-                    &forge::parse_gt_pr_list_links(raw, Some("org/repo")).unwrap(),
+                    &links,
                     &open,
                     &BTreeMap::from([(terminal.path.clone(), closed)]),
                 )
