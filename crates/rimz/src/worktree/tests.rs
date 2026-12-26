@@ -11,6 +11,10 @@ fn checkout_discovery_requires_head_and_skips_stray_metadata() {
     let nested = repo.join("nested");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir_all(nested.join(".git")).unwrap();
+    assert_eq!(
+        git_admin_dir_from_checkout_metadata(&nested).unwrap(),
+        Some(nested.join(".git"))
+    );
     std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     assert_eq!(discover_checkout(&nested).unwrap(), Some(repo.clone()));
     std::fs::remove_file(repo.join(".git/HEAD")).unwrap();
@@ -4622,4 +4626,101 @@ fn remove_persists_landed_proof_on_success_and_refusal() {
         serde_json::json!(1),
         "{removed_memo}"
     );
+}
+
+#[test]
+fn land_keeps_stacked_branch_refs_when_update_refs_is_enabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    git_run(&repo, ["config", "rebase.updateRefs", "true"]).expect("enable updateRefs");
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat");
+    let feat_path = &created.marker.worktree_path;
+    commit_merge_file(feat_path, "first.txt", "first\n");
+    let stacked_oid = git_stdout(feat_path, ["rev-parse", "HEAD"]).expect("stacked oid");
+    git_run(feat_path, ["branch", "stacked", &stacked_oid]).expect("create stacked branch");
+    commit_merge_file(feat_path, "second.txt", "second\n");
+    commit_merge_file(&repo, "trunk.txt", "trunk\n");
+
+    let plan = landing_plan(&repo, &config, "feat").expect("landing plan");
+    let merged = land(&plan, &ProtectionSet::default()).expect("land feat");
+
+    assert_eq!(
+        git_stdout(&repo, ["rev-parse", "main"]).expect("main oid"),
+        merged.head
+    );
+    assert_ne!(
+        git_stdout(&repo, ["rev-parse", "feat~1"]).expect("rebased first"),
+        stacked_oid
+    );
+    assert_eq!(
+        git_stdout(&repo, ["rev-parse", "stacked"]).expect("stacked after land"),
+        stacked_oid
+    );
+}
+
+#[test]
+fn sweep_retains_per_worktree_failure_and_reclaims_remaining_candidates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let alpha = create(
+        &repo,
+        &config,
+        Some("alpha"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create alpha");
+    let beta = create(
+        &repo,
+        &config,
+        Some("beta"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create beta");
+    git_run(
+        &repo,
+        [
+            "worktree",
+            "lock",
+            alpha.marker.worktree_path.to_str().expect("alpha path"),
+        ],
+    )
+    .expect("lock alpha");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&repo);
+    let paths = crate::StatePaths::under(workspace_id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(workspace_id, &dir.path().join("runtime")).unwrap();
+    let store = crate::Store::open(paths, runtime).unwrap();
+
+    let sweep = sweep_owned(
+        &repo,
+        &ProtectionSet::default(),
+        &store,
+        "test",
+        false,
+        &config.hooks,
+    )
+    .expect("sweep returns report with per-worktree failure");
+
+    assert_eq!(sweep.failed.len(), 1, "{sweep:?}");
+    assert_eq!(sweep.failed[0].path, alpha.marker.worktree_path);
+    assert!(alpha.marker.worktree_path.exists());
+    assert_eq!(sweep.removed.len(), 1, "{sweep:?}");
+    assert_eq!(sweep.removed[0].name, "beta");
+    assert!(!beta.marker.worktree_path.exists());
 }

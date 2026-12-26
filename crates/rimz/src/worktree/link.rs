@@ -218,4 +218,30 @@ mod tests {
             "keep me\n"
         );
     }
+
+    #[test]
+    fn skips_missing_file_and_outside_symlink_sources() {
+        let repo = tempfile::tempdir().expect("repo");
+        let worktree = tempfile::tempdir().expect("worktree");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(outside.path().join("ext")).expect("outside dir");
+        std::fs::create_dir_all(repo.path().join("valid")).expect("valid dir");
+        write(&repo.path().join("plain.txt"), "not a dir\n");
+        std::os::unix::fs::symlink(outside.path().join("ext"), repo.path().join("escape"))
+            .expect("escape symlink");
+        write(
+            &repo.path().join(LINK_FILE),
+            "missing\nplain.txt\nescape\nvalid\n",
+        );
+
+        assert_eq!(link_dirs(repo.path(), worktree.path()), 1);
+        assert!(std::fs::symlink_metadata(worktree.path().join("missing")).is_err());
+        assert!(std::fs::symlink_metadata(worktree.path().join("plain.txt")).is_err());
+        assert!(std::fs::symlink_metadata(worktree.path().join("escape")).is_err());
+        assert!(
+            std::fs::symlink_metadata(worktree.path().join("valid"))
+                .expect("valid symlink")
+                .is_symlink()
+        );
+    }
 }

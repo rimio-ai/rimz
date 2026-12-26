@@ -342,4 +342,76 @@ mod tests {
         assert!(!worktree.path().join("linkdir").exists());
         assert!(!worktree.path().join("linkdir/secret.txt").exists());
     }
+
+    #[test]
+    fn skips_git_metadata_and_destination_tree_inside_repo() {
+        let repo = tempfile::tempdir().expect("repo");
+        let worktree = repo.path().join(".worktrees/wt");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        write(&repo.path().join(".git/HEAD"), "ref: refs/heads/main\n");
+        write(&repo.path().join(".git/config"), "[core]\n");
+        write(&repo.path().join(".worktrees/other/note.txt"), "sibling");
+        write(&worktree.join("existing.txt"), "stay");
+        write(&repo.path().join("keep.txt"), "copied");
+        write(
+            &repo.path().join(INCLUDE_FILE),
+            ".git\n.git/*\n.worktrees\n.worktrees/wt\n.worktrees/wt/*\nkeep.txt\n",
+        );
+
+        assert_eq!(copy_includes(repo.path(), &worktree), 1);
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("keep.txt")).expect("keep"),
+            "copied"
+        );
+        assert!(!worktree.join(".git").exists());
+        assert!(!worktree.join(".worktrees").exists());
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("existing.txt")).expect("existing"),
+            "stay"
+        );
+    }
+
+    #[test]
+    fn glob_matches_dotfiles_respects_separators_and_escapes_repo_path() {
+        let dir = tempfile::tempdir().expect("dir");
+        let repo = dir.path().join("repo[1]");
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        write(&repo.join(".env.local"), "DOT=1");
+        write(&repo.join("root.txt"), "root");
+        write(&repo.join("sub/nested.txt"), "nested");
+        write(&repo.join("nested/deep/a.key"), "key");
+        write(&repo.join(INCLUDE_FILE), "*.local\n*.txt\n**/*.key\n");
+
+        assert_eq!(copy_includes(&repo, &worktree), 3);
+        assert!(worktree.join(".env.local").is_file());
+        assert!(worktree.join("root.txt").is_file());
+        assert!(!worktree.join("sub/nested.txt").exists());
+        assert!(worktree.join("nested/deep/a.key").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_directory_skips_nested_symlinks() {
+        let repo = tempfile::tempdir().expect("repo");
+        let worktree = tempfile::tempdir().expect("worktree");
+        write(&repo.path().join("vendor/real.txt"), "ok");
+        write(&repo.path().join("extra/other.txt"), "other");
+        std::os::unix::fs::symlink(
+            repo.path().join("vendor/real.txt"),
+            repo.path().join("vendor/file-link.txt"),
+        )
+        .expect("file symlink");
+        std::os::unix::fs::symlink(
+            repo.path().join("extra"),
+            repo.path().join("vendor/dir-link"),
+        )
+        .expect("dir symlink");
+        write(&repo.path().join(INCLUDE_FILE), "vendor\n");
+
+        assert_eq!(copy_includes(repo.path(), worktree.path()), 1);
+        assert!(worktree.path().join("vendor/real.txt").is_file());
+        assert!(std::fs::symlink_metadata(worktree.path().join("vendor/file-link.txt")).is_err());
+        assert!(std::fs::symlink_metadata(worktree.path().join("vendor/dir-link")).is_err());
+    }
 }
