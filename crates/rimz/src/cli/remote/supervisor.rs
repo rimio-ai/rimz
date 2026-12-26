@@ -102,7 +102,9 @@ pub(super) struct LinkSupervisor {
 
 pub(super) enum LinkLoss<'a> {
     WebTunnel,
-    Zombie,
+    Zombie {
+        session_link: &'a mut SessionLinkState,
+    },
     Dropped {
         summary: Option<String>,
         session_link: &'a mut SessionLinkState,
@@ -181,26 +183,30 @@ impl LinkSupervisor {
                 self.dial_plan.as_ref(),
             )
         });
-        if let LinkLoss::Dropped {
-            summary,
-            session_link,
-        } = loss
-        {
-            outage.panel.note_ssh_error(summary.clone());
-            if ui.is_plain() {
-                let detail = summary
-                    .as_deref()
-                    .map(|summary| format!(" — {summary}"))
-                    .unwrap_or_default();
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "rimz: link to {} lost{detail} — reconnecting in the background; Ctrl-C stops",
-                    self.host,
-                );
+        let session_link = match loss {
+            LinkLoss::WebTunnel => None,
+            LinkLoss::Zombie { session_link } => Some(session_link),
+            LinkLoss::Dropped {
+                summary,
+                session_link,
+            } => {
+                outage.panel.note_ssh_error(summary.clone());
+                if ui.is_plain() {
+                    let detail = summary
+                        .as_deref()
+                        .map(|summary| format!(" — {summary}"))
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "rimz: link to {} lost{detail} — reconnecting in the background; Ctrl-C stops",
+                        self.host,
+                    );
+                }
+                Some(session_link)
             }
-            if let Some(action) = session_link.transport_lost() {
-                render_session_link_action(&self.host, action);
-            }
+        };
+        if let Some(action) = session_link.and_then(SessionLinkState::transport_lost) {
+            render_session_link_action(&self.host, action);
         }
         match wait_for_master(
             &self.plan,
@@ -353,7 +359,9 @@ pub(super) fn supervise_remote(
                     "rimz: link to {host} confirmed dead — host reachable, session silent; reconnecting now",
                 );
                 reconnect.settle_zombie_kill();
-                break 'settle LinkLoss::Zombie;
+                break 'settle LinkLoss::Zombie {
+                    session_link: &mut session_link,
+                };
             }
             match reconnect.settle(outcome.status.code(), outcome.established, attach_evidence) {
                 Verdict::CleanExit => {

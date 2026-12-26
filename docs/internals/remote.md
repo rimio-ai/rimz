@@ -390,9 +390,9 @@ Each attach session starts its own probe thread (`probe_loop`) with a fresh `Lin
 | `begin_session` | Clears session-local state, remembers whether an outage is open. | none |
 | Elapsed reaches gatetime | Marks established. | `Restore`, when the outage open at `begin_session` is still open |
 | `FirstAck` | Marks established, clears the zombie watch. | `Restore`, when an outage was open |
-| `Blackout(d)` | Arms the zombie watch, opens the outage. | `NotifyBlackout(d)`, once per outage |
+| `Blackout(d)` | Arms the zombie watch, opens a blackout outage when clear. | `NotifyBlackout(d)`, when no outage was open |
 | `Recovered` | Clears the zombie watch. | `Restore`, when an outage was open |
-| `transport_lost` | Opens the outage. | `NotifyTransportLoss`, when no outage was open |
+| `transport_lost` | Marks the outage transport-lost, escalating from clear or blackout. | `NotifyTransportLoss`, once per outage |
 | Zombie watch armed and established | Schedules the next check. | `VerifyZombie` |
 | `finish` | Settles an exited child. | none |
 
@@ -433,7 +433,7 @@ The scales disagree on purpose: low nonzero loss can open an alert episode while
 
 Alerts split across two delivery paths, by who can still reach the user. The delivery channels for each event are tabled in [sidebar/notifications.md](./sidebar/notifications.md#remote-link-alerts).
 
-The local supervisor owns outage alerts, because a dead link cannot rely on the remote-rendered sidebar. On a terminal attach, a drop that opens an outage and every link-restored edge emit terminal-local OSC and BEL (when stderr is a terminal) plus notification handlers, each as far as the `[notifications]` settings allow. A probe blackout emits the terminal-local signals only, because it is a local stall and not a confirmed drop.
+The local supervisor owns outage alerts, because a dead link cannot rely on the remote-rendered sidebar. On a terminal attach, the first confirmed transport loss in an outage (an OpenSSH drop or a zombie kill, including one that follows a probe blackout) and every link-restored edge emit terminal-local OSC and BEL (when stderr is a terminal) plus notification handlers, each as far as the `[notifications]` settings allow. A probe blackout emits the terminal-local signals only, because it is a local stall and not a confirmed drop.
 
 The remote sidebar owns degraded-but-alive links. They surface through the footer badge alone and raise no bell or handler. `LinkNotificationState` in `sidebar/notify.rs` still bounds a health episode for the record: ten seconds of fresh degraded or bad stats opens one, thirty seconds of fresh good stats closes it, and stale stats pause both clocks. An expired or missing sidecar closes an open episode at once. Each edge writes a `link_alert` diagnostic carrying the tier, RTT, miss percentage, episode start, and recovery duration.
 
