@@ -1280,6 +1280,195 @@ fn workspace_record_setters_update_only_their_own_fields() {
 }
 
 #[test]
+fn workspace_record_writers_preserve_or_refresh_identity_by_role() {
+    let claude = AgentKind::new_unchecked("claude");
+    let codex = AgentKind::new_unchecked("codex");
+    let pi = AgentKind::new_unchecked("pi");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let personal: crate::ids::LoginName = "personal".parse().unwrap();
+    let team: crate::ids::LoginName = "team".parse().unwrap();
+    let ops: crate::ids::LoginName = "ops".parse().unwrap();
+    let bash = record::AgentShell {
+        name: "bash".into(),
+        path: "/bin/bash".into(),
+    };
+    let new_skipped = vec![record::SkippedSetting {
+        setting: "agents.mode".to_owned(),
+        message: "replaced skip".to_owned(),
+    }];
+
+    for case in [
+        "set_terminal_path",
+        "set_skipped_settings",
+        "switch_room_login",
+        "unpin_room_logins",
+        "pin_room_logins",
+        "set_room_birth_settings",
+        "record_workspace",
+        "record_workspace_renamed_session",
+        "record_room_bin",
+        "rewrite_workspace_identity",
+    ] {
+        for scenario in ["same_project_linked_worktree", "moved_project", "no_prior"] {
+            if matches!(
+                case,
+                "record_workspace_renamed_session"
+                    | "record_room_bin"
+                    | "rewrite_workspace_identity"
+            ) && scenario != "same_project_linked_worktree"
+            {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let project = dir.path().join("project");
+            let linked_wt = dir.path().join("linked-worktree");
+            let moved_project = dir.path().join("moved-project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&linked_wt).unwrap();
+            std::fs::create_dir_all(&moved_project).unwrap();
+
+            let base_ws = WorkspaceResolver::resolve(&project, None).unwrap();
+            let paths = StatePaths::under(base_ws.workspace_id.clone(), dir.path()).unwrap();
+            let runtime = RuntimePaths::under(base_ws.workspace_id.clone(), dir.path()).unwrap();
+            let store = Store::open(paths.clone(), runtime).unwrap();
+
+            let mut seeded = record::WorkspaceRecord::from_resolved(&base_ws);
+            seeded.session_name = "recorded-session".to_owned();
+            seeded.rimz_bin = Some(PathBuf::from("/opt/rimz/bin/rimz"));
+            seeded.rimz_build = Some("build-seed".to_owned());
+            seeded.host_pid_ns = crate::proc::pid_namespace_id()
+                .map(ToOwned::to_owned)
+                .or_else(|| Some("pid-ns-seed".to_owned()));
+            seeded.pins = crate::ids::RoomLogins::from([
+                (claude.clone(), work.clone()),
+                (codex.clone(), personal.clone()),
+            ]);
+            seeded.remote_control_off = BTreeSet::from([claude.clone()]);
+            seeded.agent_shell = Some(record::AgentShell {
+                name: "zsh".into(),
+                path: "/usr/bin/zsh".into(),
+            });
+            seeded.terminal_path = Some("/seed/bin:/usr/bin".to_owned());
+            seeded.skipped = vec![record::SkippedSetting {
+                setting: "agents.shell".to_owned(),
+                message: "seeded skip".to_owned(),
+            }];
+            if scenario != "no_prior" {
+                record::write(&paths, &seeded).unwrap();
+            }
+
+            let mut caller = base_ws.clone();
+            match scenario {
+                "same_project_linked_worktree" => {
+                    caller.worktree_root = linked_wt.clone();
+                    caller.session_name = if case == "record_workspace" {
+                        "recorded-session".to_owned()
+                    } else {
+                        "caller-session".to_owned()
+                    };
+                }
+                "moved_project" => {
+                    caller.project_root = moved_project.clone();
+                    caller.worktree_root = moved_project.clone();
+                    caller.session_name = "moved-session".to_owned();
+                }
+                "no_prior" => {
+                    caller.worktree_root = linked_wt.clone();
+                    caller.session_name = "fresh-session".to_owned();
+                }
+                _ => unreachable!(),
+            }
+
+            let rimz_bin_file = dir.path().join("rimz-next");
+            std::fs::write(&rimz_bin_file, b"bin").unwrap();
+
+            match case {
+                "set_terminal_path" => {
+                    store
+                        .set_terminal_path(&caller, Some("/new/bin".to_owned()))
+                        .unwrap();
+                }
+                "set_skipped_settings" => {
+                    store
+                        .set_skipped_settings(&caller, new_skipped.clone())
+                        .unwrap();
+                }
+                "switch_room_login" => {
+                    store.switch_room_login(&caller, &claude, &team).unwrap();
+                }
+                "unpin_room_logins" => {
+                    if scenario == "no_prior" {
+                        continue;
+                    }
+                    store.unpin_room_logins(&caller, [&codex]).unwrap();
+                }
+                "pin_room_logins" => {
+                    let extra = crate::ids::RoomLogins::from([(pi.clone(), ops.clone())]);
+                    store.pin_room_logins(&caller, &extra).unwrap();
+                }
+                "set_room_birth_settings" => {
+                    let off = BTreeSet::from([codex.clone()]);
+                    store
+                        .set_room_birth_settings(&caller, off, Some(bash.clone()))
+                        .unwrap();
+                }
+                "record_workspace" | "record_workspace_renamed_session" => {
+                    store.record_workspace(&caller).unwrap();
+                }
+                "record_room_bin" => {
+                    store
+                        .record_room_bin_with_host_ns(
+                            &caller,
+                            rimz_bin_file.clone(),
+                            "build-next".to_owned(),
+                            false,
+                        )
+                        .unwrap();
+                }
+                "rewrite_workspace_identity" => {
+                    store.rewrite_workspace_identity(&caller).unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            let actual = record::read(&paths.workspace_record).unwrap();
+            let context = format!("{case}/{scenario}");
+            match scenario {
+                "same_project_linked_worktree" => match case {
+                    "record_room_bin" | "rewrite_workspace_identity" => {
+                        assert_eq!(actual.worktree_root, Some(linked_wt), "{context}");
+                        assert_eq!(actual.session_name, "caller-session", "{context}");
+                        assert_eq!(actual.pins, seeded.pins, "{context}");
+                    }
+                    "record_workspace_renamed_session" => {
+                        assert_eq!(actual.worktree_root, Some(project), "{context}");
+                        assert_eq!(actual.session_name, "caller-session", "{context}");
+                        assert_eq!(actual.pins, seeded.pins, "{context}");
+                    }
+                    _ => {
+                        assert_eq!(actual.worktree_root, Some(project), "{context}");
+                        assert_eq!(actual.session_name, "recorded-session", "{context}");
+                        assert_eq!(actual.project_root, seeded.project_root, "{context}");
+                        assert_eq!(actual.root_class, seeded.root_class, "{context}");
+                    }
+                },
+                "moved_project" => {
+                    assert_eq!(actual.project_root, moved_project, "{context}");
+                    assert_eq!(actual.worktree_root, Some(moved_project), "{context}");
+                    assert_eq!(actual.session_name, "moved-session", "{context}");
+                    assert_eq!(actual.rimz_bin, seeded.rimz_bin, "{context}");
+                }
+                "no_prior" => {
+                    assert_eq!(actual.worktree_root, Some(linked_wt), "{context}");
+                    assert_eq!(actual.session_name, "fresh-session", "{context}");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
 fn room_logins_freeze_at_birth_and_survive_a_generic_rerecord() {
     let dir = tempfile::tempdir().expect("tempdir");
     let project = dir.path().join("project");
