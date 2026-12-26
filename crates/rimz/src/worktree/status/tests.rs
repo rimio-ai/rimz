@@ -1047,3 +1047,133 @@ fn project_branch_status_projects_stack_ci_and_unread_cases() {
         "no-forge"
     );
 }
+
+#[test]
+fn project_status_unread_reason_precedence() {
+    let failed_probe = RepoProbe {
+        refreshed_at_ms: 1_700_000_060_000,
+        ok: false,
+        consecutive_failures: 1,
+        last_ok_at_ms: Some(1_700_000_000_000),
+        failure_reason: Some(ProbeFailureReason::Auth),
+    };
+    let detached_unbound_cache = PrStateCache {
+        repos: BTreeMap::from([(GH_REPO.to_owned(), failed_probe.clone())]),
+        ..PrStateCache::default()
+    };
+    let detached_unbound = project_status(
+        checkout(None, Some("head-1")),
+        None,
+        gh_forge(),
+        Some(&detached_unbound_cache),
+    );
+    assert_eq!(detached_unbound.summary().unread, Some("detached"));
+    let detached_val = serde_json::to_value(&detached_unbound).unwrap();
+    assert_eq!(detached_val["pr"], Value::Null);
+    assert_eq!(detached_val["ci"], Value::Null);
+    assert_eq!(detached_val["freshness"]["state"], "unread");
+    assert_eq!(detached_val["freshness"]["reason"], "detached");
+    assert_eq!(detached_val["freshness"]["read_at"], Value::Null);
+    assert_eq!(
+        detached_val["freshness"]["last_ok_at"],
+        "2023-11-14T22:13:20Z"
+    );
+    assert_eq!(
+        detached_val["freshness"]["last_failure"],
+        json!({"at": "2023-11-14T22:14:20Z", "reason": "auth"})
+    );
+
+    let other_branch_link = PrLink {
+        open: None,
+        branch: Some("other".to_owned()),
+        head_branch: None,
+        cross_repo: None,
+        incarnation: None,
+        state: WorktreePrState::Open,
+        number: Some(42),
+        url: Some("https://github.com/org/repo/pull/42".to_owned()),
+        ci: Some(WorktreeCi::Passing),
+        ci_sha: Some("head-1".to_owned()),
+        merge_sha: None,
+        stack: PrStack::default(),
+    };
+    let failed_without_seen_cache = PrStateCache {
+        states: BTreeMap::from([(PATH.to_owned(), other_branch_link)]),
+        path_repos: BTreeMap::from([(PATH.to_owned(), GH_REPO.to_owned())]),
+        repos: BTreeMap::from([(GH_REPO.to_owned(), failed_probe)]),
+        ..PrStateCache::default()
+    };
+    let failed_without_seen = project_status(
+        checkout(Some("feat"), Some("head-1")),
+        None,
+        gh_forge(),
+        Some(&failed_without_seen_cache),
+    );
+    assert_eq!(failed_without_seen.summary().unread, Some("not-probed"));
+    let failed_val = serde_json::to_value(&failed_without_seen).unwrap();
+    assert_eq!(failed_val["pr"], Value::Null);
+    assert_eq!(failed_val["ci"], Value::Null);
+    assert_eq!(failed_val["freshness"]["state"], "unread");
+    assert_eq!(failed_val["freshness"]["reason"], "not-probed");
+    assert_eq!(failed_val["freshness"]["read_at"], Value::Null);
+    assert_eq!(
+        failed_val["freshness"]["last_ok_at"],
+        "2023-11-14T22:13:20Z"
+    );
+    assert_eq!(failed_val["freshness"]["last_failure"]["reason"], "auth");
+
+    let old_incarnation: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let new_incarnation: Timestamp = "2026-02-01T00:00:00Z".parse().unwrap();
+    let both_differ_cache = PrStateCache {
+        states: BTreeMap::from([(
+            PATH.to_owned(),
+            PrLink {
+                open: None,
+                branch: Some("feat".to_owned()),
+                head_branch: None,
+                cross_repo: None,
+                incarnation: Some(old_incarnation),
+                state: WorktreePrState::Open,
+                number: Some(42),
+                url: Some("https://github.com/org/repo/pull/42".to_owned()),
+                ci: Some(WorktreeCi::Passing),
+                ci_sha: Some("head-1".to_owned()),
+                merge_sha: None,
+                stack: PrStack::default(),
+            },
+        )]),
+        path_repos: BTreeMap::from([(PATH.to_owned(), GH_REPO.to_owned())]),
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_000_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_700_000_000_000),
+                failure_reason: None,
+            },
+        )]),
+        target_seen: BTreeMap::from([(
+            PATH.to_owned(),
+            TargetStamp {
+                branch: "feat".to_owned(),
+                incarnation: Some(old_incarnation),
+            },
+        )]),
+        ..PrStateCache::default()
+    };
+    let both_differ = project_status(
+        checkout(Some("other"), Some("head-1")),
+        Some(new_incarnation),
+        gh_forge(),
+        Some(&both_differ_cache),
+    );
+    assert_eq!(both_differ.summary().unread, Some("branch-changed"));
+    let both_val = serde_json::to_value(&both_differ).unwrap();
+    assert_eq!(both_val["pr"], Value::Null);
+    assert_eq!(both_val["ci"], Value::Null);
+    assert_eq!(both_val["freshness"]["state"], "unread");
+    assert_eq!(both_val["freshness"]["reason"], "branch-changed");
+    assert_eq!(both_val["freshness"]["read_at"], Value::Null);
+    assert_eq!(both_val["freshness"]["last_ok_at"], "2023-11-14T22:13:20Z");
+}
