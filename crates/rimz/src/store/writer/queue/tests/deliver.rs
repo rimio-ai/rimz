@@ -1019,6 +1019,105 @@ fn correlated_ack_aligns_headered_and_mixed_batches() {
 }
 
 #[test]
+fn correlated_ack_confirms_younger_batch_ahead_of_older_in_prompt_order() {
+    for (name, older_texts, younger_texts, prompt) in [
+        (
+            "younger directly before older",
+            &["older text"][..],
+            &["younger text"][..],
+            "younger text\n\nolder text",
+        ),
+        (
+            "stray prefix before younger then older",
+            &["older text"][..],
+            &["younger text"][..],
+            "stray prefix\n\nyounger text\n\nolder text",
+        ),
+        (
+            "multi-member younger batch before multi-member older batch",
+            &["older one", "older two"][..],
+            &["younger one", "younger two"][..],
+            "younger one\n\nyounger two\n\nolder one\n\nolder two",
+        ),
+    ] {
+        let q = Queue::new();
+        let mut next_id = 1u64;
+        let older_batch_id = message_id(next_id);
+        let mut older_ids = Vec::new();
+        let mut head = None;
+        for text in older_texts {
+            let id = next_id;
+            next_id += 1;
+            let sent = q.sent_with(id, |record| {
+                record.batch_id = Some(older_batch_id.clone());
+                record.text = (*text).to_owned();
+            });
+            older_ids.push(sent.message_id.clone());
+            head.get_or_insert(sent);
+        }
+        let younger_batch_id = message_id(next_id);
+        let mut younger_ids = Vec::new();
+        for text in younger_texts {
+            let id = next_id;
+            next_id += 1;
+            let sent = q.sent_with(id, |record| {
+                record.batch_id = Some(younger_batch_id.clone());
+                record.text = (*text).to_owned();
+            });
+            younger_ids.push(sent.message_id.clone());
+        }
+        let head = head.expect("older record");
+        let card = AgentCardRef::new(&head.kind, &head.agent_id, None);
+        let confirmed = q
+            .confirm_delivered_for_card_with(
+                card,
+                DeliveryAck::TurnStarted {
+                    prompt: Some(prompt),
+                },
+                None,
+                0,
+                "session",
+                |_, _| {},
+            )
+            .unwrap();
+
+        let confirmed_ids: Vec<Vec<MessageId>> = confirmed
+            .iter()
+            .map(|batch| {
+                batch
+                    .records
+                    .iter()
+                    .map(|record| record.message_id.clone())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            confirmed_ids,
+            vec![younger_ids, older_ids],
+            "{name}: batches must confirm in prompt order"
+        );
+        let ranges: Vec<&str> = confirmed
+            .iter()
+            .map(|batch| &prompt[batch.prompt_range.clone().expect("prompt range")])
+            .collect();
+        assert!(
+            ranges[0].contains(younger_texts[0]) && !ranges[0].contains(older_texts[0]),
+            "{name}: first slice was {:?}",
+            ranges[0]
+        );
+        assert!(
+            ranges[1].contains(older_texts[0]) && !ranges[1].contains(younger_texts[0]),
+            "{name}: second slice was {:?}",
+            ranges[1]
+        );
+        assert!(
+            q.live().is_empty(),
+            "{name}: both batches must leave the live queue"
+        );
+    }
+}
+
+#[test]
 fn in_flight_user_text_inside_a_later_notice_does_not_confirm_the_user() {
     use crate::store::message::{HarnessNotice, classify_submitted_prompt};
     use crate::transcript::SectionOrigin;
