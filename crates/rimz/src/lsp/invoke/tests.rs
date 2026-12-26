@@ -181,7 +181,7 @@ fn server_error_and_exit_codes_three_and_four_are_one_class() {
         }
         .into(),
         QueryErr::UncoveredExtension {
-            extension: "md".into(),
+            extension: Some("md".into()),
             coverage: BTreeMap::new(),
         },
         QueryErr::NoNavigatingServer {

@@ -2026,3 +2026,23 @@ fn is_dirty_resolves_symlinks_and_ignores_dead_or_stopped_brokers() {
         "stopped broker entry must not mark file dirty"
     );
 }
+
+#[test]
+fn unchecked_detail_handles_extensionless_and_dotted_paths() {
+    assert_eq!(
+        unchecked_detail(Path::new("Makefile")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("dir/Dockerfile")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("foo.")),
+        "no navigating server configured for files without an extension"
+    );
+    assert_eq!(
+        unchecked_detail(Path::new("a.py")),
+        "no navigating server configured for .py"
+    );
+}

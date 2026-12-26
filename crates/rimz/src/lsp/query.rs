@@ -312,11 +312,12 @@ pub enum QueryErr {
     #[error(transparent)]
     Server(#[from] ServerErr),
     #[error(
-        "no language server handles .{extension} files{coverage}; use grep for this target",
+        "no language server handles {subject}{coverage}; use grep for this target",
+        subject = format_extension(extension.as_deref()),
         coverage = format_coverage(coverage)
     )]
     UncoveredExtension {
-        extension: String,
+        extension: Option<String>,
         coverage: BTreeMap<String, Vec<String>>,
     },
     #[error(
@@ -431,6 +432,13 @@ pub(super) fn missing_column(
         item,
     }
     .into()
+}
+
+fn format_extension(extension: Option<&str>) -> String {
+    match extension {
+        Some(extension) => format!(".{extension} files"),
+        None => "files without an extension".into(),
+    }
 }
 
 fn format_coverage(coverage: &BTreeMap<String, Vec<String>>) -> String {

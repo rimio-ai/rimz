@@ -3307,7 +3307,11 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
     }
     for error in [
         QueryErr::UncoveredExtension {
-            extension: "txt".into(),
+            extension: Some("txt".into()),
+            coverage: BTreeMap::new(),
+        },
+        QueryErr::UncoveredExtension {
+            extension: None,
             coverage: BTreeMap::new(),
         },
         QueryErr::NoNavigatingServer {

@@ -473,3 +473,92 @@ fn execute_uses_configured_rust_analyzer_kind_for_alias_pass() {
         Some(crate::config::LspServerKind::RustAnalyzer)
     );
 }
+
+#[test]
+fn extensionless_paths_are_rejected_without_explicit_server() {
+    let root = Path::new("/checkout");
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["rust-analyzer"],
+        "extensions": ["rs"],
+        "root-markers": []
+    }))
+    .unwrap();
+    let ruff_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["ruff", "server"],
+        "extensions": ["py"],
+        "root-markers": []
+    }))
+    .unwrap();
+    let mut rust_entry = entry(root);
+    rust_entry.kind = Some(crate::config::LspServerKind::RustAnalyzer);
+    rust_entry.state = State::Stopped {
+        reason: registry::StopReason::MemoryPressure,
+        at_ms: 0,
+    };
+    let entries = vec![rust_entry];
+    let rust_servers = BTreeMap::from([("rust".to_owned(), rust_cfg)]);
+    let ruff_servers = BTreeMap::from([("ruff".to_owned(), ruff_cfg)]);
+    let selected_server = |result: std::result::Result<Entry, QueryErr>| match result {
+        Err(QueryErr::Server(ServerErr::MemoryPressure { server, .. })) => server,
+        other => panic!("expected selection to reach stopped entry, got {other:?}"),
+    };
+
+    for path in ["Makefile", "foo."] {
+        let error = select(
+            root,
+            &entries,
+            &rust_servers,
+            None,
+            Some(Path::new(path)),
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.exit_code(), error.server_error().is_some()),
+            (1, false),
+            "{path}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "no language server handles files without an extension (rust covers .rs); use grep for this target",
+            "{path}"
+        );
+    }
+
+    let no_nav = select(
+        root,
+        &entries,
+        &ruff_servers,
+        None,
+        Some(Path::new("Makefile")),
+        Some(Surface::Cli),
+    )
+    .unwrap_err();
+    assert_eq!(
+        no_nav.to_string(),
+        "no language server handles files without an extension; use grep for this target"
+    );
+
+    assert_eq!(
+        selected_server(select(
+            root,
+            &entries,
+            &rust_servers,
+            Some("rust"),
+            Some(Path::new("Makefile")),
+            Some(Surface::Cli),
+        )),
+        "rust"
+    );
+    assert_eq!(
+        selected_server(select(
+            root,
+            &entries,
+            &rust_servers,
+            None,
+            None,
+            Some(Surface::Cli),
+        )),
+        "rust"
+    );
+}
