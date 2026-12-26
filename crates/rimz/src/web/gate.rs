@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-use super::{Result, WebCredential, WebErr};
+use super::{Result, WebAuth, WebCredential, WebErr};
 
 const MAX_REQUEST_HEAD: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
@@ -19,13 +19,6 @@ const MAX_UNAUTHENTICATED: usize = 64;
 const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const BASIC_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"RimZ\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GateAuth {
-    pub header_name: String,
-    pub allowed_users: Vec<String>,
-    pub authorization: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayTarget {
@@ -171,7 +164,8 @@ pub(super) fn serve(
     listen: SocketAddr,
     upstream: SocketAddr,
     allow: Vec<Cidr>,
-    auth: Option<GateAuth>,
+    auth: WebAuth,
+    auth_users: Vec<String>,
 ) -> Result<()> {
     let (credential, tokens) = super::ttyd::gate_credentials()?;
     let authorization = credential.authorization();
@@ -180,6 +174,7 @@ pub(super) fn serve(
         source,
     })?;
     let unauthenticated = UnauthenticatedSlots::new(MAX_UNAUTHENTICATED);
+    let trusted_header = matches!(auth, WebAuth::TrustedHeader { .. });
     loop {
         let (client, peer) = match listener.accept() {
             Ok(connection) => connection,
@@ -191,44 +186,50 @@ pub(super) fn serve(
                 });
             }
         };
-        if !public_peer_allowed(peer.ip(), &allow, auth.is_some()) {
+        if !public_peer_allowed(peer.ip(), &allow, trusted_header) {
             continue;
         }
         let Some(slot) = unauthenticated.acquire() else {
             continue;
         };
-        if let Some(auth) = auth.clone() {
-            let _ = std::thread::Builder::new().spawn(move || {
-                relay_authorized(
-                    client,
-                    || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
-                    Some(&auth.header_name),
-                    &auth.allowed_users,
-                    &auth.authorization,
-                    None,
-                    HeadLimits {
-                        deadline: HEAD_DEADLINE,
-                        slot: Some(slot),
-                    },
-                );
-            });
-        } else {
-            let tokens = tokens.clone();
-            let authorization = authorization.clone();
-            let _ = std::thread::Builder::new().spawn(move || {
-                relay_authorized(
-                    client,
-                    || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
-                    None,
-                    &[],
-                    &authorization,
-                    Some(&tokens),
-                    HeadLimits {
-                        deadline: HEAD_DEADLINE,
-                        slot: Some(slot),
-                    },
-                );
-            });
+        match &auth {
+            WebAuth::TrustedHeader { header } => {
+                let header = header.clone();
+                let allowed_users = auth_users.clone();
+                let authorization = authorization.clone();
+                let _ = std::thread::Builder::new().spawn(move || {
+                    relay_authorized(
+                        client,
+                        || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
+                        Some(&header),
+                        &allowed_users,
+                        &authorization,
+                        None,
+                        HeadLimits {
+                            deadline: HEAD_DEADLINE,
+                            slot: Some(slot),
+                        },
+                    );
+                });
+            }
+            WebAuth::Basic => {
+                let tokens = tokens.clone();
+                let authorization = authorization.clone();
+                let _ = std::thread::Builder::new().spawn(move || {
+                    relay_authorized(
+                        client,
+                        || TcpStream::connect_timeout(&upstream, UPSTREAM_CONNECT_TIMEOUT),
+                        None,
+                        &[],
+                        &authorization,
+                        Some(&tokens),
+                        HeadLimits {
+                            deadline: HEAD_DEADLINE,
+                            slot: Some(slot),
+                        },
+                    );
+                });
+            }
         }
     }
 }
