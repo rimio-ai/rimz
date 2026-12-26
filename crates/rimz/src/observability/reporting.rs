@@ -155,6 +155,7 @@ fn hash_parts(parts: &[String]) -> u64 {
 
 struct RateLimiter {
     windows: HashMap<u64, Window>,
+    earliest_start_ms: u64,
 }
 
 struct Window {
@@ -166,24 +167,54 @@ impl RateLimiter {
     fn new() -> Self {
         Self {
             windows: HashMap::new(),
+            earliest_start_ms: u64::MAX,
         }
     }
 
     fn over_budget(&mut self, key: u64, now_ms: u64) -> bool {
-        if self.windows.len() > RATE_LIMIT_MAX_KEYS {
+        if let Some(window) = self.windows.get_mut(&key) {
+            let mut rolled_earliest = false;
+            if now_ms.saturating_sub(window.start_ms) >= RATE_LIMIT_WINDOW_MS {
+                rolled_earliest = window.start_ms == self.earliest_start_ms;
+                window.start_ms = now_ms;
+                window.count = 0;
+            }
+            window.count += 1;
+            let over = window.count > RATE_LIMIT_BURST;
+            if rolled_earliest {
+                self.recompute_earliest();
+            }
+            return over;
+        }
+        if self.windows.len() >= RATE_LIMIT_MAX_KEYS {
+            if now_ms.saturating_sub(self.earliest_start_ms) < RATE_LIMIT_WINDOW_MS {
+                return true;
+            }
             self.windows
                 .retain(|_, window| now_ms.saturating_sub(window.start_ms) < RATE_LIMIT_WINDOW_MS);
+            self.recompute_earliest();
+            if self.windows.len() >= RATE_LIMIT_MAX_KEYS {
+                return true;
+            }
         }
-        let window = self.windows.entry(key).or_insert(Window {
-            start_ms: now_ms,
-            count: 0,
-        });
-        if now_ms.saturating_sub(window.start_ms) >= RATE_LIMIT_WINDOW_MS {
-            window.start_ms = now_ms;
-            window.count = 0;
-        }
-        window.count += 1;
-        window.count > RATE_LIMIT_BURST
+        self.earliest_start_ms = self.earliest_start_ms.min(now_ms);
+        self.windows.insert(
+            key,
+            Window {
+                start_ms: now_ms,
+                count: 1,
+            },
+        );
+        false
+    }
+
+    fn recompute_earliest(&mut self) {
+        self.earliest_start_ms = self
+            .windows
+            .values()
+            .map(|window| window.start_ms)
+            .min()
+            .unwrap_or(u64::MAX);
     }
 }
 
@@ -469,6 +500,65 @@ mod tests {
         assert!(
             !limiter.over_budget(99, RATE_LIMIT_WINDOW_MS),
             "an independent key has an independent budget",
+        );
+    }
+
+    #[test]
+    fn rate_limiter_bounds_tracked_keys_and_reopens_after_expiry() {
+        let mut limiter = RateLimiter::new();
+        for key in 0..RATE_LIMIT_MAX_KEYS as u64 {
+            assert!(
+                !limiter.over_budget(key, 0),
+                "key {key} within key cap passes"
+            );
+        }
+        assert_eq!(limiter.windows.len(), RATE_LIMIT_MAX_KEYS);
+
+        for key in RATE_LIMIT_MAX_KEYS as u64..5_000 {
+            assert!(
+                limiter.over_budget(key, 1_000),
+                "unseen key {key} past live key cap must drop"
+            );
+            assert!(
+                limiter.windows.len() <= RATE_LIMIT_MAX_KEYS,
+                "tracked keys must not exceed {RATE_LIMIT_MAX_KEYS}"
+            );
+        }
+
+        for i in 1..RATE_LIMIT_BURST {
+            assert!(
+                !limiter.over_budget(0, 1_000),
+                "already-tracked key still gets event {i} of its burst"
+            );
+        }
+        assert!(
+            limiter.over_budget(0, 1_000),
+            "already-tracked key still enforces burst limit while saturated"
+        );
+
+        assert!(
+            !limiter.over_budget(9_999, RATE_LIMIT_WINDOW_MS),
+            "expired windows prune and admit new keys again"
+        );
+        assert_eq!(limiter.windows.len(), 1);
+
+        let mut staggered = RateLimiter::new();
+        assert!(!staggered.over_budget(0, 0));
+        for key in 1..RATE_LIMIT_MAX_KEYS as u64 {
+            assert!(!staggered.over_budget(key, 10_000));
+        }
+        assert!(
+            staggered.over_budget(10_000, RATE_LIMIT_WINDOW_MS - 1),
+            "no window has expired yet"
+        );
+        assert!(
+            !staggered.over_budget(10_000, RATE_LIMIT_WINDOW_MS),
+            "oldest window expired so one slot reopened"
+        );
+        assert_eq!(staggered.windows.len(), RATE_LIMIT_MAX_KEYS);
+        assert!(
+            staggered.over_budget(10_001, RATE_LIMIT_WINDOW_MS),
+            "remaining keys at 10_000..=60_000 keep the table full"
         );
     }
 

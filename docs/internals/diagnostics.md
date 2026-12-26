@@ -530,7 +530,7 @@ The host's render panic hook records `renderer_panic` locally and reaches Sentry
 
 - It tags `rimz::agent::turn_error` events `fault=agent` and every other bridge event `fault=rimz`, so triage separates observed provider conditions from RimZ bugs.
 - It pins a stable fingerprint from the `rimz` namespace, tracing target, optional `operation` tag, and optional message (`crates/rimz/src/observability/reporting.rs::fingerprint_components`), so an unsymbolicated release stack cannot split one callsite across issues and one resolve sticks; when `sentry-tracing` moves an error-carrying callsite's message into the exception, target and `operation` keep it grouped.
-- It allows five events per minute per fingerprint (`crates/rimz/src/observability/reporting.rs::RateLimiter::over_budget`), so a `warn!` on a per-frame sidebar path cannot flood the project.
+- It allows five events per minute per fingerprint across at most 1,024 live fingerprints (`crates/rimz/src/observability/reporting.rs::RateLimiter::over_budget`), dropping unseen fingerprints while the table is full until a window expires, so a `warn!` on a per-frame sidebar path or a high-cardinality error message cannot flood the project or grow memory unboundedly.
 
 A panic or manual capture carries no target, so `before_send` still strips its hostname while leaving it without a `fault` tag, with Sentry's default grouping, and unthrottled.
 
