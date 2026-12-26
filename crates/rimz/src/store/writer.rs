@@ -472,7 +472,8 @@ impl Store {
         self.commit(|txn| {
             let prior = record::read_optional(&txn.paths.workspace_record)?;
             let mut publish = prior.is_none();
-            let mut record = rebuild_workspace_record(prior, workspace);
+            let mut record =
+                rebuild_workspace_record(prior, workspace, WorkspaceIdentity::PreserveSameProject);
             record.remote_control_off = off;
             record.agent_shell = agent_shell;
             if !crate::config::Isolation::process_in_mount_view()
@@ -496,7 +497,11 @@ impl Store {
         terminal_path: Option<String>,
     ) -> Result<()> {
         self.commit(|txn| {
-            let mut record = load_workspace_record(txn.paths, workspace)?;
+            let mut record = load_workspace_record(
+                txn.paths,
+                workspace,
+                WorkspaceIdentity::PreserveSameProject,
+            )?;
             record.terminal_path = terminal_path;
             record::write(txn.paths, &record)?;
             Ok(())
@@ -510,7 +515,11 @@ impl Store {
         skipped: Vec<record::SkippedSetting>,
     ) -> Result<()> {
         self.commit(|txn| {
-            let mut record = load_workspace_record(txn.paths, workspace)?;
+            let mut record = load_workspace_record(
+                txn.paths,
+                workspace,
+                WorkspaceIdentity::PreserveSameProject,
+            )?;
             record.skipped = skipped;
             record::write(txn.paths, &record)?;
             Ok(())
@@ -525,7 +534,11 @@ impl Store {
         name: &crate::ids::LoginName,
     ) -> Result<Option<crate::ids::LoginName>> {
         self.commit(|txn| {
-            let mut record = load_workspace_record(txn.paths, workspace)?;
+            let mut record = load_workspace_record(
+                txn.paths,
+                workspace,
+                WorkspaceIdentity::PreserveSameProject,
+            )?;
             let prior = record.pins.insert(kind.clone(), name.clone());
             record::write(txn.paths, &record)?;
             Ok(prior)
@@ -539,7 +552,11 @@ impl Store {
         kinds: impl IntoIterator<Item = &'a AgentKind>,
     ) -> Result<crate::ids::RoomLogins> {
         self.commit(|txn| {
-            let mut record = load_workspace_record(txn.paths, workspace)?;
+            let mut record = load_workspace_record(
+                txn.paths,
+                workspace,
+                WorkspaceIdentity::PreserveSameProject,
+            )?;
             let mut removed = crate::ids::RoomLogins::new();
             for kind in kinds {
                 if let Some(name) = record.pins.remove(kind) {
@@ -563,7 +580,11 @@ impl Store {
             return Ok(());
         }
         self.commit(|txn| {
-            let mut record = load_workspace_record(txn.paths, workspace)?;
+            let mut record = load_workspace_record(
+                txn.paths,
+                workspace,
+                WorkspaceIdentity::PreserveSameProject,
+            )?;
             for (kind, name) in requested {
                 if let Some(current) = record.pins.get(kind)
                     && current != name
@@ -608,7 +629,7 @@ impl Store {
             }
             event_log::replace_all(&paths.events_log, &events)?;
 
-            let record = load_workspace_record(paths, workspace)?;
+            let record = load_workspace_record(paths, workspace, WorkspaceIdentity::Refresh)?;
             record::write(paths, &record)?;
             Ok((
                 (messages_rewritten, events_rewritten),
@@ -1196,6 +1217,13 @@ impl Store {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceIdentity {
+    Refresh,
+    PreserveSameProjectWorktree,
+    PreserveSameProject,
+}
+
 fn write_workspace_record(
     txn: &mut Txn<'_>,
     workspace: &ResolvedWorkspace,
@@ -1207,7 +1235,12 @@ fn write_workspace_record(
             || prior.session_name != workspace.session_name
             || prior.root_class != workspace.root_class
     });
-    let mut record = rebuild_workspace_record(prior, workspace);
+    let identity = if rimz_target.is_some() {
+        WorkspaceIdentity::Refresh
+    } else {
+        WorkspaceIdentity::PreserveSameProjectWorktree
+    };
+    let mut record = rebuild_workspace_record(prior, workspace, identity);
     if let Some((rimz_bin, rimz_build, stamp_host_ns)) = rimz_target {
         record.rimz_bin = Some(rimz_bin);
         record.rimz_build = Some(rimz_build);
@@ -1227,19 +1260,37 @@ fn write_workspace_record(
 fn load_workspace_record(
     paths: &StatePaths,
     workspace: &ResolvedWorkspace,
+    identity: WorkspaceIdentity,
 ) -> Result<record::WorkspaceRecord> {
     Ok(rebuild_workspace_record(
         record::read_optional(&paths.workspace_record)?,
         workspace,
+        identity,
     ))
 }
 
 fn rebuild_workspace_record(
     prior: Option<record::WorkspaceRecord>,
     workspace: &ResolvedWorkspace,
+    identity: WorkspaceIdentity,
 ) -> record::WorkspaceRecord {
     let mut record = record::WorkspaceRecord::from_resolved(workspace);
     if let Some(prior) = prior {
+        if prior.project_root == workspace.project_root {
+            match identity {
+                WorkspaceIdentity::Refresh => {}
+                WorkspaceIdentity::PreserveSameProjectWorktree => {
+                    record.worktree_root = prior.worktree_root;
+                }
+                WorkspaceIdentity::PreserveSameProject => {
+                    record.workspace_id = prior.workspace_id;
+                    record.project_root = prior.project_root;
+                    record.worktree_root = prior.worktree_root;
+                    record.session_name = prior.session_name;
+                    record.root_class = prior.root_class;
+                }
+            }
+        }
         record.rimz_bin = prior.rimz_bin;
         record.rimz_build = prior.rimz_build;
         record.host_pid_ns = prior.host_pid_ns;
