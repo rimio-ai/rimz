@@ -1590,11 +1590,15 @@ impl crate::agents::capabilities::RuntimeControlCapability for ClaudeAdapter {
         remote_liveness::probe(project_root, login_env)
     }
 
-    fn runtime_control_wiring_input_path(
+    fn runtime_control_wiring_input_paths(
         &self,
         login_env: &BTreeMap<String, String>,
-    ) -> Option<PathBuf> {
-        Some(remote_control::settings_path(login_env))
+    ) -> Vec<PathBuf> {
+        let mut paths = vec![remote_control::settings_path(login_env)];
+        if let Some(global_config) = remote_consent::global_config_path(login_env) {
+            paths.push(global_config);
+        }
+        paths
     }
 }
 

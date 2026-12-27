@@ -87,11 +87,10 @@ pub(crate) fn updater_advisory(kind: &str, login_env: &BTreeMap<String, String>)
     super::find_definition(kind)?.runtime_control_advisory(login_env)
 }
 
-pub(crate) fn wiring_input_path(
-    kind: &str,
-    login_env: &BTreeMap<String, String>,
-) -> Option<PathBuf> {
-    super::find_definition(kind)?.runtime_control_wiring_input_path(login_env)
+pub(crate) fn wiring_input_paths(kind: &str, login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    super::find_definition(kind).map_or_else(Vec::new, |definition| {
+        definition.runtime_control_wiring_input_paths(login_env)
+    })
 }
 
 #[cfg(test)]

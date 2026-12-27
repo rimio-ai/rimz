@@ -1358,11 +1358,11 @@ pub trait RuntimeControlCapability: CoreCapability {
         None
     }
 
-    fn runtime_control_wiring_input_path(
+    fn runtime_control_wiring_input_paths(
         &self,
         _login_env: &BTreeMap<String, String>,
-    ) -> Option<PathBuf> {
-        None
+    ) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     fn runtime_control_writes_history(
