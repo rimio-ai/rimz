@@ -955,8 +955,14 @@ fn redeem_credits_with(
         reserve_and_spawn(runtime, &key, reason, now, &mut spawn);
     }
     for (key, credits) in idle_credits {
+        let capacity = (claims_selected_grant(&key.kind)
+            && credits
+                .selected_grant()
+                .is_some_and(|grant| grant.use_requires_limit))
+        .then(|| ProviderCapacity::read(runtime, key))
+        .flatten();
         let facts = SpendFacts {
-            capacity: None,
+            capacity,
             extra_credits: None,
             reset_credits: Some(credits.clone()),
             rate_pct_per_day: None,
