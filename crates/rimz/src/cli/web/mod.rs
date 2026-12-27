@@ -227,13 +227,13 @@ fn open(args: WebOpenArgs, globals: &GlobalFlags) -> Result<()> {
                 .into_iter()
                 .map(|token| token.name)
                 .collect::<Vec<_>>();
-            if let [name] = names.as_slice() {
-                format!("sign in as user {name}; password: rimz web token show {name}")
-            } else {
-                format!(
+            match names.as_slice() {
+                [] => "no sign-in tokens exist; run rimz web token create <name>".to_owned(),
+                [name] => format!("sign in as user {name}; password: rimz web token show {name}"),
+                names => format!(
                     "sign in as one of {}; password: rimz web token show <name>",
                     names.join(", ")
-                )
+                ),
             }
         }
     };
