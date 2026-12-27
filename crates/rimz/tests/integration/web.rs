@@ -2052,6 +2052,120 @@ fn web_exec_rejects_unknown_session_and_lists_live_rimz_rooms() {
 
 #[cfg(unix)]
 #[test]
+fn web_exec_after_separator_treats_flag_like_url_args_as_sessions() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-exec-separator.log");
+    fixture
+        .room
+        .allow_no_trigger("share and exec validation only");
+
+    let start = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start writable daemon");
+    assert_success(&start, "start writable daemon");
+
+    let share = fixture
+        .command()
+        .args(["--mux", "tmux", "web", "share", "--session"])
+        .arg(&fixture.workspace.session_name)
+        .args(["--print"])
+        .bounded_output()
+        .expect("share room");
+    assert_success(&share, "share room");
+
+    let ttyd_log = std::fs::read_to_string(&fixture.ttyd_log).expect("read ttyd log");
+    assert!(
+        ttyd_log
+            .lines()
+            .any(|line| line.ends_with("\tweb\texec\t--")),
+        "writable daemon argv must terminate options before ttyd -a args:\n{ttyd_log}"
+    );
+    assert!(
+        ttyd_log
+            .lines()
+            .any(|line| line.ends_with("\tweb\texec\t--share\t--")),
+        "broadcast daemon argv must terminate options before ttyd -a args:\n{ttyd_log}"
+    );
+
+    for injected in ["--help", "--share", "--mux"] {
+        let writable = fixture
+            .command()
+            .args(["web", "exec", "--", injected])
+            .bounded_output()
+            .expect("run writable exec with flag-like arg");
+        assert!(!writable.status.success(), "{injected} must fail");
+        let stderr = String::from_utf8_lossy(&writable.stderr);
+        assert!(
+            stderr.contains(&format!("session `{injected}` is not a live RimZ room")),
+            "{injected}: {stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&writable.stdout).contains("Usage:"),
+            "{injected} must not print help"
+        );
+
+        let broadcast = fixture
+            .command()
+            .args(["web", "exec", "--share", "--", injected])
+            .bounded_output()
+            .expect("run broadcast exec with flag-like arg");
+        assert!(!broadcast.status.success(), "{injected} must fail");
+        let stderr = String::from_utf8_lossy(&broadcast.stderr);
+        assert!(
+            stderr.contains("this room is not shared"),
+            "{injected}: {stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&broadcast.stdout).contains("Usage:"),
+            "{injected} must not print help"
+        );
+    }
+
+    let extra_args = fixture
+        .command()
+        .args(["web", "exec", "--share", "--", "--mux", "tmux"])
+        .arg(&fixture.workspace.session_name)
+        .bounded_output()
+        .expect("run broadcast exec with multiple injected args");
+    assert!(
+        !extra_args.status.success(),
+        "multiple injected args after -- must fail without parsing flags"
+    );
+
+    let tmux_log = std::fs::read_to_string(&fixture.tmux_log).unwrap_or_default();
+    assert!(
+        !tmux_log.lines().any(|line| line.contains("attach")),
+        "rejected flag-like args must not attach:\n{tmux_log}"
+    );
+
+    let valid_share = fixture
+        .command()
+        .args(["web", "exec", "--share", "--"])
+        .arg(&fixture.workspace.session_name)
+        .bounded_output()
+        .expect("run broadcast exec with valid shared room after --");
+    assert_success(&valid_share, "broadcast exec after --");
+    let tmux_log = std::fs::read_to_string(&fixture.tmux_log).expect("read tmux log");
+    assert!(
+        tmux_log.contains(&format!(
+            "attach -t {} -r -f ignore-size",
+            fixture.workspace.session_name
+        )),
+        "{tmux_log}"
+    );
+
+    let stop = fixture
+        .command()
+        .args(["web", "stop"])
+        .bounded_output()
+        .expect("stop daemons");
+    assert_success(&stop, "stop daemons");
+}
+
+#[cfg(unix)]
+#[test]
 fn web_exec_rejects_known_stopped_session_before_attach() {
     let mut fixture = WebFixture::new("ttyd-exec-stopped.log");
     fixture

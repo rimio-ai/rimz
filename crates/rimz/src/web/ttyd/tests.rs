@@ -98,7 +98,8 @@ fn broadcast_argv_has_no_write_or_auth_and_uses_share_shim() {
             "/opt/rimz/bin/rimz",
             "web",
             "exec",
-            "--share"
+            "--share",
+            "--"
         ]
     );
     assert!(spec.args.windows(2).any(|args| args == ["-P", "3600"]));
@@ -240,7 +241,8 @@ fn argv_uses_loopback_auth_url_args_and_rimz_shim() {
             "macOptionIsMeta=true",
             "/opt/rimz/bin/rimz",
             "web",
-            "exec"
+            "exec",
+            "--"
         ]
     );
     assert!(spec.args.windows(2).any(|args| args == ["-P", "3600"]));
