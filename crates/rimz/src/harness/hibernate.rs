@@ -216,17 +216,16 @@ pub struct Policy {
 }
 
 impl Policy {
-    fn lenient(config: &MachineConfig, keep_warm: &SeatPolicy) -> Self {
+    fn lenient(config: &MachineConfig, keep_warm: &SeatPolicy, workspace_record: &Path) -> Self {
         Self {
             after: config.agents.hibernate.after().ok().flatten(),
-            remote_control: config.remote_control.clone(),
+            remote_control: crate::remote_control::room_config_at(
+                &config.remote_control,
+                workspace_record,
+            ),
             harness: config.harness.clone(),
             keep_warm: keep_warm.clone(),
         }
-    }
-
-    fn configured(&self) -> bool {
-        self.after.is_some()
     }
 }
 
@@ -613,13 +612,12 @@ fn hibernate_idle_agents_with(
         &snapshot.agent_panes,
         snapshot.now,
     );
-    if !config.agents.hibernate.enabled() {
+    if !config.agents.hibernate.enabled()
+        || config.agents.hibernate.after().ok().flatten().is_none()
+    {
         return;
     }
-    let policy = Policy::lenient(config, keep_warm);
-    if !policy.configured() {
-        return;
-    }
+    let policy = Policy::lenient(config, keep_warm, &paths.workspace_record);
     let reads =
         RuntimeReads::new(runtime).with_session(snapshot.pane_session_name.as_deref(), Some(paths));
     let mut entry_by_agent: std::collections::HashMap<
