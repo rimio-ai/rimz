@@ -380,6 +380,17 @@ pub(crate) fn resume_parked(
             continue;
         }
         clear_budget_park(runtime, &agent.kind, &agent.agent_id);
+        let capacity = provider_capacities.get(&agent.login_key());
+        if capacity.is_some_and(|capacity| {
+            capacity
+                .refused(agent, agent.effective_status(now), now)
+                .is_some()
+        }) {
+            if cached_park(&path).is_some() && read_park(&path).is_some() {
+                remove_park(&path);
+            }
+            continue;
+        }
         if let Some(record) = cached_park(&path)
             && !record.kind.is_budget()
             && !still_parked(&record, agent.last_activity)
@@ -396,14 +407,6 @@ pub(crate) fn resume_parked(
             {
                 write_park(&path, &record);
             }
-        }
-        let capacity = provider_capacities.get(&agent.login_key());
-        if capacity.is_some_and(|capacity| {
-            capacity
-                .refused(agent, agent.effective_status(now), now)
-                .is_some()
-        }) {
-            continue;
         }
         if let Some(kind) = resume_park(agent, capacity, now) {
             arm_park(&path, kind, agent.last_activity);
