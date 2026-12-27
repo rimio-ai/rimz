@@ -1461,6 +1461,35 @@ impl MachineConfig {
         config
     }
 
+    pub(crate) fn load_lenient_fresh_core() -> Arc<Self> {
+        let config_path = Self::config_path();
+        let agents_home = paths::agents_home();
+        Self::load_lenient_fresh_core_from(&config_path, &agents_home)
+    }
+
+    fn load_lenient_fresh_core_from(config_path: &Path, agents_home: &Path) -> Arc<Self> {
+        let in_mount_view = Isolation::process_in_mount_view();
+        let key = LoadMemoKey::current(config_path, agents_home, in_mount_view);
+        let current_core = StampedPath::of(config_path);
+        if let Ok(mut memo) = LOAD_MEMO.lock()
+            && memo
+                .get(&key)
+                .is_some_and(|cached| cached.stamp.core != current_core)
+        {
+            memo.remove(&key);
+        }
+        if let Ok(mut memo) = CORE_MEMO.lock() {
+            let core_key = (config_path.to_path_buf(), paths::rimz_home());
+            if memo
+                .get(&core_key)
+                .is_some_and(|cached| cached.stamp != current_core)
+            {
+                memo.remove(&core_key);
+            }
+        }
+        Self::load_lenient_with_memo_in_view(config_path, agents_home, in_mount_view)
+    }
+
     pub(crate) fn load_stamp_generation() -> u64 {
         let config_path = Self::config_path();
         let agents_home = paths::agents_home();

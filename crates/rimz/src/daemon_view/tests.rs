@@ -2001,3 +2001,88 @@ fn repair_daemon_view_on_birth_preserves_live_claude_when_blocked_in_rimzd() {
     );
     assert_eq!(*claude_only.closed_panes.lock().unwrap(), vec![claude_id]);
 }
+
+#[test]
+fn daemon_repair_tracker_observes_config_write_within_stamp_ttl() {
+    if std::env::var_os("RIMZ_TEST_TRACKER_FRESH_CORE_HOME").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "daemon_view::tests::daemon_repair_tracker_observes_config_write_within_stamp_ttl",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_TEST_TRACKER_FRESH_CORE_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let config_path = crate::config::MachineConfig::config_path();
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(&config_path, "[remote_control]\nclaude = false\n").unwrap();
+
+    let env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.path().display().to_string()),
+        ("PATH".to_owned(), String::new()),
+    ]);
+
+    crate::utils::env::with_frame(env, project.clone(), || {
+        let workspace_id = WorkspaceId::from_project_root(&project);
+        let state = StatePaths::for_project_root(&project).unwrap();
+        state.ensure_dirs().unwrap();
+        let record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
+            "layout": crate::disk::paths::WORKSPACE_LAYOUT,
+            "workspace_id": workspace_id,
+            "session_name": "rimz-ttl-race",
+            "project_root": project,
+            "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        std::fs::write(
+            &state.workspace_record,
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+
+        let _ = crate::config::MachineConfig::load_lenient();
+        let backend = MockBackgroundMux::with_panes(Vec::new());
+        let now_ms = crate::utils::time::unix_now_ms();
+        let frame = crate::sidebar::frame::assemble_frame(
+            vec![pane(Some("zsh"), Some("work"))],
+            now_ms,
+            "rimz-ttl-race".to_owned(),
+        );
+        let mut tracker = DaemonRepairTracker::new(workspace_id, "rimz-ttl-race".to_owned());
+        tracker.maintain(&backend, Some(&frame));
+        let gen_before = tracker
+            .cached
+            .as_ref()
+            .expect("tracker cached initial stamp")
+            .0
+            .config_generation;
+
+        std::fs::write(&config_path, "[remote_control]\nclaude = true\n").unwrap();
+        tracker.maintain(&backend, Some(&frame));
+        let gen_after = tracker
+            .cached
+            .as_ref()
+            .expect("tracker cached updated stamp")
+            .0
+            .config_generation;
+        assert_ne!(
+            gen_after, gen_before,
+            "DaemonRepairTracker::maintain must observe out-of-process config.toml edits within CONFIG_STAMP_TTL"
+        );
+    });
+}
