@@ -129,15 +129,7 @@ pub fn newest_run_for_child<'a>(
     child: &AgentState,
 ) -> Option<&'a RunRecord> {
     runs.iter()
-        .filter(|run| {
-            run.kind == child.kind
-                && (run.agent_id.as_ref() == Some(&child.agent_id)
-                    || run
-                        .agent_name
-                        .as_ref()
-                        .zip(child.name.as_ref())
-                        .is_some_and(|(run, child)| run == child))
-        })
+        .filter(|run| run.matches_agent(child))
         .max_by_key(|run| run.started_at)
 }
 
@@ -1747,6 +1739,42 @@ mod tests {
         assert_eq!(
             crate::harness::run::load(store.paths(), &peer.run_id).unwrap(),
             peer
+        );
+    }
+
+    #[test]
+    fn newest_run_for_child_follows_launch_id_and_skips_namesake() {
+        let workspace_id =
+            crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/repo"));
+        let mut child = AgentState::stub("codex", "session", AgentStatus::Idle);
+        child.name = Some("otter".into());
+        child.launch_id = Some("launch_otter".into());
+
+        let mut namesake = AgentState::stub("codex", "namesake", AgentStatus::Idle);
+        namesake.name = Some("otter".into());
+        namesake.launch_id = Some("launch_other".into());
+
+        let mut run = RunRecord::new(
+            workspace_id,
+            child.kind.clone(),
+            PermissionMode::Auto,
+            "work".into(),
+            "/repo".into(),
+        );
+        run.agent_name = child.name.clone();
+        run.launch_id = Some("launch_otter".into());
+        let expected = Some(run.run_id.clone());
+        let runs = [run];
+
+        let matched_namesake = newest_run_for_child(&runs, &namesake).map(|run| run.run_id.clone());
+        let matched_child = newest_run_for_child(&runs, &child).map(|run| run.run_id.clone());
+        child.kind = crate::ids::AgentKind::new_unchecked("claude");
+        child.agent_id = "molted".into();
+        let matched_molted = newest_run_for_child(&runs, &child).map(|run| run.run_id.clone());
+
+        assert_eq!(
+            (matched_namesake, matched_child, matched_molted),
+            (None, expected.clone(), expected)
         );
     }
 }
