@@ -5449,3 +5449,80 @@ fn load_lenient_then_load_settings_lenient_warns_once_for_invalid_notifications(
         "repeated load_settings_lenient calls on unchanged config must warn once"
     );
 }
+
+#[test]
+fn load_lenient_fresh_core_observes_write_within_stamp_ttl_and_updates_generation() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    if std::env::var_os("RIMZ_TEST_FRESH_CORE_HOME").is_none() {
+        let home = tempdir().expect("tempdir");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::load_lenient_fresh_core_observes_write_within_stamp_ttl_and_updates_generation",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_TEST_FRESH_CORE_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let config_path = MachineConfig::config_path();
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create rimz_home");
+    std::fs::write(&config_path, "[remote_control]\nclaude = false\n")
+        .expect("write initial config");
+    set_modified_time(
+        &config_path,
+        std::time::SystemTime::now() - std::time::Duration::from_secs(5),
+    );
+    forget_core_memos();
+
+    let initial = MachineConfig::load_lenient();
+    assert!(!initial.remote_control.enabled_for("claude"));
+    let gen_before = MachineConfig::load_stamp_generation();
+
+    let counts = thread_counters();
+    counts.reset();
+    let unchanged = MachineConfig::load_lenient_fresh_core();
+    assert!(Arc::ptr_eq(&initial, &unchanged));
+    assert_eq!(
+        counts.get(Counter::EnvSnapshot),
+        0,
+        "unchanged fresh-core hit within TTL must not snapshot the environment"
+    );
+
+    std::fs::write(&config_path, "[remote_control]\nclaude = true\n")
+        .expect("overwrite config within stamp ttl");
+
+    let reloaded = MachineConfig::load_lenient_fresh_core();
+    assert!(
+        reloaded.remote_control.enabled_for("claude"),
+        "load_lenient_fresh_core must observe an out-of-process write within CONFIG_STAMP_TTL"
+    );
+    let gen_after = MachineConfig::load_stamp_generation();
+    assert_ne!(
+        gen_after, gen_before,
+        "load_stamp_generation must advance after an out-of-process core write"
+    );
+    assert!(
+        MachineConfig::load_settings_lenient()
+            .remote_control
+            .enabled_for("claude"),
+        "load_lenient_fresh_core must refresh CORE_MEMO for subsequent settings loads"
+    );
+    assert!(
+        MachineConfig::load_lenient()
+            .remote_control
+            .enabled_for("claude"),
+        "load_lenient_fresh_core must refresh LOAD_MEMO for subsequent full loads"
+    );
+}

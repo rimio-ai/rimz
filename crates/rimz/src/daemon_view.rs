@@ -1061,7 +1061,7 @@ impl DaemonRepairTracker {
                 return;
             }
         };
-        let machine = crate::config::MachineConfig::load_lenient();
+        let machine = crate::config::MachineConfig::load_lenient_fresh_core();
         let ResolvedDaemonInputs {
             stamp,
             rimz_bin,
