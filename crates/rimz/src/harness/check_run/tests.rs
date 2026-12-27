@@ -328,6 +328,37 @@ fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
 }
 
 #[test]
+fn a_check_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let output = run_check(
+        dir.path(),
+        "(sleep 15 & printf '%s' \"$!\" > descendant.pid); echo parent done; exit 1",
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    assert!(
+        output.timed_out && !output.passed,
+        "outcome={output:?} elapsed={:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "outcome={output:?} elapsed={:?}",
+        started.elapsed()
+    );
+    let pid_text = std::fs::read_to_string(dir.path().join("descendant.pid")).unwrap();
+    let descendant = pid_text
+        .trim()
+        .parse()
+        .unwrap_or_else(|err| panic!("invalid descendant pid `{pid_text}`: {err}"));
+    assert!(
+        wait_for_process_exit(descendant, Duration::from_secs(2)),
+        "descendant {descendant} outlived the timeout (outcome={output:?})"
+    );
+}
+
+#[test]
 fn watched_check_keeps_full_output_and_a_bounded_tail() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("watch.log");

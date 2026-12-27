@@ -2150,7 +2150,7 @@ reason = "Inherent priority cascade of pinned bind rules: owning stamp, resume, 
 [[verdict]]
 kind = "item"
 key = "harness::check_run::run_command"
-reason = "Pass 28e, rechecked in pass r1-042 after deleting CheckEcho::Stream, record_hold and Hosted argv and merging the KillAfter and WatchKillAfter command setup: complexity remains in the polling loop's fix-pinned hosted abort and publication-error kill, SIGINT and SIGTERM group forwarding with SIGCONT (aa07310c4b), ESRCH retry and interrupt grace, unreaped-leader pipe holds for WatchKillAfter, Hosted and SIGTERM, timeout SIGKILL, and bounded pipe-reader drain. Extracting echo setup or reader reaping into single-caller helpers moves complexity without deleting it."
+reason = "Pass 28e, rechecked in pass r1-042 after deleting CheckEcho::Stream, record_hold and Hosted argv and merging the KillAfter and WatchKillAfter command setup: complexity remains in the polling loop's fix-pinned hosted abort and publication-error kill, SIGINT and SIGTERM group forwarding with SIGCONT (aa07310c4b), ESRCH retry and interrupt grace, unreaped-leader pipe holds for KillAfter, WatchKillAfter, Hosted and SIGTERM, timeout SIGKILL, and bounded pipe-reader drain. Extracting echo setup or reader reaping into single-caller helpers moves complexity without deleting it."
 
 [[verdict]]
 kind = "item"
