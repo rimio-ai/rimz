@@ -440,6 +440,46 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
     ));
 }
 
+#[test]
+fn unreadable_hibernation_record_skips_surplus_pane_close() {
+    for corrupt_is_dir in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let id = WorkspaceId::from_project_root(dir.path());
+        let paths = StatePaths::under(id, dir.path()).unwrap();
+        paths.ensure_dirs().unwrap();
+        std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
+        if corrupt_is_dir {
+            std::fs::create_dir(&paths.hibernation).unwrap();
+        } else {
+            std::fs::write(&paths.hibernation, "{not valid json").unwrap();
+        }
+        let pane: PaneId = "tmux:%3".parse().unwrap();
+        let mut woke = 0;
+        let mut closed = 0;
+        let converged = close_surplus_panes_with(
+            &paths,
+            std::slice::from_ref(&pane),
+            |_| {
+                woke += 1;
+                true
+            },
+            |_| {
+                closed += 1;
+                true
+            },
+        );
+        assert!(
+            !converged,
+            "corrupt_is_dir={corrupt_is_dir}: unreadable hibernation record must not converge"
+        );
+        assert_eq!(
+            (woke, closed),
+            (0, 0),
+            "corrupt_is_dir={corrupt_is_dir}: surplus pane must not wake or close when hibernation record cannot be read"
+        );
+    }
+}
+
 fn pane(command: Option<&str>, view_name: Option<&str>) -> PaneRef {
     pane_with_id("%1", command, view_name)
 }
