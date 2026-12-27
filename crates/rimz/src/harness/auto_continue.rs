@@ -440,7 +440,11 @@ fn rebased_record(
         || still_parked(&record, agent.last_activity)
         || !agent
             .displayed_turn_error(now)
-            .is_some_and(|(class, _)| class.is_limit() || class == TurnErrorClass::PausedOverloaded)
+            .is_some_and(|(class, _)| match &record.kind {
+                ParkKind::RateLimit { .. } => class.is_limit(),
+                ParkKind::Overloaded { .. } => class == TurnErrorClass::PausedOverloaded,
+                ParkKind::Budget { .. } | ParkKind::BudgetMonth { .. } => false,
+            })
     {
         return None;
     }
