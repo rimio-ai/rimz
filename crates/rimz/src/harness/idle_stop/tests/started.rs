@@ -1271,3 +1271,111 @@ fn an_open_raised_ask_lists_an_open_question_row_in_holding() {
     assert_eq!(rows(&read.holding), [(RowKind::Question, "open question")]);
     assert_eq!(read.holding[0].since, Some(ask_at));
 }
+
+#[test]
+fn an_owed_call_answer_lists_an_answer_row_in_holding() {
+    use crate::store::call::{self, CallRecord, HandedAnswer};
+
+    let (dir, store) = fixture();
+    let (mut agent, _) = rested();
+    let launch_id = AgentSessionId::from("launch_call_1");
+    agent.launch_id = Some(launch_id.clone());
+    let pane = crate::ids::PaneId::parse("tmux:%1").unwrap();
+    let identity = crate::store::writer::AgentLaunchIdentity {
+        kind: agent.kind.clone(),
+        agent_id: launch_id.clone(),
+        launch_id: None,
+        name: "coder".to_owned(),
+        name_explicit: false,
+        launch: crate::agents::LaunchParams::default(),
+        run_id: None,
+        prompt: None,
+    };
+    store
+        .bind_agent_launch(&identity, "idle-stop-test", dir.path(), &pane, None)
+        .expect("bind launch");
+    let mut observation =
+        AgentLifecycleObservation::new(Some(agent.agent_id.clone()), LifecycleSignal::Registered);
+    observation.agent_name = agent.name.clone();
+    observation.launch_id = Some(launch_id.clone());
+    observation.pane_id = Some(pane);
+    store
+        .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
+            store.paths().workspace_id.clone(),
+            "idle-stop-test",
+            "claude",
+            "test",
+            &observation,
+        ))
+        .expect("register");
+
+    let created_at = ts(1_100);
+    let deadline = ts(1_500);
+    let call = CallRecord {
+        launch_id: launch_id.clone(),
+        seats: Vec::new(),
+        stay: false,
+        rest_secs: None,
+        rest_booked_at: None,
+        answer_type: Some("{ verdict: string }".to_owned()),
+        created_at,
+        deadline: Some(deadline),
+        answer: None,
+        asked: None,
+        timed_out_at: None,
+    };
+    call::create(store.paths(), &call).expect("create call");
+
+    let (verdict, read) = both(
+        &store,
+        dir.path(),
+        std::slice::from_ref(&agent),
+        &agent,
+        DUE,
+    );
+    assert_eq!(verdict, Verdict::Hold(Hold::Owed(OwedWake::Answer)));
+    assert_eq!(rows(&read.holding), [(RowKind::Answer, "owed answer")]);
+    let row = &read.holding[0];
+    assert_eq!(row.status, "waiting");
+    assert_eq!(row.tone, AgentStatus::Waiting);
+    assert_eq!(row.since, Some(created_at));
+    assert_eq!(row.due, Some(deadline));
+    assert!(row.detail.is_empty());
+    assert_eq!(row.key, None);
+    assert_eq!(row.command, None);
+    assert_eq!(serde_json::to_value(row).unwrap()["kind"], "answer");
+
+    call::update(store.paths(), &launch_id, |record| {
+        record.answer = Some(HandedAnswer {
+            value: serde_json::json!({ "verdict": "ok" }),
+            at: ts(1_150),
+        });
+        Some(())
+    })
+    .expect("hand answer");
+    let (verdict, read) = both(
+        &store,
+        dir.path(),
+        std::slice::from_ref(&agent),
+        &agent,
+        DUE,
+    );
+    assert_eq!(verdict, Verdict::Stop { idle_secs: 180 });
+    assert!(read.is_empty(), "{read:?}");
+
+    call::update(store.paths(), &launch_id, |record| {
+        record.answer = None;
+        record.stay = true;
+        Some(())
+    })
+    .expect("mark stay");
+    let (verdict, read) = both(
+        &store,
+        dir.path(),
+        std::slice::from_ref(&agent),
+        &agent,
+        DUE,
+    );
+    assert_eq!(verdict, Verdict::Stop { idle_secs: 180 });
+    assert!(read.is_empty(), "{read:?}");
+}

@@ -135,6 +135,7 @@ pub enum RowKind {
     Workflow,
     Turn,
     Question,
+    Answer,
     Budget,
     Board,
 }
@@ -154,6 +155,7 @@ impl RowKind {
             Self::Workflow => "workflow",
             Self::Turn => "turn",
             Self::Question => "question",
+            Self::Answer => "answer",
             Self::Budget => "budget",
             Self::Board => "board",
         }
@@ -450,6 +452,24 @@ impl<'a> List<'a> {
         }
         let runs = crate::harness::run::listing(store.paths())?;
         self.owed(store, &runs);
+        if let Some(launch_id) = agent.launch_id.as_ref()
+            && let Some(call) = crate::store::call::load(store.paths(), launch_id)?
+            && call.owes_answer()
+        {
+            self.started.holding.push(StartedRow {
+                kind: RowKind::Answer,
+                name: "owed answer".to_owned(),
+                status: AgentStatus::Waiting.as_str().to_owned(),
+                tone: AgentStatus::Waiting,
+                phase: TurnPhase::Idle,
+                provider: None,
+                since: Some(call.created_at),
+                due: call.deadline,
+                detail: Vec::new(),
+                key: None,
+                command: None,
+            });
+        }
         let messages = store.list_messages()?;
         let (conversation, system): (Vec<_>, Vec<_>) = messages
             .iter()
