@@ -254,7 +254,7 @@ The demotion reads durable provider capacity and park records over the published
 
 ### What `wait` joins
 
-`wait` requires at least one name. Given none, it fails and prints the caller's child list, so a copied command never joins an older fleet. `--any` exits by the first named child that has settled. Names resolve against the child set only, so an address naming another agent in the room fails with ``not one of this agent's subagents``. Each child's newest run is the run of the child's kind with the latest `started_at` whose `agent_id` or `agent_name` matches the child (`newest_run_for_child`). The two matches are alternatives, so a newer run under the same name wins even when its session id differs.
+`wait` requires at least one name. Given none, it fails and prints the caller's child list, so a copied command never joins an older fleet. `--any` exits by the first named child that has settled. Names resolve against the child set only, so an address naming another agent in the room fails with ``not one of this agent's subagents``. Each child's newest run is the run matching the child (`crates/rimz/src/store/run.rs::RunRecord::matches_agent`) with the latest `started_at` (`crates/rimz/src/launcher/stop.rs::newest_run_for_child`): a run carrying a `launch_id` follows that launch across molts and skips namesakes, and an unstamped run matches by the child's kind plus either `agent_id` or `agent_name`.
 
 A parked run has no answer yet, so `wait` prints a paused child's still-running line and exits `75`; its answer reaches the parent in the report once the run settles.
 
