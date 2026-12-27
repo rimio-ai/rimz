@@ -118,7 +118,7 @@ tmux viewers attach read-only and with `ignore-size`, so they cannot type, and t
 
 `unshare` on one room while others stay shared stops and restarts the broadcast daemon, which disconnects every viewer; tabs on still-shared rooms reconnect on their own. Removing the last room, or `--all`, stops the daemon outright. The list itself survives `rimz web stop` and a reboot, so the next `share` or `rimz web restart` serves the same rooms again if `[web] enabled = true`, and `rimz web status` prints it whether or not the daemon is up.
 
-The viewer link is unauthenticated by design. Keep the listener on loopback for someone sitting beside you, and put HTTPS and whatever viewer check you want in a reverse proxy before it leaves the machine, with `share_base_url` set to the proxy's public prefix. The reverse-proxy settings below guard the shared daemon and never reach this listener. Sharing a room while `interface` is not loopback prints `rimz: warning: broadcast is unauthenticated; anyone reaching <interface>:<port> can watch`.
+The viewer link is unauthenticated by design. Keep the listener on loopback for someone sitting beside you, and put HTTPS and whatever viewer check you want in a reverse proxy before it leaves the machine, with `share_base_url` set to the proxy's public prefix. The reverse-proxy settings below guard the shared daemon and never reach this listener. Sharing a room while `interface` is not loopback prints `rimz: warning: broadcast is unauthenticated; anyone reaching <address> can watch`.
 
 ## Browser appearance and input
 
@@ -166,7 +166,7 @@ On every HTTP request, the gate:
 
 Make the proxy overwrite or remove any client-supplied copy of the identity header before it forwards. Your identity provider's access policy on the RimZ application is the real control over who reaches the gate; `auth_users` is a second check at the terminal itself, spelled the way the provider emits its canonical usernames. With Authentik behind Traefik, that means returning `X-Authentik-Username` from the forward-auth middleware and attaching the middleware to the router that serves RimZ.
 
-RimZ warns at daemon start when the shape is unsafe: `auth_header` on a non-loopback interface with an empty `trusted_proxies` prints `trusted-header auth on <interface>:<port> accepts only loopback proxies` and names the key to add.
+RimZ warns at daemon start when the shape is unsafe: `auth_header` on a non-loopback interface with an empty `trusted_proxies` prints `trusted-header auth on <address> accepts only loopback proxies` and names the key to add.
 
 ttyd pings an idle tab once an hour, so set the proxy's idle read timeout above that or a genuinely idle tab is cut: for nginx, `proxy_read_timeout` above 3600 seconds. Cloudflare's 100-second timeout is not configurable on lower plans, so tabs behind those plans reattach periodically.
 

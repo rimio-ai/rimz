@@ -436,6 +436,79 @@ fn non_loopback_trusted_header_auth_warns_without_a_proxy_allowlist() {
 }
 
 #[test]
+fn non_loopback_warnings_bracket_ipv6_listeners() {
+    let ipv6_spec = WritableDaemonSpec {
+        listener: "[::]:8200".parse().expect("IPv6 listener"),
+        policy: GatePolicy {
+            auth: WebAuth::TrustedHeader {
+                header: "X-Forwarded-User".to_owned(),
+            },
+            auth_users: Vec::new(),
+            trusted_proxies: Vec::new(),
+        },
+    };
+    let ipv4_spec = WritableDaemonSpec {
+        listener: "0.0.0.0:8200".parse().expect("IPv4 listener"),
+        policy: ipv6_spec.policy.clone(),
+    };
+    assert!(matches!(
+        auth_warnings(&ipv6_spec).as_slice(),
+        [WebWarning::HeaderAuthUnprotected(message)]
+            if message.contains("trusted-header auth on [::]:8200 accepts only loopback proxies")
+                && !message.contains(":::8200")
+    ));
+    assert!(matches!(
+        auth_warnings(&ipv4_spec).as_slice(),
+        [WebWarning::HeaderAuthUnprotected(message)]
+            if message.contains("trusted-header auth on 0.0.0.0:8200 accepts only loopback proxies")
+    ));
+
+    let config = MachineConfig::default();
+    let broadcast_record = |interface: &str, port: u16| TtydProcessRecord {
+        pid: 42,
+        port,
+        interface: interface.to_owned(),
+        launch_context_scrubbed: true,
+        pixel_protocol: None,
+        index_key: None,
+    };
+
+    let ipv6_broadcast = running_broadcast(
+        &config,
+        broadcast_record("::", 8201),
+        "[::]:8201".parse().expect("IPv6 broadcast listener"),
+        Vec::new(),
+    );
+    assert_eq!(
+        ipv6_broadcast.warnings,
+        vec![WebWarning::BroadcastUnauthenticated(
+            "broadcast is unauthenticated; anyone reaching [::]:8201 can watch".to_owned()
+        )]
+    );
+
+    let ipv4_broadcast = running_broadcast(
+        &config,
+        broadcast_record("0.0.0.0", 8201),
+        "0.0.0.0:8201".parse().expect("IPv4 broadcast listener"),
+        Vec::new(),
+    );
+    assert_eq!(
+        ipv4_broadcast.warnings,
+        vec![WebWarning::BroadcastUnauthenticated(
+            "broadcast is unauthenticated; anyone reaching 0.0.0.0:8201 can watch".to_owned()
+        )]
+    );
+
+    let loopback_broadcast = running_broadcast(
+        &config,
+        broadcast_record("::1", 8201),
+        "[::1]:8201".parse().expect("IPv6 loopback listener"),
+        Vec::new(),
+    );
+    assert!(loopback_broadcast.warnings.is_empty());
+}
+
+#[test]
 fn pre_pixel_daemon_state_deserializes_without_protocol() {
     let daemon = serde_json::from_str::<WritableDaemonRecord>(r#"{"pid":42,"port":8200}"#)
         .expect("legacy daemon state");

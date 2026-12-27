@@ -574,9 +574,8 @@ fn auth_warnings(desired: &WritableDaemonSpec) -> Vec<WebWarning> {
         && desired.policy.trusted_proxies.is_empty()
     {
         vec![WebWarning::HeaderAuthUnprotected(format!(
-            "trusted-header auth on {}:{} accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host",
-            desired.listener.ip(),
-            desired.listener.port()
+            "trusted-header auth on {} accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host",
+            desired.listener
         ))]
     } else {
         Vec::new()
@@ -1361,9 +1360,7 @@ fn running_broadcast(
 ) -> WebDaemonOutcome {
     if !desired.ip().is_loopback() {
         warnings.push(WebWarning::BroadcastUnauthenticated(format!(
-            "broadcast is unauthenticated; anyone reaching {}:{} can watch",
-            desired.ip(),
-            desired.port()
+            "broadcast is unauthenticated; anyone reaching {desired} can watch",
         )));
     }
     WebDaemonOutcome {
