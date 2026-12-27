@@ -24,6 +24,7 @@ const TTYD_AMBIENT_CONTEXT_ENV: [&[&str]; 2] = [
         crate::workspace::ENV_WORKSPACE_ID,
         crate::workspace::ENV_PROJECT_ROOT,
         crate::harness::launch::ENV_RUN_ID,
+        crate::harness::launch::ENV_AGENT_ID,
         crate::harness::launch::ENV_AGENT_KIND,
         crate::harness::launch::ENV_AGENT_NAME,
         crate::harness::launch::ENV_AGENT_PROFILE,
@@ -679,6 +680,7 @@ mod tests {
             without_ttyd_launch_context(CommandSpec::new("ttyd").env_remove("ALREADY_REMOVED"));
 
         assert!(spec.env_remove.contains("ZELLIJ_SESSION_NAME"));
+        assert!(spec.env_remove.contains("RIMZ_AGENT_ID"));
         assert!(spec.env_remove.contains("RIMZ_AGENT_KIND"));
         for key in TTYD_AMBIENT_CONTEXT_ENV.into_iter().flatten().copied() {
             assert!(spec.env_remove.contains(key), "{key} remains inherited");

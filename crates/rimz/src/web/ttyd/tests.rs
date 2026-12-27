@@ -111,6 +111,7 @@ fn broadcast_argv_has_no_write_or_auth_and_uses_share_shim() {
             .all(|key| spec.env_remove.contains(*key))
     );
     assert!(spec.env_remove.contains("ZELLIJ_SESSION_NAME"));
+    assert!(spec.env_remove.contains("RIMZ_AGENT_ID"));
     assert!(spec.env_remove.contains("RIMZ_AGENT_KIND"));
 }
 
@@ -250,6 +251,7 @@ fn argv_uses_loopback_auth_url_args_and_rimz_shim() {
             .all(|key| spec.env_remove.contains(*key))
     );
     assert!(spec.env_remove.contains("ZELLIJ_SESSION_NAME"));
+    assert!(spec.env_remove.contains("RIMZ_AGENT_ID"));
     assert!(spec.env_remove.contains("RIMZ_AGENT_KIND"));
 }
 
