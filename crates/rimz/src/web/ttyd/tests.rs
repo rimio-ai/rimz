@@ -278,6 +278,32 @@ fn argv_uses_basic_auth_for_a_trusted_header_daemon() {
 }
 
 #[test]
+fn argv_enables_ttyd_ipv6_support_only_for_ipv6_listeners() {
+    for (interface, enables_ipv6) in [
+        ("::", true),
+        ("::1", true),
+        ("0.0.0.0", false),
+        ("127.0.0.1", false),
+    ] {
+        let spec = spawn_spec(
+            Path::new("/tmp/ttyd"),
+            Path::new("/opt/rimz/bin/rimz"),
+            interface.parse().expect("IP"),
+            8201,
+            None,
+            &[],
+        );
+
+        assert_eq!(
+            spec.args.iter().any(|arg| arg == "-6"),
+            enables_ipv6,
+            "{interface}"
+        );
+        assert!(spec.args.windows(2).any(|args| args == ["-i", interface]));
+    }
+}
+
+#[test]
 fn styled_argv_keeps_all_client_options_before_rimz_shim() {
     let extra = vec![
         "-t".to_owned(),

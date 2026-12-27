@@ -1013,6 +1013,9 @@ fn spawn_spec(
     } else {
         spec = spec.args(["-O", "-a", "-P", "3600"]);
     }
+    if interface.is_ipv6() {
+        spec = spec.arg("-6");
+    }
     spec = spec
         .args(["-i", &interface.to_string(), "-p"])
         .arg(port.to_string())
