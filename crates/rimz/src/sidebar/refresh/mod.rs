@@ -348,32 +348,34 @@ pub(super) fn refresh_heavy_lanes(
             jiff::Timestamp::now(),
         )
     });
-    steps.step("auto_continue", || {
-        let active: std::collections::HashSet<_> = base
-            .agents
-            .iter()
-            .filter(|agent| !agent.is_provider_subagent() && !agent.agent_id.is_empty())
-            .map(|agent| (&agent.kind, &agent.agent_id))
-            .collect();
-        state
-            .auto_continue_checks
-            .retain(|(kind, id), _| config.resume.auto_continue && active.contains(&(kind, id)));
-        crate::harness::auto_continue::resume_parked(
-            |agent| {
-                !super::cache::hibernated_check_due(
-                    &mut state.auto_continue_checks,
-                    (agent.kind.clone(), agent.agent_id.clone()),
-                    agent.hibernation.is_some(),
-                    Instant::now(),
-                )
-            },
-            store.as_ref(),
-            base,
-            runtime,
-            &logins,
-            &config.resume,
-        )
-    });
+    if pass == RefreshPass::Host {
+        steps.step("auto_continue", || {
+            let active: std::collections::HashSet<_> = base
+                .agents
+                .iter()
+                .filter(|agent| !agent.is_provider_subagent() && !agent.agent_id.is_empty())
+                .map(|agent| (&agent.kind, &agent.agent_id))
+                .collect();
+            state.auto_continue_checks.retain(|(kind, id), _| {
+                config.resume.auto_continue && active.contains(&(kind, id))
+            });
+            crate::harness::auto_continue::resume_parked(
+                |agent| {
+                    !super::cache::hibernated_check_due(
+                        &mut state.auto_continue_checks,
+                        (agent.kind.clone(), agent.agent_id.clone()),
+                        agent.hibernation.is_some(),
+                        Instant::now(),
+                    )
+                },
+                store.as_ref(),
+                base,
+                runtime,
+                &logins,
+                &config.resume,
+            )
+        });
+    }
     let seated = !base.agents.is_empty();
     let policy = if seated {
         state.seat_policy.load(config, base.project_root.as_deref())
@@ -434,16 +436,18 @@ pub(super) fn refresh_heavy_lanes(
     steps.step("keep_warm", || {
         keep_warm::publish(base, runtime, &config.harness, &policy)
     });
-    steps.step("auto_redeem", || {
-        crate::harness::auto_redeem::redeem_credits(
-            &panels,
-            &credits::idle_reset_credits(runtime, &logins),
-            runtime,
-            &logins,
-            &config.harness.auto_redeem,
-            base.now,
-        )
-    });
+    if pass == RefreshPass::Host {
+        steps.step("auto_redeem", || {
+            crate::harness::auto_redeem::redeem_credits(
+                &panels,
+                &credits::idle_reset_credits(runtime, &logins),
+                runtime,
+                &logins,
+                &config.harness.auto_redeem,
+                base.now,
+            )
+        });
+    }
     steps.step("budget", || {
         let active: std::collections::HashSet<_> = base
             .agents
