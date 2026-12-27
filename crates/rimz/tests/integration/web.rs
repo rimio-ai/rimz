@@ -1619,6 +1619,91 @@ fn empty_token_store_is_reseeded_when_ensuring_an_online_daemon() {
 
 #[cfg(unix)]
 #[test]
+fn no_start_with_empty_token_store_succeeds_and_names_token_create() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-no-start-empty-tokens.log");
+    fixture
+        .room
+        .allow_no_trigger("no-start open on an existing live room");
+    let start = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("start");
+    assert_success(&start, "start");
+
+    let store_path = fixture.env.rimz_home().join("web/web-tokens.json");
+    let mut store: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("store")).expect("JSON");
+    store["tokens"] = serde_json::json!([]);
+    std::fs::write(&store_path, serde_json::to_vec(&store).expect("JSON")).expect("empty store");
+
+    let open = fixture
+        .command()
+        .args(["--mux", "tmux", "web", "open", "--session"])
+        .arg(&fixture.workspace.session_name)
+        .args(["--no-start", "--print"])
+        .bounded_output()
+        .expect("open --no-start with empty token store");
+    assert_success(&open, "open --no-start with empty token store");
+    assert_eq!(
+        String::from_utf8_lossy(&open.stdout),
+        format!(
+            "http://127.0.0.1:{}/?room={}\n",
+            fixture.web_port, fixture.workspace.session_name
+        )
+    );
+    let stderr = String::from_utf8_lossy(&open.stderr);
+    assert!(
+        stderr.contains("rimz: no sign-in tokens exist; run rimz web token create <name>"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("sign in as one of"), "{stderr}");
+
+    let open_json = fixture
+        .command()
+        .args(["--mux", "tmux", "web", "open", "--session"])
+        .arg(&fixture.workspace.session_name)
+        .args(["--no-start", "--json"])
+        .bounded_output()
+        .expect("open --no-start --json with empty token store");
+    let payload = success_json(&open_json, "open --no-start --json");
+    assert_eq!(payload["version"], "rimz.web.v2");
+    assert_eq!(payload["credential"], store["upstream"]);
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("store")).expect("JSON");
+    assert_eq!(
+        saved["tokens"],
+        serde_json::json!([]),
+        "--no-start must not reseed the token store"
+    );
+
+    std::fs::remove_file(&store_path).expect("remove token store");
+    let missing = fixture
+        .command()
+        .args(["--mux", "tmux", "web", "open", "--session"])
+        .arg(&fixture.workspace.session_name)
+        .args(["--no-start", "--print"])
+        .bounded_output()
+        .expect("open --no-start without token store");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("the browser token store is missing"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    let stop = fixture
+        .command()
+        .args(["web", "stop"])
+        .bounded_output()
+        .expect("stop");
+    assert_success(&stop, "stop");
+}
+
+#[cfg(unix)]
+#[test]
 fn basic_daemon_uses_a_private_upstream_and_authenticates_at_the_gate() {
     use base64::Engine as _;
 
