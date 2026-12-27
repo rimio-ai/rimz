@@ -4001,3 +4001,92 @@ fn fire_if_due_sends_whole_request_with_present_or_null_last_prompt_at() {
         );
     }
 }
+
+#[test]
+fn cross_class_reply_does_not_rebase_park_or_continue_overload_backoff() {
+    let (_dir, runtime) = temp_runtime();
+    let path = park_path(&runtime);
+    write_window_read_at(&runtime, 20, 5_000);
+    let message = resume_message(1, MessageStatus::Delivered, 6_000);
+    let reply = |class| {
+        let mut agent = parked_agent(6_002, 6_002, class, "provider pause");
+        agent.status = AgentStatus::Failed;
+        agent.turn_started_at = Some(ts(6_001));
+        agent.last_tool_at = Some(ts(1_001));
+        agent
+    };
+    let overload_reply = reply(TurnErrorClass::PausedOverloaded);
+    let rate_limit_reply = reply(TurnErrorClass::PausedRateLimit);
+    let spend_limit_reply = reply(TurnErrorClass::PausedSpendLimit);
+
+    let overload = overloaded_record(1_000, 1_000, Some(6_000), 2);
+    let rate_limit = rate_record(5_000, 1_000, Some(6_000), 2);
+    assert_eq!(
+        rebased_record(
+            overload.clone(),
+            &rate_limit_reply,
+            std::slice::from_ref(&message),
+            ts(6_400),
+        ),
+        None
+    );
+    assert_eq!(
+        rebased_record(
+            overload.clone(),
+            &spend_limit_reply,
+            std::slice::from_ref(&message),
+            ts(6_400),
+        ),
+        None
+    );
+    assert_eq!(
+        rebased_record(
+            rate_limit.clone(),
+            &overload_reply,
+            std::slice::from_ref(&message),
+            ts(6_400),
+        ),
+        None
+    );
+    assert!(
+        rebased_record(
+            overload.clone(),
+            &overload_reply,
+            std::slice::from_ref(&message),
+            ts(6_400),
+        )
+        .is_some()
+    );
+    assert!(
+        rebased_record(
+            rate_limit,
+            &rate_limit_reply,
+            std::slice::from_ref(&message),
+            ts(6_400),
+        )
+        .is_some()
+    );
+
+    write_park(&path, &overload);
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![rate_limit_reply],
+        ts(6_400),
+    );
+    snapshot.agent_panes = vec![live_pane()].into();
+    snapshot.resume_outcomes = Some([message].into());
+    crate::child_process::DETACHED_RIMZ_LABELS.take();
+    resume_parked(
+        |_| false,
+        None,
+        &snapshot,
+        &runtime,
+        &crate::agents::RoomLoginSet::native(),
+        &ResumeConfig {
+            auto_continue: true,
+            ..ResumeConfig::default()
+        },
+    );
+    assert_eq!(read_park(&path), None);
+    assert!(crate::child_process::DETACHED_RIMZ_LABELS.take().is_empty());
+}
