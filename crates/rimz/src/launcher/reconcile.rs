@@ -614,10 +614,7 @@ mod tests {
         )
         .expect("worktree path");
 
-        assert_eq!(
-            path,
-            PathBuf::from("/repos/current/../current-worktrees/cross-root")
-        );
+        assert_eq!(path, PathBuf::from("/repos/current-worktrees/cross-root"));
     }
 
     #[test]

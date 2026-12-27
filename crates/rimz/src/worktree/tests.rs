@@ -544,7 +544,7 @@ fn template_expands_relative_to_repo_root() {
     let config = WorktreeConfig::default();
     assert_eq!(
         worktree_parent(Path::new("/code/query-engine"), &config).expect("parent"),
-        PathBuf::from("/code/query-engine/../query-engine-worktrees")
+        PathBuf::from("/code/query-engine-worktrees")
     );
 }
 

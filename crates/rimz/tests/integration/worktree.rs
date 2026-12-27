@@ -237,6 +237,72 @@ fn worktree_hooks_run_and_report_without_streaming_output() {
 }
 
 #[test]
+fn worktree_created_and_removed_signals_use_normalized_paths_across_remove_and_sweep() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    init_repo(&env.project_root);
+    env.record(&env.project_root);
+
+    for name in ["alpha", "beta"] {
+        env.rimz()
+            .args(["worktree", "new", name])
+            .assert()
+            .success();
+    }
+
+    let expected_alpha = env.home_root.join("project-worktrees/alpha");
+    let expected_beta = env.home_root.join("project-worktrees/beta");
+    let marker_alpha = rimz::worktree::read_marker_for_worktree(&expected_alpha)
+        .unwrap()
+        .unwrap();
+    let marker_beta = rimz::worktree::read_marker_for_worktree(&expected_beta)
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker_alpha.worktree_path, expected_alpha);
+    assert_eq!(marker_beta.worktree_path, expected_beta);
+
+    env.rimz()
+        .args(["worktree", "remove", "alpha"])
+        .assert()
+        .success();
+    env.rimz().args(["worktree", "sweep"]).assert().success();
+
+    let signals: Vec<Value> = env
+        .read_events()
+        .into_iter()
+        .filter(|event| event.method == "signal.emit")
+        .map(|event| serde_json::from_str(event.params.get()).unwrap())
+        .collect();
+    let path_for = |event_name: &str, tree_name: &str| {
+        signals
+            .iter()
+            .find(|event| event["name"] == event_name && event["payload"]["name"] == tree_name)
+            .and_then(|event| event["payload"]["path"].as_str())
+            .map(str::to_owned)
+    };
+    let expected_alpha_str = expected_alpha.to_str().unwrap().to_owned();
+    let expected_beta_str = expected_beta.to_str().unwrap().to_owned();
+    assert_eq!(
+        path_for("worktree.created", "alpha").as_deref(),
+        Some(expected_alpha_str.as_str())
+    );
+    assert_eq!(
+        path_for("worktree.removed", "alpha").as_deref(),
+        Some(expected_alpha_str.as_str())
+    );
+    assert_eq!(
+        path_for("worktree.created", "beta").as_deref(),
+        Some(expected_beta_str.as_str())
+    );
+    assert_eq!(
+        path_for("worktree.removed", "beta").as_deref(),
+        Some(expected_beta_str.as_str())
+    );
+}
+
+#[test]
 fn failed_worktree_hook_reports_output_and_removes_tree_and_branch() {
     let env = Env::new();
     init_repo(&env.project_root);

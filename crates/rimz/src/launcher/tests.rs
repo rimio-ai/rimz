@@ -538,7 +538,7 @@ fn resume_named_worktree_uses_the_launch_repo_root() {
 
     assert_eq!(
         scope,
-        Some(PathBuf::from("/repos/current/../current-worktrees/feat-x"))
+        Some(PathBuf::from("/repos/current-worktrees/feat-x"))
     );
 }
 
