@@ -16,7 +16,11 @@ fn decision_fixture() -> (tempfile::TempDir, Store, AgentState, Policy) {
     let mut config = MachineConfig::default();
     config.agents.hibernate.enabled = Some(true);
     config.agents.hibernate.after = "3m".into();
-    let policy = Policy::lenient(&config, &SeatPolicy::load(&config, None));
+    let policy = Policy::lenient(
+        &config,
+        &SeatPolicy::load(&config, None),
+        &store.paths().workspace_record,
+    );
     (dir, store, agent, policy)
 }
 
@@ -452,7 +456,11 @@ fn keep_warm_holds_hibernation_only_while_the_cache_can_stay_warm() {
         "warm".into(),
         toml::from_str("agent = 'claude'\nkeep-warm = '2h'").unwrap(),
     );
-    let policy = Policy::lenient(&config, &SeatPolicy::load(&config, None));
+    let policy = Policy::lenient(
+        &config,
+        &SeatPolicy::load(&config, None),
+        &store.paths().workspace_record,
+    );
     agent.profile = Some("warm".into());
     agent.turn_started_at = Some(agent.last_activity);
     agent.launch_depth = Some(1);
@@ -2142,7 +2150,11 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
     ));
     let mut config = MachineConfig::default();
     config.agents.hibernate.after = "30m".into();
-    let policy = Policy::lenient(&config, &SeatPolicy::default());
+    let policy = Policy::lenient(
+        &config,
+        &SeatPolicy::default(),
+        &store.paths().workspace_record,
+    );
     let t = |secs: i64| jiff::Timestamp::from_second(1_000 + secs).unwrap();
     let base_id = StructuralIdentity::from_agent(&agent, &pane, 42, Some("build-a"));
 
@@ -3146,7 +3158,11 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
     assert!(raw.get(&key0).is_some());
     assert!(raw.get(&key1).is_some());
 
-    let policy = Policy::lenient(&config, &SeatPolicy::default());
+    let policy = Policy::lenient(
+        &config,
+        &SeatPolicy::default(),
+        &store.paths().workspace_record,
+    );
     let reads = RuntimeReads::new(runtime);
     let id0 = StructuralIdentity::from_agent(
         &snapshot.agents[0],
@@ -4445,4 +4461,52 @@ fn legacy_batch_file_unlinks_and_ignores_retired_stage_items() {
     assert!(!path.exists(), "batch file must be unlinked");
     assert_eq!(batch.requests.len(), 1);
     assert_eq!(batch.requests[0].agent_id.as_str(), "c");
+}
+
+#[test]
+fn room_remote_control_waiver_allows_hibernation_when_machine_enables_host() {
+    let (dir, store, agent, _policy) = decision_fixture();
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.enabled = Some(true);
+    config.agents.hibernate.after = "3m".into();
+    config.remote_control = toml::from_str("claude = true").unwrap();
+
+    let unwaived = Policy::lenient(
+        &config,
+        &SeatPolicy::load(&config, None),
+        &store.paths().workspace_record,
+    );
+    assert_eq!(
+        check_common_holds(&store, &agent, &unwaived, false, 1_300),
+        Some(Hold::RemoteControl),
+    );
+
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id: store.paths().workspace_id.clone(),
+        project_root: dir.path().to_path_buf(),
+        cwd_project_root: Some(dir.path().to_path_buf()),
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().to_path_buf(),
+        worktree_branch: None,
+        session_name: "rimz-waived".into(),
+        mux_hint: None,
+    };
+    store
+        .set_room_birth_settings(
+            &workspace,
+            std::collections::BTreeSet::from([AgentKind::new_unchecked("claude")]),
+            None,
+        )
+        .unwrap();
+
+    let waived = Policy::lenient(
+        &config,
+        &SeatPolicy::load(&config, None),
+        &store.paths().workspace_record,
+    );
+    assert_eq!(
+        check_common_holds(&store, &agent, &waived, false, 1_300),
+        None,
+        "a room-level remote_control_off waiver must lift Hold::RemoteControl"
+    );
 }

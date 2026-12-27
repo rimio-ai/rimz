@@ -71,7 +71,7 @@ pub fn hibernate_agent(
         }))
     };
     let keep_warm = SeatPolicy::load(config, Some(target.project_root));
-    let policy = Policy::lenient(config, &keep_warm);
+    let policy = Policy::lenient(config, &keep_warm, &store.paths().workspace_record);
     let clock = if apply_clock {
         let Some(after) = config.agents.hibernate.after()? else {
             return Ok(HibernateOutcome::Refused(Hold::Disabled));
@@ -755,11 +755,11 @@ pub(super) fn run_batch_with(
         }
         return Ok(());
     };
-    let keep_warm = SeatPolicy::load(config, Some(&project_root));
-    let policy = Policy::lenient(config, &keep_warm);
-    if !policy.configured() {
+    if config.agents.hibernate.after().ok().flatten().is_none() {
         return Ok(());
     }
+    let keep_warm = SeatPolicy::load(config, Some(&project_root));
+    let policy = Policy::lenient(config, &keep_warm, &store.paths().workspace_record);
     let started = std::time::Instant::now();
     for (index, request) in batch.requests.iter().enumerate() {
         if index > 0 && started.elapsed() >= wall_bound {
