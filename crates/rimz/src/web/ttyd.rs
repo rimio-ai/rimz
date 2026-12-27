@@ -1007,6 +1007,7 @@ fn spawn_spec(
     if credential.is_none() {
         spec = spec.arg("--share");
     }
+    spec = spec.arg("--");
     super::without_ttyd_launch_context(spec)
 }
 
