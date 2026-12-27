@@ -120,6 +120,127 @@ fn start_warns_and_records_an_unavailable_sandbox_without_overwriting_config() {
 }
 
 #[test]
+fn start_warns_at_most_once_per_broken_or_invalid_machine_config() {
+    for (label, file_name, text, needle, explicit_mux) in [
+        (
+            "config-syntax-with-mux",
+            "config.toml",
+            "[broken\n",
+            "per-machine config unreadable; using built-in defaults for this file",
+            true,
+        ),
+        (
+            "config-notifications-with-mux",
+            "config.toml",
+            "[notifications]\ntitle = \"{{nope}}\"\n",
+            "per-machine notifications config invalid; using built-in defaults",
+            true,
+        ),
+        (
+            "config-syntax-default-mux",
+            "config.toml",
+            "[broken\n",
+            "per-machine config unreadable; using built-in defaults for this file",
+            false,
+        ),
+        (
+            "theme-syntax-default-mux",
+            "theme.toml",
+            "[broken\n",
+            "per-machine config unreadable; using built-in defaults for this file",
+            false,
+        ),
+        (
+            "loop-syntax-default-mux",
+            "loop.toml",
+            "[broken\n",
+            "per-machine config unreadable; using built-in defaults for this file",
+            false,
+        ),
+    ] {
+        let env = Env::new();
+        std::fs::create_dir_all(env.rimz_home()).expect("rimz_home");
+        std::fs::write(env.rimz_home().join(file_name), text).expect("write broken file");
+
+        let run_start = |sessions: &str, reason: &str| {
+            let bin_dir = seed_actionable_agent(&env);
+            let zellij_on_path = bin_dir.join("zellij");
+            if !zellij_on_path.exists() {
+                std::os::unix::fs::symlink(zellij_trace_shim(), &zellij_on_path)
+                    .expect("symlink zellij shim onto PATH");
+            }
+            let trace = env.project_root.join("zellij-config-warn.log");
+            let mut room = ShimRoom::watch(&env, &trace);
+            room.allow_no_trigger(reason);
+            let presence = env.project_root.join("presence.wasm");
+            std::fs::write(&presence, b"test-presence").expect("write presence fixture");
+            let mut cmd = env.rimz();
+            if explicit_mux {
+                cmd.args(["--mux", "zellij"]);
+            }
+            cmd.args(["start", "--no-attach"])
+                .env("PATH", &bin_dir)
+                .env("TERM", "dumb")
+                .env("RIMZ_PETS_OFFLINE", "1")
+                .env("RIMZ_ZELLIJ_BIN", zellij_trace_shim())
+                .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+                .env("RIMZ_PRESENCE_PLUGIN", &presence)
+                .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", sessions)
+                .env("RIMZ_TEST_ZELLIJ_LIST_PANES", MATERIALIZED_ROOM_PANES)
+                .env(
+                    "RIMZ_ANTIGRAVITY_HOOKS",
+                    env.home_root.join("agent-config/hooks.json"),
+                )
+                .env(
+                    "RIMZ_ANTIGRAVITY_SETTINGS",
+                    env.home_root.join("agent-config/settings.json"),
+                )
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("ZELLIJ")
+                .env_remove("ZELLIJ_PANE_ID")
+                .env_remove("ZELLIJ_SESSION_NAME")
+                .bounded_output()
+                .expect("run rimz start")
+        };
+
+        let output = run_start("", "broken or warning machine config must permit birth");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{label}: {stderr}");
+        let warn_lines = stderr
+            .lines()
+            .filter(|line| line.contains("rimz::config:") && line.contains(needle))
+            .count();
+        assert_eq!(
+            warn_lines, 1,
+            "{label} absent start emitted {warn_lines} config warnings instead of 1:\n{stderr}"
+        );
+
+        let workspace = env.resolve_workspace(&env.project_root);
+        let _heartbeat = seed_sidebar_heartbeat(
+            &env.runtime_paths(),
+            rimz::MuxName::Zellij,
+            &workspace.session_name,
+            "live",
+        );
+        let live = run_start(
+            &workspace.session_name,
+            "live start on broken or warning machine config must succeed",
+        );
+        let live_stderr = String::from_utf8_lossy(&live.stderr);
+        assert!(live.status.success(), "{label} live: {live_stderr}");
+        let live_warns = live_stderr
+            .lines()
+            .filter(|line| line.contains("rimz::config:") && line.contains(needle))
+            .count();
+        assert_eq!(
+            live_warns, 1,
+            "{label} live start emitted {live_warns} config warnings instead of 1:\n{live_stderr}"
+        );
+    }
+}
+
+#[test]
 fn start_warns_and_records_an_uninstalled_mux_default() {
     let env = Env::new();
     write_machine_config(&env, "[mux]\ndefault = 'tmux'\n");
