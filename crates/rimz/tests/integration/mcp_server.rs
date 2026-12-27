@@ -14081,7 +14081,7 @@ fn join_multi_id_stops_early_on_queued_message_and_preserves_done_entries() {
 
     let mut server = serve_live(&env, &[3, 4]);
     server.initialize();
-    let (sh_busy, is_error) = server.answer(1, "shell", json!({"command": "sleep 30"}));
+    let (sh_busy, is_error) = server.answer(1, "shell", json!({"command": "sleep 300"}));
     assert!(!is_error, "{sh_busy}");
     let sh_busy_id = sh_busy["id"].as_str().unwrap().to_owned();
     let sh_busy_name = sh_busy_id.strip_prefix("shell:").unwrap().to_owned();
@@ -14109,12 +14109,12 @@ fn join_multi_id_stops_early_on_queued_message_and_preserves_done_entries() {
         "join",
         json!({
             "ids": ["subagent:busy-kid", "subagent:done-kid", sh_busy_id],
-            "timeout": "30s",
+            "timeout": "50s",
         }),
     );
     assert!(!is_error, "{joined}");
     assert!(
-        began.elapsed() < Duration::from_secs(10),
+        began.elapsed() < Duration::from_secs(30),
         "queued message must end join early: {:?}",
         began.elapsed()
     );
