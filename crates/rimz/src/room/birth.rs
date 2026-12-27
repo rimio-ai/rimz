@@ -98,6 +98,19 @@ pub struct ResetRecoveryError {
     message: String,
 }
 
+struct HealthOutcome {
+    reset: Option<RoomResetReport>,
+    reborn: bool,
+}
+
+fn birth_awaits_sidebar_heartbeat(
+    has_claim: bool,
+    sidebar_launch: crate::sidebar::SidebarLaunchOutcome,
+    health_reborn: bool,
+) -> bool {
+    has_claim && (sidebar_launch != crate::sidebar::SidebarLaunchOutcome::Failed || health_reborn)
+}
+
 #[derive(Default)]
 pub struct BirthOutcome {
     pub resume: ResumePlan,
@@ -371,7 +384,7 @@ impl RoomContext {
                 })
             })
             .unwrap_or_default();
-        let reset = health?;
+        let health = health?;
         let skipped = if let Some(judgment) = judgment {
             self.open_store()?
                 .set_skipped_settings(&self.workspace, judgment.skipped.clone())?;
@@ -380,7 +393,7 @@ impl RoomContext {
             Vec::new()
         };
         self.load_presence();
-        if claim.is_some() && sidebar_launch != crate::sidebar::SidebarLaunchOutcome::Failed {
+        if birth_awaits_sidebar_heartbeat(claim.is_some(), sidebar_launch, health.reborn) {
             let sidebar_deadline = Instant::now() + Duration::from_secs(6);
             while !super::session::has_sidebar(
                 &self.runtime,
@@ -399,7 +412,7 @@ impl RoomContext {
         }
         Ok(BirthOutcome {
             resume,
-            reset,
+            reset: health.reset,
             skipped,
         })
     }
@@ -489,13 +502,18 @@ impl RoomContext {
         background_views: &[DaemonView],
         recovery: AttendedRecovery,
         preflight_health: Option<SessionHealth>,
-    ) -> Result<Option<RoomResetReport>> {
+    ) -> Result<HealthOutcome> {
         let health = match preflight_health {
             Some(health) => health,
             None => self.clean_session(sidebar, background_views)?,
         };
         match health {
-            SessionHealth::Healthy | SessionHealth::Reborn => return Ok(None),
+            SessionHealth::Healthy | SessionHealth::Reborn => {
+                return Ok(HealthOutcome {
+                    reset: None,
+                    reborn: health == SessionHealth::Reborn,
+                });
+            }
             SessionHealth::Unresponsive => {
                 return Err(super::unresponsive_error(
                     &self.workspace.session_name,
@@ -514,7 +532,12 @@ impl RoomContext {
         }
         let reset = self.reset_with(false, Store::reset_records_keeping_logins)?;
         let message = match self.clean_session(sidebar, background_views) {
-            Ok(SessionHealth::Healthy | SessionHealth::Reborn) => return Ok(Some(reset)),
+            Ok(reborn_health @ (SessionHealth::Healthy | SessionHealth::Reborn)) => {
+                return Ok(HealthOutcome {
+                    reset: Some(reset),
+                    reborn: reborn_health == SessionHealth::Reborn,
+                });
+            }
             Ok(SessionHealth::Stuck | SessionHealth::Unresponsive) => {
                 "the room is still stuck after a reset; inspect with `rimz doctor`".to_owned()
             }
@@ -733,5 +756,388 @@ mod tests {
             birth_session_name("rimz-old-123456", "repo-abcd", failure),
             ("rimz-old-123456".to_owned(), true)
         );
+    }
+
+    struct BirthMockMux {
+        mux: MuxName,
+        sessions: std::sync::Mutex<crate::mux::Result<Vec<String>>>,
+        open_sidebar_fails: bool,
+        clean_health: std::sync::Mutex<Vec<SessionHealth>>,
+        on_clean: Option<Box<dyn Fn(&SidebarPaneOptions) + Send + Sync>>,
+    }
+
+    impl BirthMockMux {
+        fn new(mux: MuxName) -> Self {
+            Self {
+                mux,
+                sessions: std::sync::Mutex::new(Ok(Vec::new())),
+                open_sidebar_fails: false,
+                clean_health: std::sync::Mutex::new(vec![SessionHealth::Healthy]),
+                on_clean: None,
+            }
+        }
+    }
+
+    impl MuxBackend for BirthMockMux {
+        fn name(&self) -> MuxName {
+            self.mux
+        }
+        fn list_sessions_within(&self, _timeout: Duration) -> crate::mux::Result<Vec<String>> {
+            match &*self.sessions.lock().unwrap() {
+                Ok(sessions) => Ok(sessions.clone()),
+                Err(crate::mux::MuxErr::Timeout {
+                    program,
+                    args,
+                    timeout,
+                }) => Err(crate::mux::MuxErr::Timeout {
+                    program: program.clone(),
+                    args: args.clone(),
+                    timeout: *timeout,
+                }),
+                Err(_) => Err(crate::mux::MuxErr::NoSessionToAddress),
+            }
+        }
+        fn ensure_session(&self, _opts: &crate::mux::SessionOptions) -> crate::mux::Result<()> {
+            Ok(())
+        }
+        fn open_sidebar(
+            &self,
+            _opts: &SidebarPaneOptions,
+            _background_views: &[DaemonView],
+        ) -> crate::mux::Result<()> {
+            if self.open_sidebar_fails {
+                Err(crate::mux::MuxErr::NoSessionToAddress)
+            } else {
+                Ok(())
+            }
+        }
+        fn ensure_clean_session(
+            &self,
+            opts: &SidebarPaneOptions,
+            _background_views: &[DaemonView],
+        ) -> crate::mux::Result<SessionHealth> {
+            if let Some(callback) = &self.on_clean {
+                callback(opts);
+            }
+            let mut queue = self.clean_health.lock().unwrap();
+            let health = if queue.len() > 1 {
+                queue.remove(0)
+            } else {
+                queue.first().copied().unwrap_or(SessionHealth::Healthy)
+            };
+            Ok(health)
+        }
+        fn list_panes(
+            &self,
+            _opts: crate::mux::PaneListOptions,
+        ) -> crate::mux::Result<crate::mux::PaneListing> {
+            Ok(crate::mux::PaneListing {
+                authoritative: true,
+                panes: Vec::new(),
+                views: Vec::new(),
+                positions: Vec::new(),
+                observed_at_ms: 0,
+                session_focus: None,
+                client_view: None,
+                client_sample_withheld: false,
+            })
+        }
+        fn open_background_view(
+            &self,
+            _opts: &crate::mux::BackgroundViewOptions,
+        ) -> crate::mux::Result<BackgroundViewLaunch> {
+            Ok(BackgroundViewLaunch::Launched)
+        }
+        fn split_pane(
+            &self,
+            _opts: crate::mux::SplitPaneOptions,
+        ) -> crate::mux::Result<Option<crate::ids::PaneId>> {
+            unreachable!()
+        }
+        fn open_tab(&self, _opts: &crate::mux::TabOptions) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn show_view(
+            &self,
+            _session: &str,
+            _name: &str,
+        ) -> crate::mux::Result<crate::mux::ViewShown> {
+            unreachable!()
+        }
+        fn attach_command(
+            &self,
+            _name: &str,
+            _config: &crate::config::MultiplexerConfig,
+        ) -> crate::mux::CommandSpec {
+            unreachable!()
+        }
+        fn attach_existing_command(&self, _name: &str) -> crate::mux::CommandSpec {
+            unreachable!()
+        }
+        fn attach_readonly_command(&self, _name: &str) -> crate::mux::CommandSpec {
+            unreachable!()
+        }
+        fn detach(&self, _name: &str) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn kill_session(&self, _name: &str) -> crate::mux::Result<()> {
+            Ok(())
+        }
+        fn pane_content_size(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: Option<&str>,
+            _timeout: Duration,
+        ) -> crate::mux::Result<Option<crate::mux::PaneContentSize>> {
+            unreachable!()
+        }
+        fn append_companion_pane(
+            &self,
+            _opts: crate::mux::SplitPaneOptions,
+        ) -> std::result::Result<crate::mux::CompanionPaneAppend, crate::mux::CompanionAppendErr>
+        {
+            unreachable!()
+        }
+        fn focus_pane(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: Option<&str>,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn toggle_fullscreen(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: Option<&str>,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn nudge_sidebar_width(
+            &self,
+            _session: &str,
+            _pane: &crate::ids::PaneId,
+            _current_cols: u16,
+            _target_cols: u16,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn record_sidebar_width_default(
+            &self,
+            _session: &str,
+            _cols: u16,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn capture_pane(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: &str,
+            _lines: Option<u16>,
+            _ansi: bool,
+        ) -> crate::mux::Result<crate::mux::PaneCapture> {
+            unreachable!()
+        }
+        fn send_keys(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: &str,
+            _text: &str,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn send_key(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: &str,
+            _key: crate::pane::keys::NamedKey,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn paste_text(
+            &self,
+            _pane: &crate::ids::PaneId,
+            _session: &str,
+            _text: &str,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn reconcile_sidebars(
+            &self,
+            _opts: &SidebarPaneOptions,
+            _live: &dyn crate::mux::SidebarLivenessSource,
+            _scope: crate::mux::ReconcileScope,
+        ) -> crate::mux::Result<crate::mux::SidebarRecovery> {
+            unreachable!()
+        }
+        fn close_duplicate_sidebars(
+            &self,
+            _session_name: &str,
+            _workspace_id: &crate::ids::WorkspaceId,
+            _live: &dyn crate::mux::SidebarLivenessSource,
+        ) -> crate::mux::Result<crate::mux::SidebarRecovery> {
+            unreachable!()
+        }
+        fn confirm_resume_tabs(
+            &self,
+            _session: &str,
+            _tabs: &[crate::mux::ResumeTab],
+        ) -> Vec<std::result::Result<(), crate::mux::ResumeTabUnconfirmed>> {
+            unreachable!()
+        }
+        fn rename_tab(
+            &self,
+            _session: &str,
+            _anchor: &crate::ids::PaneId,
+            _name: &str,
+            _intent: crate::mux::tab_name::TabNameIntent,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn close_pane(&self, _session: &str, _pane: &crate::ids::PaneId) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn close_tab_of_pane(
+            &self,
+            _session: &str,
+            _pane: &crate::ids::PaneId,
+        ) -> crate::mux::Result<()> {
+            unreachable!()
+        }
+        fn version(&self) -> crate::mux::Result<String> {
+            unreachable!()
+        }
+    }
+
+    fn test_birth_context(
+        dir: &std::path::Path,
+        mux: BirthMockMux,
+    ) -> (RoomContext, PathBuf, RuntimePaths, String) {
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let workspace_id = crate::ids::WorkspaceId::from_project_root(&project);
+        let state = StatePaths::under(workspace_id.clone(), &dir.join("state")).unwrap();
+        state.ensure_dirs().unwrap();
+        let runtime = RuntimePaths::under(workspace_id.clone(), &dir.join("runtime")).unwrap();
+        runtime.ensure_runtime_dirs().unwrap();
+        let session_name = runtime.dir_name.as_str().to_owned();
+        let workspace = crate::ResolvedWorkspace {
+            workspace_id,
+            project_root: project.clone(),
+            cwd_project_root: Some(project.clone()),
+            root_class: crate::workspace::RootClass::Directory,
+            worktree_root: project.clone(),
+            worktree_branch: None,
+            session_name: session_name.clone(),
+            mux_hint: Some(mux.mux),
+        };
+        let machine_config = std::sync::Arc::new(crate::config::MachineConfig::default());
+        let mux_config = crate::config::MultiplexerConfig::from(machine_config.as_ref());
+        let width = crate::room::SidebarWidth::from_config(&machine_config.theme);
+        let context = RoomContext {
+            workspace,
+            backend: Box::new(mux),
+            machine_config,
+            mux_config,
+            extra_env: Default::default(),
+            width,
+            detected_size: None,
+            rimz_bin: PathBuf::from("/usr/bin/rimz"),
+            state,
+            runtime: runtime.clone(),
+            claims_owner: false,
+            birth_logins: None,
+            birth_agent_shell: std::sync::OnceLock::new(),
+            agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
+            saves_terminal_path: false,
+            birth_admission: None,
+        };
+        (context, project, runtime, session_name)
+    }
+
+    #[test]
+    fn birth_waits_for_sidebar_heartbeat_after_health_rebirth_when_initial_launch_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let workspace_id = crate::ids::WorkspaceId::from_project_root(&project);
+        let runtime = RuntimePaths::under(workspace_id, &dir.path().join("runtime")).unwrap();
+        let handles: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> =
+            Default::default();
+        let handles_for_cb = std::sync::Arc::clone(&handles);
+        let runtime_for_cb = runtime.clone();
+        let mut mux = BirthMockMux::new(MuxName::Zellij);
+        mux.open_sidebar_fails = true;
+        mux.clean_health = std::sync::Mutex::new(vec![SessionHealth::Reborn]);
+        mux.on_clean = Some(Box::new(move |opts| {
+            let runtime = runtime_for_cb.clone();
+            let workspace_id = opts.workspace_id.clone();
+            let session_name = opts.session_name.clone();
+            let handle = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                let mut lease = crate::wakeup::heartbeat::HeartbeatLease::default();
+                let socket = runtime.sidebar_host_socket_path(MuxName::Zellij, &session_name);
+                let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
+                    workspace_id,
+                    crate::ids::SidebarInstanceId::new(),
+                    MuxName::Zellij,
+                    session_name,
+                    socket,
+                    None,
+                );
+                lease.renew(&runtime, &heartbeat).unwrap();
+            });
+            handles_for_cb.lock().unwrap().push(handle);
+        }));
+
+        let (mut context, project, runtime, session_name) = test_birth_context(dir.path(), mux);
+        context
+            .birth(RoomBirth {
+                cwd: project,
+                rebirth: Rebirth::Fresh,
+                preflight_health: None,
+                background_view: false,
+                refresh_ms: None,
+                recovery: AttendedRecovery::RequireExplicitReset,
+            })
+            .unwrap();
+        let waited_for_heartbeat =
+            crate::room::session::has_sidebar(&runtime, MuxName::Zellij, &session_name);
+        for handle in handles.lock().unwrap().drain(..) {
+            handle.join().unwrap();
+        }
+        assert!(
+            waited_for_heartbeat,
+            "birth must wait for the reborn sidebar's heartbeat even when the initial sidebar launch failed"
+        );
+    }
+
+    #[test]
+    fn birth_skips_sidebar_heartbeat_wait_when_launch_failed_without_rebirth() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mux = BirthMockMux::new(MuxName::Zellij);
+        mux.open_sidebar_fails = true;
+        mux.clean_health = std::sync::Mutex::new(vec![SessionHealth::Healthy]);
+
+        let (mut context, project, runtime, session_name) = test_birth_context(dir.path(), mux);
+        let started = Instant::now();
+        context
+            .birth(RoomBirth {
+                cwd: project,
+                rebirth: Rebirth::Fresh,
+                preflight_health: None,
+                background_view: false,
+                refresh_ms: None,
+                recovery: AttendedRecovery::RequireExplicitReset,
+            })
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "birth must not stall on heartbeat when initial launch failed and health did not rebirth"
+        );
+        assert!(!crate::room::session::has_sidebar(
+            &runtime,
+            MuxName::Zellij,
+            &session_name
+        ));
     }
 }
