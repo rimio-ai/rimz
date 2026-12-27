@@ -14,6 +14,7 @@ const MAX_CHUNK_LINE: usize = 8 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HEAD_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_UNAUTHENTICATED: usize = 64;
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const BASIC_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"RimZ\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -288,13 +289,24 @@ fn accept_loop(
     loop {
         let (client, peer) = match listener.accept() {
             Ok(connection) => connection,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(source) => {
-                return Err(WebErr::GateIo {
-                    action: accept_action,
-                    source,
-                });
-            }
+            Err(source) => match classify_accept_error(&source) {
+                AcceptErrorAction::Retry => continue,
+                AcceptErrorAction::Backoff => {
+                    tracing::warn!(
+                        %source,
+                        action = accept_action,
+                        "pausing web gate accept loop after accept error"
+                    );
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                    continue;
+                }
+                AcceptErrorAction::Fatal => {
+                    return Err(WebErr::GateIo {
+                        action: accept_action,
+                        source,
+                    });
+                }
+            },
         };
         if !allow_peer(peer.ip()) {
             continue;
@@ -314,6 +326,32 @@ fn accept_loop(
                 },
             );
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AcceptErrorAction {
+    Retry,
+    Backoff,
+    Fatal,
+}
+
+fn classify_accept_error(error: &io::Error) -> AcceptErrorAction {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::WouldBlock
+    ) {
+        return AcceptErrorAction::Retry;
+    }
+    match error.raw_os_error() {
+        Some(nix::libc::EPROTO) => AcceptErrorAction::Retry,
+        Some(nix::libc::EBADF | nix::libc::EFAULT | nix::libc::EINVAL | nix::libc::ENOTSOCK) => {
+            AcceptErrorAction::Fatal
+        }
+        _ => AcceptErrorAction::Backoff,
     }
 }
 

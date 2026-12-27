@@ -986,3 +986,203 @@ fn tunnel_relay_retarget_routes_next_connection_with_new_credential() {
     );
     assert!(!second_head.contains(first_auth), "{second_head}");
 }
+
+#[test]
+fn accept_loop_survives_emfile_and_serves_connection_once_fds_free() {
+    use std::os::fd::AsRawFd as _;
+
+    if std::env::var_os("RIMZ_TEST_GATE_ACCEPT_EMFILE").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test exe"))
+            .args([
+                "--exact",
+                "web::gate::tests::accept_loop_survives_emfile_and_serves_connection_once_fds_free",
+                "--nocapture",
+            ])
+            .env("RIMZ_TEST_GATE_ACCEPT_EMFILE", "1")
+            .output()
+            .expect("run isolated EMFILE subprocess");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    struct RestoreNofile {
+        soft: nix::libc::rlim_t,
+        hard: nix::libc::rlim_t,
+    }
+
+    impl Drop for RestoreNofile {
+        fn drop(&mut self) {
+            let _ = nix::sys::resource::setrlimit(
+                nix::sys::resource::Resource::RLIMIT_NOFILE,
+                self.soft,
+                self.hard,
+            );
+        }
+    }
+
+    let gate_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind gate");
+    let gate_addr = gate_listener.local_addr().expect("gate addr");
+    let upstream_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind upstream");
+    let upstream_addr = upstream_listener.local_addr().expect("upstream addr");
+
+    let upstream_thread = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = upstream_listener.accept().expect("accept upstream");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone upstream"));
+            read_request_head(&mut reader)
+                .expect("read forwarded head")
+                .expect("forwarded head");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .expect("write upstream response");
+        }
+    });
+
+    let auth = Arc::new(open_auth());
+    let (exit_tx, exit_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = accept_loop(
+            gate_listener,
+            "accepting a test connection",
+            |peer| peer_allowed(peer, &[]),
+            || (upstream_addr, Arc::clone(&auth)),
+        );
+        let _ = exit_tx.send(result);
+    });
+
+    let mut warmup = TcpStream::connect(gate_addr).expect("connect warmup");
+    warmup
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("warmup timeout");
+    warmup
+        .write_all(b"GET /warmup HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        .expect("write warmup");
+    let mut warmup_response = String::new();
+    warmup
+        .read_to_string(&mut warmup_response)
+        .expect("read warmup");
+    assert_eq!(
+        warmup_response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    );
+    drop(warmup);
+
+    let (soft, hard) =
+        nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE).expect("rlimit");
+    let probe = std::fs::File::open("/dev/null").expect("probe fd");
+    let target_soft = nix::libc::rlim_t::try_from(probe.as_raw_fd())
+        .expect("non-negative fd")
+        .saturating_add(16)
+        .min(hard);
+    drop(probe);
+
+    let restore = RestoreNofile { soft, hard };
+    nix::sys::resource::setrlimit(
+        nix::sys::resource::Resource::RLIMIT_NOFILE,
+        target_soft,
+        hard,
+    )
+    .expect("lower RLIMIT_NOFILE");
+
+    let mut fillers = Vec::new();
+    loop {
+        match std::fs::File::open("/dev/null") {
+            Ok(file) => fillers.push(file),
+            Err(err) if err.raw_os_error() == Some(nix::libc::EMFILE) => break,
+            Err(err) => panic!("unexpected open error while filling fds: {err}"),
+        }
+    }
+    assert!(!fillers.is_empty(), "expected at least one filler fd");
+    let _ = fillers.pop();
+
+    let queued = TcpStream::connect(gate_addr).expect("connect while accept hits EMFILE");
+    let during_emfile = exit_rx.recv_timeout(Duration::from_millis(200));
+    drop(queued);
+    fillers.clear();
+    drop(restore);
+
+    assert!(
+        matches!(during_emfile, Err(mpsc::RecvTimeoutError::Timeout)),
+        "accept_loop must survive EMFILE instead of exiting: {during_emfile:?}"
+    );
+
+    let mut client = TcpStream::connect(gate_addr).expect("connect after EMFILE recovery");
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("client timeout");
+    client
+        .write_all(b"GET /after-emfile HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        .expect("write request after EMFILE");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read relayed response after EMFILE");
+    assert_eq!(
+        response,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    );
+    upstream_thread.join().expect("upstream thread");
+    assert!(
+        matches!(exit_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "accept_loop should still be running"
+    );
+}
+
+#[test]
+fn classify_accept_error_distinguishes_transient_backoff_and_fatal() {
+    for error in [
+        io::Error::from(io::ErrorKind::Interrupted),
+        io::Error::from(io::ErrorKind::ConnectionAborted),
+        io::Error::from(io::ErrorKind::ConnectionReset),
+        io::Error::from(io::ErrorKind::WouldBlock),
+        io::Error::from_raw_os_error(nix::libc::EPROTO),
+    ] {
+        assert_eq!(
+            classify_accept_error(&error),
+            AcceptErrorAction::Retry,
+            "{error:?}"
+        );
+    }
+
+    let backoff_errors = [
+        io::Error::from_raw_os_error(nix::libc::EMFILE),
+        io::Error::from_raw_os_error(nix::libc::ENFILE),
+        io::Error::from_raw_os_error(nix::libc::ENOBUFS),
+        io::Error::from_raw_os_error(nix::libc::ENOMEM),
+        io::Error::from(io::ErrorKind::OutOfMemory),
+        io::Error::from_raw_os_error(nix::libc::ENETDOWN),
+        io::Error::from_raw_os_error(nix::libc::ENOPROTOOPT),
+        io::Error::from_raw_os_error(nix::libc::EHOSTDOWN),
+        io::Error::from_raw_os_error(nix::libc::EHOSTUNREACH),
+        io::Error::from_raw_os_error(nix::libc::EOPNOTSUPP),
+        io::Error::from_raw_os_error(nix::libc::ENETUNREACH),
+        io::Error::from_raw_os_error(nix::libc::EPERM),
+        #[cfg(target_os = "linux")]
+        io::Error::from_raw_os_error(nix::libc::ENONET),
+    ];
+    for error in backoff_errors {
+        assert_eq!(
+            classify_accept_error(&error),
+            AcceptErrorAction::Backoff,
+            "{error:?}"
+        );
+    }
+
+    for error in [
+        io::Error::from_raw_os_error(nix::libc::EBADF),
+        io::Error::from_raw_os_error(nix::libc::EFAULT),
+        io::Error::from_raw_os_error(nix::libc::EINVAL),
+        io::Error::from_raw_os_error(nix::libc::ENOTSOCK),
+    ] {
+        assert_eq!(
+            classify_accept_error(&error),
+            AcceptErrorAction::Fatal,
+            "{error:?}"
+        );
+    }
+}
