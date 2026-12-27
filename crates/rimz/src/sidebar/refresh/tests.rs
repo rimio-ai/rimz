@@ -269,6 +269,82 @@ fn only_a_host_pass_starts_the_middleware_data_refresher() {
     );
 }
 
+#[test]
+fn only_a_host_pass_runs_auto_continue_and_auto_redeem() {
+    with_isolated_rimz_home(
+        "only_a_host_pass_runs_auto_continue_and_auto_redeem",
+        "RIMZ_TEST_AUTO_ACTIONS_PASS_CHILD",
+        |home| {
+            let config = Arc::new(
+                MachineConfig::parse_text(
+                    &home.join("config.toml"),
+                    "[resume]\nauto_continue = true\n[accounts.codex.spare]\nhome = \"/srv/spare\"\n",
+                    home,
+                )
+                .unwrap(),
+            );
+            let started = |pass| {
+                let error_at = Timestamp::now() - jiff::SignedDuration::from_secs(600);
+                let mut parked = crate::testkit::agent_state("claude", "sess", error_at);
+                parked.status = AgentStatus::Failed;
+                parked.turn_started_at = Some(error_at);
+                parked.last_activity = error_at;
+                let mut context = crate::agents::AgentContext::new("claude", error_at);
+                context.turn_error = Some(crate::agents::AgentTurnError {
+                    model: None,
+                    ended_turn: false,
+                    class: crate::agents::TurnErrorClass::PausedOverloaded,
+                    at: error_at,
+                    label: Some("overloaded".to_owned()),
+                    refill_at: None,
+                });
+                parked.context = Some(context);
+                let mut room = SeatPolicyRoom::new(None, vec![parked]);
+                let expiry = room.snapshot.now + jiff::SignedDuration::from_secs(10 * 60);
+                let codex_key: crate::ids::LoginKey = "codex@spare".parse().unwrap();
+                let mut credits = crate::agents::credits::CreditsCache::default();
+                credits.logins.insert(
+                    codex_key,
+                    crate::agents::credits::ProviderCreditsEntry {
+                        observed_at_ms: unix_now_ms(),
+                        ok: true,
+                        reset_credits: Some(crate::agents::ResetCredits {
+                            count: 1,
+                            soonest_expiry: Some(expiry),
+                            expiries: vec![expiry],
+                            effect: crate::agents::RedeemEffect::RestartsWindow,
+                            grants: Vec::new(),
+                        }),
+                        ..Default::default()
+                    },
+                );
+                crate::disk::atomic::write_temp_then_rename_cache(
+                    &room.runtime.shared_credits_path(),
+                    &credits,
+                )
+                .unwrap();
+                crate::child_process::DETACHED_RIMZ_LABELS.take();
+                room.pass_as(&config, pass);
+                let labels = crate::child_process::DETACHED_RIMZ_LABELS.take();
+                (
+                    labels
+                        .iter()
+                        .filter(|label| **label == "agent-auto-continue")
+                        .count(),
+                    labels
+                        .iter()
+                        .filter(|label| **label == "agent-auto-redeem")
+                        .count(),
+                )
+            };
+            assert_eq!(
+                (started(RefreshPass::OneShot), started(RefreshPass::Host)),
+                ((0, 0), (1, 1))
+            );
+        },
+    );
+}
+
 fn with_isolated_rimz_home(test_name: &str, env_guard: &str, body: impl FnOnce(&Path)) {
     if std::env::var_os(env_guard).is_none() {
         let home = tempfile::tempdir().unwrap();
