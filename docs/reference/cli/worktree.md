@@ -215,7 +215,7 @@ Every precondition is checked before anything moves, in the order of the table. 
 | `the TARGET checkout has local changes; commit or stash them first` | The target checkout is dirty. |
 | `its checkout has local changes; commit or stash them first` | The tree is dirty. |
 | ``expected branch `BRANCH`, found `OTHER` `` | The tree has switched away from the branch it was created on. `OTHER` is `detached HEAD` on a detached checkout. |
-| `rebase onto TARGET failed; no commits were landed on TARGET: ...` | The rebase conflicted. RimZ aborts it, so neither checkout is left mid-rebase. |
+| `rebase onto TARGET failed; no commits were landed on TARGET: ...` | The rebase failed (for example, on a conflict or a `pre-rebase` hook refusal). RimZ aborts any rebase in progress, so neither checkout is left mid-rebase. |
 | `the worktree was rebased onto TARGET but now has local changes; TARGET was not updated` | The tree changed during the rebase. |
 | `TARGET changed while the worktree was rebasing; rerun the command` | The target moved, changed branch, or became dirty during the rebase. |
 | `fast-forwarding TARGET failed: ...` | Git could not advance the target branch. |
