@@ -207,7 +207,7 @@ Zellij fullscreen holds width convergence for its whole tab instead of being geo
 
 ### Room admission
 
-One mux session per project holds the room, and once the backend has listed its sessions the room claim (`crates/rimz/src/disk/lock.rs::RoomLock` at `crates/rimz/src/disk/paths.rs::RuntimePaths::room_lock`) decides whether a birth may proceed, so a second backend or a renamed session cannot birth a rival room; when that list fails, `crates/rimz/src/room/birth.rs::claim_birth` takes no claim and the birth goes on.
+One mux session per project holds the room, and the room claim (`crates/rimz/src/disk/lock.rs::RoomLock` at `crates/rimz/src/disk/paths.rs::RuntimePaths::room_lock`) decides whether a birth may proceed, so a second backend or a renamed session cannot birth a rival room; even when listing backend sessions fails, `crates/rimz/src/room/birth.rs::claim_birth` routes through the existing-room admission path (`crates/rimz/src/room/session.rs::claim_listed_room`) so a same-backend sidebar or supervisor admits while a rival backend's claim still refuses.
 
 `crates/rimz/src/room/birth.rs::admit_birth` runs before hook detection, recovery inspection, and every startup prompt except the first-start multiplexer question (`crates/rimz/src/cli/first_run.rs::ask_first_start_mux`), whose answer picks the backend that admits unless the room went live on either backend while it waited.
 
