@@ -4823,3 +4823,251 @@ fn sweep_retains_per_worktree_failure_and_reclaims_remaining_candidates() {
     assert_eq!(sweep.removed[0].name, "beta");
     assert!(!beta.marker.worktree_path.exists());
 }
+
+#[test]
+fn delete_branch_keeps_unlanded_branch_when_landed_tag_shares_its_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat");
+    git_run(&repo, ["tag", "feat", "refs/heads/main"]).expect("tag feat at main");
+    commit_merge_file(&created.marker.worktree_path, "unlanded.txt", "work\n");
+    let unlanded_tip =
+        git_stdout(&created.marker.worktree_path, ["rev-parse", "HEAD"]).expect("feat tip");
+    git_run(
+        &repo,
+        [
+            "worktree",
+            "remove",
+            "--force",
+            created
+                .marker
+                .worktree_path
+                .to_str()
+                .expect("worktree path"),
+        ],
+    )
+    .expect("remove worktree checkout");
+
+    let memo = LandedMemo::load(&repo);
+    let outcome = delete_branch(&repo, &created.marker, false, &memo).expect("delete_branch");
+    assert_eq!(outcome, BranchDeletion::KeptUnmerged);
+    assert_eq!(
+        git_stdout(&repo, ["rev-parse", "refs/heads/feat"]).expect("branch survives"),
+        unlanded_tip
+    );
+}
+
+#[test]
+fn land_rebases_onto_target_branch_not_same_named_tag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat");
+    git_run(&repo, ["tag", "main", "refs/heads/main"]).expect("tag main at initial commit");
+    git_run(&repo, ["tag", "feat", "refs/heads/main"]).expect("tag feat at initial commit");
+    commit_merge_file(&repo, "main-only.txt", "from main\n");
+    commit_merge_file(&created.marker.worktree_path, "feat.txt", "from feat\n");
+
+    let plan = landing_plan(&repo, &config, "feat").expect("landing plan");
+    assert_eq!(plan.target, "main");
+    land(&plan, &ProtectionSet::default()).expect("land onto refs/heads/main");
+
+    assert!(repo.join("main-only.txt").exists());
+    assert!(repo.join("feat.txt").exists());
+}
+
+#[test]
+fn checkout_comparison_ref_prefers_base_branch_over_same_named_tag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let base_tree = create(
+        &repo,
+        &config,
+        Some("base-feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create base-feat");
+    commit_merge_file(&base_tree.marker.worktree_path, "base.txt", "base\n");
+
+    let child = create(
+        &repo,
+        &config,
+        Some("child"),
+        Some(WorktreeBase::Explicit("base-feat".to_owned())),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create child from base-feat");
+    git_run(&repo, ["tag", "base-feat", "refs/heads/main"]).expect("tag base-feat at main");
+    let memo = LandedMemo::load(&repo);
+    let trunk = resolve_trunk(&child.marker.worktree_path);
+    let comparison = checkout_comparison_ref(
+        &child.marker.worktree_path,
+        Some(&child.marker),
+        trunk.as_ref(),
+        &memo,
+    )
+    .expect("comparison ref");
+    assert_eq!(comparison.display, "base-feat");
+    assert_eq!(comparison.git_ref, "refs/heads/base-feat");
+    let child_status = status(&child.marker.worktree_path, &child.marker).expect("status");
+    assert_eq!(child_status.landed, LandedVerdict::Landed);
+
+    let plan =
+        landing_plan(&repo, &config, "child").expect("landing plan resolves base-feat branch");
+    assert_eq!(plan.target, "base-feat");
+
+    git_run(&repo, ["tag", "v1.0", "refs/heads/main"]).expect("tag v1.0");
+    let mut tag_marker = child.marker.clone();
+    tag_marker.base_branch = Some("v1.0".to_owned());
+    let tag_comparison = checkout_comparison_ref(
+        &child.marker.worktree_path,
+        Some(&tag_marker),
+        trunk.as_ref(),
+        &memo,
+    )
+    .expect("explicit tag base still resolves");
+    assert_eq!(tag_comparison.display, "v1.0");
+    assert_eq!(tag_comparison.git_ref, "v1.0");
+}
+
+#[test]
+fn stale_base_ignores_same_named_tags_on_branch_and_upstream() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let origin = dir.path().join("origin.git");
+    git_run(&repo, ["clone", "--bare", ".", origin.to_str().unwrap()]).expect("bare origin");
+    git_run(&repo, ["remote", "add", "origin", origin.to_str().unwrap()]).expect("add origin");
+    for index in 1..=3 {
+        git_run(
+            &repo,
+            ["commit", "--allow-empty", "-m", &format!("c{index}")],
+        )
+        .expect("commit");
+    }
+    git_run(&repo, ["push", "-u", "origin", "main"]).expect("push main");
+    git_run(&repo, ["tag", "main", "refs/heads/main~3"]).expect("tag main at c0");
+    git_run(&repo, ["tag", "origin/main", "refs/heads/main~1"]).expect("tag origin/main at c2");
+
+    let level = create(
+        &repo,
+        &config,
+        Some("level"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create while level");
+    assert_eq!(level.stale_base, None);
+
+    git_run(&repo, ["reset", "--hard", "refs/remotes/origin/main~1"]).expect("step main back");
+    let behind = create(
+        &repo,
+        &config,
+        Some("behind"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create while behind");
+    assert_eq!(
+        behind.stale_base,
+        Some(StaleBase {
+            branch: "main".to_owned(),
+            upstream: "origin/main".to_owned(),
+            behind: 1,
+        })
+    );
+}
+
+#[test]
+fn land_from_fresh_remote_base_ignores_same_named_tags() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_test_repo(dir.path());
+    let config = test_worktree_config(dir.path());
+    let origin = dir.path().join("origin.git");
+    git_run(&repo, ["clone", "--bare", ".", origin.to_str().unwrap()]).expect("bare origin");
+    git_run(&repo, ["remote", "add", "origin", origin.to_str().unwrap()]).expect("add origin");
+    git_run(&repo, ["push", "-u", "origin", "main"]).expect("push main");
+    git_run(
+        &repo,
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    )
+    .expect("set origin/HEAD");
+    git_run(&repo, ["tag", "main", "refs/heads/main"]).expect("tag main");
+    git_run(&repo, ["tag", "origin/main", "refs/heads/main"]).expect("tag origin/main");
+
+    let created = create(
+        &repo,
+        &config,
+        Some("feat"),
+        Some(WorktreeBase::Fresh),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat from fresh");
+    assert_eq!(created.marker.base_branch.as_deref(), Some("origin/main"));
+    commit_merge_file(&repo, "main-only.txt", "from main\n");
+    commit_merge_file(&created.marker.worktree_path, "feat.txt", "from feat\n");
+
+    let plan = landing_plan(&repo, &config, "feat").expect("landing plan");
+    assert_eq!(plan.target, "main");
+    land(&plan, &ProtectionSet::default()).expect("land tracked fresh tree");
+    assert!(repo.join("main-only.txt").exists());
+    assert!(repo.join("feat.txt").exists());
+
+    git_run(&repo, ["branch", "--unset-upstream", "main"]).expect("unset main upstream");
+    let untracked = create(
+        &repo,
+        &config,
+        Some("feat-untracked"),
+        Some(WorktreeBase::Fresh),
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create feat-untracked from fresh");
+    commit_merge_file(
+        &untracked.marker.worktree_path,
+        "untracked.txt",
+        "from untracked\n",
+    );
+
+    let fallback_plan =
+        landing_plan(&repo, &config, "feat-untracked").expect("landing plan via trunk fallback");
+    assert_eq!(fallback_plan.target, "main");
+    land(&fallback_plan, &ProtectionSet::default()).expect("land via trunk fallback");
+    assert!(repo.join("untracked.txt").exists());
+}

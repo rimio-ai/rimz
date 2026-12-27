@@ -1336,12 +1336,14 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
             if let Some(branch) = symbolic.strip_prefix("refs/heads/") {
                 return Some(branch.to_owned());
             }
-            let remote = symbolic.strip_prefix("refs/remotes/")?;
+            if !symbolic.starts_with("refs/remotes/") {
+                return None;
+            }
             let branches = git_stdout(
                 repo_root,
                 [
                     "for-each-ref",
-                    "--format=%(refname:short) %(upstream:short)",
+                    "--format=%(refname:lstrip=2) %(upstream)",
                     "refs/heads",
                 ],
             )
@@ -1352,7 +1354,9 @@ pub fn landing_plan(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Re
                 .collect();
             branches
                 .iter()
-                .find_map(|(branch, upstream)| (*upstream == remote).then(|| (*branch).to_owned()))
+                .find_map(|(branch, upstream)| {
+                    (*upstream == symbolic).then(|| (*branch).to_owned())
+                })
                 .or_else(|| {
                     let trunk = resolve_trunk(repo_root)?;
                     branches.iter().find_map(|(branch, _)| {
@@ -1432,6 +1436,7 @@ pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeM
     }
 
     let target_head = git_stdout(target_checkout, ["rev-parse", "HEAD"])?;
+    let target_ref = format!("refs/heads/{target}");
     if let Err(err) = git_run(
         &managed.path,
         [
@@ -1441,7 +1446,7 @@ pub fn land(plan: &LandingPlan, protections: &ProtectionSet) -> Result<WorktreeM
             "advice.mergeConflict=false",
             "rebase",
             "--quiet",
-            target,
+            target_ref.as_str(),
         ],
     ) {
         let _ = git_run(&managed.path, ["rebase", "--abort"]);
@@ -2416,28 +2421,36 @@ fn resolve_base_commit(repo_root: &Path, base_ref: &str) -> Result<String> {
 }
 
 fn stale_base(repo_root: &Path, branch: &str) -> Option<StaleBase> {
-    let upstream = git_stdout(
+    let upstream_ref = git_stdout(
         repo_root,
         [
             "rev-parse",
-            "--abbrev-ref",
+            "--symbolic-full-name",
             "--verify",
             &format!("{branch}@{{upstream}}"),
         ],
     )
     .ok()?;
+    if upstream_ref.is_empty() {
+        return None;
+    }
     let behind = git_stdout(
         repo_root,
         [
             "rev-list",
             "--count",
-            &format!("{branch}..{upstream}"),
+            &format!("refs/heads/{branch}..{upstream_ref}"),
             "--",
         ],
     )
     .ok()?
     .parse::<u64>()
     .ok()?;
+    let upstream = upstream_ref
+        .strip_prefix("refs/remotes/")
+        .or_else(|| upstream_ref.strip_prefix("refs/heads/"))
+        .unwrap_or(&upstream_ref)
+        .to_owned();
     (behind > 0).then(|| StaleBase {
         branch: branch.to_owned(),
         upstream,
@@ -2473,7 +2486,9 @@ fn resolve_explicit_base_branch(repo_root: &Path, value: &str) -> Option<String>
 }
 
 pub fn current_branch(repo_root: &Path) -> Option<String> {
-    git_stdout(repo_root, ["symbolic-ref", "--short", "HEAD"]).ok()
+    git_stdout(repo_root, ["symbolic-ref", "-q", "HEAD"])
+        .ok()
+        .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
 }
 
 struct ComparisonRef {
@@ -2507,12 +2522,12 @@ fn checkout_comparison_ref(
     if let Some(base_branch) = marker.base_branch.as_deref()
         && !trunk
             .is_some_and(|trunk| base_branch == trunk.short_ref() || base_branch == trunk.full_ref)
-        && ref_resolves(cwd, base_branch)
-        && !base_branch_superseded(cwd, base_branch, trunk, memo)
+        && let Some(git_ref) = resolve_comparison_git_ref(cwd, base_branch)
+        && !base_branch_superseded(cwd, &git_ref, trunk, memo)
     {
         return Some(ComparisonRef {
             display: base_branch.to_owned(),
-            git_ref: base_branch.to_owned(),
+            git_ref,
         });
     }
     trunk.map(ComparisonRef::from_trunk).or_else(|| {
@@ -2521,6 +2536,19 @@ fn checkout_comparison_ref(
             git_ref: marker.base_ref.clone(),
         })
     })
+}
+
+fn resolve_comparison_git_ref(cwd: &Path, base_branch: &str) -> Option<String> {
+    if base_branch.starts_with("refs/") {
+        return ref_resolves(cwd, base_branch).then(|| base_branch.to_owned());
+    }
+    for prefix in ["refs/heads/", "refs/remotes/"] {
+        let qualified = format!("{prefix}{base_branch}");
+        if ref_resolves(cwd, &qualified) {
+            return Some(qualified);
+        }
+    }
+    ref_resolves(cwd, base_branch).then(|| base_branch.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3007,7 +3035,8 @@ fn branch_landed(repo_root: &Path, marker: &WorktreeMarker, memo: &LandedMemo) -
     let Some(comparison) = comparison_ref(repo_root, marker, memo) else {
         return false;
     };
-    memo.proof(repo_root, &comparison.git_ref, &marker.branch).0 == LandedVerdict::Landed
+    let head_ref = format!("refs/heads/{}", marker.branch);
+    memo.proof(repo_root, &comparison.git_ref, &head_ref).0 == LandedVerdict::Landed
 }
 
 enum GitCallErr {
