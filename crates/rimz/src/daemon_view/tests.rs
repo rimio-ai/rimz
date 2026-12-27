@@ -37,8 +37,12 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             PathBuf::from("/build/rimz"),
         ))
     };
-    let prepare =
-        |_: &record::WorkspaceRecord| Some(crate::remote_control::ReadinessSnapshot::disabled());
+    let prepare_with_codex = |_: &record::WorkspaceRecord| {
+        Some((crate::remote_control::ReadinessSnapshot::disabled(), true))
+    };
+    let prepare_without_codex = |_: &record::WorkspaceRecord| {
+        Some((crate::remote_control::ReadinessSnapshot::disabled(), false))
+    };
 
     let mut opened = Vec::new();
     assert_eq!(
@@ -46,7 +50,6 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Dashboard,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             |_| panic!("dashboard reopen must not probe daemon readiness"),
@@ -72,10 +75,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
                 &workspace_id,
                 "room",
                 ReopenTarget::Dashboard,
-                true,
                 || std::mem::replace(&mut current, Ok(reopen_listing(Vec::new(), false))),
                 resolve,
-                prepare,
+                prepare_with_codex,
                 |_, _| panic!("must not open a present or unknown view"),
             ),
             ReopenOutcome::None,
@@ -87,10 +89,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Daemons,
-            false,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_without_codex,
             |_, _| panic!("must not open empty daemons tab"),
         ),
         ReopenOutcome::NoDaemons,
@@ -102,10 +103,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Daemons,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_with_codex,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -121,10 +121,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::All,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_with_codex,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -140,10 +139,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::All,
-            false,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_without_codex,
             |view, _| {
                 opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
@@ -158,13 +156,12 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::All,
-            false,
             || Ok(reopen_listing(
                 vec![pane(None, Some(DASHBOARD_VIEW_NAME))],
                 true,
             )),
             resolve,
-            prepare,
+            prepare_without_codex,
             |_, _| panic!("must not open anything"),
         ),
         ReopenOutcome::None,
@@ -175,10 +172,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Dashboard,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_with_codex,
             |_, _| Err(crate::mux::MuxErr::NoSessionToAddress),
         ),
         ReopenOutcome::Failed,
@@ -188,10 +184,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Dashboard,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_with_codex,
             |_, _| Ok(BackgroundViewLaunch::AlreadyRunning),
         ),
         ReopenOutcome::None,
@@ -201,10 +196,9 @@ fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
             &workspace_id,
             "room",
             ReopenTarget::Dashboard,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
+            prepare_with_codex,
             |_, _| Ok(BackgroundViewLaunch::Deferred),
         ),
         ReopenOutcome::Deferred,
@@ -291,7 +285,6 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
         &workspace_id,
         "room",
         ReopenTarget::Daemons,
-        true,
         || Ok(reopen_listing(Vec::new(), true)),
         || {
             let build = if ready.get() { "new" } else { "old" };
@@ -303,7 +296,7 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
         |record| {
             assert_eq!(record.rimz_build.as_deref(), Some("old"));
             ready.set(true);
-            Some(crate::remote_control::ReadinessSnapshot::disabled())
+            Some((crate::remote_control::ReadinessSnapshot::disabled(), true))
         },
         |view, binary| {
             opened = Some((
@@ -336,7 +329,6 @@ fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
         &workspace_id,
         "room",
         ReopenTarget::All,
-        true,
         || {
             let panes = if ready.get() {
                 vec![pane(None, Some(DAEMONS_VIEW_NAME))]
@@ -355,7 +347,7 @@ fn explicit_reopen_relists_and_resolves_after_readiness_before_opening() {
         |record| {
             assert_eq!(record.rimz_build.as_deref(), Some("old"));
             ready.set(true);
-            Some(crate::remote_control::ReadinessSnapshot::disabled())
+            Some((crate::remote_control::ReadinessSnapshot::disabled(), true))
         },
         |view, rimz_bin| {
             opened.push((
@@ -388,13 +380,12 @@ fn explicit_reopen_refuses_inputs_that_become_unavailable_during_readiness() {
             &workspace_id,
             "room",
             ReopenTarget::Daemons,
-            true,
             || Ok(reopen_listing(Vec::new(), true)),
             || (!ready.get())
                 .then(|| (reopen_record("old", "/project"), PathBuf::from("/old/rimz"))),
             |_| {
                 ready.set(true);
-                Some(crate::remote_control::ReadinessSnapshot::disabled())
+                Some((crate::remote_control::ReadinessSnapshot::disabled(), true))
             },
             |_, _| Ok(BackgroundViewLaunch::Launched),
         ),
@@ -1771,5 +1762,173 @@ fn claude_global_config_change_invalidates_daemon_inputs_stamp() {
     assert_ne!(
         before, after,
         "editing Claude's global config (.claude.json) must invalidate DaemonViewInputsStamp"
+    );
+}
+
+#[test]
+fn reopen_daemons_skips_codex_broker_when_config_or_codex_account_is_unresolvable() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidebar = test_sidebar_options(dir.path(), "rimz-codex-gate");
+    let state = StatePaths::for_workspace(sidebar.workspace_id.clone()).unwrap();
+    state.ensure_dirs().unwrap();
+    let mut record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
+        "layout": crate::disk::paths::WORKSPACE_LAYOUT,
+        "workspace_id": sidebar.workspace_id,
+        "session_name": sidebar.session_name,
+        "project_root": dir.path(),
+        "updated_at": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let mut broken_machine = crate::config::MachineConfig::default();
+    broken_machine.notices.unreadable_files.insert(
+        crate::config::MachineConfig::config_path(),
+        "broken TOML".to_owned(),
+    );
+    let backend = MockBackgroundMux::new(Duration::ZERO);
+    let broken_outcome = reopen_daemon_view_for(
+        &backend,
+        &sidebar,
+        ReopenTarget::Daemons,
+        true,
+        || Some((record.clone(), PathBuf::from("/usr/bin/rimz"))),
+        &broken_machine,
+    );
+    assert_eq!(
+        broken_outcome,
+        ReopenOutcome::NoDaemons,
+        "broken config.toml must not schedule a doomed Codex broker"
+    );
+    assert!(backend.opened_views.lock().unwrap().is_empty());
+
+    record.pins = crate::ids::RoomLogins::from([(
+        crate::ids::AgentKind::new_unchecked("codex"),
+        "gone".parse().unwrap(),
+    )]);
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let valid_machine = crate::config::MachineConfig::default();
+    let backend = MockBackgroundMux::new(Duration::ZERO);
+    let gone_outcome = reopen_daemon_view_for(
+        &backend,
+        &sidebar,
+        ReopenTarget::Daemons,
+        true,
+        || Some((record.clone(), PathBuf::from("/usr/bin/rimz"))),
+        &valid_machine,
+    );
+    assert_eq!(
+        gone_outcome,
+        ReopenOutcome::NoDaemons,
+        "missing Codex account pin must not schedule a doomed Codex broker"
+    );
+    assert!(backend.opened_views.lock().unwrap().is_empty());
+
+    record.pins = crate::ids::RoomLogins::from([(
+        crate::ids::AgentKind::new_unchecked("codex"),
+        "default".parse().unwrap(),
+    )]);
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let backend = MockBackgroundMux::new(Duration::ZERO);
+    let pinned_default_outcome = reopen_daemon_view_for(
+        &backend,
+        &sidebar,
+        ReopenTarget::Daemons,
+        true,
+        || Some((record.clone(), PathBuf::from("/usr/bin/rimz"))),
+        &broken_machine,
+    );
+    assert_eq!(
+        pinned_default_outcome,
+        ReopenOutcome::Reopened,
+        "an explicit default Codex pin stays resolvable even when config.toml is unreadable"
+    );
+    assert_eq!(
+        backend.opened_views.lock().unwrap().clone(),
+        vec![DAEMONS_VIEW_NAME.to_owned()]
+    );
+}
+
+#[test]
+fn resolved_inputs_and_sync_gate_codex_broker_on_room_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace_id = WorkspaceId::from_project_root(&project);
+    let state = StatePaths::for_project_root(&project).unwrap();
+    state.ensure_dirs().unwrap();
+    let mut record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
+        "layout": crate::disk::paths::WORKSPACE_LAYOUT,
+        "workspace_id": workspace_id,
+        "session_name": "rimz-sync-codex",
+        "project_root": project,
+        "updated_at": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    record.pins = crate::ids::RoomLogins::from([(
+        crate::ids::AgentKind::new_unchecked("codex"),
+        "gone".parse().unwrap(),
+    )]);
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let machine = crate::config::MachineConfig::default();
+
+    let codex_bin = Some(PathBuf::from("/usr/bin/codex"));
+    let bad_inputs = ResolvedDaemonInputs::read_with_codex_bin(
+        &record,
+        &state.workspace_record,
+        &machine,
+        codex_bin.clone(),
+    );
+    assert!(!bad_inputs.codex_present);
+    assert!(bad_inputs.stamp.codex_bin.is_none());
+
+    let backend = MockBackgroundMux::new(Duration::ZERO);
+    let known = crate::workspace::KnownWorkspace {
+        workspace_id: workspace_id.clone(),
+        dir_name: state.dir_name.clone(),
+        project_root: project.clone(),
+        session_name: "rimz-sync-codex".to_owned(),
+        rimz_bin: None,
+        updated_at: record.updated_at,
+    };
+    sync_daemons_with_codex_bin(&backend, &known, &machine, true).unwrap();
+    assert!(
+        backend.opened_views.lock().unwrap().is_empty(),
+        "sync_daemons must not open rimzd when Codex account is unresolvable"
+    );
+
+    record.pins.clear();
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let good_inputs = ResolvedDaemonInputs::read_with_codex_bin(
+        &record,
+        &state.workspace_record,
+        &machine,
+        codex_bin,
+    );
+    assert!(good_inputs.codex_present);
+    assert!(good_inputs.stamp.codex_bin.is_some());
+    assert_ne!(
+        bad_inputs.stamp, good_inputs.stamp,
+        "fixing the Codex account pin must invalidate DaemonViewInputsStamp"
     );
 }

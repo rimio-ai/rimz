@@ -608,3 +608,52 @@ fn birth_relists_when_admission_list_sessions_failed() {
         "birth must take the pristine open_sidebar path once the retry listing shows the session absent"
     );
 }
+
+#[test]
+fn background_views_skips_codex_broker_when_config_or_codex_account_is_unresolvable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mux = BirthMockMux::new(MuxName::Tmux);
+    let (mut context, _, _, _) = test_birth_context(dir.path(), mux);
+    let disabled = crate::remote_control::ReadinessSnapshot::disabled();
+
+    let (views_valid, _) = context.background_views_with(&disabled, None, true);
+    assert!(
+        views_valid
+            .iter()
+            .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME),
+        "resolvable Codex account must schedule rimzd"
+    );
+
+    let mut broken = crate::config::MachineConfig::default();
+    broken.notices.unreadable_files.insert(
+        crate::config::MachineConfig::config_path(),
+        "broken TOML".to_owned(),
+    );
+    context.machine_config = std::sync::Arc::new(broken);
+    let (views_broken, _) = context.background_views_with(&disabled, None, true);
+    assert!(
+        !views_broken
+            .iter()
+            .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME),
+        "broken config.toml must not schedule a doomed Codex broker at birth"
+    );
+
+    context.machine_config = std::sync::Arc::new(crate::config::MachineConfig::default());
+    let store = Store::open(context.state.clone(), context.runtime.clone()).unwrap();
+    store
+        .pin_room_logins(
+            &context.workspace,
+            &crate::ids::RoomLogins::from([(
+                crate::ids::AgentKind::new_unchecked("codex"),
+                "missing".parse().unwrap(),
+            )]),
+        )
+        .unwrap();
+    let (views_missing_pin, _) = context.background_views_with(&disabled, None, true);
+    assert!(
+        !views_missing_pin
+            .iter()
+            .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME),
+        "an unresolvable room Codex account pin must not schedule a doomed Codex broker at birth"
+    );
+}
