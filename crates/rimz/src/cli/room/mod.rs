@@ -436,15 +436,31 @@ fn session_is_live_anywhere(session: &str) -> bool {
 }
 
 fn ensure_default_config_for_start(posture: StartPosture) -> Result<bool> {
-    let config_was_missing =
-        !rimz::disk::entry_exists(&rimz::config::MachineConfig::config_path()).unwrap_or(true);
-    if config_was_missing && !rimz::disk::paths::legacy_config_roots().is_empty() {
+    let config_path = rimz::config::MachineConfig::config_path();
+    ensure_default_config_for_start_with(
+        &config_path,
+        || !rimz::disk::paths::legacy_config_roots().is_empty(),
+        posture,
+        setup::ensure_default_config,
+        report_initialized_config,
+    )
+}
+
+fn ensure_default_config_for_start_with(
+    config_path: &Path,
+    has_legacy_roots: impl FnOnce() -> bool,
+    posture: StartPosture,
+    ensure_defaults: impl FnOnce() -> Result<bool>,
+    report: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let config_was_missing = !rimz::disk::entry_exists(config_path).unwrap_or(true);
+    if config_was_missing && has_legacy_roots() {
         return Ok(false);
     }
-    let initialized_config = setup::ensure_default_config()?;
-    let first_run = config_was_missing && rimz::config::MachineConfig::config_path().exists();
-    if initialized_config && !(first_run && posture.is_attended()) {
-        report_initialized_config()?;
+    let wrote_defaults = ensure_defaults()?;
+    let first_run = config_was_missing && config_path.exists();
+    if first_run && wrote_defaults && !posture.is_attended() {
+        report()?;
     }
     Ok(first_run)
 }

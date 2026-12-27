@@ -561,3 +561,90 @@ fn trust_birth_prompt_grant_notices_report_items_changed_since_review() {
         ]
     );
 }
+
+#[test]
+fn start_reports_initialized_config_only_when_missing_config_is_created_unattended() {
+    use super::{StartPosture, ensure_default_config_for_start_with};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let existing = dir.path().join("config.toml");
+    std::fs::write(&existing, "[mux]\n").expect("write existing config");
+    for posture in [
+        StartPosture::Attended,
+        StartPosture::NoTerminal,
+        StartPosture::Reconnect,
+    ] {
+        let mut reported = false;
+        let first_run = ensure_default_config_for_start_with(
+            &existing,
+            || false,
+            posture,
+            || Ok(true),
+            || {
+                reported = true;
+                Ok(())
+            },
+        )
+        .expect("existing config start");
+        assert!(!first_run, "{posture:?}: existing config is not first_run");
+        assert!(
+            !reported,
+            "{posture:?}: creating sibling files when config.toml already exists must not report initialized config"
+        );
+    }
+
+    for (posture, expect_report) in [
+        (StartPosture::Attended, false),
+        (StartPosture::NoTerminal, true),
+        (StartPosture::Reconnect, true),
+    ] {
+        let fresh = tempfile::tempdir().expect("fresh");
+        let missing = fresh.path().join("config.toml");
+        let mut reported = false;
+        let first_run = ensure_default_config_for_start_with(
+            &missing,
+            || false,
+            posture,
+            || {
+                std::fs::write(&missing, "# default\n").expect("create config");
+                Ok(true)
+            },
+            || {
+                reported = true;
+                Ok(())
+            },
+        )
+        .expect("missing config start");
+        assert!(
+            first_run,
+            "{posture:?}: created missing config is first_run"
+        );
+        assert_eq!(
+            reported, expect_report,
+            "{posture:?}: unexpected initialized config notice"
+        );
+    }
+
+    let raced = tempfile::tempdir().expect("raced");
+    let raced_path = raced.path().join("config.toml");
+    let mut reported = false;
+    let first_run = ensure_default_config_for_start_with(
+        &raced_path,
+        || false,
+        StartPosture::NoTerminal,
+        || {
+            std::fs::write(&raced_path, "# written by peer\n").expect("peer creates config");
+            Ok(false)
+        },
+        || {
+            reported = true;
+            Ok(())
+        },
+    )
+    .expect("raced config start");
+    assert!(first_run);
+    assert!(
+        !reported,
+        "a start whose ensure_defaults wrote nothing must not report initialized config"
+    );
+}
