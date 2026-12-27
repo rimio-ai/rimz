@@ -2860,3 +2860,75 @@ fn a_subtable_for_a_provider_that_cannot_redeem_warns_and_is_ignored() {
         policy(RedeemLevel::Rescue, 72 * HOUR, SpendOrder::CreditsFirst)
     );
 }
+
+#[test]
+fn idle_claude_limit_only_grant_rescues_when_cached_window_is_spent() {
+    let now = ts(1_700_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let key = |name: &str| format!("claude@{name}").parse::<LoginKey>().unwrap();
+    let mut lifted_entry = rate_limit_entry(&[(300, 100), (10_080, 100)], now);
+    for window in &mut lifted_entry.limits.windows {
+        window.resets_at = Some(now - Duration::from_secs(60));
+    }
+    let mut five_hour_lifted = rate_limit_entry(&[(300, 40), (10_080, 100)], now);
+    five_hour_lifted.limits.windows[0].resets_at = Some(now - Duration::from_secs(60));
+    let mut cache = crate::agents::account::RateLimitsCache::default();
+    cache.entries.extend([
+        (key("spent").into(), rate_limit_entry(&[(10_080, 100)], now)),
+        (key("open").into(), rate_limit_entry(&[(10_080, 40)], now)),
+        (key("lifted_limit").into(), lifted_entry.clone()),
+        (key("lifted_normal").into(), lifted_entry),
+        (key("five_hour_lifted_normal").into(), five_hour_lifted),
+    ]);
+    write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &cache,
+    )
+    .unwrap();
+
+    let dying_normal = claude_credit(now, Duration::from_secs(20 * 60));
+    let mut dying_limit_only = dying_normal.clone();
+    dying_limit_only.grants[0].use_requires_limit = true;
+    let mut dying_five_hour = dying_normal.clone();
+    dying_five_hour.grants[0].clears = vec!["five_hour".to_owned()];
+
+    let idle_credits = BTreeMap::from([
+        (key("spent"), dying_limit_only.clone()),
+        (key("open"), dying_limit_only.clone()),
+        (key("lifted_limit"), dying_limit_only),
+        (key("lifted_normal"), dying_normal),
+        (key("five_hour_lifted_normal"), dying_five_hour),
+    ]);
+
+    let mut spawned = Vec::new();
+    redeem_credits_with(
+        &[],
+        &idle_credits,
+        &runtime,
+        &crate::agents::RoomLoginSet::native(),
+        &config_at(RedeemLevel::Rescue),
+        now,
+        |_, key, reason, _| {
+            spawned.push((key.to_string(), reason));
+            true
+        },
+    );
+
+    assert_eq!(
+        spawned,
+        [
+            (
+                "claude@five_hour_lifted_normal".to_owned(),
+                RedeemReason::ExpiryRescue
+            ),
+            (
+                "claude@lifted_normal".to_owned(),
+                RedeemReason::ExpiryRescue
+            ),
+            ("claude@spent".to_owned(), RedeemReason::ExpiryRescue),
+        ]
+    );
+}
