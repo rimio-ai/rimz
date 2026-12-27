@@ -341,7 +341,7 @@ pub(super) fn run_command(
     let host_interrupted =
         || matches!(&deadline, WatchDeadline::Hosted { interrupted, .. } if interrupted());
     let hosted = matches!(&deadline, WatchDeadline::Hosted { .. });
-    let holds_for_pipes = hosted || matches!(&deadline, WatchDeadline::WatchKillAfter(_));
+    let holds_for_pipes = hosted || kill_after.is_some();
     let mut interrupted = false;
     let mut terminated = false;
     let mut forwarded = false;
