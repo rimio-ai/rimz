@@ -1582,7 +1582,8 @@ fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted
         stderr.lines().find_map(|line| line.strip_prefix("error: ")),
         Some(
             format!(
-                "{0}/../project-worktrees/plain is not a linked worktree of {0}",
+                "{} is not a linked worktree of {}",
+                plain.display(),
                 env.project_root.display()
             )
             .as_str()

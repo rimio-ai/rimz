@@ -1971,7 +1971,9 @@ pub fn worktree_parent(repo_root: &Path, config: &WorktreeConfig) -> Result<Path
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| WorktreeErr::Parse("repo root has no basename".to_owned()))?;
-    Ok(repo_root.join(config.dir.replace("{repo}", repo)))
+    Ok(normalize_path_lexical(
+        &repo_root.join(config.dir.replace("{repo}", repo)),
+    ))
 }
 
 pub fn worktree_path(repo_root: &Path, config: &WorktreeConfig, name: &str) -> Result<PathBuf> {

@@ -1203,8 +1203,6 @@ fn where_picker_lists_opener_then_new_then_root_then_trees() {
     assert_eq!(where_picker_labels(&mut state), ["project"]);
 }
 
-/// A tree's marker keeps the configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`)
-/// while a card names its checkout normalized, as a live room records them.
 #[test]
 fn opener_place_matches_marker_and_card_spellings_of_one_checkout() {
     let new = "+ new worktree";

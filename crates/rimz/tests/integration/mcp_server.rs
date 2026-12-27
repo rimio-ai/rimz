@@ -2051,7 +2051,11 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
     let helper_name = helper.name.as_deref().expect("re-added helper name");
     let readded_stdout = String::from_utf8_lossy(&readded.stdout);
     assert!(
-        readded_stdout.contains(&format!("  prompt    → @{helper_name}  \"help\"\n")),
+        readded_stdout.contains("  prompt    → @helper  \"help\"\n"),
+        "{readded_stdout}"
+    );
+    assert!(
+        readded_stdout.contains(&format!("  @helper (@{helper_name})")),
         "{readded_stdout}"
     );
     assert!(

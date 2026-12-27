@@ -1461,8 +1461,6 @@ mod tests {
 
     #[test]
     fn created_path_display_folds_parent_components() {
-        // `worktree.dir` defaults to `../{repo}-worktrees`, so the marker path
-        // the create report prints carries a `..` the printed row must not.
         assert_eq!(
             render::home_relative_path(Path::new(
                 "/code/query-engine/../query-engine-worktrees/feat-a"

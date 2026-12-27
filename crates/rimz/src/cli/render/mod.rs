@@ -940,12 +940,6 @@ pub(crate) fn home_relative(path: &str) -> String {
     rimz::theme::fmt::home_relative(path)
 }
 
-/// Render a path a command holds as a [`Path`]: `..` folded away, then the home
-/// directory abbreviated. The worktree directory template is `../{repo}-worktrees`
-/// by default, so a configured tree reaches its printer unfolded: the two
-/// surfaces that print one from the template, the create report and the agent
-/// exit hint, come through here to agree with `rimz worktree list`. The sweep
-/// and cleanup rows print git-resolved paths and do not.
 pub(crate) fn home_relative_path(path: &std::path::Path) -> String {
     let home = std::env::var_os("HOME");
     home_relative_path_to(home.as_ref().and_then(|home| home.to_str()), path)
