@@ -4090,3 +4090,116 @@ fn cross_class_reply_does_not_rebase_park_or_continue_overload_backoff() {
     assert_eq!(read_park(&path), None);
     assert!(crate::child_process::DETACHED_RIMZ_LABELS.take().is_empty());
 }
+
+#[test]
+fn refused_agent_clears_existing_park_record_without_rebasing() {
+    let (_dir, runtime) = temp_runtime();
+    let path = park_path(&runtime);
+    write_recovered_window(&runtime);
+    let mut parked = parked_agent(
+        1_000,
+        5_990,
+        TurnErrorClass::PausedRateLimit,
+        "Claude Fable 5.2 is not available on your plan.",
+    );
+    parked.model = Some("claude-fable-5-2".to_owned());
+    if let Some(error) = parked
+        .context
+        .as_mut()
+        .and_then(|context| context.turn_error.as_mut())
+    {
+        error.model = parked.model.clone();
+    }
+    let config = ResumeConfig {
+        auto_continue: true,
+        auto_continue_max_retries: 3,
+        ..ResumeConfig::default()
+    };
+    for succeeded_at in [None, Some(ts(5_998))] {
+        std::fs::write(
+            runtime.shared_model_refusals_path(),
+            json!({"logins": {"claude@default": {"fable 5.2": {
+                "refused_at": ts(5_990),
+                "succeeded_at": succeeded_at,
+            }}}})
+            .to_string(),
+        )
+        .unwrap();
+        write_park(&path, &rate_record(5_000, 1_000, None, 0));
+        let mut snapshot = SidebarSnapshot::build_with_agents(
+            runtime.workspace_id.clone(),
+            vec![parked.clone()],
+            ts(6_000),
+        );
+        snapshot.agent_panes = vec![live_pane()].into();
+        crate::child_process::DETACHED_RIMZ_LABELS.take();
+        resume_parked(
+            |_| false,
+            None,
+            &snapshot,
+            &runtime,
+            &crate::agents::RoomLoginSet::native(),
+            &config,
+        );
+        assert_eq!(read_park(&path), None, "{succeeded_at:?}");
+        assert!(crate::child_process::DETACHED_RIMZ_LABELS.take().is_empty());
+    }
+
+    std::fs::write(
+        runtime.shared_model_refusals_path(),
+        json!({"logins": {"claude@default": {"fable 5.2": {
+            "refused_at": ts(6_002),
+            "succeeded_at": null,
+        }}}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut replied = parked_agent(
+        6_002,
+        6_002,
+        TurnErrorClass::PausedRateLimit,
+        "Claude Fable 5.2 is not available on your plan.",
+    );
+    replied.status = AgentStatus::Idle;
+    replied.turn_started_at = Some(ts(6_001));
+    replied.last_tool_at = Some(ts(1_001));
+    replied.model = Some("claude-fable-5-2".to_owned());
+    if let Some(error) = replied
+        .context
+        .as_mut()
+        .and_then(|context| context.turn_error.as_mut())
+    {
+        error.model = replied.model.clone();
+    }
+    write_park(&path, &rate_record(5_000, 1_000, Some(6_000), 1));
+    let mut snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![replied], ts(6_400));
+    snapshot.agent_panes = vec![live_pane()].into();
+    snapshot.resume_outcomes = Some([resume_message(1, MessageStatus::Delivered, 6_000)].into());
+    resume_parked(
+        |_| false,
+        None,
+        &snapshot,
+        &runtime,
+        &crate::agents::RoomLoginSet::native(),
+        &config,
+    );
+    assert_eq!(read_park(&path), None);
+
+    let mut running = agent(6_001);
+    running.status = AgentStatus::Running;
+    running.model = Some("claude-fable-5-2".to_owned());
+    let prior = rate_record(5_000, 1_000, Some(6_000), 1);
+    write_park(&path, &prior);
+    let snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![running], ts(6_400));
+    resume_parked(
+        |_| false,
+        None,
+        &snapshot,
+        &runtime,
+        &crate::agents::RoomLoginSet::native(),
+        &config,
+    );
+    assert_eq!(read_park(&path), Some(prior));
+}
