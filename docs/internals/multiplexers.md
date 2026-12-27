@@ -221,7 +221,7 @@ When `RoomContext::birth` holds a claim, inherits `recovery.lock` from `claim_bi
 
 Birth downgrades the claim to shared (`crates/rimz/src/disk/lock.rs::RoomLock::share`) right after `ensure_session`, so pane supervisors can hold it too; on Zellij `ensure_session` is a no-op and the sidebar launch creates the session under the shared claim.
 
-A claimed birth whose initial sidebar launch did not fail waits a bounded time after `ensure_healthy` succeeds for its own sidebar heartbeat and drops the claim when `RoomContext::birth` returns, before client attach, because health recovery can rebirth the session and only a fresh heartbeat proves the final supervisor holds the room.
+A claimed birth whose initial sidebar launch did not fail, or whose health check rebirthed the session, waits a bounded time after `ensure_healthy` succeeds for its own sidebar heartbeat and drops the claim when `RoomContext::birth` returns, before client attach, because health recovery can rebirth the session and only a fresh heartbeat proves the final supervisor holds the room.
 
 Accepted gaps: converting a lock between exclusive and shared releases and retakes the flock on Linux and macOS, and a supervisor exec drops and retakes its hold, each leaving a brief admission gap; separate RimZ homes have separate locks.
 
