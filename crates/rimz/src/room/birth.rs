@@ -108,7 +108,25 @@ fn birth_awaits_sidebar_heartbeat(
     sidebar_launch: crate::sidebar::SidebarLaunchOutcome,
     health_reborn: bool,
 ) -> bool {
-    has_claim && (sidebar_launch != crate::sidebar::SidebarLaunchOutcome::Failed || health_reborn)
+    has_claim
+        && (!matches!(
+            sidebar_launch,
+            crate::sidebar::SidebarLaunchOutcome::Failed
+                | crate::sidebar::SidebarLaunchOutcome::Deferred(_)
+        ) || health_reborn)
+}
+
+fn deferred_sidebar_warning(deferred_adds: usize) -> Option<String> {
+    match deferred_adds {
+        0 => None,
+        1 => Some(
+            "Deferred sidebar add: this room has a tab without a sidebar (no attached client); attach and run `rimz sidebar repair`."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "Deferred {n} sidebar adds: this room has tabs without a sidebar (no attached client); attach and run `rimz sidebar repair`."
+        )),
+    }
 }
 
 #[derive(Default)]
@@ -116,6 +134,7 @@ pub struct BirthOutcome {
     pub resume: ResumePlan,
     pub reset: Option<RoomResetReport>,
     pub skipped: Vec<crate::workspace::record::SkippedSetting>,
+    pub deferred_sidebar_warning: Option<String>,
 }
 
 pub struct BirthAdmission {
@@ -417,10 +436,17 @@ impl RoomContext {
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
+        let deferred_sidebar_warning = match sidebar_launch {
+            crate::sidebar::SidebarLaunchOutcome::Deferred(adds) if !health.reborn => {
+                deferred_sidebar_warning(adds)
+            }
+            _ => None,
+        };
         Ok(BirthOutcome {
             resume,
             reset: health.reset,
             skipped,
+            deferred_sidebar_warning,
         })
     }
 

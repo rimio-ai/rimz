@@ -119,6 +119,7 @@ struct BirthMockMux {
     session_queue: std::sync::Mutex<std::collections::VecDeque<crate::mux::Result<Vec<String>>>>,
     open_sidebar_fails: bool,
     open_sidebar_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    reconcile_recovery: crate::mux::SidebarRecovery,
     clean_health: std::sync::Mutex<Vec<SessionHealth>>,
     on_clean: Option<CleanHook>,
     panes: std::sync::Mutex<Vec<crate::pane::PaneRef>>,
@@ -134,6 +135,7 @@ impl BirthMockMux {
             session_queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
             open_sidebar_fails: false,
             open_sidebar_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            reconcile_recovery: crate::mux::SidebarRecovery::default(),
             clean_health: std::sync::Mutex::new(vec![SessionHealth::Healthy]),
             on_clean: None,
             panes: std::sync::Mutex::new(Vec::new()),
@@ -328,7 +330,7 @@ impl MuxBackend for BirthMockMux {
         _live: &dyn crate::mux::SidebarLivenessSource,
         _scope: crate::mux::ReconcileScope,
     ) -> crate::mux::Result<crate::mux::SidebarRecovery> {
-        unreachable!()
+        Ok(self.reconcile_recovery.clone())
     }
     fn close_duplicate_sidebars(
         &self,
@@ -792,5 +794,100 @@ fn live_birth_with_blocked_claude_preserves_running_claude_host_pane() {
         *closed_panes.lock().unwrap(),
         vec![claude_pane_id],
         "live room start with waived Claude must still retire the Claude host pane"
+    );
+}
+
+#[test]
+fn birth_defers_missing_sidebar_on_detached_live_room_without_waiting_or_opening() {
+    assert!(!birth_awaits_sidebar_heartbeat(
+        true,
+        crate::sidebar::SidebarLaunchOutcome::Deferred(1),
+        false,
+    ));
+    assert!(birth_awaits_sidebar_heartbeat(
+        true,
+        crate::sidebar::SidebarLaunchOutcome::Deferred(1),
+        true,
+    ));
+    assert_eq!(
+        deferred_sidebar_warning(2).as_deref(),
+        Some(
+            "Deferred 2 sidebar adds: this room has tabs without a sidebar (no attached client); attach and run `rimz sidebar repair`."
+        )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&project);
+    let state = StatePaths::for_project_root(&project).unwrap();
+    state.ensure_dirs().unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    runtime.ensure_runtime_dirs().unwrap();
+    let session_name = runtime.dir_name.as_str().to_owned();
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id,
+        project_root: project.clone(),
+        cwd_project_root: Some(project.clone()),
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: project.clone(),
+        worktree_branch: None,
+        session_name: session_name.clone(),
+        mux_hint: Some(MuxName::Zellij),
+    };
+
+    let mut mux = BirthMockMux::new(MuxName::Zellij);
+    *mux.sessions.lock().unwrap() = Ok(vec![session_name]);
+    mux.reconcile_recovery = crate::mux::SidebarRecovery {
+        deferred: 1,
+        deferred_adds: 1,
+        ..Default::default()
+    };
+    let open_calls = std::sync::Arc::clone(&mux.open_sidebar_calls);
+
+    let machine_config = std::sync::Arc::new(crate::config::MachineConfig::default());
+    let mux_config = crate::config::MultiplexerConfig::from(machine_config.as_ref());
+    let width = crate::room::SidebarWidth::from_config(&machine_config.theme);
+    let mut context = RoomContext {
+        workspace,
+        backend: Box::new(mux),
+        machine_config,
+        mux_config,
+        extra_env: Default::default(),
+        width,
+        detected_size: None,
+        rimz_bin: std::env::current_exe().unwrap(),
+        state,
+        runtime,
+        claims_owner: false,
+        birth_logins: None,
+        birth_agent_shell: std::sync::OnceLock::new(),
+        agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
+        saves_terminal_path: false,
+        birth_admission: None,
+    };
+
+    let started = Instant::now();
+    let outcome = context
+        .birth(RoomBirth {
+            cwd: project,
+            rebirth: Rebirth::Live,
+            preflight_health: Some(SessionHealth::Healthy),
+            background_view: false,
+            refresh_ms: None,
+            recovery: AttendedRecovery::RequireExplicitReset,
+        })
+        .unwrap();
+
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "deferred sidebar add must not stall on the 6s heartbeat wait"
+    );
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        outcome.deferred_sidebar_warning.as_deref(),
+        Some(
+            "Deferred sidebar add: this room has a tab without a sidebar (no attached client); attach and run `rimz sidebar repair`."
+        )
     );
 }

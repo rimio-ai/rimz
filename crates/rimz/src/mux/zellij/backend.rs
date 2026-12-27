@@ -1660,31 +1660,10 @@ impl MuxBackend for ZellijBackend {
                 self.delete_session(&opts.session_name)?;
                 self.create_session_with_sidebar(opts, background_views)
             }
-            SessionLiveness::Live => {
-                match self
-                    .topology_listing(
-                        &opts.session_name,
-                        Some(&opts.workspace_id),
-                        None,
-                        self.health_probe_timeout(),
-                    )
-                    .map(drop)
-                {
-                    Ok(()) => {
-                        self.delete_session(&opts.session_name)?;
-                        self.create_session_with_sidebar(opts, background_views)
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            session = %opts.session_name,
-                            tags.operation = "zellij.room_inspect",
-                            error = &err as &dyn std::error::Error,
-                            "live zellij room could not be inspected; leaving it untouched",
-                        );
-                        Err(err)
-                    }
-                }
-            }
+            SessionLiveness::Live => Err(output_error(format!(
+                "zellij session `{}` is already live; refusing to replace a live room to add a sidebar",
+                opts.session_name,
+            ))),
         }
     }
 

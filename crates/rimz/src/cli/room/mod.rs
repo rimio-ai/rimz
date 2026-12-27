@@ -830,6 +830,9 @@ fn birth_managed_room(
     for warning in &outcome.skipped {
         writeln!(render::err(), "rimz: warning: {}", warning.message)?;
     }
+    if let Some(warning) = &outcome.deferred_sidebar_warning {
+        writeln!(render::err(), "rimz: warning: {warning}")?;
+    }
     for launch in &outcome.resume.team_launches {
         rimz::harness::assist_log::record_tier_fallbacks(launch.batch.identities());
     }

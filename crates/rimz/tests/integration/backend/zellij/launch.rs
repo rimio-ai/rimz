@@ -7,6 +7,7 @@ use rimz::mux::{MuxBackend, SessionHealth, SidebarPaneOptions, ZellijBackend};
 use tempfile::TempDir;
 
 use super::support::*;
+use crate::common::CommandTimeoutExt;
 
 fn session_socket_dir(namespace_root: &Path) -> PathBuf {
     let base = if cfg!(target_os = "linux") {
@@ -885,45 +886,112 @@ fn birth_records_tab_owners_for_surviving_namesakes_in_a_short_group() {
     );
 }
 
-/// A *live* session that has no sidebar (the renderer self-closed or crashed
-/// while the session itself survived, or a prior launch was skipped and the
-/// session was born outside RimZ) must regain one on the next
-/// `open_sidebar` — a sidebar-less rimz session is non-functional, and the
-/// only way to place a left pane in Zellij is at session birth. Regression
-/// test for "fresh `rimz .` shows a single full-width pane, no sidebar" on a
-/// workspace whose session already existed without a sidebar.
+/// `open_sidebar` and detached `launch_sidebar_if_needed` never delete or
+/// rebirth a live Zellij session to add a missing sidebar; the same session
+/// socket, work pane, and running work process survive untouched.
 #[test]
-fn open_sidebar_heals_a_live_session_missing_its_sidebar() {
+fn open_sidebar_refuses_live_session_missing_sidebar_and_keeps_work_process() {
     require_zellij!();
 
     let room = LiveZellijSession::new("nosb");
     let xdg = room.path();
     let name = room.name().to_owned();
     let cwd = TempDir::new().expect("cwd tempdir");
+    let pid_file = cwd.path().join("work-pane.pid");
+    let layout = cwd.path().join(format!("{name}.kdl"));
+    std::fs::write(
+        &layout,
+        format!(
+            "layout {{\n    pane command=\"sh\" {{\n        args \"-c\" \"printf '%s\\n' \\\"$$\\\" > '{pid}'; exec sleep 60\"\n    }}\n}}\n",
+            pid = pid_file.display(),
+        ),
+    )
+    .expect("write plain layout");
+    let created = room
+        .command()
+        .args(["attach", "--create-background", room.name(), "options"])
+        .arg("--default-cwd")
+        .arg(cwd.path())
+        .arg("--default-layout")
+        .arg(&layout)
+        .bounded_status()
+        .expect("create plain session");
+    assert!(created.success(), "create-background failed for {name}");
+    room.wait_until_ready();
+    wait_for_human_client_count(room.backend(), room.name(), 0);
 
-    // Birth a live session with a plain, sidebar-less layout. The pane runs a
-    // long sleep so the unattached background session stays alive deterministically.
-    room.create_plain_background(cwd.path(), "60");
     let plain = wait_for_pane_count(xdg, &name, 1);
+    let work_pane = plain
+        .iter()
+        .find(|pane| !pane.is_rimz_sidebar())
+        .expect("plain work pane")
+        .pane_id
+        .clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let work_pid: i32 = loop {
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "work pane never wrote its pid file at {}",
+            pid_file.display()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
     assert!(
-        !plain.is_empty(),
-        "plain session should have a pane before open_sidebar: {plain:?}",
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(work_pid), None).is_ok(),
+        "work process {work_pid} must be alive before open_sidebar"
+    );
+    let sockets_before = session_sockets_in(xdg);
+    assert!(
+        !sockets_before.is_empty(),
+        "live session must have a socket before open_sidebar"
     );
 
-    // `open_sidebar` must heal it: tear the sidebar-less session down and
-    // rebirth one that carries the sidebar.
     let (_stub_dir, stub) = sidebar_command_stub();
     let opts = sidebar_opts(&name, cwd.path(), stub, 120);
     publish_room_bin(xdg, &opts);
     write_topology_cache_from_list_panes(xdg, &opts.workspace_id, &name);
-    ZellijBackend::with_runtime_dir(xdg)
-        .open_sidebar(&opts, &[])
-        .expect("open_sidebar");
 
-    let healed = wait_for_pane_count(xdg, &name, 2);
+    let backend = ZellijBackend::with_runtime_dir(xdg);
+    let err = backend
+        .open_sidebar(&opts, &[])
+        .expect_err("open_sidebar must refuse a live session rather than replacing it");
     assert!(
-        healed.len() >= 2,
-        "open_sidebar should rebirth a sidebar-less live session with a sidebar: {healed:?}",
+        err.to_string().contains("already live"),
+        "unexpected open_sidebar error: {err}"
     );
-    assert_sidebar_is_left_thirty_percent(xdg, &name);
+
+    let outcome = rimz::sidebar::launch_sidebar_if_needed(&backend, &opts.runtime, &opts, &[]);
+    assert_eq!(
+        outcome,
+        rimz::sidebar::SidebarLaunchOutcome::Deferred(1),
+        "detached existing room launch must keep missing sidebar deferred"
+    );
+
+    assert_eq!(
+        session_sockets_in(xdg),
+        sockets_before,
+        "live session socket must stay the same"
+    );
+    let after = expect_list_panes(xdg, &name);
+    assert!(
+        after
+            .panes
+            .iter()
+            .any(|pane| pane.pane_ref(&name).pane_id == work_pane),
+        "original work pane {work_pane} must survive: {after:?}"
+    );
+    assert_eq!(
+        after.panes.iter().filter(|pane| pane.is_sidebar()).count(),
+        0,
+        "detached launch must not replace the room or mount a sidebar: {after:?}"
+    );
+    assert!(
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(work_pid), None).is_ok(),
+        "work process {work_pid} must survive open_sidebar and detached launch_sidebar_if_needed"
+    );
 }

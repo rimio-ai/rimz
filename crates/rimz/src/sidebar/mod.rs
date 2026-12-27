@@ -97,6 +97,7 @@ pub enum SidebarLaunchOutcome {
     /// An existing session's pass added no sidebar: every occupied view already
     /// had one, or another pass held the session's reconcile lock.
     Unchanged,
+    Deferred(usize),
     Opened,
     Failed,
 }
@@ -325,10 +326,11 @@ pub(crate) fn purge_rebirth_heartbeats(rt: &RuntimePaths) {
 /// Launch the workspace sidebar daemon if no fresh one is present. A session
 /// being born coalesces concurrent attaches through the single-flight
 /// election; an existing session only adds a sidebar to each occupied view
-/// that has none, under its reconcile lock. `background_views` is forwarded
-/// to a session (re)birth so `rimz start` can place leading views before the
-/// birth tabs and trailing views after them in Zellij's birth layout; every
-/// other caller passes `&[]`.
+/// that has none under its reconcile lock, leaving detached deferred adds
+/// deferred instead of calling [`MuxBackend::open_sidebar`].
+/// `background_views` is forwarded to a session (re)birth so `rimz start` can
+/// place leading views before the birth tabs and trailing views after them in
+/// Zellij's birth layout; every other caller passes `&[]`.
 pub fn launch_sidebar_if_needed(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
@@ -356,7 +358,7 @@ fn launch_sidebar<B: SidebarMux + ?Sized>(
     // only a view with no sidebar gains one. A second pass sees the first's
     // pane in its own listing, so these launches need no election.
     if !opts.pristine_birth {
-        return add_missing_sidebars(backend, runtime, opts, background_views);
+        return add_missing_sidebars(backend, opts);
     }
     // Serialize check-then-launch through the shared single-flight election so
     // two concurrent births of one session can't both spawn a daemon. A peer
@@ -379,14 +381,11 @@ fn launch_sidebar<B: SidebarMux + ?Sized>(
 }
 
 /// Add a sidebar to each occupied view of an existing session that has none.
-/// Only a deferred add (a detached Zellij room) falls back to
-/// [`MuxBackend::open_sidebar`]; a failed pass never does, since that would
-/// split blindly beside a sidebar the pass could not list.
+/// Detached deferred adds stay deferred and failed passes return `Failed`;
+/// neither falls back to [`MuxBackend::open_sidebar`].
 fn add_missing_sidebars<B: SidebarMux + ?Sized>(
     backend: &B,
-    runtime: &RuntimePaths,
     opts: &SidebarPaneOptions,
-    background_views: &[DaemonView],
 ) -> SidebarLaunchOutcome {
     match reconcile_session(
         backend,
@@ -402,7 +401,7 @@ fn add_missing_sidebars<B: SidebarMux + ?Sized>(
         },
     ) {
         Ok(Some(report)) if report.deferred_adds > 0 => {
-            open_sidebar(backend, runtime, opts, background_views)
+            SidebarLaunchOutcome::Deferred(report.deferred_adds)
         }
         Ok(Some(report)) if report.recovered > 0 => SidebarLaunchOutcome::Opened,
         Ok(Some(_)) => SidebarLaunchOutcome::Unchanged,

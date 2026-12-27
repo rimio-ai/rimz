@@ -229,11 +229,15 @@ fn execute_fresh(
                 report,
             })?;
         }
-        for warning in birth?.skipped {
+        let birth = birth?;
+        for warning in birth.skipped {
             interaction.notice(Notice::Warning(&format!(
                 "rimz: warning: {}",
                 warning.message
             )))?;
+        }
+        if let Some(warning) = birth.deferred_sidebar_warning {
+            interaction.notice(Notice::Warning(&format!("rimz: warning: {warning}")))?;
         }
         fresh.context.workspace.session_name = room.session_name().to_owned();
         fresh.room = Some(Arc::new(room));
