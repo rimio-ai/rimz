@@ -344,10 +344,8 @@ fn codex_daemon_envs(
     envs.into_values().collect()
 }
 
-pub(crate) fn claude_settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
-    // The validated built-in Claude definition always supplies this input.
-    runtime_control::wiring_input_path("claude", login_env)
-        .expect("Claude runtime-control wiring input must be registered")
+pub(crate) fn claude_wiring_input_paths(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    runtime_control::wiring_input_paths("claude", login_env)
 }
 
 #[cfg(test)]

@@ -838,7 +838,7 @@ pub(crate) fn claude_host_present(panes: &[PaneRef]) -> bool {
     .is_empty()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BackgroundViewSpecs {
     dashboard: DaemonView,
     daemons: DaemonView,
@@ -851,7 +851,7 @@ struct DaemonViewInputsStamp {
     rimz_bin: StampedPath,
     claude_bin: Option<StampedPath>,
     codex_bin: Option<StampedPath>,
-    claude_settings: Option<StampedPath>,
+    claude_inputs: Vec<StampedPath>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -891,14 +891,18 @@ impl ResolvedDaemonInputs {
         let claude_bin = crate::utils::env::which("claude").ok();
         let codex_bin = crate::agents::runtime_control::installed_broker_bin();
         let host_envs = crate::remote_control::HostLoginEnvs::for_room(record_path, machine);
-        let claude_settings = host_envs
+        let claude_inputs = host_envs
             .as_ref()
             .ok()
             .and_then(|envs| {
                 envs.for_host(crate::remote_control::RemoteControlHost::Claude)
                     .ok()
             })
-            .map(crate::remote_control::claude_settings_path);
+            .map(crate::remote_control::claude_wiring_input_paths)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| StampedPath::of(&path))
+            .collect();
         Self {
             stamp: DaemonViewInputsStamp {
                 config_generation: crate::config::MachineConfig::load_stamp_generation(),
@@ -906,7 +910,7 @@ impl ResolvedDaemonInputs {
                 rimz_bin: StampedPath::of(&rimz_bin),
                 claude_bin: claude_bin.as_deref().map(StampedPath::of),
                 codex_bin: codex_bin.as_deref().map(StampedPath::of),
-                claude_settings: claude_settings.as_deref().map(StampedPath::of),
+                claude_inputs,
             },
             rimz_bin,
             codex_present: codex_bin.is_some(),
@@ -1024,8 +1028,11 @@ impl DaemonRepairTracker {
         let specs = match &mut self.cached {
             Some((stamp, specs)) if *stamp == inputs => &*specs,
             slot => {
-                self.repair_pending = true;
-                &slot.insert((inputs, build())).1
+                let next = build();
+                if slot.as_ref().is_none_or(|(_, prev)| *prev != next) {
+                    self.repair_pending = true;
+                }
+                &slot.insert((inputs, next)).1
             }
         };
         let pane_ids = frame.map(|frame| {

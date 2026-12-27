@@ -606,10 +606,10 @@ fn effective_daemons_keeps_a_healthy_host_when_its_sibling_account_fails() {
         "a failed codex account must not close the healthy Claude host"
     );
     assert!(
-        ResolvedDaemonInputs::read(&record, &record_path, &machine)
+        !ResolvedDaemonInputs::read(&record, &record_path, &machine)
             .stamp
-            .claude_settings
-            .is_some()
+            .claude_inputs
+            .is_empty()
     );
 
     record.pins = crate::ids::RoomLogins::from([(
@@ -620,8 +620,8 @@ fn effective_daemons_keeps_a_healthy_host_when_its_sibling_account_fails() {
     assert!(
         ResolvedDaemonInputs::read(&record, &record_path, &machine)
             .stamp
-            .claude_settings
-            .is_none(),
+            .claude_inputs
+            .is_empty(),
         "a failed Claude account must not stamp ambient settings"
     );
 }
@@ -1068,7 +1068,10 @@ fn tracker_stamp(root: &Path, generation: u64) -> DaemonViewInputsStamp {
         rimz_bin: StampedPath::of(&root.join("rimz")),
         claude_bin: Some(StampedPath::of(&root.join("claude"))),
         codex_bin: Some(StampedPath::of(&root.join("codex"))),
-        claude_settings: Some(StampedPath::of(&root.join("settings.json"))),
+        claude_inputs: vec![
+            StampedPath::of(&root.join("settings.json")),
+            StampedPath::of(&root.join(".claude.json")),
+        ],
     }
 }
 
@@ -1254,6 +1257,75 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || panic!("stable inputs must not rebuild"),
         |_| panic!("a converged, unchanged frame must not repair"),
+    );
+}
+
+#[test]
+fn daemon_tracker_skips_repair_when_input_stamp_changes_but_specs_match() {
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let mut tracker = DaemonRepairTracker::new(workspace_id, "rimz-demo".to_owned());
+    let now_ms = crate::utils::time::unix_now_ms();
+    let healthy = healthy_background_frame(now_ms, MuxName::Tmux);
+    let builds = Cell::new(0);
+    let repairs = Cell::new(0);
+
+    tracker.maintain_with(
+        tracker_stamp(dir.path(), 1),
+        Some(&healthy),
+        now_ms,
+        || {
+            builds.set(builds.get() + 1);
+            background_specs()
+        },
+        |_| {
+            repairs.set(repairs.get() + 1);
+            RepairOutcome::Converged
+        },
+    );
+    assert_eq!((builds.get(), repairs.get()), (1, 1));
+
+    tracker.maintain_with(
+        tracker_stamp(dir.path(), 2),
+        Some(&healthy),
+        now_ms,
+        || {
+            builds.set(builds.get() + 1);
+            background_specs()
+        },
+        |_| {
+            repairs.set(repairs.get() + 1);
+            RepairOutcome::Converged
+        },
+    );
+    assert_eq!(
+        (builds.get(), repairs.get()),
+        (2, 1),
+        "rebuilt specs equal to cached specs must not trigger redundant repair on a settled frame"
+    );
+
+    tracker.maintain_with(
+        tracker_stamp(dir.path(), 3),
+        Some(&healthy),
+        now_ms,
+        || {
+            builds.set(builds.get() + 1);
+            BackgroundViewSpecs {
+                dashboard: dashboard_view(),
+                daemons: empty_daemons_view(),
+            }
+        },
+        |_| {
+            repairs.set(repairs.get() + 1);
+            RepairOutcome::Converged
+        },
+    );
+    assert_eq!(
+        (builds.get(), repairs.get()),
+        (3, 2),
+        "rebuilt specs that differ from cached specs must trigger repair"
     );
 }
 
@@ -1658,5 +1730,46 @@ fn birth_opens_dashboard_even_when_sidebar_reconcile_lock_is_busy() {
     assert_eq!(
         backend.opened_views.lock().unwrap().clone(),
         vec![DASHBOARD_VIEW_NAME.to_owned()],
+    );
+}
+
+#[test]
+fn claude_global_config_change_invalidates_daemon_inputs_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_home = dir.path().join("claude-work");
+    std::fs::create_dir_all(&claude_home).unwrap();
+    std::fs::write(claude_home.join("settings.json"), "{}\n").unwrap();
+    let global_config = claude_home.join(".claude.json");
+    std::fs::write(&global_config, "{}\n").unwrap();
+
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let mut record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
+        "layout": crate::disk::paths::WORKSPACE_LAYOUT,
+        "workspace_id": workspace_id, "session_name": "rimz-demo", "project_root": dir.path(),
+        "updated_at": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    record.pins = crate::ids::RoomLogins::from([(
+        crate::ids::AgentKind::new_unchecked("claude"),
+        "work".parse().unwrap(),
+    )]);
+    let record_path = dir.path().join("workspace.json");
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let machine: crate::config::MachineConfig = toml::from_str(&format!(
+        "[remote_control]\nclaude = true\n[accounts.claude.work]\nhome = {:?}\n",
+        claude_home
+    ))
+    .unwrap();
+
+    let before = ResolvedDaemonInputs::read(&record, &record_path, &machine).stamp;
+    std::fs::write(
+        &global_config,
+        "{\"remoteDialogSeen\":true,\"projects\":{\"/repo\":{\"hasTrustDialogAccepted\":true}}}\n",
+    )
+    .unwrap();
+    let after = ResolvedDaemonInputs::read(&record, &record_path, &machine).stamp;
+    assert_ne!(
+        before, after,
+        "editing Claude's global config (.claude.json) must invalidate DaemonViewInputsStamp"
     );
 }

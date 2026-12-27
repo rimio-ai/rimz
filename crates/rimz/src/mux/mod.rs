@@ -864,7 +864,7 @@ pub struct TabOptions {
     pub sidebar: SidebarPaneOptions,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonView {
     pub name: String,
     pub panes: Vec<HostPane>,
