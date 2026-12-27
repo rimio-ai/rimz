@@ -210,7 +210,7 @@ Every precondition is checked before anything moves, in the order of the table. 
 | --- | --- |
 | `no branch landing target; land it yourself` | The comparison is not a branch (for example, a snapshot commit), no comparison ref is available, or a remote-tracking base has no local destination. |
 | `TARGET must be checked out in a worktree` | No checkout holds the target branch. |
-| `it is in use by HOLDERS` | A live agent or an open pane other than your own is in the tree. A stale record from a crashed agent does not count. Loop tasks, team boards, and workflow runs do not block a merge. |
+| `it is in use by HOLDERS` | A live agent or an open pane other than your own is in the tree. A stale record from a crashed agent in the same PID namespace does not count; a record from another PID namespace whose liveness RimZ cannot check still counts. Loop tasks, team boards, and workflow runs do not block a merge. |
 | `the TARGET checkout has a Git operation in progress` | A rebase, merge, cherry-pick, or revert is under way there. The same refusal names `the worktree checkout`. |
 | `the TARGET checkout has local changes; commit or stash them first` | The target checkout is dirty. |
 | `its checkout has local changes; commit or stash them first` | The tree is dirty. |
@@ -233,7 +233,7 @@ removed feat-a
 
 | Refusal | When |
 | --- | --- |
-| ``worktree `NAME` is in use by HOLDERS; use --force to remove it`` | A live agent or an open pane other than your own holds the tree. `HOLDERS` lists handles, then `an open pane` or `N open panes` for panes with no agent, separated by commas. A stale record from a crashed agent does not count. Loop tasks and team boards do not block `remove`. |
+| ``worktree `NAME` is in use by HOLDERS; use --force to remove it`` | A live agent or an open pane other than your own holds the tree. `HOLDERS` lists handles, then `an open pane` or `N open panes` for panes with no agent, separated by commas. A stale record from a crashed agent in the same PID namespace does not count; a record from another PID namespace whose liveness RimZ cannot check still counts. Loop tasks and team boards do not block `remove`. |
 | ``worktree `NAME` is in use by HOLDERS; cancel with `rimz workflow cancel ID`, or use --force to remove it and cancel its unfinished workflow runs`` | An unfinished workflow run is scoped inside the tree; `HOLDERS` includes `workflow run ID`. Several runs are joined with `and`. |
 | ``worktree `NAME` has uncommitted changes (N files); commit or stash them, or pass --force to discard them`` | The tree is dirty. |
 | ``worktree `NAME` has N commits not landed on TARGET; run `rimz worktree merge NAME`, or pass --force to delete them`` | The work is unlanded on its comparison ref (`1 commit` and `delete it` for one). |
