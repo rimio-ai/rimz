@@ -121,6 +121,9 @@ struct BirthMockMux {
     open_sidebar_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     clean_health: std::sync::Mutex<Vec<SessionHealth>>,
     on_clean: Option<CleanHook>,
+    panes: std::sync::Mutex<Vec<crate::pane::PaneRef>>,
+    open_bg_launch: BackgroundViewLaunch,
+    closed_panes: std::sync::Arc<std::sync::Mutex<Vec<crate::ids::PaneId>>>,
 }
 
 impl BirthMockMux {
@@ -133,6 +136,9 @@ impl BirthMockMux {
             open_sidebar_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             clean_health: std::sync::Mutex::new(vec![SessionHealth::Healthy]),
             on_clean: None,
+            panes: std::sync::Mutex::new(Vec::new()),
+            open_bg_launch: BackgroundViewLaunch::Launched,
+            closed_panes: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 }
@@ -197,7 +203,7 @@ impl MuxBackend for BirthMockMux {
     ) -> crate::mux::Result<crate::mux::PaneListing> {
         Ok(crate::mux::PaneListing {
             authoritative: true,
-            panes: Vec::new(),
+            panes: self.panes.lock().unwrap().clone(),
             views: Vec::new(),
             positions: Vec::new(),
             observed_at_ms: 0,
@@ -210,7 +216,7 @@ impl MuxBackend for BirthMockMux {
         &self,
         _opts: &crate::mux::BackgroundViewOptions,
     ) -> crate::mux::Result<BackgroundViewLaunch> {
-        Ok(BackgroundViewLaunch::Launched)
+        Ok(self.open_bg_launch)
     }
     fn split_pane(
         &self,
@@ -348,8 +354,9 @@ impl MuxBackend for BirthMockMux {
     ) -> crate::mux::Result<()> {
         unreachable!()
     }
-    fn close_pane(&self, _session: &str, _pane: &crate::ids::PaneId) -> crate::mux::Result<()> {
-        unreachable!()
+    fn close_pane(&self, _session: &str, pane: &crate::ids::PaneId) -> crate::mux::Result<()> {
+        self.closed_panes.lock().unwrap().push(pane.clone());
+        Ok(())
     }
     fn close_tab_of_pane(
         &self,
@@ -655,5 +662,135 @@ fn background_views_skips_codex_broker_when_config_or_codex_account_is_unresolva
             .iter()
             .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME),
         "an unresolvable room Codex account pin must not schedule a doomed Codex broker at birth"
+    );
+}
+
+#[test]
+fn live_birth_with_blocked_claude_preserves_running_claude_host_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&project);
+    let state = StatePaths::for_project_root(&project).unwrap();
+    state.ensure_dirs().unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    runtime.ensure_runtime_dirs().unwrap();
+    let session_name = runtime.dir_name.as_str().to_owned();
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id: workspace_id.clone(),
+        project_root: project.clone(),
+        cwd_project_root: Some(project.clone()),
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: project.clone(),
+        worktree_branch: None,
+        session_name: session_name.clone(),
+        mux_hint: Some(MuxName::Tmux),
+    };
+    let store = Store::open(state.clone(), runtime.clone()).unwrap();
+    store
+        .pin_room_logins(
+            &workspace,
+            &crate::ids::RoomLogins::from([
+                (
+                    crate::ids::AgentKind::new_unchecked("claude"),
+                    "gone".parse().unwrap(),
+                ),
+                (
+                    crate::ids::AgentKind::new_unchecked("codex"),
+                    "gone".parse().unwrap(),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    let claude_pane_id = crate::ids::PaneId::from_parts(MuxName::Tmux, "%9");
+    let mut claude_pane = crate::pane::PaneRef::from_id(claude_pane_id.clone());
+    claude_pane.session_name = session_name.clone();
+    claude_pane.view_name = Some(crate::pane::DAEMONS_VIEW_NAME.to_owned());
+    claude_pane.command = Some("claude remote-control --spawn worktree".to_owned());
+    claude_pane.spawn_command = Some(
+        "rimz daemon host --workspace-id ws -- claude remote-control --spawn worktree".to_owned(),
+    );
+    claude_pane.title = Some("claude remote-control".to_owned());
+
+    let mut mux = BirthMockMux::new(MuxName::Tmux);
+    *mux.sessions.lock().unwrap() = Ok(vec![session_name.clone()]);
+    *mux.panes.lock().unwrap() = vec![claude_pane];
+    mux.open_bg_launch = BackgroundViewLaunch::AlreadyRunning;
+    let closed_panes = std::sync::Arc::clone(&mux.closed_panes);
+
+    let machine_config = std::sync::Arc::new(crate::config::MachineConfig {
+        remote_control: toml::from_str("claude = true\n").unwrap(),
+        ..Default::default()
+    });
+    let mux_config = crate::config::MultiplexerConfig::from(machine_config.as_ref());
+    let width = crate::room::SidebarWidth::from_config(&machine_config.theme);
+    let mut context = RoomContext {
+        workspace: workspace.clone(),
+        backend: Box::new(mux),
+        machine_config,
+        mux_config,
+        extra_env: Default::default(),
+        width,
+        detected_size: None,
+        rimz_bin: PathBuf::from("/usr/bin/rimz"),
+        state,
+        runtime: runtime.clone(),
+        claims_owner: false,
+        birth_logins: None,
+        birth_agent_shell: std::sync::OnceLock::new(),
+        agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
+        saves_terminal_path: false,
+        birth_admission: None,
+    };
+    let mut lease = crate::wakeup::heartbeat::HeartbeatLease::default();
+    let socket = runtime.sidebar_host_socket_path(MuxName::Tmux, &session_name);
+    let heartbeat = crate::wakeup::heartbeat::SidebarHeartbeat::new(
+        workspace_id,
+        crate::ids::SidebarInstanceId::new(),
+        MuxName::Tmux,
+        session_name,
+        socket,
+        None,
+    );
+    lease.renew(&runtime, &heartbeat).unwrap();
+
+    context
+        .birth(RoomBirth {
+            cwd: project.clone(),
+            rebirth: Rebirth::Live,
+            preflight_health: Some(SessionHealth::Healthy),
+            background_view: true,
+            refresh_ms: None,
+            recovery: AttendedRecovery::RequireExplicitReset,
+        })
+        .unwrap();
+    assert!(
+        closed_panes.lock().unwrap().is_empty(),
+        "live room start with blocked Claude must not close the running Claude host pane: {:?}",
+        closed_panes.lock().unwrap()
+    );
+
+    store
+        .set_room_birth_settings(
+            &workspace,
+            std::collections::BTreeSet::from([crate::ids::AgentKind::new_unchecked("claude")]),
+            None,
+        )
+        .unwrap();
+    context
+        .birth(RoomBirth {
+            cwd: project,
+            rebirth: Rebirth::Live,
+            preflight_health: Some(SessionHealth::Healthy),
+            background_view: true,
+            refresh_ms: None,
+            recovery: AttendedRecovery::RequireExplicitReset,
+        })
+        .unwrap();
+    assert_eq!(
+        *closed_panes.lock().unwrap(),
+        vec![claude_pane_id],
+        "live room start with waived Claude must still retire the Claude host pane"
     );
 }

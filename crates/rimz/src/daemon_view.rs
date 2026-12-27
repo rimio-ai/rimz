@@ -345,7 +345,7 @@ impl<'a> ViewRoom<'a> {
     }
 }
 
-pub(crate) fn empty_daemons_view() -> DaemonView {
+fn empty_daemons_view() -> DaemonView {
     DaemonView {
         name: DAEMONS_VIEW_NAME.to_owned(),
         panes: Vec::new(),
@@ -385,6 +385,14 @@ pub enum RepairOutcome {
 }
 
 fn next_repair_step(panes: &[PaneRef], view: &DaemonView) -> RepairStep {
+    next_repair_step_with(panes, view, false)
+}
+
+fn next_repair_step_with(
+    panes: &[PaneRef],
+    view: &DaemonView,
+    preserve_claude: bool,
+) -> RepairStep {
     if !view_present(panes, &view.name) {
         return if auto_open_when_absent(view) {
             RepairStep::Open
@@ -392,7 +400,7 @@ fn next_repair_step(panes: &[PaneRef], view: &DaemonView) -> RepairStep {
             RepairStep::Done
         };
     }
-    let reconciliation = managed_pane_reconciliation(view, panes);
+    let reconciliation = managed_pane_reconciliation_with(view, panes, preserve_claude);
     if !reconciliation.close.is_empty() {
         return RepairStep::Close(reconciliation.close);
     }
@@ -499,10 +507,36 @@ fn open_absent_view(
     }
 }
 
+pub(crate) fn repair_daemon_view_on_birth(
+    backend: &dyn MuxBackend,
+    sidebar: &SidebarPaneOptions,
+    view: Option<&DaemonView>,
+    preserve_claude: bool,
+) -> RepairOutcome {
+    match view {
+        Some(view) => {
+            repair_daemon_view_with_claude_policy(backend, sidebar, view, preserve_claude)
+        }
+        None if preserve_claude => RepairOutcome::Converged,
+        None => {
+            repair_daemon_view_with_claude_policy(backend, sidebar, &empty_daemons_view(), false)
+        }
+    }
+}
+
 pub fn repair_daemon_view(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
     view: &DaemonView,
+) -> RepairOutcome {
+    repair_daemon_view_with_claude_policy(backend, sidebar, view, false)
+}
+
+fn repair_daemon_view_with_claude_policy(
+    backend: &dyn MuxBackend,
+    sidebar: &SidebarPaneOptions,
+    view: &DaemonView,
+    preserve_claude: bool,
 ) -> RepairOutcome {
     let Ok(mut listing) = list_daemon_panes(backend, sidebar) else {
         return RepairOutcome::Retry;
@@ -516,7 +550,7 @@ pub fn repair_daemon_view(
             Err(outcome) => return outcome,
         }
     }
-    let reconciliation = managed_pane_reconciliation(view, &listing.panes);
+    let reconciliation = managed_pane_reconciliation_with(view, &listing.panes, preserve_claude);
     let missing_count = reconciliation.spawn.len();
 
     if !close_surplus_panes(backend, sidebar, &view.name, &reconciliation.close) {
@@ -527,7 +561,8 @@ pub fn repair_daemon_view(
         .retain(|pane| !reconciliation.close.contains(&pane.pane_id));
 
     for _ in 0..missing_count {
-        let reconciliation = managed_pane_reconciliation(view, &listing.panes);
+        let reconciliation =
+            managed_pane_reconciliation_with(view, &listing.panes, preserve_claude);
         let RepairStep::Spawn {
             pane,
             anchor_pane_id,
@@ -560,7 +595,7 @@ pub fn repair_daemon_view(
         };
         listing = settled;
     }
-    if next_repair_step(&listing.panes, view) == RepairStep::Done {
+    if next_repair_step_with(&listing.panes, view, preserve_claude) == RepairStep::Done {
         RepairOutcome::Converged
     } else {
         RepairOutcome::Retry
@@ -738,7 +773,16 @@ fn spawn_anchor(
     Some((anchor.pane_id.clone(), SplitDirection::Right))
 }
 
+#[cfg(test)]
 fn managed_pane_reconciliation(view: &DaemonView, panes: &[PaneRef]) -> ManagedPaneReconciliation {
+    managed_pane_reconciliation_with(view, panes, false)
+}
+
+fn managed_pane_reconciliation_with(
+    view: &DaemonView,
+    panes: &[PaneRef],
+    preserve_claude: bool,
+) -> ManagedPaneReconciliation {
     let managed = view
         .panes
         .iter()
@@ -756,7 +800,7 @@ fn managed_pane_reconciliation(view: &DaemonView, panes: &[PaneRef]) -> ManagedP
                 .extend(matches.into_iter().skip(1).map(|pane| pane.pane_id.clone()));
         }
     }
-    if view.name == DAEMONS_VIEW_NAME && !claude_enabled {
+    if view.name == DAEMONS_VIEW_NAME && !claude_enabled && !preserve_claude {
         reconciliation.close.extend(
             matching_managed_panes(
                 panes,

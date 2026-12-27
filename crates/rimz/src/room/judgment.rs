@@ -346,8 +346,7 @@ fn judge_with_config_root(
         remote_control_off.insert(kind);
     };
     let readiness = if live {
-        let applied = crate::remote_control::room_config_at(config, &state.workspace_record)
-            .without(remote_control_off.iter().map(AgentKind::as_str));
+        let applied = crate::remote_control::room_config_at(config, &state.workspace_record);
         if applied == checked {
             readiness
         } else {

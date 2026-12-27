@@ -1442,6 +1442,8 @@ fn dashboard_stats_marker_requires_managed_rimz_supervisor_argv() {
 
 struct MockBackgroundMux {
     opened_views: std::sync::Mutex<Vec<String>>,
+    custom_panes: std::sync::Mutex<Option<Vec<PaneRef>>>,
+    closed_panes: std::sync::Mutex<Vec<PaneId>>,
     interleave_delay: Duration,
 }
 
@@ -1449,6 +1451,8 @@ impl MockBackgroundMux {
     fn new(interleave_delay: Duration) -> Self {
         Self {
             opened_views: std::sync::Mutex::new(Vec::new()),
+            custom_panes: std::sync::Mutex::new(None),
+            closed_panes: std::sync::Mutex::new(Vec::new()),
             interleave_delay,
         }
     }
@@ -1458,6 +1462,17 @@ impl MockBackgroundMux {
             opened_views: std::sync::Mutex::new(
                 views.iter().map(|name| (*name).to_owned()).collect(),
             ),
+            custom_panes: std::sync::Mutex::new(None),
+            closed_panes: std::sync::Mutex::new(Vec::new()),
+            interleave_delay: Duration::ZERO,
+        }
+    }
+
+    fn with_panes(panes: Vec<PaneRef>) -> Self {
+        Self {
+            opened_views: std::sync::Mutex::new(Vec::new()),
+            custom_panes: std::sync::Mutex::new(Some(panes)),
+            closed_panes: std::sync::Mutex::new(Vec::new()),
             interleave_delay: Duration::ZERO,
         }
     }
@@ -1468,6 +1483,9 @@ impl MuxBackend for MockBackgroundMux {
         MuxName::Tmux
     }
     fn list_panes(&self, _opts: PaneListOptions) -> crate::mux::Result<PaneListing> {
+        if let Some(panes) = self.custom_panes.lock().unwrap().as_ref() {
+            return Ok(reopen_listing(panes.clone(), true));
+        }
         let views = self.opened_views.lock().unwrap();
         let panes = views
             .iter()
@@ -1633,8 +1651,12 @@ impl MuxBackend for MockBackgroundMux {
     ) -> crate::mux::Result<()> {
         unreachable!()
     }
-    fn close_pane(&self, _session: &str, _pane: &PaneId) -> crate::mux::Result<()> {
-        unreachable!()
+    fn close_pane(&self, _session: &str, pane: &PaneId) -> crate::mux::Result<()> {
+        self.closed_panes.lock().unwrap().push(pane.clone());
+        if let Some(panes) = self.custom_panes.lock().unwrap().as_mut() {
+            panes.retain(|existing| &existing.pane_id != pane);
+        }
+        Ok(())
     }
     fn close_tab_of_pane(&self, _session: &str, _pane: &PaneId) -> crate::mux::Result<()> {
         unreachable!()
@@ -1931,4 +1953,51 @@ fn resolved_inputs_and_sync_gate_codex_broker_on_room_account() {
         bad_inputs.stamp, good_inputs.stamp,
         "fixing the Codex account pin must invalidate DaemonViewInputsStamp"
     );
+}
+
+#[test]
+fn repair_daemon_view_on_birth_preserves_live_claude_when_blocked_in_rimzd() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidebar = test_sidebar_options(dir.path(), "rimz-preserve-claude");
+    let broker_pane = spawned_pane_with_id("%2", "rimz codex app-server serve", Some("rimzd"));
+    let claude_pane = spawned_pane_with_id(
+        "%3",
+        "rimz daemon host --workspace-id ws -- claude remote-control --spawn worktree",
+        Some("rimzd"),
+    );
+    let claude_id = claude_pane.pane_id.clone();
+    let codex_only = DaemonView {
+        name: DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![host(&["rimz", "codex", "app-server", "serve"])],
+        lead: false,
+    };
+
+    let with_codex = MockBackgroundMux::with_panes(vec![broker_pane.clone(), claude_pane.clone()]);
+    assert_eq!(
+        repair_daemon_view_on_birth(&with_codex, &sidebar, Some(&codex_only), true),
+        RepairOutcome::Converged,
+    );
+    assert!(with_codex.closed_panes.lock().unwrap().is_empty());
+
+    assert_eq!(
+        repair_daemon_view_on_birth(&with_codex, &sidebar, Some(&codex_only), false),
+        RepairOutcome::Converged,
+    );
+    assert_eq!(
+        *with_codex.closed_panes.lock().unwrap(),
+        vec![claude_id.clone()]
+    );
+
+    let claude_only = MockBackgroundMux::with_panes(vec![claude_pane]);
+    assert_eq!(
+        repair_daemon_view_on_birth(&claude_only, &sidebar, None, true),
+        RepairOutcome::Converged,
+    );
+    assert!(claude_only.closed_panes.lock().unwrap().is_empty());
+
+    assert_eq!(
+        repair_daemon_view_on_birth(&claude_only, &sidebar, None, false),
+        RepairOutcome::Converged,
+    );
+    assert_eq!(*claude_only.closed_panes.lock().unwrap(), vec![claude_id]);
 }

@@ -364,7 +364,12 @@ impl RoomContext {
         );
 
         if let Some((views, bg_sidebar)) = &background {
-            self.launch_background_views(views, bg_sidebar, pre_existed);
+            self.launch_background_views(
+                views,
+                bg_sidebar,
+                pre_existed,
+                preserve_live_claude(pre_existed, judgment.as_ref()),
+            );
         }
 
         let health = self.ensure_healthy(
@@ -424,6 +429,7 @@ impl RoomContext {
         views: &[DaemonView],
         sidebar: &SidebarPaneOptions,
         pre_existed: bool,
+        preserve_claude: bool,
     ) {
         match crate::agents::room_account(
             &self.state.workspace_record,
@@ -465,7 +471,12 @@ impl RoomContext {
                         view = %view.name,
                         "background view already present; repairing missing managed panes",
                     );
-                    crate::daemon_view::repair_daemon_view(self.backend.as_ref(), sidebar, view);
+                    crate::daemon_view::repair_daemon_view_on_birth(
+                        self.backend.as_ref(),
+                        sidebar,
+                        Some(view),
+                        preserve_claude,
+                    );
                 }
                 Ok(BackgroundViewLaunch::Deferred) => tracing::debug!(
                     session = %self.workspace.session_name,
@@ -490,10 +501,11 @@ impl RoomContext {
                 .iter()
                 .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME)
         {
-            crate::daemon_view::repair_daemon_view(
+            crate::daemon_view::repair_daemon_view_on_birth(
                 self.backend.as_ref(),
                 sidebar,
-                &crate::daemon_view::empty_daemons_view(),
+                None,
+                preserve_claude,
             );
         }
     }
@@ -613,6 +625,19 @@ impl RoomContext {
             records,
         })
     }
+}
+
+fn preserve_live_claude(pre_existed: bool, judgment: Option<&super::judgment::Judgment>) -> bool {
+    pre_existed
+        && judgment.is_some_and(|judgment| {
+            matches!(
+                judgment
+                    .readiness
+                    .for_host(crate::remote_control::RemoteControlHost::Claude),
+                crate::agents::runtime_control::RuntimeControlReadiness::Blocked(_)
+                    | crate::agents::runtime_control::RuntimeControlReadiness::Uninstalled(_)
+            )
+        })
 }
 
 fn end_view_holders_then<T>(
