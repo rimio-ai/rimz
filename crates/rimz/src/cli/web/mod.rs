@@ -583,6 +583,7 @@ fn exec_session_attach(spec: &rimz::mux::CommandSpec, session: Option<&str>) -> 
 }
 
 fn ensure_web_enabled(config: &rimz::config::MachineConfig) -> Result<()> {
+    config.require_readable_core("use browser access")?;
     if !config.web.enabled {
         bail!(
             "Browser access is disabled: set `[web] enabled = true` in the RimZ config on the machine serving this room (`rimz config path`) to allow browser sharing."

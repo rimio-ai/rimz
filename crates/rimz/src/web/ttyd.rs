@@ -271,6 +271,19 @@ impl DaemonKind {
             Self::Broadcast => WebErr::ShareStartTimeout { address },
         }
     }
+
+    fn start_action(self) -> &'static str {
+        match self {
+            Self::Writable => "start the writable browser daemon",
+            Self::Broadcast => "start the broadcast daemon",
+        }
+    }
+}
+
+fn require_readable_web_config(config: &MachineConfig, action: &'static str) -> Result<()> {
+    config
+        .require_readable_core(action)
+        .map_err(|err| WebErr::Config(Box::new(err)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,6 +379,7 @@ pub(super) fn open_daemon(config: &MachineConfig, may_start: bool) -> Result<Wri
     if may_start {
         ensure_daemon(config)
     } else {
+        require_readable_web_config(config, "use browser access")?;
         let _guard = acquire_lock(DAEMON_LOCK_FILE)?;
         let Some(record) = live_record_locked::<WritableDaemonRecord>()? else {
             return Err(WebErr::TtydOffline);
@@ -518,7 +532,7 @@ fn auth_from_config(config: &MachineConfig) -> WebAuth {
 }
 
 fn desired_spec(config: &MachineConfig) -> Result<WritableDaemonSpec> {
-    let listener = desired_listener(config, config.web.port)?;
+    let listener = desired_listener(config, config.web.port, DaemonKind::Writable)?;
     for value in &config.web.trusted_proxies {
         Cidr::parse(value)?;
     }
@@ -545,7 +559,8 @@ fn desired_spec(config: &MachineConfig) -> Result<WritableDaemonSpec> {
     })
 }
 
-fn desired_listener(config: &MachineConfig, port: u16) -> Result<SocketAddr> {
+fn desired_listener(config: &MachineConfig, port: u16, kind: DaemonKind) -> Result<SocketAddr> {
+    require_readable_web_config(config, kind.start_action())?;
     let interface =
         config
             .web
@@ -1179,7 +1194,7 @@ struct Allowlist {
 }
 
 pub(super) fn add_shared_session(session: &str, config: &MachineConfig) -> Result<WebShareOutcome> {
-    let desired = desired_listener(config, config.web.share_port)?;
+    let desired = desired_listener(config, config.web.share_port, DaemonKind::Broadcast)?;
     let _guard = acquire_lock(SHARE_DAEMON_LOCK_FILE)?;
     let mut allowlist = read_allowlist()?;
     let previous = allowlist.clone();
@@ -1285,7 +1300,7 @@ fn sync_broadcast_locked(config: &MachineConfig) -> Result<Option<WebDaemonOutco
         stop_live_locked::<TtydProcessRecord>()?;
         return Ok(None);
     }
-    let desired = desired_listener(config, config.web.share_port)?;
+    let desired = desired_listener(config, config.web.share_port, DaemonKind::Broadcast)?;
     let daemon = live_record_locked::<TtydProcessRecord>()?;
     let prepared = prepare_broadcast_start(config, desired, daemon.as_ref())?;
     start_broadcast_prepared(config, desired, daemon, prepared).map(Some)

@@ -20,14 +20,15 @@ rimz web token revoke-all
 
 `rimz web` with no subcommand is `rimz web open`. Every subcommand also takes the [global flags](../cli.md#global-flags); `--mux`, `--zellij`, `--tmux`, and `--root` matter only on the verbs that take a room. `PATH` defaults to the current directory and cannot be combined with `--session`.
 
-Two preconditions apply across the command:
+Three preconditions apply across the command:
 
 | Precondition | Checked by | Refusal |
 | --- | --- | --- |
+| Readable per-machine `config.toml` (`theme.toml` and `loop.toml` stay lenient) | `open` (`--no-start` included), `share`, `start`, `restart`, and `unshare` of one room while others remain shared | ``cannot <action>: <error>; correct <path>, then retry`` (followed by ``; `rimz config get` shows the strict error`` when `config.toml` itself failed) |
 | `[web] enabled = true` (the default) | `open`, `share`, `start`, `restart` | ``Browser access is disabled: set `[web] enabled = true` in the RimZ config on the machine serving this room (`rimz config path`) to allow browser sharing.`` |
 | ttyd 1.7.5 or newer on `PATH` (or at `RIMZ_TTYD_BIN`) | `open` (before the room is born, `--no-start` included), `share`, `start`, `restart`, and `unshare` of one room while others remain shared | `ttyd 1.7.5 or newer is required for browser access; ...` when missing, `ttyd <version> is too old for browser access; ...` when older or unparseable. Both name the install or upgrade command. |
 
-A verb that starts or replaces a daemon also refuses a `[web]` setting that daemon cannot use. `open --no-start`, `url`, `status`, and `stop` start nothing and check none of these. A token change restarts the daemon without refusing: see [Manage sign-in tokens](#manage-sign-in-tokens).
+A verb that starts or replaces a daemon also refuses a `[web]` setting that daemon cannot use. `url`, `status`, `stop`, `unshare --all`, `token show`, and `token list` start nothing and check none of the preconditions above or the `[web]` settings below; `open --no-start` checks the preconditions above and skips the `[web]` settings below. A token change restarts an online daemon without refusing: see [Manage sign-in tokens](#manage-sign-in-tokens).
 
 | Setting | Daemon | Error |
 | --- | --- | --- |
@@ -108,7 +109,7 @@ Setting `[web] enabled = false` does not stop a running daemon; use `rimz web st
 
 An offline daemon reports the configured listener as `would listen on <address>`. The broadcast line lists shared sessions even while stopped. Sign-in is `tokens <names> (rimz web token show <name>)`, `no token (rimz web token create <name>)`, or `reverse proxy (header <header>)`. `status --json` prints the [status payload](#status-payload).
 
-Listener and auth settings have no command-line flags: set them under `[web]` and run `rimz web restart`. Both daemons serve plain HTTP; HTTPS comes from a reverse proxy in front. Ensuring or restarting the writable daemon with `[web] auth_header` on a non-loopback `[web] interface` and an empty `[web] trusted_proxies` prints ``rimz: warning: trusted-header auth on <address> accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host`` on stderr, except when `rimz web restart` or `rimz reload` then fails at the broadcast daemon. `rimz start` also starts the writable daemon, best-effort, when `[web] enabled` is true (see [Browser access at start](./getting-started.md#browser-access-at-start)). `rimz reload` restarts the writable daemon only when it is already online, whatever `[web] enabled` says, and restarts the broadcast daemon only when it is already online and the share list is non-empty, or stops an online broadcast daemon when the share list is empty; stopped daemons stay stopped, a `[web]` value the restart rejects leaves a live daemon running, a writable restart failure skips the broadcast restart, and a failed web restart appears in reload's closing block and exits 1. Why `rimz start` is best-effort about web failures is in [web internals](../../internals/web.md#who-starts-and-stops-them).
+Listener and auth settings have no command-line flags: set them under `[web]` and run `rimz web restart`. Both daemons serve plain HTTP; HTTPS comes from a reverse proxy in front. Ensuring or restarting the writable daemon with `[web] auth_header` on a non-loopback `[web] interface` and an empty `[web] trusted_proxies` prints ``rimz: warning: trusted-header auth on <address> accepts only loopback proxies; add the authenticating proxy network to `[web] trusted_proxies` before connecting from another host`` on stderr, except when `rimz web restart` or `rimz reload` then fails at the broadcast daemon. `rimz start` also starts the writable daemon, best-effort, when `[web] enabled` is true (see [Browser access at start](./getting-started.md#browser-access-at-start)). `rimz reload` restarts the writable daemon only when it is already online, whatever `[web] enabled` says, and restarts the broadcast daemon only when it is already online and the share list is non-empty, or stops an online broadcast daemon when the share list is empty without reading `[web]` settings (even when `config.toml` is unreadable); stopped daemons stay stopped, a restart rejected for an unreadable `config.toml` or invalid `[web]` value leaves that live daemon running, a writable restart failure skips the broadcast restart, and a failed web restart appears in reload's closing block and exits 1. Why `rimz start` is best-effort about web failures is in [web internals](../../internals/web.md#who-starts-and-stops-them).
 
 ## Share a read-only broadcast
 
@@ -132,7 +133,7 @@ A viewer URL whose room is not on the list, not known to RimZ, or not running sh
 | `unshare [PATH]` or `unshare --session <name>` | Removes that room. The room need not be running. When the room was shared, starts a fresh broadcast if rooms remain (online or not), otherwise stops it. | ``stopped sharing `<session>`; viewers of <n> other shared rooms were disconnected and will reconnect`` (singular for 1), or ``stopped sharing `<session>`; the broadcast daemon is stopped`` for the last room. An unchanged list prints `` `<session>` was not shared ``. |
 | `unshare --all` | Empties the list and stops the broadcast daemon. | `stopped sharing all rooms`, or `no rooms were shared`. |
 
-Removing one room stops the old broadcast process before checking the config, so an invalid `[web]` setting or a missing ttyd fails the command with viewers already disconnected and no broadcast daemon running.
+Removing one room stops the old broadcast process before checking the config, so an unreadable `config.toml`, an invalid `[web]` setting, or a missing ttyd fails the command with viewers already disconnected and no broadcast daemon running.
 
 ## Manage sign-in tokens
 
@@ -149,7 +150,7 @@ Each token name is a Basic-auth username: 1-64 characters from `[A-Za-z0-9._-]`,
 
 An invalid name fails with ``invalid token name `<name>`; use 1-64 characters of [A-Za-z0-9._-], starting with a letter or digit``. A duplicate name fails with ``token `<name>` already exists; revoke it first or pick another name``. A missing name fails with ``token `<name>` does not exist; existing tokens: <names>``, or `; no tokens exist`. These operations leave the broadcast daemon untouched and behave the same in trusted-header mode. Read-only viewing is a per-room broadcast: use `rimz web share`.
 
-An online token change stops the writable daemon before attempting its replacement. If the restart fails (a missing ttyd or a `[web]` setting from the table above), the token change still succeeds, the daemon stays stopped, the command exits `0`, and stderr reports `rimz: warning: tokens saved; the writable daemon is stopped because restart failed: <error>`. Revocation then reports `revoked token <name> and stopped the writable daemon (restart failed)` instead of claiming that no tokens remain. `token create` then reports `created token <name>; the writable daemon is offline`. Fix the reported problem and run `rimz web start` to restore access with the remaining tokens.
+An online token change stops the writable daemon before attempting its replacement. If the restart fails (an unreadable `config.toml`, a missing ttyd, or a `[web]` setting from the table above), the token change still succeeds, the daemon stays stopped, the command exits `0`, and stderr reports `rimz: warning: tokens saved; the writable daemon is stopped because restart failed: <error>`. Revocation then reports `revoked token <name> and stopped the writable daemon (restart failed)` instead of claiming that no tokens remain. `token create` then reports `created token <name>; the writable daemon is offline`. Fix the reported problem and run `rimz web start` to restore access with the remaining tokens.
 
 ## JSON output
 

@@ -2700,3 +2700,610 @@ fn broken_web_config_leaves_live_daemon_running_on_restart_and_reload() {
         String::from_utf8_lossy(&offline_reload.stderr),
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_config_toml_refuses_web_starts_while_leaving_read_and_stop_verbs_lenient() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-unreadable-config-verbs.log");
+    fixture
+        .room
+        .allow_no_trigger("config readability gate only");
+
+    let valid_config = format!(
+        "[web]\nport = {}\nshare_port = {}\nstyle_client = false\n",
+        fixture.web_port, fixture.share_port
+    );
+    write_machine_config(&fixture.env, &valid_config);
+    assert_success(
+        &fixture
+            .command()
+            .args(["web", "token", "create", "alice"])
+            .bounded_output()
+            .expect("seed token while config is valid"),
+        "seed token while config is valid",
+    );
+
+    let config_path = fixture.env.rimz_home().join("config.toml");
+    let config_display = config_path.display().to_string();
+    write_machine_config(&fixture.env, "[web\nenabled = false\n");
+
+    let assert_refused = |output: &Output, label: &str| {
+        assert!(!output.status.success(), "{label} must refuse");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&config_display),
+            "{label} error must name config.toml ({config_display}):\n{stderr}"
+        );
+        assert!(
+            stderr.contains("then retry") && stderr.contains("rimz config get"),
+            "{label} error must name the fix:\n{stderr}"
+        );
+    };
+
+    for (label, args) in [
+        ("web start", vec!["web", "start"]),
+        ("web restart", vec!["web", "restart"]),
+        (
+            "web open",
+            vec![
+                "--mux",
+                "tmux",
+                "web",
+                "open",
+                "--session",
+                &fixture.workspace.session_name,
+                "--print",
+            ],
+        ),
+        (
+            "web open --no-start",
+            vec![
+                "--mux",
+                "tmux",
+                "web",
+                "open",
+                "--session",
+                &fixture.workspace.session_name,
+                "--no-start",
+                "--print",
+            ],
+        ),
+        (
+            "web share",
+            vec![
+                "--mux",
+                "tmux",
+                "web",
+                "share",
+                "--session",
+                &fixture.workspace.session_name,
+                "--print",
+            ],
+        ),
+    ] {
+        let output = fixture.command().args(&args).bounded_output().expect(label);
+        assert_refused(&output, label);
+    }
+    assert!(
+        !fixture.ttyd_log.exists(),
+        "refused verbs must not spawn ttyd"
+    );
+
+    std::fs::remove_file(&config_path).expect("remove broken config.toml");
+    std::fs::create_dir(&config_path).expect("replace config.toml with unreadable directory");
+    let unreadable_start = fixture
+        .command()
+        .args(["web", "start"])
+        .bounded_output()
+        .expect("web start with unreadable config.toml");
+    assert_refused(&unreadable_start, "web start (unreadable dir)");
+    std::fs::remove_dir(&config_path).expect("remove directory config.toml");
+
+    write_machine_config(&fixture.env, "[web\nenabled = false\n");
+    for (label, args) in [
+        (
+            "web url",
+            vec!["web", "url", "--session", &fixture.workspace.session_name],
+        ),
+        ("web status", vec!["web", "status"]),
+        ("web stop", vec!["web", "stop"]),
+        ("web unshare --all", vec!["web", "unshare", "--all"]),
+        ("web token show", vec!["web", "token", "show", "alice"]),
+        ("web token list", vec!["web", "token", "list"]),
+    ] {
+        let output = fixture.command().args(&args).bounded_output().expect(label);
+        assert_success(&output, label);
+    }
+
+    write_machine_config(&fixture.env, &valid_config);
+    std::fs::write(fixture.env.rimz_home().join("theme.toml"), "[theme\n")
+        .expect("write broken theme.toml");
+    std::fs::write(fixture.env.rimz_home().join("loop.toml"), "[tasks\n")
+        .expect("write broken loop.toml");
+
+    for (label, args) in [
+        ("web start with broken theme/loop", vec!["web", "start"]),
+        (
+            "web open with broken theme/loop",
+            vec![
+                "--mux",
+                "tmux",
+                "web",
+                "open",
+                "--session",
+                &fixture.workspace.session_name,
+                "--print",
+            ],
+        ),
+        (
+            "web share with broken theme/loop",
+            vec![
+                "--mux",
+                "tmux",
+                "web",
+                "share",
+                "--session",
+                &fixture.workspace.session_name,
+                "--print",
+            ],
+        ),
+        ("web restart with broken theme/loop", vec!["web", "restart"]),
+        ("web stop with broken theme/loop", vec!["web", "stop"]),
+    ] {
+        let output = fixture.command().args(&args).bounded_output().expect(label);
+        assert_success(&output, label);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_config_toml_preserves_live_daemons_on_restart_and_reload() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-unreadable-config-live.log");
+    fixture.room.allow_no_trigger("daemon lifecycle only");
+    let valid_config = format!(
+        "[web]\nport = {}\nshare_port = {}\nstyle_client = false\n",
+        fixture.web_port, fixture.share_port
+    );
+    write_machine_config(&fixture.env, &valid_config);
+
+    assert_success(
+        &fixture
+            .command()
+            .args(["web", "start"])
+            .bounded_output()
+            .expect("start writable daemon"),
+        "start writable daemon",
+    );
+    assert_success(
+        &fixture
+            .command()
+            .args(["--mux", "tmux", "web", "share", "--session"])
+            .arg(&fixture.workspace.session_name)
+            .args(["--print"])
+            .bounded_output()
+            .expect("start broadcast daemon"),
+        "start broadcast daemon",
+    );
+
+    let writable_path = fixture.env.rimz_home().join("web/web-ttyd.json");
+    let share_path = fixture.env.rimz_home().join("web/web-ttyd-share.json");
+    let writable_bytes = std::fs::read(&writable_path).expect("writable record");
+    let share_bytes = std::fs::read(&share_path).expect("share record");
+    let writable_json: serde_json::Value =
+        serde_json::from_slice(&writable_bytes).expect("writable JSON");
+    let share_json: serde_json::Value = serde_json::from_slice(&share_bytes).expect("share JSON");
+    let writable_pid = writable_json["pid"].as_u64().expect("writable pid") as u32;
+    let gate_pid = writable_json["gate"]["pid"].as_u64().expect("gate pid") as u32;
+    let share_pid = share_json["pid"].as_u64().expect("share pid") as u32;
+
+    let config_display = fixture
+        .env
+        .rimz_home()
+        .join("config.toml")
+        .display()
+        .to_string();
+    write_machine_config(&fixture.env, "[web\n");
+
+    let assert_both_live = |action: &str| {
+        assert_eq!(
+            std::fs::read(&writable_path).expect("writable record survives"),
+            writable_bytes,
+            "{action} altered web-ttyd.json"
+        );
+        assert_eq!(
+            std::fs::read(&share_path).expect("share record survives"),
+            share_bytes,
+            "{action} altered web-ttyd-share.json"
+        );
+        let live = rimz::proc::list_processes();
+        assert!(
+            live.iter().any(|p| p.pid == writable_pid),
+            "{action} killed live writable ttyd {writable_pid}"
+        );
+        assert!(
+            live.iter().any(|p| p.pid == gate_pid),
+            "{action} killed live gate {gate_pid}"
+        );
+        assert!(
+            live.iter().any(|p| p.pid == share_pid),
+            "{action} killed live broadcast ttyd {share_pid}"
+        );
+        std::net::TcpStream::connect(("127.0.0.1", fixture.web_port))
+            .unwrap_or_else(|err| panic!("{action} closed writable listener: {err}"));
+        std::net::TcpStream::connect(("127.0.0.1", fixture.share_port))
+            .unwrap_or_else(|err| panic!("{action} closed broadcast listener: {err}"));
+    };
+
+    let restart = fixture
+        .command_with_sessions("")
+        .args(["web", "restart"])
+        .bounded_output()
+        .expect("restart with unreadable config.toml");
+    assert!(!restart.status.success());
+    let restart_stderr = String::from_utf8_lossy(&restart.stderr);
+    assert!(restart_stderr.contains(&config_display), "{restart_stderr}");
+    assert_both_live("rimz web restart");
+
+    let reload = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload with unreadable config.toml");
+    assert!(!reload.status.success());
+    let reload_stdout = String::from_utf8_lossy(&reload.stdout);
+    let reload_flat = reload_stdout
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        reload_flat.contains("web daemon restart failed:") && reload_flat.contains(&config_display),
+        "{reload_stdout}"
+    );
+    assert_both_live("rimz reload (both online)");
+
+    assert_success(
+        &fixture
+            .command_with_sessions("")
+            .args(["web", "stop"])
+            .bounded_output()
+            .expect("stop daemons"),
+        "stop daemons",
+    );
+
+    write_machine_config(&fixture.env, &valid_config);
+    assert_success(
+        &fixture
+            .command()
+            .args(["--mux", "tmux", "web", "share", "--session"])
+            .arg(&fixture.workspace.session_name)
+            .args(["--print"])
+            .bounded_output()
+            .expect("start broadcast daemon alone"),
+        "start broadcast daemon alone",
+    );
+    let share_only_bytes = std::fs::read(&share_path).expect("broadcast-only record");
+    let share_only_json: serde_json::Value =
+        serde_json::from_slice(&share_only_bytes).expect("broadcast-only JSON");
+    let share_only_pid = share_only_json["pid"].as_u64().expect("broadcast pid") as u32;
+
+    write_machine_config(&fixture.env, "[web\n");
+    let reload_broadcast = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload with only broadcast online and unreadable config.toml");
+    assert!(!reload_broadcast.status.success());
+    let reload_broadcast_out = String::from_utf8_lossy(&reload_broadcast.stdout);
+    let reload_broadcast_flat = reload_broadcast_out
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        reload_broadcast_flat.contains("web daemon restart failed:")
+            && reload_broadcast_flat.contains(&config_display),
+        "{reload_broadcast_out}"
+    );
+    assert_eq!(
+        std::fs::read(&share_path).expect("broadcast record survives reload"),
+        share_only_bytes
+    );
+    assert!(
+        rimz::proc::list_processes()
+            .iter()
+            .any(|p| p.pid == share_only_pid),
+        "reload with unreadable config.toml killed live broadcast daemon"
+    );
+
+    let allowlist_path = fixture.env.rimz_home().join("web/web-share.json");
+    std::fs::write(&allowlist_path, br#"{"sessions":[]}"#).expect("empty allowlist");
+    let reload_empty_share = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload with empty share list and unreadable config.toml");
+    let share_record_after_empty = share_path.exists();
+    let share_live_after_empty = rimz::proc::list_processes()
+        .iter()
+        .any(|p| p.pid == share_only_pid);
+    let share_port_after_empty =
+        std::net::TcpStream::connect(("127.0.0.1", fixture.share_port)).is_ok();
+    if share_live_after_empty {
+        let _ = fixture
+            .command_with_sessions("")
+            .args(["web", "stop"])
+            .bounded_output();
+    }
+    assert_success(
+        &reload_empty_share,
+        "reload stops online broadcast daemon with empty share list even when config.toml is unreadable",
+    );
+    assert!(
+        !share_record_after_empty,
+        "reload left web-ttyd-share.json after empty-list stop"
+    );
+    assert!(
+        !share_live_after_empty,
+        "reload left live broadcast daemon running after share list emptied"
+    );
+    assert!(
+        !share_port_after_empty,
+        "reload left broadcast port listening after empty-list stop"
+    );
+
+    let offline_reload = fixture
+        .command_with_sessions("")
+        .arg("reload")
+        .bounded_output()
+        .expect("reload offline with unreadable config.toml");
+    assert_success(
+        &offline_reload,
+        "offline reload ignores unreadable config.toml",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_config_toml_keeps_save_and_stop_order_for_tokens_and_unshare() {
+    let _guard = daemon_test_guard();
+    let mut fixture = WebFixture::new("ttyd-unreadable-config-mutations.log");
+    fixture
+        .room
+        .allow_no_trigger("token and share revocation lifecycle only");
+    let valid_config = format!(
+        "[web]\nport = {}\nshare_port = {}\nstyle_client = false\n",
+        fixture.web_port, fixture.share_port
+    );
+    write_machine_config(&fixture.env, &valid_config);
+
+    let second_root = fixture.env.project_root.join("unreadable-unshare-second");
+    std::fs::create_dir_all(&second_root).expect("mkdir second room");
+    fixture.env.record(&second_root);
+    let second = fixture.env.resolve_workspace(&second_root);
+    let sessions = format!(
+        "{}\\n{}",
+        fixture.workspace.session_name, second.session_name
+    );
+
+    for args in [
+        vec!["web", "start"],
+        vec!["web", "token", "create", "alice"],
+    ] {
+        assert_success(
+            &fixture
+                .command_with_sessions(&sessions)
+                .args(args)
+                .bounded_output()
+                .expect("prepare writable"),
+            "prepare writable",
+        );
+    }
+    for session in [&fixture.workspace.session_name, &second.session_name] {
+        assert_success(
+            &fixture
+                .command_with_sessions(&sessions)
+                .args(["--mux", "tmux", "web", "share", "--session"])
+                .arg(session)
+                .args(["--print"])
+                .bounded_output()
+                .expect("share room"),
+            "share room",
+        );
+    }
+
+    let store_path = fixture.env.rimz_home().join("web/web-tokens.json");
+    let writable_path = fixture.env.rimz_home().join("web/web-ttyd.json");
+    let share_path = fixture.env.rimz_home().join("web/web-ttyd-share.json");
+    let allowlist_path = fixture.env.rimz_home().join("web/web-share.json");
+    let config_display = fixture
+        .env
+        .rimz_home()
+        .join("config.toml")
+        .display()
+        .to_string();
+
+    write_machine_config(&fixture.env, "[web\n");
+
+    let create = fixture
+        .command_with_sessions(&sessions)
+        .args(["web", "token", "create", "bob"])
+        .bounded_output()
+        .expect("token create with broken config.toml");
+    assert_success(&create, "token create succeeds when restart fails");
+    assert!(
+        !writable_path.exists(),
+        "old writable daemon must stop on token create"
+    );
+    assert!(std::net::TcpStream::connect(("127.0.0.1", fixture.web_port)).is_err());
+    let create_stdout = String::from_utf8_lossy(&create.stdout);
+    let create_stderr = String::from_utf8_lossy(&create.stderr);
+    assert!(
+        create_stdout.contains("created token bob; the writable daemon is offline"),
+        "{create_stdout}"
+    );
+    assert!(
+        create_stderr
+            .contains("tokens saved; the writable daemon is stopped because restart failed:")
+            && create_stderr.contains(&config_display),
+        "{create_stderr}"
+    );
+    let saved_after_create: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("token store")).expect("JSON");
+    assert_eq!(
+        saved_after_create["tokens"]
+            .as_array()
+            .expect("tokens")
+            .iter()
+            .map(|token| token["name"].as_str().expect("name"))
+            .collect::<Vec<_>>(),
+        ["alice", "bob", "rimz"]
+    );
+
+    write_machine_config(&fixture.env, &valid_config);
+    assert_success(
+        &fixture
+            .command_with_sessions(&sessions)
+            .args(["web", "start"])
+            .bounded_output()
+            .expect("restart writable daemon for revoke"),
+        "restart writable daemon for revoke",
+    );
+    write_machine_config(&fixture.env, "[web\n");
+
+    let revoke = fixture
+        .command_with_sessions(&sessions)
+        .args(["web", "token", "revoke", "rimz"])
+        .bounded_output()
+        .expect("token revoke with broken config.toml");
+    assert_success(&revoke, "token revoke succeeds when restart fails");
+    assert!(
+        !writable_path.exists(),
+        "old writable daemon must stop on token revoke"
+    );
+    assert!(std::net::TcpStream::connect(("127.0.0.1", fixture.web_port)).is_err());
+    let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
+    let revoke_stderr = String::from_utf8_lossy(&revoke.stderr);
+    assert!(
+        revoke_stdout
+            .contains("revoked token rimz and stopped the writable daemon (restart failed)"),
+        "{revoke_stdout}"
+    );
+    assert!(
+        revoke_stderr
+            .contains("tokens saved; the writable daemon is stopped because restart failed:")
+            && revoke_stderr.contains(&config_display),
+        "{revoke_stderr}"
+    );
+    let saved_after_revoke: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("token store")).expect("JSON");
+    assert_eq!(
+        saved_after_revoke["tokens"]
+            .as_array()
+            .expect("tokens")
+            .iter()
+            .map(|token| token["name"].as_str().expect("name"))
+            .collect::<Vec<_>>(),
+        ["alice", "bob"]
+    );
+
+    write_machine_config(&fixture.env, &valid_config);
+    assert_success(
+        &fixture
+            .command_with_sessions(&sessions)
+            .args(["web", "start"])
+            .bounded_output()
+            .expect("restart writable daemon for revoke-all"),
+        "restart writable daemon for revoke-all",
+    );
+    write_machine_config(&fixture.env, "[web\n");
+
+    let revoke_all = fixture
+        .command_with_sessions(&sessions)
+        .args(["web", "token", "revoke-all"])
+        .bounded_output()
+        .expect("token revoke-all with broken config.toml");
+    assert_success(&revoke_all, "token revoke-all with broken config.toml");
+    assert!(!writable_path.exists());
+    let saved_after_revoke_all: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("token store")).expect("JSON");
+    assert_eq!(saved_after_revoke_all["tokens"], serde_json::json!([]));
+
+    let share_before: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&share_path).expect("share daemon record"))
+            .expect("share JSON");
+    let old_share_pid = share_before["pid"].as_u64().expect("share pid") as u32;
+
+    let unshare_one = fixture
+        .command_with_sessions(&sessions)
+        .args(["web", "unshare", "--session"])
+        .arg(&fixture.workspace.session_name)
+        .bounded_output()
+        .expect("unshare first room with broken config.toml");
+    assert!(!unshare_one.status.success());
+    let unshare_stderr = String::from_utf8_lossy(&unshare_one.stderr);
+    assert!(unshare_stderr.contains(&config_display), "{unshare_stderr}");
+    assert!(
+        !share_path.exists(),
+        "old broadcast daemon must stop before refusal"
+    );
+    assert!(
+        !rimz::proc::list_processes()
+            .iter()
+            .any(|p| p.pid == old_share_pid),
+        "old broadcast daemon survived failed replacement"
+    );
+    let allowlist: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&allowlist_path).expect("allowlist")).expect("JSON");
+    assert_eq!(
+        allowlist["sessions"],
+        serde_json::json!([second.session_name])
+    );
+
+    let unshare_last = fixture
+        .command_with_sessions(&sessions)
+        .args(["web", "unshare", "--session"])
+        .arg(&second.session_name)
+        .bounded_output()
+        .expect("unshare last room with broken config.toml");
+    assert_success(&unshare_last, "unshare last room succeeds without restart");
+    let allowlist: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&allowlist_path).expect("allowlist")).expect("JSON");
+    assert_eq!(allowlist["sessions"], serde_json::json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn room_start_opens_with_warning_and_no_web_daemon_when_config_toml_is_broken() {
+    let fixture = WebFixture::new("ttyd-start-broken-config.log");
+    let config_display = fixture
+        .env
+        .rimz_home()
+        .join("config.toml")
+        .display()
+        .to_string();
+    write_machine_config(&fixture.env, "[web\nenabled = false\n");
+
+    let output = fixture
+        .command()
+        .args(["--mux", "tmux", "start", "--no-attach"])
+        .bounded_output()
+        .expect("start room with broken config.toml");
+
+    assert_success(&output, "room start with broken config.toml");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("browser daemon was not started:")
+            && stderr.contains(&config_display)
+            && stderr.contains("rimz config get"),
+        "{stderr}"
+    );
+    assert!(
+        !fixture.env.rimz_home().join("web/web-ttyd.json").exists(),
+        "room start must not start a web daemon on defaulted settings"
+    );
+    assert!(
+        !fixture.ttyd_log.exists(),
+        "room start must not spawn ttyd on defaulted settings"
+    );
+}
