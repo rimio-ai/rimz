@@ -1372,3 +1372,57 @@ fn judgment_second_probe_for_live_room_does_not_prepare() {
         "second probe for a live room must not prepare hosts again:\n{captured}"
     );
 }
+
+#[test]
+fn live_room_judgment_keeps_blocked_host_blocked_rather_than_disabled() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+    let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state.clone(), runtime).unwrap();
+    store
+        .pin_room_logins(
+            &workspace,
+            &crate::ids::RoomLogins::from([(
+                AgentKind::new_unchecked("claude"),
+                "gone".parse().unwrap(),
+            )]),
+        )
+        .unwrap();
+
+    let machine = MachineConfig {
+        remote_control: toml::from_str("claude = true\n").unwrap(),
+        ..Default::default()
+    };
+
+    let unwaived = judge(&machine, &workspace, MuxName::Tmux, true, None).unwrap();
+    assert!(
+        matches!(
+            unwaived
+                .readiness
+                .for_host(crate::remote_control::RemoteControlHost::Claude),
+            crate::agents::runtime_control::RuntimeControlReadiness::Blocked(_)
+        ),
+        "live room with unwaived blocked Claude must report Blocked rather than Disabled: {:?}",
+        unwaived.readiness
+    );
+
+    store
+        .set_room_birth_settings(
+            &workspace,
+            BTreeSet::from([AgentKind::new_unchecked("claude")]),
+            None,
+        )
+        .unwrap();
+    let waived = judge(&machine, &workspace, MuxName::Tmux, true, None).unwrap();
+    assert_eq!(
+        waived
+            .readiness
+            .for_host(crate::remote_control::RemoteControlHost::Claude),
+        &crate::agents::runtime_control::RuntimeControlReadiness::Disabled,
+        "live room with waived Claude must still report Disabled: {:?}",
+        waived.readiness
+    );
+}
