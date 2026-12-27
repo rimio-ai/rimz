@@ -175,6 +175,61 @@ fn trusted_header_rewrites_authorization_and_rejects_missing_or_chunked() {
 }
 
 #[test]
+fn request_with_any_transfer_encoding_closes_without_connecting_upstream() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for request in [
+        b"POST / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nTransfer-Encoding: gzip\r\n\r\n"
+            .as_slice(),
+        b"POST / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nTransfer-Encoding: gzip\r\nContent-Length: 4\r\n\r\n",
+        b"POST / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nTransfer-Encoding: identity\r\n\r\n",
+        b"POST / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\ntransfer-encoding: \r\n\r\n",
+        b"POST / HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ] {
+        assert_eq!(
+            rewrite_trusted(request),
+            RequestAction::Close,
+            "trusted auth must reject {:?}",
+            String::from_utf8_lossy(request)
+        );
+        assert_eq!(
+            rewrite_request_head(request, &open_auth()),
+            RequestAction::Close,
+            "tunnel relay must reject {:?}",
+            String::from_utf8_lossy(request)
+        );
+    }
+
+    let (mut client, gate_client) = tcp_pair();
+    let connected = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&connected);
+    let gate = spawn_trusted_relay(gate_client, move || {
+        connected.store(true, Ordering::SeqCst);
+        let (upstream, _peer) = tcp_pair();
+        Ok(upstream)
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    client
+        .write_all(
+            b"POST /x HTTP/1.1\r\nHost: local\r\nX-Forwarded-User: alice\r\nTransfer-Encoding: gzip\r\nContent-Length: 4\r\n\r\nbody",
+        )
+        .expect("write transfer-encoded request");
+    client.shutdown(Shutdown::Write).expect("shutdown write");
+    let mut response = String::new();
+    client
+        .read_to_string(&mut response)
+        .expect("read closed transfer-encoded request");
+    gate.join().expect("gate");
+    assert_eq!(response, "");
+    assert!(
+        !observed.load(Ordering::SeqCst),
+        "non-chunked Transfer-Encoding must close before connecting upstream"
+    );
+}
+
+#[test]
 fn trusted_header_enforces_the_user_allowlist_and_single_occurrence() {
     let allowlisted = trusted_auth(&["alice"]);
 

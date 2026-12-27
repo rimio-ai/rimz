@@ -658,9 +658,11 @@ fn rewrite_request_head(head: &[u8], auth: &RequestAuth) -> RequestAction {
     let Some(content_length) = parse_content_length(request.headers) else {
         return RequestAction::Close;
     };
-    if request.headers.iter().any(|header| {
-        header.name.eq_ignore_ascii_case("Transfer-Encoding") && has_chunked_token(header.value)
-    }) {
+    if request
+        .headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case("Transfer-Encoding"))
+    {
         return RequestAction::Close;
     }
     let mut upgrade = false;
