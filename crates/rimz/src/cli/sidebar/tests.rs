@@ -477,3 +477,27 @@ fn repair_reports_failed_reopens_and_returns_failure() {
         "an incomplete reopen must exit with failure"
     );
 }
+
+#[test]
+fn sidebar_close_help_names_both_background_views() {
+    use clap::CommandFactory;
+
+    let cmd = crate::cli::Cli::command();
+    let close = cmd
+        .find_subcommand("sidebar")
+        .unwrap()
+        .find_subcommand("close")
+        .unwrap();
+    for id in ["pane", "from_pane"] {
+        let help = close
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .and_then(|arg| arg.get_help())
+            .map(|help| help.to_string())
+            .unwrap_or_default();
+        assert!(
+            help.contains("dashboard") && help.contains("rimzd"),
+            "--{id} help must name both dashboard and rimzd: {help:?}",
+        );
+    }
+}

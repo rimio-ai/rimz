@@ -75,7 +75,7 @@ enum SidebarSubcmd {
     /// when it is the tab's last working pane and the session has another tab.
     Close {
         /// Close the card that owns this pane instead of the highlighted one; a sidebar pane,
-        /// or a pane in the dashboard, closes nothing.
+        /// or a pane in the dashboard or rimzd tab, closes nothing.
         #[arg(long)]
         pane: Option<PaneId>,
         /// Close every card in the tab of `--from-pane` (or the focused tab when omitted)
@@ -83,7 +83,7 @@ enum SidebarSubcmd {
         #[arg(long, conflicts_with = "pane")]
         tab: bool,
         /// Close the card that owns the pane a key was pressed in (or, with `--tab`, that
-        /// pane's tab); a sidebar pane, or a pane in the dashboard, closes nothing.
+        /// pane's tab); a sidebar pane, or a pane in the dashboard or rimzd tab, closes nothing.
         #[arg(long, conflicts_with = "pane")]
         from_pane: Option<PaneId>,
         #[arg(long)]
