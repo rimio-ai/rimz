@@ -591,6 +591,19 @@ impl RoomContext {
         readiness: &ReadinessSnapshot,
         refresh_ms: Option<u16>,
     ) -> (Vec<crate::mux::DaemonView>, SidebarPaneOptions) {
+        self.background_views_with(
+            readiness,
+            refresh_ms,
+            crate::agents::runtime_control::installed_broker_bin().is_some(),
+        )
+    }
+
+    fn background_views_with(
+        &self,
+        readiness: &ReadinessSnapshot,
+        refresh_ms: Option<u16>,
+        codex_installed: bool,
+    ) -> (Vec<crate::mux::DaemonView>, SidebarPaneOptions) {
         let ws = &self.workspace;
         let room = crate::daemon_view::ViewRoom {
             workspace_id: &ws.workspace_id,
@@ -599,7 +612,19 @@ impl RoomContext {
             worktree_root: &ws.worktree_root,
             rimz_bin: &self.rimz_bin,
         };
-        let codex_present = crate::agents::runtime_control::installed_broker_bin().is_some();
+        let codex_present = codex_installed
+            && crate::agents::room_accounts(
+                &self.state.workspace_record,
+                Some(&self.workspace.project_root),
+                &self.machine_config,
+            )
+            .and_then(|logins| {
+                logins.login(
+                    &crate::ids::AgentKind::new_unchecked("codex"),
+                    &self.machine_config.accounts,
+                )
+            })
+            .is_ok();
         let mut views = vec![room.dashboard()];
         views.extend(room.daemons(readiness, codex_present));
         let sidebar = self.sidebar_options_with_resume(&ws.worktree_root, Vec::new(), refresh_ms);

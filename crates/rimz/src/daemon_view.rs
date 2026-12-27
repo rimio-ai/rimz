@@ -65,6 +65,15 @@ pub fn reopen_daemon_view(
     reopen_daemon_view_for(backend, sidebar, target, codex_present, resolve, machine)
 }
 
+fn codex_account_ready(
+    host_envs: &Result<crate::remote_control::HostLoginEnvs, crate::agents::RoomLoginErr>,
+) -> bool {
+    host_envs.as_ref().is_ok_and(|envs| {
+        envs.for_host(crate::remote_control::RemoteControlHost::Codex)
+            .is_ok()
+    })
+}
+
 fn reopen_daemon_view_for(
     backend: &dyn MuxBackend,
     sidebar: &SidebarPaneOptions,
@@ -91,14 +100,14 @@ fn reopen_daemon_view_for(
         &sidebar.workspace_id,
         &sidebar.session_name,
         target,
-        codex_present,
         || list_daemon_panes(backend, sidebar),
         resolve,
         |record| {
-            if !crate::remote_control::room_config(&machine.remote_control, record)
-                .enabled_for("claude")
-            {
-                return Some(crate::remote_control::ReadinessSnapshot::disabled());
+            let claude_enabled =
+                crate::remote_control::room_config(&machine.remote_control, record)
+                    .enabled_for("claude");
+            if !claude_enabled && !codex_present {
+                return Some((crate::remote_control::ReadinessSnapshot::disabled(), false));
             }
             let state = StatePaths::for_workspace(sidebar.workspace_id.clone())
                 .inspect_err(|error| {
@@ -111,7 +120,13 @@ fn reopen_daemon_view_for(
                 .ok()?;
             let envs =
                 crate::remote_control::HostLoginEnvs::for_room(&state.workspace_record, machine);
-            Some(daemon_readiness(record, machine, &envs))
+            let codex_ready = codex_present && codex_account_ready(&envs);
+            let readiness = if claude_enabled {
+                daemon_readiness(record, machine, &envs)
+            } else {
+                crate::remote_control::ReadinessSnapshot::disabled()
+            };
+            Some((readiness, codex_ready))
         },
         |view, rimz_bin| {
             let mut launch_sidebar = sidebar.clone();
@@ -171,32 +186,32 @@ fn fold_reopen_launch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn reopen_daemon_view_with(
     workspace_id: &WorkspaceId,
     session_name: &str,
     target: ReopenTarget,
-    codex_present: bool,
     mut list: impl FnMut() -> crate::mux::Result<PaneListing>,
     mut resolve: impl FnMut() -> Option<(record::WorkspaceRecord, PathBuf)>,
-    prepare: impl FnOnce(&record::WorkspaceRecord) -> Option<crate::remote_control::ReadinessSnapshot>,
+    prepare: impl FnOnce(
+        &record::WorkspaceRecord,
+    ) -> Option<(crate::remote_control::ReadinessSnapshot, bool)>,
     mut open: impl FnMut(DaemonView, &Path) -> crate::mux::Result<BackgroundViewLaunch>,
 ) -> ReopenOutcome {
     let Some((mut dashboard_closed, mut daemons_closed)) = closed_targets(list(), target) else {
         return ReopenOutcome::None;
     };
-    let readiness = if daemons_closed {
+    let prepared = if daemons_closed {
         let Some((record, _)) = resolve() else {
             return ReopenOutcome::Failed;
         };
-        let Some(readiness) = prepare(&record) else {
+        let Some(prepared) = prepare(&record) else {
             return ReopenOutcome::Failed;
         };
         let Some(refreshed) = closed_targets(list(), target) else {
             return ReopenOutcome::None;
         };
         (dashboard_closed, daemons_closed) = refreshed;
-        Some(readiness)
+        Some(prepared)
     } else {
         None
     };
@@ -211,8 +226,8 @@ fn reopen_daemon_view_with(
     if dashboard_closed {
         views.push(room.dashboard());
     }
-    if daemons_closed && let Some(readiness) = readiness {
-        match room.daemons(&readiness, codex_present) {
+    if daemons_closed && let Some((readiness, codex_ready)) = prepared {
+        match room.daemons(&readiness, codex_ready) {
             Some(view) => views.push(view),
             None if target == ReopenTarget::Daemons => return ReopenOutcome::NoDaemons,
             None => {}
@@ -887,10 +902,25 @@ impl ResolvedDaemonInputs {
         record_path: &Path,
         machine: &crate::config::MachineConfig,
     ) -> Self {
+        Self::read_with_codex_bin(
+            record,
+            record_path,
+            machine,
+            crate::agents::runtime_control::installed_broker_bin(),
+        )
+    }
+
+    fn read_with_codex_bin(
+        record: &record::WorkspaceRecord,
+        record_path: &Path,
+        machine: &crate::config::MachineConfig,
+        codex_bin: Option<PathBuf>,
+    ) -> Self {
         let rimz_bin = crate::proc::rimz_exe();
         let claude_bin = crate::utils::env::which("claude").ok();
-        let codex_bin = crate::agents::runtime_control::installed_broker_bin();
         let host_envs = crate::remote_control::HostLoginEnvs::for_room(record_path, machine);
+        let codex_present = codex_bin.is_some() && codex_account_ready(&host_envs);
+        let codex_bin = codex_present.then_some(codex_bin).flatten();
         let claude_inputs = host_envs
             .as_ref()
             .ok()
@@ -913,7 +943,7 @@ impl ResolvedDaemonInputs {
                 claude_inputs,
             },
             rimz_bin,
-            codex_present: codex_bin.is_some(),
+            codex_present,
             host_envs,
         }
     }
@@ -1097,6 +1127,20 @@ pub(crate) fn sync_daemons(
     workspace: &crate::workspace::KnownWorkspace,
     machine: &crate::config::MachineConfig,
 ) -> anyhow::Result<()> {
+    sync_daemons_with_codex_bin(
+        backend,
+        workspace,
+        machine,
+        crate::agents::runtime_control::installed_broker_bin().is_some(),
+    )
+}
+
+fn sync_daemons_with_codex_bin(
+    backend: &dyn MuxBackend,
+    workspace: &crate::workspace::KnownWorkspace,
+    machine: &crate::config::MachineConfig,
+    codex_installed: bool,
+) -> anyhow::Result<()> {
     let state = StatePaths::for_project_root(&workspace.project_root)?;
     let record = record::read(&state.workspace_record)?;
     let envs = crate::remote_control::HostLoginEnvs::for_room(&state.workspace_record, machine)?;
@@ -1118,11 +1162,12 @@ pub(crate) fn sync_daemons(
         &rimz_bin,
     );
     let sidebar = room.sidebar(&runtime, machine);
+    let codex_present = codex_installed
+        && envs
+            .for_host(crate::remote_control::RemoteControlHost::Codex)
+            .is_ok();
     let view = room
-        .daemons(
-            &readiness,
-            crate::agents::runtime_control::installed_broker_bin().is_some(),
-        )
+        .daemons(&readiness, codex_present)
         .unwrap_or_else(empty_daemons_view);
     let _ = repair_daemon_view(backend, &sidebar, &view);
     Ok(())
