@@ -181,6 +181,8 @@ pub enum WebErr {
     TunnelCredentialMissing,
     #[error(transparent)]
     LiveRoom(#[from] crate::room::LiveRoomErr),
+    #[error(transparent)]
+    Config(#[from] Box<crate::config::ConfigErr>),
 }
 
 pub type Result<T> = std::result::Result<T, WebErr>;

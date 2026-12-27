@@ -422,6 +422,38 @@ fn desired_spec_validates_and_trims_auth_users() {
 }
 
 #[test]
+fn desired_spec_rejects_unreadable_core_config_and_allows_broken_theme_or_loop() {
+    let mut config = MachineConfig::default();
+    let config_path = MachineConfig::config_path();
+    config
+        .notices
+        .unreadable_files
+        .insert(config_path.clone(), "broken syntax".to_owned());
+    let err = desired_spec(&config)
+        .expect_err("unreadable config.toml must fail desired_spec")
+        .to_string();
+    assert!(
+        err.contains(&config_path.display().to_string()),
+        "error should name config.toml: {err}"
+    );
+    assert!(
+        err.contains("then retry"),
+        "error should name the fix: {err}"
+    );
+
+    let mut theme_and_loop_broken = MachineConfig::default();
+    theme_and_loop_broken
+        .notices
+        .unreadable_files
+        .insert(MachineConfig::theme_path(), "broken theme".to_owned());
+    theme_and_loop_broken
+        .notices
+        .unreadable_files
+        .insert(MachineConfig::loop_path(), "broken loop".to_owned());
+    assert!(desired_spec(&theme_and_loop_broken).is_ok());
+}
+
+#[test]
 fn non_loopback_trusted_header_auth_warns_without_a_proxy_allowlist() {
     let spec = WritableDaemonSpec {
         listener: "0.0.0.0:8200".parse().expect("listener"),
