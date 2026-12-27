@@ -42,7 +42,7 @@ A test that returns early because the host lacks a capability records the skip t
 - Every test binary is built `--all-features`, so each `rimz` process a test spawns is a `sentry` build. It runs `observability::reporting::init` before dispatch, which reads the per-machine core config file. A test that pins what a process loads, prints at startup, or holds in memory describes that build.
 - To check a build without `sentry` by hand, build with `cargo build -p rimz --bin rimz --features testkit`. That binary keeps the unoptimized dev profile. Measure a CPU or time figure that a doc cites on `cargo build --release -p rimz --bin rimz --features testkit`, held in a sandbox room with `RIMZ_BIN=target/release/rimz cargo xtask sandbox room`.
 - With none of the `RIMZ_UNIT_TEST_*` keys set, a library unit test gets per-process temp roots, and nothing removes them. A bare run can leave a runtime root at `/tmp/rimz-unit-<16 hex>` and a home at `$TMPDIR/rimz-unit-test-home-<pid>-<uuid>` for each test process that wrote. Remove them after the run.
-- A re-exec test passes a root under its unit-test key.
+- In a new re-exec test, call `env_clear()` on the child, then set `HOME`, `TMPDIR`, `PATH`, and a root under each unit-test key it needs (at least `RIMZ_UNIT_TEST_RIMZ_HOME` and `RIMZ_UNIT_TEST_XDG_RUNTIME_DIR`). An inherited provider variable can change what the child decides, and without the runtime key the child can leave a directory in `/tmp`.
 - Under `cargo xtask stress` every copy of a library test shares the sandbox's unit-test home. `--env RIMZ_UNIT_TEST_RIMZ_HOME=<dir>` picks which directory they share (one you keep or pre-fill). Library unit tests ignore `--env RIMZ_HOME`.
 
 ## Selecting tests
