@@ -91,7 +91,7 @@ The sidebar's ref readers (`crates/rimz/src/sidebar/refresh/git_refs.rs`) apply 
 
 ### Choosing the comparison ref
 
-`crates/rimz/src/worktree.rs::checkout_comparison_ref` owns the comparison-ref rule for marked and unmarked checkouts. For a marked tree, it selects the marker's `base_branch` while it resolves, does not name the resolved trunk (which falls through to the trunk's `full_ref` to keep exact-ref protection against same-named tags), and is not superseded; else `resolve_trunk`; else `base_ref` when it still resolves to that exact commit. For an unmarked checkout, it returns the resolved trunk or none.
+`crates/rimz/src/worktree.rs::checkout_comparison_ref` owns the comparison-ref rule for marked and unmarked checkouts. For a marked tree, it selects the marker's `base_branch` when it does not name the resolved trunk (which falls through to the trunk's `full_ref`), resolves through `resolve_comparison_git_ref` (qualifying unqualified names under `refs/heads/` then `refs/remotes/` before falling back to the bare name so a same-named tag cannot shadow a branch while an explicit tag base still resolves, keeping `display` as `base_branch`), and is not superseded; else `resolve_trunk`; else `base_ref` when it still resolves to that exact commit. For an unmarked checkout, it returns the resolved trunk or none.
 
 `crates/rimz/src/worktree.rs::base_branch_superseded` marks a base branch superseded once it is not an ancestor of the trunk and is itself content-landed on the trunk. This serves stacked work: a feature cut from another feature branch is measured against that branch while it is a live destination, and against the trunk once it has landed without becoming an ancestor; a base branch that is an ancestor of the trunk stays the comparison. No usable comparison ref means `LandedVerdict::Unknown`.
 
@@ -120,7 +120,7 @@ The preconditions, prompts, and refusals live in [cli/worktree.md § Land a work
 
 When `comparison_ref` is a remote-tracking ref, `crates/rimz/src/worktree.rs::landing_plan` maps it to the local branch whose upstream is that ref (else the trunk's local branch), while status comparison stays remote-tracking so `worktree list` reads `unlanded` until the commits reach that remote-tracking ref.
 
-`crates/rimz/src/worktree.rs::land` rebases with `-c rebase.updateRefs=false` so stacked refs are not rewritten silently, aborts best-effort when the rebase fails, rechecks worktree cleanliness and target state before advancing with `git merge --ff-only`, and never creates a merge commit or forces. The tree stays marked afterwards so `sweep` or `gc` reclaims it once the landed proof passes.
+`crates/rimz/src/worktree.rs::land` rebases onto `refs/heads/<target>` with `-c rebase.updateRefs=false`, `-c advice.mergeConflict=false`, and `--quiet` so stacked refs are not rewritten silently and same-named tags cannot shadow the target branch, aborts best-effort and cleans Git progress rewrites and `hint:` lines from `RebaseFailed` when the rebase fails, rechecks worktree cleanliness and target state before advancing with `git merge --ff-only`, and never creates a merge commit or forces. The tree stays marked afterwards so `sweep` or `gc` reclaims it once the landed proof passes.
 
 ## Removing a worktree
 
