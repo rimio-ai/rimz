@@ -217,13 +217,13 @@ impl ZellijBackend {
             tracing::warn!(
                 session = %opts.session_name,
                 "sidebar layout did not materialize within the ceiling; dropping the temp \
-                 layout may leave the session sidebar-less — it self-heals on the next open_sidebar",
+                 layout may leave the session sidebar-less — attach and run `rimz sidebar repair`",
             );
         } else {
             tracing::warn!(
                 session = %opts.session_name,
                 "sidebar layout still did not materialize after retry; dropping the temp \
-                 layout may leave the session sidebar-less — it self-heals on the next open_sidebar",
+                 layout may leave the session sidebar-less — attach and run `rimz sidebar repair`",
             );
         }
         drop(layout);

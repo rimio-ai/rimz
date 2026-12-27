@@ -393,7 +393,7 @@ fn existing_session_without_heartbeat_only_adds_missing_sidebars() {
 }
 
 #[test]
-fn existing_session_add_opens_only_when_the_pass_defers_an_add() {
+fn existing_session_add_keeps_deferred_adds_deferred_without_opening() {
     let cases = [
         (
             crate::mux::SidebarRecovery {
@@ -409,8 +409,8 @@ fn existing_session_add_opens_only_when_the_pass_defers_an_add() {
                 deferred_adds: 1,
                 ..Default::default()
             },
-            SidebarLaunchOutcome::Opened,
-            1,
+            SidebarLaunchOutcome::Deferred(1),
+            0,
         ),
         (
             crate::mux::SidebarRecovery {

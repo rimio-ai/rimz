@@ -1795,7 +1795,7 @@ exit 0
 
 #[cfg(unix)]
 #[test]
-fn open_sidebar_leaves_uninspectable_live_room_untouched() {
+fn open_sidebar_refuses_live_room_without_deleting_session() {
     let room = TestRoom::new();
     let (temp, shim) = zellij_shim(
         r#"#!/bin/sh
@@ -1807,12 +1807,18 @@ exit 0
 
     let opened = room
         .backend(&shim)
-        .with_health_probe_timeout_for_test(Duration::from_millis(50))
         .open_sidebar(&room.sidebar_options(120), &[]);
 
-    let err = opened.expect_err("an uninspectable live room refuses the sidebar");
-    assert!(err.to_string().contains("topology unavailable"), "{err}");
-    assert_eq!(command_count(&shim_log(&temp), "delete-session"), 0);
+    let err = opened.expect_err("a live room refuses open_sidebar");
+    assert!(
+        err.to_string().contains("already live"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        command_count(&shim_log(&temp), "delete-session"),
+        0,
+        "open_sidebar must never delete a live session"
+    );
 }
 
 #[cfg(unix)]

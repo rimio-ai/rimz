@@ -241,6 +241,120 @@ fn start_warns_at_most_once_per_broken_or_invalid_machine_config() {
 }
 
 #[test]
+fn start_preserves_detached_live_zellij_room_and_warns_on_deferred_sidebar() {
+    const EXPECTED_WARNING: &str = "rimz: warning: Deferred sidebar add: this room has a tab without a sidebar (no attached client); attach and run `rimz sidebar repair`.";
+    const SIDEBARLESS_PANES: &str =
+        r#"[{"id":2,"is_plugin":false,"tab_id":1,"tab_name":"Tab #1","title":"sh"}]"#;
+
+    for (label, flag, expect_attach_exec) in [
+        ("no-attach", "--no-attach", false),
+        ("attach", "--attach", true),
+    ] {
+        let env = Env::new();
+        let workspace = env.resolve_workspace(&env.project_root);
+        let runtime = env.runtime_paths();
+        runtime.ensure_dirs().expect("runtime dirs");
+        rimz::mux::zellij::pane_topology::write_pane_topology_cache(
+            &runtime,
+            &rimz::mux::zellij::pane_topology::PaneTopologyCache {
+                session_name: workspace.session_name.clone(),
+                produced_at_ms: rimz::utils::time::unix_now_ms(),
+                writer: None,
+                focused_pane: None,
+                clients_withheld: false,
+                clients: None,
+                panes: vec![rimz::mux::zellij::pane_topology::PaneTopologyPane {
+                    id: 2,
+                    is_plugin: false,
+                    is_fullscreen: false,
+                    is_held: false,
+                    exited: false,
+                    is_suppressed: false,
+                    is_floating: false,
+                    tab_position: 0,
+                    tab_viewed: false,
+                    stable_tab_id: Some(1),
+                    tab_name: Some("Tab #1".to_owned()),
+                    pane_columns: Some(120),
+                    pane_x: Some(0),
+                    title: Some("sh".to_owned()),
+                    pane_command: Some("sh".to_owned()),
+                    pane_cwd: None,
+                    pane_pid: None,
+                    terminal_command: None,
+                }],
+            },
+        )
+        .expect("write sidebar-less topology cache");
+        let bin_dir = seed_actionable_agent(&env);
+        let trace = env.project_root.join(format!("zellij-{label}.log"));
+        let presence = env.project_root.join("presence.wasm");
+        std::fs::write(&presence, b"test-presence").expect("write presence fixture");
+        let sessions = format!("{} [Created 10s ago]\n", workspace.session_name);
+        let mut command = env.rimz();
+        command
+            .args(["--mux", "zellij", "start", flag])
+            .env("PATH", &bin_dir)
+            .env("TERM", "dumb")
+            .env("RIMZ_PETS_OFFLINE", "1")
+            .env("RIMZ_ZELLIJ_BIN", zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_PRESENCE_PLUGIN", &presence)
+            .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &sessions)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", SIDEBARLESS_PANES)
+            .env(
+                "RIMZ_ANTIGRAVITY_HOOKS",
+                env.home_root.join("agent-config/hooks.json"),
+            )
+            .env(
+                "RIMZ_ANTIGRAVITY_SETTINGS",
+                env.home_root.join("agent-config/settings.json"),
+            );
+
+        let output = command.bounded_output().expect("run rimz start");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let log = std::fs::read_to_string(&trace).unwrap_or_default();
+
+        assert!(output.status.success(), "{label}: {stderr}");
+        assert!(
+            !log.contains("\tdelete-session\t"),
+            "{label}: start must never delete a live detached zellij room:\n{log}"
+        );
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| *line == EXPECTED_WARNING)
+                .count(),
+            1,
+            "{label}: expected exactly one deferred-sidebar warning on stderr:\n{stderr}"
+        );
+        let attach_execs = log
+            .lines()
+            .filter(|line| {
+                line.contains(&format!("\tattach\t{}", workspace.session_name))
+                    && !line.contains("--create-background")
+            })
+            .count();
+        if expect_attach_exec {
+            assert_eq!(
+                attach_execs, 1,
+                "{label}: expected one zellij attach invocation:\n{log}"
+            );
+        } else {
+            assert_eq!(
+                attach_execs, 0,
+                "{label}: --no-attach must not exec attach:\n{log}"
+            );
+            assert!(
+                stdout.contains(&workspace.session_name),
+                "{label}: --no-attach must print the attach command:\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
 fn start_warns_and_records_an_uninstalled_mux_default() {
     let env = Env::new();
     write_machine_config(&env, "[mux]\ndefault = 'tmux'\n");
