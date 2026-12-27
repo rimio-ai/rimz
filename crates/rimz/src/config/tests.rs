@@ -5526,3 +5526,170 @@ fn load_lenient_fresh_core_observes_write_within_stamp_ttl_and_updates_generatio
         "load_lenient_fresh_core must refresh LOAD_MEMO for subsequent full loads"
     );
 }
+
+#[test]
+fn settings_then_full_lenient_and_broken_machine_files_warn_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct CountConfigWarnings {
+        needle: &'static str,
+        count: Arc<AtomicUsize>,
+    }
+
+    struct MessageFinder {
+        needle: &'static str,
+        matched: bool,
+    }
+
+    impl tracing::field::Visit for MessageFinder {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" && format!("{value:?}").contains(self.needle) {
+                self.matched = true;
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountConfigWarnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut finder = MessageFinder {
+                needle: self.needle,
+                matched: false,
+            };
+            event.record(&mut finder);
+            if finder.matched {
+                self.count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    for (label, text, needle, expect_unreadable, expect_unknown_key) in [
+        (
+            "syntax-error",
+            "[broken\n",
+            "per-machine config unreadable; using built-in defaults for this file",
+            true,
+            false,
+        ),
+        (
+            "invalid-notifications-with-unknown-key",
+            "mystery_key = 1\n[notifications]\ntitle = \"{{bogus}}\"\n",
+            "per-machine notifications config invalid; using built-in defaults",
+            false,
+            true,
+        ),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let core_path = dir.path().join("config.toml");
+        let theme_path = dir.path().join("theme.toml");
+        std::fs::write(&core_path, text).expect("write config");
+        set_modified_time(
+            &core_path,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(5),
+        );
+        forget_core_memos();
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(CountConfigWarnings {
+            needle,
+            count: Arc::clone(&count),
+        });
+        let _ = recover_parsed(
+            &core_path,
+            parse_core_text_collecting,
+            &mut ConfigNotices::default(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+            let full = MachineConfig::load_lenient_with_memo_in_view(&core_path, dir.path(), false);
+            assert_eq!(
+                full.notices.unreadable_core_path.is_some(),
+                expect_unreadable,
+                "{label}: unreadable_core_path"
+            );
+            assert_eq!(
+                full.notices.unreadable_files.contains_key(&core_path),
+                expect_unreadable,
+                "{label}: unreadable_files"
+            );
+            assert_eq!(
+                full.notices
+                    .unknown_keys
+                    .iter()
+                    .any(|key| key.key == "mystery_key"),
+                expect_unknown_key,
+                "{label}: unknown_keys"
+            );
+            let _ = MachineConfig::load_lenient_with_sources_from(&core_path, dir.path());
+            let files = MachineConfigFiles::from_paths(&core_path, dir.path());
+            let broken = broken_machine_files_in(&files);
+            assert!(
+                !broken.is_empty(),
+                "{label}: broken_machine_files_in must still report the config error"
+            );
+        });
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            1,
+            "{label}: load_settings_lenient -> load_lenient -> load_lenient_with_sources_from -> broken_machine_files_in must warn once"
+        );
+    }
+
+    for (label, file_name) in [("broken-theme", THEME_FILE), ("broken-loop", LOOP_FILE)] {
+        let dir = tempdir().expect("tempdir");
+        let core_path = dir.path().join("config.toml");
+        let theme_path = dir.path().join(THEME_FILE);
+        let target_path = dir.path().join(file_name);
+        std::fs::write(&core_path, "[mux]\ndefault = \"zellij\"\n").expect("write core");
+        std::fs::write(&target_path, "[broken\n").expect("write broken file");
+        set_modified_time(
+            &target_path,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(5),
+        );
+        forget_core_memos();
+        forget_theme_memos();
+        forget_loop_memos();
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(CountConfigWarnings {
+            needle: "per-machine config unreadable; using built-in defaults for this file",
+            count: Arc::clone(&count),
+        });
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+            let full = MachineConfig::load_lenient_with_memo_in_view(&core_path, dir.path(), false);
+            assert!(
+                full.notices.unreadable_files.contains_key(&target_path),
+                "{label}: unreadable_files must record {file_name}"
+            );
+            let (review, _) = MachineConfig::load_lenient_with_sources_from(&core_path, dir.path());
+            assert!(
+                review.notices.unreadable_files.contains_key(&target_path),
+                "{label}: trust-review load must still record unreadable_files"
+            );
+            let files = MachineConfigFiles::from_paths(&core_path, dir.path());
+            let broken = broken_machine_files_in(&files);
+            assert!(
+                !broken.is_empty(),
+                "{label}: broken_machine_files_in must still report {file_name}"
+            );
+            assert_eq!(
+                count.load(Ordering::Relaxed),
+                1,
+                "{label}: repeated lenient loads of unchanged {file_name} must warn once"
+            );
+
+            std::fs::write(&target_path, "[still_broken_longer\n").expect("rewrite broken file");
+            let _ = MachineConfig::load_lenient_with_sources_from(&core_path, dir.path());
+        });
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            2,
+            "{label}: a modified broken {file_name} must warn again once"
+        );
+    }
+}
