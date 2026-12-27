@@ -617,9 +617,14 @@ fn close_surplus_panes_with(
     mut wake: impl FnMut(&PaneId) -> bool,
     mut close: impl FnMut(&PaneId) -> bool,
 ) -> bool {
+    let Some((entries, has_legacy)) = crate::store::hibernate::read_with_legacy(paths) else {
+        tracing::warn!(
+            path = %paths.hibernation.display(),
+            "hibernation record unreadable; skipping surplus managed pane close",
+        );
+        return false;
+    };
     let mut converged = true;
-    let (entries, has_legacy) =
-        crate::store::hibernate::read_with_legacy(paths).unwrap_or_default();
     for pane in pane_ids {
         if (has_legacy || entries.iter().any(|entry| &entry.pane_id == pane)) && !wake(pane) {
             converged = false;
