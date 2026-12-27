@@ -748,6 +748,53 @@ fn spend_summary_uses_ledger_cap_window_and_park_projection() {
 }
 
 #[test]
+fn spend_summary_adopts_changed_launch_budget_unless_pinned_or_disabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace_id, dir.path()).expect("runtime");
+    runtime.ensure_dirs().expect("runtime dirs");
+    let mut state = agent(3.0, AgentStatus::Idle, None);
+
+    let unpinned = BudgetLedger::new("5".parse().expect("spec"));
+    write_ledger(&runtime, &state.kind, &state.agent_id, &unpinned).expect("write ledger");
+
+    state.budget = Some("12".to_owned());
+    let raised_session = agent_budget_spend(&runtime, &state, None);
+
+    state.budget = Some("25/day".to_owned());
+    let switched_window = agent_budget_spend(&runtime, &state, None);
+
+    let mut pinned = BudgetLedger::new("5".parse().expect("spec"));
+    pinned.raised_cap_usd = Some(8.0);
+    write_ledger(&runtime, &state.kind, &state.agent_id, &pinned).expect("write pinned");
+    let kept_pinned = agent_budget_spend(&runtime, &state, None);
+
+    let mut disabled = BudgetLedger::new("5".parse().expect("spec"));
+    disabled.disabled = true;
+    write_ledger(&runtime, &state.kind, &state.agent_id, &disabled).expect("write disabled");
+    let kept_disabled = agent_budget_spend(&runtime, &state, None);
+
+    assert_eq!(
+        (raised_session, switched_window, kept_pinned, kept_disabled),
+        (
+            AgentBudgetSpend {
+                cap: Some("12".parse().expect("spec")),
+                spent_usd: Some(3.0),
+            },
+            AgentBudgetSpend {
+                cap: Some("25/day".parse().expect("spec")),
+                spent_usd: Some(0.0),
+            },
+            AgentBudgetSpend {
+                cap: Some("8".parse().expect("spec")),
+                spent_usd: Some(3.0),
+            },
+            AgentBudgetSpend::default(),
+        )
+    );
+}
+
+#[test]
 fn absolute_budget_parks_and_one_human_delivery_waives_one_turn() {
     let zone = TimeZone::UTC;
     let now = Timestamp::from_second(200).expect("timestamp");

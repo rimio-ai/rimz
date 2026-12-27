@@ -672,30 +672,19 @@ pub(crate) fn agent_budget_spend(
             spent_usd: Some(park.spend_usd),
         };
     }
-    let ledger = read_ledger(runtime, &agent.kind, &agent.agent_id);
-    let launched = agent
-        .budget
-        .as_deref()
-        .and_then(|raw| raw.parse::<BudgetSpec>().ok());
-    let Some(spec) = ledger.as_ref().map(|ledger| ledger.spec).or(launched) else {
+    let Some(ledger) = ledger_for_agent(runtime, agent) else {
         return AgentBudgetSpend::default();
     };
-    let Some(cap_usd) = ledger
-        .as_ref()
-        .map_or(Some(spec.cap_usd), BudgetLedger::effective_cap_usd)
-    else {
+    let Some(cap_usd) = ledger.effective_cap_usd() else {
         return AgentBudgetSpend::default();
     };
-    let spent_usd = total_cost_usd(agent).or(session_cost).map(|total| {
-        ledger.as_ref().map_or_else(
-            || BudgetLedger::new(spec).spend_usd(total),
-            |ledger| ledger.spend_usd(total),
-        )
-    });
+    let spent_usd = total_cost_usd(agent)
+        .or(session_cost)
+        .map(|total| ledger.spend_usd(total));
     AgentBudgetSpend {
         cap: Some(BudgetSpec {
             cap_usd,
-            window: spec.window,
+            window: ledger.spec.window,
         }),
         spent_usd,
     }
