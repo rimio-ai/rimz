@@ -1590,8 +1590,8 @@ fn window_cutoff_secs(window: BudgetWindow, now: Timestamp, zone: &TimeZone) -> 
     }
 }
 
-fn account_catalog(config: &MachineConfig) -> LoginCatalog {
-    LoginCatalog::from_config(&config.accounts).unwrap_or_default()
+pub fn account_catalog(config: &MachineConfig) -> LoginCatalog {
+    LoginCatalog::room_view(&config.accounts).0
 }
 
 fn login_day_usd(

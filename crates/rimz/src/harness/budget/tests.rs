@@ -2446,6 +2446,77 @@ fn accounts_of_one_pool_share_a_ledger_and_park_together() {
     assert!(scope_gate(&runtime, &state, Some(&keys[2]), &config, now).is_none());
 }
 
+#[test]
+fn a_broken_kind_account_config_leaves_healthy_kinds_pooled() {
+    use crate::agents::spending::{
+        ProviderSpendingCache, SpendWindow, write_provider_spending_cache,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).expect("runtime");
+    runtime.ensure_dirs().expect("dirs");
+    let config = accounts_config(
+        "timezone = \"UTC\"\n\
+         [accounts.budget]\n\
+         claude = \"10/day\"\n\
+         [accounts.claude.work]\n\
+         home = \"/srv/budget-test-work\"\n\
+         [accounts.codex.work]\n\
+         home = \"relative\"\n",
+    );
+    assert!(crate::agents::LoginCatalog::from_config(&config.accounts).is_err());
+
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().expect("now");
+    let cutoff = local_day_cutoff_secs(now, &TimeZone::UTC).expect("cutoff");
+    let mut claude_agent = agent(0.0, AgentStatus::Running, Some(now));
+    claude_agent.agent_id = "work-session".into();
+    claude_agent.login = Some("work".parse().expect("login"));
+    let claude_work = claude_agent.login_key();
+    let claude_default = LoginKey::default_for(claude_agent.kind.clone());
+    let codex_work = LoginKey::new(
+        AgentKind::new_unchecked("codex"),
+        "work".parse().expect("login"),
+    );
+
+    let mut snapshot = SidebarSnapshot::build_with_agents(workspace_id, vec![claude_agent], now);
+    let provider = ProviderSpendingCache {
+        day_cutoff_secs: cutoff,
+        day_by_login: BTreeMap::from([(
+            claude_default.clone(),
+            SpendWindow {
+                usd: 12.0,
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    write_provider_spending_cache(&runtime.shared_provider_spending_path(), &provider);
+    let state = state_paths(&runtime);
+
+    let catalog = account_catalog(&config);
+    let claude_scope = DailyBudgetScope::account(&catalog, &claude_work);
+    let codex_scope = DailyBudgetScope::account(&catalog, &codex_work);
+
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+    project_parks(|_| false, &mut snapshot, &runtime, Some(&state), &config);
+    let parked = snapshot.agents[0]
+        .budget_park
+        .as_ref()
+        .map(|park| park.spend_usd);
+    let gated = scope_gate(&runtime, &state, Some(&claude_work), &config, now).is_some();
+
+    assert_eq!(
+        (claude_scope, codex_scope, parked, gated),
+        (
+            DailyBudgetScope::Account(claude_default),
+            DailyBudgetScope::Account(codex_work),
+            Some(12.0),
+            true,
+        )
+    );
+}
+
 fn state_paths(runtime: &RuntimePaths) -> crate::StatePaths {
     let home = runtime
         .root
