@@ -205,6 +205,88 @@ fn budget_reports_configured_pools_when_the_catalog_is_invalid() {
 }
 
 #[test]
+fn budget_account_pools_healthy_kind_when_another_kind_is_broken() {
+    use rimz::harness::budget::{BudgetParkStamp, DailyBudgetScope};
+    let env = Env::new();
+    env.record(&env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        concat!(
+            "[accounts.use]\nclaude = 'work'\n",
+            "[accounts.budget]\nclaude = '10/day'\n",
+            "[accounts.claude.work]\nhome = '/srv/budget-shared-work'\n",
+            "[accounts.codex.work]\nhome = 'relative-home'\n",
+        ),
+    )
+    .unwrap();
+
+    let pooled = DailyBudgetScope::Account("claude@default".parse().unwrap());
+    let unpooled = DailyBudgetScope::Account("claude@work".parse().unwrap());
+    let mut ledger = pooled.read_ledger(&env.runtime_paths(), Some(env.store().paths()));
+    ledger.parked = Some(BudgetParkStamp {
+        at_cost: 10.0,
+        at: jiff::Timestamp::now(),
+    });
+    pooled
+        .write_ledger(&env.runtime_paths(), env.store().paths(), &ledger)
+        .unwrap();
+
+    let inspected = env
+        .rimz()
+        .args(["budget", "--account", "claude", "--json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
+    assert_eq!(report["accounts"][0]["scope"], "claude@default");
+    assert_eq!(report["accounts"][0]["requested"], "claude@work");
+    assert_eq!(report["accounts"][0]["parked"], true);
+
+    let explicit = env
+        .rimz()
+        .args(["budget", "--account", "claude@default", "--json"])
+        .assert()
+        .success();
+    let explicit_report: serde_json::Value =
+        serde_json::from_slice(&explicit.get_output().stdout).unwrap();
+    assert_eq!(explicit_report["accounts"][0]["scope"], "claude@default");
+    assert_eq!(explicit_report["accounts"][0]["parked"], true);
+
+    env.rimz()
+        .args(["budget", "--account", "codex@work"])
+        .assert()
+        .failure()
+        .stderr(contains("relative-home"));
+
+    let raised = env
+        .rimz()
+        .args([
+            "budget",
+            "--account",
+            "claude",
+            "+10",
+            "--no-continue",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let raised_report: serde_json::Value =
+        serde_json::from_slice(&raised.get_output().stdout).unwrap();
+    assert_eq!(raised_report["accounts"][0]["scope"], "claude@default");
+    assert_eq!(raised_report["accounts"][0]["cap_usd"], 20.0);
+    assert_eq!(raised_report["accounts"][0]["parked"], false);
+
+    let after = pooled.read_ledger(&env.runtime_paths(), Some(env.store().paths()));
+    assert_eq!(after.raised_cap_usd, Some(20.0));
+    assert!(after.parked.is_none());
+    assert!(
+        !unpooled
+            .ledger_path(&env.runtime_paths(), env.store().paths())
+            .exists(),
+        "shared account must not write its own unpooled ledger"
+    );
+}
+
+#[test]
 fn budget_reports_plain_facts_and_runtime_pools() {
     use rimz::harness::budget::{BudgetParkStamp, DailyBudgetScope};
     let env = Env::new();

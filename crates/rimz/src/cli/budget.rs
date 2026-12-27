@@ -11,7 +11,9 @@ use serde::Serialize;
 use super::{Ctx, GlobalFlags};
 use rimz::agents::{BudgetWindow, LoginCatalog, RoomLoginSet};
 use rimz::config::{AccountCap, DayCap, MachineConfig};
-use rimz::harness::budget::{BudgetSpec, DailyBudgetScope, read_scope_state, scope_interrupted};
+use rimz::harness::budget::{
+    BudgetSpec, DailyBudgetScope, account_catalog, read_scope_state, scope_interrupted,
+};
 use rimz::ids::{AgentKind, LoginKey};
 use rimz::message::synthetic::SyntheticMessage;
 use rimz::store::message::{DeliveryGate, MessageSender};
@@ -34,6 +36,7 @@ pub struct BudgetArgs {
 
 pub fn run(args: BudgetArgs, globals: &GlobalFlags) -> Result<()> {
     let config = MachineConfig::load_lenient();
+    let catalog = account_catalog(&config);
     let account = args
         .account
         .as_deref()
@@ -43,7 +46,7 @@ pub fn run(args: BudgetArgs, globals: &GlobalFlags) -> Result<()> {
             let key = if raw.contains('@') {
                 let key = LoginKey::from_str(raw)?;
                 validate_kind(key.kind.as_str())?;
-                LoginCatalog::from_config(&config.accounts)?.select(&key.kind, &key.name)?;
+                catalog.select(&key.kind, &key.name)?;
                 Some(key)
             } else {
                 validate_kind(raw)?;
@@ -56,7 +59,6 @@ pub fn run(args: BudgetArgs, globals: &GlobalFlags) -> Result<()> {
     let workspace = &ctx.workspace;
     let store = &ctx.store;
     let now = Timestamp::now();
-    let catalog = LoginCatalog::from_config(&config.accounts).unwrap_or_default();
     let requested = match account {
         None => None,
         Some((_, Some(key))) => Some(key),
@@ -78,9 +80,9 @@ pub fn run(args: BudgetArgs, globals: &GlobalFlags) -> Result<()> {
         matches!(scope, DailyBudgetScope::Fleet).then(|| live_fleet_spend(&ctx, &config, now));
     if args.value.is_none() {
         return inspect(
-            store.runtime_paths(),
-            store.paths(),
+            store,
             &config,
+            &catalog,
             &args,
             requested.as_ref(),
             now,
@@ -138,9 +140,9 @@ pub fn run(args: BudgetArgs, globals: &GlobalFlags) -> Result<()> {
     }
 
     inspect(
-        store.runtime_paths(),
-        store.paths(),
+        store,
         &config,
+        &catalog,
         &args,
         requested.as_ref(),
         now,
@@ -314,20 +316,21 @@ struct BudgetReport {
 }
 
 fn inspect(
-    runtime: &rimz::RuntimePaths,
-    state: &rimz::StatePaths,
+    store: &rimz::store::Store,
     config: &MachineConfig,
+    catalog: &LoginCatalog,
     args: &BudgetArgs,
     requested: Option<&LoginKey>,
     now: Timestamp,
     fleet_spend: Option<f64>,
 ) -> Result<()> {
-    let catalog = LoginCatalog::from_config(&config.accounts).unwrap_or_default();
+    let runtime = store.runtime_paths();
+    let state = store.paths();
     let provider = rimz::agents::spending::read_provider_spending_cache(
         &runtime.shared_provider_spending_path(),
     );
     let read = |scope: &DailyBudgetScope| {
-        ScopeReport::read(scope, runtime, state, config, &catalog, |window| {
+        ScopeReport::read(scope, runtime, state, config, catalog, |window| {
             if matches!(scope, DailyBudgetScope::Fleet) {
                 fleet_spend
             } else {
@@ -341,7 +344,7 @@ fn inspect(
         })
     };
     let mut report = if let Some(key) = requested {
-        let mut account = read(&DailyBudgetScope::account(&catalog, key));
+        let mut account = read(&DailyBudgetScope::account(catalog, key));
         account.requested = Some(key.clone());
         BudgetReport {
             fleet: None,
@@ -360,7 +363,7 @@ fn inspect(
             .filter(|key| {
                 rimz::config::AccountsConfig::validate_budget_kind(key.kind.as_str()).is_ok()
             })
-            .map(|key| DailyBudgetScope::account(&catalog, &key))
+            .map(|key| DailyBudgetScope::account(catalog, &key))
             .collect();
         BudgetReport {
             fleet: Some(fleet),
