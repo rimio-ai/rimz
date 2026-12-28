@@ -137,8 +137,8 @@ user-login = "Manishearth"
 user-name = "Manish Goregaokar"
 
 [[publisher.libc]]
-version = "0.2.191"
-when = "2026-10-16"
+version = "0.2.192"
+when = "2026-12-20"
 trusted-publisher = "github:rust-lang/libc"
 
 [[publisher.libsqlite3-sys]]
@@ -225,8 +225,8 @@ user-login = "Manishearth"
 user-name = "Manish Goregaokar"
 
 [[publisher.tokio]]
-version = "1.54.2"
-when = "2026-12-11"
+version = "1.55.0"
+when = "2026-12-20"
 user-id = 6741
 user-login = "Darksonn"
 user-name = "Alice Ryhl"
@@ -308,6 +308,13 @@ user-id = 64539
 user-login = "kennykerr"
 user-name = "Kenny Kerr"
 
+[[publisher.windows-link]]
+version = "0.101.0"
+when = "2026-11-30"
+user-id = 64539
+user-login = "kennykerr"
+user-name = "Kenny Kerr"
+
 [[publisher.windows-result]]
 version = "0.4.1"
 when = "2025-10-06"
@@ -344,15 +351,15 @@ user-login = "kennykerr"
 user-name = "Kenny Kerr"
 
 [[publisher.windows-sys]]
-version = "0.60.2"
-when = "2025-06-12"
+version = "0.61.2"
+when = "2025-10-06"
 user-id = 64539
 user-login = "kennykerr"
 user-name = "Kenny Kerr"
 
 [[publisher.windows-sys]]
-version = "0.61.2"
-when = "2025-10-06"
+version = "0.101.0"
+when = "2026-11-30"
 user-id = 64539
 user-login = "kennykerr"
 user-name = "Kenny Kerr"
