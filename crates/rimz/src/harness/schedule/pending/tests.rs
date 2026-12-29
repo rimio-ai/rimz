@@ -304,7 +304,7 @@ fn runs_are_read_only_when_an_agent_launched_children_or_a_team() {
 }
 
 #[test]
-fn run_waits_keep_launcher_member_and_turn_order() {
+fn run_waits_keep_launcher_and_member_order() {
     use crate::agents::{AgentState, AgentStatus, LaunchedBy, PermissionMode};
     use crate::store::run::{self, PeerRun, ReportTo, RunRecord, RunStatus, TeamRun};
     let dir = tempfile::tempdir().unwrap();
@@ -392,15 +392,19 @@ fn run_waits_keep_launcher_member_and_turn_order() {
             .iter()
             .map(|wait| wait.name.as_str())
             .collect::<Vec<_>>(),
-        ["@plain", "@peer", "@peer"]
+        ["@plain", "@peer"]
     );
     assert_eq!(
         first
             .iter()
             .map(|wait| wait.armed_at.unwrap().as_second())
             .collect::<Vec<_>>(),
-        [2, 4, 3]
+        [2, 3]
     );
+    assert!(matches!(
+        &first[1].trigger,
+        PendingWaitTrigger::Subagent { settled: None, .. }
+    ));
     let second = &snapshot.agents[1].pending_waits;
     assert_eq!(
         second
@@ -415,6 +419,434 @@ fn run_waits_keep_launcher_member_and_turn_order() {
             .iter()
             .all(|agent| agent.pending_waits.is_empty())
     );
+}
+
+#[test]
+fn subagent_waits_collapse_to_one_per_awaited_agent() {
+    use crate::agents::{AgentState, AgentStatus, LaunchedBy, PendingWaitTarget, PermissionMode};
+    use crate::store::run::{self, PeerRun, RunRecord, RunStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let now = jiff::Timestamp::from_second(4_000).unwrap();
+    let launcher = AgentState::stub("claude", "launcher", AgentStatus::Idle);
+    let make_child = |kind: &str, id: &str, name: &str, reg: i64, status: AgentStatus| {
+        let mut child = AgentState::stub(kind, id, status);
+        child.name = Some(name.into());
+        child.registered_at = Some(jiff::Timestamp::from_second(reg).unwrap());
+        child.last_activity = now;
+        child.launched_by = Some(LaunchedBy {
+            kind: launcher.kind.clone(),
+            agent_id: launcher.agent_id.clone(),
+        });
+        child
+    };
+    let mut peer = make_child("claude", "peer", "peer", 1, AgentStatus::Running);
+    peer.launch_id = Some("peer-launch".into());
+    let mut other = make_child("claude", "other", "other", 2, AgentStatus::Idle);
+    other.launch_id = Some("other-launch".into());
+    let shared_claude = make_child("claude", "shared-id", "shared-a", 3, AgentStatus::Idle);
+    let shared_codex = make_child("codex", "shared-id", "shared-b", 4, AgentStatus::Idle);
+
+    let make_peer_run =
+        |child: &AgentState, launch: &str, started: i64, updated: i64, status: RunStatus| {
+            let mut record = RunRecord::new(
+                paths.workspace_id.clone(),
+                child.kind.clone(),
+                PermissionMode::Auto,
+                "task".into(),
+                dir.path().into(),
+            );
+            record.peer = Some(PeerRun {
+                launch_id: launch.into(),
+                opened_by: Vec::new(),
+            });
+            record.started_at = jiff::Timestamp::from_second(started).unwrap();
+            record.updated_at = jiff::Timestamp::from_second(updated).unwrap();
+            record.status = status;
+            record
+        };
+    let make_plain_run = |child: &AgentState, started: i64| {
+        let mut record = RunRecord::new(
+            paths.workspace_id.clone(),
+            child.kind.clone(),
+            PermissionMode::Auto,
+            "task".into(),
+            dir.path().into(),
+        );
+        record.agent_id = Some(child.agent_id.clone());
+        record.started_at = jiff::Timestamp::from_second(started).unwrap();
+        record.updated_at = record.started_at;
+        record
+    };
+
+    let settled_runs = vec![
+        make_peer_run(&peer, "peer-launch", 10, 10, RunStatus::Failed),
+        make_peer_run(&peer, "peer-launch", 30, 31, RunStatus::Completed),
+        make_peer_run(&peer, "peer-launch", 30, 35, RunStatus::Failed),
+        make_peer_run(&peer, "peer-launch", 20, 20, RunStatus::Completed),
+        make_peer_run(&other, "other-launch", 15, 15, RunStatus::Completed),
+        make_plain_run(&shared_claude, 16),
+        make_plain_run(&shared_codex, 17),
+    ];
+    for run in &settled_runs {
+        run::write(&paths.runs_dir, run).unwrap();
+    }
+
+    let agents = vec![
+        launcher,
+        peer.clone(),
+        other.clone(),
+        shared_claude.clone(),
+        shared_codex.clone(),
+    ];
+    let mut snapshot = SidebarSnapshot::build_with_agents(paths.workspace_id.clone(), agents, now);
+    project_run_waits(&mut snapshot, &paths);
+    let waits = &snapshot.agents[0].pending_waits;
+    assert_eq!(
+        waits
+            .iter()
+            .map(|wait| (
+                wait.name.as_str(),
+                wait.armed_at.unwrap().as_second(),
+                wait.class,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("@peer", 30, PendingWaitClass::Inert),
+            ("@other", 15, PendingWaitClass::Inert),
+            ("@shared-a", 16, PendingWaitClass::Inert),
+            ("@codex", 17, PendingWaitClass::Inert),
+        ]
+    );
+    assert!(matches!(
+        &waits[0].trigger,
+        PendingWaitTrigger::Subagent {
+            settled: Some(label),
+            target: Some(PendingWaitTarget { kind, agent_id }),
+            ..
+        } if label == "failed" && *kind == peer.kind && *agent_id == peer.agent_id
+    ));
+    assert_eq!(
+        waits[2..]
+            .iter()
+            .map(|wait| match &wait.trigger {
+                PendingWaitTrigger::Subagent { target, .. } => target.clone(),
+                other => panic!("expected subagent wait: {other:?}"),
+            })
+            .collect::<Vec<_>>(),
+        [
+            Some(PendingWaitTarget {
+                kind: shared_claude.kind.clone(),
+                agent_id: shared_claude.agent_id.clone(),
+            }),
+            Some(PendingWaitTarget {
+                kind: shared_codex.kind.clone(),
+                agent_id: shared_codex.agent_id.clone(),
+            }),
+        ]
+    );
+    let fleet_runs = crate::harness::fleet::FleetRunIndex::new(&snapshot.agents, &settled_runs);
+    assert_eq!(
+        fleet_runs.of(0).unsettled().len(),
+        7,
+        "fleet reporting keeps every unsettled run"
+    );
+
+    let open_earlier = make_peer_run(&peer, "peer-launch", 25, 25, RunStatus::Running);
+    run::write(&paths.runs_dir, &open_earlier).unwrap();
+    Arc::make_mut(&mut snapshot.agents)[0].pending_waits.clear();
+    project_run_waits(&mut snapshot, &paths);
+    let waits = &snapshot.agents[0].pending_waits;
+    assert_eq!(
+        waits
+            .iter()
+            .map(|wait| (
+                wait.name.as_str(),
+                wait.armed_at.unwrap().as_second(),
+                wait.class,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("@peer", 25, PendingWaitClass::Working),
+            ("@other", 15, PendingWaitClass::Inert),
+            ("@shared-a", 16, PendingWaitClass::Inert),
+            ("@codex", 17, PendingWaitClass::Inert),
+        ]
+    );
+    assert!(matches!(
+        &waits[0].trigger,
+        PendingWaitTrigger::Subagent { settled: None, .. }
+    ));
+}
+
+#[test]
+fn subagent_waits_collapse_rows_of_one_launch_to_its_holder() {
+    use crate::agents::{AgentState, AgentStatus, LaunchedBy, PendingWaitTarget, PermissionMode};
+    use crate::store::run::{self, PeerRun, RunRecord, RunStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let older = jiff::Timestamp::from_second(3_000).unwrap();
+    let now = jiff::Timestamp::from_second(4_000).unwrap();
+    let launcher = AgentState::stub("claude", "launcher", AgentStatus::Idle);
+    let mut old_peer = AgentState::stub("claude", "old-peer", AgentStatus::Success);
+    old_peer.name = Some("tidy-iris".into());
+    old_peer.launch_id = Some("peer-launch".into());
+    old_peer.registered_at = Some(jiff::Timestamp::from_second(1).unwrap());
+    old_peer.last_activity = older;
+    old_peer.ended_at = Some(older);
+    old_peer.launched_by = Some(LaunchedBy {
+        kind: launcher.kind.clone(),
+        agent_id: launcher.agent_id.clone(),
+    });
+    let mut live_peer = AgentState::stub("codex", "new-peer", AgentStatus::Running);
+    live_peer.name = Some("tidy-iris".into());
+    live_peer.launch_id = Some("peer-launch".into());
+    live_peer.epoch = 1;
+    live_peer.registered_at = Some(jiff::Timestamp::from_second(2).unwrap());
+    live_peer.last_activity = now;
+    live_peer.launched_by = old_peer.launched_by.clone();
+
+    let mut old_run = RunRecord::new(
+        paths.workspace_id.clone(),
+        old_peer.kind.clone(),
+        PermissionMode::Auto,
+        "first".into(),
+        dir.path().into(),
+    );
+    old_run.agent_id = Some(old_peer.agent_id.clone());
+    old_run.started_at = jiff::Timestamp::from_second(10).unwrap();
+    old_run.updated_at = old_run.started_at;
+    old_run.status = RunStatus::Completed;
+
+    let mut shared_peer_run = RunRecord::new(
+        paths.workspace_id.clone(),
+        old_peer.kind.clone(),
+        PermissionMode::Auto,
+        "peer-settled".into(),
+        dir.path().into(),
+    );
+    shared_peer_run.peer = Some(PeerRun {
+        launch_id: "peer-launch".into(),
+        opened_by: Vec::new(),
+    });
+    shared_peer_run.started_at = jiff::Timestamp::from_second(9).unwrap();
+    shared_peer_run.updated_at = shared_peer_run.started_at;
+    shared_peer_run.status = RunStatus::Completed;
+
+    let mut new_run = RunRecord::new(
+        paths.workspace_id.clone(),
+        live_peer.kind.clone(),
+        PermissionMode::Auto,
+        "second".into(),
+        dir.path().into(),
+    );
+    new_run.agent_id = Some(live_peer.agent_id.clone());
+    new_run.started_at = jiff::Timestamp::from_second(8).unwrap();
+    new_run.updated_at = new_run.started_at;
+    new_run.status = RunStatus::Running;
+
+    run::write(&paths.runs_dir, &old_run).unwrap();
+    run::write(&paths.runs_dir, &shared_peer_run).unwrap();
+    run::write(&paths.runs_dir, &new_run).unwrap();
+
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        paths.workspace_id.clone(),
+        vec![launcher, old_peer, live_peer.clone()],
+        now,
+    );
+    project_run_waits(&mut snapshot, &paths);
+    let [wait] = &snapshot.agents[0].pending_waits[..] else {
+        panic!(
+            "expected one wait for molted launch: {:?}",
+            snapshot.agents[0].pending_waits
+        );
+    };
+    assert_eq!(
+        wait.armed_at,
+        Some(jiff::Timestamp::from_second(8).unwrap())
+    );
+    assert_eq!(wait.class, PendingWaitClass::Working);
+    assert_eq!(
+        wait.trigger,
+        PendingWaitTrigger::Subagent {
+            active_at: now,
+            target: Some(PendingWaitTarget {
+                kind: live_peer.kind.clone(),
+                agent_id: live_peer.agent_id.clone(),
+            }),
+            deadline_at: None,
+            settled: None,
+        }
+    );
+
+    new_run.status = RunStatus::Completed;
+    run::write(&paths.runs_dir, &new_run).unwrap();
+    Arc::make_mut(&mut snapshot.agents)[0].pending_waits.clear();
+    project_run_waits(&mut snapshot, &paths);
+    let [wait] = &snapshot.agents[0].pending_waits[..] else {
+        panic!(
+            "expected one settled wait for molted launch: {:?}",
+            snapshot.agents[0].pending_waits
+        );
+    };
+    assert_eq!(
+        wait.armed_at,
+        Some(jiff::Timestamp::from_second(10).unwrap())
+    );
+    assert_eq!(wait.class, PendingWaitClass::Inert);
+    assert_eq!(
+        wait.trigger,
+        PendingWaitTrigger::Subagent {
+            active_at: now,
+            target: Some(PendingWaitTarget {
+                kind: live_peer.kind,
+                agent_id: live_peer.agent_id,
+            }),
+            deadline_at: None,
+            settled: Some("completed".into()),
+        }
+    );
+}
+
+#[test]
+fn subagent_waits_keep_ended_launch_distinct_from_resumed_prior_holder() {
+    use crate::agents::{AgentState, AgentStatus, LaunchedBy, PendingWaitTarget, PermissionMode};
+    use crate::store::run::{self, RunRecord, RunStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let now = jiff::Timestamp::from_second(4_000).unwrap();
+    let launcher = AgentState::stub("claude", "launcher", AgentStatus::Idle);
+    let by = Some(LaunchedBy {
+        kind: launcher.kind.clone(),
+        agent_id: launcher.agent_id.clone(),
+    });
+    let mut ended_early = AgentState::stub("claude", "sess-2a", AgentStatus::Success);
+    ended_early.name = Some("ended-one".into());
+    ended_early.launch_id = Some("launch-1".into());
+    ended_early.registered_at = Some(jiff::Timestamp::from_second(1).unwrap());
+    ended_early.last_activity = jiff::Timestamp::from_second(2_500).unwrap();
+    ended_early.ended_at = Some(ended_early.last_activity);
+    ended_early.launched_by = by.clone();
+
+    let mut ended_holder = AgentState::stub("claude", "sess-2b", AgentStatus::Success);
+    ended_holder.name = Some("ended-one".into());
+    ended_holder.launch_id = Some("launch-1".into());
+    ended_holder.epoch = 1;
+    ended_holder.registered_at = Some(jiff::Timestamp::from_second(2).unwrap());
+    ended_holder.last_activity = jiff::Timestamp::from_second(3_000).unwrap();
+    ended_holder.ended_at = Some(ended_holder.last_activity);
+    ended_holder.launched_by = by.clone();
+
+    let mut resumed = AgentState::stub("claude", "sess-1", AgentStatus::Running);
+    resumed.name = Some("resumed-one".into());
+    resumed.launch_id = Some("launch-2".into());
+    resumed.prior_launch_ids = vec!["launch-1".into()];
+    resumed.registered_at = Some(jiff::Timestamp::from_second(3).unwrap());
+    resumed.last_activity = now;
+    resumed.launched_by = by;
+
+    let mut resumed_run_id = None;
+    for (child, launch, at, status) in [
+        (&ended_early, "launch-1", 10, RunStatus::Completed),
+        (&ended_holder, "launch-1", 12, RunStatus::Completed),
+        (&resumed, "launch-2", 20, RunStatus::Running),
+    ] {
+        let mut record = RunRecord::new(
+            paths.workspace_id.clone(),
+            child.kind.clone(),
+            PermissionMode::Auto,
+            "t".into(),
+            dir.path().into(),
+        );
+        record.launch_id = Some(launch.into());
+        record.agent_id = Some(child.agent_id.clone());
+        record.started_at = jiff::Timestamp::from_second(at).unwrap();
+        record.updated_at = record.started_at;
+        record.status = status;
+        if launch == "launch-2" {
+            resumed_run_id = Some(record.run_id.clone());
+        }
+        run::write(&paths.runs_dir, &record).unwrap();
+    }
+
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        paths.workspace_id.clone(),
+        vec![launcher, ended_early, ended_holder.clone(), resumed.clone()],
+        now,
+    );
+    project_run_waits(&mut snapshot, &paths);
+    let [ended_wait, resumed_wait] = &snapshot.agents[0].pending_waits[..] else {
+        panic!(
+            "expected one wait per launch (ended launch-1 collapsed, resumed launch-2 distinct): {:?}",
+            snapshot.agents[0].pending_waits
+        );
+    };
+    let expected_ended_trigger = PendingWaitTrigger::Subagent {
+        active_at: ended_holder.last_activity,
+        target: Some(PendingWaitTarget {
+            kind: ended_holder.kind,
+            agent_id: ended_holder.agent_id,
+        }),
+        deadline_at: None,
+        settled: Some("completed".into()),
+    };
+    assert_eq!(ended_wait.name, "@sess-2b");
+    assert_eq!(
+        ended_wait.armed_at,
+        Some(jiff::Timestamp::from_second(12).unwrap())
+    );
+    assert_eq!(ended_wait.class, PendingWaitClass::Inert);
+    assert_eq!(ended_wait.trigger, expected_ended_trigger);
+    assert_eq!(resumed_wait.name, "@resumed-one");
+    assert_eq!(
+        resumed_wait.armed_at,
+        Some(jiff::Timestamp::from_second(20).unwrap())
+    );
+    assert_eq!(resumed_wait.class, PendingWaitClass::Working);
+    assert_eq!(
+        resumed_wait.trigger,
+        PendingWaitTrigger::Subagent {
+            active_at: now,
+            target: Some(PendingWaitTarget {
+                kind: resumed.kind,
+                agent_id: resumed.agent_id,
+            }),
+            deadline_at: None,
+            settled: None,
+        }
+    );
+
+    let mut resumed_run = run::load(&paths.runs_dir, resumed_run_id.as_ref().unwrap()).unwrap();
+    resumed_run.status = RunStatus::Completed;
+    resumed_run.report_message_id = Some(crate::ids::MessageId::new());
+    run::write(&paths.runs_dir, &resumed_run).unwrap();
+    Arc::make_mut(&mut snapshot.agents)[0].pending_waits.clear();
+    project_run_waits(&mut snapshot, &paths);
+    let [ended_wait] = &snapshot.agents[0].pending_waits[..] else {
+        panic!(
+            "expected ended launch-1 wait without resumed launch-2: {:?}",
+            snapshot.agents[0].pending_waits
+        );
+    };
+    assert_eq!(ended_wait.name, "@sess-2b");
+    assert_eq!(
+        ended_wait.armed_at,
+        Some(jiff::Timestamp::from_second(12).unwrap())
+    );
+    assert_eq!(ended_wait.class, PendingWaitClass::Inert);
+    assert_eq!(ended_wait.trigger, expected_ended_trigger);
 }
 
 /// A peer the launcher awaits has no parent link, yet its wait names its row as a

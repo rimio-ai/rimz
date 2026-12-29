@@ -265,6 +265,25 @@ impl<'a> FleetRunIndex<'a> {
         })
     }
 
+    pub(super) fn launch_holder(&self, child: &'a AgentState) -> &'a AgentState {
+        let key = child.launch_key();
+        let Some(direct) = self.launch_rows.by_id.get(key) else {
+            return child;
+        };
+        if direct.len() <= 1 {
+            return child;
+        }
+        crate::address::launch_row(
+            direct
+                .iter()
+                .map(|&index| &self.agents[index])
+                .filter(|row| row.launch_key() == key),
+            &child.kind,
+            key,
+        )
+        .unwrap_or(child)
+    }
+
     pub(super) fn owed_team_runs(&self, launcher: usize) -> Vec<&'a RunRecord> {
         let launcher = &self.agents[launcher];
         let mut owed: Vec<_> = launcher

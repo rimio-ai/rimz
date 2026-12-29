@@ -348,7 +348,7 @@ impl PendingWaitTrigger {
                         )
                     )
                 },
-                |status| format!("{status}, reporting"),
+                |status| format!("{status}, report pending"),
             ),
             Self::Team { stage } => format!("stage {}", stage.as_deref().unwrap_or("unknown")),
             Self::Workflow { workflow } => workflow.clone(),

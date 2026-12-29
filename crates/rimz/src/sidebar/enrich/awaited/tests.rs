@@ -194,48 +194,6 @@ fn awaited_agents_are_the_waits_without_a_child_entry() {
     );
 }
 
-/// A peer whose settled turn still owes its report while the launcher's next turn is open
-/// carries one wait per run, both naming the same row: it is one awaited agent, drawn live.
-#[test]
-fn a_peer_awaited_through_two_runs_is_one_entry_in_its_live_state() {
-    let launcher = root_agent("claude", "launcher", None);
-    let peer = AgentState {
-        role: Some("tidy-iris".to_owned()),
-        phase: TurnPhase::Acting,
-        ..root_agent("codex", "peer", None)
-    };
-    let mut launcher_row = row(&launcher, 0);
-    if let Some(card) = launcher_row.as_agent_mut() {
-        card.pending_waits = vec![
-            wait("@tidy-iris", Some(&peer), Some("completed")),
-            wait("@tidy-iris", Some(&peer), None),
-        ];
-    }
-    let rows = vec![launcher_row, row(&peer, 2)];
-    let mut snapshot = SidebarSnapshot::build_with_agents(
-        WorkspaceId::from_project_root(Path::new("/w")),
-        vec![launcher, peer],
-        now(),
-    );
-    snapshot.worktree_groups = vec![worktree_group(Path::new("/w"), rows)].into();
-    attach(&mut snapshot);
-    let card = snapshot.worktree_groups[0].rows[0].as_agent().unwrap();
-    assert_eq!(
-        card.awaited,
-        [SidebarAwaitedAgent {
-            status: Some(AgentStatus::Running),
-            phase: TurnPhase::Acting,
-            compacting: false,
-            pane: Some(PaneId::from_parts(MuxName::Zellij, "terminal_2")),
-            since: Some(now() - SignedDuration::from_secs(600)),
-            settled: None,
-            profile: None,
-            lane: None,
-            description: None,
-        }]
-    );
-}
-
 /// An agent the card launched and waits on lists once, under its launched entries: a wait
 /// naming any seat of a launched team, or a molted peer's successor on the entry's launch,
 /// is not awaited. A peer the card did not launch stays under waits.
