@@ -1096,7 +1096,7 @@ criteria = "safe-to-deploy"
 [[exemptions.rquickjs-core]]
 version = "0.15.0"
 criteria = "safe-to-deploy"
-notes = "Maintainer-approved exact-version exemption without certifying audit for the RUSTSEC-2026-0709 upgrade (PR #2477). Delta review of 0.14.0 -> 0.15.0 found no malicious code, but reproduced a safe-Rust heap UAF in 0.15.0 (OwnedContext::drop frees Box<ContextOpaque> before JS_FreeContext decrements the C context refcount, leaving a dangling opaque pointer if a Persistent, job, or JobError keeps JSContext alive past Context drop). RimZ's two sites (harness/middleware/loader.rs and harness/workflow_script/engine.rs) each hold a single Runtime/Context and drop all Persistent handles before Context, so RimZ does not appear exposed; remove or update once upstream fixes OwnedContext::drop."
+notes = "Maintainer-approved exact-version exemption without certifying audit for the RUSTSEC-2026-0709 upgrade (PR #2477). Delta review of 0.14.0 -> 0.15.0 found no malicious code, but reproduced a safe-Rust heap UAF in 0.15.0 (OwnedContext::drop frees Box<ContextOpaque> before JS_FreeContext decrements the C context refcount, leaving a dangling opaque pointer if a Persistent, job, or JobError keeps JSContext alive past Context drop). RimZ's two engines (harness/middleware/loader.rs and harness/workflow_script/engine.rs) each use one Context per Runtime and never enter it again after dropping it, so nothing reads the dangling pointer, even when a failed or interrupted drain leaves a retained error or queued jobs; remove or update once upstream fixes OwnedContext::drop."
 
 [[exemptions.rquickjs-sys]]
 version = "0.15.0"
