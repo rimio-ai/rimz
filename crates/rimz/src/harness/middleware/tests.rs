@@ -991,6 +991,17 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     );
     write_file(
         tmp.path(),
+        "promise_spin.js",
+        r#"
+        export default function (req, ctx, next) {
+            const loop = () => Promise.resolve().then(loop);
+            loop();
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
         "slow_next.js",
         r#"
         export default function (req, ctx, next) {
@@ -1062,6 +1073,26 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     assert!(
         spin_err.to_string().contains("wall-time limit"),
         "{spin_err}"
+    );
+
+    let promise_spin_chain = Chain::load(tmp.path(), &stems(&["promise_spin"])).unwrap();
+    let promise_spin_err = engine::evaluate_chain(
+        &promise_spin_chain,
+        &base,
+        &sample_ctx(),
+        &mut (),
+        short_wall,
+        ok_next,
+    )
+    .outcome
+    .expect_err("endless promise chain must hit wall limit");
+    assert!(
+        promise_spin_err.to_string().contains("promise_spin.js"),
+        "{promise_spin_err}"
+    );
+    assert!(
+        promise_spin_err.to_string().contains("wall-time limit"),
+        "{promise_spin_err}"
     );
 
     let slow_chain = Chain::load(tmp.path(), &stems(&["slow_next"])).unwrap();
