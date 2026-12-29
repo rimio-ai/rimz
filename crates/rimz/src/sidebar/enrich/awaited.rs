@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::agents::{AgentState, PendingWaitTarget, PendingWaitTrigger, TurnPhase};
+use crate::agents::{AgentState, PendingWaitTrigger, TurnPhase};
 use crate::ids::Lane;
 use crate::store::snapshot::{AgentCard, SidebarAwaitedAgent, SidebarRow, SidebarSnapshot};
 
@@ -66,15 +66,13 @@ pub(super) fn attach(snapshot: &mut SidebarSnapshot) {
 
 /// The card's `Subagent` waits whose target is neither a current child nor a row of one of
 /// its current-round launched entries (the launch the target's row belongs to, else the
-/// target's own id), one per target in wait order. A wait recorded without its target
-/// yields nothing. A peer can carry a settled turn still owing its report beside the next
-/// open one, both naming its row: the open run's wait stands for the agent.
+/// target's own id), in wait order. A wait recorded without its target yields nothing.
 fn awaited(
     snapshot: &SidebarSnapshot,
     rows: &HashMap<(&str, &str), RowAt>,
     card: &AgentCard,
 ) -> Vec<SidebarAwaitedAgent> {
-    let mut awaited: Vec<(&PendingWaitTarget, SidebarAwaitedAgent)> = Vec::new();
+    let mut awaited = Vec::new();
     for wait in &card.pending_waits {
         let PendingWaitTrigger::Subagent {
             target: Some(target),
@@ -112,7 +110,7 @@ fn awaited(
                 .iter()
                 .find(|agent| agent.kind == target.kind && agent.agent_id == target.agent_id)
         });
-        let element = SidebarAwaitedAgent {
+        awaited.push(SidebarAwaitedAgent {
             status: awaited_card.map(|card| card.status),
             phase: awaited_card.map_or(TurnPhase::Idle, |card| card.phase),
             compacting: awaited_card.is_some_and(|card| card.compacting),
@@ -129,12 +127,7 @@ fn awaited(
             description: awaited_card
                 .and_then(AgentCard::activity_description)
                 .and_then(crate::agents::single_line_description),
-        };
-        match awaited.iter_mut().find(|(seen, _)| *seen == target) {
-            Some((_, kept)) if element.settled.is_none() => *kept = element,
-            Some(_) => {}
-            None => awaited.push((target, element)),
-        }
+        });
     }
-    awaited.into_iter().map(|(_, element)| element).collect()
+    awaited
 }

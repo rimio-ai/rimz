@@ -306,6 +306,21 @@ fn has_launched_work(agents: &[crate::agents::AgentState]) -> bool {
     })
 }
 
+fn preferred_wait_run(
+    candidate: &crate::store::run::RunRecord,
+    current: &crate::store::run::RunRecord,
+) -> bool {
+    fn key(run: &crate::store::run::RunRecord) -> (bool, jiff::Timestamp, jiff::Timestamp, &str) {
+        (
+            !run.status.is_terminal(),
+            run.started_at,
+            run.updated_at,
+            run.run_id.as_str(),
+        )
+    }
+    key(candidate) > key(current)
+}
+
 fn project_run_waits(snapshot: &mut SidebarSnapshot, paths: &crate::StatePaths) {
     use crate::harness::fleet::{self, FleetRunIndex};
     use crate::store::run;
@@ -330,9 +345,22 @@ fn project_run_waits(snapshot: &mut SidebarSnapshot, paths: &crate::StatePaths) 
         .collect();
     let projected: Vec<Vec<(PendingWait, Option<usize>)>> = (0..snapshot.agents.len())
         .map(|index| {
-            let mut waits: Vec<_> = fleets
-                .of(index)
-                .unsettled()
+            let mut by_agent: Vec<(&AgentState, &run::RunRecord)> = Vec::new();
+            for (child, run) in fleets.of(index).unsettled() {
+                let holder = fleets.launch_holder(child);
+                match by_agent
+                    .iter_mut()
+                    .find(|(seen, _)| seen.kind == holder.kind && seen.agent_id == holder.agent_id)
+                {
+                    Some((_, kept)) => {
+                        if preferred_wait_run(run, kept) {
+                            *kept = run;
+                        }
+                    }
+                    None => by_agent.push((holder, run)),
+                }
+            }
+            let mut waits: Vec<_> = by_agent
                 .into_iter()
                 .map(|(child, run)| {
                     (
