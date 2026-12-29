@@ -391,7 +391,6 @@ pub(super) struct CheckpointProjected {
     pub(super) effort: Option<String>,
     pub(super) thinking_enabled: Option<bool>,
     pub(super) fast: Option<bool>,
-    pub(super) permission_mode: Option<crate::agents::LivePermissionMode>,
     pub(super) session_end_reason: Option<crate::agents::SessionEndReason>,
     pub(super) predecessor_end_reason: Option<crate::agents::SessionEndReason>,
     pub(super) request_retry: Option<crate::agents::RequestRetry>,
@@ -517,7 +516,6 @@ pub(super) struct TracedContextObservation {
     pub(super) provider_permission_pending: Option<bool>,
     pub(super) turn_error_observed: bool,
     pub(super) request_retry_observed: bool,
-    pub(super) permission_mode_observed: bool,
     pub(super) session_name_observed: bool,
 }
 
@@ -810,7 +808,6 @@ impl TraceNormalizer {
             provider_permission_pending: obs.provider_permission_pending,
             turn_error_observed: obs.turn_error_observed,
             request_retry_observed: obs.request_retry_observed,
-            permission_mode_observed: obs.permission_mode_observed,
             session_name_observed: obs.session_name_observed,
         })
     }
@@ -2199,7 +2196,6 @@ fn project_checkpoint<'a>(
         thinking_enabled: card
             .and_then(|card| card.context.as_ref().and_then(|ctx| ctx.thinking_enabled)),
         fast: card.map(|card| card.fast),
-        permission_mode: card.and_then(AgentCard::live_permission_mode),
         session_end_reason,
         predecessor_end_reason,
         request_retry,
@@ -4122,9 +4118,6 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .fast
             .is_none_or(|expected| projected.fast == Some(expected))
-        && checkpoint
-            .permission_mode
-            .is_none_or(|expected| projected.permission_mode == Some(expected))
         && checkpoint
             .session_end_reason
             .is_none_or(|expected| projected.session_end_reason == Some(expected))

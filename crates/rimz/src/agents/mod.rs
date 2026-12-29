@@ -103,10 +103,10 @@ pub use capabilities::ManualSkill;
 use capabilities::ProjectSkills;
 pub use context::{
     AgentAccount, AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentSessionUsage,
-    AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LivePermissionMode,
-    LocalContextPatch, LocalTokenPatch, ProviderAccountScope, RateLimitWindow,
-    RateLimitWindowScope, RequestRetry, SessionContextInput, SubagentContext, SubagentUsageCursor,
-    TurnErrorClass, TurnSettle, TurnSettleOutcome,
+    AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LocalContextPatch,
+    LocalTokenPatch, ProviderAccountScope, RateLimitWindow, RateLimitWindowScope, RequestRetry,
+    SessionContextInput, SubagentContext, SubagentUsageCursor, TurnErrorClass, TurnSettle,
+    TurnSettleOutcome,
 };
 use context::{ContextObservation, ModReport, SessionContextRefresh};
 use credits::HttpErrKind;

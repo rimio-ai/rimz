@@ -1346,26 +1346,20 @@ pub(in crate::agents) fn payload_total_tokens(
         .or(fallback)
 }
 
-const NON_MODE_CONTEXT_OBSERVATION_KEYS: &[&str] = &[
-    "model",
-    "model_provider",
-    "provider",
-    "effort",
-    "rate_limits",
-    "total_cost_usd",
-    "context_window",
-    "total_tokens",
-    "context_pct",
-];
-
 pub(in crate::agents) fn payload_has_context_observation(payload: &Value) -> bool {
-    payload_has_non_mode_context_observation(payload) || payload.get("permission_mode").is_some()
-}
-
-fn payload_has_non_mode_context_observation(payload: &Value) -> bool {
-    NON_MODE_CONTEXT_OBSERVATION_KEYS
-        .iter()
-        .any(|key| payload.get(key).is_some())
+    [
+        "model",
+        "model_provider",
+        "provider",
+        "effort",
+        "rate_limits",
+        "total_cost_usd",
+        "context_window",
+        "total_tokens",
+        "context_pct",
+    ]
+    .into_iter()
+    .any(|key| payload.get(key).is_some())
 }
 
 #[cfg(test)]

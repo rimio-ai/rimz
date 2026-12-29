@@ -455,7 +455,6 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             plan_approval_ask: true,
             question_ask: manifest.emits("awaiting_input") && manifest.capabilities.native_ask_ui,
             queued_questions: true,
-            live_permission_mode: false,
             session_end_reason: false,
             request_retry: false,
             native_child_lifecycle: manifest.capabilities.subagents

@@ -185,11 +185,13 @@ fn context_observation_evidence_is_presence_based() {
     assert!(!payload_has_context_observation(
         &json!({"unrelated": null})
     ));
+    assert!(!payload_has_context_observation(
+        &json!({"permission_mode": "auto"})
+    ));
     for key in [
         "model",
         "provider",
         "effort",
-        "permission_mode",
         "rate_limits",
         "total_cost_usd",
         "context_window",

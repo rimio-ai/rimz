@@ -84,16 +84,6 @@ impl RequestRetry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum LivePermissionMode {
-    Plan,
-    Ask,
-    AcceptEdits,
-    Auto,
-    Yolo,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheWriteRetention {
     #[serde(rename = "5m")]
@@ -156,7 +146,6 @@ pub struct ContextObservation {
     pub provider_permission_pending: Option<bool>,
     pub turn_error_observed: bool,
     pub request_retry_observed: bool,
-    pub permission_mode_observed: bool,
     pub session_name_observed: bool,
 }
 
@@ -170,7 +159,6 @@ impl ContextObservation {
             provider_permission_pending: None,
             turn_error_observed: false,
             request_retry_observed: false,
-            permission_mode_observed: false,
             session_name_observed: false,
         })
     }
@@ -226,8 +214,6 @@ pub struct AgentContext {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<LivePermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_retry: Option<RequestRetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,7 +345,6 @@ impl Default for AgentContext {
             sub_provider: None,
             effort: None,
             fast: None,
-            permission_mode: None,
             request_retry: None,
             thinking_enabled: None,
             output_style: None,

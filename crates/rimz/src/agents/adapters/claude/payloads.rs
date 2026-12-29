@@ -68,26 +68,14 @@ fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndReason> {
     }
 }
 
-pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissionMode> {
-    use crate::agents::LivePermissionMode;
-    match raw.trim() {
-        "plan" => Some(LivePermissionMode::Plan),
-        "default" => Some(LivePermissionMode::Ask),
-        "acceptEdits" => Some(LivePermissionMode::AcceptEdits),
-        "auto" => Some(LivePermissionMode::Auto),
-        "bypassPermissions" => Some(LivePermissionMode::Yolo),
-        _ => None,
-    }
-}
-
 fn decode_granted_mode(raw: &str) -> Option<crate::agents::PermissionMode> {
-    use crate::agents::{LivePermissionMode, PermissionMode};
-    match decode_live_mode(raw)? {
-        LivePermissionMode::Auto => Some(PermissionMode::Auto),
-        LivePermissionMode::Ask => Some(PermissionMode::Ask),
-        LivePermissionMode::Plan => Some(PermissionMode::Plan),
-        LivePermissionMode::Yolo => Some(PermissionMode::Yolo),
-        LivePermissionMode::AcceptEdits => None,
+    use crate::agents::PermissionMode;
+    match raw.trim() {
+        "plan" => Some(PermissionMode::Plan),
+        "default" => Some(PermissionMode::Ask),
+        "auto" => Some(PermissionMode::Auto),
+        "bypassPermissions" => Some(PermissionMode::Yolo),
+        _ => None,
     }
 }
 

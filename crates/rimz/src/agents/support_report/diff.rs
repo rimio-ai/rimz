@@ -418,7 +418,7 @@ fn support_diff_antigravity_1_5_25_to_1_5_29_reports_gains_and_no_loss() {
     assert!(lines.contains(&"  from: Usable"), "{rendered}");
     assert!(lines.contains(&"  to:   Usable"), "{rendered}");
     assert!(
-        lines.contains(&"  state          5/42 -> 18/42 (+13)"),
+        lines.contains(&"  state          4/41 -> 17/41 (+13)"),
         "{rendered}"
     );
     assert!(
@@ -499,7 +499,7 @@ fn support_diff_antigravity_1_5_29_to_1_5_25_reports_losses() {
     let rendered = render_diff(&reverse);
     let lines: Vec<&str> = rendered.lines().collect();
     assert!(
-        lines.contains(&"  state          18/42 -> 5/42 (-13)"),
+        lines.contains(&"  state          17/41 -> 4/41 (-13)"),
         "{rendered}"
     );
     assert!(lines.contains(&"gained (0): none"), "{rendered}");

@@ -592,7 +592,6 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.manual_compact_releases` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no trigger (manual compact aborts any active turn before session_before_compact) |
 | `state.safety_outage_pauses` | no upstream surface ([Extension events](#extension-events), [Session JSONL](#session-jsonl)) | |
 | `state.side_question_isolated` | no upstream surface ([Extension events](#extension-events), [CLI and environment](#cli-and-environment)) | |
-| `state.live_permission_mode` | no upstream surface ([Extension events](#extension-events), [CLI and environment](#cli-and-environment)) | |
 | `state.session_end_reason` | `session_shutdown` `reason` ([Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires)) | `clean_exit` |
 | `state.request_retry` | `auto_retry_start` / `auto_retry_end` exist on RPC/JSON mode rather than extension hooks ([Headless modes](#headless-modes), [Extension events](#extension-events)) | untested: reader gap (decoder follow-up) |
 | `live_figures.context_fill` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |

@@ -1911,34 +1911,19 @@ fn exit_plan_mode_emits_full_plan_body_and_bounded_signal_excerpt() {
 }
 
 #[test]
-fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_granted_mode() {
-    use crate::agents::{LivePermissionMode, PermissionMode};
+fn permission_request_decodes_granted_mode_and_child_hooks_emit_no_root_context() {
+    use crate::agents::PermissionMode;
 
-    for (raw, expected_live, expected_granted) in [
-        (
-            "plan",
-            Some(LivePermissionMode::Plan),
-            Some(PermissionMode::Plan),
-        ),
-        (
-            "default",
-            Some(LivePermissionMode::Ask),
-            Some(PermissionMode::Ask),
-        ),
-        ("acceptEdits", Some(LivePermissionMode::AcceptEdits), None),
-        (
-            "auto",
-            Some(LivePermissionMode::Auto),
-            Some(PermissionMode::Auto),
-        ),
-        (
-            "bypassPermissions",
-            Some(LivePermissionMode::Yolo),
-            Some(PermissionMode::Yolo),
-        ),
-        ("dontAsk", None, None),
-        ("bubble", None, None),
-        ("unknown-future", None, None),
+    for (raw, expected_granted) in [
+        ("plan", Some(PermissionMode::Plan)),
+        ("default", Some(PermissionMode::Ask)),
+        ("acceptEdits", None),
+        ("auto", Some(PermissionMode::Auto)),
+        (" auto ", Some(PermissionMode::Auto)),
+        ("bypassPermissions", Some(PermissionMode::Yolo)),
+        ("dontAsk", None),
+        ("bubble", None),
+        ("unknown-future", None),
     ] {
         let mode_only = hook_output(
             &ClaudeAdapter,
@@ -1949,11 +1934,9 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             }),
         );
         assert_eq!(
-            mode_only
-                .observed_context()
-                .and_then(|obs| obs.context.permission_mode),
-            expected_live,
-            "mode-only raw={raw}"
+            mode_only.observed_context(),
+            None,
+            "mode-only raw={raw} must emit no observed context"
         );
 
         let perm = hook_output(
@@ -1966,10 +1949,9 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             }),
         );
         assert_eq!(
-            perm.observed_context()
-                .and_then(|obs| obs.context.permission_mode),
-            expected_live,
-            "PermissionRequest live raw={raw}"
+            perm.observed_context(),
+            None,
+            "PermissionRequest mode-only raw={raw} must emit no observed context"
         );
         let LifecycleSignal::AwaitingInput { granted_mode, .. } = perm.lifecycle().unwrap().signal
         else {
@@ -1977,22 +1959,6 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
         };
         assert_eq!(granted_mode, expected_granted, "granted_mode raw={raw}");
     }
-
-    let missing = hook_output(
-        &ClaudeAdapter,
-        "UserPromptSubmit",
-        &json!({
-            "session_id": "sess-root",
-            "prompt": "hello",
-        }),
-    );
-    assert_eq!(
-        missing
-            .observed_context()
-            .and_then(|obs| obs.context.permission_mode),
-        None,
-        "missing permission_mode must not default to ask"
-    );
 
     for (event, payload) in [
         (
@@ -2061,91 +2027,12 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
 }
 
 #[test]
-fn unmapped_live_permission_mode_clears_stored_mode_without_affecting_omitted_or_child_hooks() {
-    use crate::agents::context::record::AgentContextRecord;
-    use crate::agents::{AgentContext, LivePermissionMode};
-
-    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
-    let mut record =
-        AgentContextRecord::new("claude", "sess-root", AgentContext::new("claude", at));
-
-    let yolo = hook_output(
-        &ClaudeAdapter,
-        "UserPromptSubmit",
-        &json!({
-            "session_id": "sess-root",
-            "permission_mode": "bypassPermissions",
-        }),
-    )
-    .take_observed_context()
-    .expect("bypassPermissions emits observed context");
-    assert!(record.merge_context_observation("claude", yolo, at));
-    assert_eq!(
-        record.context.permission_mode,
-        Some(LivePermissionMode::Yolo)
-    );
-
-    let child_bubble = hook_output(
-        &ClaudeAdapter,
-        "PermissionRequest",
-        &json!({
-            "session_id": "sess-root",
-            "agent_id": "child-1",
-            "tool_name": "AskUserQuestion",
-            "permission_mode": "bubble",
-            "effort": { "level": "medium" },
-        }),
-    )
-    .take_observed_context();
-    assert_eq!(
-        child_bubble, None,
-        "child hook must not emit observed context or clear root live permission mode"
-    );
-
-    let omitted = hook_output(
-        &ClaudeAdapter,
-        "PreToolUse",
-        &json!({
-            "session_id": "sess-root",
-            "tool_name": "Bash",
-            "effort": { "level": "high" },
-        }),
-    )
-    .take_observed_context()
-    .expect("effort-only hook emits observed context");
-    record.merge_context_observation("claude", omitted, at);
-    assert_eq!(
-        record.context.permission_mode,
-        Some(LivePermissionMode::Yolo),
-        "hook omitting permission_mode must preserve stored live mode"
-    );
-
-    let dont_ask = hook_output(
-        &ClaudeAdapter,
-        "UserPromptSubmit",
-        &json!({
-            "session_id": "sess-root",
-            "permission_mode": "dontAsk",
-        }),
-    )
-    .take_observed_context()
-    .expect("unmapped permission_mode emits a clearing context observation");
-    assert!(record.merge_context_observation("claude", dont_ask, at));
-    assert_eq!(
-        record.context.permission_mode, None,
-        "unmapped permission_mode must clear previously stored live mode"
-    );
-}
-
-#[test]
-fn mode_only_hook_skips_transcript_tail_probe() {
-    use crate::agents::LivePermissionMode;
-
+fn mode_only_hook_emits_no_context_and_skips_transcript_tail_probe() {
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("transcript.jsonl");
     std::fs::write(&transcript, "{\"type\":\"assistant\"}\n").unwrap();
 
-    for (raw, expected) in [("auto", Some(LivePermissionMode::Auto)), ("dontAsk", None)] {
+    for raw in ["auto", "dontAsk"] {
         let out = hook_output(
             &ClaudeAdapter,
             "PreToolUse",
@@ -2156,14 +2043,10 @@ fn mode_only_hook_skips_transcript_tail_probe() {
                 "transcript_path": transcript.to_str().unwrap(),
             }),
         );
-        let obs = out
-            .observed_context()
-            .expect("mode-only hook emits context observation");
-        assert_eq!(obs.context.permission_mode, expected, "raw={raw}");
-        assert!(obs.permission_mode_observed, "raw={raw}");
-        assert!(
-            !obs.turn_error_observed,
-            "mode-only hook raw={raw} must not probe transcript tail"
+        assert_eq!(
+            out.observed_context(),
+            None,
+            "mode-only hook raw={raw} must emit no context and skip transcript tail"
         );
     }
 
@@ -2238,7 +2121,7 @@ fn trimmed_equal_agent_and_session_ids_stay_root_in_decode_and_sampling() {
             "tool_name": "Read",
             "tool_use_id": "repl_1",
             "tool_response": { "content": "ok" },
-            "permission_mode": "plan",
+            "effort": { "level": "high" },
         });
         let decoded = ClaudeAdapter
             .decode_hook("PostToolUse", &payload, &BTreeMap::new())
@@ -2249,8 +2132,8 @@ fn trimmed_equal_agent_and_session_ids_stay_root_in_decode_and_sampling() {
         assert_eq!(
             decoded
                 .observed_context()
-                .and_then(|ctx| ctx.context.permission_mode),
-            Some(crate::agents::LivePermissionMode::Plan)
+                .and_then(|ctx| ctx.context.effort.as_deref()),
+            Some("high")
         );
         assert_eq!(
             ClaudeAdapter.sampled_hook_class("PostToolUse", &payload),
@@ -2422,7 +2305,7 @@ fn padded_and_blank_session_ids_align_routing_lifecycle_and_context() {
         "SessionStart",
         &json!({
             "session_id": " sess-1 ",
-            "permission_mode": "auto",
+            "effort": { "level": "high" },
         }),
     );
     assert_eq!(
@@ -2458,7 +2341,7 @@ fn padded_and_blank_session_ids_align_routing_lifecycle_and_context() {
             "session_id": "   ",
             "agent_id": " child-1 ",
             "tool_name": "Bash",
-            "permission_mode": "auto",
+            "effort": { "level": "high" },
         }),
     );
     assert_eq!(

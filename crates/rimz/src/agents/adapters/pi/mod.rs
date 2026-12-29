@@ -103,7 +103,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
-            live_permission_mode: false,
             session_end_reason: true,
             request_retry: false,
             native_child_lifecycle: true,

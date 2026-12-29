@@ -240,10 +240,6 @@ pub(crate) enum Component {
     CompactionPoint,
     /// Provider fast mode: a scheme-derived amber, independent of lifecycle state.
     FastMode,
-    PermissionModePlan,
-    PermissionModeAsk,
-    PermissionModeAcceptEdits,
-    PermissionModeAuto,
     PermissionModeYolo,
     PredecessorEnded,
     RequestRetry,
@@ -377,10 +373,6 @@ impl Component {
         Component::ContextCompacted,
         Component::CompactionPoint,
         Component::FastMode,
-        Component::PermissionModePlan,
-        Component::PermissionModeAsk,
-        Component::PermissionModeAcceptEdits,
-        Component::PermissionModeAuto,
         Component::PermissionModeYolo,
         Component::PredecessorEnded,
         Component::RequestRetry,
@@ -454,20 +446,11 @@ impl Component {
             | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
             ProcMem | CacheRead | RemoteControl | PipelinePassed | LaunchedSuccess => palette.good,
             Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool
-            | PlanBody | PermissionModeAuto => palette.warn,
+            | PlanBody => palette.warn,
             WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
-            | CardHibernating | PermissionModePlan => palette.cool,
-            TeamLabel
-            | SubagentHeader
-            | WaitHeader
-            | BookedHeader
-            | LaunchedHeader
-            | ProcIo
-            | CacheWrite
-            | CompactionPoint
-            | WorkflowBadge
-            | EntryTeamName
-            | PermissionModeAcceptEdits => palette.meta,
+            | CardHibernating => palette.cool,
+            TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
+            | CacheWrite | CompactionPoint | WorkflowBadge | EntryTeamName => palette.meta,
             RemoteControlDown | FooterAlarm | LaunchedFailed | PermissionModeYolo => palette.alarm,
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
@@ -480,9 +463,7 @@ impl Component {
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
             | DelegationPager | DelegationDone | SubagentReopening | CurrentTool
-            | SubagentCancelled | PermissionModeAsk | PredecessorEnded | RequestRetry => {
-                palette.muted
-            }
+            | SubagentCancelled | PredecessorEnded | RequestRetry => palette.muted,
         })
     }
 }
