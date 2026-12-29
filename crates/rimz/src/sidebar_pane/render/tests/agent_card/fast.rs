@@ -278,7 +278,7 @@ fn fast_bolt_keeps_its_room_before_the_tier_move_mark() {
 
 #[test]
 fn yolo_tag_renders_only_for_yolo_launch_mode_in_alarm_red_with_no_added_height() {
-    use crate::agents::{LivePermissionMode, PermissionMode};
+    use crate::agents::PermissionMode;
     use crate::sidebar_pane::render::theme::Component;
 
     let theme = Theme::fixed(false);
@@ -286,19 +286,14 @@ fn yolo_tag_renders_only_for_yolo_launch_mode_in_alarm_red_with_no_added_height(
     let plain_snap = snapshot_with(vec![plain_state.clone()]);
     let plain_lines = group_lines_at_width(&plain_snap, &theme, usize::MAX, 64);
 
-    for (kind, mode, live) in [
-        ("codex", PermissionMode::Yolo, None),
-        ("opencode", PermissionMode::AutoApprove, None),
-        (
-            "claude",
-            PermissionMode::Yolo,
-            Some(LivePermissionMode::Plan),
-        ),
+    for (kind, mode) in [
+        ("codex", PermissionMode::Yolo),
+        ("opencode", PermissionMode::AutoApprove),
+        ("claude", PermissionMode::Yolo),
     ] {
         let mut state = plain_state.clone();
         state.kind = crate::ids::AgentKind::new_unchecked(kind);
         state.mode = Some(mode);
-        state.context.as_mut().unwrap().permission_mode = live;
         let snap = snapshot_with(vec![state]);
         let lines = group_lines_at_width(&snap, &theme, usize::MAX, 64);
         assert_eq!(
@@ -329,41 +324,24 @@ fn yolo_tag_renders_only_for_yolo_launch_mode_in_alarm_red_with_no_added_height(
         );
     }
 
-    for (kind, mode, live) in [
-        (
-            "claude",
-            Some(PermissionMode::Auto),
-            Some(LivePermissionMode::Yolo),
-        ),
-        (
-            "claude",
-            Some(PermissionMode::AutoApprove),
-            Some(LivePermissionMode::Auto),
-        ),
-        (
-            "claude",
-            Some(PermissionMode::Ask),
-            Some(LivePermissionMode::Ask),
-        ),
-        (
-            "claude",
-            Some(PermissionMode::Plan),
-            Some(LivePermissionMode::Plan),
-        ),
-        ("claude", None, Some(LivePermissionMode::Yolo)),
-        ("codex", Some(PermissionMode::Auto), None),
-        ("codex", None, None),
+    for (kind, mode) in [
+        ("claude", Some(PermissionMode::Auto)),
+        ("claude", Some(PermissionMode::AutoApprove)),
+        ("claude", Some(PermissionMode::Ask)),
+        ("claude", Some(PermissionMode::Plan)),
+        ("claude", None),
+        ("codex", Some(PermissionMode::Auto)),
+        ("codex", None),
     ] {
         let mut state = plain_state.clone();
         state.kind = crate::ids::AgentKind::new_unchecked(kind);
         state.mode = mode;
-        state.context.as_mut().unwrap().permission_mode = live;
         let snap = snapshot_with(vec![state]);
         let text = identity_text(&snap, &theme, 64);
         for word in ["yolo", "auto", "plan", "ask", "edits"] {
             assert!(
                 !text.contains(&format!("· {word}")),
-                "non-yolo {kind}/{mode:?}/{live:?} must draw no tag ({word}): {text}"
+                "non-yolo {kind}/{mode:?} must draw no tag ({word}): {text}"
             );
         }
     }

@@ -103,7 +103,6 @@ pub(super) enum CheckWitness {
     Effort,
     ThinkingEnabled(bool),
     Fast(bool),
-    PermissionMode,
     SessionEndReason,
     RequestRetry,
     LastActivityOffsetMs,
@@ -234,7 +233,6 @@ impl CheckWitness {
             Self::Effort => checkpoint.effort.is_some(),
             Self::ThinkingEnabled(expected) => checkpoint.thinking_enabled == Some(expected),
             Self::Fast(expected) => checkpoint.fast == Some(expected),
-            Self::PermissionMode => checkpoint.permission_mode.is_some(),
             Self::SessionEndReason => checkpoint.session_end_reason.is_some(),
             Self::RequestRetry => checkpoint.request_retry.is_some(),
             Self::LastActivityOffsetMs => checkpoint
@@ -1139,7 +1137,6 @@ impl Serialize for CheckWitness {
             Self::Effort => map.serialize_entry("effort", &true)?,
             Self::ThinkingEnabled(enabled) => map.serialize_entry("thinking_enabled", enabled)?,
             Self::Fast(fast) => map.serialize_entry("fast", fast)?,
-            Self::PermissionMode => map.serialize_entry("permission_mode", &true)?,
             Self::SessionEndReason => map.serialize_entry("session_end_reason", &true)?,
             Self::RequestRetry => map.serialize_entry("request_retry", &true)?,
             Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
@@ -1362,7 +1359,6 @@ pub(super) enum ObservationUnsupportedReason {
     NoPlanApprovalAsk,
     NoQuestionAsk,
     NoQueuedQuestions,
-    NoLivePermissionMode,
     NoSessionEndReason,
     NoRequestRetry,
     NoNativeChildLifecycle,
@@ -1378,7 +1374,7 @@ pub(super) enum ObservationUnsupportedReason {
 
 impl ObservationUnsupportedReason {
     #[cfg(test)]
-    pub(super) const ALL: [Self; 25] = [
+    pub(super) const ALL: [Self; 24] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1392,7 +1388,6 @@ impl ObservationUnsupportedReason {
         Self::NoPlanApprovalAsk,
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
-        Self::NoLivePermissionMode,
         Self::NoSessionEndReason,
         Self::NoRequestRetry,
         Self::NoNativeChildLifecycle,
@@ -1421,7 +1416,6 @@ impl ObservationUnsupportedReason {
             Self::NoPlanApprovalAsk => "no_plan_approval_ask",
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
-            Self::NoLivePermissionMode => "no_live_permission_mode",
             Self::NoSessionEndReason => "no_session_end_reason",
             Self::NoRequestRetry => "no_request_retry",
             Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
@@ -1458,9 +1452,6 @@ impl ObservationUnsupportedReason {
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
             Self::NoQueuedQuestions => {
                 !spec.may_supply(ValueClass::Card(CardValue::QueuedQuestion))
-            }
-            Self::NoLivePermissionMode => {
-                !spec.may_supply(ValueClass::Card(CardValue::LivePermissionMode))
             }
             Self::NoSessionEndReason => {
                 !spec.may_supply(ValueClass::Card(CardValue::SessionEndReason))
@@ -2090,14 +2081,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::AgentRowCount(1),
         ],
     ),
-    ObservationElement::new(
-        "state.live_permission_mode",
-        "S74",
-        Area::State,
-        "Projected card live permission mode (AgentCard::live_permission_mode) reports the active mode reported in AgentContext::permission_mode.",
-    )
-    .with_check("turn_ends", &[CheckWitness::PermissionMode])
-    .unsupported_if(ObservationUnsupportedReason::NoLivePermissionMode),
     ObservationElement::new(
         "state.session_end_reason",
         "S72",

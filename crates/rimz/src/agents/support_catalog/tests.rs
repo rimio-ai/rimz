@@ -426,15 +426,6 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["asks.queued_questions_listed"],
         ),
         (
-            ObservationUnsupportedReason::NoLivePermissionMode,
-            "no_live_permission_mode",
-            &[
-                "codex", "amp", "copilot", "kimi", "pi", "opencode", "droid", "kiro", "qwen",
-                "hermes", "qoder", "omp", "muse", "minimax", "deepseek",
-            ],
-            &["state.live_permission_mode"],
-        ),
-        (
             ObservationUnsupportedReason::NoSessionEndReason,
             "no_session_end_reason",
             &[
@@ -674,12 +665,6 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             spec.kind
         );
         assert_eq!(
-            ObservationUnsupportedReason::NoLivePermissionMode.applies(spec, None),
-            !spec.may_supply(ValueClass::Card(CardValue::LivePermissionMode)),
-            "{} NoLivePermissionMode vs LivePermissionMode",
-            spec.kind
-        );
-        assert_eq!(
             ObservationUnsupportedReason::NoSessionEndReason.applies(spec, None),
             !spec.may_supply(ValueClass::Card(CardValue::SessionEndReason)),
             "{} NoSessionEndReason vs SessionEndReason",
@@ -733,10 +718,6 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
                 reason.id()
             );
         }
-        assert!(
-            ObservationUnsupportedReason::NoLivePermissionMode.applies(spec, None),
-            "plugin `{plugin_kind}` must read unsupported for `no_live_permission_mode`"
-        );
         assert!(
             ObservationUnsupportedReason::NoSessionEndReason.applies(spec, None),
             "plugin `{plugin_kind}` must read unsupported for `no_session_end_reason`"

@@ -875,9 +875,6 @@ fn populate_witness_fields(
         CheckWitness::Fast(_) => {
             cp.fast = projected.fast;
         }
-        CheckWitness::PermissionMode => {
-            cp.permission_mode = projected.permission_mode;
-        }
         CheckWitness::SessionEndReason => {
             cp.session_end_reason = projected.session_end_reason;
         }

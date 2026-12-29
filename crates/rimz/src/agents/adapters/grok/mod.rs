@@ -137,7 +137,6 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
-            live_permission_mode: true,
             session_end_reason: true,
             request_retry: false,
             native_child_lifecycle: true,
@@ -634,8 +633,6 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         );
         let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);
         let inside_child = parsed.subagent_type.is_some() || child_id.is_some();
-        let is_child =
-            inside_child || matches!(canonical.as_str(), "SubagentStart" | "SubagentStop");
         let settle = (canonical == "Notification"
             && parsed.notification_type.as_deref() == Some("idle_prompt")
             && parsed.subagent_type.is_none())
@@ -645,29 +642,23 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             at,
             outcome: super::TurnSettleOutcome::Interrupted,
         });
-        let raw_mode = payloads::raw_permission_mode(&parsed, payload);
-        let live_mode = raw_mode.as_deref().and_then(payloads::decode_live_mode);
-        let permission_mode_observed = !is_child && raw_mode.is_some();
-        let permission_mode = (!is_child).then_some(live_mode).flatten();
         if let Some(agent_id) = root_id.as_deref()
-            && (settle.is_some() || permission_mode_observed)
+            && settle.is_some()
         {
-            let mut observation = super::ContextObservation::new(
+            decoded.set_observed_context(super::ContextObservation::new(
                 agent_id,
                 super::AgentContext {
                     source: self.spec().kind.to_owned(),
                     settle,
-                    permission_mode,
                     ..Default::default()
                 },
-            );
-            if let Some(entry) = observation.as_mut() {
-                entry.permission_mode_observed = permission_mode_observed;
-            }
-            decoded.set_observed_context(observation);
+            ));
         }
+        let granted_mode = payloads::raw_permission_mode(&parsed, payload)
+            .as_deref()
+            .and_then(payloads::decode_granted_mode);
         let Some(signal) =
-            lifecycle_signal(self.spec(), &canonical, &parsed, live_mode, inside_child)
+            lifecycle_signal(self.spec(), &canonical, &parsed, granted_mode, inside_child)
         else {
             return Ok(decoded);
         };
@@ -692,7 +683,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             "StopCancelled" if inside_child => Some(crate::agents::SubagentOutcome::Cancelled),
             _ => None,
         };
-        if canonical == "SessionEnd" && !is_child {
+        if canonical == "SessionEnd" && !inside_child {
             observation.end_reason = parsed
                 .reason
                 .as_deref()
@@ -1017,7 +1008,7 @@ fn lifecycle_signal(
     spec: &AgentSpec,
     event_name: &str,
     payload: &payloads::HookPayload,
-    live_mode: Option<crate::agents::LivePermissionMode>,
+    granted_mode: Option<crate::agents::PermissionMode>,
     inside_child: bool,
 ) -> Option<LifecycleSignal> {
     let turn_id = || (!inside_child).then(|| payload.prompt_id.clone()).flatten();
@@ -1050,7 +1041,7 @@ fn lifecycle_signal(
                 detail: payloads::notification_label(payload).map(ToOwned::to_owned),
                 native_key: payload.prompt_id.clone(),
                 granted_mode: (kind == AskKind::Permission)
-                    .then(|| live_mode.and_then(payloads::granted_mode))
+                    .then_some(granted_mode)
                     .flatten(),
                 permission_tool: None,
                 plan_excerpt: None,

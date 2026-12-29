@@ -1127,7 +1127,6 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         sub_provider: None,
         effort: None,
         fast: None,
-        permission_mode: None,
         request_retry: None,
         thinking_enabled: None,
         output_style: None,
@@ -2058,9 +2057,7 @@ fn context_meter_and_window_pin_every_adapter() {
 
 #[test]
 fn card_value_states_cover_every_class_constructor_and_version_rule() {
-    use crate::agents::{
-        AgentSessionUsage, CardValue, LivePermissionMode, SessionEndReason, ValueState,
-    };
+    use crate::agents::{AgentSessionUsage, CardValue, SessionEndReason, ValueState};
 
     let now = row_time();
     let all_classes = [
@@ -2076,7 +2073,6 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::CurrentTool,
         CardValue::PermissionTool,
         CardValue::PlanBody,
-        CardValue::LivePermissionMode,
         CardValue::SessionEndReason,
         CardValue::RequestRetry,
     ];
@@ -2115,7 +2111,6 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
-            ValueState::Unsupported,
         ],
         "absent amp"
     );
@@ -2134,7 +2129,6 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Pending,
-            ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
@@ -2162,7 +2156,6 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Unsupported,
                 ValueState::Unsupported,
                 ValueState::Unsupported,
-                ValueState::Unsupported,
             ],
             "absent {kind}"
         );
@@ -2184,19 +2177,10 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Pending,
             ValueState::Pending,
-            ValueState::Pending,
             ValueState::Unsupported,
         ],
         "absent claude"
     );
-
-    for kind in ["grok", "antigravity"] {
-        assert_eq!(
-            bare_row(kind).value_state(CardValue::LivePermissionMode, now),
-            ValueState::Pending,
-            "absent {kind}"
-        );
-    }
 
     for (kind, expected) in [
         ("grok", ValueState::Pending),
@@ -2230,9 +2214,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             std::array::from_fn(|idx| {
                 if matches!(
                     all_classes[idx],
-                    CardValue::LivePermissionMode
-                        | CardValue::SessionEndReason
-                        | CardValue::RequestRetry
+                    CardValue::SessionEndReason | CardValue::RequestRetry
                 ) {
                     ValueState::Unsupported
                 } else {
@@ -2244,7 +2226,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     }
     assert_eq!(
         all_classes.map(|class| bare_row("unknown-agent").value_state(class, now)),
-        [ValueState::Pending; 15],
+        [ValueState::Pending; 14],
         "absent unknown-agent"
     );
 
@@ -2271,13 +2253,12 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             native_key: "q1".to_owned(),
             since: now,
         });
-        let mut mode_ctx = AgentContext::new("amp", now);
-        mode_ctx.permission_mode = Some(LivePermissionMode::Plan);
-        mode_ctx.request_retry = Some(crate::agents::RequestRetry {
+        let mut context = AgentContext::new("amp", now);
+        context.request_retry = Some(crate::agents::RequestRetry {
             attempt: Some(2),
             wait_ms: Some(1_500),
         });
-        card.context = Some(mode_ctx);
+        card.context = Some(context);
         card.predecessor_end_reason = Some(SessionEndReason::Cleared);
         card.current_tool = Some(crate::agent_activity::ToolUse {
             name: "Bash".to_owned(),
@@ -2299,7 +2280,6 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Reported,
             ValueState::Unsupported,
             ValueState::Unsupported,
-            ValueState::Reported,
             ValueState::Reported,
             ValueState::Reported,
         ],
@@ -2624,7 +2604,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 15]
+        [ValueState::Unsupported; 14]
     );
 }
 
@@ -3212,65 +3192,41 @@ fn subagent_value_states_cover_every_class_and_kind() {
 
 #[test]
 fn agent_card_projects_yolo_from_launch_mode_and_transport_mode() {
-    use crate::agents::{LivePermissionMode, PermissionMode};
+    use crate::agents::PermissionMode;
 
     let now = row_time();
     let default_json = serde_json::to_value(AgentCard::default()).unwrap();
     assert!(default_json.get("yolo").is_none());
 
-    let project = |kind: &str, mode: Option<PermissionMode>, live: Option<LivePermissionMode>| {
+    let project = |kind: &str, mode: Option<PermissionMode>| {
         let mut agent = AgentState::stub(kind, "sess-yolo", AgentStatus::Running);
         agent.mode = mode;
-        if let Some(live_mode) = live {
-            let mut ctx = AgentContext::new(kind, now);
-            ctx.permission_mode = Some(live_mode);
-            agent.context = Some(ctx);
-        }
         AgentCard::from_agent(&agent, now)
     };
 
-    for (kind, mode, live, expected) in [
-        ("claude", Some(PermissionMode::Yolo), None, true),
-        (
-            "claude",
-            Some(PermissionMode::Yolo),
-            Some(LivePermissionMode::Plan),
-            true,
-        ),
-        (
-            "claude",
-            Some(PermissionMode::Auto),
-            Some(LivePermissionMode::Yolo),
-            false,
-        ),
-        ("claude", Some(PermissionMode::AutoApprove), None, false),
-        ("claude", Some(PermissionMode::Ask), None, false),
-        ("claude", Some(PermissionMode::Plan), None, false),
-        ("claude", None, Some(LivePermissionMode::Yolo), false),
-        ("grok", Some(PermissionMode::AutoApprove), None, false),
-        (
-            "antigravity",
-            Some(PermissionMode::AutoApprove),
-            None,
-            false,
-        ),
-        ("codex", Some(PermissionMode::AutoApprove), None, false),
-        ("codex", Some(PermissionMode::Yolo), None, true),
-        ("codex", Some(PermissionMode::Auto), None, false),
-        ("opencode", Some(PermissionMode::AutoApprove), None, true),
-        ("opencode", Some(PermissionMode::Yolo), None, true),
-        ("opencode", Some(PermissionMode::Auto), None, false),
-        ("pi", Some(PermissionMode::AutoApprove), None, true),
-        ("pi", Some(PermissionMode::Yolo), None, true),
+    for (kind, mode, expected) in [
+        ("claude", Some(PermissionMode::Yolo), true),
+        ("claude", Some(PermissionMode::Auto), false),
+        ("claude", Some(PermissionMode::AutoApprove), false),
+        ("claude", Some(PermissionMode::Ask), false),
+        ("claude", Some(PermissionMode::Plan), false),
+        ("claude", None, false),
+        ("grok", Some(PermissionMode::AutoApprove), false),
+        ("antigravity", Some(PermissionMode::AutoApprove), false),
+        ("codex", Some(PermissionMode::AutoApprove), false),
+        ("codex", Some(PermissionMode::Yolo), true),
+        ("codex", Some(PermissionMode::Auto), false),
+        ("opencode", Some(PermissionMode::AutoApprove), true),
+        ("opencode", Some(PermissionMode::Yolo), true),
+        ("opencode", Some(PermissionMode::Auto), false),
+        ("pi", Some(PermissionMode::AutoApprove), true),
+        ("pi", Some(PermissionMode::Yolo), true),
     ] {
-        let card = project(kind, mode, live);
-        assert_eq!(
-            card.yolo, expected,
-            "kind={kind}, mode={mode:?}, live={live:?}"
-        );
+        let card = project(kind, mode);
+        assert_eq!(card.yolo, expected, "kind={kind}, mode={mode:?}");
     }
 
-    let yolo_card = project("opencode", Some(PermissionMode::AutoApprove), None);
+    let yolo_card = project("opencode", Some(PermissionMode::AutoApprove));
     let encoded = serde_json::to_value(&yolo_card).unwrap();
     assert_eq!(encoded["yolo"], serde_json::json!(true));
     assert_eq!(
@@ -3302,10 +3258,10 @@ bin = "plainbot"
         ("yolobot", yolo_plugin),
         ("plainbot", plain_plugin),
     ]);
-    assert!(project("yolobot", Some(PermissionMode::Yolo), None).yolo);
-    assert!(project("yolobot", Some(PermissionMode::AutoApprove), None).yolo);
-    assert!(!project("yolobot", Some(PermissionMode::Auto), None).yolo);
-    assert!(!project("yolobot", None, None).yolo);
-    assert!(project("plainbot", Some(PermissionMode::Yolo), None).yolo);
-    assert!(!project("plainbot", Some(PermissionMode::AutoApprove), None).yolo);
+    assert!(project("yolobot", Some(PermissionMode::Yolo)).yolo);
+    assert!(project("yolobot", Some(PermissionMode::AutoApprove)).yolo);
+    assert!(!project("yolobot", Some(PermissionMode::Auto)).yolo);
+    assert!(!project("yolobot", None).yolo);
+    assert!(project("plainbot", Some(PermissionMode::Yolo)).yolo);
+    assert!(!project("plainbot", Some(PermissionMode::AutoApprove)).yolo);
 }

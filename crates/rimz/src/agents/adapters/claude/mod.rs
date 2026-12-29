@@ -162,7 +162,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
-            live_permission_mode: true,
             session_end_reason: true,
             request_retry: false,
             native_child_lifecycle: true,
@@ -1883,21 +1882,12 @@ fn observe_context_with_resting(
     require_fields: bool,
 ) -> Option<super::ContextObservation> {
     let (agent_id, mut context) = statusline::parse_context(payload, source, Timestamp::now())?;
-    let permission_mode_observed = payload
-        .get("permission_mode")
-        .and_then(Value::as_str)
-        .is_some_and(|raw| !raw.trim().is_empty());
-    let live_mode = context.permission_mode.take();
-    let has_non_mode_fields =
-        context != crate::agents::AgentContext::new(source, context.observed_at);
-    context.permission_mode = live_mode;
-    if require_fields && !permission_mode_observed && !has_non_mode_fields {
+    if require_fields && context == crate::agents::AgentContext::new(source, context.observed_at) {
         return None;
     }
     let (turn_error_observed, resting) = match prefetched_resting {
         Some(Some(resting)) => (true, resting),
         Some(None) => (false, None),
-        None if require_fields && !has_non_mode_fields => (false, None),
         None => match transcript_tail_from_payload(payload) {
             Some(tail) => (true, statusline::detect_resting_turn(&tail)),
             None => (false, None),
@@ -1912,7 +1902,6 @@ fn observe_context_with_resting(
     }
     let mut observation = super::ContextObservation::new(agent_id, context)?;
     observation.turn_error_observed = turn_error_observed;
-    observation.permission_mode_observed = permission_mode_observed;
     Some(observation)
 }
 

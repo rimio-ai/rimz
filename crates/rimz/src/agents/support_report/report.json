@@ -778,23 +778,6 @@
       "not_replay_provable": null
     },
     {
-      "id": "state.live_permission_mode",
-      "row": "S74",
-      "area": "state",
-      "applicability": "always",
-      "kind": "observation",
-      "predicate": "Projected card live permission mode (AgentCard::live_permission_mode) reports the active mode reported in AgentContext::permission_mode.",
-      "check": {
-        "scenario": "turn_ends",
-        "witnesses": [
-          {
-            "permission_mode": true
-          }
-        ]
-      },
-      "not_replay_provable": null
-    },
-    {
       "id": "state.session_end_reason",
       "row": "S72",
       "area": "state",
@@ -2672,8 +2655,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 31,
-          "applicable": 43
+          "supplied": 30,
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 13,
@@ -3324,11 +3307,6 @@
               "scenario": "side_question",
               "provenance": "captured"
             },
-            "state.live_permission_mode": {
-              "state": "observed",
-              "scenario": "turn_ends",
-              "provenance": "captured"
-            },
             "state.session_end_reason": {
               "state": "observed",
               "scenario": "clean_exit",
@@ -3782,7 +3760,7 @@
       "progress": {
         "state": {
           "supplied": 27,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 11,
@@ -4378,10 +4356,6 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
-            "state.live_permission_mode": {
-              "state": "unsupported",
-              "reason": "no_live_permission_mode"
-            },
             "state.session_end_reason": {
               "state": "unsupported",
               "reason": "no_session_end_reason"
@@ -4840,7 +4814,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -5102,7 +5076,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -5359,7 +5333,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -5591,7 +5565,7 @@
       "progress": {
         "state": {
           "supplied": 25,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 8,
@@ -6160,10 +6134,6 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
-            "state.live_permission_mode": {
-              "state": "unsupported",
-              "reason": "no_live_permission_mode"
-            },
             "state.session_end_reason": {
               "state": "observed",
               "scenario": "clean_exit",
@@ -6583,7 +6553,7 @@
       "progress": {
         "state": {
           "supplied": 19,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 5,
@@ -7183,10 +7153,6 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
-            "state.live_permission_mode": {
-              "state": "unsupported",
-              "reason": "no_live_permission_mode"
-            },
             "state.session_end_reason": {
               "state": "observed",
               "scenario": "clean_exit",
@@ -7575,8 +7541,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 18,
-          "applicable": 42
+          "supplied": 17,
+          "applicable": 41
         },
         "live_figures": {
           "supplied": 5,
@@ -7942,11 +7908,6 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
-            },
-            "state.live_permission_mode": {
-              "state": "observed",
-              "scenario": "turn_ends",
-              "provenance": "captured"
             },
             "state.session_end_reason": {
               "state": "unsupported",
@@ -8608,11 +8569,6 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
-            "state.live_permission_mode": {
-              "state": "observed",
-              "scenario": "turn_ends",
-              "provenance": "captured"
-            },
             "state.session_end_reason": {
               "state": "unsupported",
               "reason": "no_session_end_reason"
@@ -9027,7 +8983,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -9283,7 +9239,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -9542,7 +9498,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -9762,8 +9718,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 22,
-          "applicable": 43
+          "supplied": 21,
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 5,
@@ -10327,11 +10283,6 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
-            "state.live_permission_mode": {
-              "state": "observed",
-              "scenario": "turn_ends",
-              "provenance": "captured"
-            },
             "state.session_end_reason": {
               "state": "observed",
               "scenario": "clean_exit",
@@ -10746,7 +10697,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -11005,7 +10956,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -11261,7 +11212,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -11516,7 +11467,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -11775,7 +11726,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -12001,7 +11952,7 @@
       "progress": {
         "state": {
           "supplied": 21,
-          "applicable": 43
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 8,
@@ -12566,10 +12517,6 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
-            },
-            "state.live_permission_mode": {
-              "state": "unsupported",
-              "reason": "no_live_permission_mode"
             },
             "state.session_end_reason": {
               "state": "unsupported",

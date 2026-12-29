@@ -761,8 +761,6 @@ pub(crate) struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<crate::agents::LivePermissionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_end_reason: Option<crate::agents::SessionEndReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predecessor_end_reason: Option<crate::agents::SessionEndReason>,

@@ -900,7 +900,6 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
 | `state.safety_outage_pauses` | no upstream surface (no retryable safety-classifier no-verdict outage error pauses a turn: [`protocol/src/codex_error_info.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/codex_error_info.rs)) | |
 | `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: reader gap (installed SessionStart matcher drops fork and rollout header ignores attached_thread and tui_side_chat) |
-| `state.live_permission_mode` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `state.session_end_reason` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `state.request_retry` | `stream_error` wire events are not persisted to rollout files and hooks do not carry them ([Events](#events), [Rollout records](#rollout-records)) | untested: reader gap (decoder follow-up) |
 | `live_figures.context_fill` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |

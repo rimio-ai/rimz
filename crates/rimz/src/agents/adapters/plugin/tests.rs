@@ -1553,7 +1553,6 @@ fn context_event_ignores_permission_mode_and_request_retry_keys() {
         .expect("unrecognized permission_mode must not drop model and tokens");
     assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
     assert!(obs.context.tokens.is_some());
-    assert_eq!(obs.context.permission_mode, None);
     assert_eq!(obs.context.request_retry, None);
 
     let valid_wire_keys = json!({
@@ -1568,7 +1567,6 @@ fn context_event_ignores_permission_mode_and_request_retry_keys() {
         .observe_context("testbot", &valid_wire_keys)
         .expect("valid-shape ignored keys still parse context");
     assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
-    assert_eq!(obs.context.permission_mode, None);
     assert_eq!(obs.context.request_retry, None);
 }
 

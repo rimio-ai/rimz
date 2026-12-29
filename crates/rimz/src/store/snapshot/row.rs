@@ -355,7 +355,6 @@ impl SidebarRow {
             crate::agents::CardValue::CurrentTool => agent.current_tool().is_some(),
             crate::agents::CardValue::PermissionTool => agent.permission_tool().is_some(),
             crate::agents::CardValue::PlanBody => agent.plan_excerpt().is_some(),
-            crate::agents::CardValue::LivePermissionMode => agent.live_permission_mode().is_some(),
             crate::agents::CardValue::SessionEndReason => agent.predecessor_end_reason().is_some(),
             crate::agents::CardValue::RequestRetry => agent.request_retry().is_some(),
         };
@@ -1051,12 +1050,6 @@ impl AgentCard {
                 && self.delegated_wait.is_none()
                 && self.open_ask().is_none()
         })
-    }
-
-    pub(crate) fn live_permission_mode(&self) -> Option<crate::agents::LivePermissionMode> {
-        self.context
-            .as_ref()
-            .and_then(|context| context.permission_mode)
     }
 
     pub(crate) fn predecessor_end_reason(&self) -> Option<crate::agents::SessionEndReason> {

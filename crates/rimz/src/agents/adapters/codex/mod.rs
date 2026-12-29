@@ -189,7 +189,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: true,
-            live_permission_mode: false,
             session_end_reason: false,
             request_retry: false,
             native_child_lifecycle: true,

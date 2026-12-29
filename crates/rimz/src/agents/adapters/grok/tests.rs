@@ -3614,34 +3614,19 @@ fn subagent_id_without_subagent_type_isolates_child_session_end_and_stops() {
 }
 
 #[test]
-fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_granted_mode() {
-    use crate::agents::{LivePermissionMode, PermissionMode};
+fn permission_prompt_decodes_granted_mode_for_camel_and_snake_case_and_idle_prompt_still_settles() {
+    use crate::agents::PermissionMode;
 
     let adapter = GrokAdapter;
-    for (raw, expected_live, expected_granted) in [
-        (
-            "plan",
-            Some(LivePermissionMode::Plan),
-            Some(PermissionMode::Plan),
-        ),
-        (
-            "default",
-            Some(LivePermissionMode::Ask),
-            Some(PermissionMode::Ask),
-        ),
-        ("acceptEdits", Some(LivePermissionMode::AcceptEdits), None),
-        (
-            "auto",
-            Some(LivePermissionMode::Auto),
-            Some(PermissionMode::Auto),
-        ),
-        (
-            "bypassPermissions",
-            Some(LivePermissionMode::Yolo),
-            Some(PermissionMode::Yolo),
-        ),
-        ("dontAsk", None, None),
-        ("unknown-future", None, None),
+    for (raw, expected_granted) in [
+        ("plan", Some(PermissionMode::Plan)),
+        ("default", Some(PermissionMode::Ask)),
+        ("acceptEdits", None),
+        ("auto", Some(PermissionMode::Auto)),
+        (" auto ", Some(PermissionMode::Auto)),
+        ("bypassPermissions", Some(PermissionMode::Yolo)),
+        ("dontAsk", None),
+        ("unknown-future", None),
     ] {
         let mode_only = hook_output(
             &adapter,
@@ -3652,11 +3637,9 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             }),
         );
         assert_eq!(
-            mode_only
-                .observed_context()
-                .and_then(|obs| obs.context.permission_mode),
-            expected_live,
-            "SessionStart raw={raw}"
+            mode_only.observed_context(),
+            None,
+            "SessionStart mode-only raw={raw} must emit no observed context"
         );
 
         let perm = hook_output(
@@ -3670,10 +3653,9 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             }),
         );
         assert_eq!(
-            perm.observed_context()
-                .and_then(|obs| obs.context.permission_mode),
-            expected_live,
-            "Notification live raw={raw}"
+            perm.observed_context(),
+            None,
+            "Notification mode-only raw={raw} must emit no observed context"
         );
         let LifecycleSignal::AwaitingInput { granted_mode, .. } = perm.lifecycle().unwrap().signal
         else {
@@ -3681,37 +3663,6 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
         };
         assert_eq!(granted_mode, expected_granted, "granted_mode raw={raw}");
     }
-
-    let snake_only = hook_output(
-        &adapter,
-        "UnknownFutureHook",
-        &json!({
-            "sessionId": "grok-root",
-            "permission_mode": "plan",
-        }),
-    );
-    assert_eq!(
-        snake_only
-            .observed_context()
-            .and_then(|obs| obs.context.permission_mode),
-        Some(LivePermissionMode::Plan)
-    );
-
-    let blank_camel = hook_output(
-        &adapter,
-        "UnknownFutureHook",
-        &json!({
-            "sessionId": "grok-root",
-            "permissionMode": "  ",
-            "permission_mode": "plan",
-        }),
-    );
-    assert_eq!(
-        blank_camel
-            .observed_context()
-            .and_then(|obs| obs.context.permission_mode),
-        Some(LivePermissionMode::Plan)
-    );
 
     let snake_perm = hook_output(
         &adapter,
@@ -3723,18 +3674,30 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
             "permission_mode": "auto",
         }),
     );
-    assert_eq!(
-        snake_perm
-            .observed_context()
-            .and_then(|obs| obs.context.permission_mode),
-        Some(LivePermissionMode::Auto)
-    );
     let LifecycleSignal::AwaitingInput { granted_mode, .. } =
         snake_perm.lifecycle().unwrap().signal
     else {
         panic!("snake_case permission_prompt must emit AwaitingInput");
     };
     assert_eq!(granted_mode, Some(PermissionMode::Auto));
+
+    let blank_camel_perm = hook_output(
+        &adapter,
+        "Notification",
+        &json!({
+            "sessionId": "grok-root",
+            "notificationType": "permission_prompt",
+            "message": "Tool permission requested",
+            "permissionMode": "  ",
+            "permission_mode": "plan",
+        }),
+    );
+    let LifecycleSignal::AwaitingInput { granted_mode, .. } =
+        blank_camel_perm.lifecycle().unwrap().signal
+    else {
+        panic!("blank camelCase permission_prompt must emit AwaitingInput");
+    };
+    assert_eq!(granted_mode, Some(PermissionMode::Plan));
 
     let idle_with_mode = hook_output(
         &adapter,
@@ -3747,7 +3710,6 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
         }),
     );
     let obs = idle_with_mode.observed_context().unwrap();
-    assert_eq!(obs.context.permission_mode, Some(LivePermissionMode::Auto));
     assert!(obs.context.settle.is_some());
 
     let idle_with_subagent_id = hook_output(
@@ -3765,108 +3727,6 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
         .observed_context()
         .expect("idle_prompt without subagentType still settles");
     assert!(idle_subagent_obs.context.settle.is_some());
-    assert_eq!(
-        idle_subagent_obs.context.permission_mode, None,
-        "child subagentId still isolates live permission mode"
-    );
-
-    let missing = hook_output(&adapter, "SessionStart", &json!({"sessionId": "grok-root"}));
-    assert_eq!(
-        missing
-            .observed_context()
-            .and_then(|obs| obs.context.permission_mode),
-        None
-    );
-
-    for (event, payload) in [
-        (
-            "SubagentStart",
-            json!({
-                "sessionId": "grok-root",
-                "subagentId": "child-1",
-                "subagentType": "explore",
-                "permissionMode": "default",
-            }),
-        ),
-        (
-            "Stop",
-            json!({
-                "sessionId": "grok-root",
-                "subagentId": "child-1",
-                "subagentType": "explore",
-                "permissionMode": "default",
-            }),
-        ),
-    ] {
-        let child = hook_output(&adapter, event, &payload);
-        assert_eq!(
-            child.observed_context(),
-            None,
-            "child hook {event} must not clobber root live mode"
-        );
-    }
-}
-
-#[test]
-fn unmapped_live_permission_mode_clears_stored_mode_while_children_stay_isolated() {
-    use crate::agents::context::record::AgentContextRecord;
-    use crate::agents::{AgentContext, LivePermissionMode};
-
-    let adapter = GrokAdapter;
-    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
-    let mut record = AgentContextRecord::new("grok", "grok-root", AgentContext::new("grok", at));
-
-    let yolo = hook_output(
-        &adapter,
-        "SessionStart",
-        &json!({
-            "sessionId": "grok-root",
-            "permissionMode": "bypassPermissions",
-        }),
-    )
-    .take_observed_context()
-    .expect("bypassPermissions emits observed context");
-    assert!(record.merge_context_observation("grok", yolo, at));
-    assert_eq!(
-        record.context.permission_mode,
-        Some(LivePermissionMode::Yolo)
-    );
-
-    let child_idle = hook_output(
-        &adapter,
-        "Notification",
-        &json!({
-            "sessionId": "grok-root",
-            "subagentId": "child-1",
-            "notificationType": "idle_prompt",
-            "timestamp": "2026-12-12T00:00:06Z",
-            "permissionMode": "dontAsk",
-        }),
-    )
-    .take_observed_context()
-    .expect("idle_prompt without subagentType still settles");
-    record.merge_context_observation("grok", child_idle, at);
-    assert_eq!(
-        record.context.permission_mode,
-        Some(LivePermissionMode::Yolo),
-        "child hook must not clear root live permission mode"
-    );
-
-    let unmapped = hook_output(
-        &adapter,
-        "PreToolUse",
-        &json!({
-            "sessionId": "grok-root",
-            "permissionMode": "dontAsk",
-        }),
-    )
-    .take_observed_context()
-    .expect("unmapped permissionMode emits a clearing context observation");
-    assert!(record.merge_context_observation("grok", unmapped, at));
-    assert_eq!(
-        record.context.permission_mode, None,
-        "unmapped permissionMode must clear stored live mode"
-    );
 }
 
 #[test]
