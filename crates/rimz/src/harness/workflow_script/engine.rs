@@ -550,7 +550,6 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
     )));
     let engine = Engine {
         context: &context,
-        runtime: &runtime,
         state: &state,
         modules: &modules,
         interrupted: &interrupted,
@@ -606,7 +605,6 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
 
 struct Engine<'a> {
     context: &'a Context,
-    runtime: &'a Runtime,
     state: &'a Rc<RefCell<State>>,
     modules: &'a Rc<RefCell<Modules>>,
     interrupted: &'a Cell<bool>,
@@ -728,18 +726,13 @@ impl Engine<'_> {
 
     /// Run every job the engine has queued, or say how the pass ended in one.
     fn pump(&self) -> Option<End> {
-        loop {
-            match self.runtime.execute_pending_job() {
-                Ok(true) => {}
-                Ok(false) => return None,
-                Err(job) => {
-                    return Some(job.0.with(|ctx| {
-                        let thrown = ctx.catch();
-                        self.thrown(&ctx, thrown)
-                    }));
-                }
-            }
-        }
+        self.context.with(|ctx| match ctx.drain_jobs() {
+            Ok(()) => None,
+            Err(job) => Some(match job.into_value(&ctx) {
+                Ok(thrown) => self.thrown(&ctx, thrown),
+                Err(error) => self.caught(&ctx, CaughtError::Error(error)),
+            }),
+        })
     }
 
     fn settled(&self, body: &Persistent<Promise<'static>>) -> bool {
@@ -1714,8 +1707,6 @@ fn check_command<'js>(
     words: Array<'js>,
 ) -> rquickjs::Result<String> {
     let refuse = |sentence: &str| Exception::throw_message(ctx, sentence);
-    // The engine writes an unpaired surrogate as bytes that are not UTF-8, which `to_string`
-    // checks for and `rquickjs::CString::as_str` does not.
     let text = |value: JsString<'js>, what: &str| {
         value.to_string().map_err(|error| match error {
             rquickjs::Error::Utf8(_) => {

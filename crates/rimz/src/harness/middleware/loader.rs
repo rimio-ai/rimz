@@ -203,56 +203,42 @@ pub(super) fn pump_jobs(
     stem: Option<&str>,
     file: &Path,
 ) -> Option<ChainError> {
-    loop {
-        if let Some(err) = cap_error(
-            &env.heap,
-            &env.interrupted,
-            deadline,
-            limits,
-            stem.map(str::to_owned),
-            file.to_path_buf(),
-            None,
-        ) {
-            return Some(err);
-        }
-        match env.runtime.execute_pending_job() {
-            Ok(true) => {}
-            Ok(false) => {
-                return cap_error(
-                    &env.heap,
-                    &env.interrupted,
-                    deadline,
-                    limits,
-                    stem.map(str::to_owned),
-                    file.to_path_buf(),
-                    None,
-                );
-            }
-            Err(job) => {
-                let (message, location) = job.0.with(|ctx| {
-                    let thrown = ctx.catch();
-                    extract_exception(&ctx, thrown, display, &env.heap)
-                });
-                if let Some(err) = cap_error(
-                    &env.heap,
-                    &env.interrupted,
-                    deadline,
-                    limits,
-                    stem.map(str::to_owned),
-                    file.to_path_buf(),
-                    location.clone(),
-                ) {
-                    return Some(err);
-                }
-                return Some(ChainError {
-                    stem: stem.map(str::to_owned),
-                    file: file.to_path_buf(),
-                    location,
-                    message,
-                });
-            }
-        }
+    if let Some(err) = cap_error(
+        &env.heap,
+        &env.interrupted,
+        deadline,
+        limits,
+        stem.map(str::to_owned),
+        file.to_path_buf(),
+        None,
+    ) {
+        return Some(err);
     }
+    let failed = env.context.with(|ctx| match ctx.drain_jobs() {
+        Ok(()) => None,
+        Err(job) => Some(match job.into_value(&ctx) {
+            Ok(thrown) => extract_exception(&ctx, thrown, display, &env.heap),
+            Err(error) => (format!("the script engine failed: {error}"), None),
+        }),
+    });
+    let location = failed.as_ref().and_then(|(_, loc)| loc.clone());
+    if let Some(err) = cap_error(
+        &env.heap,
+        &env.interrupted,
+        deadline,
+        limits,
+        stem.map(str::to_owned),
+        file.to_path_buf(),
+        location,
+    ) {
+        return Some(err);
+    }
+    failed.map(|(message, location)| ChainError {
+        stem: stem.map(str::to_owned),
+        file: file.to_path_buf(),
+        location,
+        message,
+    })
 }
 
 #[derive(Default)]
