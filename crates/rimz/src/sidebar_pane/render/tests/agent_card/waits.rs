@@ -315,7 +315,7 @@ fn subagent_wait_uses_the_child_row_without_a_wait_count_or_entry() {
     assert!(!screen.contains("wakes when calm-fox reports"), "{screen}");
     assert_eq!(screen.matches("child-result").count(), 1, "{screen}");
     assert!(!screen.contains('⧖'), "{screen}");
-    assert!(!screen.contains("reporting"), "{screen}");
+    assert!(!screen.contains("report pending"), "{screen}");
 }
 
 /// The lead of an awaited entry: the span two before its profile word `who`.
@@ -328,8 +328,8 @@ fn lead_of(block: &RenderedBlock, line: usize, who: &str) -> ratatui::text::Span
 /// A card resting on waits for agents it does not list as children names each one in
 /// its waits, before its other waits, by profile, named lane and activity text, never by
 /// handle: a live agent behind its own lead, a click target and cursor stop for its pane;
-/// one with no row, the bare word `agent`, static, with neither; a settled run still
-/// reporting, its status in the description's place, static, with its pane; a profile
+/// one with no row, the bare word `agent`, static, with neither; a settled run whose
+/// report is pending, its status in the description's place, static, with its pane; a profile
 /// with no description, alone.
 #[test]
 fn awaited_agents_draw_counted_agent_entries_before_other_waits() {
@@ -443,7 +443,7 @@ fn awaited_agents_draw_counted_agent_entries_before_other_waits() {
             "{} agent ",
             theme.glyph(GlyphRole::CardWaitSignal)
         )),
-        at("reviewer · completed, reporting"),
+        at("reviewer · completed, report pending"),
         at(" writer "),
         at("timer · in 10m"),
     );

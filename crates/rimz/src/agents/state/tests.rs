@@ -688,7 +688,7 @@ fn pending_wait_labels_and_wire_preserve_trigger_details() {
             }))
             .expect("settled subagent wait is part of the agent wire"),
             "subagent",
-            "completed, reporting",
+            "completed, report pending",
             None,
             "wakes when calm-fox reports",
         ),

@@ -960,7 +960,10 @@ fn awaited_entry_whose_agent_card_is_filtered_focuses_the_waiting_card() {
     let line = composed
         .lines
         .iter()
-        .position(|line| line.to_string().contains("coder · completed, reporting"))
+        .position(|line| {
+            line.to_string()
+                .contains("coder · completed, report pending")
+        })
         .expect("the entry is drawn");
     pane_ui.interactions = composed.interactions;
     remember_roster(&mut ui, &mut pane_ui, &snapshot);

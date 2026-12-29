@@ -426,7 +426,7 @@ fn keepalive_prompt_is_neutral_and_includes_each_wait() {
         },
         armed_at: Some(ts(3180)),
     });
-    let text = "Cache keepalive, no action needed. Waiting on:\n- calm-fox: 42m, active 3m ago, deadline in 18m\n- bright-owl: 42m, completed, reporting\n- forge#feat-x: 3h, stage Review\n- gate: cargo xtask gate, 58m\n- ci: signal pr.checks\n- nap: timer in 12m, 5m";
+    let text = "Cache keepalive, no action needed. Waiting on:\n- calm-fox: 42m, active 3m ago, deadline in 18m\n- bright-owl: 42m, completed, report pending\n- forge#feat-x: 3h, stage Review\n- gate: cargo xtask gate, 58m\n- ci: signal pr.checks\n- nap: timer in 12m, 5m";
     assert_eq!(prompt(&agent, ts(3485), None), text);
     assert_eq!(
         prompt(&agent, ts(3485), Some(Duration::from_secs(90 * 60))),
