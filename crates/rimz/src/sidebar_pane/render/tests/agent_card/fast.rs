@@ -277,8 +277,8 @@ fn fast_bolt_keeps_its_room_before_the_tier_move_mark() {
 }
 
 #[test]
-fn live_permission_mode_renders_compact_mark_with_component_tones_and_no_added_height() {
-    use crate::agents::LivePermissionMode;
+fn yolo_tag_renders_only_for_yolo_launch_mode_in_alarm_red_with_no_added_height() {
+    use crate::agents::{LivePermissionMode, PermissionMode};
     use crate::sidebar_pane::render::theme::Component;
 
     let theme = Theme::fixed(false);
@@ -286,37 +286,25 @@ fn live_permission_mode_renders_compact_mark_with_component_tones_and_no_added_h
     let plain_snap = snapshot_with(vec![plain_state.clone()]);
     let plain_lines = group_lines_at_width(&plain_snap, &theme, usize::MAX, 64);
 
-    for (mode, expected_label, expected_component) in [
+    for (kind, mode, live) in [
+        ("codex", PermissionMode::Yolo, None),
+        ("opencode", PermissionMode::AutoApprove, None),
         (
-            LivePermissionMode::Plan,
-            "plan",
-            Component::PermissionModePlan,
-        ),
-        (LivePermissionMode::Ask, "ask", Component::PermissionModeAsk),
-        (
-            LivePermissionMode::AcceptEdits,
-            "edits",
-            Component::PermissionModeAcceptEdits,
-        ),
-        (
-            LivePermissionMode::Auto,
-            "auto",
-            Component::PermissionModeAuto,
-        ),
-        (
-            LivePermissionMode::Yolo,
-            "yolo",
-            Component::PermissionModeYolo,
+            "claude",
+            PermissionMode::Yolo,
+            Some(LivePermissionMode::Plan),
         ),
     ] {
         let mut state = plain_state.clone();
-        state.context.as_mut().unwrap().permission_mode = Some(mode);
+        state.kind = crate::ids::AgentKind::new_unchecked(kind);
+        state.mode = Some(mode);
+        state.context.as_mut().unwrap().permission_mode = live;
         let snap = snapshot_with(vec![state]);
         let lines = group_lines_at_width(&snap, &theme, usize::MAX, 64);
         assert_eq!(
             lines.len(),
             plain_lines.len(),
-            "live permission mode must not add height for {mode:?}"
+            "yolo tag must not add height for {kind}/{mode:?}"
         );
         let identity = lines
             .iter()
@@ -324,65 +312,105 @@ fn live_permission_mode_renders_compact_mark_with_component_tones_and_no_added_h
             .unwrap();
         let text = identity.to_string();
         assert!(
-            text.contains(&format!("· {expected_label}")),
-            "identity line must show {expected_label} for {mode:?}: {text}"
+            text.contains("· yolo"),
+            "identity line must show yolo for {kind}/{mode:?}: {text}"
         );
         assert!(text.contains("Sol 6.1 ϟ"), "fast bolt stays intact: {text}");
         assert!(text.trim_end().ends_with("$1.00"), "{text}");
         let span = identity
             .spans
             .iter()
-            .find(|span| span.content == expected_label)
+            .find(|span| span.content == "yolo")
             .unwrap();
         assert_eq!(
             span.style.fg,
-            Some(theme.component(expected_component)),
-            "mode {mode:?} must resolve through theme Component"
+            Some(theme.component(Component::PermissionModeYolo)),
+            "{kind}/{mode:?} must resolve through PermissionModeYolo"
         );
+    }
+
+    for (kind, mode, live) in [
+        (
+            "claude",
+            Some(PermissionMode::Auto),
+            Some(LivePermissionMode::Yolo),
+        ),
+        (
+            "claude",
+            Some(PermissionMode::AutoApprove),
+            Some(LivePermissionMode::Auto),
+        ),
+        (
+            "claude",
+            Some(PermissionMode::Ask),
+            Some(LivePermissionMode::Ask),
+        ),
+        (
+            "claude",
+            Some(PermissionMode::Plan),
+            Some(LivePermissionMode::Plan),
+        ),
+        ("claude", None, Some(LivePermissionMode::Yolo)),
+        ("codex", Some(PermissionMode::Auto), None),
+        ("codex", None, None),
+    ] {
+        let mut state = plain_state.clone();
+        state.kind = crate::ids::AgentKind::new_unchecked(kind);
+        state.mode = mode;
+        state.context.as_mut().unwrap().permission_mode = live;
+        let snap = snapshot_with(vec![state]);
+        let text = identity_text(&snap, &theme, 64);
+        for word in ["yolo", "auto", "plan", "ask", "edits"] {
+            assert!(
+                !text.contains(&format!("· {word}")),
+                "non-yolo {kind}/{mode:?}/{live:?} must draw no tag ({word}): {text}"
+            );
+        }
     }
 
     let mut modelless = plain_state.clone();
     modelless.model = None;
     modelless.effort = None;
+    modelless.mode = Some(PermissionMode::Yolo);
     modelless.context.as_mut().unwrap().fast = Some(false);
-    modelless.context.as_mut().unwrap().permission_mode = Some(LivePermissionMode::Plan);
     let modelless_snap = snapshot_with(vec![modelless]);
     let text_l2 = identity_text(&modelless_snap, &theme, 50);
     assert!(
-        text_l2.contains("· plan"),
-        "model-less non-L0 card shows live mode: {text_l2}"
+        text_l2.contains("· yolo"),
+        "model-less non-L0 card shows yolo: {text_l2}"
+    );
+    let text_l1 = identity_text(&modelless_snap, &theme, 32);
+    assert!(
+        text_l1.contains("· yolo"),
+        "model-less 32-column card shows yolo: {text_l1}"
     );
     let text_l0 = identity_text(&modelless_snap, &theme, 31);
     assert!(
-        !text_l0.contains("plan"),
-        "L0 card keeps only handle and cost: {text_l0}"
+        !text_l0.contains("yolo"),
+        "L0 card below 32 columns omits yolo: {text_l0}"
     );
 }
 
 #[test]
-fn live_permission_mode_never_disappears_as_pane_widens() {
-    use crate::agents::LivePermissionMode;
+fn yolo_tag_never_disappears_as_pane_widens() {
+    use crate::agents::PermissionMode;
 
     let theme = Theme::fixed(false);
 
-    for (label, handle, model, effort, fast, mode, expected_word) in [
+    for (label, handle, model, effort, fast) in [
         (
             "opus_fast_xhigh_yolo",
             "planner",
             "claude-opus-4-8",
             "xhigh",
             true,
-            LivePermissionMode::Yolo,
-            "yolo",
         ),
         (
-            "multiword_high_edits",
+            "multiword_high_yolo",
             "coder",
             "gemini-3.1-flash-lite",
             "high",
             false,
-            LivePermissionMode::AcceptEdits,
-            "edits",
         ),
     ] {
         let mut state = fast_agent(handle, AgentStatus::Running);
@@ -390,42 +418,42 @@ fn live_permission_mode_never_disappears_as_pane_widens() {
         state.name_explicit = true;
         state.model = Some(model.to_owned());
         state.effort = Some(effort.to_owned());
+        state.mode = Some(PermissionMode::Yolo);
         let ctx = state.context.as_mut().unwrap();
         ctx.model_id = Some(model.to_owned());
         ctx.effort = Some(effort.to_owned());
         ctx.fast = Some(fast);
-        ctx.permission_mode = Some(mode);
         let snap = snapshot_with(vec![state]);
-        let needle = format!("· {expected_word}");
+        let needle = "· yolo";
         let mut first_seen: Option<usize> = None;
         for width in 24..=80 {
             let text = identity_text(&snap, &theme, width);
-            let has_mode = text.contains(&needle);
-            if has_mode {
+            let has_tag = text.contains(needle);
+            if has_tag {
                 if first_seen.is_none() {
                     first_seen = Some(width);
                 }
             } else if let Some(seen_at) = first_seen {
                 panic!(
-                    "{label}: mode `{expected_word}` appeared at width {seen_at} then vanished at width {width}: {text:?}"
+                    "{label}: `yolo` appeared at width {seen_at} then vanished at width {width}: {text:?}"
                 );
             }
         }
-        let seen_at = first_seen.expect("mode must appear within 24..=80");
-        assert!(seen_at >= 32, "{label}: mode must stay hidden at L0");
+        let seen_at = first_seen.expect("yolo must appear within 24..=80");
+        assert!(seen_at >= 32, "{label}: yolo must stay hidden at L0");
         assert!(
-            !identity_text(&snap, &theme, seen_at - 1).contains(&needle),
-            "{label}: width {} must omit mode",
+            !identity_text(&snap, &theme, seen_at - 1).contains(needle),
+            "{label}: width {} must omit yolo",
             seen_at - 1
         );
         assert!(
-            identity_text(&snap, &theme, seen_at).contains(&needle),
-            "{label}: width {seen_at} must show mode"
+            identity_text(&snap, &theme, seen_at).contains(needle),
+            "{label}: width {seen_at} must show yolo"
         );
         let wide = identity_text(&snap, &theme, 80);
         assert!(
-            wide.contains(&format!("· {effort} · {expected_word}")),
-            "{label}: wide identity line keeps reasoning before mode: {wide:?}"
+            wide.contains(&format!("· {effort} · yolo")),
+            "{label}: wide identity line keeps reasoning before yolo: {wide:?}"
         );
     }
 }

@@ -134,16 +134,15 @@ pub(super) fn agent_identity_line(
         left.extend(cluster);
     } else if admits_capabilities
         && row_ctx.tier != Tier::L0
-        && let Some(mode) = row.as_agent().and_then(AgentCard::live_permission_mode)
+        && row.as_agent().is_some_and(|card| card.yolo)
     {
-        let (label, component) = live_permission_mode_mark(mode);
         let seam = value_seam(theme);
         let right_reserved = spans_width(&right) + usize::from(!right.is_empty());
-        if spans_width(&left) + text_width(&seam) + text_width(label) + right_reserved <= width {
+        if spans_width(&left) + text_width(&seam) + text_width(YOLO_TAG) + right_reserved <= width {
             left.push(Span::styled(seam, theme.muted()));
             left.push(Span::styled(
-                label,
-                theme.styled(component, Modifier::empty()),
+                YOLO_TAG,
+                theme.styled(Component::PermissionModeYolo, Modifier::empty()),
             ));
         }
     }
@@ -275,34 +274,33 @@ fn identity_capability_spans(
             theme.muted(),
         ));
     }
-    let mode_mark = row
-        .as_agent()
-        .and_then(AgentCard::live_permission_mode)
-        .map(live_permission_mode_mark);
-    let mode_cost = mode_mark.map_or(0, |(label, _)| {
-        text_width(&value_seam(theme)) + text_width(label)
-    });
+    let show_yolo = row.as_agent().is_some_and(|card| card.yolo);
+    let yolo_cost = if show_yolo {
+        text_width(&value_seam(theme)) + text_width(YOLO_TAG)
+    } else {
+        0
+    };
     if row_ctx.tier == Tier::L2
         && let Some(reasoning) = row.display_reasoning()
     {
         let seam = value_seam(theme);
         let available = width.saturating_sub(base_width + spans_width(&cluster) + right_reserved);
         let reasoning_cost = text_width(&seam) + text_width(reasoning);
-        if mode_mark.is_none() || reasoning_cost + mode_cost <= available {
+        if !show_yolo || reasoning_cost + yolo_cost <= available {
             cluster.push(Span::styled(seam, theme.muted()));
             cluster.push(Span::styled(reasoning.to_owned(), theme.muted()));
         } else {
             fits_intact = false;
         }
     }
-    if let Some((label, component)) = mode_mark {
+    if show_yolo {
         let seam = value_seam(theme);
         let available = width.saturating_sub(base_width + spans_width(&cluster) + right_reserved);
-        if mode_cost <= available {
+        if yolo_cost <= available {
             cluster.push(Span::styled(seam, theme.muted()));
             cluster.push(Span::styled(
-                label,
-                theme.styled(component, Modifier::empty()),
+                YOLO_TAG,
+                theme.styled(Component::PermissionModeYolo, Modifier::empty()),
             ));
         } else {
             fits_intact = false;
@@ -352,16 +350,7 @@ fn identity_capability_spans(
     (cluster, fits_intact)
 }
 
-fn live_permission_mode_mark(mode: crate::agents::LivePermissionMode) -> (&'static str, Component) {
-    use crate::agents::LivePermissionMode;
-    match mode {
-        LivePermissionMode::Plan => ("plan", Component::PermissionModePlan),
-        LivePermissionMode::Ask => ("ask", Component::PermissionModeAsk),
-        LivePermissionMode::AcceptEdits => ("edits", Component::PermissionModeAcceptEdits),
-        LivePermissionMode::Auto => ("auto", Component::PermissionModeAuto),
-        LivePermissionMode::Yolo => ("yolo", Component::PermissionModeYolo),
-    }
-}
+const YOLO_TAG: &str = "yolo";
 
 /// One animation phase in this many flashes a running fast card's bolt.
 const CRACKLE_ONE_IN: u64 = 8;

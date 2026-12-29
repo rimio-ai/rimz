@@ -510,6 +510,8 @@ pub struct AgentCard {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yolo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,6 +636,7 @@ impl Default for AgentCard {
             tier_moved: false,
             effort: None,
             fast: false,
+            yolo: false,
             auto_compact: None,
             handle: None,
             hibernating: false,
@@ -953,6 +956,11 @@ impl AgentCard {
             tier_moved: agent.tier.as_ref().is_some_and(|tier| tier.moved()),
             effort: agent.effort.clone(),
             fast: agent.fast_mode(),
+            yolo: agent.mode.is_some_and(|mode| {
+                crate::agents::definition::LaunchPermissionArgs::of_kind(&agent.kind)
+                    .transport_mode(mode)
+                    == crate::agents::PermissionMode::Yolo
+            }),
             auto_compact: agent.record.as_ref().and_then(|record| record.auto_compact),
             handle: crate::agents::pane_title::card_handle(
                 agent.role.as_deref(),

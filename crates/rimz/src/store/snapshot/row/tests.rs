@@ -3209,3 +3209,103 @@ fn subagent_value_states_cover_every_class_and_kind() {
         );
     }
 }
+
+#[test]
+fn agent_card_projects_yolo_from_launch_mode_and_transport_mode() {
+    use crate::agents::{LivePermissionMode, PermissionMode};
+
+    let now = row_time();
+    let default_json = serde_json::to_value(AgentCard::default()).unwrap();
+    assert!(default_json.get("yolo").is_none());
+
+    let project = |kind: &str, mode: Option<PermissionMode>, live: Option<LivePermissionMode>| {
+        let mut agent = AgentState::stub(kind, "sess-yolo", AgentStatus::Running);
+        agent.mode = mode;
+        if let Some(live_mode) = live {
+            let mut ctx = AgentContext::new(kind, now);
+            ctx.permission_mode = Some(live_mode);
+            agent.context = Some(ctx);
+        }
+        AgentCard::from_agent(&agent, now)
+    };
+
+    for (kind, mode, live, expected) in [
+        ("claude", Some(PermissionMode::Yolo), None, true),
+        (
+            "claude",
+            Some(PermissionMode::Yolo),
+            Some(LivePermissionMode::Plan),
+            true,
+        ),
+        (
+            "claude",
+            Some(PermissionMode::Auto),
+            Some(LivePermissionMode::Yolo),
+            false,
+        ),
+        ("claude", Some(PermissionMode::AutoApprove), None, false),
+        ("claude", Some(PermissionMode::Ask), None, false),
+        ("claude", Some(PermissionMode::Plan), None, false),
+        ("claude", None, Some(LivePermissionMode::Yolo), false),
+        ("grok", Some(PermissionMode::AutoApprove), None, false),
+        (
+            "antigravity",
+            Some(PermissionMode::AutoApprove),
+            None,
+            false,
+        ),
+        ("codex", Some(PermissionMode::AutoApprove), None, false),
+        ("codex", Some(PermissionMode::Yolo), None, true),
+        ("codex", Some(PermissionMode::Auto), None, false),
+        ("opencode", Some(PermissionMode::AutoApprove), None, true),
+        ("opencode", Some(PermissionMode::Yolo), None, true),
+        ("opencode", Some(PermissionMode::Auto), None, false),
+        ("pi", Some(PermissionMode::AutoApprove), None, true),
+        ("pi", Some(PermissionMode::Yolo), None, true),
+    ] {
+        let card = project(kind, mode, live);
+        assert_eq!(
+            card.yolo, expected,
+            "kind={kind}, mode={mode:?}, live={live:?}"
+        );
+    }
+
+    let yolo_card = project("opencode", Some(PermissionMode::AutoApprove), None);
+    let encoded = serde_json::to_value(&yolo_card).unwrap();
+    assert_eq!(encoded["yolo"], serde_json::json!(true));
+    assert_eq!(
+        serde_json::from_value::<AgentCard>(encoded).unwrap(),
+        yolo_card
+    );
+
+    let yolo_plugin = r#"protocol = 1
+kind = "yolobot"
+display-name = "Yolobot"
+process-names = ["yolobot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[launch]
+bin = "yolobot"
+[launch.permission-args]
+yolo = ["--yolo"]
+"#;
+    let plain_plugin = r#"protocol = 1
+kind = "plainbot"
+display-name = "Plainbot"
+process-names = ["plainbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[launch]
+bin = "plainbot"
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        ("yolobot", yolo_plugin),
+        ("plainbot", plain_plugin),
+    ]);
+    assert!(project("yolobot", Some(PermissionMode::Yolo), None).yolo);
+    assert!(project("yolobot", Some(PermissionMode::AutoApprove), None).yolo);
+    assert!(!project("yolobot", Some(PermissionMode::Auto), None).yolo);
+    assert!(!project("yolobot", None, None).yolo);
+    assert!(project("plainbot", Some(PermissionMode::Yolo), None).yolo);
+    assert!(!project("plainbot", Some(PermissionMode::AutoApprove), None).yolo);
+}
