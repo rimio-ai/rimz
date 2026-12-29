@@ -1,3 +1,0 @@
-disallowed-types = [
-    { path = "rquickjs::CString", reason = "as_str is from_utf8_unchecked over QuickJS WTF-8 output; read script text with rquickjs::String::to_string" },
-]

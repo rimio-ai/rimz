@@ -1176,7 +1176,7 @@ fn declare_module<'js>(
     source: &str,
 ) -> Result<Module<'js>, DeclareErr> {
     // Pass 1: parse-only probe with `const` declarations for all per-body names, because
-    // QuickJS-NG 0.16.2 checks top-level `const`/`let`/`var`/`function`/`class` collisions against
+    // QuickJS-NG checks top-level `const`/`let`/`var`/`function`/`class` collisions against
     // module global declarations, not against `import` bindings.
     let probe_key = format!("{mod_key}#probe");
     let probe_source = format!("{}{source}", probe_decl_prefix(PER_BODY));
