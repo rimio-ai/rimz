@@ -148,7 +148,6 @@
   })
   Math.random = refuse('a workflow script has no randomness: take a seed from `args`')
 
-  // QuickJS-NG 0.16.2 lacks the WeakMap cleanup use-after-free fix of 0.18.0.
   delete globalThis.WeakMap
   delete globalThis.WeakSet
 

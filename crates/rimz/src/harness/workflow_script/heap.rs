@@ -19,8 +19,7 @@ pub(in crate::harness) struct Heap {
 }
 
 impl Heap {
-    /// An uncapped heap: a context's creation must not run out of memory, since QuickJS-NG
-    /// 0.16.2 frees memory twice when it does. `cap` sets the limit once the context is built.
+    /// An uncapped heap for context creation; `cap` sets the limit once the context is built.
     pub(in crate::harness) fn new() -> Rc<Self> {
         Rc::new(Self {
             used: Cell::new(0),
