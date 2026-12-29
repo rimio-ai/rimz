@@ -6,7 +6,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/rimio-ai/rimz"
-# Floor for the current lock on Linux: notify 9.0.0 and notify-types 2.3.1 declare
+# Floor for the current lock on Linux: notify 9.0.1 and notify-types 2.3.1 declare
 # Rust 1.91, above the source's own floor (std `File` locking, stable since 1.89).
 # macOS builds also compile sysinfo 0.40, which declares 1.95. Verify with
 # `cargo +1.91 check --locked`.
